@@ -11,7 +11,8 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
-    GetSystemMetrics, RegisterClassExW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    GetSystemMetrics, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetWindowPos,
+    ShowWindow,
     TranslateMessage, HMENU, HWND_TOPMOST, MSG, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
     SWP_SHOWWINDOW, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEMOVE, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
@@ -288,7 +289,11 @@ pub fn show_screen_ruler_themed(theme: &ThemeConfig, lang: UiLang) {
                 break;
             }
             let ret = GetMessageW(&mut msg, HWND::default(), 0, 0);
-            if ret.0 <= 0 {
+            if ret.0 == 0 {
+                PostQuitMessage(msg.wParam.0 as i32);
+                break;
+            }
+            if ret.0 < 0 {
                 break;
             }
             let _ = TranslateMessage(&msg);

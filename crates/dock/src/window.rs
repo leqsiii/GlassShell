@@ -11,10 +11,10 @@ use glass_gfx::{
 use glass_win_shell::{
     activate_or_toggle_window, capture_window_snapshot, check_desktop_and_dock_overlap,
     close_window, enforce_taskbar_hidden, enumerate_app_windows, get_battery_status_full,
-    hide_window_to_tray, is_any_window_maximized_or_overlapping_dock, is_foreground_fullscreen,
-    is_on_desktop, launch_app, open_paths_with_app, open_recycle_bin, open_start_menu,
-    resolve_dropped_path, restore_and_focus_window, restore_taskbar, TaskbarGuard, WinXAction,
-    WindowInfo,
+    handle_end_session_window_msg, hide_window_to_tray,
+    is_any_window_maximized_or_overlapping_dock, is_foreground_fullscreen, is_on_desktop,
+    launch_app, open_paths_with_app, open_recycle_bin, open_start_menu, resolve_dropped_path,
+    restore_and_focus_window, restore_taskbar, TaskbarGuard, WinXAction, WindowInfo,
 };
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
@@ -40,10 +40,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     LWA_ALPHA, MSGFLT_ALLOW, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW,
     SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WINDOWPOS, WM_APP,
     WM_CANCELMODE, WM_CAPTURECHANGED, WM_COPYDATA, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_DROPFILES, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE,
-    WM_PAINT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_USER, WM_WINDOWPOSCHANGED,
-    WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WM_DROPFILES, WM_ENDSESSION, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
+    WM_MOUSEMOVE, WM_PAINT, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_USER,
+    WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 pub const WM_APP_WINDOWS_CHANGED: u32 = WM_APP + 1;
@@ -2552,6 +2552,9 @@ unsafe extern "system" fn dock_wnd_proc(
                 }
             });
             DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_QUERYENDSESSION | WM_ENDSESSION => {
+            LRESULT(handle_end_session_window_msg(msg, wparam.0).unwrap_or(0))
         }
         WM_DESTROY => {
             restore_taskbar();

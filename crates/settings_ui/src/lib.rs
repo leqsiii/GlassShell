@@ -71,7 +71,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetSystemMetrics, GetWindowRect, LoadCursorW, MessageBoxW, PostMessageW, RegisterClassExW,
+    GetSystemMetrics, GetWindowRect, LoadCursorW, MessageBoxW, PostMessageW, PostQuitMessage,
+    RegisterClassExW,
     SendMessageW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, HMENU,
     HTCAPTION, HWND_TOPMOST, IDC_ARROW, IDYES, MB_ICONWARNING, MB_YESNO, MSG, SM_CXSCREEN,
     SM_CYSCREEN, SPI_GETWORKAREA, SWP_SHOWWINDOW, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
@@ -3239,7 +3240,11 @@ where
                 break;
             }
             let ret = GetMessageW(&mut msg, HWND::default(), 0, 0);
-            if ret.0 <= 0 {
+            if ret.0 == 0 {
+                PostQuitMessage(msg.wParam.0 as i32);
+                break;
+            }
+            if ret.0 < 0 {
                 break;
             }
             let _ = TranslateMessage(&msg);

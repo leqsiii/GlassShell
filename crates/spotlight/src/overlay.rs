@@ -31,10 +31,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetSystemMetrics, IsWindow, LoadCursorW,
-    PeekMessageW, RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage,
+    PeekMessageW, PostQuitMessage, RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage,
     WaitMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN,
     SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CHAR,
-    WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WNDCLASSEXW,
+    WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WNDCLASSEXW,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -1097,6 +1097,7 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
         });
 
         let mut msg = MSG::default();
+        let mut quit_received = false;
         loop {
             let (closed, animating) = SPOT.with(|c| {
                 c.borrow()
@@ -1109,8 +1110,16 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
             }
             if animating {
                 while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                    if msg.message == WM_QUIT {
+                        PostQuitMessage(msg.wParam.0 as i32);
+                        quit_received = true;
+                        break;
+                    }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                }
+                if quit_received {
+                    break;
                 }
                 let still_anim = SPOT.with(|c| {
                     if let Ok(mut guard) = c.try_borrow_mut() {
@@ -1129,8 +1138,16 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
             } else {
                 let _ = WaitMessage();
                 while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                    if msg.message == WM_QUIT {
+                        PostQuitMessage(msg.wParam.0 as i32);
+                        quit_received = true;
+                        break;
+                    }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                }
+                if quit_received {
+                    break;
                 }
             }
         }

@@ -1,5 +1,6 @@
 use crate::com_guard::ComApartmentGuard;
-use crate::taskbar::{force_restore_taskbar, reset_primary_work_area};
+use crate::appbar::restore_all_monitor_work_areas;
+use crate::taskbar::force_restore_taskbar;
 use glass_core::AppConfig;
 use std::cell::RefCell;
 use std::ffi::OsStr;
@@ -2582,7 +2583,7 @@ fn perform_safe_cleanup_internal(
     if opts.remove_config_and_data && apply_live_os_ops {
         AppConfig::mark_uninstalling();
         force_restore_taskbar();
-        reset_primary_work_area();
+        restore_all_monitor_work_areas();
     }
 
     let mut targets: Vec<(&str, PathBuf)> = Vec::new();

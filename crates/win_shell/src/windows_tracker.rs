@@ -818,6 +818,8 @@ pub fn force_toggle_show_desktop() -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HiddenTrayApp {
     pub hwnd: isize,
+    pub pid: u32,
+    pub class_name: String,
     pub title: String,
     pub exe_path: String,
     pub exe_name: String,
@@ -829,12 +831,61 @@ fn hidden_shelf_store() -> &'static Mutex<Vec<HiddenTrayApp>> {
     HIDDEN_TRAY_SHELF.get_or_init(|| Mutex::new(Vec::new()))
 }
 
+pub(crate) fn is_matching_window_identity(
+    actual_pid: u32,
+    actual_class: &str,
+    expected_pid: u32,
+    expected_class: &str,
+) -> bool {
+    expected_pid != 0
+        && actual_pid == expected_pid
+        && !expected_class.is_empty()
+        && actual_class == expected_class
+        && !is_shell_system_class(actual_class)
+}
+
+pub(crate) fn matches_window_identity(
+    hwnd: HWND,
+    expected_pid: u32,
+    expected_class: &str,
+) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    unsafe {
+        if !IsWindow(hwnd).as_bool() {
+            return false;
+        }
+        let mut actual_pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut actual_pid));
+        let actual_class = get_class_name(hwnd);
+        is_matching_window_identity(actual_pid, &actual_class, expected_pid, expected_class)
+    }
+}
+
 fn sync_hidden_tray_recovery_state() {
-    let hwnds: Vec<isize> = hidden_shelf_store()
-        .lock()
-        .map(|g| g.iter().map(|e| e.hwnd).collect())
-        .unwrap_or_default();
-    crate::watchdog::update_recovery_hidden_hwnds(&hwnds);
+    let windows: Vec<crate::watchdog::HiddenWindowRecovery> = match hidden_shelf_store().try_lock()
+    {
+        Ok(g) => g
+            .iter()
+            .map(|e| crate::watchdog::HiddenWindowRecovery {
+                hwnd: e.hwnd,
+                pid: e.pid,
+                class_name: e.class_name.clone(),
+            })
+            .collect(),
+        Err(std::sync::TryLockError::Poisoned(p)) => p
+            .into_inner()
+            .iter()
+            .map(|e| crate::watchdog::HiddenWindowRecovery {
+                hwnd: e.hwnd,
+                pid: e.pid,
+                class_name: e.class_name.clone(),
+            })
+            .collect(),
+        Err(std::sync::TryLockError::WouldBlock) => return,
+    };
+    crate::watchdog::update_recovery_hidden_windows(&windows);
 }
 
 /// Hides a running window from desktop/Alt+Tab/Dock into GlassShell's TopBar Tray shelf.
@@ -851,11 +902,11 @@ pub fn hide_window_to_tray(hwnd_val: isize) -> Option<HiddenTrayApp> {
         }
         let mut pid: u32 = 0;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid == std::process::id() {
+        if pid == 0 || pid == std::process::id() {
             return None;
         }
         let cls = get_class_name(hwnd);
-        if is_shell_system_class(&cls) {
+        if cls.is_empty() || is_shell_system_class(&cls) {
             return None;
         }
         let title = get_window_text(hwnd);
@@ -875,12 +926,17 @@ pub fn hide_window_to_tray(hwnd_val: isize) -> Option<HiddenTrayApp> {
 
         let entry = HiddenTrayApp {
             hwnd: hwnd_val,
+            pid,
+            class_name: cls,
             title: display_title,
             exe_path,
             exe_name,
         };
         if let Ok(mut guard) = hidden_shelf_store().lock() {
-            guard.retain(|e| e.hwnd != hwnd_val && IsWindow(HWND(e.hwnd as *mut _)).as_bool());
+            guard.retain(|e| {
+                e.hwnd != hwnd_val
+                    && matches_window_identity(HWND(e.hwnd as *mut _), e.pid, &e.class_name)
+            });
             guard.push(entry.clone());
         }
         sync_hidden_tray_recovery_state();
@@ -888,13 +944,13 @@ pub fn hide_window_to_tray(hwnd_val: isize) -> Option<HiddenTrayApp> {
     }
 }
 
-/// Lists all currently hidden windows stored in the TopBar Tray shelf (pruning closed ones).
+/// Lists all currently hidden windows stored in the TopBar Tray shelf (pruning closed or recycled ones).
 pub fn list_hidden_tray_windows() -> Vec<HiddenTrayApp> {
     unsafe {
         if let Ok(mut guard) = hidden_shelf_store().lock() {
             guard.retain(|e| {
                 let h = HWND(e.hwnd as *mut _);
-                IsWindow(h).as_bool() && !IsWindowVisible(h).as_bool()
+                matches_window_identity(h, e.pid, &e.class_name) && !IsWindowVisible(h).as_bool()
             });
             return guard.clone();
         }
@@ -906,21 +962,23 @@ pub fn hidden_tray_count() -> usize {
     list_hidden_tray_windows().len()
 }
 
-/// Restores and focuses a window previously hidden in the TopBar Tray shelf.
+/// Restores and focuses a window previously hidden in the TopBar Tray shelf,
+/// verifying window validity, PID, and class name so a recycled HWND is never shown.
 pub fn restore_window_from_tray(hwnd_val: isize) -> bool {
     if hwnd_val == 0 {
         return false;
     }
-    let mut removed = false;
-    if let Ok(mut guard) = hidden_shelf_store().lock() {
-        let before = guard.len();
-        guard.retain(|e| e.hwnd != hwnd_val);
-        removed = guard.len() != before;
-    }
+    let entry = hidden_shelf_store().lock().ok().and_then(|mut guard| {
+        let pos = guard.iter().position(|e| e.hwnd == hwnd_val)?;
+        Some(guard.remove(pos))
+    });
     sync_hidden_tray_recovery_state();
+    let Some(entry) = entry else {
+        return false;
+    };
     unsafe {
         let hwnd = HWND(hwnd_val as *mut _);
-        if IsWindow(hwnd).as_bool() {
+        if matches_window_identity(hwnd, entry.pid, &entry.class_name) {
             let _ = ShowWindow(hwnd, SW_SHOW);
             if IsIconic(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
@@ -929,21 +987,22 @@ pub fn restore_window_from_tray(hwnd_val: isize) -> bool {
             return true;
         }
     }
-    removed
+    false
 }
 
-/// Restores EVERY window tucked into the TopBar Tray shelf.
-/// Called on clean exit, panic hook, and "Show All" button so no user window is ever lost.
+/// Restores EVERY verified window tucked into the TopBar Tray shelf.
+/// Called on clean exit, panic hook, session end, and "Show All" button so no user window is ever lost.
 pub fn restore_all_hidden_tray_windows() {
-    let entries: Vec<HiddenTrayApp> = hidden_shelf_store()
-        .lock()
-        .map(|mut g| std::mem::take(&mut *g))
-        .unwrap_or_default();
+    let entries: Vec<HiddenTrayApp> = match hidden_shelf_store().try_lock() {
+        Ok(mut g) => std::mem::take(&mut *g),
+        Err(std::sync::TryLockError::Poisoned(p)) => std::mem::take(&mut *p.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => Vec::new(),
+    };
     sync_hidden_tray_recovery_state();
     unsafe {
         for e in entries {
             let hwnd = HWND(e.hwnd as *mut _);
-            if IsWindow(hwnd).as_bool() {
+            if matches_window_identity(hwnd, e.pid, &e.class_name) {
                 let _ = ShowWindow(hwnd, SW_SHOW);
                 if IsIconic(hwnd).as_bool() {
                     let _ = ShowWindow(hwnd, SW_RESTORE);
@@ -1006,5 +1065,38 @@ mod tests {
         assert!(!is_quns_fullscreen_state(QUNS_ACCEPTS_NOTIFICATIONS));
         assert!(!is_quns_fullscreen_state(QUNS_NOT_PRESENT));
         assert!(!is_quns_fullscreen_state(QUNS_BUSY));
+    }
+
+    #[test]
+    fn hidden_window_identity_validation_rejects_recycled_or_system_windows() {
+        assert!(is_matching_window_identity(
+            4242,
+            "Chrome_WidgetWin_1",
+            4242,
+            "Chrome_WidgetWin_1"
+        ));
+        // Recycled HWND with different PID or different class name must be rejected
+        assert!(!is_matching_window_identity(
+            9999,
+            "Chrome_WidgetWin_1",
+            4242,
+            "Chrome_WidgetWin_1"
+        ));
+        assert!(!is_matching_window_identity(
+            4242,
+            "Notepad",
+            4242,
+            "Chrome_WidgetWin_1"
+        ));
+        // Zero PID, empty class, or system/shell class must never match
+        assert!(!is_matching_window_identity(0, "Chrome_WidgetWin_1", 0, "Chrome_WidgetWin_1"));
+        assert!(!is_matching_window_identity(4242, "", 4242, ""));
+        assert!(!is_matching_window_identity(
+            1200,
+            "Shell_TrayWnd",
+            1200,
+            "Shell_TrayWnd"
+        ));
+        assert!(!is_matching_window_identity(1200, "Progman", 1200, "Progman"));
     }
 }

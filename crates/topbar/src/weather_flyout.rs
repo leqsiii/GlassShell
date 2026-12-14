@@ -26,11 +26,11 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_BACK, VK_ESCAPE, VK_RETURN};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetSystemMetrics, IsWindow,
-    LoadCursorW, PeekMessageW, PostMessageW, RegisterClassExW, SetWindowPos, SetWindowTextW,
-    ShowWindow, TranslateMessage, WaitMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG, PM_REMOVE,
-    SM_CXSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP,
-    WM_CHAR, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WNDCLASSEXW,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    LoadCursorW, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, SetWindowPos,
+    SetWindowTextW, ShowWindow, TranslateMessage, WaitMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG,
+    PM_REMOVE, SM_CXSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOW, WA_INACTIVE, WM_ACTIVATE,
+    WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT,
+    WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WM_APP_WEATHER_DATA: u32 = WM_APP + 141;
@@ -1171,6 +1171,7 @@ pub fn show_weather_flyout(
         force_foreground_window(hwnd);
 
         let mut msg = MSG::default();
+        let mut quit_received = false;
         loop {
             let (closed, animating) = WF_ST.with(|c| {
                 c.borrow()
@@ -1183,8 +1184,16 @@ pub fn show_weather_flyout(
             }
             if animating {
                 while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                    if msg.message == WM_QUIT {
+                        PostQuitMessage(msg.wParam.0 as i32);
+                        quit_received = true;
+                        break;
+                    }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                }
+                if quit_received {
+                    break;
                 }
                 let still = WF_ST.with(|c| {
                     if let Ok(mut g) = c.try_borrow_mut() {
@@ -1203,8 +1212,16 @@ pub fn show_weather_flyout(
             } else {
                 let _ = WaitMessage();
                 while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                    if msg.message == WM_QUIT {
+                        PostQuitMessage(msg.wParam.0 as i32);
+                        quit_received = true;
+                        break;
+                    }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                }
+                if quit_received {
+                    break;
                 }
             }
         }

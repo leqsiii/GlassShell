@@ -20,7 +20,8 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetSystemMetrics, GetWindowRect, LoadCursorW, LoadIconW, RegisterClassExW, SendMessageW,
+    GetSystemMetrics, GetWindowRect, LoadCursorW, LoadIconW, PostQuitMessage, RegisterClassExW,
+    SendMessageW,
     SetWindowPos, ShowWindow, TranslateMessage, HMENU, HTCAPTION, HWND_TOPMOST, IDC_ARROW, MSG,
     SM_CXSCREEN, SM_CYSCREEN, SWP_SHOWWINDOW, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_KEYDOWN,
     WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WM_WINDOWPOSCHANGED, WNDCLASSEXW,
@@ -850,7 +851,11 @@ pub fn show_about_window_themed(theme: &ThemeConfig, lang: UiLang) {
                 break;
             }
             let ret = GetMessageW(&mut msg, HWND::default(), 0, 0);
-            if ret.0 <= 0 {
+            if ret.0 == 0 {
+                PostQuitMessage(msg.wParam.0 as i32);
+                break;
+            }
+            if ret.0 < 0 {
                 break;
             }
             let _ = TranslateMessage(&msg);

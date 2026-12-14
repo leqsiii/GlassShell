@@ -18,14 +18,14 @@ use glass_spotlight::{show_spotlight_themed, SpotlightOutcome};
 use glass_topbar::{TopBarAction, TopBarController};
 use glass_win_shell::{
     apply_staged_update_cli_with_options, check_for_updates_sync, clean_uninstall,
-    cleanup_recovery_state_for_current_process, detect_os_lang,
+    cleanup_recovery_state_for_current_process, detect_os_lang, emergency_restore_shell,
     enforce_taskbar_hidden, enforce_taskbar_hidden_for_hwnd, force_restore_taskbar,
-    get_system_specs, get_windows_build_number, is_autostart_enabled,
-    is_os_reduced_motion_enabled, is_real_explorer_taskbar_hwnd, is_taskbar_hidden,
-    is_windows_dark_theme_enabled, launch_staged_updater, pick_export_zip_path,
-    pick_import_backup_path, prewarm_installed_apps_async, reset_primary_work_area, restore_all_hidden_tray_windows,
-    run_watchdog_loop, set_tray_maint_interval_ms, shutdown_audio_thread_locals,
-    spawn_watchdog_for_current_process, MIN_SUPPORTED_WINDOWS_BUILD,
+    get_system_specs, get_windows_build_number, handle_end_session_window_msg,
+    is_autostart_enabled, is_os_reduced_motion_enabled, is_real_explorer_taskbar_hwnd,
+    is_taskbar_hidden, is_windows_dark_theme_enabled, launch_staged_updater, pick_export_zip_path,
+    pick_import_backup_path, prewarm_installed_apps_async, restore_all_hidden_tray_windows,
+    restore_all_monitor_work_areas, run_watchdog_loop, set_tray_maint_interval_ms,
+    shutdown_audio_thread_locals, spawn_watchdog_for_current_process, MIN_SUPPORTED_WINDOWS_BUILD,
 };
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -35,13 +35,15 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, WAIT_OBJECT_0, WPARAM,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0,
+    WPARAM,
 };
 use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::System::Threading::{
-    CreateMutexW, GetCurrentProcessId, OpenProcess, TerminateProcess, WaitForSingleObject,
-    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    CreateMutexW, GetCurrentProcessId, OpenProcess, ReleaseMutex, TerminateProcess,
+    WaitForSingleObject, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
 };
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::HiDpi::{
@@ -51,14 +53,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, MOD_ALT, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, FindWindowW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
-    MessageBoxW, PeekMessageW, PostMessageW, PostQuitMessage, TranslateMessage,
-    EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE,
-    EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
-    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, IDYES,
-    MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO, MSG, OBJID_WINDOW, PM_REMOVE,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_HOTKEY, WM_NULL, WM_QUIT,
-    WM_SETTINGCHANGE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW,
+    GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, MessageBoxW, PeekMessageW,
+    PostMessageW, PostQuitMessage, RegisterClassExW, TranslateMessage, EVENT_OBJECT_CLOAKED,
+    EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE,
+    EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
+    EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, HMENU, IDYES, MB_ICONINFORMATION,
+    MB_ICONWARNING, MB_OK, MB_YESNO, MSG, OBJID_WINDOW, PM_REMOVE, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_ENDSESSION, WM_HOTKEY, WM_NULL, WM_QUERYENDSESSION,
+    WM_QUIT, WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 const HOTKEY_SPOTLIGHT_ID: i32 = 9001;
@@ -466,6 +469,82 @@ fn apply_shell_config_diff(
     }
 }
 
+struct SingleInstanceMutexGuard(HANDLE);
+
+impl Drop for SingleInstanceMutexGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = ReleaseMutex(self.0);
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+/// Invisible top-level window (never `HWND_MESSAGE`) that receives Windows `WM_QUERYENDSESSION`
+/// and `WM_ENDSESSION` broadcasts even if no other shell window is currently focused.
+struct SessionWindowGuard(HWND);
+
+impl SessionWindowGuard {
+    fn create() -> Option<Self> {
+        unsafe {
+            let hinstance = GetModuleHandleW(None).ok()?;
+            let cls = w!("GlassShellSessionListener");
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(session_wnd_proc),
+                hInstance: hinstance.into(),
+                lpszClassName: cls,
+                ..Default::default()
+            };
+            let _ = RegisterClassExW(&wc);
+            let hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                cls,
+                w!("GlassShell Session"),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                HWND::default(),
+                HMENU::default(),
+                hinstance,
+                None,
+            )
+            .ok()?;
+            Some(Self(hwnd))
+        }
+    }
+}
+
+impl Drop for SessionWindowGuard {
+    fn drop(&mut self) {
+        if !self.0.0.is_null() {
+            unsafe {
+                let _ = DestroyWindow(self.0);
+            }
+            self.0 = HWND::default();
+        }
+    }
+}
+
+unsafe extern "system" fn session_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match msg {
+        WM_QUERYENDSESSION | WM_ENDSESSION => {
+            LRESULT(handle_end_session_window_msg(msg, wparam.0).unwrap_or(0))
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
 fn shutdown_ui_caches_and_gfx() {
     glass_launchpad::destroy_launchpad();
     glass_spotlight::destroy_spotlight();
@@ -507,14 +586,17 @@ fn main() {
         return;
     }
 
-    // Panic guard: always restore hidden tray windows, Windows Taskbar, and WorkArea
+    // Panic guard: ALWAYS restore hidden tray windows, Windows Taskbar, and all monitor WorkAreas
+    // FIRST — each isolated in its own catch_unwind — BEFORE any file logging or default hook.
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        log_msg(LogLevel::Error, "panic", &format!("{info}"));
-        restore_all_hidden_tray_windows();
-        force_restore_taskbar();
-        reset_primary_work_area();
-        default_hook(info);
+        emergency_restore_shell();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            log_msg(LogLevel::Error, "panic", &format!("{info}"));
+        }));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            default_hook(info);
+        }));
     }));
 
     unsafe {
@@ -522,7 +604,7 @@ fn main() {
         let _ = OleInitialize(None);
     }
 
-    let mutex_handle = unsafe {
+    let single_instance_guard = unsafe {
         match CreateMutexW(None, true, w!("Local\\GlassShellSingleInstanceMutex")) {
             Ok(h) => {
                 if GetLastError() == ERROR_ALREADY_EXISTS {
@@ -531,7 +613,7 @@ fn main() {
                     OleUninitialize();
                     return;
                 }
-                Some(h)
+                SingleInstanceMutexGuard(h)
             }
             Err(_) => {
                 shutdown_audio_thread_locals();
@@ -540,6 +622,8 @@ fn main() {
             }
         }
     };
+
+    let session_window = SessionWindowGuard::create();
 
     let mut config = AppConfig::load_or_create();
     set_log_level(if config.privacy.diagnostic_mode {
@@ -599,11 +683,13 @@ fn main() {
     ) {
         Ok(d) => d,
         Err(_) => {
-            force_restore_taskbar();
-            reset_primary_work_area();
+            drop(session_window);
+            emergency_restore_shell();
+            cleanup_recovery_state_for_current_process();
             shutdown_ui_caches_and_gfx();
             shutdown_audio_thread_locals();
             unsafe { OleUninitialize() };
+            drop(single_instance_guard);
             return;
         }
     };
@@ -1125,19 +1211,20 @@ fn main() {
     drop(powertools);
     drop(topbar);
     drop(dock);
+    drop(session_window);
     restore_all_hidden_tray_windows();
     force_restore_taskbar();
-    reset_primary_work_area();
+    restore_all_monitor_work_areas();
     cleanup_recovery_state_for_current_process();
 
     unsafe {
-        if let Some(h) = mutex_handle {
-            let _ = CloseHandle(h);
-        }
         shutdown_ui_caches_and_gfx();
         shutdown_audio_thread_locals();
         OleUninitialize();
     }
+
+    // Release single-instance mutex ONLY after complete UI/GPU/COM/taskbar/WorkArea teardown.
+    drop(single_instance_guard);
 
     if let Some(staged) = pending_staged_update {
         if let Err(e) = launch_staged_updater(&staged) {

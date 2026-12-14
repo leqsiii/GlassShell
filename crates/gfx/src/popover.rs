@@ -24,12 +24,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
     DispatchMessageW, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, LoadCursorW, PeekMessageW,
-    PostMessageW, RegisterClassExW, SetForegroundWindow, SetWindowPos, SetWindowsHookExW,
-    ShowWindow, TranslateMessage, UnhookWindowsHookEx, WaitMessage, HHOOK, HMENU, HWND_TOPMOST,
-    IDC_ARROW, MSG, MSLLHOOKSTRUCT, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SW_SHOW, WA_INACTIVE, WH_MOUSE_LL, WM_ACTIVATE, WM_CLOSE, WM_DESTROY,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_RBUTTONDOWN,
-    WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    PostMessageW, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetWindowPos,
+    SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx, WaitMessage, HHOOK,
+    HMENU, HWND_TOPMOST, IDC_ARROW, MSG, MSLLHOOKSTRUCT, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOW, WA_INACTIVE, WH_MOUSE_LL, WM_ACTIVATE, WM_CLOSE,
+    WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_QUIT,
+    WM_RBUTTONDOWN, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 
 static ACTIVE_MODAL_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -980,6 +981,7 @@ pub fn show_glass_popover_themed(
         });
 
         let mut msg = MSG::default();
+        let mut quit_received = false;
         loop {
             let (is_closed, animating) = POPOVER.with(|c| {
                 c.borrow()
@@ -992,8 +994,16 @@ pub fn show_glass_popover_themed(
             }
             if animating {
                 while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                    if msg.message == WM_QUIT {
+                        PostQuitMessage(msg.wParam.0 as i32);
+                        quit_received = true;
+                        break;
+                    }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                }
+                if quit_received {
+                    break;
                 }
                 let still_anim = POPOVER.with(|c| {
                     if let Ok(mut guard) = c.try_borrow_mut() {
@@ -1012,8 +1022,16 @@ pub fn show_glass_popover_themed(
             } else {
                 let _ = WaitMessage();
                 while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                    if msg.message == WM_QUIT {
+                        PostQuitMessage(msg.wParam.0 as i32);
+                        quit_received = true;
+                        break;
+                    }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                }
+                if quit_received {
+                    break;
                 }
             }
         }

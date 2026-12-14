@@ -19,7 +19,10 @@ pub mod weather;
 pub mod window_capture;
 pub mod windows_tracker;
 
-pub use appbar::{enumerate_monitors, MonitorDescriptor, TopAppBarGuard};
+pub use appbar::{
+    enumerate_monitors, restore_all_monitor_work_areas, unregister_all_appbars, MonitorDescriptor,
+    MonitorWorkAreaSnapshot, TopAppBarGuard,
+};
 pub use apps_index::{
     get_cached_installed_apps, get_cached_installed_apps_with_rev, is_apps_scan_in_progress,
     is_installed_apps_cache_fresh, prewarm_installed_apps_async, request_apps_scan_notify,
@@ -113,9 +116,11 @@ pub use system_ops::{
     RecentItem, SystemSpecs, UninstallReport, WinXAction, MIN_SUPPORTED_WINDOWS_BUILD,
 };
 pub use taskbar::{
-    enforce_taskbar_hidden, enforce_taskbar_hidden_for_hwnd, find_real_explorer_tray_hwnd,
-    force_restore_taskbar, hide_taskbar, is_real_explorer_taskbar_hwnd, is_taskbar_hidden,
-    open_recycle_bin, open_start_menu, reset_primary_work_area, restore_taskbar, TaskbarGuard,
+    classify_end_session_message, emergency_restore_shell, enforce_taskbar_hidden,
+    enforce_taskbar_hidden_for_hwnd, find_real_explorer_tray_hwnd, force_restore_taskbar,
+    handle_end_session_window_msg, hide_taskbar, is_real_explorer_taskbar_hwnd, is_taskbar_hidden,
+    is_valid_monitor_work_area, open_recycle_bin, open_start_menu, reset_primary_work_area,
+    restore_taskbar, EndSessionAction, TaskbarGuard,
 };
 pub use tray_reader::{
     set_tray_maint_interval_ms, SystemTrayMirror, TrayAppIcon, TrayIconKey, TrayMouseEvent,
@@ -128,7 +133,7 @@ pub use updater_win::{
 };
 pub use watchdog::{
     cleanup_recovery_state_for_current_process, run_watchdog_loop,
-    spawn_watchdog_for_current_process,
+    spawn_watchdog_for_current_process, HiddenWindowRecovery,
 };
 pub use weather::{
     clear_weather_cache, fetch_weather_forecast, get_cached_weather, search_weather_locations,

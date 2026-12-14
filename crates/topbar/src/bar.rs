@@ -34,7 +34,8 @@ use glass_win_shell::{
     focus_and_send_shortcut, force_toggle_show_desktop, get_battery_status_full,
     get_cached_bluetooth_on, get_cached_network_state, get_external_foreground_hwnd,
     get_foreground_app_name, get_foreground_exe_stem, get_keyboard_layout_code,
-    get_master_mic_volume, get_master_volume, has_connected_bt_device_cached, hidden_tray_count,
+    get_master_mic_volume, get_master_volume, handle_end_session_window_msg,
+    has_connected_bt_device_cached, hidden_tray_count,
     hide_window_to_tray, is_foreground_fullscreen, is_light_color,
     is_monitor_fullscreen, list_audio_output_devices, list_recent_items, open_battery_settings,
     open_clipboard_history, open_emoji_picker, open_recent_item, open_snipping_tool,
@@ -68,9 +69,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ShowWindowAsync, CS_DBLCLKS, HMENU, HTCLIENT, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE,
     SM_CXSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
     SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WM_APP, WM_CAPTURECHANGED, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-    WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
+    WM_PAINT, WM_QUERYENDSESSION, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER,
+    WNDCLASSEXW, WS_EX_NOACTIVATE,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
@@ -5172,6 +5174,9 @@ unsafe extern "system" fn topbar_wnd_proc(
                 }
             }
             LRESULT(0)
+        }
+        WM_QUERYENDSESSION | WM_ENDSESSION => {
+            LRESULT(handle_end_session_window_msg(msg, wparam.0).unwrap_or(0))
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }

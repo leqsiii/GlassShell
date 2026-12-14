@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
@@ -11,9 +11,10 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetClassNameW, GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId,
-    IsWindowVisible, PostMessageW, ShowWindow, ShowWindowAsync, SystemParametersInfoW,
-    SC_TASKLIST, SM_CXSCREEN, SM_CYSCREEN, SPIF_SENDCHANGE, SPI_GETWORKAREA, SPI_SETWORKAREA,
-    SW_HIDE, SW_SHOW, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_SYSCOMMAND,
+    IsWindow, IsWindowVisible, PostMessageW, PostQuitMessage, ShowWindow, ShowWindowAsync,
+    SystemParametersInfoW, SC_TASKLIST, SM_CXSCREEN, SM_CYSCREEN, SPIF_SENDCHANGE, SPI_GETWORKAREA,
+    SPI_SETWORKAREA, SW_HIDE, SW_SHOWNA, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    WM_ENDSESSION, WM_QUERYENDSESSION, WM_SYSCOMMAND,
 };
 
 const NORMAL_ENFORCE_COOLDOWN_MS: u64 = 16;
@@ -23,10 +24,52 @@ const ENFORCE_BURST_THRESHOLD: u32 = 12;
 
 #[derive(Debug, Clone, Copy)]
 struct OriginalShellState {
-    work_area: RECT,
+    work_area: Option<RECT>,
     screen_w: i32,
     screen_h: i32,
     taskbar_was_visible: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskbarRestorePlan {
+    pub clear_window_rgn: bool,
+    pub show_window: bool,
+}
+
+/// Always clears the empty window region and shows Explorer taskbars, even if the taskbar
+/// was already left hidden on startup (e.g. after a prior abnormal termination).
+pub fn compute_taskbar_restore_plan(_was_visible_at_start: Option<bool>) -> TaskbarRestorePlan {
+    TaskbarRestorePlan {
+        clear_window_rgn: true,
+        show_window: true,
+    }
+}
+
+/// Only trust the startup primary WorkArea snapshot when the taskbar was visible and unclipped.
+pub fn should_capture_original_work_area(taskbar_was_visible: bool, has_empty_rgn: bool) -> bool {
+    taskbar_was_visible && !has_empty_rgn
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndSessionAction {
+    AllowShutdown,
+    RestoreAndQuit,
+    IgnoreCancelled,
+    NotEndSession,
+}
+
+pub fn classify_end_session_message(msg: u32, wparam: usize) -> EndSessionAction {
+    if msg == WM_QUERYENDSESSION {
+        EndSessionAction::AllowShutdown
+    } else if msg == WM_ENDSESSION {
+        if wparam != 0 {
+            EndSessionAction::RestoreAndQuit
+        } else {
+            EndSessionAction::IgnoreCancelled
+        }
+    } else {
+        EndSessionAction::NotEndSession
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -74,9 +117,18 @@ impl EnforceThrottleState {
 }
 
 static TASKBAR_HIDDEN: AtomicBool = AtomicBool::new(false);
+static SESSION_END_RESTORED: AtomicBool = AtomicBool::new(false);
 static CACHED_PRIMARY_TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
 static ORIGINAL_SHELL_STATE: OnceLock<Mutex<Option<OriginalShellState>>> = OnceLock::new();
 static ENFORCE_THROTTLE: OnceLock<Mutex<EnforceThrottleState>> = OnceLock::new();
+
+fn lock_recover_try<T>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    match m.try_lock() {
+        Ok(g) => Some(g),
+        Err(TryLockError::Poisoned(p)) => Some(p.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
+}
 
 fn shell_state_store() -> &'static Mutex<Option<OriginalShellState>> {
     ORIGINAL_SHELL_STATE.get_or_init(|| Mutex::new(None))
@@ -87,7 +139,7 @@ fn enforce_throttle_store() -> &'static Mutex<EnforceThrottleState> {
 }
 
 fn reset_enforce_throttle() {
-    if let Ok(mut guard) = enforce_throttle_store().lock() {
+    if let Some(mut guard) = lock_recover_try(enforce_throttle_store()) {
         guard.reset();
     }
 }
@@ -120,29 +172,49 @@ fn capture_original_shell_state(tray_hwnd: HWND) {
             let screen_w = GetSystemMetrics(SM_CXSCREEN);
             let screen_h = GetSystemMetrics(SM_CYSCREEN);
             let taskbar_was_visible = IsWindowVisible(tray_hwnd).as_bool();
+            let empty_rgn = has_empty_window_rgn(tray_hwnd);
+            let captured_work =
+                should_capture_original_work_area(taskbar_was_visible, empty_rgn)
+                    .then_some(work_area);
             *guard = Some(OriginalShellState {
-                work_area,
+                work_area: captured_work,
                 screen_w,
                 screen_h,
                 taskbar_was_visible,
             });
-            crate::watchdog::update_recovery_shell_state(
-                [work_area.left, work_area.top, work_area.right, work_area.bottom],
-                [screen_w, screen_h],
-                taskbar_was_visible,
-            );
+            if let Some(wa) = captured_work {
+                crate::watchdog::update_recovery_shell_state(
+                    [wa.left, wa.top, wa.right, wa.bottom],
+                    [screen_w, screen_h],
+                    taskbar_was_visible,
+                );
+            }
         }
     }
 }
 
-/// Validates a work area rectangle against current screen dimensions.
+/// Validates a work area rectangle against an arbitrary monitor's virtual-screen bounds
+/// (supporting negative coordinates on monitors left of or above the primary display).
+pub fn is_valid_monitor_work_area(work: RECT, monitor: RECT) -> bool {
+    work.left >= monitor.left
+        && work.top >= monitor.top
+        && work.right <= monitor.right
+        && work.bottom <= monitor.bottom
+        && (work.right - work.left) >= 200
+        && (work.bottom - work.top) >= 120
+}
+
+/// Validates a work area rectangle against primary screen dimensions.
 pub fn is_valid_work_area(rect: RECT, screen_w: i32, screen_h: i32) -> bool {
-    rect.left >= 0
-        && rect.top >= 0
-        && rect.right <= screen_w
-        && rect.bottom <= screen_h
-        && (rect.right - rect.left) >= 200
-        && (rect.bottom - rect.top) >= 120
+    is_valid_monitor_work_area(
+        rect,
+        RECT {
+            left: 0,
+            top: 0,
+            right: screen_w,
+            bottom: screen_h,
+        },
+    )
 }
 
 /// Checks whether a UTF-16 class name slice matches Explorer's primary or secondary taskbar.
@@ -169,15 +241,12 @@ pub fn is_taskbar_hidden() -> bool {
 /// Finds Windows Explorer's real `Shell_TrayWnd`, skipping any in-process proxy window
 /// created by GlassShell's native system tray host.
 pub fn find_real_explorer_tray_hwnd() -> Option<HWND> {
-    let my_pid = std::process::id();
     unsafe {
         let mut prev = HWND::default();
         loop {
             match FindWindowExW(HWND::default(), prev, w!("Shell_TrayWnd"), PCWSTR::null()) {
                 Ok(hwnd) if !hwnd.0.is_null() => {
-                    let mut pid = 0u32;
-                    GetWindowThreadProcessId(hwnd, Some(&mut pid));
-                    if pid != 0 && pid != my_pid {
+                    if is_real_explorer_taskbar_hwnd(hwnd) {
                         CACHED_PRIMARY_TRAY_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
                         return Some(hwnd);
                     }
@@ -192,7 +261,7 @@ pub fn find_real_explorer_tray_hwnd() -> Option<HWND> {
 /// Returns true if `hwnd` belongs to Explorer's real `Shell_TrayWnd` or `Shell_SecondaryTrayWnd`
 /// (and never GlassShell's own in-process proxy `Shell_TrayWnd`).
 pub fn is_real_explorer_taskbar_hwnd(hwnd: HWND) -> bool {
-    if hwnd.0.is_null() {
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
         return false;
     }
     let mut buf = [0u16; 32];
@@ -220,7 +289,6 @@ fn for_each_real_explorer_taskbar_hwnd(mut f: impl FnMut(HWND)) {
     if let Some(hwnd) = find_real_explorer_tray_hwnd() {
         f(hwnd);
     }
-    let my_pid = std::process::id();
     unsafe {
         let mut sec = HWND::default();
         loop {
@@ -231,9 +299,7 @@ fn for_each_real_explorer_taskbar_hwnd(mut f: impl FnMut(HWND)) {
                 PCWSTR::null(),
             ) {
                 Ok(hwnd) if !hwnd.0.is_null() => {
-                    let mut pid = 0u32;
-                    GetWindowThreadProcessId(hwnd, Some(&mut pid));
-                    if pid != 0 && pid != my_pid {
+                    if is_real_explorer_taskbar_hwnd(hwnd) {
                         f(hwnd);
                     }
                     sec = hwnd;
@@ -363,22 +429,62 @@ pub fn restore_taskbar() {
 }
 
 /// Unconditionally restores primary and secondary Windows taskbars.
-/// Used by the external crash/Task Manager watchdog and clean uninstaller.
+/// Used by the external crash/Task Manager watchdog, panic hook, session-end handler,
+/// and clean uninstaller. Never suppresses restoration even if `taskbar_was_visible` was false.
 pub fn force_restore_taskbar() {
     TASKBAR_HIDDEN.store(false, Ordering::SeqCst);
     CACHED_PRIMARY_TRAY_HWND.store(0, Ordering::Relaxed);
     reset_enforce_throttle();
-    let was_visible = shell_state_store()
-        .lock()
-        .ok()
-        .and_then(|g| g.map(|s| s.taskbar_was_visible))
-        .unwrap_or(true);
-    for_each_real_explorer_taskbar_hwnd(|hwnd| unsafe {
-        let _ = SetWindowRgn(hwnd, HRGN::default(), true);
-        if was_visible {
-            let _ = ShowWindow(hwnd, SW_SHOW);
+    let was_visible = lock_recover_try(shell_state_store())
+        .and_then(|g| g.map(|s| s.taskbar_was_visible));
+    let plan = compute_taskbar_restore_plan(was_visible);
+    for_each_real_explorer_taskbar_hwnd(|hwnd| {
+        if !is_real_explorer_taskbar_hwnd(hwnd) {
+            return;
+        }
+        unsafe {
+            if plan.clear_window_rgn {
+                let _ = SetWindowRgn(hwnd, HRGN::default(), true);
+            }
+            if plan.show_window {
+                let _ = ShowWindow(hwnd, SW_SHOWNA);
+            }
         }
     });
+}
+
+/// Restores all hidden tray windows, Windows taskbars, and all monitor WorkAreas,
+/// isolating each step in its own `catch_unwind` so a panic in one step never blocks the others.
+pub fn emergency_restore_shell() {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::windows_tracker::restore_all_hidden_tray_windows();
+    }));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        force_restore_taskbar();
+    }));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::appbar::restore_all_monitor_work_areas();
+    }));
+}
+
+/// Handles `WM_QUERYENDSESSION` and `WM_ENDSESSION` on top-level windows.
+/// Restores hidden windows, taskbar, and all monitor WorkAreas immediately (at most once)
+/// and posts `WM_QUIT` when the Windows session is ending.
+pub fn handle_end_session_window_msg(msg: u32, wparam: usize) -> Option<isize> {
+    match classify_end_session_message(msg, wparam) {
+        EndSessionAction::AllowShutdown => Some(1),
+        EndSessionAction::RestoreAndQuit => {
+            if !SESSION_END_RESTORED.swap(true, Ordering::SeqCst) {
+                emergency_restore_shell();
+            }
+            unsafe {
+                PostQuitMessage(0);
+            }
+            Some(0)
+        }
+        EndSessionAction::IgnoreCancelled => Some(0),
+        EndSessionAction::NotEndSession => None,
+    }
 }
 
 /// Resets the primary monitor's desktop work area so maximized windows never remain shifted
@@ -389,19 +495,20 @@ pub fn reset_primary_work_area() {
         let screen_w = GetSystemMetrics(SM_CXSCREEN);
         let screen_h = GetSystemMetrics(SM_CYSCREEN);
 
-        if let Some(orig) = shell_state_store().lock().ok().and_then(|mut g| g.take()) {
-            if orig.screen_w == screen_w
-                && orig.screen_h == screen_h
-                && is_valid_work_area(orig.work_area, screen_w, screen_h)
-            {
-                let mut rect = orig.work_area;
-                let _ = SystemParametersInfoW(
-                    SPI_SETWORKAREA,
-                    0,
-                    Some(&mut rect as *mut _ as *mut _),
-                    SPIF_SENDCHANGE,
-                );
-                return;
+        if let Some(orig) = lock_recover_try(shell_state_store()).and_then(|mut g| g.take()) {
+            if let Some(mut rect) = orig.work_area {
+                if orig.screen_w == screen_w
+                    && orig.screen_h == screen_h
+                    && is_valid_work_area(rect, screen_w, screen_h)
+                {
+                    let _ = SystemParametersInfoW(
+                        SPI_SETWORKAREA,
+                        0,
+                        Some(&mut rect as *mut _ as *mut _),
+                        SPIF_SENDCHANGE,
+                    );
+                    return;
+                }
             }
         }
 
@@ -537,5 +644,82 @@ mod tests {
         assert!(throttle.allow(2050));
         assert!(!throttle.allow(2055));
         assert!(throttle.allow(2070));
+    }
+
+    #[test]
+    fn restore_plan_always_clears_rgn_and_shows_even_when_started_hidden() {
+        let started_hidden = compute_taskbar_restore_plan(Some(false));
+        let started_visible = compute_taskbar_restore_plan(Some(true));
+        let unknown = compute_taskbar_restore_plan(None);
+
+        for plan in [started_hidden, started_visible, unknown] {
+            assert!(plan.clear_window_rgn);
+            assert!(plan.show_window);
+        }
+    }
+
+    #[test]
+    fn captures_original_work_area_only_when_taskbar_intact() {
+        assert!(should_capture_original_work_area(true, false));
+        assert!(!should_capture_original_work_area(false, false));
+        assert!(!should_capture_original_work_area(true, true));
+        assert!(!should_capture_original_work_area(false, true));
+    }
+
+    #[test]
+    fn validates_monitor_work_area_including_negative_coordinates() {
+        let left_monitor = RECT {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1080,
+        };
+        assert!(is_valid_monitor_work_area(
+            RECT {
+                left: -1920,
+                top: 0,
+                right: 0,
+                bottom: 1032,
+            },
+            left_monitor
+        ));
+        assert!(!is_valid_monitor_work_area(
+            RECT {
+                left: -2000,
+                top: 0,
+                right: 0,
+                bottom: 1032,
+            },
+            left_monitor
+        ));
+        assert!(!is_valid_monitor_work_area(
+            RECT {
+                left: -1920,
+                top: 0,
+                right: -1800,
+                bottom: 100,
+            },
+            left_monitor
+        ));
+    }
+
+    #[test]
+    fn classifies_end_session_messages_accurately() {
+        assert_eq!(
+            classify_end_session_message(WM_QUERYENDSESSION, 0),
+            EndSessionAction::AllowShutdown
+        );
+        assert_eq!(
+            classify_end_session_message(WM_ENDSESSION, 1),
+            EndSessionAction::RestoreAndQuit
+        );
+        assert_eq!(
+            classify_end_session_message(WM_ENDSESSION, 0),
+            EndSessionAction::IgnoreCancelled
+        );
+        assert_eq!(
+            classify_end_session_message(WM_SYSCOMMAND, 0),
+            EndSessionAction::NotEndSession
+        );
     }
 }

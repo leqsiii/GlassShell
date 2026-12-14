@@ -1,0 +1,34 @@
+# Build & Packaging Artifacts
+/target/
+/dist/
+**/*.rs.bk
+*.pdb
+*.exe
+*.dll
+
+# Portable Runtime Data & Updates (never commit user data or logs)
+/Data/
+/Updates/
+portable.mode
+*.log
+*.log.*
+*.bak
+*.bak.toml
+*.tmp
+*.zip.part
+
+# Environment & Secrets (never commit credentials or signing keys)
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.snk
+*.key
+*.pem
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini

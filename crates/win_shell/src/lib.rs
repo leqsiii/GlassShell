@@ -1,0 +1,156 @@
+pub mod appbar;
+pub mod apps_index;
+pub mod audio_mixer;
+pub mod bluetooth;
+pub mod com_guard;
+pub mod global_menu;
+pub mod icons;
+pub mod media_session;
+pub mod microphone;
+pub mod providers;
+pub mod shortcut;
+pub mod system_info;
+pub mod system_ops;
+pub mod taskbar;
+pub mod tray_reader;
+pub mod updater_win;
+pub mod watchdog;
+pub mod weather;
+pub mod window_capture;
+pub mod windows_tracker;
+
+pub use appbar::{enumerate_monitors, MonitorDescriptor, TopAppBarGuard};
+pub use apps_index::{
+    get_cached_installed_apps, get_cached_installed_apps_with_rev, is_apps_scan_in_progress,
+    is_installed_apps_cache_fresh, prewarm_installed_apps_async, request_apps_scan_notify,
+    scan_installed_apps, scan_installed_apps_bg, InstalledApp,
+};
+pub use audio_mixer::{
+    find_audio_session_for_media_source, list_app_audio_sessions, list_spatial_audio_options,
+    pretty_app_audio_name, resolve_media_source_audio, set_app_audio_mute, set_app_audio_volume,
+    set_default_audio_input_device, set_default_audio_output_device, set_spatial_audio_format,
+    AppAudioSession, SpatialAudioOption,
+};
+pub use bluetooth::{
+    classify_bt_cod, format_bt_mac_hex, get_cached_bt_devices, has_connected_bt_device_cached,
+    list_bluetooth_devices, request_bluetooth_device_connect, BtConnectionState, BtDeviceInfo,
+    BtDeviceType,
+};
+pub use com_guard::{classify_coinit_hr, ComApartmentGuard};
+pub use global_menu::{GlobalMenuItem, GlobalMenuService};
+pub use icons::{
+    downscale_premul_bgra, extract_icon_for_app, extract_icon_from_hicon, extract_icon_from_hwnd,
+    extract_icon_from_path, extract_recycle_bin_icon,
+};
+pub use media_session::{
+    control_media_session, control_media_session_async, focus_media_source_window,
+    media_memory_limits, query_all_media_sessions_with_artwork, query_primary_media_with_artwork,
+    seek_media_session, set_media_memory_limits, MediaControlCmd, MediaRepeatMode,
+    MediaSessionItem, MediaSessionService, MediaThumbnail, MediaTrackInfo,
+};
+pub use microphone::{
+    is_camera_in_use, ActiveMicApp, MicrophoneActivityProvider, MicrophoneActivityService,
+    MicrophoneUsageState,
+};
+pub use providers::{
+    AudioProvider, BatteryProvider, BluetoothProvider, MediaProvider, MicrophoneProvider,
+    NotificationProvider, PowerProvider, WifiProvider, Win32AudioProvider, Win32BatteryProvider,
+    Win32BluetoothProvider, Win32MediaProvider, Win32MicrophoneProvider, Win32NotificationProvider,
+    Win32PowerProvider, Win32WifiProvider,
+};
+pub use shortcut::{resolve_dropped_path, ResolvedDropItem};
+pub use system_info::{
+    activate_keyboard_layout, build_wpa_profile_xml, connect_wifi_network,
+    connect_wifi_with_password, decode_cached_network_flags, detect_os_lang,
+    disconnect_wifi_network, forget_wifi_network, get_cached_bluetooth_on,
+    get_cached_network_state, get_cached_wifi_connected_and_on, get_mobile_hotspot_state,
+    get_network_summary_no_location, get_wifi_status, is_light_color, is_wifi_cache_initialized,
+    list_audio_input_devices, list_audio_output_devices, list_installed_keyboard_layouts,
+    query_airplane_mode_effective, query_bluetooth_radio_state, sample_window_top_color,
+    scan_wifi_and_wait, set_airplane_mode_enabled, set_all_radios_enabled,
+    set_bluetooth_radio_enabled, set_mobile_hotspot_enabled, set_wifi_radio_enabled,
+    trigger_wifi_scan, zeroize_string, AudioOutputDevice, KeyboardLayoutEntry,
+    NetworkSummaryNoLocation, WifiConnectError, WifiNetwork, WifiStatus,
+};
+pub use system_ops::{
+    apply_battery_recommendation, clean_uninstall, copy_text_to_clipboard,
+    detect_hardware_capabilities, empty_recycle_bin, evaluate_battery_recommendations,
+    execute_hibernate, execute_sign_out, focus_and_send_shortcut, generate_and_open_battery_report,
+    get_active_power_mode, get_battery_details, get_battery_hardware_info,
+    get_battery_health_percent, get_battery_info, get_battery_status_full,
+    get_current_display_info, get_display_topology, get_keyboard_layout_code,
+    get_master_mic_volume, get_master_volume, get_night_light_strength, get_primary_hdr_state,
+    get_system_specs, get_windows_build_number, is_airplane_mode_enabled, is_autostart_enabled,
+    is_awake_enabled, is_color_filters_enabled, is_energy_saver_effective, is_focus_dnd_active,
+    is_focus_dnd_supported, is_hibernate_supported, is_high_contrast_enabled,
+    is_live_captions_running, is_magnifier_running, is_narrator_running, is_night_light_enabled,
+    is_night_light_supported, is_os_reduced_motion_enabled, is_osk_running,
+    is_owned_autostart_value, is_user_notification_listener_available,
+    is_windows_dark_theme_enabled, launch_app_as_admin, launch_magnifier, list_power_plans,
+    list_recent_items, localized_month_name, media_next, media_play_pause, media_prev,
+    night_light_kelvin_to_strength, night_light_strength_to_kelvin, normalize_refresh_rates,
+    open_accessibility_settings, open_airplane_mode_settings, open_battery_saver_settings,
+    open_battery_settings, open_camera_app, open_camera_settings, open_captions_settings,
+    open_clipboard_history, open_color_filters_settings, open_emoji_picker, open_file_location,
+    open_folder_in_explorer, open_focus_assist, open_hdr_settings, open_high_contrast_settings,
+    open_hotspot_settings, open_keyboard_settings, open_location_privacy_settings,
+    open_narrator_settings, open_night_light, open_notifications_settings, open_osk,
+    open_projection, open_recent_item, open_snipping_tool, open_url_in_browser, open_user_folder,
+    open_windows_notification_center, perform_safe_cleanup, perform_safe_cleanup_with_paths,
+    pick_export_config_path, pick_export_zip_path, pick_import_backup_path,
+    pick_import_config_path, pwsh_51_exe, remove_all_registry_entries, send_ctrl_shift_vk,
+    send_ctrl_vk, set_active_power_plan, set_autostart, set_awake_enabled,
+    set_battery_saver_threshold, set_display_refresh_rate, set_display_topology,
+    set_focus_dnd_active, set_master_mic_volume, set_master_volume, set_night_light_enabled,
+    set_night_light_strength, set_night_light_strength_live, set_power_mode,
+    set_primary_hdr_enabled, set_screen_timeout_dc_minutes, set_sleep_timeout_dc_minutes,
+    set_windows_dark_theme_enabled, shutdown_audio_thread_locals, snap_window_left,
+    snap_window_right, switch_keyboard_layout, sys32_exe, toggle_color_filters,
+    toggle_energy_saver, toggle_high_contrast, toggle_live_captions, toggle_magnifier,
+    toggle_master_mic_mute, toggle_master_mute, toggle_narrator, toggle_night_light, toggle_osk,
+    BatteryDetails, BatteryHardwareInfo, BatteryRecommendation, CleanupOptions, CleanupReport,
+    DisplayModeInfo, DisplayTopology, HardwareProfile, LocalDateTime, PowerMode, PowerPlanEntry,
+    RecentItem, SystemSpecs, UninstallReport, WinXAction, MIN_SUPPORTED_WINDOWS_BUILD,
+};
+pub use taskbar::{
+    enforce_taskbar_hidden, enforce_taskbar_hidden_for_hwnd, find_real_explorer_tray_hwnd,
+    force_restore_taskbar, hide_taskbar, is_real_explorer_taskbar_hwnd, is_taskbar_hidden,
+    open_recycle_bin, open_start_menu, reset_primary_work_area, restore_taskbar, TaskbarGuard,
+};
+pub use tray_reader::{
+    set_tray_maint_interval_ms, SystemTrayMirror, TrayAppIcon, TrayIconKey, TrayMouseEvent,
+};
+pub use updater_win::{
+    apply_staged_update_cli, apply_staged_update_cli_with_options, check_for_updates_sync,
+    extract_zip_to_dir, launch_staged_updater, sha256_bytes, sha256_file, sha256_raw,
+    stage_portable_update, verify_ecdsa_p256_signature, verify_release_manifest_signature,
+    StagedUpdate,
+};
+pub use watchdog::{
+    cleanup_recovery_state_for_current_process, run_watchdog_loop,
+    spawn_watchdog_for_current_process,
+};
+pub use weather::{
+    clear_weather_cache, fetch_weather_forecast, get_cached_weather, search_weather_locations,
+    store_cached_weather, wmo_code_label, wmo_code_to_icon, WeatherDay, WeatherIconKind,
+    WeatherLocation, WeatherSnapshot,
+};
+pub use window_capture::{capture_window_snapshot, WindowSnapshot};
+pub use windows_tracker::{
+    activate_or_toggle_window, check_desktop_and_dock_overlap, close_window, enumerate_app_windows,
+    force_toggle_show_desktop, get_external_foreground_hwnd, get_foreground_app_name,
+    get_foreground_exe_stem, hidden_tray_count, hide_window_to_tray,
+    is_any_window_maximized_or_overlapping_dock, is_foreground_fullscreen, is_monitor_fullscreen,
+    is_on_desktop,
+    is_window_minimized, launch_app, list_hidden_tray_windows, open_paths_with_app,
+    restore_all_hidden_tray_windows, restore_and_focus_window, restore_window_from_tray,
+    HiddenTrayApp, WindowInfo,
+};
+
+/// Releases transient `glass_win_shell` in-memory caches on shutdown or aggressive memory trim.
+pub fn clear_win_shell_caches() {
+    system_info::clear_system_info_caches();
+    bluetooth::clear_bt_device_cache();
+    apps_index::clear_apps_index_waiters();
+    weather::clear_weather_cache();
+}

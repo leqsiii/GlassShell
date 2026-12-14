@@ -1,0 +1,1450 @@
+use crate::meta::{DEFAULT_REPO_NAME, DEFAULT_REPO_OWNER};
+use crate::paths::{
+    self, expand_portable_path, normalize_portable_path,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static UNINSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+
+pub const CONFIG_SCHEMA_VERSION: u32 = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum PerformanceProfile {
+    LowResource,
+    #[default]
+    Balanced,
+    HighQuality,
+}
+
+impl PerformanceProfile {
+    pub fn effective_blur(self, blur_enabled: bool, battery_saver: bool) -> bool {
+        if !blur_enabled || battery_saver {
+            return false;
+        }
+        !matches!(self, Self::LowResource)
+    }
+
+    pub fn telemetry_interval_ms(self) -> u32 {
+        match self {
+            Self::LowResource => 2000,
+            Self::Balanced => 1000,
+            Self::HighQuality => 500,
+        }
+    }
+
+    pub fn tray_maint_interval_ms(self) -> u32 {
+        match self {
+            Self::LowResource => 5000,
+            Self::Balanced => 3000,
+            Self::HighQuality => 2500,
+        }
+    }
+
+    pub fn max_icon_cache(self) -> usize {
+        match self {
+            Self::LowResource => 48,
+            Self::Balanced => 96,
+            Self::HighQuality => 160,
+        }
+    }
+
+    pub fn allow_live_previews(self, user_enabled: bool) -> bool {
+        if !user_enabled {
+            return false;
+        }
+        !matches!(self, Self::LowResource)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ThemeMode {
+    System,
+    #[default]
+    Dark,
+    Light,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum UiDensity {
+    Compact,
+    #[default]
+    Comfortable,
+    Spacious,
+}
+
+impl UiDensity {
+    pub fn row_scale(self) -> f32 {
+        match self {
+            Self::Compact => 0.88,
+            Self::Comfortable => 1.0,
+            Self::Spacious => 1.12,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum LogLevel {
+    Off,
+    Error,
+    #[default]
+    Warn,
+    Info,
+    Debug,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum UpdateChannel {
+    #[default]
+    Stable,
+    Beta,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MemoryBudget {
+    pub dock_icon_max_entries: usize,
+    pub dock_icon_max_bytes: usize,
+    pub launchpad_raw_icon_max_entries: usize,
+    pub launchpad_raw_icon_max_bytes: usize,
+    pub spotlight_icon_max_entries: usize,
+    pub icon_extract_px: u32,
+    pub tray_icon_px: u32,
+    pub media_artwork_max_px: u32,
+    pub media_max_cached_sessions: usize,
+    pub cache_ttl_secs: u64,
+    pub release_hidden_surfaces: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PerformanceConfig {
+    #[serde(default)]
+    pub profile: PerformanceProfile,
+    #[serde(default = "default_true")]
+    pub hardware_acceleration: bool,
+    #[serde(default = "default_true")]
+    pub pause_hidden_rendering: bool,
+    #[serde(default = "default_cache_limit_mb")]
+    pub cache_limit_mb: u32,
+}
+
+fn default_cache_limit_mb() -> u32 {
+    64
+}
+
+impl Default for PerformanceConfig {
+    fn default() -> Self {
+        Self {
+            profile: PerformanceProfile::Balanced,
+            hardware_acceleration: true,
+            pause_hidden_rendering: true,
+            cache_limit_mb: default_cache_limit_mb(),
+        }
+    }
+}
+
+impl PerformanceConfig {
+    pub fn memory_budget(&self) -> MemoryBudget {
+        let total_limit_bytes = (self.cache_limit_mb.clamp(8, 256) as usize) * 1024 * 1024;
+        let dock_bytes_cap = match self.profile {
+            PerformanceProfile::LowResource => 3 * 1024 * 1024,
+            PerformanceProfile::Balanced => 8 * 1024 * 1024,
+            PerformanceProfile::HighQuality => 16 * 1024 * 1024,
+        };
+        let lp_bytes_cap = match self.profile {
+            PerformanceProfile::LowResource => 2 * 1024 * 1024,
+            PerformanceProfile::Balanced => 4 * 1024 * 1024,
+            PerformanceProfile::HighQuality => 8 * 1024 * 1024,
+        };
+        let (lp_entries, spotlight_entries, icon_px, art_px, media_sessions, ttl_secs) =
+            match self.profile {
+                PerformanceProfile::LowResource => (40, 24, 96, 96, 2, 120),
+                PerformanceProfile::Balanced => (64, 40, 128, 128, 4, 300),
+                PerformanceProfile::HighQuality => (128, 64, 192, 160, 6, 600),
+            };
+        MemoryBudget {
+            dock_icon_max_entries: self.profile.max_icon_cache(),
+            dock_icon_max_bytes: dock_bytes_cap.min(total_limit_bytes / 4),
+            launchpad_raw_icon_max_entries: lp_entries,
+            launchpad_raw_icon_max_bytes: lp_bytes_cap.min(total_limit_bytes / 4),
+            spotlight_icon_max_entries: spotlight_entries,
+            icon_extract_px: icon_px,
+            tray_icon_px: 32,
+            media_artwork_max_px: art_px,
+            media_max_cached_sessions: media_sessions,
+            cache_ttl_secs: ttl_secs,
+            release_hidden_surfaces: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnimationConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub reduced_motion: bool,
+    #[serde(default = "default_true")]
+    pub respect_os_reduced_motion: bool,
+    #[serde(default = "default_anim_intensity")]
+    pub intensity: f32,
+}
+
+fn default_anim_intensity() -> f32 {
+    1.0
+}
+
+impl Default for AnimationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            reduced_motion: false,
+            respect_os_reduced_motion: true,
+            intensity: default_anim_intensity(),
+        }
+    }
+}
+
+impl AnimationConfig {
+    pub fn effective_enabled(&self, os_reduced_motion: bool) -> bool {
+        if !self.enabled || self.reduced_motion {
+            return false;
+        }
+        if self.respect_os_reduced_motion && os_reduced_motion {
+            return false;
+        }
+        true
+    }
+
+    pub fn effective_intensity(&self) -> f32 {
+        self.intensity.clamp(0.25, 1.5)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub update_notifications: bool,
+    #[serde(default)]
+    pub sounds_enabled: bool,
+    #[serde(default = "default_true")]
+    pub battery_alerts: bool,
+    #[serde(default = "default_true")]
+    pub media_toast: bool,
+}
+
+impl Default for NotificationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            update_notifications: true,
+            sounds_enabled: false,
+            battery_alerts: true,
+            media_toast: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrivacyConfig {
+    /// Telemetry is strictly opt-in and OFF by default; GlassShell collects zero hidden telemetry.
+    #[serde(default)]
+    pub telemetry_enabled: bool,
+    #[serde(default)]
+    pub log_level: LogLevel,
+    #[serde(default)]
+    pub diagnostic_mode: bool,
+}
+
+impl Default for PrivacyConfig {
+    fn default() -> Self {
+        Self {
+            telemetry_enabled: false,
+            log_level: LogLevel::Warn,
+            diagnostic_mode: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateConfig {
+    #[serde(default)]
+    pub channel: UpdateChannel,
+    #[serde(default = "default_true")]
+    pub auto_check: bool,
+    #[serde(default = "default_check_interval_hours")]
+    pub check_interval_hours: u32,
+    #[serde(default = "default_true")]
+    pub auto_backup_before_update: bool,
+    #[serde(default)]
+    pub skipped_version: String,
+    #[serde(default = "default_repo_owner")]
+    pub repo_owner: String,
+    #[serde(default = "default_repo_name")]
+    pub repo_name: String,
+    #[serde(default)]
+    pub custom_update_source_enabled: bool,
+    #[serde(default = "default_true")]
+    pub updates_enabled: bool,
+    #[serde(default)]
+    pub last_checked_unix: u64,
+}
+
+fn default_check_interval_hours() -> u32 {
+    24
+}
+fn default_repo_owner() -> String {
+    DEFAULT_REPO_OWNER.to_string()
+}
+fn default_repo_name() -> String {
+    DEFAULT_REPO_NAME.to_string()
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self {
+            channel: UpdateChannel::Stable,
+            auto_check: true,
+            check_interval_hours: default_check_interval_hours(),
+            auto_backup_before_update: true,
+            skipped_version: String::new(),
+            repo_owner: default_repo_owner(),
+            repo_name: default_repo_name(),
+            custom_update_source_enabled: false,
+            updates_enabled: true,
+            last_checked_unix: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupConfig {
+    #[serde(default = "default_true")]
+    pub auto_backup_before_update: bool,
+    #[serde(default = "default_max_backups")]
+    pub max_backups: usize,
+    #[serde(default)]
+    pub custom_backup_dir: String,
+}
+
+fn default_max_backups() -> usize {
+    10
+}
+
+impl Default for BackupConfig {
+    fn default() -> Self {
+        Self {
+            auto_backup_before_update: true,
+            max_backups: default_max_backups(),
+            custom_backup_dir: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppConfig {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub general: GeneralConfig,
+    #[serde(default)]
+    pub dock: DockConfig,
+    #[serde(default)]
+    pub topbar: TopBarConfig,
+    #[serde(default)]
+    pub theme: ThemeConfig,
+    #[serde(default)]
+    pub media: MediaConfig,
+    #[serde(default)]
+    pub battery: BatteryConfig,
+    #[serde(default)]
+    pub powertools: PowerToolsConfig,
+    #[serde(default)]
+    pub performance: PerformanceConfig,
+    #[serde(default)]
+    pub animations: AnimationConfig,
+    #[serde(default)]
+    pub notifications: NotificationConfig,
+    #[serde(default)]
+    pub privacy: PrivacyConfig,
+    #[serde(default)]
+    pub updates: UpdateConfig,
+    #[serde(default)]
+    pub backup: BackupConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatteryConfig {
+    #[serde(default = "default_true")]
+    pub show_percentage: bool,
+    #[serde(default = "default_true")]
+    pub colorize_icon: bool,
+    #[serde(default = "default_low_battery_alert_pct")]
+    pub low_battery_alert_pct: u8,
+    #[serde(default)]
+    pub reduce_effects_on_battery_saver: bool,
+}
+
+fn default_low_battery_alert_pct() -> u8 {
+    20
+}
+
+impl Default for BatteryConfig {
+    fn default() -> Self {
+        Self {
+            show_percentage: true,
+            colorize_icon: true,
+            low_battery_alert_pct: default_low_battery_alert_pct(),
+            reduce_effects_on_battery_saver: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MediaConfig {
+    #[serde(default = "default_true")]
+    pub show_track_toast: bool,
+    #[serde(default)]
+    pub show_in_topbar: bool,
+}
+
+impl Default for MediaConfig {
+    fn default() -> Self {
+        Self {
+            show_track_toast: true,
+            show_in_topbar: false,
+        }
+    }
+}
+
+/// Optional PowerToys-inspired native utilities. Every module is OFF by default (0% overhead until enabled).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PowerToolsConfig {
+    #[serde(default)]
+    pub always_on_top: bool,
+    #[serde(default)]
+    pub awake: bool,
+    #[serde(default)]
+    pub color_picker: bool,
+    #[serde(default)]
+    pub window_hopper: bool,
+    #[serde(default)]
+    pub plain_text_paste: bool,
+    #[serde(default)]
+    pub light_switch: bool,
+    #[serde(default = "default_day_hour")]
+    pub light_switch_day_hour: u8,
+    #[serde(default = "default_night_hour")]
+    pub light_switch_night_hour: u8,
+    #[serde(default)]
+    pub screen_ruler: bool,
+    #[serde(default)]
+    pub fancy_zones: bool,
+    #[serde(default)]
+    pub power_display: bool,
+    #[serde(default)]
+    pub grab_and_move: bool,
+}
+
+fn default_day_hour() -> u8 {
+    7
+}
+fn default_night_hour() -> u8 {
+    19
+}
+
+impl Default for PowerToolsConfig {
+    fn default() -> Self {
+        Self {
+            always_on_top: false,
+            awake: false,
+            color_picker: false,
+            window_hopper: false,
+            plain_text_paste: false,
+            light_switch: false,
+            light_switch_day_hour: default_day_hour(),
+            light_switch_night_hour: default_night_hour(),
+            screen_ruler: false,
+            fancy_zones: false,
+            power_display: false,
+            grab_and_move: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GeneralConfig {
+    #[serde(default = "default_lang_auto")]
+    pub language: String,
+    #[serde(default)]
+    pub autostart: bool,
+    #[serde(default = "default_true")]
+    pub enable_watchdog: bool,
+    #[serde(default = "default_true")]
+    pub auto_hide_fullscreen: bool,
+    #[serde(default = "default_true")]
+    pub spotlight_enabled: bool,
+    #[serde(default = "default_true")]
+    pub launchpad_enabled: bool,
+    #[serde(default)]
+    pub confirm_destructive_actions: bool,
+    #[serde(default)]
+    pub launchpad_pinned_apps: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DockConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_icon_size")]
+    pub icon_size: f32,
+    #[serde(default = "default_max_icon_size")]
+    pub max_icon_size: f32,
+    #[serde(default = "default_magnification_range")]
+    pub magnification_range: f32,
+    #[serde(default = "default_icon_spacing")]
+    pub icon_spacing: f32,
+    #[serde(default = "default_padding_x")]
+    pub padding_x: f32,
+    #[serde(default = "default_padding_y")]
+    pub padding_y: f32,
+    #[serde(default = "default_bottom_margin")]
+    pub bottom_margin: f32,
+    #[serde(default = "default_corner_radius")]
+    pub corner_radius: f32,
+    #[serde(default = "default_true")]
+    pub hide_windows_taskbar: bool,
+    #[serde(default = "default_true")]
+    pub auto_hide_fullscreen: bool,
+    #[serde(default = "default_true")]
+    pub auto_hide_maximized: bool,
+    #[serde(default = "default_true")]
+    pub auto_hide: bool,
+    #[serde(default = "default_true")]
+    pub always_show_on_desktop: bool,
+    #[serde(default = "default_slide_speed")]
+    pub slide_speed: f32,
+    #[serde(default = "default_auto_hide_delay_ms")]
+    pub auto_hide_delay_ms: u32,
+    #[serde(default = "default_reveal_delay_ms")]
+    pub reveal_delay_ms: u32,
+    #[serde(default = "default_true")]
+    pub show_start_button: bool,
+    #[serde(default = "default_true")]
+    pub show_launchpad_button: bool,
+    #[serde(default = "default_true")]
+    pub show_search_button: bool,
+    #[serde(default)]
+    pub show_right_section: bool,
+    #[serde(default)]
+    pub show_calendar_tile: bool,
+    #[serde(default)]
+    pub show_recycle_bin: bool,
+    #[serde(default = "default_true")]
+    pub show_running_indicators: bool,
+    #[serde(default = "default_true")]
+    pub show_tooltips: bool,
+    #[serde(default = "default_true")]
+    pub show_window_previews: bool,
+    #[serde(default = "default_preview_card_size")]
+    pub preview_card_size: f32,
+    #[serde(default)]
+    pub preview_compact_mode: bool,
+    #[serde(default = "default_preview_max_visible")]
+    pub preview_max_visible: usize,
+    #[serde(default = "default_preview_show_delay_ms")]
+    pub preview_show_delay_ms: u32,
+    #[serde(default = "default_preview_hide_delay_ms")]
+    pub preview_hide_delay_ms: u32,
+    #[serde(default = "default_true")]
+    pub preview_media_controls: bool,
+    #[serde(default)]
+    pub show_minimized_windows: bool,
+    #[serde(default = "default_pinned_apps")]
+    pub pinned_apps: Vec<PinnedApp>,
+}
+
+/// Optional Weather widget settings (strictly opt-in, OFF by default, zero geolocation).
+/// Uses the free Open-Meteo international weather & geocoding API for a user-chosen city/village.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct WeatherConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub city_name: String,
+    #[serde(default)]
+    pub city_subtitle: String,
+    #[serde(default)]
+    pub latitude: f64,
+    #[serde(default)]
+    pub longitude: f64,
+    #[serde(default)]
+    pub has_coords: bool,
+    #[serde(default)]
+    pub use_fahrenheit: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TopBarConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_topbar_height")]
+    pub height: f32,
+    #[serde(default = "default_true")]
+    pub reserve_work_area: bool,
+    #[serde(default = "default_true")]
+    pub adaptive_color: bool,
+    #[serde(default = "default_true")]
+    pub adaptive_disable_glass: bool,
+    #[serde(default = "default_true")]
+    pub show_global_menu: bool,
+    #[serde(default = "default_true")]
+    pub show_system_tray: bool,
+    #[serde(default = "default_true")]
+    pub show_display_icon: bool,
+    #[serde(default = "default_true")]
+    pub show_bluetooth: bool,
+    #[serde(default = "default_true")]
+    pub show_microphone: bool,
+    #[serde(default = "default_true")]
+    pub show_battery: bool,
+    #[serde(default = "default_true")]
+    pub show_volume: bool,
+    #[serde(default = "default_true")]
+    pub show_keyboard_layout: bool,
+    #[serde(default = "default_true")]
+    pub show_search_button: bool,
+    #[serde(default = "default_true")]
+    pub show_control_center: bool,
+    #[serde(default = "default_true")]
+    pub show_clock: bool,
+    #[serde(default)]
+    pub clock_centered: bool,
+    #[serde(default = "default_true")]
+    pub show_desktop_strip: bool,
+    #[serde(default = "default_clock_format")]
+    pub clock_format: String,
+    #[serde(default = "default_true")]
+    pub clock_24h: bool,
+    #[serde(default)]
+    pub clock_show_seconds: bool,
+    #[serde(default = "default_true")]
+    pub clock_show_date: bool,
+    #[serde(default)]
+    pub tray_pin_overrides: HashMap<String, bool>,
+    #[serde(default)]
+    pub weather: WeatherConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PinnedApp {
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub args: String,
+    #[serde(default)]
+    pub icon_path: Option<String>,
+}
+
+impl PinnedApp {
+    pub const SEPARATOR_PATH: &'static str = "__glass_separator__";
+
+    pub fn separator() -> Self {
+        Self {
+            name: String::new(),
+            path: Self::SEPARATOR_PATH.to_string(),
+            args: String::new(),
+            icon_path: None,
+        }
+    }
+
+    pub fn is_separator(&self) -> bool {
+        self.path == Self::SEPARATOR_PATH
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThemeConfig {
+    #[serde(default = "default_true")]
+    pub dark_mode: bool,
+    #[serde(default)]
+    pub mode: Option<ThemeMode>,
+    #[serde(default = "default_glass_opacity")]
+    pub glass_opacity: f32,
+    #[serde(default = "default_border_opacity")]
+    pub border_opacity: f32,
+    #[serde(default = "default_true")]
+    pub blur_enabled: bool,
+    #[serde(default = "default_accent_color")]
+    pub accent_color: [f32; 4],
+    #[serde(default)]
+    pub ui_density: UiDensity,
+    #[serde(default = "default_text_scale")]
+    pub text_scale: f32,
+}
+
+impl ThemeConfig {
+    pub fn resolved_mode(&self) -> ThemeMode {
+        self.mode.unwrap_or(if self.dark_mode {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        })
+    }
+
+    pub fn set_mode(&mut self, mode: ThemeMode, os_dark: bool) {
+        self.mode = Some(mode);
+        self.dark_mode = match mode {
+            ThemeMode::Dark => true,
+            ThemeMode::Light => false,
+            ThemeMode::System => os_dark,
+        };
+    }
+
+    pub fn sync_system_dark_mode(&mut self, os_dark: bool) -> bool {
+        if self.resolved_mode() == ThemeMode::System && self.dark_mode != os_dark {
+            self.dark_mode = os_dark;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn default_schema_version() -> u32 {
+    CONFIG_SCHEMA_VERSION
+}
+fn default_lang_auto() -> String {
+    "auto".to_string()
+}
+fn default_true() -> bool {
+    true
+}
+fn default_icon_size() -> f32 {
+    54.0
+}
+fn default_max_icon_size() -> f32 {
+    90.0
+}
+fn default_magnification_range() -> f32 {
+    170.0
+}
+fn default_icon_spacing() -> f32 {
+    8.0
+}
+fn default_padding_x() -> f32 {
+    14.0
+}
+fn default_padding_y() -> f32 {
+    8.0
+}
+fn default_bottom_margin() -> f32 {
+    8.0
+}
+fn default_corner_radius() -> f32 {
+    24.0
+}
+fn default_preview_card_size() -> f32 {
+    230.0
+}
+fn default_preview_max_visible() -> usize {
+    5
+}
+fn default_slide_speed() -> f32 {
+    1.0
+}
+fn default_auto_hide_delay_ms() -> u32 {
+    260
+}
+fn default_reveal_delay_ms() -> u32 {
+    40
+}
+fn default_preview_show_delay_ms() -> u32 {
+    350
+}
+fn default_preview_hide_delay_ms() -> u32 {
+    260
+}
+fn default_topbar_height() -> f32 {
+    28.0
+}
+fn default_clock_format() -> String {
+    "%b %d %a %H:%M".to_string()
+}
+fn default_glass_opacity() -> f32 {
+    0.56
+}
+fn default_border_opacity() -> f32 {
+    0.26
+}
+fn default_accent_color() -> [f32; 4] {
+    [0.04, 0.52, 1.0, 1.0]
+}
+fn default_text_scale() -> f32 {
+    1.0
+}
+
+fn default_pinned_apps() -> Vec<PinnedApp> {
+    let win_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".to_string());
+    let pf86 = std::env::var("ProgramFiles(x86)")
+        .unwrap_or_else(|_| r"C:\Program Files (x86)".to_string());
+
+    let candidates = [
+        ("File Explorer", format!(r"{win_root}\explorer.exe"), ""),
+        (
+            "Microsoft Edge",
+            format!(r"{pf86}\Microsoft\Edge\Application\msedge.exe"),
+            "",
+        ),
+        (
+            "Chrome",
+            format!(r"{pf}\Google\Chrome\Application\chrome.exe"),
+            "",
+        ),
+        ("Steam", format!(r"{pf86}\Steam\steam.exe"), ""),
+        ("Notepad", format!(r"{win_root}\System32\notepad.exe"), ""),
+        (
+            "PowerShell",
+            format!(r"{win_root}\System32\WindowsPowerShell\v1.0\powershell.exe"),
+            "",
+        ),
+    ];
+
+    candidates
+        .into_iter()
+        .filter(|(_, p, _)| Path::new(p).exists())
+        .map(|(name, path, args)| PinnedApp {
+            name: name.to_string(),
+            path,
+            args: args.to_string(),
+            icon_path: None,
+        })
+        .collect()
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self {
+            language: default_lang_auto(),
+            autostart: false,
+            enable_watchdog: true,
+            auto_hide_fullscreen: true,
+            spotlight_enabled: true,
+            launchpad_enabled: true,
+            confirm_destructive_actions: true,
+            launchpad_pinned_apps: Vec::new(),
+        }
+    }
+}
+
+impl Default for DockConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            icon_size: default_icon_size(),
+            max_icon_size: default_max_icon_size(),
+            magnification_range: default_magnification_range(),
+            icon_spacing: default_icon_spacing(),
+            padding_x: default_padding_x(),
+            padding_y: default_padding_y(),
+            bottom_margin: default_bottom_margin(),
+            corner_radius: default_corner_radius(),
+            hide_windows_taskbar: true,
+            auto_hide_fullscreen: true,
+            auto_hide_maximized: true,
+            auto_hide: true,
+            always_show_on_desktop: true,
+            slide_speed: default_slide_speed(),
+            auto_hide_delay_ms: default_auto_hide_delay_ms(),
+            reveal_delay_ms: default_reveal_delay_ms(),
+            show_start_button: true,
+            show_launchpad_button: true,
+            show_search_button: true,
+            show_right_section: false,
+            show_calendar_tile: false,
+            show_recycle_bin: false,
+            show_running_indicators: true,
+            show_tooltips: true,
+            show_window_previews: true,
+            preview_card_size: default_preview_card_size(),
+            preview_compact_mode: false,
+            preview_max_visible: default_preview_max_visible(),
+            preview_show_delay_ms: default_preview_show_delay_ms(),
+            preview_hide_delay_ms: default_preview_hide_delay_ms(),
+            preview_media_controls: true,
+            show_minimized_windows: false,
+            pinned_apps: default_pinned_apps(),
+        }
+    }
+}
+
+impl Default for TopBarConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            height: default_topbar_height(),
+            reserve_work_area: true,
+            adaptive_color: true,
+            adaptive_disable_glass: true,
+            show_global_menu: true,
+            show_system_tray: true,
+            show_display_icon: true,
+            show_bluetooth: true,
+            show_microphone: true,
+            show_battery: true,
+            show_volume: true,
+            show_keyboard_layout: true,
+            show_search_button: true,
+            show_control_center: true,
+            show_clock: true,
+            clock_centered: false,
+            show_desktop_strip: true,
+            clock_format: default_clock_format(),
+            clock_24h: true,
+            clock_show_seconds: false,
+            clock_show_date: true,
+            tray_pin_overrides: HashMap::new(),
+            weather: WeatherConfig::default(),
+        }
+    }
+}
+
+impl Default for ThemeConfig {
+    fn default() -> Self {
+        Self {
+            dark_mode: true,
+            mode: Some(ThemeMode::Dark),
+            glass_opacity: default_glass_opacity(),
+            border_opacity: default_border_opacity(),
+            blur_enabled: true,
+            accent_color: default_accent_color(),
+            ui_density: UiDensity::Comfortable,
+            text_scale: default_text_scale(),
+        }
+    }
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            schema_version: CONFIG_SCHEMA_VERSION,
+            general: GeneralConfig::default(),
+            dock: DockConfig::default(),
+            topbar: TopBarConfig::default(),
+            theme: ThemeConfig::default(),
+            media: MediaConfig::default(),
+            battery: BatteryConfig::default(),
+            powertools: PowerToolsConfig::default(),
+            performance: PerformanceConfig::default(),
+            animations: AnimationConfig::default(),
+            notifications: NotificationConfig::default(),
+            privacy: PrivacyConfig::default(),
+            updates: UpdateConfig::default(),
+            backup: BackupConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ConfigChangeSet {
+    pub general: bool,
+    pub dock: bool,
+    pub topbar: bool,
+    pub topbar_modules: bool,
+    pub theme: bool,
+    pub animations: bool,
+    pub performance: bool,
+    pub battery: bool,
+    pub media: bool,
+    pub powertools: bool,
+    pub notifications: bool,
+    pub privacy: bool,
+    pub updates: bool,
+    pub backup: bool,
+    pub restart_required: bool,
+}
+
+impl ConfigChangeSet {
+    pub fn any(&self) -> bool {
+        self.general
+            || self.dock
+            || self.topbar
+            || self.topbar_modules
+            || self.theme
+            || self.animations
+            || self.performance
+            || self.battery
+            || self.media
+            || self.powertools
+            || self.notifications
+            || self.privacy
+            || self.updates
+            || self.backup
+    }
+
+    pub fn affects_dock(&self) -> bool {
+        self.dock
+            || self.theme
+            || self.animations
+            || self.performance
+            || self.general
+            || self.battery
+            || self.media
+    }
+
+    pub fn affects_topbar(&self) -> bool {
+        self.topbar
+            || self.topbar_modules
+            || self.theme
+            || self.animations
+            || self.performance
+            || self.general
+            || self.battery
+            || self.media
+            || self.notifications
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MigrationReport {
+    pub from_version: u32,
+    pub to_version: u32,
+    pub deprecated_keys: Vec<String>,
+    pub pre_migration_backup: Option<PathBuf>,
+}
+
+impl AppConfig {
+    pub fn diff(&self, other: &AppConfig) -> ConfigChangeSet {
+        ConfigChangeSet {
+            general: self.general != other.general,
+            dock: self.dock != other.dock,
+            topbar: self.topbar != other.topbar,
+            topbar_modules: false,
+            theme: self.theme != other.theme,
+            animations: self.animations != other.animations,
+            performance: self.performance != other.performance,
+            battery: self.battery != other.battery,
+            media: self.media != other.media,
+            powertools: self.powertools != other.powertools,
+            notifications: self.notifications != other.notifications,
+            privacy: self.privacy != other.privacy,
+            updates: self.updates != other.updates,
+            backup: self.backup != other.backup,
+            restart_required: self.performance.hardware_acceleration
+                != other.performance.hardware_acceleration,
+        }
+    }
+
+    pub fn app_data_dir() -> PathBuf {
+        paths::data_dir()
+    }
+
+    pub fn local_data_dir() -> PathBuf {
+        paths::cache_dir()
+    }
+
+    pub fn config_path() -> PathBuf {
+        paths::config_path()
+    }
+
+    pub fn backup_path() -> PathBuf {
+        paths::backup_path()
+    }
+
+    pub fn reset_defaults() -> Self {
+        Self::default()
+    }
+
+    pub fn validate_and_clamp(&mut self) {
+        self.dock.icon_size = self.dock.icon_size.clamp(28.0, 96.0);
+        self.dock.max_icon_size = self.dock.max_icon_size.clamp(self.dock.icon_size, 144.0);
+        self.dock.magnification_range = self.dock.magnification_range.clamp(60.0, 320.0);
+        self.dock.icon_spacing = self.dock.icon_spacing.clamp(1.0, 28.0);
+        self.dock.corner_radius = self.dock.corner_radius.clamp(0.0, 36.0);
+        self.dock.slide_speed = self.dock.slide_speed.clamp(0.25, 3.0);
+        self.dock.auto_hide_delay_ms = self.dock.auto_hide_delay_ms.clamp(0, 2000);
+        self.dock.reveal_delay_ms = self.dock.reveal_delay_ms.clamp(0, 1000);
+        self.dock.preview_card_size = self.dock.preview_card_size.clamp(120.0, 360.0);
+        self.dock.preview_max_visible = self.dock.preview_max_visible.clamp(1, 12);
+        self.dock.preview_show_delay_ms = self.dock.preview_show_delay_ms.clamp(0, 2500);
+        self.dock.preview_hide_delay_ms = self.dock.preview_hide_delay_ms.clamp(40, 1500);
+        self.topbar.height = self.topbar.height.clamp(20.0, 48.0);
+        self.theme.glass_opacity = self.theme.glass_opacity.clamp(0.10, 0.98);
+        self.theme.border_opacity = self.theme.border_opacity.clamp(0.0, 0.80);
+        self.theme.text_scale = self.theme.text_scale.clamp(0.85, 1.25);
+        for c in &mut self.theme.accent_color {
+            *c = c.clamp(0.0, 1.0);
+        }
+        if self.theme.mode.is_none() {
+            self.theme.mode = Some(if self.theme.dark_mode {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            });
+        }
+        self.animations.intensity = self.animations.intensity.clamp(0.25, 1.5);
+        self.performance.cache_limit_mb = self.performance.cache_limit_mb.clamp(16, 512);
+        self.backup.max_backups = self.backup.max_backups.clamp(1, 50);
+        self.updates.check_interval_hours = self.updates.check_interval_hours.clamp(1, 168);
+        if self.updates.repo_owner.trim().is_empty() {
+            self.updates.repo_owner = DEFAULT_REPO_OWNER.to_string();
+        }
+        if self.updates.repo_name.trim().is_empty() {
+            self.updates.repo_name = DEFAULT_REPO_NAME.to_string();
+        }
+        self.battery.low_battery_alert_pct = self.battery.low_battery_alert_pct.min(50);
+        self.powertools.light_switch_day_hour = self.powertools.light_switch_day_hour.min(23);
+        self.powertools.light_switch_night_hour = self.powertools.light_switch_night_hour.min(23);
+    }
+
+    pub fn normalize_paths_for_export(&self, exe_dir: Option<&Path>) -> Self {
+        let mut cloned = self.clone();
+        for p in &mut cloned.dock.pinned_apps {
+            if !p.is_separator() {
+                p.path = normalize_portable_path(&p.path, exe_dir);
+                if let Some(ref ic) = p.icon_path {
+                    p.icon_path = Some(normalize_portable_path(ic, exe_dir));
+                }
+            }
+        }
+        for lp in &mut cloned.general.launchpad_pinned_apps {
+            *lp = normalize_portable_path(lp, exe_dir);
+        }
+        if !cloned.backup.custom_backup_dir.is_empty() {
+            cloned.backup.custom_backup_dir =
+                normalize_portable_path(&cloned.backup.custom_backup_dir, exe_dir);
+        }
+        cloned
+    }
+
+    pub fn expand_paths_after_load(&mut self, exe_dir: Option<&Path>) {
+        for p in &mut self.dock.pinned_apps {
+            if !p.is_separator() {
+                p.path = expand_portable_path(&p.path, exe_dir);
+                if let Some(ref ic) = p.icon_path {
+                    p.icon_path = Some(expand_portable_path(ic, exe_dir));
+                }
+            }
+        }
+        for lp in &mut self.general.launchpad_pinned_apps {
+            *lp = expand_portable_path(lp, exe_dir);
+        }
+        if !self.backup.custom_backup_dir.is_empty() {
+            self.backup.custom_backup_dir =
+                expand_portable_path(&self.backup.custom_backup_dir, exe_dir);
+        }
+    }
+
+    pub fn load_or_create() -> Self {
+        let _ = paths::ensure_portable_dirs();
+        let path = Self::config_path();
+        if let Ok((cfg, migration)) = Self::load_and_migrate_from_path(&path) {
+            if migration.is_some() {
+                let _ = cfg.save();
+            }
+            return cfg;
+        }
+        // Fallback to automatic rolling backup if main config was corrupted
+        let bak = Self::backup_path();
+        if let Ok((cfg, _)) = Self::load_and_migrate_from_path(&bak) {
+            let _ = cfg.save();
+            return cfg;
+        }
+        let mut cfg = Self::default();
+        cfg.validate_and_clamp();
+        let _ = cfg.save();
+        cfg
+    }
+
+    pub fn load_from_path(path: &Path) -> Result<Self, String> {
+        let (cfg, _) = Self::load_and_migrate_from_path(path)?;
+        Ok(cfg)
+    }
+
+    pub fn load_and_migrate_from_path(
+        path: &Path,
+    ) -> Result<(Self, Option<MigrationReport>), String> {
+        let contents = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        Self::parse_and_migrate(&contents, Some(path))
+    }
+
+    pub fn parse_and_migrate(
+        contents: &str,
+        source_path: Option<&Path>,
+    ) -> Result<(Self, Option<MigrationReport>), String> {
+        let raw_val: toml::Value = toml::from_str(contents).map_err(|e| e.to_string())?;
+        let raw_version = raw_val
+            .get("schema_version")
+            .and_then(|v| v.as_integer())
+            .unwrap_or(1) as u32;
+
+        let mut deprecated_keys = Vec::new();
+        if let Some(dock) = raw_val.get("dock").and_then(|v| v.as_table()) {
+            for k in ["genie_animation", "minimize_animation_style", "minimize_animation_ms"] {
+                if dock.contains_key(k) {
+                    deprecated_keys.push(format!("dock.{k}"));
+                }
+            }
+        }
+
+        let mut cfg = toml::from_str::<AppConfig>(contents).map_err(|e| e.to_string())?;
+        let exe_dir = paths::current_paths().exe_dir;
+        cfg.expand_paths_after_load(Some(&exe_dir));
+
+        let mut migration = None;
+        if raw_version < CONFIG_SCHEMA_VERSION {
+            let mut pre_bak_path = None;
+            if let Some(src) = source_path {
+                if src.exists() {
+                    let bak_name = format!("config.pre-v{CONFIG_SCHEMA_VERSION}.bak.toml");
+                    let dest = src.with_file_name(bak_name);
+                    if !dest.exists() && fs::copy(src, &dest).is_ok() {
+                        pre_bak_path = Some(dest);
+                    }
+                }
+            }
+            // Migrate legacy TopBar/Media expectations safely
+            cfg.notifications.media_toast = cfg.media.show_track_toast;
+            cfg.backup.auto_backup_before_update = cfg.updates.auto_backup_before_update;
+            migration = Some(MigrationReport {
+                from_version: raw_version,
+                to_version: CONFIG_SCHEMA_VERSION,
+                deprecated_keys,
+                pre_migration_backup: pre_bak_path,
+            });
+        }
+
+        cfg.schema_version = CONFIG_SCHEMA_VERSION;
+        cfg.validate_and_clamp();
+        Ok((cfg, migration))
+    }
+
+    /// Prevents any background/UI component from writing `config.toml` once Clean Uninstall begins.
+    pub fn mark_uninstalling() {
+        UNINSTALL_IN_PROGRESS.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_uninstalling() -> bool {
+        UNINSTALL_IN_PROGRESS.load(Ordering::SeqCst)
+    }
+
+    /// Saves atomically (writes temp file + rolling backup) so a crash during save never corrupts settings.
+    pub fn save(&self) -> Result<(), String> {
+        if UNINSTALL_IN_PROGRESS.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let path = Self::config_path();
+        let bak = Self::backup_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        if path.exists() {
+            let _ = fs::copy(&path, &bak);
+        }
+        let exe_dir = paths::current_paths().exe_dir;
+        let portable_cfg = self.normalize_paths_for_export(Some(&exe_dir));
+        portable_cfg.export_to_path(&path)
+    }
+
+    /// Exports portable settings snapshot to any user-chosen path (for reinstall/update/migration).
+    pub fn export_to_path(&self, dest: &Path) -> Result<(), String> {
+        if let Some(parent) = dest.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+        }
+        let exe_dir = paths::current_paths().exe_dir;
+        let normalized = self.normalize_paths_for_export(Some(&exe_dir));
+        let text = toml::to_string_pretty(&normalized).map_err(|e| e.to_string())?;
+        let tmp = dest.with_extension("toml.tmp");
+        {
+            let mut file = File::create(&tmp).map_err(|e| e.to_string())?;
+            file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+            file.sync_all().map_err(|e| e.to_string())?;
+        }
+        fs::rename(&tmp, dest)
+            .or_else(|_| {
+                let _ = fs::remove_file(&tmp);
+                let mut file = File::create(dest)?;
+                file.write_all(text.as_bytes())?;
+                file.sync_all()
+            })
+            .map_err(|e| e.to_string())
+    }
+
+    /// Imports settings from an exported backup file, validates schema, and saves as active config.
+    pub fn import_from_path(src: &Path) -> Result<Self, String> {
+        let cfg = Self::load_from_path(src)?;
+        cfg.save()?;
+        Ok(cfg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_export_import_roundtrip() {
+        let mut cfg = AppConfig::default();
+        cfg.dock.icon_size = 62.0;
+        cfg.topbar.height = 30.0;
+        cfg.theme.dark_mode = false;
+        cfg.theme.mode = Some(ThemeMode::Light);
+        cfg.general.autostart = true;
+        cfg.performance.profile = PerformanceProfile::LowResource;
+        cfg.animations.reduced_motion = true;
+
+        let tmp = std::env::temp_dir().join("glass_shell_test_backup.toml");
+        cfg.export_to_path(&tmp).expect("export failed");
+
+        let loaded = AppConfig::load_from_path(&tmp).expect("import failed");
+        let _ = fs::remove_file(&tmp);
+
+        assert_eq!(loaded.dock.icon_size, 62.0);
+        assert_eq!(loaded.topbar.height, 30.0);
+        assert!(!loaded.theme.dark_mode);
+        assert_eq!(loaded.theme.resolved_mode(), ThemeMode::Light);
+        assert!(loaded.general.autostart);
+        assert_eq!(loaded.performance.profile, PerformanceProfile::LowResource);
+        assert!(loaded.animations.reduced_motion);
+        assert_eq!(loaded.schema_version, CONFIG_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn partial_legacy_config_loads_with_safe_defaults_and_migration() {
+        let legacy_toml = r#"
+[dock]
+icon_size = 48.0
+genie_animation = true
+minimize_animation_style = "genie"
+minimize_animation_ms = 380
+[topbar]
+clock_centered = true
+"#;
+        let (parsed, migration) =
+            AppConfig::parse_and_migrate(legacy_toml, None).expect("legacy parse failed");
+        let mig = migration.expect("migration report expected");
+        assert_eq!(mig.from_version, 1);
+        assert_eq!(mig.to_version, CONFIG_SCHEMA_VERSION);
+        assert!(mig.deprecated_keys.contains(&"dock.genie_animation".to_string()));
+        assert_eq!(parsed.dock.icon_size, 48.0);
+        assert!(parsed.dock.auto_hide);
+        assert!(parsed.dock.always_show_on_desktop);
+        assert_eq!(parsed.dock.slide_speed, 1.0);
+        assert_eq!(parsed.dock.auto_hide_delay_ms, 260);
+        assert_eq!(parsed.dock.preview_show_delay_ms, 350);
+        assert_eq!(parsed.dock.preview_hide_delay_ms, 260);
+        assert!(parsed.dock.auto_hide_maximized);
+        assert!(parsed.topbar.clock_centered);
+        assert!(parsed.topbar.show_system_tray);
+        assert!(parsed.battery.show_percentage);
+        assert!(parsed.battery.colorize_icon);
+        assert_eq!(parsed.battery.low_battery_alert_pct, 20);
+        assert!(!parsed.battery.reduce_effects_on_battery_saver);
+        assert_eq!(parsed.performance.profile, PerformanceProfile::Balanced);
+        assert!(!parsed.privacy.telemetry_enabled);
+        assert_eq!(parsed.updates.repo_owner, "leqsiii");
+    }
+
+    #[test]
+    fn performance_profiles_enforce_real_limits() {
+        assert!(!PerformanceProfile::LowResource.effective_blur(true, false));
+        assert!(PerformanceProfile::Balanced.effective_blur(true, false));
+        assert!(!PerformanceProfile::HighQuality.effective_blur(true, true));
+        assert!(PerformanceProfile::LowResource.telemetry_interval_ms() > PerformanceProfile::HighQuality.telemetry_interval_ms());
+        assert!(!PerformanceProfile::LowResource.allow_live_previews(true));
+        assert!(PerformanceProfile::Balanced.allow_live_previews(true));
+    }
+
+    #[test]
+    fn memory_budget_scales_with_profile_and_cache_limit() {
+        let low = PerformanceConfig {
+            profile: PerformanceProfile::LowResource,
+            cache_limit_mb: 64,
+            ..Default::default()
+        }
+        .memory_budget();
+        let bal = PerformanceConfig {
+            profile: PerformanceProfile::Balanced,
+            cache_limit_mb: 64,
+            ..Default::default()
+        }
+        .memory_budget();
+        let hi = PerformanceConfig {
+            profile: PerformanceProfile::HighQuality,
+            cache_limit_mb: 64,
+            ..Default::default()
+        }
+        .memory_budget();
+
+        assert!(low.dock_icon_max_entries < bal.dock_icon_max_entries);
+        assert!(bal.dock_icon_max_entries < hi.dock_icon_max_entries);
+        assert!(low.icon_extract_px < bal.icon_extract_px);
+        assert!(bal.icon_extract_px < hi.icon_extract_px);
+        assert!(low.media_artwork_max_px < bal.media_artwork_max_px);
+        assert!(low.release_hidden_surfaces);
+
+        let tight = PerformanceConfig {
+            profile: PerformanceProfile::HighQuality,
+            cache_limit_mb: 8,
+            ..Default::default()
+        }
+        .memory_budget();
+        assert!(tight.dock_icon_max_bytes < hi.dock_icon_max_bytes);
+        assert!(tight.launchpad_raw_icon_max_bytes < hi.launchpad_raw_icon_max_bytes);
+    }
+
+    #[test]
+    fn config_diff_detects_domain_changes_and_restart_requirement() {
+        let base = AppConfig::default();
+        assert!(!base.diff(&base).any());
+
+        let mut backup_only = base.clone();
+        backup_only.backup.max_backups = 18;
+        let diff_backup = base.diff(&backup_only);
+        assert!(diff_backup.any());
+        assert!(diff_backup.backup);
+        assert!(!diff_backup.affects_dock());
+        assert!(!diff_backup.affects_topbar());
+        assert!(!diff_backup.powertools);
+        assert!(!diff_backup.restart_required);
+
+        let mut gpu_changed = base.clone();
+        gpu_changed.performance.hardware_acceleration = !base.performance.hardware_acceleration;
+        let diff_gpu = base.diff(&gpu_changed);
+        assert!(diff_gpu.performance);
+        assert!(diff_gpu.restart_required);
+        assert!(diff_gpu.affects_dock());
+        assert!(diff_gpu.affects_topbar());
+    }
+
+    #[test]
+    fn atomic_export_and_reload_roundtrip() {
+        let mut cfg = AppConfig::default();
+        cfg.dock.icon_size = 58.0;
+        cfg.theme.text_scale = 1.1;
+
+        let dir = std::env::temp_dir().join("glass_shell_atomic_export_test");
+        let _ = fs::create_dir_all(&dir);
+        let dest = dir.join("config.toml");
+        let tmp = dest.with_extension("toml.tmp");
+        let _ = fs::remove_file(&dest);
+        let _ = fs::remove_file(&tmp);
+
+        cfg.export_to_path(&dest).expect("atomic export failed");
+        assert!(!tmp.exists(), "temporary .toml.tmp must not remain");
+        let loaded = AppConfig::load_from_path(&dest).expect("reload failed");
+        assert!((loaded.dock.icon_size - 58.0).abs() < 0.01);
+        assert!((loaded.theme.text_scale - 1.1).abs() < 0.01);
+
+        let _ = fs::remove_file(&dest);
+        let _ = fs::remove_dir(&dir);
+    }
+}

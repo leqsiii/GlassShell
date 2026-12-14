@@ -1,0 +1,102 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    name: Build & Publish Portable Windows x64 Release
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Resolve version & validate Cargo.toml consistency
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          if ($tag -notmatch '^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid release tag format ($tag); expected SemVer like v1.0.0"
+          }
+          $tagVer = $tag.TrimStart("v")
+          $cargoToml = Get-Content Cargo.toml -Raw
+          if ($cargoToml -match 'version\s*=\s*"([^"]+)"') {
+            $cargoVer = $Matches[1]
+          } else {
+            throw "Could not read workspace version from Cargo.toml"
+          }
+          if ($tagVer -ne $cargoVer) {
+            throw "Tag version ($tagVer) does not match Cargo.toml workspace version ($cargoVer)"
+          }
+          $isPre = $tagVer.Contains("-")
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "version=$cargoVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "prerelease=$isPre" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Run full workspace test suite
+        run: cargo test --workspace
+
+      - name: Build release binary
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Optional Authenticode signing (only if certificate secret exists)
+        if: env.HAS_SIGN_CERT == 'true'
+        env:
+          HAS_SIGN_CERT: ${{ secrets.WINDOWS_SIGN_CERT_PFX != '' }}
+          SIGN_CERT_PFX: ${{ secrets.WINDOWS_SIGN_CERT_PFX }}
+          SIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
+        shell: pwsh
+        run: |
+          $certPath = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+          [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:SIGN_CERT_PFX))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw "signtool.exe not found" }
+          & $signtool.FullName sign /f $certPath /p $env:SIGN_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "target\x86_64-pc-windows-msvc\release\glass_shell.exe"
+          Remove-Item -Force $certPath
+
+      - name: Assemble Portable ZIP, release-manifest.toml & SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          ./scripts/build-portable.ps1 -TargetExe "target\x86_64-pc-windows-msvc\release\glass_shell.exe"
+
+      - name: Optional ECDSA P-256 release-manifest signing (only if secret exists)
+        if: env.HAS_MANIFEST_KEY == 'true'
+        env:
+          HAS_MANIFEST_KEY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY_B64 != '' }}
+          RELEASE_SIGNING_PRIVATE_KEY_B64: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY_B64 }}
+        shell: pwsh
+        run: |
+          ./scripts/sign-manifest.ps1 -Sign -ManifestPath "dist\release-manifest.toml" -SignaturePath "dist\release-manifest.sig"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@c06109457593c98744e348573222d0b695b21495 # v2.2.1
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: GlassShell ${{ steps.meta.outputs.tag }} (Portable Windows x64)
+          prerelease: ${{ steps.meta.outputs.prerelease }}
+          generate_release_notes: true
+          files: |
+            dist/GlassShell-v${{ steps.meta.outputs.version }}-Windows-x64-Portable.zip
+            dist/SHA256SUMS.txt
+            dist/release-manifest.toml
+            dist/release-manifest.sig

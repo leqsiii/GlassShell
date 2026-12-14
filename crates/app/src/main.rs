@@ -1,0 +1,1157 @@
+#![windows_subsystem = "windows"]
+
+use glass_core::backup::{create_backup_zip, restore_backup, BackupCategory};
+use glass_core::diagnostics::export_diagnostics_zip;
+use glass_core::footprint::{collect_system_footprint, save_manifest};
+use glass_core::logging::{log_msg, set_log_level};
+use glass_core::meta::{APP_NAME, APP_VERSION};
+use glass_core::paths::{self, PathInitOptions};
+use glass_core::updater::UpdateCheckResult;
+use glass_core::{AppConfig, ConfigChangeSet, LogLevel, PinnedApp};
+use glass_dock::{DockAction, DockController};
+use glass_launchpad::{show_launchpad_themed, LaunchpadOutcome};
+use glass_powertools::{show_hud_toast_themed, PowerToolsManager};
+use glass_settings_ui::{
+    show_about_window_themed, show_settings_window_with_apply, SettingsOutcome, SettingsTab,
+};
+use glass_spotlight::{show_spotlight_themed, SpotlightOutcome};
+use glass_topbar::{TopBarAction, TopBarController};
+use glass_win_shell::{
+    apply_staged_update_cli_with_options, check_for_updates_sync, clean_uninstall,
+    cleanup_recovery_state_for_current_process, detect_os_lang,
+    enforce_taskbar_hidden, enforce_taskbar_hidden_for_hwnd, force_restore_taskbar,
+    get_system_specs, get_windows_build_number, is_autostart_enabled,
+    is_os_reduced_motion_enabled, is_real_explorer_taskbar_hwnd, is_taskbar_hidden,
+    is_windows_dark_theme_enabled, launch_staged_updater, pick_export_zip_path,
+    pick_import_backup_path, prewarm_installed_apps_async, reset_primary_work_area, restore_all_hidden_tray_windows,
+    run_watchdog_loop, set_tray_maint_interval_ms, shutdown_audio_thread_locals,
+    spawn_watchdog_for_current_process, MIN_SUPPORTED_WINDOWS_BUILD,
+};
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, WAIT_OBJECT_0, WPARAM,
+};
+use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+use windows::Win32::System::Threading::{
+    CreateMutexW, GetCurrentProcessId, OpenProcess, TerminateProcess, WaitForSingleObject,
+    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+};
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, UnregisterHotKey, MOD_ALT, VK_SPACE,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, FindWindowW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
+    MessageBoxW, PeekMessageW, PostMessageW, PostQuitMessage, TranslateMessage,
+    EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE,
+    EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND,
+    EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, IDYES,
+    MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO, MSG, OBJID_WINDOW, PM_REMOVE,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_HOTKEY, WM_NULL, WM_QUIT,
+    WM_SETTINGCHANGE,
+};
+
+const HOTKEY_SPOTLIGHT_ID: i32 = 9001;
+
+#[derive(Debug, Clone)]
+enum ShellCommand {
+    RefreshWindows,
+    CheckWindowBounds,
+    RefreshTopBar,
+    ExternalMinimizeStart(isize),
+    OpenLaunchpad,
+    OpenSpotlight,
+    OpenAbout,
+    OpenSettings,
+    OpenSettingsTab(SettingsTab),
+    ExportDiagnostics,
+    ToggleTheme,
+    ExportBackup,
+    ImportBackup,
+    CleanUninstall { already_confirmed: bool },
+    ApplyConfig(AppConfig),
+    RestartApp,
+    Quit,
+}
+
+thread_local! {
+    static CMD_QUEUE: RefCell<VecDeque<ShellCommand>> = const { RefCell::new(VecDeque::new()) };
+}
+
+static LAST_LOC_EVENT_MS: AtomicU64 = AtomicU64::new(0);
+static STARTUP_UPDATE_TOAST: Mutex<Option<String>> = Mutex::new(None);
+static MAIN_WAKE_HWND: AtomicIsize = AtomicIsize::new(0);
+static PENDING_BG_TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn wake_main_loop() {
+    let raw = MAIN_WAKE_HWND.load(Ordering::SeqCst);
+    if raw != 0 {
+        unsafe {
+            let _ = PostMessageW(HWND(raw as *mut _), WM_NULL, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+fn queue_bg_toast(msg: String) {
+    if let Ok(mut g) = PENDING_BG_TOASTS.lock() {
+        g.push(msg);
+    }
+    wake_main_loop();
+}
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn push_cmd(cmd: ShellCommand) {
+    CMD_QUEUE.with(|q| q.borrow_mut().push_back(cmd));
+}
+
+unsafe extern "system" fn win_event_callback(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _event_thread: u32,
+    _event_time: u32,
+) {
+    if matches!(
+        event,
+        EVENT_OBJECT_CREATE
+            | EVENT_OBJECT_DESTROY
+            | EVENT_OBJECT_SHOW
+            | EVENT_OBJECT_HIDE
+            | EVENT_OBJECT_CLOAKED
+            | EVENT_OBJECT_UNCLOAKED
+            | EVENT_OBJECT_LOCATIONCHANGE
+    ) {
+        if id_object != OBJID_WINDOW.0 || id_child != 0 || hwnd.0.is_null() {
+            return;
+        }
+        if matches!(
+            event,
+            EVENT_OBJECT_SHOW | EVENT_OBJECT_CREATE | EVENT_OBJECT_LOCATIONCHANGE
+        ) && is_taskbar_hidden()
+            && is_real_explorer_taskbar_hwnd(hwnd)
+        {
+            enforce_taskbar_hidden_for_hwnd(hwnd);
+            return;
+        }
+        if matches!(
+            event,
+            EVENT_OBJECT_SHOW
+                | EVENT_OBJECT_HIDE
+                | EVENT_OBJECT_CLOAKED
+                | EVENT_OBJECT_UNCLOAKED
+        ) {
+            let now = now_millis();
+            let prev = LAST_LOC_EVENT_MS.load(Ordering::Relaxed);
+            if now.saturating_sub(prev) < 50 {
+                return;
+            }
+            LAST_LOC_EVENT_MS.store(now, Ordering::Relaxed);
+            CMD_QUEUE.with(|q| {
+                if let Ok(mut q) = q.try_borrow_mut() {
+                    if !matches!(
+                        q.back(),
+                        Some(ShellCommand::CheckWindowBounds | ShellCommand::RefreshWindows)
+                    ) {
+                        q.push_back(ShellCommand::CheckWindowBounds);
+                    }
+                }
+            });
+            return;
+        }
+        if event == EVENT_OBJECT_LOCATIONCHANGE {
+            if hwnd != GetForegroundWindow() {
+                return;
+            }
+            let now = now_millis();
+            let prev = LAST_LOC_EVENT_MS.load(Ordering::Relaxed);
+            if now.saturating_sub(prev) < 55 {
+                return;
+            }
+            LAST_LOC_EVENT_MS.store(now, Ordering::Relaxed);
+            CMD_QUEUE.with(|q| {
+                if let Ok(mut q) = q.try_borrow_mut() {
+                    if !matches!(
+                        q.back(),
+                        Some(ShellCommand::CheckWindowBounds | ShellCommand::RefreshWindows)
+                    ) {
+                        q.push_back(ShellCommand::CheckWindowBounds);
+                    }
+                }
+            });
+            return;
+        }
+    }
+
+    CMD_QUEUE.with(|q| {
+        if let Ok(mut q) = q.try_borrow_mut() {
+            if event == EVENT_SYSTEM_MINIMIZESTART && !hwnd.0.is_null() {
+                q.push_back(ShellCommand::ExternalMinimizeStart(hwnd.0 as isize));
+            }
+            if !matches!(q.back(), Some(ShellCommand::RefreshWindows)) {
+                q.push_back(ShellCommand::RefreshWindows);
+            }
+        }
+    });
+}
+
+fn init_portable_paths_from_args(args: &[String]) {
+    let mut force_portable = false;
+    let mut custom_data_dir = None;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--portable" => force_portable = true,
+            "--data-dir" if i + 1 < args.len() => {
+                custom_data_dir = Some(PathBuf::from(&args[i + 1]));
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if custom_data_dir.is_none() {
+        if let Ok(env_dir) = std::env::var("GLASSSHELL_DATA_DIR") {
+            if !env_dir.trim().is_empty() {
+                custom_data_dir = Some(PathBuf::from(env_dir.trim()));
+            }
+        }
+    }
+    let _ = paths::init_paths(PathInitOptions {
+        force_portable,
+        custom_data_dir,
+        allow_appdata_fallback: false,
+    });
+}
+
+fn handle_cli_args(args: &[String]) -> (bool, Option<String>) {
+    let mut post_update_ver: Option<String> = None;
+
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("{APP_NAME} v{APP_VERSION}");
+        return (true, None);
+    }
+
+    if args.iter().any(|a| a == "--check-portable") {
+        let p = paths::ensure_portable_dirs().unwrap_or_else(|_| paths::current_paths());
+        let cfg = AppConfig::load_or_create();
+        let manifest = collect_system_footprint(is_autostart_enabled(), None);
+        let _ = save_manifest(&manifest);
+        println!("APP={APP_NAME} v{APP_VERSION}");
+        println!("MODE={}", p.mode_label());
+        println!("PORTABLE={}", p.is_portable());
+        println!("MARKER_PRESENT={}", p.marker_present);
+        println!("READONLY={}", p.portable_dir_readonly);
+        println!("EXE_DIR={}", p.exe_dir.display());
+        println!("DATA_DIR={}", p.data_dir.display());
+        println!("CONFIG_PATH={}", AppConfig::config_path().display());
+        println!("SCHEMA_VERSION={}", cfg.schema_version);
+        println!("MANIFEST_ENTRIES={}", manifest.entries.len());
+        return (true, None);
+    }
+
+    if args.len() >= 3 && args[1] == "--wait-pid" {
+        if let Ok(pid) = args[2].parse::<u32>() {
+            unsafe {
+                if let Ok(hproc) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+                    let _ = WaitForSingleObject(hproc, 4000);
+                    let _ = CloseHandle(hproc);
+                }
+            }
+        }
+        return (false, None);
+    }
+
+    if args.len() >= 3 && args[1] == "--watchdog" {
+        if let Ok(pid) = args[2].parse::<u32>() {
+            run_watchdog_loop(pid);
+        }
+        return (true, None);
+    }
+
+    if args.len() >= 7 && args[1] == "--apply-update" {
+        let pid = args[2].parse::<u32>().unwrap_or(0);
+        let target_dir = Path::new(&args[3]);
+        let staged_dir = Path::new(&args[4]);
+        let rollback_dir = Path::new(&args[5]);
+        let new_ver = &args[6];
+        let relaunch = !args.iter().any(|a| a == "--no-restart");
+        if let Err(e) = apply_staged_update_cli_with_options(
+            pid,
+            target_dir,
+            staged_dir,
+            rollback_dir,
+            new_ver,
+            relaunch,
+        ) {
+            log_msg(LogLevel::Error, "updater", &format!("Update failed & rolled back: {e}"));
+        }
+        return (true, None);
+    }
+
+    if args.len() >= 3 && args[1] == "--post-update" {
+        post_update_ver = Some(args[2].clone());
+    }
+
+    if args.len() >= 2 && (args[1] == "--uninstall" || args[1] == "--uninstall-self") {
+        unsafe {
+            if let Ok(running) = FindWindowW(w!("GlassShellDock"), PCWSTR::null()) {
+                if !running.0.is_null() {
+                    let mut pid = 0u32;
+                    GetWindowThreadProcessId(running, Some(&mut pid));
+                    let _ = PostMessageW(running, WM_CLOSE, WPARAM(0), LPARAM(0));
+                    if pid != 0 && pid != std::process::id() {
+                        if let Ok(hproc) =
+                            OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid)
+                        {
+                            if WaitForSingleObject(hproc, 2000) != WAIT_OBJECT_0 {
+                                let _ = TerminateProcess(hproc, 0);
+                                let _ = WaitForSingleObject(hproc, 1000);
+                            }
+                            let _ = CloseHandle(hproc);
+                        }
+                    }
+                }
+            }
+        }
+        let delete_exe = args[1] == "--uninstall-self";
+        let _report = clean_uninstall(delete_exe);
+        unsafe {
+            MessageBoxW(
+                HWND::default(),
+                w!("GlassShell has been cleanly uninstalled.\nWindows Taskbar, Work Area, verified GlassShell Registry keys, and GlassShell data files have been restored/removed."),
+                w!("GlassShell Clean Uninstall"),
+                MB_OK | MB_ICONINFORMATION,
+            );
+        }
+        return (true, None);
+    }
+
+    if args.len() >= 3 && args[1] == "--export" {
+        let cfg = AppConfig::load_or_create();
+        let dest = Path::new(&args[2]);
+        let res = if dest
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("zip"))
+            .unwrap_or(false)
+        {
+            create_backup_zip(&cfg, dest, "cli-export")
+        } else {
+            cfg.export_to_path(dest)
+        };
+        if let Err(e) = res {
+            eprintln!("Export failed: {e}");
+        }
+        return (true, None);
+    }
+
+    if args.len() >= 3 && args[1] == "--import" {
+        let src = Path::new(&args[2]);
+        let cur = AppConfig::load_or_create();
+        if let Err(e) = restore_backup(&cur, src, BackupCategory::All) {
+            eprintln!("Import failed: {e}");
+        }
+        return (true, None);
+    }
+
+    if args.len() >= 3 && args[1] == "--diagnostics" {
+        let cfg = AppConfig::load_or_create();
+        let specs = get_system_specs();
+        let specs_txt = format!(
+            "OS: {} {}\nCPU: {}\nRAM: {}\nGPU: {}\n",
+            specs.os_name,
+            specs.os_build,
+            specs.processor,
+            specs.memory,
+            specs.graphics.join("; ")
+        );
+        if let Err(e) =
+            export_diagnostics_zip(&cfg, &specs_txt, is_autostart_enabled(), Path::new(&args[2]))
+        {
+            eprintln!("Diagnostics export failed: {e}");
+        }
+        return (true, None);
+    }
+
+    (false, post_update_ver)
+}
+
+fn export_diagnostics_interactive(cfg: &AppConfig, owner: HWND) {
+    if let Some(dest) = pick_export_zip_path(owner, "GlassShell-diagnostics.zip") {
+        let cfg_clone = cfg.clone();
+        std::thread::spawn(move || {
+            let specs = get_system_specs();
+            let specs_txt = format!(
+                "OS: {} {}\nCPU: {}\nRAM: {}\nGPU: {}\n",
+                specs.os_name,
+                specs.os_build,
+                specs.processor,
+                specs.memory,
+                specs.graphics.join("; ")
+            );
+            match export_diagnostics_zip(&cfg_clone, &specs_txt, is_autostart_enabled(), &dest) {
+                Ok(()) => queue_bg_toast("Diagnostics ZIP exported".into()),
+                Err(e) => log_msg(LogLevel::Error, "diagnostics", &e),
+            }
+        });
+    }
+}
+
+fn sync_performance_runtime(cfg: &AppConfig) {
+    let budget = cfg.performance.memory_budget();
+    set_tray_maint_interval_ms(cfg.performance.profile.tray_maint_interval_ms());
+    glass_gfx::set_default_hardware_acceleration(cfg.performance.hardware_acceleration);
+    glass_launchpad::set_launchpad_memory_budget(budget);
+    glass_spotlight::set_spotlight_memory_budget(budget);
+    glass_win_shell::set_media_memory_limits(
+        budget.media_artwork_max_px,
+        budget.media_max_cached_sessions,
+    );
+    glass_gfx::set_global_motion(&cfg.animations, is_os_reduced_motion_enabled());
+}
+
+fn apply_shell_config_diff(
+    current: &mut AppConfig,
+    next: AppConfig,
+    diff: &ConfigChangeSet,
+    powertools: &mut PowerToolsManager,
+    dock: &DockController,
+    topbar: &Option<TopBarController>,
+) {
+    if !diff.any() {
+        return;
+    }
+    *current = next;
+    if diff.privacy {
+        set_log_level(if current.privacy.diagnostic_mode {
+            LogLevel::Debug
+        } else {
+            current.privacy.log_level
+        });
+    }
+    if diff.performance {
+        sync_performance_runtime(current);
+    }
+    if diff.animations {
+        glass_gfx::set_global_motion(&current.animations, is_os_reduced_motion_enabled());
+    }
+    if diff.powertools {
+        powertools.apply_config(current.powertools.clone());
+    }
+    if diff.affects_dock() {
+        dock.apply_config(current.clone());
+    }
+    if diff.affects_topbar() {
+        if let Some(ref tb) = topbar {
+            tb.apply_config(current.clone());
+        }
+    }
+}
+
+fn shutdown_ui_caches_and_gfx() {
+    glass_launchpad::destroy_launchpad();
+    glass_spotlight::destroy_spotlight();
+    glass_topbar::destroy_media_banner();
+    glass_topbar::destroy_tray_tooltip();
+    glass_topbar::clear_control_center_caches();
+    glass_topbar::clear_flyout_caches();
+    glass_powertools::destroy_hud_toast();
+    glass_win_shell::clear_win_shell_caches();
+    glass_gfx::shutdown_shared_gfx();
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() >= 3 && args[1] == "--watchdog" {
+        if let Ok(pid) = args[2].parse::<u32>() {
+            run_watchdog_loop(pid);
+        }
+        return;
+    }
+
+    init_portable_paths_from_args(&args);
+
+    let (should_exit, post_update_ver) = handle_cli_args(&args);
+    if should_exit {
+        return;
+    }
+
+    let os_build = get_windows_build_number();
+    if os_build > 0 && os_build < MIN_SUPPORTED_WINDOWS_BUILD {
+        unsafe {
+            MessageBoxW(
+                HWND::default(),
+                w!("GlassShell requires Windows 10 (version 1809 / Build 17763 or newer) or Windows 11 (64-bit).\n\nWindows 7, Windows 8/8.1, and older Windows 10 builds are not supported."),
+                w!("GlassShell — Unsupported Windows Version"),
+                MB_OK | MB_ICONWARNING,
+            );
+        }
+        return;
+    }
+
+    // Panic guard: always restore hidden tray windows, Windows Taskbar, and WorkArea
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        log_msg(LogLevel::Error, "panic", &format!("{info}"));
+        restore_all_hidden_tray_windows();
+        force_restore_taskbar();
+        reset_primary_work_area();
+        default_hook(info);
+    }));
+
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _ = OleInitialize(None);
+    }
+
+    let mutex_handle = unsafe {
+        match CreateMutexW(None, true, w!("Local\\GlassShellSingleInstanceMutex")) {
+            Ok(h) => {
+                if GetLastError() == ERROR_ALREADY_EXISTS {
+                    let _ = CloseHandle(h);
+                    shutdown_audio_thread_locals();
+                    OleUninitialize();
+                    return;
+                }
+                Some(h)
+            }
+            Err(_) => {
+                shutdown_audio_thread_locals();
+                OleUninitialize();
+                return;
+            }
+        }
+    };
+
+    let mut config = AppConfig::load_or_create();
+    set_log_level(if config.privacy.diagnostic_mode {
+        LogLevel::Debug
+    } else {
+        config.privacy.log_level
+    });
+    log_msg(
+        LogLevel::Info,
+        "startup",
+        &format!(
+            "Starting {APP_NAME} v{APP_VERSION} in {} mode",
+            paths::current_paths().mode_label()
+        ),
+    );
+
+    // Sync ThemeMode::System with current Windows theme
+    let os_dark = is_windows_dark_theme_enabled();
+    if config.theme.sync_system_dark_mode(os_dark) {
+        let _ = config.save();
+    }
+
+    // Refresh System Footprint manifest (never mutate saved config.animations.reduced_motion from OS state)
+    let manifest = collect_system_footprint(is_autostart_enabled(), None);
+    let _ = save_manifest(&manifest);
+
+    // Sync performance budgets, hardware acceleration, and tray maintenance interval
+    sync_performance_runtime(&config);
+
+    // Pre-warm application index (disk cache + background scan) so Launchpad & Spotlight open instantly
+    prewarm_installed_apps_async();
+
+    // Launch external zero-CPU watchdog process
+    if config.general.enable_watchdog {
+        spawn_watchdog_for_current_process();
+    }
+
+    if let Some(ver) = post_update_ver {
+        if config.notifications.enabled {
+            show_hud_toast_themed(&format!("GlassShell updated to v{ver}"), &config.theme);
+        }
+    }
+
+    let dock = match DockController::create(
+        config.clone(),
+        Box::new(|act| match act {
+            DockAction::OpenLaunchpad => push_cmd(ShellCommand::OpenLaunchpad),
+            DockAction::OpenSpotlight => push_cmd(ShellCommand::OpenSpotlight),
+            DockAction::OpenSettings => push_cmd(ShellCommand::OpenSettings),
+            DockAction::ExportBackup => push_cmd(ShellCommand::ExportBackup),
+            DockAction::ImportBackup => push_cmd(ShellCommand::ImportBackup),
+            DockAction::RestartApp => push_cmd(ShellCommand::RestartApp),
+            DockAction::ConfigChanged(cfg) => push_cmd(ShellCommand::ApplyConfig(cfg)),
+            DockAction::TopBarRefresh => push_cmd(ShellCommand::RefreshTopBar),
+            DockAction::Quit => push_cmd(ShellCommand::Quit),
+        }),
+    ) {
+        Ok(d) => d,
+        Err(_) => {
+            force_restore_taskbar();
+            reset_primary_work_area();
+            shutdown_ui_caches_and_gfx();
+            shutdown_audio_thread_locals();
+            unsafe { OleUninitialize() };
+            return;
+        }
+    };
+
+    let mut powertools = PowerToolsManager::new(config.powertools.clone());
+    MAIN_WAKE_HWND.store(dock.hwnd.0 as isize, Ordering::SeqCst);
+
+    let topbar = TopBarController::create(
+        config.clone(),
+        Box::new(|act| match act {
+            TopBarAction::OpenAbout => push_cmd(ShellCommand::OpenAbout),
+            TopBarAction::OpenSettings => push_cmd(ShellCommand::OpenSettings),
+            TopBarAction::OpenTopBarSettings => {
+                push_cmd(ShellCommand::OpenSettingsTab(SettingsTab::TopBar))
+            }
+            TopBarAction::OpenBatterySettings => {
+                push_cmd(ShellCommand::OpenSettingsTab(SettingsTab::Battery))
+            }
+            TopBarAction::OpenSpotlight => push_cmd(ShellCommand::OpenSpotlight),
+            TopBarAction::ToggleTheme => push_cmd(ShellCommand::ToggleTheme),
+            TopBarAction::ExportBackup => push_cmd(ShellCommand::ExportBackup),
+            TopBarAction::ImportBackup => push_cmd(ShellCommand::ImportBackup),
+            TopBarAction::RestartApp => push_cmd(ShellCommand::RestartApp),
+            TopBarAction::ConfigChanged(cfg) => push_cmd(ShellCommand::ApplyConfig(cfg)),
+            TopBarAction::WindowsChanged => push_cmd(ShellCommand::RefreshWindows),
+            TopBarAction::Quit => push_cmd(ShellCommand::Quit),
+        }),
+    )
+    .ok();
+
+    enforce_taskbar_hidden();
+
+    // Non-blocking background update check on startup
+    if config.updates.updates_enabled && config.updates.auto_check {
+        let upd_cfg = config.updates.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            if let UpdateCheckResult::UpdateAvailable(rel) = check_for_updates_sync(&upd_cfg) {
+                if let Ok(mut g) = STARTUP_UPDATE_TOAST.lock() {
+                    *g = Some(format!("GlassShell v{} available", rel.version));
+                }
+                wake_main_loop();
+            }
+        });
+    }
+
+    let mut restart_requested = false;
+    let mut pending_staged_update: Option<glass_win_shell::StagedUpdate> = None;
+
+    unsafe {
+        let _ = RegisterHotKey(HWND::default(), HOTKEY_SPOTLIGHT_ID, MOD_ALT, VK_SPACE.0 as u32);
+
+        let hook_fg = SetWinEventHook(
+            EVENT_SYSTEM_FOREGROUND,
+            EVENT_SYSTEM_FOREGROUND,
+            None,
+            Some(win_event_callback),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+        let hook_min = SetWinEventHook(
+            EVENT_SYSTEM_MINIMIZESTART,
+            EVENT_SYSTEM_MINIMIZEEND,
+            None,
+            Some(win_event_callback),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+        let hook_obj = SetWinEventHook(
+            EVENT_OBJECT_CREATE,
+            EVENT_OBJECT_DESTROY,
+            None,
+            Some(win_event_callback),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+        let hook_show = SetWinEventHook(
+            EVENT_OBJECT_SHOW,
+            EVENT_OBJECT_HIDE,
+            None,
+            Some(win_event_callback),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+        let hook_cloak = SetWinEventHook(
+            EVENT_OBJECT_CLOAKED,
+            EVENT_OBJECT_UNCLOAKED,
+            None,
+            Some(win_event_callback),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+        let hook_loc = SetWinEventHook(
+            EVENT_OBJECT_LOCATIONCHANGE,
+            EVENT_OBJECT_LOCATIONCHANGE,
+            None,
+            Some(win_event_callback),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+        let hook_move = SetWinEventHook(
+            EVENT_SYSTEM_MOVESIZEEND,
+            EVENT_SYSTEM_MOVESIZEEND,
+            None,
+            Some(win_event_callback),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+
+        let mut msg = MSG::default();
+        let mut quit_requested = false;
+
+        loop {
+            if let Ok(mut g) = STARTUP_UPDATE_TOAST.try_lock() {
+                if let Some(toast_txt) = g.take() {
+                    if config.notifications.enabled && config.notifications.update_notifications {
+                        show_hud_toast_themed(&toast_txt, &config.theme);
+                    }
+                }
+            }
+            let bg_toasts: Vec<String> = PENDING_BG_TOASTS
+                .try_lock()
+                .map(|mut g| std::mem::take(&mut *g))
+                .unwrap_or_default();
+            for toast_txt in bg_toasts {
+                if config.notifications.enabled {
+                    show_hud_toast_themed(&toast_txt, &config.theme);
+                }
+            }
+
+            while let Some(cmd) = CMD_QUEUE.with(|q| q.borrow_mut().pop_front()) {
+                match cmd {
+                    ShellCommand::RefreshWindows => {
+                        dock.refresh_windows();
+                        if let Some(ref tb) = topbar {
+                            tb.refresh_foreground();
+                        }
+                        if let Some(desired_dark) =
+                            powertools.check_light_switch(config.theme.dark_mode)
+                        {
+                            config.theme.dark_mode = desired_dark;
+                            let _ = config.save();
+                            dock.apply_config(config.clone());
+                            if let Some(ref tb) = topbar {
+                                tb.apply_config(config.clone());
+                            }
+                        }
+                    }
+                    ShellCommand::CheckWindowBounds => {
+                        dock.check_window_bounds();
+                        if let Some(ref tb) = topbar {
+                            tb.refresh_foreground();
+                        }
+                    }
+                    ShellCommand::RefreshTopBar => {
+                        if let Some(ref tb) = topbar {
+                            tb.refresh_foreground();
+                        }
+                    }
+                    ShellCommand::ExternalMinimizeStart(hwnd) => {
+                        if config.dock.show_minimized_windows {
+                            dock.on_external_minimize_start(hwnd);
+                        }
+                    }
+                    ShellCommand::OpenLaunchpad => {
+                        if config.general.launchpad_enabled {
+                            let pinned: Vec<String> = config
+                                .dock
+                                .pinned_apps
+                                .iter()
+                                .filter(|p| !p.is_separator())
+                                .map(|p| p.path.clone())
+                                .collect();
+                            let lang = detect_os_lang(&config.general.language);
+                            let res = show_launchpad_themed(
+                                &pinned,
+                                &config.general.launchpad_pinned_apps,
+                                lang,
+                                &config.theme,
+                            );
+                            if let Some(lp_pins) = res.updated_launchpad_pins {
+                                config.general.launchpad_pinned_apps = lp_pins;
+                                let _ = config.save();
+                            }
+                            match res.dock_action {
+                                LaunchpadOutcome::PinToDock { name, path } => {
+                                    let exists = config
+                                        .dock
+                                        .pinned_apps
+                                        .iter()
+                                        .any(|p| p.path.eq_ignore_ascii_case(&path));
+                                    if !exists {
+                                        config.dock.pinned_apps.push(PinnedApp {
+                                            name,
+                                            path,
+                                            args: String::new(),
+                                            icon_path: None,
+                                        });
+                                        let _ = config.save();
+                                        dock.apply_config(config.clone());
+                                    }
+                                }
+                                LaunchpadOutcome::UnpinFromDock { path } => {
+                                    config
+                                        .dock
+                                        .pinned_apps
+                                        .retain(|p| !p.path.eq_ignore_ascii_case(&path));
+                                    let _ = config.save();
+                                    dock.apply_config(config.clone());
+                                }
+                                LaunchpadOutcome::None => {}
+                            }
+                        }
+                    }
+                    ShellCommand::OpenSpotlight => {
+                        if config.general.spotlight_enabled {
+                            let lang = detect_os_lang(&config.general.language);
+                            match show_spotlight_themed(&config.theme, lang) {
+                                SpotlightOutcome::OpenSettings => {
+                                    push_cmd(ShellCommand::OpenSettings)
+                                }
+                                SpotlightOutcome::OpenUpdates => push_cmd(
+                                    ShellCommand::OpenSettingsTab(SettingsTab::UpdatesAbout),
+                                ),
+                                SpotlightOutcome::OpenBackup => push_cmd(
+                                    ShellCommand::OpenSettingsTab(SettingsTab::BackupRestore),
+                                ),
+                                SpotlightOutcome::OpenFootprint => push_cmd(
+                                    ShellCommand::OpenSettingsTab(SettingsTab::FootprintCleanup),
+                                ),
+                                SpotlightOutcome::ExportDiagnostics => {
+                                    push_cmd(ShellCommand::ExportDiagnostics)
+                                }
+                                SpotlightOutcome::ToggleTheme => {
+                                    push_cmd(ShellCommand::ToggleTheme)
+                                }
+                                SpotlightOutcome::ExportBackup => {
+                                    push_cmd(ShellCommand::ExportBackup)
+                                }
+                                SpotlightOutcome::ImportBackup => {
+                                    push_cmd(ShellCommand::ImportBackup)
+                                }
+                                SpotlightOutcome::CleanUninstall => {
+                                    push_cmd(ShellCommand::CleanUninstall {
+                                        already_confirmed: false,
+                                    })
+                                }
+                                SpotlightOutcome::None => {}
+                            }
+                        }
+                    }
+                    ShellCommand::OpenAbout => {
+                        let lang = detect_os_lang(&config.general.language);
+                        show_about_window_themed(&config.theme, lang);
+                    }
+                    ShellCommand::OpenSettings => {
+                        push_cmd(ShellCommand::OpenSettingsTab(SettingsTab::General));
+                    }
+                    ShellCommand::OpenSettingsTab(tab) => {
+                        let outcome = show_settings_window_with_apply(
+                            config.clone(),
+                            tab,
+                            |applied_cfg, diff| {
+                                apply_shell_config_diff(
+                                    &mut config,
+                                    applied_cfg.clone(),
+                                    diff,
+                                    &mut powertools,
+                                    &dock,
+                                    &topbar,
+                                );
+                            },
+                        );
+                        match outcome {
+                            SettingsOutcome::Closed(updated) => {
+                                let remaining = config.diff(&updated);
+                                apply_shell_config_diff(
+                                    &mut config,
+                                    updated,
+                                    &remaining,
+                                    &mut powertools,
+                                    &dock,
+                                    &topbar,
+                                );
+                            }
+                            SettingsOutcome::CleanUninstall { .. } => {
+                                push_cmd(ShellCommand::CleanUninstall {
+                                    already_confirmed: true,
+                                });
+                            }
+                            SettingsOutcome::InstallStagedUpdate(staged) => {
+                                pending_staged_update = Some(staged);
+                                quit_requested = true;
+                                PostQuitMessage(0);
+                            }
+                        }
+                    }
+                    ShellCommand::ExportDiagnostics => {
+                        export_diagnostics_interactive(&config, dock.hwnd);
+                    }
+                    ShellCommand::ToggleTheme => {
+                        let next_dark = !config.theme.dark_mode;
+                        let mut next_cfg = config.clone();
+                        next_cfg.theme.dark_mode = next_dark;
+                        next_cfg.theme.mode = Some(if next_dark {
+                            glass_core::ThemeMode::Dark
+                        } else {
+                            glass_core::ThemeMode::Light
+                        });
+                        let _ = next_cfg.save();
+                        let diff = config.diff(&next_cfg);
+                        apply_shell_config_diff(
+                            &mut config,
+                            next_cfg,
+                            &diff,
+                            &mut powertools,
+                            &dock,
+                            &topbar,
+                        );
+                    }
+                    ShellCommand::ExportBackup => {
+                        let default_name = format!("GlassShell-v{APP_VERSION}-backup.zip");
+                        if let Some(dest) = pick_export_zip_path(dock.hwnd, &default_name) {
+                            let cfg_clone = config.clone();
+                            std::thread::spawn(move || {
+                                match create_backup_zip(&cfg_clone, &dest, "manual-export") {
+                                    Ok(()) => queue_bg_toast("Backup ZIP exported".into()),
+                                    Err(e) => log_msg(LogLevel::Error, "backup", &e),
+                                }
+                            });
+                        }
+                    }
+                    ShellCommand::ImportBackup => {
+                        if let Some(src) = pick_import_backup_path(dock.hwnd) {
+                            if let Ok((loaded, _)) =
+                                restore_backup(&config, &src, BackupCategory::All)
+                            {
+                                let diff = config.diff(&loaded);
+                                apply_shell_config_diff(
+                                    &mut config,
+                                    loaded,
+                                    &diff,
+                                    &mut powertools,
+                                    &dock,
+                                    &topbar,
+                                );
+                            }
+                        }
+                    }
+                    ShellCommand::CleanUninstall { already_confirmed } => {
+                        let lang = detect_os_lang(&config.general.language);
+                        let title_w: Vec<u16> = lang
+                            .t("app.clean_uninstall_title")
+                            .encode_utf16()
+                            .chain(Some(0))
+                            .collect();
+                        let confirmed = if already_confirmed {
+                            true
+                        } else {
+                            let msg_w: Vec<u16> = lang
+                                .t("app.clean_uninstall_prompt")
+                                .encode_utf16()
+                                .chain(Some(0))
+                                .collect();
+                            MessageBoxW(
+                                dock.hwnd,
+                                PCWSTR(msg_w.as_ptr()),
+                                PCWSTR(title_w.as_ptr()),
+                                MB_YESNO | MB_ICONWARNING,
+                            ) == IDYES
+                        };
+                        if confirmed {
+                            let del_msg_w: Vec<u16> = lang
+                                .t("app.delete_exe_prompt")
+                                .encode_utf16()
+                                .chain(Some(0))
+                                .collect();
+                            let del_exe = MessageBoxW(
+                                dock.hwnd,
+                                PCWSTR(del_msg_w.as_ptr()),
+                                PCWSTR(title_w.as_ptr()),
+                                MB_YESNO | MB_ICONWARNING,
+                            ) == IDYES;
+                            restore_all_hidden_tray_windows();
+                            let _ = clean_uninstall(del_exe);
+                            quit_requested = true;
+                            PostQuitMessage(0);
+                        }
+                    }
+                    ShellCommand::ApplyConfig(updated) => {
+                        let diff = config.diff(&updated);
+                        apply_shell_config_diff(
+                            &mut config,
+                            updated,
+                            &diff,
+                            &mut powertools,
+                            &dock,
+                            &topbar,
+                        );
+                    }
+                    ShellCommand::RestartApp => {
+                        restart_requested = true;
+                        quit_requested = true;
+                        PostQuitMessage(0);
+                    }
+                    ShellCommand::Quit => {
+                        quit_requested = true;
+                        PostQuitMessage(0);
+                    }
+                }
+            }
+
+            if quit_requested {
+                break;
+            }
+
+            let topbar_anim = topbar.as_ref().map(|tb| tb.is_animating()).unwrap_or(false);
+            if dock.is_animating() || topbar_anim {
+                while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                    if msg.message == WM_QUIT {
+                        quit_requested = true;
+                        break;
+                    }
+                    if msg.message == WM_HOTKEY {
+                        let hk_id = msg.wParam.0 as i32;
+                        if hk_id == HOTKEY_SPOTLIGHT_ID {
+                            push_cmd(ShellCommand::OpenSpotlight);
+                            continue;
+                        }
+                        if powertools.handle_hotkey_themed(
+                            hk_id,
+                            &config.theme,
+                            detect_os_lang(&config.general.language),
+                        ) {
+                            continue;
+                        }
+                    }
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                if quit_requested {
+                    break;
+                }
+                if dock.is_animating() {
+                    dock.step_frame();
+                }
+                if let Some(ref tb) = topbar {
+                    if tb.is_animating() {
+                        tb.step_frame();
+                    }
+                }
+                let still_anim = dock.is_animating()
+                    || topbar.as_ref().map(|tb| tb.is_animating()).unwrap_or(false);
+                if still_anim {
+                    let _ = DwmFlush();
+                }
+            } else {
+                let ret = GetMessageW(&mut msg, HWND::default(), 0, 0);
+                if ret.0 <= 0 {
+                    break;
+                }
+                if msg.message == WM_SETTINGCHANGE {
+                    glass_gfx::set_global_motion(&config.animations, is_os_reduced_motion_enabled());
+                    let os_dark = is_windows_dark_theme_enabled();
+                    if config.theme.sync_system_dark_mode(os_dark) {
+                        push_cmd(ShellCommand::ApplyConfig(config.clone()));
+                    }
+                } else if msg.message == WM_HOTKEY {
+                    let hk_id = msg.wParam.0 as i32;
+                    if hk_id == HOTKEY_SPOTLIGHT_ID {
+                        push_cmd(ShellCommand::OpenSpotlight);
+                        continue;
+                    }
+                    if powertools.handle_hotkey_themed(
+                        hk_id,
+                        &config.theme,
+                        detect_os_lang(&config.general.language),
+                    ) {
+                        continue;
+                    }
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+
+        let _ = UnregisterHotKey(HWND::default(), HOTKEY_SPOTLIGHT_ID);
+        if !hook_fg.is_invalid() {
+            let _ = UnhookWinEvent(hook_fg);
+        }
+        if !hook_min.is_invalid() {
+            let _ = UnhookWinEvent(hook_min);
+        }
+        if !hook_obj.is_invalid() {
+            let _ = UnhookWinEvent(hook_obj);
+        }
+        if !hook_show.is_invalid() {
+            let _ = UnhookWinEvent(hook_show);
+        }
+        if !hook_cloak.is_invalid() {
+            let _ = UnhookWinEvent(hook_cloak);
+        }
+        if !hook_loc.is_invalid() {
+            let _ = UnhookWinEvent(hook_loc);
+        }
+        if !hook_move.is_invalid() {
+            let _ = UnhookWinEvent(hook_move);
+        }
+    }
+
+    MAIN_WAKE_HWND.store(0, Ordering::SeqCst);
+    drop(powertools);
+    drop(topbar);
+    drop(dock);
+    restore_all_hidden_tray_windows();
+    force_restore_taskbar();
+    reset_primary_work_area();
+    cleanup_recovery_state_for_current_process();
+
+    unsafe {
+        if let Some(h) = mutex_handle {
+            let _ = CloseHandle(h);
+        }
+        shutdown_ui_caches_and_gfx();
+        shutdown_audio_thread_locals();
+        OleUninitialize();
+    }
+
+    if let Some(staged) = pending_staged_update {
+        if let Err(e) = launch_staged_updater(&staged) {
+            log_msg(LogLevel::Error, "updater", &format!("Failed to launch updater: {e}"));
+        }
+        return;
+    }
+
+    if restart_requested {
+        if let Ok(exe) = std::env::current_exe() {
+            let cur_pid = unsafe { GetCurrentProcessId() }.to_string();
+            let _ = std::process::Command::new(exe)
+                .args(["--wait-pid", &cur_pid])
+                .spawn();
+        }
+    }
+}

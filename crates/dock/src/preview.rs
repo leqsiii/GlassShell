@@ -1,0 +1,1237 @@
+use glass_core::{DockConfig, ThemeConfig};
+use glass_gfx::{
+    apply_backdrop_ex, color_with_alpha, BackdropStyle, DesignTokens, FontWeight, GfxSurface,
+    TextAlign,
+};
+use glass_win_shell::{
+    activate_or_toggle_window, close_window, media_next, media_play_pause, media_prev, WindowInfo,
+};
+use std::cell::RefCell;
+use std::path::Path;
+use windows::core::w;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D_POINT_2F, D2D_RECT_F,
+};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
+};
+use windows::Win32::Graphics::Dwm::{
+    DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmUnregisterThumbnail,
+    DwmUpdateThumbnailProperties, DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY,
+    DWM_TNP_RECTDESTINATION, DWM_TNP_VISIBLE,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetSystemMetrics, KillTimer,
+    LoadCursorW, RegisterClassExW, SetTimer, SetWindowPos, ShowWindow, HMENU, HWND_TOPMOST,
+    IDC_ARROW, SM_CXSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+};
+
+const TIMER_LEAVE_CHECK: usize = 77;
+
+/// Smart media detector: returns `true` ONLY for dedicated media players or browser windows
+/// whose title clearly belongs to a media streaming / playback site (YouTube, Twitch, Spotify, etc.).
+pub fn is_media_window(exe_path: &str, title: &str) -> bool {
+    let stem = Path::new(exe_path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    const DEDICATED_PLAYERS: &[&str] = &[
+        "spotify",
+        "vlc",
+        "mpc-hc64",
+        "mpc-hc",
+        "mpc-be64",
+        "mpc-be",
+        "potplayermini64",
+        "potplayermini",
+        "foobar2000",
+        "musicbee",
+        "aimp",
+        "itunes",
+        "applemusic",
+        "yandexmusic",
+        "qqmusic",
+        "cloudmusic",
+        "wmplayer",
+        "mpv",
+        "winamp",
+        "cider",
+        "tidal",
+    ];
+    if DEDICATED_PLAYERS.iter().any(|&p| stem == p) {
+        return true;
+    }
+
+    const BROWSERS: &[&str] = &[
+        "chrome",
+        "msedge",
+        "firefox",
+        "brave",
+        "opera",
+        "vivaldi",
+        "zen",
+        "arc",
+        "waterfox",
+        "librewolf",
+        "thorium",
+        "yandex",
+    ];
+    if BROWSERS.iter().any(|&b| stem == b) {
+        let tl = title.to_lowercase();
+        const MEDIA_KEYWORDS: &[&str] = &[
+            "youtube",
+            "twitch",
+            "spotify",
+            "soundcloud",
+            "netflix",
+            "vimeo",
+            "kick",
+            "deezer",
+            "apple music",
+            "yandex music",
+            "яндекс музыка",
+            "plex",
+            "jellyfin",
+            "crunchyroll",
+            "rutube",
+            "vk video",
+            "вк видео",
+            "кинопоиск",
+            "▶",
+            "♫",
+            "♪",
+        ];
+        return MEDIA_KEYWORDS.iter().any(|kw| tl.contains(kw));
+    }
+
+    false
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct StripLayout {
+    pub visible_count: usize,
+    pub card_w: f32,
+    pub card_h: f32,
+    pub gap: f32,
+    pub pad_x: f32,
+    pub pad_y: f32,
+    pub nav_w: f32,
+    pub has_scroll: bool,
+    pub total_w: f32,
+    pub total_h: f32,
+}
+
+/// Computes an adaptive, never-overflowing strip layout that scales gracefully for 1..20+ windows.
+pub fn compute_strip_layout(
+    window_count: usize,
+    screen_w_dip: f32,
+    base_card_w: f32,
+    compact: bool,
+    max_visible: usize,
+) -> StripLayout {
+    let count = window_count.max(1);
+    let max_vis = if compact {
+        (max_visible + 2).clamp(3, 10)
+    } else {
+        max_visible.clamp(2, 8)
+    };
+    let visible_count = count.min(max_vis);
+    let has_scroll = count > visible_count;
+
+    let gap = if compact { 6.0 } else { 10.0 };
+    let pad_x = if compact { 4.0 } else { 6.0 };
+    let pad_y = if compact { 4.0 } else { 6.0 };
+    let nav_w = if has_scroll { 26.0 } else { 0.0 };
+
+    let desired_card_w = if compact {
+        (base_card_w * 0.76).clamp(124.0, 220.0)
+    } else {
+        base_card_w.clamp(140.0, 320.0)
+    };
+
+    let max_strip_w = (screen_w_dip * 0.90).max(260.0);
+    let overhead = pad_x * 2.0 + nav_w * 2.0 + gap * (visible_count.saturating_sub(1) as f32);
+    let max_card_for_screen = ((max_strip_w - overhead) / visible_count as f32).max(118.0);
+
+    let card_w = desired_card_w.min(max_card_for_screen);
+    let aspect = if compact { 16.0 / 10.2 } else { 16.0 / 9.8 };
+    let card_h = (card_w / aspect).clamp(78.0, 210.0);
+
+    let total_w = overhead + card_w * visible_count as f32;
+    let footer_badge_h = if has_scroll { 16.0 } else { 0.0 };
+    let total_h = pad_y * 2.0 + card_h + footer_badge_h;
+
+    StripLayout {
+        visible_count,
+        card_w,
+        card_h,
+        gap,
+        pad_x,
+        pad_y,
+        nav_w,
+        has_scroll,
+        total_w,
+        total_h,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HoverTarget {
+    None,
+    Card(usize),
+    CloseBtn(usize),
+    MediaPrev(usize),
+    MediaPlay(usize),
+    MediaNext(usize),
+    ScrollLeft,
+    ScrollRight,
+}
+
+struct PreviewStripState {
+    thumb_hwnd: HWND,
+    overlay_hwnd: HWND,
+    surface: Option<GfxSurface>,
+    dpi: f32,
+    theme: ThemeConfig,
+    media_controls_enabled: bool,
+    card_size_cfg: f32,
+    compact_mode: bool,
+    max_visible_cfg: usize,
+    hide_delay_ms: u32,
+    windows: Vec<WindowInfo>,
+    thumbs: Vec<isize>,
+    scroll_offset: usize,
+    layout: StripLayout,
+    win_rect_px: (i32, i32, i32, i32),
+    anchor_x_px: i32,
+    anchor_bottom_px: i32,
+    hover: HoverTarget,
+    tracking_mouse: bool,
+    visible: bool,
+    group_key: String,
+}
+
+thread_local! {
+    static STRIP: RefCell<Option<PreviewStripState>> = const { RefCell::new(None) };
+    static STRIP_REG: RefCell<bool> = const { RefCell::new(false) };
+}
+
+fn dip_to_px(dip: f32, dpi: f32) -> i32 {
+    (dip * dpi / 96.0).round() as i32
+}
+
+fn px_to_dip(px: i32, dpi: f32) -> f32 {
+    px as f32 * 96.0 / dpi
+}
+
+fn rect_contains(r: D2D_RECT_F, x: f32, y: f32) -> bool {
+    x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
+}
+
+impl PreviewStripState {
+    fn card_rect(&self, slot: usize) -> D2D_RECT_F {
+        let l = self.layout;
+        let left = l.pad_x + l.nav_w + slot as f32 * (l.card_w + l.gap);
+        D2D_RECT_F {
+            left,
+            top: l.pad_y,
+            right: left + l.card_w,
+            bottom: l.pad_y + l.card_h,
+        }
+    }
+
+    fn close_btn_rect(&self, slot: usize) -> D2D_RECT_F {
+        let c = self.card_rect(slot);
+        let sz = 20.0;
+        D2D_RECT_F {
+            left: c.right - sz - 6.0,
+            top: c.top + 6.0,
+            right: c.right - 6.0,
+            bottom: c.top + 6.0 + sz,
+        }
+    }
+
+    fn media_pill_rects(&self, slot: usize) -> (D2D_RECT_F, D2D_RECT_F, D2D_RECT_F, D2D_RECT_F) {
+        let c = self.card_rect(slot);
+        let pill_w = (c.right - c.left - 34.0).clamp(84.0, 114.0);
+        let pill_h = 30.0;
+        let cx = (c.left + c.right) * 0.5;
+        let bottom = c.bottom - 10.0;
+        let pill = D2D_RECT_F {
+            left: cx - pill_w * 0.5,
+            top: bottom - pill_h,
+            right: cx + pill_w * 0.5,
+            bottom,
+        };
+        let third = pill_w / 3.0;
+        let prev = D2D_RECT_F { left: pill.left, top: pill.top, right: pill.left + third, bottom: pill.bottom };
+        let play = D2D_RECT_F { left: pill.left + third, top: pill.top, right: pill.left + third * 2.0, bottom: pill.bottom };
+        let next = D2D_RECT_F { left: pill.left + third * 2.0, top: pill.top, right: pill.right, bottom: pill.bottom };
+        (pill, prev, play, next)
+    }
+
+    fn scroll_left_rect(&self) -> D2D_RECT_F {
+        let l = self.layout;
+        D2D_RECT_F {
+            left: l.pad_x * 0.5,
+            top: l.pad_y,
+            right: l.pad_x + l.nav_w - 4.0,
+            bottom: l.pad_y + l.card_h,
+        }
+    }
+
+    fn scroll_right_rect(&self) -> D2D_RECT_F {
+        let l = self.layout;
+        D2D_RECT_F {
+            left: l.total_w - l.pad_x - l.nav_w + 4.0,
+            top: l.pad_y,
+            right: l.total_w - l.pad_x * 0.5,
+            bottom: l.pad_y + l.card_h,
+        }
+    }
+
+    fn visible_slice(&self) -> &[WindowInfo] {
+        let end = (self.scroll_offset + self.layout.visible_count).min(self.windows.len());
+        let start = self.scroll_offset.min(end);
+        &self.windows[start..end]
+    }
+
+    fn unregister_all_thumbs(&mut self) {
+        unsafe {
+            for h in self.thumbs.drain(..) {
+                if h != 0 {
+                    let _ = DwmUnregisterThumbnail(h);
+                }
+            }
+        }
+    }
+
+    fn rebuild_geometry_and_thumbs(&mut self) {
+        self.unregister_all_thumbs();
+
+        if self.windows.is_empty() {
+            self.hide();
+            return;
+        }
+
+        // Always refresh live monitor DPI so monitor/scaling switches never misalign preview cards
+        self.dpi = unsafe { (GetDpiForWindow(self.overlay_hwnd) as f32).max(96.0) };
+        let screen_w_px = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+        let screen_w_dip = px_to_dip(screen_w_px, self.dpi);
+
+        self.layout = compute_strip_layout(
+            self.windows.len(),
+            screen_w_dip,
+            self.card_size_cfg,
+            self.compact_mode,
+            self.max_visible_cfg,
+        );
+
+        let max_offset = self.windows.len().saturating_sub(self.layout.visible_count);
+        self.scroll_offset = self.scroll_offset.min(max_offset);
+
+        let w_px = dip_to_px(self.layout.total_w, self.dpi).max(120);
+        let h_px = dip_to_px(self.layout.total_h, self.dpi).max(80);
+        let x_px = (self.anchor_x_px - w_px / 2).clamp(10, (screen_w_px - w_px - 10).max(10));
+        let y_px = (self.anchor_bottom_px - h_px).max(34);
+        self.win_rect_px = (x_px, y_px, w_px, h_px);
+
+        // Ensure surface exists and resize before showing/resizing HWNDs so old pixels never flash
+        if self.surface.is_none() {
+            let Ok(surface) = GfxSurface::new(self.overlay_hwnd, w_px as u32, h_px as u32, self.dpi) else {
+                self.hide();
+                return;
+            };
+            self.surface = Some(surface);
+        }
+        if let Some(ref mut surface) = self.surface {
+            let _ = surface.resize(w_px as u32, h_px as u32, self.dpi);
+        }
+        self.visible = true;
+        self.render_overlay();
+
+        unsafe {
+            // Place DirectComposition overlay directly on top of the DWM Thumbnail host window
+            let _ = SetWindowPos(
+                self.overlay_hwnd,
+                HWND_TOPMOST,
+                x_px,
+                y_px,
+                w_px,
+                h_px,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            let _ = SetWindowPos(
+                self.thumb_hwnd,
+                self.overlay_hwnd,
+                x_px,
+                y_px,
+                w_px,
+                h_px,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+
+        // Register one live hardware DWM Thumbnail per visible card (aspect-ratio fitted)
+        let slice_len = self.visible_slice().len();
+        for slot in 0..slice_len {
+            let win = &self.windows[self.scroll_offset + slot];
+            let win_hwnd = win.hwnd;
+            let opacity = if win.is_minimized { 205 } else { 255 };
+            let cr = self.card_rect(slot);
+            let box_l = dip_to_px(cr.left + 1.0, self.dpi);
+            let box_t = dip_to_px(cr.top + 1.0, self.dpi);
+            let box_r = dip_to_px(cr.right - 1.0, self.dpi);
+            let box_b = dip_to_px(cr.bottom - 1.0, self.dpi);
+            unsafe {
+                if let Ok(thumb) = DwmRegisterThumbnail(self.thumb_hwnd, HWND(win_hwnd as *mut _)) {
+                    let dst = Self::fit_thumb_rect(thumb, box_l, box_t, box_r, box_b);
+                    let props = DWM_THUMBNAIL_PROPERTIES {
+                        dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY,
+                        rcDestination: dst,
+                        opacity,
+                        fVisible: true.into(),
+                        ..Default::default()
+                    };
+                    let _ = DwmUpdateThumbnailProperties(thumb, &props);
+                    self.thumbs.push(thumb);
+                } else {
+                    self.thumbs.push(0);
+                }
+            }
+        }
+    }
+
+    unsafe fn fit_thumb_rect(thumb: isize, box_l: i32, box_t: i32, box_r: i32, box_b: i32) -> RECT {
+        let box_w = (box_r - box_l).max(1);
+        let box_h = (box_b - box_t).max(1);
+        if let Ok(SIZE { cx, cy }) = DwmQueryThumbnailSourceSize(thumb) {
+            if cx > 0 && cy > 0 {
+                let scale = (box_w as f32 / cx as f32).min(box_h as f32 / cy as f32);
+                let fit_w = ((cx as f32 * scale).round() as i32).clamp(1, box_w);
+                let fit_h = ((cy as f32 * scale).round() as i32).clamp(1, box_h);
+                let l = box_l + (box_w - fit_w) / 2;
+                let t = box_t + (box_h - fit_h) / 2;
+                return RECT {
+                    left: l,
+                    top: t,
+                    right: l + fit_w,
+                    bottom: t + fit_h,
+                };
+            }
+        }
+        RECT {
+            left: box_l,
+            top: box_t,
+            right: box_r,
+            bottom: box_b,
+        }
+    }
+
+    fn hit_test(&self, x: f32, y: f32) -> HoverTarget {
+        if self.layout.has_scroll {
+            if self.scroll_offset > 0 && rect_contains(self.scroll_left_rect(), x, y) {
+                return HoverTarget::ScrollLeft;
+            }
+            if self.scroll_offset + self.layout.visible_count < self.windows.len()
+                && rect_contains(self.scroll_right_rect(), x, y)
+            {
+                return HoverTarget::ScrollRight;
+            }
+        }
+
+        let slice = self.visible_slice();
+        for (slot, win) in slice.iter().enumerate() {
+            let cr = self.card_rect(slot);
+            if rect_contains(cr, x, y) {
+                if rect_contains(self.close_btn_rect(slot), x, y) {
+                    return HoverTarget::CloseBtn(slot);
+                }
+                if self.media_controls_enabled && is_media_window(&win.exe_path, &win.title) {
+                    let (pill, prev, play, next) = self.media_pill_rects(slot);
+                    if rect_contains(pill, x, y) {
+                        if rect_contains(prev, x, y) {
+                            return HoverTarget::MediaPrev(slot);
+                        }
+                        if rect_contains(play, x, y) {
+                            return HoverTarget::MediaPlay(slot);
+                        }
+                        if rect_contains(next, x, y) {
+                            return HoverTarget::MediaNext(slot);
+                        }
+                    }
+                }
+                return HoverTarget::Card(slot);
+            }
+        }
+
+        HoverTarget::None
+    }
+
+    fn render_overlay(&self) {
+        if !self.visible {
+            return;
+        }
+        let Some(ref surface) = self.surface else {
+            return;
+        };
+        let ctx = &surface.d2d_ctx;
+        let tokens = DesignTokens::from_theme(&self.theme);
+        surface.begin_frame();
+
+        unsafe {
+            let Ok(rim_idle) = surface.get_or_create_brush(tokens.border) else { return; };
+            let Ok(rim_active) = surface.get_or_create_brush(color_with_alpha(tokens.accent, 0.90)) else { return; };
+            let Ok(rim_hover) = surface.get_or_create_brush(color_with_alpha(tokens.text, 0.78)) else { return; };
+            let Ok(outer_hair) = surface.get_or_create_brush(D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.36 }) else { return; };
+            let Ok(card_back) = surface.get_or_create_brush(color_with_alpha(tokens.bg_primary, 0.18)) else { return; };
+            let Ok(white_b) = surface.get_or_create_brush(D2D1_COLOR_F { r: 0.98, g: 0.98, b: 1.0, a: 0.98 }) else { return; };
+            let Ok(close_bg) = surface.get_or_create_brush(color_with_alpha(tokens.popover_bg, 0.88)) else { return; };
+            let Ok(close_red) = surface.get_or_create_brush(tokens.danger) else { return; };
+            let Ok(pill_bg) = surface.get_or_create_brush(color_with_alpha(tokens.surface_elevated, 0.86)) else { return; };
+            let Ok(pill_hi) = surface.get_or_create_brush(tokens.surface_hover) else { return; };
+            let Ok(nav_bg) = surface.get_or_create_brush(color_with_alpha(tokens.popover_bg, 0.82)) else { return; };
+
+            let scale = tokens.typography.secondary / 12.5;
+            let title_size = (if self.compact_mode { 11.2 } else { 12.6 }) * scale;
+            let Ok(title_font) = surface.create_font_ex(title_size, FontWeight::Medium, TextAlign::Center, false) else { return; };
+            let Ok(badge_font) = surface.create_font_ex(11.0 * scale, FontWeight::Regular, TextAlign::Center, false) else { return; };
+
+            let slice = self.visible_slice();
+            for (slot, win) in slice.iter().enumerate() {
+                let cr = self.card_rect(slot);
+                let rr = D2D1_ROUNDED_RECT { rect: cr, radiusX: 9.0, radiusY: 9.0 };
+                let is_card_hovered = matches!(
+                    self.hover,
+                    HoverTarget::Card(s)
+                        | HoverTarget::CloseBtn(s)
+                        | HoverTarget::MediaPrev(s)
+                        | HoverTarget::MediaPlay(s)
+                        | HoverTarget::MediaNext(s)
+                        if s == slot
+                );
+
+                // Subtle card frame & letterbox backing behind DWM thumbnail
+                ctx.FillRoundedRectangle(&rr, &card_back);
+
+                // Smooth dark bottom gradient scrim so white titles are razor-sharp over bright pages
+                let scrim_top = cr.top + (cr.bottom - cr.top) * 0.48;
+                if let Ok(grad_brush) = surface.get_or_create_vertical_gradient3(
+                    D2D1_COLOR_F { r: 0.02, g: 0.03, b: 0.05, a: 0.0 },
+                    0.55,
+                    D2D1_COLOR_F { r: 0.02, g: 0.03, b: 0.05, a: 0.62 },
+                    D2D1_COLOR_F { r: 0.02, g: 0.03, b: 0.05, a: 0.90 },
+                    scrim_top,
+                    cr.bottom,
+                ) {
+                    ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: cr.left + 1.0,
+                                top: scrim_top,
+                                right: cr.right - 1.0,
+                                bottom: cr.bottom - 1.0,
+                            },
+                            radiusX: 8.0,
+                            radiusY: 8.0,
+                        },
+                        &grad_brush,
+                    );
+                }
+
+                // Crisp outer hairline + inner active/hover/idle border
+                ctx.DrawRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: cr.left - 0.5,
+                            top: cr.top - 0.5,
+                            right: cr.right + 0.5,
+                            bottom: cr.bottom + 0.5,
+                        },
+                        radiusX: 9.5,
+                        radiusY: 9.5,
+                    },
+                    &outer_hair,
+                    1.0,
+                    None,
+                );
+                let (border_brush, border_w) = if is_card_hovered {
+                    (&rim_hover, 1.5)
+                } else if win.is_active {
+                    (&rim_active, 1.4)
+                } else {
+                    (&rim_idle, 1.0)
+                };
+                ctx.DrawRoundedRectangle(&rr, border_brush, border_w, None);
+
+                let show_media = self.media_controls_enabled && is_media_window(&win.exe_path, &win.title);
+                if show_media {
+                    // Frosted glass media playback pill (<<  ▶  >>) matching Screenshot Card 1
+                    let (pill, prev_r, play_r, next_r) = self.media_pill_rects(slot);
+                    let prr = D2D1_ROUNDED_RECT {
+                        rect: pill,
+                        radiusX: (pill.bottom - pill.top) * 0.5,
+                        radiusY: (pill.bottom - pill.top) * 0.5,
+                    };
+                    ctx.FillRoundedRectangle(&prr, &pill_bg);
+                    ctx.DrawRoundedRectangle(&prr, &rim_idle, 1.0, None);
+
+                    // Hover pill highlight per media button
+                    let hi_rect = match self.hover {
+                        HoverTarget::MediaPrev(s) if s == slot => Some(prev_r),
+                        HoverTarget::MediaPlay(s) if s == slot => Some(play_r),
+                        HoverTarget::MediaNext(s) if s == slot => Some(next_r),
+                        _ => None,
+                    };
+                    if let Some(hr) = hi_rect {
+                        ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F {
+                                    left: hr.left + 2.0,
+                                    top: hr.top + 2.0,
+                                    right: hr.right - 2.0,
+                                    bottom: hr.bottom - 2.0,
+                                },
+                                radiusX: 12.0,
+                                radiusY: 12.0,
+                            },
+                            &pill_hi,
+                        );
+                    }
+
+                    // Vector Prev (<<), Play (▶), Next (>>) icons
+                    let draw_tri = |cx: f32, cy: f32, size: f32, right_dir: bool| {
+                        if let Ok(geom) = surface.d2d_factory.CreatePathGeometry() {
+                            if let Ok(sink) = geom.Open() {
+                                if right_dir {
+                                    sink.BeginFigure(D2D_POINT_2F { x: cx - size * 0.45, y: cy - size * 0.55 }, D2D1_FIGURE_BEGIN_FILLED);
+                                    sink.AddLine(D2D_POINT_2F { x: cx + size * 0.55, y: cy });
+                                    sink.AddLine(D2D_POINT_2F { x: cx - size * 0.45, y: cy + size * 0.55 });
+                                } else {
+                                    sink.BeginFigure(D2D_POINT_2F { x: cx + size * 0.45, y: cy - size * 0.55 }, D2D1_FIGURE_BEGIN_FILLED);
+                                    sink.AddLine(D2D_POINT_2F { x: cx - size * 0.55, y: cy });
+                                    sink.AddLine(D2D_POINT_2F { x: cx + size * 0.45, y: cy + size * 0.55 });
+                                }
+                                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                                let _ = sink.Close();
+                                ctx.FillGeometry(&geom, &white_b, None);
+                            }
+                        }
+                    };
+
+                    let cy = (pill.top + pill.bottom) * 0.5;
+                    let pcx = (prev_r.left + prev_r.right) * 0.5;
+                    draw_tri(pcx - 3.5, cy, 8.5, false);
+                    draw_tri(pcx + 3.5, cy, 8.5, false);
+
+                    let mcx = (play_r.left + play_r.right) * 0.5;
+                    draw_tri(mcx + 1.0, cy, 12.5, true);
+
+                    let ncx = (next_r.left + next_r.right) * 0.5;
+                    draw_tri(ncx - 3.5, cy, 8.5, true);
+                    draw_tri(ncx + 3.5, cy, 8.5, true);
+                } else {
+                    // Window title text at bottom of card (matching FACEIT / Reddit / Google cards in screenshot)
+                    let title_rect = D2D_RECT_F {
+                        left: cr.left + 8.0,
+                        top: cr.bottom - 38.0,
+                        right: cr.right - 8.0,
+                        bottom: cr.bottom - 5.0,
+                    };
+                    let short: String = win.title.chars().take(54).collect();
+                    let tw: Vec<u16> = short.encode_utf16().collect();
+                    ctx.DrawText(
+                        &tw,
+                        &title_font,
+                        &title_rect,
+                        &white_b,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
+
+                // Close (×) button on top-right when hovering this card
+                if is_card_hovered {
+                    let cb = self.close_btn_rect(slot);
+                    let cx = (cb.left + cb.right) * 0.5;
+                    let cy = (cb.top + cb.bottom) * 0.5;
+                    let is_close_hi = matches!(self.hover, HoverTarget::CloseBtn(s) if s == slot);
+                    ctx.FillEllipse(
+                        &D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: 10.0, radiusY: 10.0 },
+                        if is_close_hi { &close_red } else { &close_bg },
+                    );
+                    ctx.DrawEllipse(
+                        &D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: 10.0, radiusY: 10.0 },
+                        &rim_idle,
+                        0.8,
+                        None,
+                    );
+                    ctx.DrawLine(D2D_POINT_2F { x: cx - 3.6, y: cy - 3.6 }, D2D_POINT_2F { x: cx + 3.6, y: cy + 3.6 }, &white_b, 1.5, None);
+                    ctx.DrawLine(D2D_POINT_2F { x: cx + 3.6, y: cy - 3.6 }, D2D_POINT_2F { x: cx - 3.6, y: cy + 3.6 }, &white_b, 1.5, None);
+                }
+            }
+
+            // Left / Right pagination arrows + count badge when many windows are open
+            if self.layout.has_scroll {
+                if self.scroll_offset > 0 {
+                    let lr = self.scroll_left_rect();
+                    let lrr = D2D1_ROUNDED_RECT { rect: lr, radiusX: 7.0, radiusY: 7.0 };
+                    ctx.FillRoundedRectangle(&lrr, if matches!(self.hover, HoverTarget::ScrollLeft) { &pill_hi } else { &nav_bg });
+                    let lw: Vec<u16> = "‹".encode_utf16().collect();
+                    ctx.DrawText(&lw, &title_font, &lr, &white_b, D2D1_DRAW_TEXT_OPTIONS_CLIP, windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL);
+                }
+                if self.scroll_offset + self.layout.visible_count < self.windows.len() {
+                    let rr_nav = self.scroll_right_rect();
+                    let rrr = D2D1_ROUNDED_RECT { rect: rr_nav, radiusX: 7.0, radiusY: 7.0 };
+                    ctx.FillRoundedRectangle(&rrr, if matches!(self.hover, HoverTarget::ScrollRight) { &pill_hi } else { &nav_bg });
+                    let rw: Vec<u16> = "›".encode_utf16().collect();
+                    ctx.DrawText(&rw, &title_font, &rr_nav, &white_b, D2D1_DRAW_TEXT_OPTIONS_CLIP, windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL);
+                }
+
+                let start_num = self.scroll_offset + 1;
+                let end_num = (self.scroll_offset + slice.len()).min(self.windows.len());
+                let badge = format!("{}–{} of {}  (scroll)", start_num, end_num, self.windows.len());
+                let bw: Vec<u16> = badge.encode_utf16().collect();
+                let badge_rect = D2D_RECT_F {
+                    left: 0.0,
+                    top: self.layout.pad_y + self.layout.card_h + 2.0,
+                    right: self.layout.total_w,
+                    bottom: self.layout.total_h - 2.0,
+                };
+                ctx.DrawText(&bw, &badge_font, &badge_rect, &white_b, D2D1_DRAW_TEXT_OPTIONS_CLIP, windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL);
+            }
+        }
+
+        let _ = surface.end_frame_immediate();
+    }
+
+    fn is_cursor_inside_strip(&self) -> bool {
+        if !self.visible {
+            return false;
+        }
+        let mut pt = POINT::default();
+        unsafe {
+            if GetCursorPos(&mut pt).is_err() {
+                return false;
+            }
+        }
+        let (x, y, w, h) = self.win_rect_px;
+        // Include a 26px downward hover-bridge toward the dock icons so moving up never flickers
+        pt.x >= x - 8 && pt.x <= x + w + 8 && pt.y >= y - 8 && pt.y <= y + h + 28
+    }
+
+    fn hide(&mut self) {
+        self.unregister_all_thumbs();
+        self.windows.clear();
+        self.group_key.clear();
+        self.hover = HoverTarget::None;
+        self.tracking_mouse = false;
+        if self.visible {
+            unsafe {
+                let _ = KillTimer(self.overlay_hwnd, TIMER_LEAVE_CHECK);
+                let _ = ShowWindow(self.overlay_hwnd, SW_HIDE);
+                let _ = ShowWindow(self.thumb_hwnd, SW_HIDE);
+            }
+            self.visible = false;
+        }
+        if self.surface.is_some() {
+            self.surface = None;
+            glass_gfx::trim_gpu_memory();
+        }
+    }
+}
+
+unsafe extern "system" fn thumb_host_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+unsafe extern "system" fn overlay_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        windows::Win32::UI::WindowsAndMessaging::WM_MOUSEMOVE => {
+            let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            STRIP.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        if !st.tracking_mouse {
+                            let mut tme = TRACKMOUSEEVENT {
+                                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: hwnd,
+                                dwHoverTime: 0,
+                            };
+                            let _ = TrackMouseEvent(&mut tme);
+                            st.tracking_mouse = true;
+                        }
+                        let _ = KillTimer(hwnd, TIMER_LEAVE_CHECK);
+                        let xd = px_to_dip(x_px, st.dpi);
+                        let yd = px_to_dip(y_px, st.dpi);
+                        let next = st.hit_test(xd, yd);
+                        if next != st.hover {
+                            st.hover = next;
+                            st.render_overlay();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            STRIP.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        st.tracking_mouse = false;
+                        st.hover = HoverTarget::None;
+                        st.render_overlay();
+                        let _ = SetTimer(hwnd, TIMER_LEAVE_CHECK, st.hide_delay_ms.clamp(60, 800), None);
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_TIMER => {
+            if wparam.0 == TIMER_LEAVE_CHECK {
+                let _ = KillTimer(hwnd, TIMER_LEAVE_CHECK);
+                STRIP.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            if !st.is_cursor_inside_strip() {
+                                st.hide();
+                            }
+                        }
+                    }
+                });
+            }
+            LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
+            STRIP.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        if st.layout.has_scroll {
+                            let max_off = st.windows.len().saturating_sub(st.layout.visible_count);
+                            let next_off = if delta > 0 {
+                                st.scroll_offset.saturating_sub(1)
+                            } else {
+                                (st.scroll_offset + 1).min(max_off)
+                            };
+                            if next_off != st.scroll_offset {
+                                st.scroll_offset = next_off;
+                                st.rebuild_geometry_and_thumbs();
+                            }
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP => {
+            let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            STRIP.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        let xd = px_to_dip(x_px, st.dpi);
+                        let yd = px_to_dip(y_px, st.dpi);
+                        match st.hit_test(xd, yd) {
+                            HoverTarget::Card(slot) => {
+                                if let Some(w) = st.windows.get(st.scroll_offset + slot) {
+                                    let target_hwnd = w.hwnd;
+                                    st.hide();
+                                    activate_or_toggle_window(target_hwnd);
+                                }
+                            }
+                            HoverTarget::CloseBtn(slot) => {
+                                let idx = st.scroll_offset + slot;
+                                if idx < st.windows.len() {
+                                    let target_hwnd = st.windows[idx].hwnd;
+                                    close_window(target_hwnd);
+                                    st.windows.remove(idx);
+                                    st.rebuild_geometry_and_thumbs();
+                                }
+                            }
+                            HoverTarget::MediaPrev(_) => media_prev(),
+                            HoverTarget::MediaPlay(_) => media_play_pause(),
+                            HoverTarget::MediaNext(_) => media_next(),
+                            HoverTarget::ScrollLeft => {
+                                st.scroll_offset = st.scroll_offset.saturating_sub(1);
+                                st.rebuild_geometry_and_thumbs();
+                            }
+                            HoverTarget::ScrollRight => {
+                                let max_off = st.windows.len().saturating_sub(st.layout.visible_count);
+                                st.scroll_offset = (st.scroll_offset + 1).min(max_off);
+                                st.rebuild_geometry_and_thumbs();
+                            }
+                            HoverTarget::None => {}
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// Interactive multi-window live DWM Thumbnail preview strip managed by the Dock.
+pub struct DwmPreviewPopup {
+    thumb_hwnd: HWND,
+    overlay_hwnd: HWND,
+}
+
+impl DwmPreviewPopup {
+    pub fn new(cfg: &DockConfig, dark_mode: bool) -> Option<Self> {
+        let theme = ThemeConfig {
+            dark_mode,
+            ..ThemeConfig::default()
+        };
+        Self::new_themed(cfg, &theme)
+    }
+
+    pub fn new_themed(cfg: &DockConfig, theme: &ThemeConfig) -> Option<Self> {
+        let dark_mode = theme.dark_mode;
+        unsafe {
+            let hinstance = GetModuleHandleW(None).ok()?;
+            STRIP_REG.with(|reg| {
+                if !*reg.borrow() {
+                    let arrow = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
+                    let wc1 = WNDCLASSEXW {
+                        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                        lpfnWndProc: Some(thumb_host_wnd_proc),
+                        hInstance: hinstance.into(),
+                        hCursor: arrow,
+                        lpszClassName: w!("GlassShellDwmPreviewHost"),
+                        ..Default::default()
+                    };
+                    RegisterClassExW(&wc1);
+
+                    let wc2 = WNDCLASSEXW {
+                        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                        lpfnWndProc: Some(overlay_wnd_proc),
+                        hInstance: hinstance.into(),
+                        hCursor: arrow,
+                        lpszClassName: w!("GlassShellDwmPreviewOverlay"),
+                        ..Default::default()
+                    };
+                    RegisterClassExW(&wc2);
+                    *reg.borrow_mut() = true;
+                }
+            });
+
+            let thumb_hwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOPMOST,
+                w!("GlassShellDwmPreviewHost"),
+                w!(""),
+                WS_POPUP,
+                0,
+                0,
+                240,
+                140,
+                HWND::default(),
+                HMENU::default(),
+                hinstance,
+                None,
+            )
+            .ok()?;
+
+            let overlay_hwnd = CreateWindowExW(
+                WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                w!("GlassShellDwmPreviewOverlay"),
+                w!(""),
+                WS_POPUP,
+                0,
+                0,
+                240,
+                140,
+                HWND::default(),
+                HMENU::default(),
+                hinstance,
+                None,
+            )
+            .ok()?;
+
+            apply_backdrop_ex(thumb_hwnd, BackdropStyle::None, dark_mode, false);
+            let dpi = (GetDpiForWindow(overlay_hwnd) as f32).max(96.0);
+
+            let layout = compute_strip_layout(
+                1,
+                1920.0,
+                cfg.preview_card_size,
+                cfg.preview_compact_mode,
+                cfg.preview_max_visible,
+            );
+
+            STRIP.with(|c| {
+                *c.borrow_mut() = Some(PreviewStripState {
+                    thumb_hwnd,
+                    overlay_hwnd,
+                    surface: None,
+                    dpi,
+                    theme: theme.clone(),
+                    media_controls_enabled: cfg.preview_media_controls,
+                    card_size_cfg: cfg.preview_card_size,
+                    compact_mode: cfg.preview_compact_mode,
+                    max_visible_cfg: cfg.preview_max_visible,
+                    hide_delay_ms: cfg.preview_hide_delay_ms,
+                    windows: Vec::new(),
+                    thumbs: Vec::new(),
+                    scroll_offset: 0,
+                    layout,
+                    win_rect_px: (0, 0, 0, 0),
+                    anchor_x_px: 0,
+                    anchor_bottom_px: 0,
+                    hover: HoverTarget::None,
+                    tracking_mouse: false,
+                    visible: false,
+                    group_key: String::new(),
+                });
+            });
+
+            Some(Self {
+                thumb_hwnd,
+                overlay_hwnd,
+            })
+        }
+    }
+
+    pub fn update_settings(&self, cfg: &DockConfig, dark_mode: bool) {
+        let theme = ThemeConfig {
+            dark_mode,
+            ..ThemeConfig::default()
+        };
+        self.update_settings_themed(cfg, &theme);
+    }
+
+    pub fn update_settings_themed(&self, cfg: &DockConfig, theme: &ThemeConfig) {
+        apply_backdrop_ex(self.thumb_hwnd, BackdropStyle::None, theme.dark_mode, false);
+        STRIP.with(|c| {
+            if let Ok(mut guard) = c.try_borrow_mut() {
+                if let Some(st) = guard.as_mut() {
+                    st.theme = theme.clone();
+                    st.media_controls_enabled = cfg.preview_media_controls;
+                    st.card_size_cfg = cfg.preview_card_size;
+                    st.compact_mode = cfg.preview_compact_mode;
+                    st.max_visible_cfg = cfg.preview_max_visible;
+                    st.hide_delay_ms = cfg.preview_hide_delay_ms;
+                    if st.visible {
+                        st.rebuild_geometry_and_thumbs();
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn show_for_windows(
+        &self,
+        group_key: &str,
+        windows: &[WindowInfo],
+        anchor_x_px: i32,
+        anchor_bottom_px: i32,
+    ) {
+        if windows.is_empty() {
+            self.hide();
+            return;
+        }
+
+        STRIP.with(|c| {
+            if let Ok(mut guard) = c.try_borrow_mut() {
+                if let Some(st) = guard.as_mut() {
+                    let same_group = st.visible
+                        && st.group_key == group_key
+                        && st.windows.len() == windows.len()
+                        && st
+                            .windows
+                            .iter()
+                            .zip(windows.iter())
+                            .all(|(a, b)| a.hwnd == b.hwnd);
+                    if same_group {
+                        unsafe {
+                            let _ = KillTimer(st.overlay_hwnd, TIMER_LEAVE_CHECK);
+                        }
+                        let meta_changed = st
+                            .windows
+                            .iter()
+                            .zip(windows.iter())
+                            .any(|(a, b)| {
+                                a.title != b.title
+                                    || a.is_active != b.is_active
+                                    || a.is_minimized != b.is_minimized
+                            });
+                        if meta_changed {
+                            st.windows = windows.to_vec();
+                            st.render_overlay();
+                        }
+                        return;
+                    }
+
+                    st.group_key = group_key.to_string();
+                    st.windows = windows.to_vec();
+                    st.scroll_offset = 0;
+                    st.anchor_x_px = anchor_x_px;
+                    st.anchor_bottom_px = anchor_bottom_px;
+                    st.hover = HoverTarget::None;
+                    st.rebuild_geometry_and_thumbs();
+                }
+            }
+        });
+    }
+
+    pub fn is_visible(&self) -> bool {
+        STRIP.with(|c| {
+            c.try_borrow()
+                .ok()
+                .and_then(|g| g.as_ref().map(|s| s.visible))
+                .unwrap_or(false)
+        })
+    }
+
+    pub fn current_group_key(&self) -> Option<String> {
+        STRIP.with(|c| {
+            c.try_borrow()
+                .ok()
+                .and_then(|g| g.as_ref().filter(|s| s.visible).map(|s| s.group_key.clone()))
+        })
+    }
+
+    pub fn is_cursor_over_preview(&self) -> bool {
+        STRIP.with(|c| {
+            c.try_borrow()
+                .ok()
+                .and_then(|g| g.as_ref().map(|s| s.is_cursor_inside_strip()))
+                .unwrap_or(false)
+        })
+    }
+
+    pub fn schedule_hide_if_left(&self) {
+        STRIP.with(|c| {
+            if let Ok(guard) = c.try_borrow() {
+                if let Some(st) = guard.as_ref() {
+                    if st.visible {
+                        unsafe {
+                            let _ = SetTimer(
+                                st.overlay_hwnd,
+                                TIMER_LEAVE_CHECK,
+                                st.hide_delay_ms.clamp(60, 800),
+                                None,
+                            );
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn hide(&self) {
+        STRIP.with(|c| {
+            if let Ok(mut guard) = c.try_borrow_mut() {
+                if let Some(st) = guard.as_mut() {
+                    st.hide();
+                }
+            }
+        });
+    }
+}
+
+impl Drop for DwmPreviewPopup {
+    fn drop(&mut self) {
+        self.hide();
+        STRIP.with(|c| *c.borrow_mut() = None);
+        unsafe {
+            if !self.overlay_hwnd.0.is_null() {
+                let _ = DestroyWindow(self.overlay_hwnd);
+            }
+            if !self.thumb_hwnd.0.is_null() {
+                let _ = DestroyWindow(self.thumb_hwnd);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_detection_only_triggers_on_media_windows() {
+        // Dedicated players -> true
+        assert!(is_media_window(r"C:\Users\User\AppData\Roaming\Spotify\Spotify.exe", "Spotify Free"));
+        assert!(is_media_window(r"C:\Program Files\VideoLAN\VLC\vlc.exe", "movie.mkv - VLC"));
+
+        // Browser media tab -> true
+        assert!(is_media_window(
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            "VLOG #1 - YouTube - Google Chrome"
+        ));
+        assert!(is_media_window(
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            "BaysbaN - Twitch - Google Chrome"
+        ));
+        // Capitalized Cyrillic media titles must match case-insensitively
+        assert!(is_media_window(
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            "Моя волна — Яндекс Музыка"
+        ));
+        assert!(is_media_window(
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            "Кинопоиск HD — Фильмы"
+        ));
+
+        // Regular browser tabs from user screenshot -> false!
+        assert!(!is_media_window(
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            "laughing - Player Profile - FACEIT.com"
+        ));
+        assert!(!is_media_window(
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            "reverse engineering - Reddit Search!"
+        ));
+        assert!(!is_media_window(
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            "reverse engineering antigravity - Пошук Google"
+        ));
+
+        // Non-media apps -> false
+        assert!(!is_media_window(r"C:\Windows\System32\notepad.exe", "notes.txt - Notepad"));
+    }
+
+    #[test]
+    fn strip_layout_adapts_cleanly_for_many_windows_and_compact_mode() {
+        let normal_4 = compute_strip_layout(4, 1920.0, 230.0, false, 5);
+        assert_eq!(normal_4.visible_count, 4);
+        assert!(!normal_4.has_scroll);
+        assert!(normal_4.total_w <= 1920.0 * 0.90 + 1.0);
+
+        // 12 windows -> paginates cleanly with scroll controls and stays within screen width
+        let many_12 = compute_strip_layout(12, 1920.0, 230.0, false, 5);
+        assert_eq!(many_12.visible_count, 5);
+        assert!(many_12.has_scroll);
+        assert!(many_12.total_w <= 1920.0 * 0.90 + 1.0);
+
+        // Compact mode fits more windows in smaller cards
+        let compact_12 = compute_strip_layout(12, 1920.0, 230.0, true, 5);
+        assert_eq!(compact_12.visible_count, 7);
+        assert!(compact_12.card_w < many_12.card_w);
+        assert!(compact_12.total_w <= 1920.0 * 0.90 + 1.0);
+    }
+}

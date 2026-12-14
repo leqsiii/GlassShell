@@ -1,0 +1,541 @@
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    CreateRectRgn, DeleteObject, GetWindowRgnBox, SetWindowRgn, GDI_REGION_TYPE, HRGN, NULLREGION,
+};
+use windows::Win32::UI::Shell::{
+    SHAppBarMessage, ShellExecuteW, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowExW, GetClassNameW, GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId,
+    IsWindowVisible, PostMessageW, ShowWindow, ShowWindowAsync, SystemParametersInfoW,
+    SC_TASKLIST, SM_CXSCREEN, SM_CYSCREEN, SPIF_SENDCHANGE, SPI_GETWORKAREA, SPI_SETWORKAREA,
+    SW_HIDE, SW_SHOW, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_SYSCOMMAND,
+};
+
+const NORMAL_ENFORCE_COOLDOWN_MS: u64 = 16;
+const BACKOFF_ENFORCE_COOLDOWN_MS: u64 = 150;
+const ENFORCE_BURST_WINDOW_MS: u64 = 1000;
+const ENFORCE_BURST_THRESHOLD: u32 = 12;
+
+#[derive(Debug, Clone, Copy)]
+struct OriginalShellState {
+    work_area: RECT,
+    screen_w: i32,
+    screen_h: i32,
+    taskbar_was_visible: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct EnforceThrottleState {
+    last_enforce_ms: u64,
+    window_start_ms: u64,
+    burst_count: u32,
+    cooldown_ms: u64,
+}
+
+impl EnforceThrottleState {
+    const fn new() -> Self {
+        Self {
+            last_enforce_ms: 0,
+            window_start_ms: 0,
+            burst_count: 0,
+            cooldown_ms: NORMAL_ENFORCE_COOLDOWN_MS,
+        }
+    }
+
+    fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    fn allow(&mut self, now_ms: u64) -> bool {
+        if self.last_enforce_ms != 0
+            && now_ms.saturating_sub(self.last_enforce_ms) < self.cooldown_ms
+        {
+            return false;
+        }
+        if self.window_start_ms == 0
+            || now_ms.saturating_sub(self.window_start_ms) >= ENFORCE_BURST_WINDOW_MS
+        {
+            self.window_start_ms = now_ms;
+            self.burst_count = 0;
+            self.cooldown_ms = NORMAL_ENFORCE_COOLDOWN_MS;
+        }
+        self.burst_count = self.burst_count.saturating_add(1);
+        if self.burst_count >= ENFORCE_BURST_THRESHOLD {
+            self.cooldown_ms = BACKOFF_ENFORCE_COOLDOWN_MS;
+        }
+        self.last_enforce_ms = now_ms;
+        true
+    }
+}
+
+static TASKBAR_HIDDEN: AtomicBool = AtomicBool::new(false);
+static CACHED_PRIMARY_TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
+static ORIGINAL_SHELL_STATE: OnceLock<Mutex<Option<OriginalShellState>>> = OnceLock::new();
+static ENFORCE_THROTTLE: OnceLock<Mutex<EnforceThrottleState>> = OnceLock::new();
+
+fn shell_state_store() -> &'static Mutex<Option<OriginalShellState>> {
+    ORIGINAL_SHELL_STATE.get_or_init(|| Mutex::new(None))
+}
+
+fn enforce_throttle_store() -> &'static Mutex<EnforceThrottleState> {
+    ENFORCE_THROTTLE.get_or_init(|| Mutex::new(EnforceThrottleState::new()))
+}
+
+fn reset_enforce_throttle() {
+    if let Ok(mut guard) = enforce_throttle_store().lock() {
+        guard.reset();
+    }
+}
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn capture_original_shell_state(tray_hwnd: HWND) {
+    let store = shell_state_store();
+    let Ok(mut guard) = store.lock() else {
+        return;
+    };
+    if guard.is_some() {
+        return;
+    }
+    unsafe {
+        let mut work_area = RECT::default();
+        if SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some(&mut work_area as *const _ as *mut _),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok()
+        {
+            let screen_w = GetSystemMetrics(SM_CXSCREEN);
+            let screen_h = GetSystemMetrics(SM_CYSCREEN);
+            let taskbar_was_visible = IsWindowVisible(tray_hwnd).as_bool();
+            *guard = Some(OriginalShellState {
+                work_area,
+                screen_w,
+                screen_h,
+                taskbar_was_visible,
+            });
+            crate::watchdog::update_recovery_shell_state(
+                [work_area.left, work_area.top, work_area.right, work_area.bottom],
+                [screen_w, screen_h],
+                taskbar_was_visible,
+            );
+        }
+    }
+}
+
+/// Validates a work area rectangle against current screen dimensions.
+pub fn is_valid_work_area(rect: RECT, screen_w: i32, screen_h: i32) -> bool {
+    rect.left >= 0
+        && rect.top >= 0
+        && rect.right <= screen_w
+        && rect.bottom <= screen_h
+        && (rect.right - rect.left) >= 200
+        && (rect.bottom - rect.top) >= 120
+}
+
+/// Checks whether a UTF-16 class name slice matches Explorer's primary or secondary taskbar.
+pub fn is_explorer_taskbar_class_name(name: &[u16]) -> bool {
+    const PRIMARY: &[u16] = &[
+        b'S' as u16, b'h' as u16, b'e' as u16, b'l' as u16, b'l' as u16, b'_' as u16,
+        b'T' as u16, b'r' as u16, b'a' as u16, b'y' as u16, b'W' as u16, b'n' as u16,
+        b'd' as u16,
+    ];
+    const SECONDARY: &[u16] = &[
+        b'S' as u16, b'h' as u16, b'e' as u16, b'l' as u16, b'l' as u16, b'_' as u16,
+        b'S' as u16, b'e' as u16, b'c' as u16, b'o' as u16, b'n' as u16, b'd' as u16,
+        b'a' as u16, b'r' as u16, b'y' as u16, b'T' as u16, b'r' as u16, b'a' as u16,
+        b'y' as u16, b'W' as u16, b'n' as u16, b'd' as u16,
+    ];
+    name == PRIMARY || name == SECONDARY
+}
+
+/// Returns true while GlassShell is actively keeping the Windows taskbar hidden.
+pub fn is_taskbar_hidden() -> bool {
+    TASKBAR_HIDDEN.load(Ordering::Relaxed)
+}
+
+/// Finds Windows Explorer's real `Shell_TrayWnd`, skipping any in-process proxy window
+/// created by GlassShell's native system tray host.
+pub fn find_real_explorer_tray_hwnd() -> Option<HWND> {
+    let my_pid = std::process::id();
+    unsafe {
+        let mut prev = HWND::default();
+        loop {
+            match FindWindowExW(HWND::default(), prev, w!("Shell_TrayWnd"), PCWSTR::null()) {
+                Ok(hwnd) if !hwnd.0.is_null() => {
+                    let mut pid = 0u32;
+                    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                    if pid != 0 && pid != my_pid {
+                        CACHED_PRIMARY_TRAY_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
+                        return Some(hwnd);
+                    }
+                    prev = hwnd;
+                }
+                _ => return None,
+            }
+        }
+    }
+}
+
+/// Returns true if `hwnd` belongs to Explorer's real `Shell_TrayWnd` or `Shell_SecondaryTrayWnd`
+/// (and never GlassShell's own in-process proxy `Shell_TrayWnd`).
+pub fn is_real_explorer_taskbar_hwnd(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let mut buf = [0u16; 32];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) } as usize;
+    if len != 13 && len != 22 {
+        return false;
+    }
+    if !is_explorer_taskbar_class_name(&buf[..len]) {
+        return false;
+    }
+    let mut pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    if pid == 0 || pid == std::process::id() {
+        return false;
+    }
+    if len == 13 {
+        CACHED_PRIMARY_TRAY_HWND.store(hwnd.0 as isize, Ordering::Relaxed);
+    }
+    true
+}
+
+fn for_each_real_explorer_taskbar_hwnd(mut f: impl FnMut(HWND)) {
+    if let Some(hwnd) = find_real_explorer_tray_hwnd() {
+        f(hwnd);
+    }
+    let my_pid = std::process::id();
+    unsafe {
+        let mut sec = HWND::default();
+        loop {
+            match FindWindowExW(
+                HWND::default(),
+                sec,
+                w!("Shell_SecondaryTrayWnd"),
+                PCWSTR::null(),
+            ) {
+                Ok(hwnd) if !hwnd.0.is_null() => {
+                    let mut pid = 0u32;
+                    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                    if pid != 0 && pid != my_pid {
+                        f(hwnd);
+                    }
+                    sec = hwnd;
+                }
+                _ => break,
+            }
+        }
+    }
+}
+
+fn has_empty_window_rgn(hwnd: HWND) -> bool {
+    unsafe {
+        let mut rc = RECT::default();
+        let region_type = GetWindowRgnBox(hwnd, &mut rc);
+        region_type != GDI_REGION_TYPE(0)
+            && (region_type == NULLREGION || rc.right <= rc.left || rc.bottom <= rc.top)
+    }
+}
+
+fn apply_empty_window_rgn(hwnd: HWND) {
+    unsafe {
+        let rgn = CreateRectRgn(0, 0, 0, 0);
+        if !rgn.0.is_null() && SetWindowRgn(hwnd, rgn, true) == 0 {
+            let _ = DeleteObject(rgn);
+        }
+    }
+}
+
+fn hide_single_taskbar_hwnd(hwnd: HWND, async_hide: bool) {
+    if !has_empty_window_rgn(hwnd) {
+        apply_empty_window_rgn(hwnd);
+    }
+    unsafe {
+        if async_hide {
+            let _ = ShowWindowAsync(hwnd, SW_HIDE);
+        } else {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+}
+
+/// RAII guard that hides the Windows taskbar and guarantees restoration on drop or panic.
+pub struct TaskbarGuard {
+    active: bool,
+}
+
+impl TaskbarGuard {
+    pub fn new(hide: bool) -> Self {
+        if hide {
+            hide_taskbar();
+        }
+        Self { active: hide }
+    }
+
+    pub fn set_hidden(&mut self, hide: bool) {
+        if hide == self.active {
+            return;
+        }
+        if hide {
+            hide_taskbar();
+        } else {
+            restore_taskbar();
+        }
+        self.active = hide;
+    }
+
+    pub fn is_hidden(&self) -> bool {
+        self.active
+    }
+}
+
+impl Drop for TaskbarGuard {
+    fn drop(&mut self) {
+        if self.active {
+            restore_taskbar();
+        }
+    }
+}
+
+pub fn hide_taskbar() {
+    reset_enforce_throttle();
+    TASKBAR_HIDDEN.store(true, Ordering::SeqCst);
+    if let Some(hwnd) = find_real_explorer_tray_hwnd() {
+        capture_original_shell_state(hwnd);
+    }
+    for_each_real_explorer_taskbar_hwnd(|hwnd| hide_single_taskbar_hwnd(hwnd, false));
+}
+
+/// Re-applies empty region clipping and async hiding if Explorer re-shows or unclips
+/// any primary or secondary Windows taskbar while GlassShell has hiding enabled.
+pub fn enforce_taskbar_hidden() {
+    if !is_taskbar_hidden() {
+        return;
+    }
+    for_each_real_explorer_taskbar_hwnd(|hwnd| unsafe {
+        if IsWindowVisible(hwnd).as_bool() || !has_empty_window_rgn(hwnd) {
+            hide_single_taskbar_hwnd(hwnd, true);
+        }
+    });
+}
+
+/// Event-driven enforcement for a specific Explorer taskbar HWND with burst-backoff throttling.
+pub fn enforce_taskbar_hidden_for_hwnd(hwnd: HWND) {
+    if !is_taskbar_hidden() || hwnd.0.is_null() {
+        return;
+    }
+    let exposed = unsafe { IsWindowVisible(hwnd).as_bool() } || !has_empty_window_rgn(hwnd);
+    if !exposed {
+        return;
+    }
+    let allowed = enforce_throttle_store()
+        .lock()
+        .map(|mut g| g.allow(now_millis()))
+        .unwrap_or(true);
+    if !allowed {
+        return;
+    }
+    hide_single_taskbar_hwnd(hwnd, true);
+}
+
+/// Safe to call from panic hooks, signal handlers, or shutdown paths.
+pub fn restore_taskbar() {
+    if !TASKBAR_HIDDEN.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    force_restore_taskbar();
+}
+
+/// Unconditionally restores primary and secondary Windows taskbars.
+/// Used by the external crash/Task Manager watchdog and clean uninstaller.
+pub fn force_restore_taskbar() {
+    TASKBAR_HIDDEN.store(false, Ordering::SeqCst);
+    CACHED_PRIMARY_TRAY_HWND.store(0, Ordering::Relaxed);
+    reset_enforce_throttle();
+    let was_visible = shell_state_store()
+        .lock()
+        .ok()
+        .and_then(|g| g.map(|s| s.taskbar_was_visible))
+        .unwrap_or(true);
+    for_each_real_explorer_taskbar_hwnd(|hwnd| unsafe {
+        let _ = SetWindowRgn(hwnd, HRGN::default(), true);
+        if was_visible {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
+    });
+}
+
+/// Resets the primary monitor's desktop work area so maximized windows never remain shifted
+/// after an abnormal exit or uninstall, restoring the pre-hide WorkArea when captured or
+/// respecting a non-auto-hidden `Shell_TrayWnd` edge.
+pub fn reset_primary_work_area() {
+    unsafe {
+        let screen_w = GetSystemMetrics(SM_CXSCREEN);
+        let screen_h = GetSystemMetrics(SM_CYSCREEN);
+
+        if let Some(orig) = shell_state_store().lock().ok().and_then(|mut g| g.take()) {
+            if orig.screen_w == screen_w
+                && orig.screen_h == screen_h
+                && is_valid_work_area(orig.work_area, screen_w, screen_h)
+            {
+                let mut rect = orig.work_area;
+                let _ = SystemParametersInfoW(
+                    SPI_SETWORKAREA,
+                    0,
+                    Some(&mut rect as *mut _ as *mut _),
+                    SPIF_SENDCHANGE,
+                );
+                return;
+            }
+        }
+
+        let mut work = RECT {
+            left: 0,
+            top: 0,
+            right: screen_w,
+            bottom: screen_h,
+        };
+
+        let mut abd = APPBARDATA {
+            cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+            ..Default::default()
+        };
+        let state = SHAppBarMessage(ABM_GETSTATE, &mut abd);
+        let taskbar_autohide = (state & ABS_AUTOHIDE as usize) != 0;
+
+        if !taskbar_autohide {
+            if let Some(tb) = find_real_explorer_tray_hwnd() {
+                let mut tb_rect = RECT::default();
+                if GetWindowRect(tb, &mut tb_rect).is_ok() {
+                    let tw = tb_rect.right - tb_rect.left;
+                    let th = tb_rect.bottom - tb_rect.top;
+                    if tw >= screen_w - 8 && th > 0 && th < screen_h / 3 {
+                        if tb_rect.top >= screen_h / 2 {
+                            work.bottom = tb_rect.top.max(100);
+                        } else if tb_rect.bottom <= screen_h / 3 {
+                            work.top = tb_rect.bottom.max(0);
+                        }
+                    } else if th >= screen_h - 8 && tw > 0 && tw < screen_w / 3 {
+                        if tb_rect.left >= screen_w / 2 {
+                            work.right = tb_rect.left.max(200);
+                        } else if tb_rect.right <= screen_w / 3 {
+                            work.left = tb_rect.right.max(0);
+                        }
+                    }
+                }
+            }
+        }
+
+        let _ = SystemParametersInfoW(
+            SPI_SETWORKAREA,
+            0,
+            Some(&work as *const _ as *mut _),
+            SPIF_SENDCHANGE,
+        );
+    }
+}
+
+pub fn open_start_menu() {
+    unsafe {
+        if let Some(hwnd) = find_real_explorer_tray_hwnd() {
+            let _ = PostMessageW(
+                hwnd,
+                WM_SYSCOMMAND,
+                WPARAM(SC_TASKLIST as usize),
+                LPARAM(0),
+            );
+        }
+    }
+}
+
+pub fn open_recycle_bin() {
+    unsafe {
+        ShellExecuteW(
+            HWND::default(),
+            w!("open"),
+            w!("shell:RecycleBinFolder"),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_work_area_bounds_safely() {
+        assert!(is_valid_work_area(
+            RECT { left: 0, top: 0, right: 1920, bottom: 1032 },
+            1920,
+            1080
+        ));
+        assert!(!is_valid_work_area(
+            RECT { left: -10, top: 0, right: 1920, bottom: 1080 },
+            1920,
+            1080
+        ));
+        assert!(!is_valid_work_area(
+            RECT { left: 0, top: 0, right: 100, bottom: 50 },
+            1920,
+            1080
+        ));
+    }
+
+    #[test]
+    fn explorer_taskbar_class_matching_is_exact() {
+        let primary: Vec<u16> = "Shell_TrayWnd".encode_utf16().collect();
+        let secondary: Vec<u16> = "Shell_SecondaryTrayWnd".encode_utf16().collect();
+        let other: Vec<u16> = "Shell_TrayWndExtra".encode_utf16().collect();
+        let notify: Vec<u16> = "TrayNotifyWnd".encode_utf16().collect();
+
+        assert!(is_explorer_taskbar_class_name(&primary));
+        assert!(is_explorer_taskbar_class_name(&secondary));
+        assert!(!is_explorer_taskbar_class_name(&other));
+        assert!(!is_explorer_taskbar_class_name(&notify));
+        assert!(!is_explorer_taskbar_class_name(&[]));
+    }
+
+    #[test]
+    fn enforce_throttle_coalesces_duplicates_and_backs_off_on_burst() {
+        let mut throttle = EnforceThrottleState::new();
+
+        // First call at t=1000 succeeds; same-frame duplicate at t=1005 is coalesced.
+        assert!(throttle.allow(1000));
+        assert!(!throttle.allow(1005));
+
+        // Calls spaced by >= 16ms succeed until burst threshold (12) is reached.
+        let mut t = 1020;
+        for _ in 1..ENFORCE_BURST_THRESHOLD {
+            assert!(throttle.allow(t));
+            t += 20;
+        }
+        // Now at 12th call (t=1220), cooldown should have backed off to 150ms.
+        assert!(!throttle.allow(t + 10));
+        assert!(!throttle.allow(t + 100));
+        assert!(throttle.allow(t + BACKOFF_ENFORCE_COOLDOWN_MS));
+
+        // Once the 1000ms burst window rolls over, normal 16ms cooldown resumes.
+        assert!(throttle.allow(2050));
+        assert!(!throttle.allow(2055));
+        assert!(throttle.allow(2070));
+    }
+}

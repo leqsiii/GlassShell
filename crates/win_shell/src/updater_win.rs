@@ -1,0 +1,1157 @@
+//! Native Windows HTTPS GitHub Updater (WinHTTP) + BCrypt SHA-256 & ECDSA P-256 Verification + Safe Portable Rollback.
+
+use crate::system_ops::{pwsh_51_exe, sys32_exe};
+use glass_core::backup::create_auto_backup;
+use glass_core::meta::{
+    user_agent, APP_EXE_NAME, APP_VERSION, PORTABLE_ARCH, RELEASE_SIGNING_PUBLIC_KEY_B64,
+};
+use glass_core::paths;
+use glass_core::updater::{
+    constant_time_hex_eq, decode_base64_strict, is_official_repo, parse_github_releases_json,
+    parse_release_manifest, parse_sha256sums, record_update_history, record_update_history_at,
+    releases_api_url, select_best_release, verify_manifest_for_asset, ReleaseInfo,
+    UpdateCheckResult,
+};
+use glass_core::zip_store::read_zip_archive;
+use glass_core::{AppConfig, UpdateConfig};
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+use windows::Win32::Networking::WinHttp::{
+    WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl, WinHttpOpen, WinHttpOpenRequest,
+    WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
+    WinHttpSendRequest, WinHttpSetTimeouts, URL_COMPONENTS, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+    WINHTTP_FLAG_SECURE, WINHTTP_QUERY_CUSTOM, WINHTTP_QUERY_FLAG_NUMBER,
+    WINHTTP_QUERY_STATUS_CODE,
+};
+use windows::Win32::Security::Cryptography::{
+    BCryptCloseAlgorithmProvider, BCryptCreateHash, BCryptDestroyHash, BCryptDestroyKey,
+    BCryptFinishHash, BCryptHashData, BCryptImportKeyPair, BCryptOpenAlgorithmProvider,
+    BCryptVerifySignature, BCRYPT_ALG_HANDLE, BCRYPT_ECCPUBLIC_BLOB, BCRYPT_ECDSA_P256_ALGORITHM,
+    BCRYPT_ECDSA_PUBLIC_P256_MAGIC, BCRYPT_FLAGS, BCRYPT_HASH_HANDLE, BCRYPT_KEY_HANDLE,
+    BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS, BCRYPT_SHA256_ALGORITHM,
+};
+use windows::Win32::System::Threading::{
+    OpenProcess, WaitForSingleObject, CREATE_NO_WINDOW, PROCESS_SYNCHRONIZE,
+};
+
+fn to_wide_null(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// Computes raw 32-byte SHA-256 digest of an in-memory buffer via Windows BCrypt.
+pub fn sha256_raw(data: &[u8]) -> Result<[u8; 32], String> {
+    let mut alg = BCRYPT_ALG_HANDLE::default();
+    unsafe {
+        BCryptOpenAlgorithmProvider(
+            &mut alg,
+            BCRYPT_SHA256_ALGORITHM,
+            None,
+            BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0),
+        )
+        .ok()
+        .map_err(|e| format!("BCryptOpenAlgorithmProvider failed: {e}"))?;
+        let mut hash = BCRYPT_HASH_HANDLE::default();
+        let res = (|| {
+            BCryptCreateHash(alg, &mut hash, None, None, 0)
+                .ok()
+                .map_err(|e| format!("BCryptCreateHash failed: {e}"))?;
+            if !data.is_empty() {
+                BCryptHashData(hash, data, 0)
+                    .ok()
+                    .map_err(|e| format!("BCryptHashData failed: {e}"))?;
+            }
+            let mut digest = [0u8; 32];
+            BCryptFinishHash(hash, &mut digest, 0)
+                .ok()
+                .map_err(|e| format!("BCryptFinishHash failed: {e}"))?;
+            Ok(digest)
+        })();
+        if !hash.0.is_null() {
+            let _ = BCryptDestroyHash(hash);
+        }
+        let _ = BCryptCloseAlgorithmProvider(alg, 0);
+        res
+    }
+}
+
+/// Computes lowercase hex SHA-256 digest of an in-memory buffer via Windows BCrypt.
+pub fn sha256_bytes(data: &[u8]) -> Result<String, String> {
+    Ok(bytes_to_hex(&sha256_raw(data)?))
+}
+
+/// Verifies an ECDSA P-256 SHA-256 signature (`r || s`, 64 bytes) against a Windows CNG
+/// 72-byte `BCRYPT_ECCPUBLIC_BLOB` (`BCRYPT_ECDSA_PUBLIC_P256_MAGIC`, `cbKey = 32`, `X || Y`).
+pub fn verify_ecdsa_p256_signature(
+    public_key_blob: &[u8],
+    payload: &[u8],
+    signature: &[u8],
+) -> Result<(), String> {
+    if public_key_blob.len() != 72 {
+        return Err(format!(
+            "Invalid ECDSA P-256 public key blob length: expected 72, got {}",
+            public_key_blob.len()
+        ));
+    }
+    let magic = u32::from_le_bytes([
+        public_key_blob[0],
+        public_key_blob[1],
+        public_key_blob[2],
+        public_key_blob[3],
+    ]);
+    let cb_key = u32::from_le_bytes([
+        public_key_blob[4],
+        public_key_blob[5],
+        public_key_blob[6],
+        public_key_blob[7],
+    ]);
+    if magic != BCRYPT_ECDSA_PUBLIC_P256_MAGIC || cb_key != 32 {
+        return Err("Invalid ECDSA P-256 public key header".to_string());
+    }
+    if signature.len() != 64 {
+        return Err(format!(
+            "Invalid ECDSA P-256 signature length: expected 64, got {}",
+            signature.len()
+        ));
+    }
+
+    let digest = sha256_raw(payload)?;
+    let mut alg = BCRYPT_ALG_HANDLE::default();
+    unsafe {
+        BCryptOpenAlgorithmProvider(
+            &mut alg,
+            BCRYPT_ECDSA_P256_ALGORITHM,
+            None,
+            BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0),
+        )
+        .ok()
+        .map_err(|e| format!("BCryptOpenAlgorithmProvider(ECDSA_P256) failed: {e}"))?;
+
+        let mut hkey = BCRYPT_KEY_HANDLE::default();
+        let res = (|| {
+            BCryptImportKeyPair(
+                alg,
+                None,
+                BCRYPT_ECCPUBLIC_BLOB,
+                &mut hkey,
+                public_key_blob,
+                0,
+            )
+            .ok()
+            .map_err(|e| format!("BCryptImportKeyPair failed: {e}"))?;
+
+            BCryptVerifySignature(hkey, None, &digest, signature, BCRYPT_FLAGS(0))
+                .ok()
+                .map_err(|_| "Release manifest ECDSA P-256 signature verification failed".to_string())
+        })();
+
+        if !hkey.0.is_null() {
+            let _ = BCryptDestroyKey(hkey);
+        }
+        let _ = BCryptCloseAlgorithmProvider(alg, 0);
+        res
+    }
+}
+
+/// Verifies a Base64-encoded ECDSA P-256 signature over raw `release-manifest.toml` bytes.
+pub fn verify_release_manifest_signature(
+    manifest_bytes: &[u8],
+    sig_b64: &str,
+    pubkey_b64: &str,
+) -> Result<(), String> {
+    let pubkey = decode_base64_strict(pubkey_b64)
+        .map_err(|e| format!("Invalid embedded signing public key: {e}"))?;
+    let sig = decode_base64_strict(sig_b64)
+        .map_err(|e| format!("Invalid release-manifest.sig Base64: {e}"))?;
+    verify_ecdsa_p256_signature(&pubkey, manifest_bytes, &sig)
+}
+
+/// Streams a file through Windows BCrypt SHA-256 without loading the entire file into RAM.
+pub fn sha256_file(path: &Path) -> Result<String, String> {
+    let mut file = File::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
+    let mut alg = BCRYPT_ALG_HANDLE::default();
+    unsafe {
+        BCryptOpenAlgorithmProvider(
+            &mut alg,
+            BCRYPT_SHA256_ALGORITHM,
+            None,
+            BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0),
+        )
+            .ok()
+            .map_err(|e| format!("BCryptOpenAlgorithmProvider failed: {e}"))?;
+        let mut hash = BCRYPT_HASH_HANDLE::default();
+        let res = (|| {
+            BCryptCreateHash(alg, &mut hash, None, None, 0)
+                .ok()
+                .map_err(|e| format!("BCryptCreateHash failed: {e}"))?;
+            let mut buf = [0u8; 64 * 1024];
+            loop {
+                let n = file.read(&mut buf).map_err(|e| e.to_string())?;
+                if n == 0 {
+                    break;
+                }
+                BCryptHashData(hash, &buf[..n], 0)
+                    .ok()
+                    .map_err(|e| format!("BCryptHashData failed: {e}"))?;
+            }
+            let mut digest = [0u8; 32];
+            BCryptFinishHash(hash, &mut digest, 0)
+                .ok()
+                .map_err(|e| format!("BCryptFinishHash failed: {e}"))?;
+            Ok(bytes_to_hex(&digest))
+        })();
+        if !hash.0.is_null() {
+            let _ = BCryptDestroyHash(hash);
+        }
+        let _ = BCryptCloseAlgorithmProvider(alg, 0);
+        res
+    }
+}
+
+fn bytes_to_hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    out
+}
+
+pub fn is_allowed_update_url(url: &str, cfg: &UpdateConfig) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    if !lower.starts_with("https://") {
+        return false;
+    }
+    if cfg.custom_update_source_enabled {
+        return true;
+    }
+    let after = &lower["https://".len()..];
+    let host = after.split('/').next().unwrap_or("");
+    matches!(
+        host,
+        "api.github.com"
+            | "github.com"
+            | "objects.githubusercontent.com"
+            | "release-assets.githubusercontent.com"
+    )
+}
+
+struct ParsedHttpsUrl {
+    host: String,
+    port: u16,
+    path_and_query: String,
+}
+
+fn crack_https_url(url: &str) -> Result<ParsedHttpsUrl, String> {
+    let wide = to_wide_null(url);
+    let mut host_buf = vec![0u16; 256];
+    let mut path_buf = vec![0u16; 2048];
+    let mut extra_buf = vec![0u16; 1024];
+
+    let mut comps = URL_COMPONENTS {
+        dwStructSize: std::mem::size_of::<URL_COMPONENTS>() as u32,
+        lpszHostName: windows::core::PWSTR(host_buf.as_mut_ptr()),
+        dwHostNameLength: host_buf.len() as u32,
+        lpszUrlPath: windows::core::PWSTR(path_buf.as_mut_ptr()),
+        dwUrlPathLength: path_buf.len() as u32,
+        lpszExtraInfo: windows::core::PWSTR(extra_buf.as_mut_ptr()),
+        dwExtraInfoLength: extra_buf.len() as u32,
+        ..Default::default()
+    };
+
+    unsafe {
+        WinHttpCrackUrl(&wide[..wide.len() - 1], 0, &mut comps)
+            .map_err(|e| format!("Invalid URL: {e}"))?;
+    }
+    if comps.nScheme.0 != 2 {
+        return Err("Only HTTPS URLs are permitted for update requests".to_string());
+    }
+    let host = String::from_utf16_lossy(&host_buf[..comps.dwHostNameLength as usize]);
+    let path = String::from_utf16_lossy(&path_buf[..comps.dwUrlPathLength as usize]);
+    let extra = String::from_utf16_lossy(&extra_buf[..comps.dwExtraInfoLength as usize]);
+    let mut full_path = format!("{path}{extra}");
+    if full_path.is_empty() {
+        full_path.push('/');
+    }
+    let port = if comps.nPort == 0 { 443 } else { comps.nPort };
+    Ok(ParsedHttpsUrl {
+        host,
+        port,
+        path_and_query: full_path,
+    })
+}
+
+struct WinHttpHandle(*mut core::ffi::c_void);
+impl Drop for WinHttpHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                let _ = WinHttpCloseHandle(self.0);
+            }
+        }
+    }
+}
+
+fn winhttp_get_bytes(
+    url: &str,
+    extra_headers: Option<&str>,
+    mut on_chunk: impl FnMut(&[u8], u64) -> Result<(), String>,
+) -> Result<(u32, String), String> {
+    let parsed = crack_https_url(url)?;
+    let ua_w = to_wide_null(&user_agent());
+    let host_w = to_wide_null(&parsed.host);
+    let path_w = to_wide_null(&parsed.path_and_query);
+
+    unsafe {
+        let session = WinHttpOpen(
+            PCWSTR(ua_w.as_ptr()),
+            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+        );
+        if session.is_null() {
+            return Err("WinHttpOpen failed".into());
+        }
+        let _sess_g = WinHttpHandle(session);
+        let _ = WinHttpSetTimeouts(session, 10_000, 10_000, 15_000, 20_000);
+
+        let conn = WinHttpConnect(session, PCWSTR(host_w.as_ptr()), parsed.port, 0);
+        if conn.is_null() {
+            return Err(format!("WinHttpConnect failed for {}", parsed.host));
+        }
+        let _conn_g = WinHttpHandle(conn);
+
+        let req = WinHttpOpenRequest(
+            conn,
+            w!("GET"),
+            PCWSTR(path_w.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            WINHTTP_FLAG_SECURE,
+        );
+        if req.is_null() {
+            return Err("WinHttpOpenRequest failed".into());
+        }
+        let _req_g = WinHttpHandle(req);
+
+        let headers_str = extra_headers.unwrap_or("Accept: application/vnd.github+json\r\n");
+        let headers_w = to_wide_null(headers_str);
+        WinHttpSendRequest(
+            req,
+            Some(&headers_w[..headers_w.len() - 1]),
+            None,
+            0,
+            0,
+            0,
+        )
+        .map_err(|e| format!("Network request failed: {e}"))?;
+
+        WinHttpReceiveResponse(req, std::ptr::null_mut())
+            .map_err(|e| format!("Response failed: {e}"))?;
+
+        let mut status_code = 0u32;
+        let mut status_sz = std::mem::size_of::<u32>() as u32;
+        WinHttpQueryHeaders(
+            req,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some(&mut status_code as *mut u32 as *mut core::ffi::c_void),
+            &mut status_sz,
+            std::ptr::null_mut(),
+        )
+        .map_err(|e| format!("Query status failed: {e}"))?;
+
+        let mut rate_rem = String::new();
+        let rem_name = to_wide_null("X-RateLimit-Remaining");
+        let mut rem_buf = [0u16; 64];
+        let mut rem_sz = (rem_buf.len() * 2) as u32;
+        if WinHttpQueryHeaders(
+            req,
+            WINHTTP_QUERY_CUSTOM,
+            PCWSTR(rem_name.as_ptr()),
+            Some(rem_buf.as_mut_ptr() as *mut core::ffi::c_void),
+            &mut rem_sz,
+            std::ptr::null_mut(),
+        )
+        .is_ok()
+        {
+            rate_rem = String::from_utf16_lossy(&rem_buf[..(rem_sz as usize / 2)]);
+        }
+
+        let mut total_read = 0u64;
+        loop {
+            let mut avail = 0u32;
+            WinHttpQueryDataAvailable(req, &mut avail)
+                .map_err(|e| format!("Read probe failed: {e}"))?;
+            if avail == 0 {
+                break;
+            }
+            let mut buf = vec![0u8; avail as usize];
+            let mut read = 0u32;
+            WinHttpReadData(
+                req,
+                buf.as_mut_ptr() as *mut core::ffi::c_void,
+                avail,
+                &mut read,
+            )
+            .map_err(|e| format!("WinHttpReadData failed: {e}"))?;
+            if read == 0 {
+                break;
+            }
+            total_read += read as u64;
+            on_chunk(&buf[..read as usize], total_read)?;
+        }
+
+        Ok((status_code, rate_rem))
+    }
+}
+
+pub fn fetch_text_https(url: &str, cfg: &UpdateConfig) -> Result<String, String> {
+    if !is_allowed_update_url(url, cfg) {
+        return Err(format!("Blocked untrusted update URL: {url}"));
+    }
+    let mut body = Vec::new();
+    let (status, rate_rem) = winhttp_get_bytes(
+        url,
+        Some("Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n"),
+        |chunk, total| {
+            if total > 4 * 1024 * 1024 {
+                return Err("API response exceeded 4 MiB safety limit".into());
+            }
+            body.extend_from_slice(chunk);
+            Ok(())
+        },
+    )?;
+    if status == 403 && rate_rem.trim() == "0" {
+        return Err("GitHub API rate limit reached. Try again later.".to_string());
+    }
+    if status == 404 {
+        return Err("GitHub repository or releases endpoint not found (404).".to_string());
+    }
+    if !(200..300).contains(&status) {
+        return Err(format!("GitHub API returned HTTP {status}"));
+    }
+    String::from_utf8(body).map_err(|_| "Response was not valid UTF-8".to_string())
+}
+
+pub fn check_for_updates_sync(cfg: &UpdateConfig) -> UpdateCheckResult {
+    if !cfg.updates_enabled {
+        return UpdateCheckResult::Disabled;
+    }
+    let url = releases_api_url(cfg);
+    match fetch_text_https(&url, cfg) {
+        Ok(json) => match parse_github_releases_json(&json) {
+            Ok(releases) => {
+                select_best_release(&releases, APP_VERSION, cfg.channel, &cfg.skipped_version)
+            }
+            Err(e) => UpdateCheckResult::OfflineOrError(format!("Invalid release metadata: {e}")),
+        },
+        Err(e) => UpdateCheckResult::OfflineOrError(e),
+    }
+}
+
+pub fn download_file_https(
+    url: &str,
+    dest: &Path,
+    cfg: &UpdateConfig,
+    expected_size: Option<u64>,
+    mut on_progress: impl FnMut(u64, u64),
+) -> Result<(), String> {
+    if !is_allowed_update_url(url, cfg) {
+        return Err(format!("Blocked untrusted download URL: {url}"));
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let part = dest.with_extension("zip.part");
+    let mut file = File::create(&part).map_err(|e| e.to_string())?;
+    let total_expected = expected_size.unwrap_or(0);
+
+    let res = winhttp_get_bytes(url, Some("Accept: application/octet-stream\r\n"), |chunk, total| {
+        if total > 256 * 1024 * 1024 {
+            return Err("Update package exceeded 256 MiB safety limit".into());
+        }
+        file.write_all(chunk).map_err(|e| e.to_string())?;
+        on_progress(total, total_expected);
+        Ok(())
+    });
+    drop(file);
+
+    let (status, _) = match res {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = fs::remove_file(&part);
+            return Err(e);
+        }
+    };
+    if !(200..300).contains(&status) {
+        let _ = fs::remove_file(&part);
+        return Err(format!("Asset download failed with HTTP {status}"));
+    }
+    if let Some(exp) = expected_size {
+        if exp > 0 {
+            let actual = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+            if actual != exp {
+                let _ = fs::remove_file(&part);
+                return Err(format!(
+                    "Downloaded size mismatch: expected {exp} bytes, got {actual}"
+                ));
+            }
+        }
+    }
+    fs::rename(&part, dest).or_else(|_| {
+        let _ = fs::remove_file(dest);
+        fs::rename(&part, dest)
+    }).map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Clone)]
+pub struct StagedUpdate {
+    pub version: String,
+    pub zip_path: PathBuf,
+    pub staged_dir: PathBuf,
+    pub rollback_dir: PathBuf,
+    pub sha256_verified: bool,
+    pub manifest_signature_verified: bool,
+}
+
+/// Extracts a ZIP archive into `dest_dir` with 3-tier fallback:
+/// 1) Dynamic `%SystemRoot%\System32\tar.exe` (resolved via `GetSystemDirectoryW`)
+/// 2) Dynamic `WindowsPowerShell\v1.0\powershell.exe` `Expand-Archive`
+/// 3) Pure-Rust `glass_core::zip_store` Store-mode reader
+pub fn extract_zip_to_dir(zip_path: &Path, dest_dir: &Path) -> Result<&'static str, String> {
+    fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
+
+    let tar_exe = sys32_exe("tar.exe");
+    let tar_ok = Command::new(&tar_exe)
+        .args([
+            "-xf",
+            &zip_path.to_string_lossy(),
+            "-C",
+            &dest_dir.to_string_lossy(),
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if tar_ok && fs::read_dir(dest_dir).map(|mut r| r.next().is_some()).unwrap_or(false) {
+        return Ok("tar.exe");
+    }
+
+    let pwsh_exe = pwsh_51_exe();
+    let pwsh_ok = Command::new(&pwsh_exe)
+        .env("GLASS_ZIP_SRC", zip_path)
+        .env("GLASS_ZIP_DST", dest_dir)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            "$ProgressPreference='SilentlyContinue'; Expand-Archive -LiteralPath $env:GLASS_ZIP_SRC -DestinationPath $env:GLASS_ZIP_DST -Force",
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if pwsh_ok && fs::read_dir(dest_dir).map(|mut r| r.next().is_some()).unwrap_or(false) {
+        return Ok("powershell Expand-Archive");
+    }
+
+    if let Ok(entries) = read_zip_archive(zip_path) {
+        for (rel, data) in entries {
+            let out_path = dest_dir.join(rel.replace('/', "\\"));
+            if !out_path.starts_with(dest_dir) {
+                return Err("Rejected unsafe archive extraction path".into());
+            }
+            if let Some(parent) = out_path.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            fs::write(&out_path, data).map_err(|e| e.to_string())?;
+        }
+        return Ok("internal zip_store");
+    }
+
+    Err("Failed to extract portable update archive using tar.exe, PowerShell Expand-Archive, or internal reader".to_string())
+}
+
+pub fn stage_portable_update(
+    release: &ReleaseInfo,
+    cfg: &AppConfig,
+    mut on_progress: impl FnMut(u64, u64),
+) -> Result<StagedUpdate, String> {
+    let asset = release
+        .portable_asset
+        .as_ref()
+        .ok_or_else(|| "Release contains no compatible Windows-x64 Portable ZIP".to_string())?;
+
+    let updates_root = paths::updates_dir();
+    let staged_dir = updates_root.join("staging");
+    let rollback_dir = updates_root.join("rollback");
+    let _ = fs::remove_dir_all(&staged_dir);
+    fs::create_dir_all(&staged_dir).map_err(|e| e.to_string())?;
+
+    let zip_path = updates_root.join(&asset.name);
+    download_file_https(
+        &asset.download_url,
+        &zip_path,
+        &cfg.updates,
+        Some(asset.size),
+        &mut on_progress,
+    )?;
+
+    let mut sha256_verified = false;
+    let mut manifest_signature_verified = false;
+    let pubkey_b64 = RELEASE_SIGNING_PUBLIC_KEY_B64.trim();
+
+    if !pubkey_b64.is_empty() {
+        let m_asset = release.manifest_asset.as_ref().ok_or_else(|| {
+            let _ = fs::remove_file(&zip_path);
+            "Release is missing signed release-manifest.toml".to_string()
+        })?;
+        let s_asset = release.manifest_sig_asset.as_ref().ok_or_else(|| {
+            let _ = fs::remove_file(&zip_path);
+            "Release is missing release-manifest.sig signature".to_string()
+        })?;
+        let manifest_txt = fetch_text_https(&m_asset.download_url, &cfg.updates)?;
+        let sig_txt = fetch_text_https(&s_asset.download_url, &cfg.updates)?;
+        if let Err(e) =
+            verify_release_manifest_signature(manifest_txt.as_bytes(), &sig_txt, pubkey_b64)
+        {
+            let _ = fs::remove_file(&zip_path);
+            return Err(e);
+        }
+        manifest_signature_verified = true;
+        let manifest = parse_release_manifest(&manifest_txt)?;
+        let expected_hash = verify_manifest_for_asset(
+            &manifest,
+            &release.version,
+            PORTABLE_ARCH,
+            &asset.name,
+            asset.size,
+        )?;
+        let actual_hash = sha256_file(&zip_path)?;
+        if !constant_time_hex_eq(&actual_hash, &expected_hash) {
+            let _ = fs::remove_file(&zip_path);
+            return Err("Signed manifest SHA-256 mismatch; download rejected.".to_string());
+        }
+        sha256_verified = true;
+    } else if let Some(m_asset) = &release.manifest_asset {
+        let manifest_txt = fetch_text_https(&m_asset.download_url, &cfg.updates)?;
+        let manifest = parse_release_manifest(&manifest_txt)?;
+        let expected_hash = verify_manifest_for_asset(
+            &manifest,
+            &release.version,
+            PORTABLE_ARCH,
+            &asset.name,
+            asset.size,
+        )?;
+        let actual_hash = sha256_file(&zip_path)?;
+        if !constant_time_hex_eq(&actual_hash, &expected_hash) {
+            let _ = fs::remove_file(&zip_path);
+            return Err("Manifest SHA-256 verification failed; download rejected.".to_string());
+        }
+        sha256_verified = true;
+    } else if let Some(sum_asset) = &release.checksums_asset {
+        let sums_txt = fetch_text_https(&sum_asset.download_url, &cfg.updates)?;
+        let expected_hash = parse_sha256sums(&sums_txt, &asset.name)
+            .ok_or_else(|| format!("SHA256SUMS did not list {}", asset.name))?;
+        let actual_hash = sha256_file(&zip_path)?;
+        if !constant_time_hex_eq(&actual_hash, &expected_hash) {
+            let _ = fs::remove_file(&zip_path);
+            return Err("SHA-256 checksum verification failed; download rejected.".to_string());
+        }
+        sha256_verified = true;
+    } else if is_official_repo(&cfg.updates) {
+        let _ = fs::remove_file(&zip_path);
+        return Err(
+            "Official release is missing SHA256SUMS.txt / release-manifest.toml; unverified package rejected."
+                .to_string(),
+        );
+    }
+
+    if cfg.backup.auto_backup_before_update || cfg.updates.auto_backup_before_update {
+        let _ = create_auto_backup(cfg, &format!("pre-update-v{}", release.version));
+    }
+
+    extract_zip_to_dir(&zip_path, &staged_dir)?;
+
+    // Support archives with either root glass_shell.exe or one top-level folder
+    let extracted_root = locate_extracted_root(&staged_dir)
+        .ok_or_else(|| format!("Extracted update does not contain {APP_EXE_NAME}"))?;
+
+    Ok(StagedUpdate {
+        version: release.version.to_string(),
+        zip_path,
+        staged_dir: extracted_root,
+        rollback_dir,
+        sha256_verified,
+        manifest_signature_verified,
+    })
+}
+
+fn locate_extracted_root(dir: &Path) -> Option<PathBuf> {
+    if dir.join(APP_EXE_NAME).exists() {
+        return Some(dir.to_path_buf());
+    }
+    let rd = fs::read_dir(dir).ok()?;
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_dir() && p.join(APP_EXE_NAME).exists() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+pub fn launch_staged_updater(staged: &StagedUpdate) -> Result<(), String> {
+    let target_dir = paths::current_paths().exe_dir;
+    let helper_exe = staged.staged_dir.join(APP_EXE_NAME);
+    let pid = std::process::id().to_string();
+
+    Command::new(&helper_exe)
+        .args([
+            "--apply-update",
+            &pid,
+            &target_dir.to_string_lossy(),
+            &staged.staged_dir.to_string_lossy(),
+            &staged.rollback_dir.to_string_lossy(),
+            &staged.version,
+        ])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .spawn()
+        .map_err(|e| format!("Failed to spawn staged updater: {e}"))?;
+    Ok(())
+}
+
+fn record_target_update_history(
+    target_dir: &Path,
+    from_version: &str,
+    to_version: &str,
+    status: &str,
+    notes: &str,
+) {
+    if target_dir.join("Data").exists() || target_dir.join("portable.mode").exists() {
+        let hist_path = target_dir
+            .join("Data")
+            .join("Config")
+            .join("update_history.toml");
+        record_update_history_at(&hist_path, from_version, to_version, status, notes);
+    } else {
+        record_update_history(from_version, to_version, status, notes);
+    }
+}
+
+/// Executed inside the staged new binary (`--apply-update <pid> <target_dir> <staged_dir> <rollback_dir> <new_ver>`).
+/// Preserves `Data/` and `portable.mode`, keeps a rollback backup, verifies SHA-256, and rolls back on failure.
+pub fn apply_staged_update_cli(
+    parent_pid: u32,
+    target_dir: &Path,
+    staged_dir: &Path,
+    rollback_dir: &Path,
+    new_version: &str,
+) -> Result<(), String> {
+    apply_staged_update_cli_with_options(
+        parent_pid,
+        target_dir,
+        staged_dir,
+        rollback_dir,
+        new_version,
+        true,
+    )
+}
+
+pub fn apply_staged_update_cli_with_options(
+    parent_pid: u32,
+    target_dir: &Path,
+    staged_dir: &Path,
+    rollback_dir: &Path,
+    new_version: &str,
+    relaunch: bool,
+) -> Result<(), String> {
+    if parent_pid != 0 {
+        unsafe {
+            if let Ok(hproc) = OpenProcess(PROCESS_SYNCHRONIZE, false, parent_pid) {
+                let wait = WaitForSingleObject(hproc, 12_000);
+                let _ = CloseHandle(hproc);
+                if wait != WAIT_OBJECT_0 {
+                    return Err("Timed out waiting for running GlassShell process to exit".into());
+                }
+            }
+        }
+    }
+    apply_staged_update_core(
+        target_dir,
+        staged_dir,
+        rollback_dir,
+        new_version,
+        relaunch,
+        None,
+    )
+}
+
+fn apply_staged_update_core(
+    target_dir: &Path,
+    staged_dir: &Path,
+    rollback_dir: &Path,
+    new_version: &str,
+    relaunch: bool,
+    expected_hash_override: Option<&str>,
+) -> Result<(), String> {
+    let current_exe = target_dir.join(APP_EXE_NAME);
+    let new_exe = staged_dir.join(APP_EXE_NAME);
+    if !new_exe.exists() {
+        return Err("Staged executable missing".into());
+    }
+    let expected_hash = match expected_hash_override {
+        Some(h) => h.to_string(),
+        None => sha256_file(&new_exe)?,
+    };
+
+    let _ = fs::remove_dir_all(rollback_dir);
+    fs::create_dir_all(rollback_dir).map_err(|e| e.to_string())?;
+
+    if current_exe.exists() {
+        fs::copy(&current_exe, rollback_dir.join(APP_EXE_NAME))
+            .map_err(|e| format!("Failed to create rollback backup: {e}"))?;
+    }
+
+    // Copy updated binary & companion files (NEVER overwrite Data/, Updates/, or portable.mode)
+    let apply_res: Result<(), String> = (|| {
+        // Retry briefly in case antivirus holds the just-exited exe for a few milliseconds
+        let mut last_err = String::new();
+        let mut copied = false;
+        for _ in 0..10 {
+            match fs::copy(&new_exe, &current_exe) {
+                Ok(_) => {
+                    copied = true;
+                    break;
+                }
+                Err(e) => {
+                    last_err = e.to_string();
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+            }
+        }
+        if !copied {
+            return Err(format!("Failed to replace {APP_EXE_NAME}: {last_err}"));
+        }
+
+        let actual_hash = sha256_file(&current_exe)?;
+        if !constant_time_hex_eq(&actual_hash, &expected_hash) {
+            return Err("Swapped executable hash verification failed".into());
+        }
+
+        // Copy updated docs/resources if present without touching Data/ or portable.mode
+        if let Ok(rd) = fs::read_dir(staged_dir) {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.eq_ignore_ascii_case("Data")
+                    || name.eq_ignore_ascii_case("Updates")
+                    || name.eq_ignore_ascii_case("portable.mode")
+                    || name.eq_ignore_ascii_case(APP_EXE_NAME)
+                {
+                    continue;
+                }
+                let dest = target_dir.join(&name);
+                if p.is_file() {
+                    let _ = fs::copy(&p, &dest);
+                }
+            }
+        }
+        Ok(())
+    })();
+
+    if let Err(err) = apply_res {
+        // Automatic rollback
+        let rb_exe = rollback_dir.join(APP_EXE_NAME);
+        if rb_exe.exists() {
+            let _ = fs::copy(&rb_exe, &current_exe);
+        }
+        record_target_update_history(target_dir, APP_VERSION, new_version, "RolledBack", &err);
+        if relaunch {
+            let _ = Command::new(&current_exe).spawn();
+        }
+        return Err(err);
+    }
+
+    record_target_update_history(
+        target_dir,
+        APP_VERSION,
+        new_version,
+        "Installed",
+        "Portable self-update applied and verified",
+    );
+
+    if relaunch {
+        let _ = Command::new(&current_exe)
+            .args(["--post-update", new_version])
+            .spawn();
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bcrypt_sha256_matches_nist_test_vectors() {
+        assert_eq!(
+            sha256_bytes(b"").unwrap(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            sha256_bytes(b"abc").unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn enforces_https_and_official_host_allowlist() {
+        let cfg = UpdateConfig::default();
+        assert!(is_allowed_update_url(
+            "https://api.github.com/repos/leqsiii/GlassShell/releases",
+            &cfg
+        ));
+        assert!(is_allowed_update_url(
+            "https://objects.githubusercontent.com/foo/bar.zip",
+            &cfg
+        ));
+        assert!(!is_allowed_update_url(
+            "http://api.github.com/repos/leqsiii/GlassShell/releases",
+            &cfg
+        ));
+        assert!(!is_allowed_update_url(
+            "https://evil.example.com/GlassShell.zip",
+            &cfg
+        ));
+    }
+
+    fn sign_ecdsa_p256_for_test(payload: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        use windows::Win32::Security::Cryptography::{
+            BCryptExportKey, BCryptFinalizeKeyPair, BCryptGenerateKeyPair, BCryptSignHash,
+        };
+
+        let digest = sha256_raw(payload).unwrap();
+        let mut alg = BCRYPT_ALG_HANDLE::default();
+        unsafe {
+            BCryptOpenAlgorithmProvider(
+                &mut alg,
+                BCRYPT_ECDSA_P256_ALGORITHM,
+                None,
+                BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0),
+            )
+            .ok()
+            .unwrap();
+            let mut hkey = BCRYPT_KEY_HANDLE::default();
+            BCryptGenerateKeyPair(alg, &mut hkey, 256, 0).ok().unwrap();
+            BCryptFinalizeKeyPair(hkey, 0).ok().unwrap();
+
+            let mut pub_len = 0u32;
+            BCryptExportKey(hkey, None, BCRYPT_ECCPUBLIC_BLOB, None, &mut pub_len, 0)
+                .ok()
+                .unwrap();
+            let mut pub_blob = vec![0u8; pub_len as usize];
+            BCryptExportKey(
+                hkey,
+                None,
+                BCRYPT_ECCPUBLIC_BLOB,
+                Some(&mut pub_blob),
+                &mut pub_len,
+                0,
+            )
+            .ok()
+            .unwrap();
+
+            let mut sig_len = 0u32;
+            BCryptSignHash(hkey, None, &digest, None, &mut sig_len, BCRYPT_FLAGS(0))
+                .ok()
+                .unwrap();
+            let mut sig = vec![0u8; sig_len as usize];
+            BCryptSignHash(
+                hkey,
+                None,
+                &digest,
+                Some(&mut sig),
+                &mut sig_len,
+                BCRYPT_FLAGS(0),
+            )
+            .ok()
+            .unwrap();
+
+            let _ = BCryptDestroyKey(hkey);
+            let _ = BCryptCloseAlgorithmProvider(alg, 0);
+            (pub_blob, sig)
+        }
+    }
+
+    #[test]
+    fn bcrypt_ecdsa_p256_sign_verify_and_reject_tampering() {
+        let payload = b"schema_version = 1\nversion = \"1.0.1\"\n";
+        let (pub_blob, sig) = sign_ecdsa_p256_for_test(payload);
+        assert_eq!(pub_blob.len(), 72);
+        assert_eq!(sig.len(), 64);
+
+        // Valid signature succeeds
+        assert!(verify_ecdsa_p256_signature(&pub_blob, payload, &sig).is_ok());
+
+        // 1-byte tampered manifest fails
+        let mut tampered_payload = payload.to_vec();
+        tampered_payload[0] ^= 0x01;
+        assert!(verify_ecdsa_p256_signature(&pub_blob, &tampered_payload, &sig).is_err());
+
+        // 1-byte tampered signature fails
+        let mut tampered_sig = sig.clone();
+        tampered_sig[10] ^= 0x80;
+        assert!(verify_ecdsa_p256_signature(&pub_blob, payload, &tampered_sig).is_err());
+
+        // Different key fails
+        let (other_pub, _) = sign_ecdsa_p256_for_test(payload);
+        assert!(verify_ecdsa_p256_signature(&other_pub, payload, &sig).is_err());
+    }
+
+    #[test]
+    fn extract_zip_handles_spaces_and_unicode_paths() {
+        let root = std::env::temp_dir().join(format!(
+            "GlassShell Тест Zip {}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let zip_path = root.join("GlassShell v1.0.1 Test.zip");
+        let dest_dir = root.join("Розпаковано Тут");
+
+        glass_core::zip_store::write_zip_archive(
+            &zip_path,
+            &[
+                ("glass_shell.exe", b"MOCK_EXE_BYTES"),
+                ("portable.mode", b"portable=1\n"),
+            ],
+        )
+        .unwrap();
+
+        let method = extract_zip_to_dir(&zip_path, &dest_dir).unwrap();
+        assert!(!method.is_empty());
+        assert_eq!(
+            fs::read(dest_dir.join("glass_shell.exe")).unwrap(),
+            b"MOCK_EXE_BYTES"
+        );
+        assert!(dest_dir.join("portable.mode").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn apply_staged_update_v100_to_v101_preserves_data_and_records_history() {
+        let root = std::env::temp_dir().join(format!("glass_upd_ok_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let target = root.join("app");
+        let staged = root.join("staged");
+        let rollback = root.join("rollback");
+        fs::create_dir_all(target.join("Data").join("Config")).unwrap();
+        fs::create_dir_all(&staged).unwrap();
+
+        fs::write(target.join("glass_shell.exe"), b"BINARY_V100").unwrap();
+        fs::write(target.join("portable.mode"), b"portable=1\nuser=custom").unwrap();
+        fs::write(
+            target.join("Data").join("Config").join("config.toml"),
+            b"language = \"uk\"\n",
+        )
+        .unwrap();
+
+        fs::write(staged.join("glass_shell.exe"), b"BINARY_V101_NEW").unwrap();
+        fs::write(staged.join("README.md"), b"New README 1.0.1").unwrap();
+        // Even if staged has default Data/ or portable.mode, target's must NOT be overwritten
+        fs::write(staged.join("portable.mode"), b"OVERWRITE_ATTEMPT").unwrap();
+
+        apply_staged_update_core(&target, &staged, &rollback, "1.0.1", false, None).unwrap();
+
+        assert_eq!(
+            fs::read(target.join("glass_shell.exe")).unwrap(),
+            b"BINARY_V101_NEW"
+        );
+        assert_eq!(
+            fs::read_to_string(target.join("portable.mode")).unwrap(),
+            "portable=1\nuser=custom"
+        );
+        assert_eq!(
+            fs::read_to_string(target.join("Data").join("Config").join("config.toml")).unwrap(),
+            "language = \"uk\"\n"
+        );
+        assert_eq!(
+            fs::read_to_string(target.join("README.md")).unwrap(),
+            "New README 1.0.1"
+        );
+        assert_eq!(
+            fs::read(rollback.join("glass_shell.exe")).unwrap(),
+            b"BINARY_V100"
+        );
+        let hist = fs::read_to_string(
+            target.join("Data").join("Config").join("update_history.toml"),
+        )
+        .unwrap();
+        assert!(hist.contains("Installed"));
+        assert!(hist.contains("1.0.1"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn apply_staged_update_rolls_back_on_swap_failure() {
+        let root = std::env::temp_dir().join(format!("glass_upd_rb_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let target = root.join("app");
+        let staged = root.join("staged");
+        let rollback = root.join("rollback");
+        fs::create_dir_all(target.join("Data").join("Config")).unwrap();
+        fs::create_dir_all(&staged).unwrap();
+
+        fs::write(target.join("glass_shell.exe"), b"ORIGINAL_V100_GOOD").unwrap();
+        fs::write(
+            target.join("Data").join("Config").join("config.toml"),
+            b"keep = true\n",
+        )
+        .unwrap();
+        fs::write(staged.join("glass_shell.exe"), b"CORRUPTED_V101").unwrap();
+
+        let err = apply_staged_update_core(
+            &target,
+            &staged,
+            &rollback,
+            "1.0.1",
+            false,
+            Some("0000000000000000000000000000000000000000000000000000000000000000"),
+        )
+        .unwrap_err();
+        assert!(err.contains("hash verification failed"));
+
+        // Verify original binary restored byte-for-byte & user data intact & RolledBack recorded
+        assert_eq!(
+            fs::read(target.join("glass_shell.exe")).unwrap(),
+            b"ORIGINAL_V100_GOOD"
+        );
+        assert_eq!(
+            fs::read_to_string(target.join("Data").join("Config").join("config.toml")).unwrap(),
+            "keep = true\n"
+        );
+        let hist = fs::read_to_string(
+            target.join("Data").join("Config").join("update_history.toml"),
+        )
+        .unwrap();
+        assert!(hist.contains("RolledBack"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}

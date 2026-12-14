@@ -1,0 +1,9 @@
+[package]
+name = "glass_win_shell"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+glass_core = { path = "../core" }
+windows-core.workspace = true
+windows.workspace = true

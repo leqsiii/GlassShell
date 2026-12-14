@@ -1,0 +1,17 @@
+[package]
+name = "glass_shell"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+glass_core = { path = "../core" }
+glass_dock = { path = "../dock" }
+glass_gfx = { path = "../gfx" }
+glass_launchpad = { path = "../launchpad" }
+glass_powertools = { path = "../powertools" }
+glass_settings_ui = { path = "../settings_ui" }
+glass_spotlight = { path = "../spotlight" }
+glass_topbar = { path = "../topbar" }
+glass_win_shell = { path = "../win_shell" }
+windows-core.workspace = true
+windows.workspace = true

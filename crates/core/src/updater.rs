@@ -1,0 +1,563 @@
+//! Pure-core GitHub Release discovery, asset selection, SHA-256 verification, and update history.
+
+use crate::config::{UpdateChannel, UpdateConfig};
+use crate::json::parse_json;
+use crate::meta::{APP_NAME, APP_VERSION, DEFAULT_REPO_NAME, DEFAULT_REPO_OWNER, PORTABLE_ARCH};
+use crate::paths;
+use crate::semver::SemVer;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseAsset {
+    pub name: String,
+    pub size: u64,
+    pub download_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseInfo {
+    pub tag_name: String,
+    pub version: SemVer,
+    pub title: String,
+    pub published_at: String,
+    pub notes: String,
+    pub html_url: String,
+    pub prerelease: bool,
+    pub draft: bool,
+    pub portable_asset: Option<ReleaseAsset>,
+    pub checksums_asset: Option<ReleaseAsset>,
+    pub manifest_asset: Option<ReleaseAsset>,
+    pub manifest_sig_asset: Option<ReleaseAsset>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseManifestAsset {
+    pub name: String,
+    pub architecture: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseManifest {
+    pub schema_version: u32,
+    pub app_name: String,
+    pub version: String,
+    pub tag: String,
+    pub prerelease: bool,
+    #[serde(default)]
+    pub assets: Vec<ReleaseManifestAsset>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateCheckResult {
+    UpToDate { current: String, latest: Option<String> },
+    UpdateAvailable(ReleaseInfo),
+    Skipped(ReleaseInfo),
+    Disabled,
+    OfflineOrError(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateHistoryEntry {
+    pub timestamp_unix: u64,
+    pub from_version: String,
+    pub to_version: String,
+    pub status: String,
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateHistoryStore {
+    #[serde(default)]
+    pub entries: Vec<UpdateHistoryEntry>,
+}
+
+pub fn is_official_repo(cfg: &UpdateConfig) -> bool {
+    cfg.repo_owner.eq_ignore_ascii_case(DEFAULT_REPO_OWNER)
+        && cfg.repo_name.eq_ignore_ascii_case(DEFAULT_REPO_NAME)
+}
+
+pub fn releases_api_url(cfg: &UpdateConfig) -> String {
+    format!(
+        "https://api.github.com/repos/{}/{}/releases?per_page=15",
+        cfg.repo_owner.trim(),
+        cfg.repo_name.trim()
+    )
+}
+
+pub fn parse_github_releases_json(json_str: &str) -> Result<Vec<ReleaseInfo>, String> {
+    let val = parse_json(json_str)?;
+    let arr = val
+        .as_array()
+        .ok_or_else(|| "Expected JSON array from GitHub Releases API".to_string())?;
+
+    let mut out = Vec::new();
+    for item in arr {
+        let draft = item.get("draft").and_then(|v| v.as_bool()).unwrap_or(false);
+        if draft {
+            continue;
+        }
+        let Some(tag_name) = item.get("tag_name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(version) = SemVer::parse(tag_name) else {
+            continue;
+        };
+        let prerelease_flag = item
+            .get("prerelease")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let prerelease = prerelease_flag || version.is_prerelease();
+        let title = item
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or(tag_name)
+            .to_string();
+        let published_at = item
+            .get("published_at")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let notes = item
+            .get("body")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let html_url = item
+            .get("html_url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        let mut assets = Vec::new();
+        if let Some(raw_assets) = item.get("assets").and_then(|v| v.as_array()) {
+            for a in raw_assets {
+                let Some(name) = a.get("name").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let Some(url) = a.get("browser_download_url").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let size = a.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+                assets.push(ReleaseAsset {
+                    name: name.to_string(),
+                    size,
+                    download_url: url.to_string(),
+                });
+            }
+        }
+
+        let portable_asset = select_portable_asset(&assets, PORTABLE_ARCH);
+        let checksums_asset = assets
+            .iter()
+            .find(|a| {
+                let nl = a.name.to_ascii_lowercase();
+                nl == "sha256sums.txt" || nl.ends_with(".sha256") || nl.contains("checksum")
+            })
+            .cloned();
+        let manifest_asset = assets
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case("release-manifest.toml"))
+            .cloned();
+        let manifest_sig_asset = assets
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case("release-manifest.sig"))
+            .cloned();
+
+        out.push(ReleaseInfo {
+            tag_name: tag_name.to_string(),
+            version,
+            title,
+            published_at,
+            notes,
+            html_url,
+            prerelease,
+            draft,
+            portable_asset,
+            checksums_asset,
+            manifest_asset,
+            manifest_sig_asset,
+        });
+    }
+    Ok(out)
+}
+
+fn select_portable_asset(assets: &[ReleaseAsset], arch: &str) -> Option<ReleaseAsset> {
+    let arch_l = arch.to_ascii_lowercase();
+    assets
+        .iter()
+        .find(|a| {
+            let nl = a.name.to_ascii_lowercase();
+            nl.ends_with(".zip") && nl.contains("portable") && nl.contains(&arch_l)
+        })
+        .or_else(|| {
+            assets.iter().find(|a| {
+                let nl = a.name.to_ascii_lowercase();
+                nl.ends_with(".zip") && nl.contains(&arch_l)
+            })
+        })
+        .or_else(|| {
+            assets.iter().find(|a| {
+                let nl = a.name.to_ascii_lowercase();
+                nl.ends_with(".zip") && nl.contains("portable")
+            })
+        })
+        .cloned()
+}
+
+pub fn select_best_release(
+    releases: &[ReleaseInfo],
+    current_version_str: &str,
+    channel: UpdateChannel,
+    skipped_version: &str,
+) -> UpdateCheckResult {
+    let Some(current) = SemVer::parse(current_version_str) else {
+        return UpdateCheckResult::OfflineOrError("Invalid local version".into());
+    };
+
+    let best = releases
+        .iter()
+        .filter(|r| !r.draft)
+        .filter(|r| match channel {
+            UpdateChannel::Stable => !r.prerelease,
+            UpdateChannel::Beta => true,
+        })
+        .filter(|r| r.portable_asset.is_some())
+        .max_by(|a, b| a.version.cmp(&b.version));
+
+    let Some(best) = best else {
+        return UpdateCheckResult::UpToDate {
+            current: current.to_string(),
+            latest: None,
+        };
+    };
+
+    if best.version <= current {
+        return UpdateCheckResult::UpToDate {
+            current: current.to_string(),
+            latest: Some(best.version.to_string()),
+        };
+    }
+
+    let best_ver_str = best.version.to_string();
+    if !skipped_version.trim().is_empty()
+        && skipped_version.trim().trim_start_matches('v') == best_ver_str
+    {
+        return UpdateCheckResult::Skipped(best.clone());
+    }
+
+    UpdateCheckResult::UpdateAvailable(best.clone())
+}
+
+pub fn parse_sha256sums(contents: &str, asset_name: &str) -> Option<String> {
+    let target = asset_name.trim().to_ascii_lowercase();
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(hash) = parts.next() else {
+            continue;
+        };
+        if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+            continue;
+        }
+        let rest = parts.next().unwrap_or("").trim_start_matches('*').trim_start_matches("./");
+        let file_only = rest.rsplit(['/', '\\']).next().unwrap_or(rest).to_ascii_lowercase();
+        if file_only == target {
+            return Some(hash.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+pub fn constant_time_hex_eq(a: &str, b: &str) -> bool {
+    let ab = a.trim().to_ascii_lowercase().into_bytes();
+    let bb = b.trim().to_ascii_lowercase().into_bytes();
+    if ab.len() != bb.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in ab.iter().zip(bb.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+pub fn parse_release_manifest(toml_str: &str) -> Result<ReleaseManifest, String> {
+    toml::from_str::<ReleaseManifest>(toml_str)
+        .map_err(|e| format!("Invalid release-manifest.toml: {e}"))
+}
+
+pub fn verify_manifest_for_asset(
+    manifest: &ReleaseManifest,
+    expected_version: &SemVer,
+    expected_arch: &str,
+    asset_name: &str,
+    actual_size: u64,
+) -> Result<String, String> {
+    if manifest.schema_version != 1 {
+        return Err(format!(
+            "Unsupported release manifest schema_version {}",
+            manifest.schema_version
+        ));
+    }
+    if manifest.app_name != APP_NAME {
+        return Err(format!(
+            "Release manifest app_name mismatch: {}",
+            manifest.app_name
+        ));
+    }
+    let manifest_ver = SemVer::parse(&manifest.version)
+        .ok_or_else(|| format!("Invalid version in manifest: {}", manifest.version))?;
+    if &manifest_ver != expected_version {
+        return Err(format!(
+            "Release manifest version mismatch: expected {}, got {}",
+            expected_version, manifest_ver
+        ));
+    }
+    let entry = manifest
+        .assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(asset_name))
+        .ok_or_else(|| format!("Release manifest does not list asset {asset_name}"))?;
+    if !entry.architecture.eq_ignore_ascii_case(expected_arch) {
+        return Err(format!(
+            "Release manifest architecture mismatch for {asset_name}: {}",
+            entry.architecture
+        ));
+    }
+    if actual_size > 0 && entry.size != actual_size {
+        return Err(format!(
+            "Release manifest size mismatch for {asset_name}: expected {}, got {actual_size}",
+            entry.size
+        ));
+    }
+    if entry.sha256.len() != 64 || !entry.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(format!("Invalid SHA-256 digest in manifest for {asset_name}"));
+    }
+    Ok(entry.sha256.to_ascii_lowercase())
+}
+
+pub fn decode_base64_strict(input: &str) -> Result<Vec<u8>, String> {
+    let cleaned: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if cleaned.is_empty() || cleaned.len() % 4 != 0 {
+        return Err("Invalid Base64 length".to_string());
+    }
+    let decode_char = |c: u8| -> Result<Option<u8>, String> {
+        match c {
+            b'A'..=b'Z' => Ok(Some(c - b'A')),
+            b'a'..=b'z' => Ok(Some(c - b'a' + 26)),
+            b'0'..=b'9' => Ok(Some(c - b'0' + 52)),
+            b'+' => Ok(Some(62)),
+            b'/' => Ok(Some(63)),
+            b'=' => Ok(None),
+            _ => Err(format!("Invalid Base64 character: 0x{c:02X}")),
+        }
+    };
+
+    let mut out = Vec::with_capacity((cleaned.len() / 4) * 3);
+    let chunks = cleaned.chunks_exact(4);
+    let total_chunks = chunks.len();
+    for (idx, ch) in chunks.enumerate() {
+        let a = decode_char(ch[0])?.ok_or("Unexpected '=' padding in Base64")?;
+        let b = decode_char(ch[1])?.ok_or("Unexpected '=' padding in Base64")?;
+        let c = decode_char(ch[2])?;
+        let d = decode_char(ch[3])?;
+        let is_last = idx + 1 == total_chunks;
+        if (!is_last && (c.is_none() || d.is_none())) || (c.is_none() && d.is_some()) {
+            return Err("Malformed Base64 padding".to_string());
+        }
+        out.push((a << 2) | (b >> 4));
+        if let Some(cv) = c {
+            out.push((b << 4) | (cv >> 2));
+            if let Some(dv) = d {
+                out.push((cv << 6) | dv);
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub fn load_update_history_from(path: &Path) -> Vec<UpdateHistoryEntry> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    toml::from_str::<UpdateHistoryStore>(&raw)
+        .map(|s| s.entries)
+        .unwrap_or_default()
+}
+
+pub fn load_update_history() -> Vec<UpdateHistoryEntry> {
+    let p = paths::current_paths().update_history_path();
+    load_update_history_from(&p)
+}
+
+pub fn record_update_history_at(
+    path: &Path,
+    from_version: &str,
+    to_version: &str,
+    status: &str,
+    notes: &str,
+) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut store = UpdateHistoryStore {
+        entries: load_update_history_from(path),
+    };
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    store.entries.insert(
+        0,
+        UpdateHistoryEntry {
+            timestamp_unix: ts,
+            from_version: from_version.to_string(),
+            to_version: to_version.to_string(),
+            status: status.to_string(),
+            notes: notes.to_string(),
+        },
+    );
+    store.entries.truncate(25);
+    if let Ok(text) = toml::to_string_pretty(&store) {
+        let _ = fs::write(path, text);
+    }
+}
+
+pub fn record_update_history(from_version: &str, to_version: &str, status: &str, notes: &str) {
+    let p = paths::current_paths().update_history_path();
+    record_update_history_at(&p, from_version, to_version, status, notes);
+}
+
+pub fn current_app_version() -> &'static str {
+    APP_VERSION
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stable_channel_ignores_prereleases_and_selects_portable_zip() {
+        let json = r#"[
+          {
+            "tag_name": "v1.2.0-beta.1",
+            "prerelease": true,
+            "draft": false,
+            "body": "Beta",
+            "assets": [
+              {"name": "GlassShell-v1.2.0-beta.1-Windows-x64-Portable.zip", "size": 100, "browser_download_url": "https://github.com/leqsiii/GlassShell/releases/download/v1.2.0-beta.1/a.zip"}
+            ]
+          },
+          {
+            "tag_name": "v1.1.0",
+            "prerelease": false,
+            "draft": false,
+            "body": "Stable",
+            "assets": [
+              {"name": "GlassShell-v1.1.0-Windows-x64-Portable.zip", "size": 200, "browser_download_url": "https://github.com/leqsiii/GlassShell/releases/download/v1.1.0/b.zip"},
+              {"name": "SHA256SUMS.txt", "size": 90, "browser_download_url": "https://github.com/leqsiii/GlassShell/releases/download/v1.1.0/SHA256SUMS.txt"}
+            ]
+          }
+        ]"#;
+        let parsed = parse_github_releases_json(json).unwrap();
+        match select_best_release(&parsed, "1.0.0", UpdateChannel::Stable, "") {
+            UpdateCheckResult::UpdateAvailable(r) => {
+                assert_eq!(r.version.to_string(), "1.1.0");
+                assert!(r.portable_asset.is_some());
+                assert!(r.checksums_asset.is_some());
+            }
+            other => panic!("Unexpected result: {other:?}"),
+        }
+        match select_best_release(&parsed, "1.0.0", UpdateChannel::Beta, "") {
+            UpdateCheckResult::UpdateAvailable(r) => {
+                assert_eq!(r.version.to_string(), "1.2.0-beta.1");
+            }
+            other => panic!("Unexpected beta result: {other:?}"),
+        }
+        match select_best_release(&parsed, "1.0.0", UpdateChannel::Stable, "v1.1.0") {
+            UpdateCheckResult::Skipped(r) => assert_eq!(r.version.to_string(), "1.1.0"),
+            other => panic!("Expected skipped, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_sha256sums_correctly() {
+        let txt = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  GlassShell-v1.1.0-Windows-x64-Portable.zip\n";
+        let found = parse_sha256sums(txt, "GlassShell-v1.1.0-Windows-x64-Portable.zip").unwrap();
+        assert!(constant_time_hex_eq(&found, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"));
+    }
+
+    #[test]
+    fn parses_and_validates_release_manifest_asset() {
+        let toml_txt = r#"
+schema_version = 1
+app_name = "GlassShell"
+version = "1.0.1"
+tag = "v1.0.1"
+prerelease = false
+
+[[assets]]
+name = "GlassShell-v1.0.1-Windows-x64-Portable.zip"
+architecture = "Windows-x64"
+size = 1400000
+sha256 = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF"
+"#;
+        let m = parse_release_manifest(toml_txt).unwrap();
+        let ver = SemVer::parse("1.0.1").unwrap();
+        let hash = verify_manifest_for_asset(
+            &m,
+            &ver,
+            "Windows-x64",
+            "GlassShell-v1.0.1-Windows-x64-Portable.zip",
+            1400000,
+        )
+        .unwrap();
+        assert_eq!(hash, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+
+        // Reject wrong version, wrong size, wrong arch
+        assert!(verify_manifest_for_asset(
+            &m,
+            &SemVer::parse("1.0.2").unwrap(),
+            "Windows-x64",
+            "GlassShell-v1.0.1-Windows-x64-Portable.zip",
+            1400000
+        )
+        .is_err());
+        assert!(verify_manifest_for_asset(
+            &m,
+            &ver,
+            "Windows-x64",
+            "GlassShell-v1.0.1-Windows-x64-Portable.zip",
+            999
+        )
+        .is_err());
+        assert!(verify_manifest_for_asset(
+            &m,
+            &ver,
+            "Windows-ARM64",
+            "GlassShell-v1.0.1-Windows-x64-Portable.zip",
+            1400000
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn base64_decode_handles_valid_and_rejects_invalid() {
+        assert_eq!(decode_base64_strict("aGVsbG8=").unwrap(), b"hello");
+        assert_eq!(decode_base64_strict(" YWJj\r\n ").unwrap(), b"abc");
+        assert!(decode_base64_strict("").is_err());
+        assert!(decode_base64_strict("!!!").is_err());
+        assert!(decode_base64_strict("aG=s").is_err());
+    }
+}

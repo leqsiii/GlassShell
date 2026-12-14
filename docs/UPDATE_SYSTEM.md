@@ -1,0 +1,37 @@
+# GlassShell Update System
+
+## Architecture
+
+- **Metadata & Selection (`glass_core::updater`, `semver`)**:
+  - Queries `https://api.github.com/repos/<owner>/<repo>/releases?per_page=15` (default `leqsiii/GlassShell`).
+  - Filters out `draft` releases; `Stable` channel strictly excludes `prerelease` tags and SemVer prerelease suffixes (`-beta`, `-rc`).
+  - Compares versions using full SemVer precedence (`MAJOR.MINOR.PATCH[-prerelease]`).
+- **Transport, Signed Manifest & Verification (`glass_win_shell::updater_win`)**:
+  - Uses Windows native `WinHTTP` with `WINHTTP_FLAG_SECURE` (HTTPS-only).
+  - Restricts official downloads to `api.github.com`, `github.com`, `objects.githubusercontent.com`, and `release-assets.githubusercontent.com`.
+  - Streams into a `.zip.part` file and verifies exact asset byte size.
+  - **Signed Release Manifest (Windows CNG ECDSA P-256 + SHA-256)**:
+    - Releases publish `release-manifest.toml` alongside `release-manifest.sig` (signed in CI using `RELEASE_SIGNING_PRIVATE_KEY_B64` via `scripts/sign-manifest.ps1`).
+    - When `RELEASE_SIGNING_PUBLIC_KEY_B64` is embedded in `crates/core/src/meta.rs`, the updater verifies the ECDSA P-256 signature via `BCryptVerifySignature` **before** trusting manifest contents, validates version/architecture/size, and verifies the downloaded ZIP's SHA-256.
+    - While `RELEASE_SIGNING_PUBLIC_KEY_B64` is empty (pending initial keypair setup), official releases still require and verify SHA-256 against `release-manifest.toml` or `SHA256SUMS.txt` and reject unverified packages.
+- **Extraction Fallback**:
+  - Dynamically resolves Windows system binaries via `GetSystemDirectoryW` / `GetWindowsDirectoryW` (never hardcodes `C:\Windows\System32`).
+  - 3-tier extraction: `tar.exe` -> PowerShell `Expand-Archive` -> internal pure-Rust `zip_store` reader.
+- **Portable Self-Update & Rollback**:
+  1. Creates an automatic ZIP backup in `Data/Backups/` if enabled.
+  2. Extracts the verified package into `Updates/staging/`.
+  3. Spawns the staged `glass_shell.exe --apply-update <pid> <target_dir> <staged_dir> <rollback_dir> <version>`.
+  4. Waits for the running process to exit, backs up current `glass_shell.exe` to `Updates/rollback/`, replaces binaries while preserving `Data/` and `portable.mode`, verifies the swapped `.exe` SHA-256, and restarts.
+  5. If replacing or verifying fails, automatically restores `Updates/rollback/glass_shell.exe` and logs `RolledBack` in `Data/Config/update_history.toml`.
+
+## Configuring Release Signing Keypair
+
+1. Generate an ECDSA P-256 keypair outside the repository:
+   `powershell -ExecutionPolicy Bypass -File .\scripts\sign-manifest.ps1 -GenerateKeyPair -PrivateKeyOut ..\glassshell-signing-private.b64`
+2. Paste the printed Public Key Base64 into `RELEASE_SIGNING_PUBLIC_KEY_B64` in `crates/core/src/meta.rs`.
+3. Store the contents of `glassshell-signing-private.b64` in GitHub Repository -> Settings -> Secrets and variables -> Actions -> `RELEASE_SIGNING_PRIVATE_KEY_B64`, then delete the local private key file or store it offline securely.
+
+## Remaining Risk Until Configured
+
+- Until `RELEASE_SIGNING_PUBLIC_KEY_B64` is populated and `RELEASE_SIGNING_PRIVATE_KEY_B64` is added to GitHub Secrets, release integrity relies on GitHub HTTPS transport + `SHA256SUMS.txt` / unsigned `release-manifest.toml`.
+- Authenticode executable signing remains optional until the owner acquires a Windows code-signing certificate (`WINDOWS_SIGN_CERT_PFX`).

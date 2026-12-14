@@ -1,0 +1,1446 @@
+//! Draft / Review / Apply / Discard transaction model for Settings Center.
+
+use crate::model::{SettingsTab, SliderKind};
+use glass_core::{
+    AppConfig, ConfigChangeSet, LogLevel, PerformanceProfile, ThemeMode, TopBarModulesConfig,
+    UiDensity, UiLang, UpdateChannel,
+};
+use glass_gfx::ApplyBarState;
+use glass_win_shell::{BatteryDetails, PowerMode};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemDraft {
+    pub autostart_enabled: bool,
+    pub power_mode: PowerMode,
+    pub screen_timeout_dc_min: u32,
+    pub sleep_timeout_dc_min: u32,
+    pub battery_saver_threshold: u8,
+}
+
+impl SystemDraft {
+    pub fn from_state(autostart_enabled: bool, bat: &BatteryDetails) -> Self {
+        Self {
+            autostart_enabled,
+            power_mode: bat.power_mode,
+            screen_timeout_dc_min: bat.screen_timeout_dc_min,
+            sleep_timeout_dc_min: bat.sleep_timeout_dc_min,
+            battery_saver_threshold: bat.battery_saver_threshold,
+        }
+    }
+
+    pub fn apply_to_battery(&self, bat: &mut BatteryDetails) {
+        bat.power_mode = self.power_mode;
+        bat.screen_timeout_dc_min = self.screen_timeout_dc_min;
+        bat.sleep_timeout_dc_min = self.sleep_timeout_dc_min;
+        bat.battery_saver_threshold = self.battery_saver_threshold;
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettingsSnapshot {
+    pub config: AppConfig,
+    pub topbar_modules: TopBarModulesConfig,
+    pub system: SystemDraft,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftChangeItem {
+    pub tab: SettingsTab,
+    pub setting_id: &'static str,
+    pub label_key: &'static str,
+    pub old_value: String,
+    pub new_value: String,
+    pub requires_restart: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ApplyPayload {
+    pub committed: SettingsSnapshot,
+    pub target: SettingsSnapshot,
+    pub diff: ConfigChangeSet,
+    pub autostart_changed: bool,
+    pub power_mode_changed: bool,
+    pub screen_timeout_changed: bool,
+    pub sleep_timeout_changed: bool,
+    pub saver_threshold_changed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ApplyWorkerResult {
+    pub applied_snapshot: SettingsSnapshot,
+    pub diff: ConfigChangeSet,
+    pub autostart_changed: bool,
+    pub error: Option<String>,
+}
+
+/// Abstracts side-effectful persistence & Windows OS mutations so the apply pipeline
+/// can be deterministically verified with mock failures and reverse rollback.
+pub trait ApplyBackend {
+    fn save_config(&mut self, cfg: &AppConfig) -> Result<(), String>;
+    fn save_topbar_modules(&mut self, mods: &TopBarModulesConfig) -> Result<(), String>;
+    fn set_autostart(&mut self, enabled: bool) -> Result<(), String>;
+    fn set_power_mode(&mut self, mode: PowerMode) -> Result<(), String>;
+    fn set_screen_timeout_dc(&mut self, min: u32) -> Result<(), String>;
+    fn set_sleep_timeout_dc(&mut self, min: u32) -> Result<(), String>;
+    fn set_battery_saver_threshold(&mut self, pct: u8) -> Result<(), String>;
+}
+
+/// Validates draft domain ranges and invariants before executing any persistence or OS calls.
+pub fn validate_draft(snap: &SettingsSnapshot) -> Result<(), String> {
+    let cfg = &snap.config;
+    if !cfg.dock.icon_size.is_finite() || !(24.0..=96.0).contains(&cfg.dock.icon_size) {
+        return Err("dock.icon_size out of valid range (24..=96)".into());
+    }
+    if !cfg.dock.max_icon_size.is_finite()
+        || cfg.dock.max_icon_size < cfg.dock.icon_size
+        || cfg.dock.max_icon_size > 144.0
+    {
+        return Err("dock.max_icon_size must be between icon_size and 144".into());
+    }
+    if !cfg.theme.text_scale.is_finite() || !(0.75..=1.5).contains(&cfg.theme.text_scale) {
+        return Err("theme.text_scale out of valid range (0.75..=1.5)".into());
+    }
+    if !cfg.theme.glass_opacity.is_finite() || !(0.10..=1.0).contains(&cfg.theme.glass_opacity) {
+        return Err("theme.glass_opacity out of valid range (0.10..=1.0)".into());
+    }
+    if !cfg.theme.border_opacity.is_finite() || !(0.0..=1.0).contains(&cfg.theme.border_opacity) {
+        return Err("theme.border_opacity out of valid range (0.0..=1.0)".into());
+    }
+    if !(16..=1024).contains(&cfg.performance.cache_limit_mb) {
+        return Err("performance.cache_limit_mb out of valid range (16..=1024)".into());
+    }
+    if !(1..=50).contains(&cfg.backup.max_backups) {
+        return Err("backup.max_backups out of valid range (1..=50)".into());
+    }
+    if snap.system.battery_saver_threshold > 100 {
+        return Err("system.battery_saver_threshold out of valid range (0..=100)".into());
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppliedStep {
+    Config,
+    TopBarModules,
+    Autostart,
+    PowerMode,
+    ScreenTimeout,
+    SleepTimeout,
+    SaverThreshold,
+}
+
+impl AppliedStep {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Config => "config",
+            Self::TopBarModules => "topbar modules",
+            Self::Autostart => "autostart",
+            Self::PowerMode => "power mode",
+            Self::ScreenTimeout => "screen timeout",
+            Self::SleepTimeout => "sleep timeout",
+            Self::SaverThreshold => "battery saver threshold",
+        }
+    }
+
+    fn execute(
+        self,
+        snap: &SettingsSnapshot,
+        backend: &mut dyn ApplyBackend,
+    ) -> Result<(), String> {
+        match self {
+            Self::Config => backend.save_config(&snap.config),
+            Self::TopBarModules => backend.save_topbar_modules(&snap.topbar_modules),
+            Self::Autostart => backend.set_autostart(snap.system.autostart_enabled),
+            Self::PowerMode => backend.set_power_mode(snap.system.power_mode),
+            Self::ScreenTimeout => backend.set_screen_timeout_dc(snap.system.screen_timeout_dc_min),
+            Self::SleepTimeout => backend.set_sleep_timeout_dc(snap.system.sleep_timeout_dc_min),
+            Self::SaverThreshold => {
+                backend.set_battery_saver_threshold(snap.system.battery_saver_threshold)
+            }
+        }
+    }
+
+    fn copy_field(self, from: &SettingsSnapshot, to: &mut SettingsSnapshot) {
+        match self {
+            Self::Config => to.config = from.config.clone(),
+            Self::TopBarModules => to.topbar_modules = from.topbar_modules.clone(),
+            Self::Autostart => to.system.autostart_enabled = from.system.autostart_enabled,
+            Self::PowerMode => to.system.power_mode = from.system.power_mode,
+            Self::ScreenTimeout => {
+                to.system.screen_timeout_dc_min = from.system.screen_timeout_dc_min
+            }
+            Self::SleepTimeout => to.system.sleep_timeout_dc_min = from.system.sleep_timeout_dc_min,
+            Self::SaverThreshold => {
+                to.system.battery_saver_threshold = from.system.battery_saver_threshold
+            }
+        }
+    }
+}
+
+/// Validates the target draft and executes changed domains in order with reverse rollback
+/// if any intermediate step fails.
+pub fn execute_apply_transaction<B: ApplyBackend>(
+    payload: &ApplyPayload,
+    backend: &mut B,
+) -> ApplyWorkerResult {
+    if let Err(msg) = validate_draft(&payload.target) {
+        return ApplyWorkerResult {
+            applied_snapshot: payload.committed.clone(),
+            diff: ConfigChangeSet::default(),
+            autostart_changed: false,
+            error: Some(format!("validation: {msg}")),
+        };
+    }
+
+    let mut plan: Vec<AppliedStep> = Vec::new();
+    if payload.target.config != payload.committed.config {
+        plan.push(AppliedStep::Config);
+    }
+    if payload.target.topbar_modules != payload.committed.topbar_modules {
+        plan.push(AppliedStep::TopBarModules);
+    }
+    if payload.autostart_changed {
+        plan.push(AppliedStep::Autostart);
+    }
+    if payload.power_mode_changed {
+        plan.push(AppliedStep::PowerMode);
+    }
+    if payload.screen_timeout_changed {
+        plan.push(AppliedStep::ScreenTimeout);
+    }
+    if payload.sleep_timeout_changed {
+        plan.push(AppliedStep::SleepTimeout);
+    }
+    if payload.saver_threshold_changed {
+        plan.push(AppliedStep::SaverThreshold);
+    }
+
+    let mut applied_snapshot = payload.committed.clone();
+    let mut completed: Vec<AppliedStep> = Vec::new();
+    let mut failure: Option<(AppliedStep, String)> = None;
+
+    for step in plan {
+        match step.execute(&payload.target, backend) {
+            Ok(()) => {
+                step.copy_field(&payload.target, &mut applied_snapshot);
+                completed.push(step);
+            }
+            Err(err) => {
+                failure = Some((step, err));
+                break;
+            }
+        }
+    }
+
+    let mut error_msg: Option<String> = None;
+    if let Some((failed_step, err)) = failure {
+        let mut rollback_errors: Vec<String> = Vec::new();
+        for prev in completed.into_iter().rev() {
+            match prev.execute(&payload.committed, backend) {
+                Ok(()) => prev.copy_field(&payload.committed, &mut applied_snapshot),
+                Err(rb_err) => {
+                    rollback_errors.push(format!("rollback failed for {}: {rb_err}", prev.label()));
+                }
+            }
+        }
+        error_msg = Some(if rollback_errors.is_empty() {
+            format!("{}: {err} (rolled back)", failed_step.label())
+        } else {
+            format!(
+                "{}: {err}; {}",
+                failed_step.label(),
+                rollback_errors.join("; ")
+            )
+        });
+    }
+
+    let mut applied_diff = payload.committed.config.diff(&applied_snapshot.config);
+    if payload.committed.topbar_modules != applied_snapshot.topbar_modules {
+        applied_diff.topbar_modules = true;
+    }
+    ApplyWorkerResult {
+        autostart_changed: payload.committed.system.autostart_enabled
+            != applied_snapshot.system.autostart_enabled,
+        applied_snapshot,
+        diff: applied_diff,
+        error: error_msg,
+    }
+}
+
+pub struct SettingsDraftManager {
+    pub committed: SettingsSnapshot,
+    pub apply_state: ApplyBarState,
+    pub last_error: Option<String>,
+    pub review_open: bool,
+    pub close_confirm_open: bool,
+    pub pending_close_after_apply: bool,
+}
+
+impl SettingsDraftManager {
+    pub fn new(committed: SettingsSnapshot) -> Self {
+        Self {
+            committed,
+            apply_state: ApplyBarState::UpToDate,
+            last_error: None,
+            review_open: false,
+            close_confirm_open: false,
+            pending_close_after_apply: false,
+        }
+    }
+
+    pub fn is_dirty(&self, draft: &SettingsSnapshot) -> bool {
+        draft != &self.committed
+    }
+
+    pub fn compute_change_set(&self, draft: &SettingsSnapshot) -> ConfigChangeSet {
+        let mut diff = self.committed.config.diff(&draft.config);
+        if self.committed.topbar_modules != draft.topbar_modules {
+            diff.topbar_modules = true;
+        }
+        diff
+    }
+
+    pub fn diff_items(&self, draft: &SettingsSnapshot, lang: UiLang) -> Vec<DraftChangeItem> {
+        let mut items = Vec::new();
+        let old_c = &self.committed.config;
+        let new_c = &draft.config;
+        let old_s = &self.committed.system;
+        let new_s = &draft.system;
+
+        let bat_old = bat_with_system(old_s);
+        let bat_new = bat_with_system(new_s);
+
+        let on_lbl = lang.t("common.on");
+        let off_lbl = lang.t("common.off");
+        let fmt_bool = |v: bool| -> String {
+            if v { on_lbl } else { off_lbl }.to_string()
+        };
+
+        let push_bool = |items: &mut Vec<DraftChangeItem>,
+                         tab: SettingsTab,
+                         id: &'static str,
+                         key: &'static str,
+                         ov: bool,
+                         nv: bool| {
+            if ov != nv {
+                items.push(DraftChangeItem {
+                    tab,
+                    setting_id: id,
+                    label_key: key,
+                    old_value: fmt_bool(ov),
+                    new_value: fmt_bool(nv),
+                    requires_restart: false,
+                });
+            }
+        };
+
+        let push_slider = |items: &mut Vec<DraftChangeItem>,
+                           tab: SettingsTab,
+                           id: &'static str,
+                           key: &'static str,
+                           kind: SliderKind,
+                           diff_cond: bool| {
+            if diff_cond {
+                items.push(DraftChangeItem {
+                    tab,
+                    setting_id: id,
+                    label_key: key,
+                    old_value: kind.format_value(old_c, &bat_old, lang),
+                    new_value: kind.format_value(new_c, &bat_new, lang),
+                    requires_restart: false,
+                });
+            }
+        };
+
+        macro_rules! push_bool {
+            ($tab:expr, $id:expr, $key:expr, $ov:expr, $nv:expr $(,)?) => {
+                push_bool(&mut items, $tab, $id, $key, $ov, $nv)
+            };
+        }
+        macro_rules! push_slider {
+            ($tab:expr, $id:expr, $key:expr, $kind:expr, $cond:expr $(,)?) => {
+                push_slider(&mut items, $tab, $id, $key, $kind, $cond)
+            };
+        }
+
+        // General
+        if old_c.general.language != new_c.general.language {
+            items.push(DraftChangeItem {
+                tab: SettingsTab::General,
+                setting_id: "general.language",
+                label_key: "common.language",
+                old_value: fmt_lang_name(&old_c.general.language),
+                new_value: fmt_lang_name(&new_c.general.language),
+                requires_restart: false,
+            });
+        }
+        push_bool!(
+            SettingsTab::General,
+            "general.autostart",
+            "common.autostart",
+            old_s.autostart_enabled,
+            new_s.autostart_enabled,
+        );
+        push_bool!(
+            SettingsTab::General,
+            "general.watchdog",
+            "set.watchdog_title",
+            old_c.general.enable_watchdog,
+            new_c.general.enable_watchdog,
+        );
+        push_bool!(
+            SettingsTab::General,
+            "general.spotlight",
+            "set.spotlight_title",
+            old_c.general.spotlight_enabled,
+            new_c.general.spotlight_enabled,
+        );
+        push_bool!(
+            SettingsTab::General,
+            "general.launchpad",
+            "set.launchpad_title",
+            old_c.general.launchpad_enabled,
+            new_c.general.launchpad_enabled,
+        );
+        push_bool!(
+            SettingsTab::General,
+            "general.confirm_destructive",
+            "set.confirm_destructive",
+            old_c.general.confirm_destructive_actions,
+            new_c.general.confirm_destructive_actions,
+        );
+
+        // Dock
+        push_slider!(
+            SettingsTab::Dock,
+            "dock.icon_size",
+            "dock_cfg.icon_size",
+            SliderKind::DockIconSize,
+            old_c.dock.icon_size != new_c.dock.icon_size,
+        );
+        push_slider!(
+            SettingsTab::Dock,
+            "dock.max_icon_size",
+            "dock_cfg.magnification",
+            SliderKind::DockMaxIconSize,
+            old_c.dock.max_icon_size != new_c.dock.max_icon_size,
+        );
+        push_slider!(
+            SettingsTab::Dock,
+            "dock.mag_range",
+            "dock_cfg.mag_radius",
+            SliderKind::DockMagnifyRange,
+            old_c.dock.magnification_range != new_c.dock.magnification_range,
+        );
+        push_slider!(
+            SettingsTab::Dock,
+            "dock.spacing",
+            "dock_cfg.spacing",
+            SliderKind::DockIconSpacing,
+            old_c.dock.icon_spacing != new_c.dock.icon_spacing,
+        );
+        push_slider!(
+            SettingsTab::Dock,
+            "dock.slide_speed",
+            "dock_cfg.slide_speed",
+            SliderKind::DockSlideSpeed,
+            old_c.dock.slide_speed != new_c.dock.slide_speed,
+        );
+        push_slider!(
+            SettingsTab::Dock,
+            "dock.auto_hide_delay",
+            "dock_cfg.hide_delay",
+            SliderKind::DockAutoHideDelay,
+            old_c.dock.auto_hide_delay_ms != new_c.dock.auto_hide_delay_ms,
+        );
+        push_slider!(
+            SettingsTab::Dock,
+            "dock.reveal_delay",
+            "dock_cfg.reveal_delay",
+            SliderKind::DockRevealDelay,
+            old_c.dock.reveal_delay_ms != new_c.dock.reveal_delay_ms,
+        );
+        push_bool!(
+            SettingsTab::Dock,
+            "dock.auto_hide",
+            "dock_cfg.auto_hide",
+            old_c.dock.auto_hide,
+            new_c.dock.auto_hide,
+        );
+        push_bool!(
+            SettingsTab::Dock,
+            "dock.auto_hide_max",
+            "dock_cfg.hide_maximized",
+            old_c.dock.auto_hide_maximized,
+            new_c.dock.auto_hide_maximized,
+        );
+        push_bool!(
+            SettingsTab::Dock,
+            "dock.always_desktop",
+            "dock_cfg.show_desktop",
+            old_c.dock.always_show_on_desktop,
+            new_c.dock.always_show_on_desktop,
+        );
+        push_bool!(
+            SettingsTab::Dock,
+            "dock.hide_taskbar",
+            "dock.hide_taskbar",
+            old_c.dock.hide_windows_taskbar,
+            new_c.dock.hide_windows_taskbar,
+        );
+        push_bool!(
+            SettingsTab::Dock,
+            "dock.auto_hide_fs",
+            "dock_cfg.hide_fullscreen",
+            old_c.dock.auto_hide_fullscreen,
+            new_c.dock.auto_hide_fullscreen,
+        );
+        push_bool!(
+            SettingsTab::Dock,
+            "dock.start_btn",
+            "dock_cfg.start_launchpad",
+            old_c.dock.show_start_button,
+            new_c.dock.show_start_button,
+        );
+        push_bool!(
+            SettingsTab::Dock,
+            "dock.cal_minimized",
+            "dock_cfg.cal_minimized",
+            old_c.dock.show_minimized_windows,
+            new_c.dock.show_minimized_windows,
+        );
+
+        // Previews
+        push_bool!(
+            SettingsTab::Previews,
+            "prev.enabled",
+            "prev.dwm_title",
+            old_c.dock.show_window_previews,
+            new_c.dock.show_window_previews,
+        );
+        push_bool!(
+            SettingsTab::Previews,
+            "prev.compact",
+            "prev.compact",
+            old_c.dock.preview_compact_mode,
+            new_c.dock.preview_compact_mode,
+        );
+        push_bool!(
+            SettingsTab::Previews,
+            "prev.media",
+            "prev.media_controls",
+            old_c.dock.preview_media_controls,
+            new_c.dock.preview_media_controls,
+        );
+        push_slider!(
+            SettingsTab::Previews,
+            "prev.hover_delay",
+            "prev.hover_delay",
+            SliderKind::PreviewShowDelay,
+            old_c.dock.preview_show_delay_ms != new_c.dock.preview_show_delay_ms,
+        );
+        push_slider!(
+            SettingsTab::Previews,
+            "prev.card_width",
+            "prev.card_width",
+            SliderKind::PreviewCardSize,
+            old_c.dock.preview_card_size != new_c.dock.preview_card_size,
+        );
+        push_slider!(
+            SettingsTab::Previews,
+            "prev.max_cards",
+            "prev.max_cards",
+            SliderKind::PreviewMaxVisible,
+            old_c.dock.preview_max_visible != new_c.dock.preview_max_visible,
+        );
+        push_slider!(
+            SettingsTab::Previews,
+            "prev.hide_delay",
+            "prev.hide_delay",
+            SliderKind::PreviewHideDelay,
+            old_c.dock.preview_hide_delay_ms != new_c.dock.preview_hide_delay_ms,
+        );
+
+        // TopBar & Modules
+        if self.committed.topbar_modules != draft.topbar_modules {
+            let changed_mods = count_changed_modules(&self.committed.topbar_modules, &draft.topbar_modules);
+            items.push(DraftChangeItem {
+                tab: SettingsTab::TopBar,
+                setting_id: "topbar.modules",
+                label_key: "topbar.modules_title",
+                old_value: format!("{} modules", self.committed.topbar_modules.modules.len()),
+                new_value: format!("{changed_mods} updated"),
+                requires_restart: false,
+            });
+        }
+        push_bool!(
+            SettingsTab::TopBar,
+            "topbar.enable",
+            "tb_cfg.enable",
+            old_c.topbar.enabled,
+            new_c.topbar.enabled,
+        );
+        push_bool!(
+            SettingsTab::TopBar,
+            "topbar.corner_strip",
+            "tb_cfg.corner_strip",
+            old_c.topbar.show_desktop_strip,
+            new_c.topbar.show_desktop_strip,
+        );
+        push_bool!(
+            SettingsTab::TopBar,
+            "topbar.adaptive_color",
+            "tb_cfg.adaptive_color",
+            old_c.topbar.adaptive_color,
+            new_c.topbar.adaptive_color,
+        );
+        push_bool!(
+            SettingsTab::TopBar,
+            "topbar.adaptive_solid",
+            "tb_cfg.adaptive_solid",
+            old_c.topbar.adaptive_disable_glass,
+            new_c.topbar.adaptive_disable_glass,
+        );
+        push_bool!(
+            SettingsTab::TopBar,
+            "topbar.reserve_workarea",
+            "tb_cfg.reserve_workarea",
+            old_c.topbar.reserve_work_area,
+            new_c.topbar.reserve_work_area,
+        );
+        push_bool!(
+            SettingsTab::TopBar,
+            "topbar.clock_centered",
+            "tb_cfg.center_clock",
+            old_c.topbar.clock_centered,
+            new_c.topbar.clock_centered,
+        );
+        push_bool!(
+            SettingsTab::TopBar,
+            "topbar.clock_24h",
+            "clock.24h",
+            old_c.topbar.clock_24h,
+            new_c.topbar.clock_24h,
+        );
+        push_bool!(
+            SettingsTab::TopBar,
+            "topbar.clock_seconds",
+            "clock.seconds",
+            old_c.topbar.clock_show_seconds,
+            new_c.topbar.clock_show_seconds,
+        );
+        push_bool!(
+            SettingsTab::TopBar,
+            "topbar.clock_date",
+            "clock.show_date",
+            old_c.topbar.clock_show_date,
+            new_c.topbar.clock_show_date,
+        );
+        push_bool!(
+            SettingsTab::TopBar,
+            "topbar.global_menu",
+            "tb_cfg.global_menu",
+            old_c.topbar.show_global_menu,
+            new_c.topbar.show_global_menu,
+        );
+        push_slider!(
+            SettingsTab::TopBar,
+            "topbar.height",
+            "tb_cfg.height",
+            SliderKind::TopBarHeight,
+            old_c.topbar.height != new_c.topbar.height,
+        );
+
+        // Appearance
+        let old_tm = old_c.theme.resolved_mode();
+        let new_tm = new_c.theme.resolved_mode();
+        if old_tm != new_tm || old_c.theme.dark_mode != new_c.theme.dark_mode {
+            items.push(DraftChangeItem {
+                tab: SettingsTab::Appearance,
+                setting_id: "app.theme_mode",
+                label_key: "app_cfg.theme_mode",
+                old_value: fmt_theme_mode(old_tm, lang),
+                new_value: fmt_theme_mode(new_tm, lang),
+                requires_restart: false,
+            });
+        }
+        if old_c.theme.accent_color != new_c.theme.accent_color {
+            items.push(DraftChangeItem {
+                tab: SettingsTab::Appearance,
+                setting_id: "app.accent_color",
+                label_key: "app_cfg.accent_color",
+                old_value: fmt_rgba_hex(old_c.theme.accent_color),
+                new_value: fmt_rgba_hex(new_c.theme.accent_color),
+                requires_restart: false,
+            });
+        }
+        if old_c.theme.ui_density != new_c.theme.ui_density {
+            items.push(DraftChangeItem {
+                tab: SettingsTab::Appearance,
+                setting_id: "app.density",
+                label_key: "app_cfg.density",
+                old_value: fmt_density(old_c.theme.ui_density, lang),
+                new_value: fmt_density(new_c.theme.ui_density, lang),
+                requires_restart: false,
+            });
+        }
+        push_bool!(
+            SettingsTab::Appearance,
+            "app.blur",
+            "app_cfg.blur",
+            old_c.theme.blur_enabled,
+            new_c.theme.blur_enabled,
+        );
+        push_slider!(
+            SettingsTab::Appearance,
+            "app.opacity",
+            "app_cfg.opacity",
+            SliderKind::GlassOpacity,
+            old_c.theme.glass_opacity != new_c.theme.glass_opacity,
+        );
+        push_slider!(
+            SettingsTab::Appearance,
+            "app.corner_radius",
+            "app_cfg.corner_radius",
+            SliderKind::DockCornerRadius,
+            old_c.dock.corner_radius != new_c.dock.corner_radius,
+        );
+        push_slider!(
+            SettingsTab::Appearance,
+            "app.text_scale",
+            "app_cfg.text_scale",
+            SliderKind::TextScale,
+            old_c.theme.text_scale != new_c.theme.text_scale,
+        );
+
+        // Animations
+        push_bool!(
+            SettingsTab::Animations,
+            "anim.enabled",
+            "anim.enable",
+            old_c.animations.enabled,
+            new_c.animations.enabled,
+        );
+        push_bool!(
+            SettingsTab::Animations,
+            "anim.reduced_motion",
+            "anim.reduced_motion",
+            old_c.animations.reduced_motion,
+            new_c.animations.reduced_motion,
+        );
+        push_bool!(
+            SettingsTab::Animations,
+            "anim.respect_os",
+            "anim.respect_os",
+            old_c.animations.respect_os_reduced_motion,
+            new_c.animations.respect_os_reduced_motion,
+        );
+        push_slider!(
+            SettingsTab::Animations,
+            "anim.speed",
+            "anim.speed",
+            SliderKind::AnimIntensity,
+            old_c.animations.intensity != new_c.animations.intensity,
+        );
+
+        // Performance
+        if old_c.performance.profile != new_c.performance.profile {
+            items.push(DraftChangeItem {
+                tab: SettingsTab::Performance,
+                setting_id: "perf.profile",
+                label_key: "perf.profile",
+                old_value: fmt_perf_profile(old_c.performance.profile, lang),
+                new_value: fmt_perf_profile(new_c.performance.profile, lang),
+                requires_restart: false,
+            });
+        }
+        if old_c.performance.hardware_acceleration != new_c.performance.hardware_acceleration {
+            items.push(DraftChangeItem {
+                tab: SettingsTab::Performance,
+                setting_id: "perf.gpu",
+                label_key: "perf.gpu_title",
+                old_value: fmt_bool(old_c.performance.hardware_acceleration),
+                new_value: fmt_bool(new_c.performance.hardware_acceleration),
+                requires_restart: true,
+            });
+        }
+        push_bool!(
+            SettingsTab::Performance,
+            "perf.pause_hidden",
+            "perf.pause_hidden",
+            old_c.performance.pause_hidden_rendering,
+            new_c.performance.pause_hidden_rendering,
+        );
+        push_slider!(
+            SettingsTab::Performance,
+            "perf.cache_limit",
+            "perf.cache_limit",
+            SliderKind::CacheLimitMb,
+            old_c.performance.cache_limit_mb != new_c.performance.cache_limit_mb,
+        );
+
+        // Battery
+        if old_s.power_mode != new_s.power_mode {
+            items.push(DraftChangeItem {
+                tab: SettingsTab::Battery,
+                setting_id: "bat.power_mode",
+                label_key: "set.sec_power_mode",
+                old_value: fmt_power_mode(old_s.power_mode, lang),
+                new_value: fmt_power_mode(new_s.power_mode, lang),
+                requires_restart: false,
+            });
+        }
+        push_slider!(
+            SettingsTab::Battery,
+            "bat.screen_off",
+            "bat.screen_off",
+            SliderKind::BatteryScreenTimeout,
+            old_s.screen_timeout_dc_min != new_s.screen_timeout_dc_min,
+        );
+        push_slider!(
+            SettingsTab::Battery,
+            "bat.sleep",
+            "bat.sleep",
+            SliderKind::BatterySleepTimeout,
+            old_s.sleep_timeout_dc_min != new_s.sleep_timeout_dc_min,
+        );
+        push_slider!(
+            SettingsTab::Battery,
+            "bat.saver_threshold",
+            "bat.saver_threshold",
+            SliderKind::BatterySaverThreshold,
+            old_s.battery_saver_threshold != new_s.battery_saver_threshold,
+        );
+        push_slider!(
+            SettingsTab::Battery,
+            "bat.low_alert",
+            "bat.low_alert",
+            SliderKind::LowBatteryAlertPct,
+            old_c.battery.low_battery_alert_pct != new_c.battery.low_battery_alert_pct,
+        );
+        if self.committed.topbar_modules == draft.topbar_modules
+            && old_c.topbar.show_battery != new_c.topbar.show_battery
+        {
+            push_bool!(
+                SettingsTab::Battery,
+                "bat.show_topbar",
+                "bat.show_topbar",
+                old_c.topbar.show_battery,
+                new_c.topbar.show_battery,
+            );
+        }
+        push_bool!(
+            SettingsTab::Battery,
+            "bat.show_pct",
+            "bat.show_pct",
+            old_c.battery.show_percentage,
+            new_c.battery.show_percentage,
+        );
+        push_bool!(
+            SettingsTab::Battery,
+            "bat.colorize",
+            "bat.colorize",
+            old_c.battery.colorize_icon,
+            new_c.battery.colorize_icon,
+        );
+        push_bool!(
+            SettingsTab::Battery,
+            "bat.reduce_blur",
+            "bat.reduce_blur",
+            old_c.battery.reduce_effects_on_battery_saver,
+            new_c.battery.reduce_effects_on_battery_saver,
+        );
+
+        // PowerTools
+        push_bool!(
+            SettingsTab::PowerTools,
+            "pt.always_on_top",
+            "pt_cfg.aot_title",
+            old_c.powertools.always_on_top,
+            new_c.powertools.always_on_top,
+        );
+        push_bool!(
+            SettingsTab::PowerTools,
+            "pt.awake",
+            "pt_cfg.awake_title",
+            old_c.powertools.awake,
+            new_c.powertools.awake,
+        );
+        push_bool!(
+            SettingsTab::PowerTools,
+            "pt.color_picker",
+            "pt_cfg.color_picker_title",
+            old_c.powertools.color_picker,
+            new_c.powertools.color_picker,
+        );
+        push_bool!(
+            SettingsTab::PowerTools,
+            "pt.window_hopper",
+            "pt_cfg.hopper_title",
+            old_c.powertools.window_hopper,
+            new_c.powertools.window_hopper,
+        );
+        push_bool!(
+            SettingsTab::PowerTools,
+            "pt.plain_paste",
+            "pt_cfg.plain_paste_title",
+            old_c.powertools.plain_text_paste,
+            new_c.powertools.plain_text_paste,
+        );
+        push_bool!(
+            SettingsTab::PowerTools,
+            "pt.light_switch",
+            "pt_cfg.light_switch_title",
+            old_c.powertools.light_switch,
+            new_c.powertools.light_switch,
+        );
+        push_bool!(
+            SettingsTab::PowerTools,
+            "pt.screen_ruler",
+            "pt_cfg.ruler_title",
+            old_c.powertools.screen_ruler,
+            new_c.powertools.screen_ruler,
+        );
+        push_bool!(
+            SettingsTab::PowerTools,
+            "pt.fancy_zones",
+            "pt_cfg.fancy_zones_title",
+            old_c.powertools.fancy_zones,
+            new_c.powertools.fancy_zones,
+        );
+        push_bool!(
+            SettingsTab::PowerTools,
+            "pt.power_display",
+            "pt_cfg.ddc_title",
+            old_c.powertools.power_display,
+            new_c.powertools.power_display,
+        );
+        push_bool!(
+            SettingsTab::PowerTools,
+            "pt.grab_move",
+            "pt_cfg.alt_drag_title",
+            old_c.powertools.grab_and_move,
+            new_c.powertools.grab_and_move,
+        );
+
+        // Notifications & Privacy
+        push_bool!(
+            SettingsTab::NotificationsPrivacy,
+            "notif.enabled",
+            "notif.enable",
+            old_c.notifications.enabled,
+            new_c.notifications.enabled,
+        );
+        push_bool!(
+            SettingsTab::NotificationsPrivacy,
+            "notif.updates",
+            "notif.updates",
+            old_c.notifications.update_notifications,
+            new_c.notifications.update_notifications,
+        );
+        push_bool!(
+            SettingsTab::NotificationsPrivacy,
+            "notif.media",
+            "notif.media",
+            old_c.notifications.media_toast,
+            new_c.notifications.media_toast,
+        );
+        push_bool!(
+            SettingsTab::NotificationsPrivacy,
+            "notif.battery",
+            "notif.battery",
+            old_c.notifications.battery_alerts,
+            new_c.notifications.battery_alerts,
+        );
+        push_bool!(
+            SettingsTab::NotificationsPrivacy,
+            "notif.sounds",
+            "notif.sounds",
+            old_c.notifications.sounds_enabled,
+            new_c.notifications.sounds_enabled,
+        );
+        if old_c.privacy.log_level != new_c.privacy.log_level {
+            items.push(DraftChangeItem {
+                tab: SettingsTab::NotificationsPrivacy,
+                setting_id: "priv.log_level",
+                label_key: "priv.log_level",
+                old_value: fmt_log_level(old_c.privacy.log_level, lang),
+                new_value: fmt_log_level(new_c.privacy.log_level, lang),
+                requires_restart: false,
+            });
+        }
+        push_bool!(
+            SettingsTab::NotificationsPrivacy,
+            "priv.diag_mode",
+            "priv.diag_mode",
+            old_c.privacy.diagnostic_mode,
+            new_c.privacy.diagnostic_mode,
+        );
+
+        // Backup
+        push_bool!(
+            SettingsTab::BackupRestore,
+            "bak.auto_update",
+            "bak.auto_before_update",
+            old_c.backup.auto_backup_before_update,
+            new_c.backup.auto_backup_before_update,
+        );
+        push_slider!(
+            SettingsTab::BackupRestore,
+            "bak.retention",
+            "bak.retention",
+            SliderKind::BackupRetention,
+            old_c.backup.max_backups != new_c.backup.max_backups,
+        );
+
+        // Updates
+        if old_c.updates.channel != new_c.updates.channel {
+            items.push(DraftChangeItem {
+                tab: SettingsTab::UpdatesAbout,
+                setting_id: "upd.channel",
+                label_key: "upd.channel",
+                old_value: fmt_channel(old_c.updates.channel, lang),
+                new_value: fmt_channel(new_c.updates.channel, lang),
+                requires_restart: false,
+            });
+        }
+        push_bool!(
+            SettingsTab::UpdatesAbout,
+            "upd.auto_checks",
+            "upd.auto_checks",
+            old_c.updates.auto_check,
+            new_c.updates.auto_check,
+        );
+
+        items
+    }
+
+    pub fn sync_dirty_state(&mut self, draft: &SettingsSnapshot, lang: UiLang) -> usize {
+        let count = self.diff_items(draft, lang).len();
+        if count == 0 && self.is_dirty(draft) {
+            // Fallback in case a sub-field outside diff_items was altered
+            if self.apply_state != ApplyBarState::Applying {
+                self.apply_state = ApplyBarState::Dirty { count: 1 };
+            }
+            return 1;
+        }
+        if count == 0 {
+            self.review_open = false;
+            self.close_confirm_open = false;
+            if !matches!(self.apply_state, ApplyBarState::Applying | ApplyBarState::Applied) {
+                self.apply_state = ApplyBarState::UpToDate;
+            }
+            return 0;
+        }
+        if self.apply_state != ApplyBarState::Applying {
+            self.apply_state = ApplyBarState::Dirty { count };
+            self.last_error = None;
+        }
+        count
+    }
+
+    pub fn begin_apply(&mut self, draft: &SettingsSnapshot) -> Option<ApplyPayload> {
+        if self.apply_state == ApplyBarState::Applying || !self.is_dirty(draft) {
+            return None;
+        }
+        self.apply_state = ApplyBarState::Applying;
+        self.last_error = None;
+        self.review_open = false;
+        self.close_confirm_open = false;
+        let diff = self.compute_change_set(draft);
+        Some(ApplyPayload {
+            autostart_changed: self.committed.system.autostart_enabled
+                != draft.system.autostart_enabled,
+            power_mode_changed: self.committed.system.power_mode != draft.system.power_mode,
+            screen_timeout_changed: self.committed.system.screen_timeout_dc_min
+                != draft.system.screen_timeout_dc_min,
+            sleep_timeout_changed: self.committed.system.sleep_timeout_dc_min
+                != draft.system.sleep_timeout_dc_min,
+            saver_threshold_changed: self.committed.system.battery_saver_threshold
+                != draft.system.battery_saver_threshold,
+            committed: self.committed.clone(),
+            target: draft.clone(),
+            diff,
+        })
+    }
+
+    pub fn finish_apply(
+        &mut self,
+        current_draft: &SettingsSnapshot,
+        res: ApplyWorkerResult,
+        lang: UiLang,
+    ) -> bool {
+        self.committed = res.applied_snapshot;
+        if let Some(err) = res.error {
+            self.last_error = Some(err);
+            self.apply_state = ApplyBarState::Failed;
+            self.pending_close_after_apply = false;
+            false
+        } else {
+            self.last_error = None;
+            if current_draft == &self.committed {
+                self.apply_state = ApplyBarState::Applied;
+            } else {
+                let count = self.diff_items(current_draft, lang).len().max(1);
+                self.apply_state = ApplyBarState::Dirty { count };
+            }
+            true
+        }
+    }
+
+    pub fn discard(&mut self) -> SettingsSnapshot {
+        self.review_open = false;
+        self.close_confirm_open = false;
+        self.pending_close_after_apply = false;
+        self.last_error = None;
+        self.apply_state = ApplyBarState::UpToDate;
+        self.committed.clone()
+    }
+
+    pub fn commit_external(&mut self, snapshot: SettingsSnapshot) {
+        self.committed = snapshot;
+        self.review_open = false;
+        self.close_confirm_open = false;
+        self.pending_close_after_apply = false;
+        self.last_error = None;
+        self.apply_state = ApplyBarState::UpToDate;
+    }
+}
+
+fn bat_with_system(sys: &SystemDraft) -> BatteryDetails {
+    BatteryDetails {
+        present: true,
+        percent: 100,
+        is_charging: false,
+        ac_online: true,
+        battery_saver: false,
+        remaining_secs: None,
+        time_to_full_secs: None,
+        power_rate_mw: None,
+        remaining_capacity_mwh: None,
+        max_capacity_mwh: None,
+        power_mode: sys.power_mode,
+        screen_timeout_dc_min: sys.screen_timeout_dc_min,
+        sleep_timeout_dc_min: sys.sleep_timeout_dc_min,
+        battery_saver_threshold: sys.battery_saver_threshold,
+    }
+}
+
+fn count_changed_modules(a: &TopBarModulesConfig, b: &TopBarModulesConfig) -> usize {
+    let mut changed = 0usize;
+    for (idx, m) in b.modules.iter().enumerate() {
+        let same_slot = a
+            .modules
+            .get(idx)
+            .map(|am| am.id == m.id && am.mode == m.mode)
+            .unwrap_or(false);
+        if !same_slot {
+            changed += 1;
+        }
+    }
+    changed.max(1)
+}
+
+fn fmt_lang_name(code: &str) -> String {
+    if code.eq_ignore_ascii_case("auto") {
+        "Auto".into()
+    } else {
+        UiLang::from_code(code)
+            .map(|l| l.native_name().to_string())
+            .unwrap_or_else(|| code.to_string())
+    }
+}
+
+fn fmt_rgba_hex(c: [f32; 4]) -> String {
+    format!(
+        "#{:02X}{:02X}{:02X}",
+        (c[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (c[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (c[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+    )
+}
+
+fn fmt_theme_mode(m: ThemeMode, lang: UiLang) -> String {
+    match m {
+        ThemeMode::System => lang.t("app_cfg.theme_system"),
+        ThemeMode::Dark => lang.t("app_cfg.theme_dark"),
+        ThemeMode::Light => lang.t("app_cfg.theme_light"),
+    }
+    .to_string()
+}
+
+fn fmt_density(d: UiDensity, lang: UiLang) -> String {
+    match d {
+        UiDensity::Compact => lang.t("app_cfg.compact"),
+        UiDensity::Comfortable => lang.t("app_cfg.comfortable"),
+        UiDensity::Spacious => lang.t("app_cfg.spacious"),
+    }
+    .to_string()
+}
+
+fn fmt_perf_profile(p: PerformanceProfile, lang: UiLang) -> String {
+    match p {
+        PerformanceProfile::LowResource => lang.t("perf.low"),
+        PerformanceProfile::Balanced => lang.t("perf.balanced"),
+        PerformanceProfile::HighQuality => lang.t("perf.high"),
+    }
+    .to_string()
+}
+
+fn fmt_power_mode(m: PowerMode, lang: UiLang) -> String {
+    match m {
+        PowerMode::PowerSaver => lang.t("bat.mode_saver"),
+        PowerMode::Balanced => lang.t("perf.balanced"),
+        PowerMode::HighPerformance => lang.t("bat.mode_perf"),
+    }
+    .to_string()
+}
+
+fn fmt_log_level(l: LogLevel, lang: UiLang) -> String {
+    match l {
+        LogLevel::Off => lang.t("log.off"),
+        LogLevel::Error => lang.t("log.error"),
+        LogLevel::Warn => lang.t("log.warn"),
+        LogLevel::Info => lang.t("log.info"),
+        LogLevel::Debug => lang.t("log.debug"),
+    }
+    .to_string()
+}
+
+fn fmt_channel(c: UpdateChannel, lang: UiLang) -> String {
+    match c {
+        UpdateChannel::Stable => lang.t("set.stable_channel"),
+        UpdateChannel::Beta => lang.t("set.beta_channel"),
+    }
+    .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glass_core::ModuleVisibility;
+
+    fn sample_snapshot() -> SettingsSnapshot {
+        SettingsSnapshot {
+            config: AppConfig::default(),
+            topbar_modules: TopBarModulesConfig::default_minimal(),
+            system: SystemDraft {
+                autostart_enabled: false,
+                power_mode: PowerMode::Balanced,
+                screen_timeout_dc_min: 5,
+                sleep_timeout_dc_min: 15,
+                battery_saver_threshold: 20,
+            },
+        }
+    }
+
+    #[test]
+    fn draft_lifecycle_dirty_review_apply_and_discard() {
+        let committed = sample_snapshot();
+        let mut mgr = SettingsDraftManager::new(committed.clone());
+        let mut draft = committed.clone();
+
+        assert_eq!(mgr.apply_state, ApplyBarState::UpToDate);
+        assert_eq!(mgr.sync_dirty_state(&draft, UiLang::En), 0);
+
+        // Mutate draft across multiple domains (including restart-required GPU accel & OS power mode)
+        draft.config.dock.icon_size = 64.0;
+        draft.config.performance.hardware_acceleration = !draft.config.performance.hardware_acceleration;
+        draft.system.autostart_enabled = true;
+        draft.system.power_mode = PowerMode::PowerSaver;
+        draft.topbar_modules.modules[0].mode = ModuleVisibility::Hidden;
+
+        let count = mgr.sync_dirty_state(&draft, UiLang::En);
+        assert_eq!(count, 5);
+        assert_eq!(mgr.apply_state, ApplyBarState::Dirty { count: 5 });
+
+        let items = mgr.diff_items(&draft, UiLang::En);
+        assert_eq!(items.len(), 5);
+        assert!(items.iter().any(|i| i.setting_id == "perf.gpu" && i.requires_restart));
+
+        // Discard restores committed snapshot cleanly
+        draft = mgr.discard();
+        assert_eq!(draft, committed);
+        assert_eq!(mgr.apply_state, ApplyBarState::UpToDate);
+
+        // Re-edit and simulate async apply transition + error + retry
+        draft.config.backup.max_backups = 20;
+        assert_eq!(mgr.sync_dirty_state(&draft, UiLang::En), 1);
+
+        let payload = mgr.begin_apply(&draft).expect("should enter Applying state");
+        assert_eq!(mgr.apply_state, ApplyBarState::Applying);
+        assert!(payload.diff.backup);
+        assert!(!payload.diff.affects_dock());
+        // Double-submit while Applying must be ignored
+        assert!(mgr.begin_apply(&draft).is_none());
+
+        // Simulated failure keeps draft intact for retry
+        let failed = ApplyWorkerResult {
+            applied_snapshot: committed.clone(),
+            diff: ConfigChangeSet::default(),
+            autostart_changed: false,
+            error: Some("disk full".into()),
+        };
+        assert!(!mgr.finish_apply(&draft, failed, UiLang::En));
+        assert_eq!(mgr.apply_state, ApplyBarState::Failed);
+        assert_eq!(mgr.last_error.as_deref(), Some("disk full"));
+        assert!(mgr.is_dirty(&draft));
+
+        // Retry succeeds
+        let payload2 = mgr.begin_apply(&draft).expect("retry from Failed should work");
+        let ok = ApplyWorkerResult {
+            applied_snapshot: payload2.target.clone(),
+            diff: payload2.diff,
+            autostart_changed: false,
+            error: None,
+        };
+        assert!(mgr.finish_apply(&draft, ok, UiLang::En));
+        assert_eq!(mgr.apply_state, ApplyBarState::Applied);
+        assert!(!mgr.is_dirty(&draft));
+    }
+
+    #[derive(Default)]
+    struct MockApplyBackend {
+        calls: Vec<String>,
+        fail_on: Option<&'static str>,
+        fail_rollback_on: Option<&'static str>,
+    }
+
+    impl MockApplyBackend {
+        fn record(&mut self, op: &'static str, detail: String) -> Result<(), String> {
+            self.calls.push(format!("{op}:{detail}"));
+            if self.fail_on == Some(op) {
+                return Err(format!("simulated failure in {op}"));
+            }
+            if detail.starts_with("rb:") && self.fail_rollback_on == Some(op) {
+                return Err(format!("simulated rollback failure in {op}"));
+            }
+            Ok(())
+        }
+    }
+
+    impl ApplyBackend for MockApplyBackend {
+        fn save_config(&mut self, cfg: &AppConfig) -> Result<(), String> {
+            let tag = if cfg.dock.icon_size == AppConfig::default().dock.icon_size {
+                "rb:config"
+            } else {
+                "apply:config"
+            };
+            self.record("config", format!("{tag}({})", cfg.dock.icon_size))
+        }
+        fn save_topbar_modules(&mut self, mods: &TopBarModulesConfig) -> Result<(), String> {
+            let tag = if *mods == TopBarModulesConfig::default_minimal() {
+                "rb:topbar"
+            } else {
+                "apply:topbar"
+            };
+            self.record("topbar", tag.into())
+        }
+        fn set_autostart(&mut self, enabled: bool) -> Result<(), String> {
+            let tag = if !enabled { "rb:autostart" } else { "apply:autostart" };
+            self.record("autostart", format!("{tag}({enabled})"))
+        }
+        fn set_power_mode(&mut self, mode: PowerMode) -> Result<(), String> {
+            let tag = if mode == PowerMode::Balanced {
+                "rb:power_mode"
+            } else {
+                "apply:power_mode"
+            };
+            self.record("power_mode", tag.into())
+        }
+        fn set_screen_timeout_dc(&mut self, min: u32) -> Result<(), String> {
+            let tag = if min == 5 { "rb:screen" } else { "apply:screen" };
+            self.record("screen_timeout", format!("{tag}({min})"))
+        }
+        fn set_sleep_timeout_dc(&mut self, min: u32) -> Result<(), String> {
+            let tag = if min == 15 { "rb:sleep" } else { "apply:sleep" };
+            self.record("sleep_timeout", format!("{tag}({min})"))
+        }
+        fn set_battery_saver_threshold(&mut self, pct: u8) -> Result<(), String> {
+            let tag = if pct == 20 { "rb:saver" } else { "apply:saver" };
+            self.record("saver_threshold", format!("{tag}({pct})"))
+        }
+    }
+
+    #[test]
+    fn transaction_rejects_invalid_draft_without_side_effects() {
+        let committed = sample_snapshot();
+        let mut mgr = SettingsDraftManager::new(committed.clone());
+        let mut draft = committed.clone();
+        draft.config.dock.icon_size = 10.0;
+        let payload = mgr.begin_apply(&draft).expect("dirty draft");
+        let mut backend = MockApplyBackend::default();
+        let res = execute_apply_transaction(&payload, &mut backend);
+        assert!(backend.calls.is_empty(), "invalid draft must not call backend");
+        assert_eq!(res.applied_snapshot, committed);
+        assert!(res.error.as_deref().unwrap_or("").starts_with("validation:"));
+    }
+
+    #[test]
+    fn transaction_rolls_back_previous_steps_on_partial_failure() {
+        let committed = sample_snapshot();
+        let mut mgr = SettingsDraftManager::new(committed.clone());
+        let mut draft = committed.clone();
+        draft.config.dock.icon_size = 64.0;
+        draft.system.autostart_enabled = true;
+        draft.system.power_mode = PowerMode::PowerSaver;
+        let payload = mgr.begin_apply(&draft).expect("dirty draft");
+
+        let mut backend = MockApplyBackend {
+            fail_on: Some("power_mode"),
+            ..Default::default()
+        };
+        let res = execute_apply_transaction(&payload, &mut backend);
+        assert_eq!(res.applied_snapshot, committed);
+        assert!(!res.autostart_changed);
+        assert!(res
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("power mode: simulated failure in power_mode (rolled back)"));
+        assert!(backend.calls.iter().any(|c| c.starts_with("autostart:rb:autostart")));
+        assert!(backend.calls.iter().any(|c| c.starts_with("config:rb:config")));
+    }
+
+    #[test]
+    fn transaction_reports_rollback_failure_honestly() {
+        let committed = sample_snapshot();
+        let mut mgr = SettingsDraftManager::new(committed.clone());
+        let mut draft = committed.clone();
+        draft.config.dock.icon_size = 64.0;
+        draft.system.autostart_enabled = true;
+        draft.system.power_mode = PowerMode::PowerSaver;
+        let payload = mgr.begin_apply(&draft).expect("dirty draft");
+
+        let mut backend = MockApplyBackend {
+            fail_on: Some("power_mode"),
+            fail_rollback_on: Some("autostart"),
+            ..Default::default()
+        };
+        let res = execute_apply_transaction(&payload, &mut backend);
+        assert_eq!(res.applied_snapshot.config, committed.config);
+        assert!(res.applied_snapshot.system.autostart_enabled);
+        assert!(res.autostart_changed);
+        let err = res.error.unwrap_or_default();
+        assert!(err.contains("rollback failed for autostart"));
+    }
+
+    #[test]
+    fn transaction_applies_all_changed_steps_cleanly() {
+        let committed = sample_snapshot();
+        let mut mgr = SettingsDraftManager::new(committed.clone());
+        let mut draft = committed;
+        draft.config.dock.icon_size = 64.0;
+        draft.system.autostart_enabled = true;
+        draft.system.screen_timeout_dc_min = 10;
+        let payload = mgr.begin_apply(&draft).expect("dirty draft");
+
+        let mut backend = MockApplyBackend::default();
+        let res = execute_apply_transaction(&payload, &mut backend);
+        assert!(res.error.is_none());
+        assert_eq!(res.applied_snapshot, draft);
+        assert!(res.autostart_changed);
+        assert!(res.diff.dock);
+        assert_eq!(backend.calls.len(), 3);
+    }
+}

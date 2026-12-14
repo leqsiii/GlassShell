@@ -1,3 +1,5 @@
+const MAX_CALC_DEPTH: usize = 64;
+
 /// Lightweight recursive-descent arithmetic evaluator for Spotlight (`+ - * / ( )`).
 pub fn eval_math_expression(input: &str) -> Option<f64> {
     let trimmed = input.trim();
@@ -11,7 +13,7 @@ pub fn eval_math_expression(input: &str) -> Option<f64> {
 
     let bytes = trimmed.as_bytes();
     let mut pos = 0usize;
-    let val = parse_expr(bytes, &mut pos)?;
+    let val = parse_expr(bytes, &mut pos, 0)?;
     skip_ws(bytes, &mut pos);
     if pos == bytes.len() && val.is_finite() {
         Some(val)
@@ -26,8 +28,8 @@ fn skip_ws(b: &[u8], pos: &mut usize) {
     }
 }
 
-fn parse_expr(b: &[u8], pos: &mut usize) -> Option<f64> {
-    let mut left = parse_term(b, pos)?;
+fn parse_expr(b: &[u8], pos: &mut usize, depth: usize) -> Option<f64> {
+    let mut left = parse_term(b, pos, depth)?;
     loop {
         skip_ws(b, pos);
         if *pos >= b.len() {
@@ -36,11 +38,11 @@ fn parse_expr(b: &[u8], pos: &mut usize) -> Option<f64> {
         match b[*pos] {
             b'+' => {
                 *pos += 1;
-                left += parse_term(b, pos)?;
+                left += parse_term(b, pos, depth)?;
             }
             b'-' => {
                 *pos += 1;
-                left -= parse_term(b, pos)?;
+                left -= parse_term(b, pos, depth)?;
             }
             _ => break,
         }
@@ -48,8 +50,8 @@ fn parse_expr(b: &[u8], pos: &mut usize) -> Option<f64> {
     Some(left)
 }
 
-fn parse_term(b: &[u8], pos: &mut usize) -> Option<f64> {
-    let mut left = parse_factor(b, pos)?;
+fn parse_term(b: &[u8], pos: &mut usize, depth: usize) -> Option<f64> {
+    let mut left = parse_factor(b, pos, depth)?;
     loop {
         skip_ws(b, pos);
         if *pos >= b.len() {
@@ -58,11 +60,11 @@ fn parse_term(b: &[u8], pos: &mut usize) -> Option<f64> {
         match b[*pos] {
             b'*' => {
                 *pos += 1;
-                left *= parse_factor(b, pos)?;
+                left *= parse_factor(b, pos, depth)?;
             }
             b'/' => {
                 *pos += 1;
-                let rhs = parse_factor(b, pos)?;
+                let rhs = parse_factor(b, pos, depth)?;
                 if rhs.abs() < f64::EPSILON {
                     return None;
                 }
@@ -74,22 +76,25 @@ fn parse_term(b: &[u8], pos: &mut usize) -> Option<f64> {
     Some(left)
 }
 
-fn parse_factor(b: &[u8], pos: &mut usize) -> Option<f64> {
+fn parse_factor(b: &[u8], pos: &mut usize, depth: usize) -> Option<f64> {
+    if depth > MAX_CALC_DEPTH {
+        return None;
+    }
     skip_ws(b, pos);
     if *pos >= b.len() {
         return None;
     }
     if b[*pos] == b'-' {
         *pos += 1;
-        return Some(-parse_factor(b, pos)?);
+        return Some(-parse_factor(b, pos, depth + 1)?);
     }
     if b[*pos] == b'+' {
         *pos += 1;
-        return parse_factor(b, pos);
+        return parse_factor(b, pos, depth + 1);
     }
     if b[*pos] == b'(' {
         *pos += 1;
-        let v = parse_expr(b, pos)?;
+        let v = parse_expr(b, pos, depth + 1)?;
         skip_ws(b, pos);
         if *pos < b.len() && b[*pos] == b')' {
             *pos += 1;
@@ -129,5 +134,16 @@ mod tests {
         assert_eq!(eval_math_expression("100 / 4 - 5.5"), Some(19.5));
         assert_eq!(eval_math_expression("1 / 0"), None);
         assert_eq!(eval_math_expression("chrome"), None);
+    }
+
+    #[test]
+    fn rejects_deeply_nested_parentheses_and_unary_chains_without_stack_overflow() {
+        assert_eq!(eval_math_expression("((((2 + 3) * 4) - 2) / 3)"), Some(6.0));
+
+        let deep_parens = format!("{}1+1{}", "(".repeat(5000), ")".repeat(5000));
+        assert_eq!(eval_math_expression(&deep_parens), None);
+
+        let deep_unary = format!("{}1", "-".repeat(5000));
+        assert_eq!(eval_math_expression(&deep_unary), None);
     }
 }

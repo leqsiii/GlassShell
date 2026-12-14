@@ -156,6 +156,11 @@ pub fn inspect_backup(src: &Path, current_cfg: Option<&AppConfig>) -> Result<Bac
         if cur.dock.pinned_apps != cfg.dock.pinned_apps {
             conflicts.push("dock.pinned_apps".to_string());
         }
+        if !cfg.backup.custom_backup_dir.trim().is_empty()
+            && cfg.backup.custom_backup_dir.trim() != cur.backup.custom_backup_dir.trim()
+        {
+            conflicts.push("backup.custom_backup_dir (ignored)".to_string());
+        }
     }
 
     Ok(BackupPreview {
@@ -164,6 +169,77 @@ pub fn inspect_backup(src: &Path, current_cfg: Option<&AppConfig>) -> Result<Bac
         deprecated_keys: mig.map(|m| m.deprecated_keys).unwrap_or_default(),
         conflicts,
     })
+}
+
+fn is_safe_restored_path(path: &str) -> bool {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    if trimmed.starts_with("\\\\") || trimmed.starts_with("//") {
+        return false;
+    }
+    if trimmed.split(['/', '\\']).any(|seg| seg == "..") {
+        return false;
+    }
+    true
+}
+
+fn sanitize_restored_paths(cfg: &mut AppConfig) {
+    cfg.dock.pinned_apps.retain(|p| p.is_separator() || is_safe_restored_path(&p.path));
+    for p in &mut cfg.dock.pinned_apps {
+        if !p.is_separator() {
+            if let Some(ref ic) = p.icon_path {
+                if !is_safe_restored_path(ic) {
+                    p.icon_path = None;
+                }
+            }
+        }
+    }
+    cfg.general
+        .launchpad_pinned_apps
+        .retain(|p| is_safe_restored_path(p));
+}
+
+pub fn merge_restored_config(
+    current: &AppConfig,
+    imported: &AppConfig,
+    category: BackupCategory,
+) -> AppConfig {
+    let mut merged = current.clone();
+    match category {
+        BackupCategory::All => {
+            merged = imported.clone();
+            sanitize_restored_paths(&mut merged);
+        }
+        BackupCategory::Appearance => {
+            merged.theme = imported.theme.clone();
+            merged.animations = imported.animations.clone();
+        }
+        BackupCategory::DockAndTopBar => {
+            merged.dock = imported.dock.clone();
+            merged.topbar = imported.topbar.clone();
+            merged.media = imported.media.clone();
+            sanitize_restored_paths(&mut merged);
+        }
+        BackupCategory::PerformanceAndPowerTools => {
+            merged.performance = imported.performance.clone();
+            merged.powertools = imported.powertools.clone();
+            merged.battery = imported.battery.clone();
+        }
+        BackupCategory::GeneralAndSystem => {
+            merged.general = imported.general.clone();
+            merged.notifications = imported.notifications.clone();
+            merged.privacy = imported.privacy.clone();
+            merged.updates = imported.updates.clone();
+            merged.backup = imported.backup.clone();
+            sanitize_restored_paths(&mut merged);
+        }
+    }
+    // Never blindly apply custom_backup_dir from an imported external backup.
+    merged.backup.custom_backup_dir = current.backup.custom_backup_dir.clone();
+    merged.validate_and_clamp();
+    merged
 }
 
 pub fn restore_backup(
@@ -175,34 +251,7 @@ pub fn restore_backup(
     // Always preserve current configuration as an automatic safety backup before restoring
     let _ = create_auto_backup(current, "pre-restore");
 
-    let mut merged = current.clone();
-    match category {
-        BackupCategory::All => {
-            merged = preview.config.clone();
-        }
-        BackupCategory::Appearance => {
-            merged.theme = preview.config.theme.clone();
-            merged.animations = preview.config.animations.clone();
-        }
-        BackupCategory::DockAndTopBar => {
-            merged.dock = preview.config.dock.clone();
-            merged.topbar = preview.config.topbar.clone();
-            merged.media = preview.config.media.clone();
-        }
-        BackupCategory::PerformanceAndPowerTools => {
-            merged.performance = preview.config.performance.clone();
-            merged.powertools = preview.config.powertools.clone();
-            merged.battery = preview.config.battery.clone();
-        }
-        BackupCategory::GeneralAndSystem => {
-            merged.general = preview.config.general.clone();
-            merged.notifications = preview.config.notifications.clone();
-            merged.privacy = preview.config.privacy.clone();
-            merged.updates = preview.config.updates.clone();
-            merged.backup = preview.config.backup.clone();
-        }
-    }
-    merged.validate_and_clamp();
+    let merged = merge_restored_config(current, &preview.config, category);
     merged.save()?;
     Ok((merged, preview))
 }
@@ -215,6 +264,11 @@ pub fn create_auto_backup(cfg: &AppConfig, label: &str) -> Result<PathBuf, Strin
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
         .collect();
+    let safe_label = if safe_label.is_empty() {
+        "auto".to_string()
+    } else {
+        safe_label
+    };
     let file_name = format!("GlassShell-v{APP_VERSION}-{safe_label}-{ts}.zip");
     let dest = dir.join(file_name);
     create_backup_zip(cfg, &dest, label)?;
@@ -266,29 +320,62 @@ pub fn list_local_backups(cfg: &AppConfig) -> Vec<LocalBackupEntry> {
     items
 }
 
+fn parse_glass_backup_ts(name: &str) -> Option<u64> {
+    const PREFIX: &str = "GlassShell-v";
+    if !name.starts_with(PREFIX) || name.len() <= PREFIX.len() + 4 {
+        return None;
+    }
+    let (without_ext, ext) = name.split_at(name.len() - 4);
+    if !ext.eq_ignore_ascii_case(".zip") {
+        return None;
+    }
+    let mid = &without_ext[PREFIX.len()..];
+    let (before_ts, ts_str) = mid.rsplit_once('-')?;
+    if ts_str.is_empty() || !ts_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let ts = ts_str.parse::<u64>().ok()?;
+    let (ver_str, label_str) = before_ts.split_once('-')?;
+    if ver_str.is_empty()
+        || !ver_str.contains('.')
+        || !ver_str.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+    {
+        return None;
+    }
+    if label_str.is_empty()
+        || !label_str
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+    {
+        return None;
+    }
+    Some(ts)
+}
+
 pub fn prune_old_backups(dir: &Path, max_keep: usize) {
     let Ok(rd) = fs::read_dir(dir) else {
         return;
     };
-    let mut files: Vec<(u64, PathBuf)> = rd
+    let mut files: Vec<((u64, u64), PathBuf)> = rd
         .flatten()
         .filter_map(|e| {
-            let p = e.path();
-            if p.is_file() {
-                let ts = e
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map(|d| d.as_secs())
-                    .unwrap_or(0);
-                Some((ts, p))
-            } else {
-                None
+            let ft = e.file_type().ok()?;
+            if !ft.is_file() || ft.is_symlink() {
+                return None;
             }
+            let p = e.path();
+            let name = p.file_name()?.to_str()?;
+            let name_ts = parse_glass_backup_ts(name)?;
+            let mtime = fs::symlink_metadata(&p)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            Some(((name_ts, mtime), p))
         })
         .collect();
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.sort_by_key(|item| std::cmp::Reverse(item.0));
     for (_, p) in files.into_iter().skip(max_keep.max(1)) {
         let _ = fs::remove_file(p);
     }
@@ -343,5 +430,90 @@ mod tests {
         assert_eq!(merged.dock.icon_size, AppConfig::default().dock.icon_size);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prune_old_backups_preserves_foreign_files_and_only_prunes_glass_backups() {
+        let dir = std::env::temp_dir().join(format!("glass_prune_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let b1 = dir.join("GlassShell-v1.0.0-auto-100.zip");
+        let b2 = dir.join("GlassShell-v1.0.0-auto-200.zip");
+        let b3 = dir.join("GlassShell-v1.0.0-auto-300.zip");
+        let foreign_txt = dir.join("notes.txt");
+        let foreign_zip = dir.join("important.zip");
+        let partial_name_1 = dir.join("GlassShell.zip");
+        let partial_name_2 = dir.join("GlassShell-v1.0.0.zip");
+
+        for p in [&b1, &b2, &b3, &foreign_txt, &foreign_zip, &partial_name_1, &partial_name_2] {
+            fs::write(p, b"data").unwrap();
+        }
+
+        prune_old_backups(&dir, 1);
+
+        assert!(!b1.exists(), "oldest GlassShell backup should be pruned");
+        assert!(!b2.exists(), "second oldest GlassShell backup should be pruned");
+        assert!(b3.exists(), "newest GlassShell backup must be kept");
+        assert!(foreign_txt.exists(), "foreign txt file must not be deleted");
+        assert!(foreign_zip.exists(), "foreign zip file must not be deleted");
+        assert!(partial_name_1.exists(), "non-matching GlassShell.zip must not be deleted");
+        assert!(partial_name_2.exists(), "incomplete backup filename must not be deleted");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restore_backup_preserves_local_custom_backup_dir_and_filters_unsafe_paths() {
+        let mut current = AppConfig::default();
+        current.backup.custom_backup_dir = r"D:\MySafeBackups".to_string();
+
+        let mut imported = AppConfig::default();
+        imported.backup.custom_backup_dir = r"C:\Attacker\Dir".to_string();
+        imported.dock.pinned_apps = vec![
+            crate::config::PinnedApp {
+                name: "Valid".to_string(),
+                path: r"C:\Windows\explorer.exe".to_string(),
+                args: String::new(),
+                icon_path: Some(r"\\evil\share\icon.ico".to_string()),
+            },
+            crate::config::PinnedApp::separator(),
+            crate::config::PinnedApp {
+                name: "UncEvil".to_string(),
+                path: r"\\evil\share\app.exe".to_string(),
+                args: String::new(),
+                icon_path: None,
+            },
+            crate::config::PinnedApp {
+                name: "TraversalEvil".to_string(),
+                path: r"C:\a\..\..\evil.exe".to_string(),
+                args: String::new(),
+                icon_path: None,
+            },
+        ];
+        imported.general.launchpad_pinned_apps = vec![
+            r"C:\Windows\notepad.exe".to_string(),
+            r"\\evil\share\bad.exe".to_string(),
+            "bad\0path.exe".to_string(),
+        ];
+
+        let merged_all = merge_restored_config(&current, &imported, BackupCategory::All);
+        assert_eq!(merged_all.backup.custom_backup_dir, r"D:\MySafeBackups");
+        assert_eq!(merged_all.dock.pinned_apps.len(), 2);
+        assert_eq!(merged_all.dock.pinned_apps[0].name, "Valid");
+        assert_eq!(merged_all.dock.pinned_apps[0].icon_path, None);
+        assert!(merged_all.dock.pinned_apps[1].is_separator());
+        assert_eq!(
+            merged_all.general.launchpad_pinned_apps,
+            vec![r"C:\Windows\notepad.exe".to_string()]
+        );
+
+        let merged_sys =
+            merge_restored_config(&current, &imported, BackupCategory::GeneralAndSystem);
+        assert_eq!(merged_sys.backup.custom_backup_dir, r"D:\MySafeBackups");
+        assert_eq!(
+            merged_sys.general.launchpad_pinned_apps,
+            vec![r"C:\Windows\notepad.exe".to_string()]
+        );
     }
 }

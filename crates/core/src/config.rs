@@ -193,6 +193,14 @@ pub struct AnimationConfig {
     pub intensity: f32,
 }
 
+fn clamp_finite_f32(val: f32, min: f32, max: f32, default: f32) -> f32 {
+    if val.is_finite() {
+        val.clamp(min, max)
+    } else {
+        default.clamp(min, max)
+    }
+}
+
 fn default_anim_intensity() -> f32 {
     1.0
 }
@@ -220,7 +228,7 @@ impl AnimationConfig {
     }
 
     pub fn effective_intensity(&self) -> f32 {
-        self.intensity.clamp(0.25, 1.5)
+        clamp_finite_f32(self.intensity, 0.25, 1.5, default_anim_intensity())
     }
 }
 
@@ -1062,24 +1070,67 @@ impl AppConfig {
     }
 
     pub fn validate_and_clamp(&mut self) {
-        self.dock.icon_size = self.dock.icon_size.clamp(28.0, 96.0);
-        self.dock.max_icon_size = self.dock.max_icon_size.clamp(self.dock.icon_size, 144.0);
-        self.dock.magnification_range = self.dock.magnification_range.clamp(60.0, 320.0);
-        self.dock.icon_spacing = self.dock.icon_spacing.clamp(1.0, 28.0);
-        self.dock.corner_radius = self.dock.corner_radius.clamp(0.0, 36.0);
-        self.dock.slide_speed = self.dock.slide_speed.clamp(0.25, 3.0);
+        self.dock.icon_size = clamp_finite_f32(self.dock.icon_size, 28.0, 96.0, default_icon_size());
+        self.dock.max_icon_size = clamp_finite_f32(
+            self.dock.max_icon_size,
+            self.dock.icon_size,
+            144.0,
+            default_max_icon_size(),
+        );
+        self.dock.magnification_range = clamp_finite_f32(
+            self.dock.magnification_range,
+            60.0,
+            320.0,
+            default_magnification_range(),
+        );
+        self.dock.icon_spacing =
+            clamp_finite_f32(self.dock.icon_spacing, 1.0, 28.0, default_icon_spacing());
+        self.dock.padding_x = clamp_finite_f32(self.dock.padding_x, 0.0, 64.0, default_padding_x());
+        self.dock.padding_y = clamp_finite_f32(self.dock.padding_y, 0.0, 48.0, default_padding_y());
+        self.dock.bottom_margin =
+            clamp_finite_f32(self.dock.bottom_margin, 0.0, 96.0, default_bottom_margin());
+        self.dock.corner_radius =
+            clamp_finite_f32(self.dock.corner_radius, 0.0, 36.0, default_corner_radius());
+        self.dock.slide_speed =
+            clamp_finite_f32(self.dock.slide_speed, 0.25, 3.0, default_slide_speed());
         self.dock.auto_hide_delay_ms = self.dock.auto_hide_delay_ms.clamp(0, 2000);
         self.dock.reveal_delay_ms = self.dock.reveal_delay_ms.clamp(0, 1000);
-        self.dock.preview_card_size = self.dock.preview_card_size.clamp(120.0, 360.0);
+        self.dock.preview_card_size = clamp_finite_f32(
+            self.dock.preview_card_size,
+            120.0,
+            360.0,
+            default_preview_card_size(),
+        );
         self.dock.preview_max_visible = self.dock.preview_max_visible.clamp(1, 12);
         self.dock.preview_show_delay_ms = self.dock.preview_show_delay_ms.clamp(0, 2500);
         self.dock.preview_hide_delay_ms = self.dock.preview_hide_delay_ms.clamp(40, 1500);
-        self.topbar.height = self.topbar.height.clamp(20.0, 48.0);
-        self.theme.glass_opacity = self.theme.glass_opacity.clamp(0.10, 0.98);
-        self.theme.border_opacity = self.theme.border_opacity.clamp(0.0, 0.80);
-        self.theme.text_scale = self.theme.text_scale.clamp(0.85, 1.25);
-        for c in &mut self.theme.accent_color {
-            *c = c.clamp(0.0, 1.0);
+        self.topbar.height =
+            clamp_finite_f32(self.topbar.height, 20.0, 48.0, default_topbar_height());
+        if !self.topbar.weather.latitude.is_finite() || !self.topbar.weather.longitude.is_finite() {
+            self.topbar.weather.latitude = 0.0;
+            self.topbar.weather.longitude = 0.0;
+            self.topbar.weather.has_coords = false;
+        } else {
+            self.topbar.weather.latitude = self.topbar.weather.latitude.clamp(-90.0, 90.0);
+            self.topbar.weather.longitude = self.topbar.weather.longitude.clamp(-180.0, 180.0);
+        }
+        self.theme.glass_opacity = clamp_finite_f32(
+            self.theme.glass_opacity,
+            0.10,
+            0.98,
+            default_glass_opacity(),
+        );
+        self.theme.border_opacity = clamp_finite_f32(
+            self.theme.border_opacity,
+            0.0,
+            0.80,
+            default_border_opacity(),
+        );
+        self.theme.text_scale =
+            clamp_finite_f32(self.theme.text_scale, 0.85, 1.25, default_text_scale());
+        let def_accent = default_accent_color();
+        for (c, def) in self.theme.accent_color.iter_mut().zip(def_accent) {
+            *c = clamp_finite_f32(*c, 0.0, 1.0, def);
         }
         if self.theme.mode.is_none() {
             self.theme.mode = Some(if self.theme.dark_mode {
@@ -1088,7 +1139,12 @@ impl AppConfig {
                 ThemeMode::Light
             });
         }
-        self.animations.intensity = self.animations.intensity.clamp(0.25, 1.5);
+        self.animations.intensity = clamp_finite_f32(
+            self.animations.intensity,
+            0.25,
+            1.5,
+            default_anim_intensity(),
+        );
         self.performance.cache_limit_mb = self.performance.cache_limit_mb.clamp(16, 512);
         self.backup.max_backups = self.backup.max_backups.clamp(1, 50);
         self.updates.check_interval_hours = self.updates.check_interval_hours.clamp(1, 168);
@@ -1446,5 +1502,66 @@ clock_centered = true
 
         let _ = fs::remove_file(&dest);
         let _ = fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn toml_nan_and_inf_values_fall_back_to_safe_defaults_without_panic() {
+        let hostile_toml = r#"
+schema_version = 3
+
+[dock]
+icon_size = nan
+max_icon_size = inf
+magnification_range = -inf
+icon_spacing = nan
+padding_x = -inf
+padding_y = inf
+bottom_margin = nan
+corner_radius = nan
+slide_speed = inf
+preview_card_size = nan
+
+[topbar]
+height = nan
+
+[topbar.weather]
+enabled = true
+latitude = nan
+longitude = inf
+has_coords = true
+
+[theme]
+glass_opacity = nan
+border_opacity = inf
+text_scale = -inf
+accent_color = [nan, inf, -inf, 0.5]
+
+[animations]
+intensity = nan
+"#;
+        let (cfg, _) = AppConfig::parse_and_migrate(hostile_toml, None)
+            .expect("TOML with NaN/Inf should parse and clamp safely without panicking");
+
+        assert_eq!(cfg.dock.icon_size, default_icon_size());
+        assert_eq!(cfg.dock.max_icon_size, default_max_icon_size());
+        assert_eq!(cfg.dock.magnification_range, default_magnification_range());
+        assert_eq!(cfg.dock.icon_spacing, default_icon_spacing());
+        assert_eq!(cfg.dock.padding_x, default_padding_x());
+        assert_eq!(cfg.dock.padding_y, default_padding_y());
+        assert_eq!(cfg.dock.bottom_margin, default_bottom_margin());
+        assert_eq!(cfg.dock.corner_radius, default_corner_radius());
+        assert_eq!(cfg.dock.slide_speed, default_slide_speed());
+        assert_eq!(cfg.dock.preview_card_size, default_preview_card_size());
+        assert_eq!(cfg.topbar.height, default_topbar_height());
+        assert!(!cfg.topbar.weather.has_coords);
+        assert_eq!(cfg.topbar.weather.latitude, 0.0);
+        assert_eq!(cfg.topbar.weather.longitude, 0.0);
+        assert_eq!(cfg.theme.glass_opacity, default_glass_opacity());
+        assert_eq!(cfg.theme.border_opacity, default_border_opacity());
+        assert_eq!(cfg.theme.text_scale, default_text_scale());
+        let def_acc = default_accent_color();
+        assert_eq!(cfg.theme.accent_color, [def_acc[0], def_acc[1], def_acc[2], 0.5]);
+        assert_eq!(cfg.animations.intensity, default_anim_intensity());
+        assert_eq!(cfg.animations.effective_intensity(), default_anim_intensity());
     }
 }

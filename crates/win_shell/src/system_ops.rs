@@ -769,11 +769,9 @@ impl WinXAction {
             Self::LockScreen => unsafe {
                 let _ = LockWorkStation();
             },
-            Self::Sleep => shell_exec(
-                "open",
-                &sys32_exe("rundll32.exe"),
-                "powrprof.dll,SetSuspendState 0,1,0",
-            ),
+            Self::Sleep => {
+                let _ = execute_sleep();
+            }
             Self::Restart => shell_exec("open", &sys32_exe("shutdown.exe"), "/r /t 0"),
             Self::Shutdown => shell_exec("open", &sys32_exe("shutdown.exe"), "/s /t 0"),
             Self::WindowsSettings => shell_exec("open", "ms-settings:", ""),
@@ -2337,28 +2335,126 @@ fn write_registry_backup_file(
     fs::write(&dest, content).ok().map(|_| dest)
 }
 
+const MAX_CLEANUP_WALK_DEPTH: usize = 64;
+
+#[cfg(windows)]
+fn is_reparse_directory_attrs(attrs: u32) -> bool {
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
+    (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0
+}
+
+fn is_symlink_or_junction(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if is_reparse_directory_attrs(meta.file_attributes()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_dir_link(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
+        (meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_dir()
+    }
+}
+
+fn unlink_symlink_or_junction(path: &Path, meta: &fs::Metadata, failures: &mut Vec<String>) -> bool {
+    let res = if is_dir_link(meta) {
+        fs::remove_dir(path)
+    } else {
+        fs::remove_file(path)
+    };
+    if let Err(e) = res {
+        failures.push(format!("{}: {e}", path.display()));
+        false
+    } else {
+        true
+    }
+}
+
 fn remove_dir_best_effort(
     dir: &Path,
     bytes_freed: &mut u64,
     failures: &mut Vec<String>,
 ) -> bool {
-    let Ok(rd) = fs::read_dir(dir) else {
-        if let Err(e) = fs::remove_dir_all(dir) {
+    remove_dir_best_effort_inner(dir, bytes_freed, failures, 0)
+}
+
+fn remove_dir_best_effort_inner(
+    dir: &Path,
+    bytes_freed: &mut u64,
+    failures: &mut Vec<String>,
+    depth: usize,
+) -> bool {
+    if depth > MAX_CLEANUP_WALK_DEPTH {
+        failures.push(format!("{}: maximum directory depth exceeded", dir.display()));
+        return false;
+    }
+    let meta = match fs::symlink_metadata(dir) {
+        Ok(m) => m,
+        Err(e) => {
             failures.push(format!("{}: {e}", dir.display()));
             return false;
         }
-        return true;
+    };
+    if is_symlink_or_junction(&meta) {
+        return unlink_symlink_or_junction(dir, &meta, failures);
+    }
+    if !meta.is_dir() {
+        return match fs::remove_file(dir) {
+            Ok(()) => {
+                *bytes_freed = bytes_freed.saturating_add(meta.len());
+                true
+            }
+            Err(e) => {
+                failures.push(format!("{}: {e}", dir.display()));
+                false
+            }
+        };
+    }
+
+    let rd = match fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) => {
+            failures.push(format!("{}: {e}", dir.display()));
+            return false;
+        }
     };
 
     let mut all_ok = true;
     for entry in rd.flatten() {
         let p = entry.path();
-        if p.is_dir() {
-            if !remove_dir_best_effort(&p, bytes_freed, failures) {
+        let em = match fs::symlink_metadata(&p) {
+            Ok(m) => m,
+            Err(e) => {
+                all_ok = false;
+                failures.push(format!("{}: {e}", p.display()));
+                continue;
+            }
+        };
+        if is_symlink_or_junction(&em) {
+            if !unlink_symlink_or_junction(&p, &em, failures) {
+                all_ok = false;
+            }
+        } else if em.is_dir() {
+            if !remove_dir_best_effort_inner(&p, bytes_freed, failures, depth + 1) {
                 all_ok = false;
             }
         } else {
-            let sz = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+            let sz = em.len();
             match fs::remove_file(&p) {
                 Ok(()) => *bytes_freed = bytes_freed.saturating_add(sz),
                 Err(e) => {
@@ -2375,6 +2471,22 @@ fn remove_dir_best_effort(
         }
     }
     all_ok
+}
+
+fn build_self_delete_command(exe: &Path, pid: u32) -> Command {
+    let mut cmd = Command::new(pwsh_51_exe());
+    cmd.env("GLASS_SELF_EXE", exe)
+        .env("GLASS_SELF_PID", pid.to_string())
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            "$p = $env:GLASS_SELF_EXE; if (-not $p) { exit 0 }; $pidNum = 0; if ([int]::TryParse($env:GLASS_SELF_PID, [ref]$pidNum) -and $pidNum -gt 0) { try { Wait-Process -Id $pidNum -Timeout 10 -ErrorAction SilentlyContinue } catch {} }; for ($i = 0; $i -lt 10; $i++) { if (-not (Test-Path -LiteralPath $p)) { exit 0 }; try { Remove-Item -LiteralPath $p -Force -ErrorAction Stop; exit 0 } catch { Start-Sleep -Milliseconds 400 } }",
+        ])
+        .creation_flags(CREATE_NO_WINDOW.0);
+    cmd
 }
 
 pub fn perform_safe_cleanup(opts: &CleanupOptions, current_cfg: Option<&AppConfig>) -> CleanupReport {
@@ -2529,15 +2641,7 @@ fn perform_safe_cleanup_internal(
 
     if opts.delete_exe && apply_live_os_ops {
         if let Ok(exe) = std::env::current_exe() {
-            let ping = sys32_exe("ping.exe");
-            let cmd = format!(
-                "for /L %i in (1,1,6) do (\"{ping}\" -n 2 127.0.0.1 >nul & del /f /q \"{}\" >nul 2>&1 & if not exist \"{}\" exit /b 0)",
-                exe.display(),
-                exe.display()
-            );
-            rep.exe_deletion_scheduled = Command::new(sys32_exe("cmd.exe"))
-                .args(["/C", &cmd])
-                .creation_flags(CREATE_NO_WINDOW.0)
+            rep.exe_deletion_scheduled = build_self_delete_command(&exe, std::process::id())
                 .spawn()
                 .is_ok();
         }
@@ -3506,6 +3610,12 @@ pub fn is_hibernate_supported() -> bool {
     unsafe { IsPwrHibernateAllowed().as_bool() }
 }
 
+pub fn execute_sleep() -> bool {
+    // SAFETY: SetSuspendState is a standard PowrProf.dll Win32 API taking three BOOLEAN flags:
+    // bHibernate = false (sleep), bForce = false, bWakeupEventsDisabled = false.
+    unsafe { SetSuspendState(false, false, false).as_bool() }
+}
+
 pub fn execute_hibernate() -> bool {
     if !is_hibernate_supported() {
         return false;
@@ -4446,5 +4556,88 @@ Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)
     fn quick_settings_state_probes_run_safely() {
         let _ = is_airplane_mode_enabled();
         let _ = is_color_filters_enabled();
+    }
+
+    #[test]
+    fn remove_dir_best_effort_unlinks_ntfs_junction_without_deleting_target() {
+        assert!(is_reparse_directory_attrs(0x0400 | 0x0010));
+        assert!(!is_reparse_directory_attrs(0x0010));
+
+        let root = std::env::temp_dir().join(format!("glass_rm_junc_{}", std::process::id()));
+        let victim = root.join("cleanup_target");
+        let external = root.join("external_preserve");
+        let junction = victim.join("linked_external");
+        let sentinel = external.join("sentinel.txt");
+        let _ = fs::remove_dir(&junction);
+        let _ = fs::remove_dir_all(&root);
+
+        fs::create_dir_all(&victim).unwrap();
+        fs::create_dir_all(&external).unwrap();
+        fs::write(victim.join("local.tmp"), b"temp").unwrap();
+        fs::write(&sentinel, b"DO_NOT_DELETE").unwrap();
+
+        // Depth cap must stop before modifying anything
+        let mut depth_freed = 0u64;
+        let mut depth_failures = Vec::new();
+        assert!(!remove_dir_best_effort_inner(
+            &external,
+            &mut depth_freed,
+            &mut depth_failures,
+            MAX_CLEANUP_WALK_DEPTH + 1,
+        ));
+        assert!(!depth_failures.is_empty());
+        assert!(sentinel.exists());
+
+        let _link_created = Command::new(sys32_exe("cmd.exe"))
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &junction.to_string_lossy(),
+                &external.to_string_lossy(),
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+            || std::os::windows::fs::symlink_dir(&external, &junction).is_ok();
+
+        let mut freed = 0u64;
+        let mut failures = Vec::new();
+        let ok = remove_dir_best_effort(&victim, &mut freed, &mut failures);
+
+        assert!(ok, "remove_dir_best_effort failed: {failures:?}");
+        assert!(failures.is_empty());
+        assert!(!victim.exists(), "cleanup target dir should be removed");
+        assert!(!junction.exists(), "junction link should be removed");
+        assert!(sentinel.exists(), "external sentinel file must survive intact");
+        assert_eq!(fs::read(&sentinel).unwrap(), b"DO_NOT_DELETE");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn self_delete_command_avoids_cmd_interpolation_for_special_chars() {
+        let hostile = Path::new(r"C:\Temp\a) & calc.exe %TEMP% ^test\glass_shell.exe");
+        let cmd = build_self_delete_command(hostile, 4242);
+
+        let prog = cmd.get_program().to_string_lossy().to_ascii_lowercase();
+        assert!(prog.ends_with("powershell.exe"));
+        assert!(!prog.ends_with("cmd.exe"));
+
+        for arg in cmd.get_args() {
+            let s = arg.to_string_lossy();
+            assert!(!s.contains("calc.exe"), "arg must not interpolate path: {s}");
+            assert!(!s.contains("%TEMP%"), "arg must not interpolate path: {s}");
+        }
+
+        let env_exe = cmd
+            .get_envs()
+            .find(|(k, _)| *k == "GLASS_SELF_EXE")
+            .and_then(|(_, v)| v)
+            .map(Path::new);
+        assert_eq!(env_exe, Some(hostile));
     }
 }

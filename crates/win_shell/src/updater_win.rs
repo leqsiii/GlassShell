@@ -9,24 +9,25 @@ use glass_core::paths;
 use glass_core::updater::{
     constant_time_hex_eq, decode_base64_strict, is_official_repo, parse_github_releases_json,
     parse_release_manifest, parse_sha256sums, record_update_history, record_update_history_at,
-    releases_api_url, select_best_release, verify_manifest_for_asset, ReleaseInfo,
-    UpdateCheckResult,
+    releases_api_url, select_best_release, validate_asset_filename, verify_manifest_for_asset,
+    ReleaseAsset, ReleaseInfo, UpdateCheckResult,
 };
-use glass_core::zip_store::read_zip_archive;
+use glass_core::zip_store::{read_zip_archive, validate_zip_archive_for_extraction};
 use glass_core::{AppConfig, UpdateConfig};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl, WinHttpOpen, WinHttpOpenRequest,
     WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-    WinHttpSendRequest, WinHttpSetTimeouts, URL_COMPONENTS, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-    WINHTTP_FLAG_SECURE, WINHTTP_QUERY_CUSTOM, WINHTTP_QUERY_FLAG_NUMBER,
-    WINHTTP_QUERY_STATUS_CODE,
+    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts, URL_COMPONENTS,
+    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY,
+    WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_CUSTOM, WINHTTP_QUERY_FLAG_NUMBER,
+    WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE,
 };
 use windows::Win32::Security::Cryptography::{
     BCryptCloseAlgorithmProvider, BCryptCreateHash, BCryptDestroyHash, BCryptDestroyKey,
@@ -222,15 +223,37 @@ fn bytes_to_hex(bytes: &[u8]) -> String {
 }
 
 pub fn is_allowed_update_url(url: &str, cfg: &UpdateConfig) -> bool {
-    let lower = url.trim().to_ascii_lowercase();
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
     if !lower.starts_with("https://") {
         return false;
+    }
+    let after = &lower["https://".len()..];
+    let authority = after.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
+        return false;
+    }
+    let (host, port_opt) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    if host.is_empty() {
+        return false;
+    }
+    if let Some(port_str) = port_opt {
+        let Ok(port) = port_str.parse::<u16>() else {
+            return false;
+        };
+        if port == 0 || (!cfg.custom_update_source_enabled && port != 443) {
+            return false;
+        }
     }
     if cfg.custom_update_source_enabled {
         return true;
     }
-    let after = &lower["https://".len()..];
-    let host = after.split('/').next().unwrap_or("");
     matches!(
         host,
         "api.github.com"
@@ -238,6 +261,41 @@ pub fn is_allowed_update_url(url: &str, cfg: &UpdateConfig) -> bool {
             | "objects.githubusercontent.com"
             | "release-assets.githubusercontent.com"
     )
+}
+
+pub fn resolve_and_validate_redirect(
+    current_url: &str,
+    location: &str,
+    cfg: &UpdateConfig,
+) -> Result<String, String> {
+    let loc = location.trim();
+    if loc.is_empty() || loc.chars().any(|c| c.is_control()) {
+        return Err("Invalid empty or malformed redirect Location header".to_string());
+    }
+    let candidate = if loc.len() >= 8 && loc[..8].eq_ignore_ascii_case("https://") {
+        loc.to_string()
+    } else if loc.starts_with("//") {
+        format!("https:{loc}")
+    } else if loc.starts_with('/') {
+        let cur = current_url.trim();
+        let after = cur
+            .get("https://".len()..)
+            .ok_or_else(|| "Current update URL is not HTTPS".to_string())?;
+        let authority = after.split(['/', '?', '#']).next().unwrap_or("");
+        if authority.is_empty() {
+            return Err("Failed to resolve relative redirect authority".to_string());
+        }
+        format!("https://{authority}{loc}")
+    } else {
+        return Err(format!(
+            "Blocked unsupported or non-HTTPS redirect target: {loc}"
+        ));
+    };
+
+    if !is_allowed_update_url(&candidate, cfg) {
+        return Err(format!("Blocked untrusted redirect URL: {candidate}"));
+    }
+    Ok(candidate)
 }
 
 struct ParsedHttpsUrl {
@@ -249,8 +307,8 @@ struct ParsedHttpsUrl {
 fn crack_https_url(url: &str) -> Result<ParsedHttpsUrl, String> {
     let wide = to_wide_null(url);
     let mut host_buf = vec![0u16; 256];
-    let mut path_buf = vec![0u16; 2048];
-    let mut extra_buf = vec![0u16; 1024];
+    let mut path_buf = vec![0u16; 4096];
+    let mut extra_buf = vec![0u16; 4096];
 
     let mut comps = URL_COMPONENTS {
         dwStructSize: std::mem::size_of::<URL_COMPONENTS>() as u32,
@@ -298,13 +356,14 @@ impl Drop for WinHttpHandle {
 
 fn winhttp_get_bytes(
     url: &str,
+    cfg: &UpdateConfig,
     extra_headers: Option<&str>,
     mut on_chunk: impl FnMut(&[u8], u64) -> Result<(), String>,
 ) -> Result<(u32, String), String> {
-    let parsed = crack_https_url(url)?;
+    const MAX_REDIRECTS: usize = 5;
+    let mut current_url = url.to_string();
+    let mut active_headers = extra_headers.map(|s| s.to_string());
     let ua_w = to_wide_null(&user_agent());
-    let host_w = to_wide_null(&parsed.host);
-    let path_w = to_wide_null(&parsed.path_and_query);
 
     unsafe {
         let session = WinHttpOpen(
@@ -320,95 +379,142 @@ fn winhttp_get_bytes(
         let _sess_g = WinHttpHandle(session);
         let _ = WinHttpSetTimeouts(session, 10_000, 10_000, 15_000, 20_000);
 
-        let conn = WinHttpConnect(session, PCWSTR(host_w.as_ptr()), parsed.port, 0);
-        if conn.is_null() {
-            return Err(format!("WinHttpConnect failed for {}", parsed.host));
-        }
-        let _conn_g = WinHttpHandle(conn);
-
-        let req = WinHttpOpenRequest(
-            conn,
-            w!("GET"),
-            PCWSTR(path_w.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            std::ptr::null(),
-            WINHTTP_FLAG_SECURE,
-        );
-        if req.is_null() {
-            return Err("WinHttpOpenRequest failed".into());
-        }
-        let _req_g = WinHttpHandle(req);
-
-        let headers_str = extra_headers.unwrap_or("Accept: application/vnd.github+json\r\n");
-        let headers_w = to_wide_null(headers_str);
-        WinHttpSendRequest(
-            req,
-            Some(&headers_w[..headers_w.len() - 1]),
-            None,
-            0,
-            0,
-            0,
-        )
-        .map_err(|e| format!("Network request failed: {e}"))?;
-
-        WinHttpReceiveResponse(req, std::ptr::null_mut())
-            .map_err(|e| format!("Response failed: {e}"))?;
-
-        let mut status_code = 0u32;
-        let mut status_sz = std::mem::size_of::<u32>() as u32;
-        WinHttpQueryHeaders(
-            req,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            PCWSTR::null(),
-            Some(&mut status_code as *mut u32 as *mut core::ffi::c_void),
-            &mut status_sz,
-            std::ptr::null_mut(),
-        )
-        .map_err(|e| format!("Query status failed: {e}"))?;
-
-        let mut rate_rem = String::new();
-        let rem_name = to_wide_null("X-RateLimit-Remaining");
-        let mut rem_buf = [0u16; 64];
-        let mut rem_sz = (rem_buf.len() * 2) as u32;
-        if WinHttpQueryHeaders(
-            req,
-            WINHTTP_QUERY_CUSTOM,
-            PCWSTR(rem_name.as_ptr()),
-            Some(rem_buf.as_mut_ptr() as *mut core::ffi::c_void),
-            &mut rem_sz,
-            std::ptr::null_mut(),
-        )
-        .is_ok()
-        {
-            rate_rem = String::from_utf16_lossy(&rem_buf[..(rem_sz as usize / 2)]);
-        }
-
-        let mut total_read = 0u64;
-        loop {
-            let mut avail = 0u32;
-            WinHttpQueryDataAvailable(req, &mut avail)
-                .map_err(|e| format!("Read probe failed: {e}"))?;
-            if avail == 0 {
-                break;
+        for hop in 0..=MAX_REDIRECTS {
+            if !is_allowed_update_url(&current_url, cfg) {
+                return Err(format!("Blocked untrusted update URL: {current_url}"));
             }
-            let mut buf = vec![0u8; avail as usize];
-            let mut read = 0u32;
-            WinHttpReadData(
-                req,
-                buf.as_mut_ptr() as *mut core::ffi::c_void,
-                avail,
-                &mut read,
+            let parsed = crack_https_url(&current_url)?;
+            let host_w = to_wide_null(&parsed.host);
+            let path_w = to_wide_null(&parsed.path_and_query);
+
+            let conn = WinHttpConnect(session, PCWSTR(host_w.as_ptr()), parsed.port, 0);
+            if conn.is_null() {
+                return Err(format!("WinHttpConnect failed for {}", parsed.host));
+            }
+            let _conn_g = WinHttpHandle(conn);
+
+            let req = WinHttpOpenRequest(
+                conn,
+                w!("GET"),
+                PCWSTR(path_w.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                std::ptr::null(),
+                WINHTTP_FLAG_SECURE,
+            );
+            if req.is_null() {
+                return Err("WinHttpOpenRequest failed".into());
+            }
+            let _req_g = WinHttpHandle(req);
+
+            // Disable automatic redirects so every redirect hop is re-validated against the allowlist.
+            let policy_bytes = WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes();
+            WinHttpSetOption(
+                Some(req as *const core::ffi::c_void),
+                WINHTTP_OPTION_REDIRECT_POLICY,
+                Some(&policy_bytes),
             )
-            .map_err(|e| format!("WinHttpReadData failed: {e}"))?;
-            if read == 0 {
-                break;
+            .map_err(|e| format!("Failed to configure WinHTTP redirect policy: {e}"))?;
+
+            let headers_str = active_headers
+                .as_deref()
+                .unwrap_or("Accept: application/vnd.github+json\r\n");
+            let headers_w = to_wide_null(headers_str);
+            WinHttpSendRequest(
+                req,
+                Some(&headers_w[..headers_w.len() - 1]),
+                None,
+                0,
+                0,
+                0,
+            )
+            .map_err(|e| format!("Network request failed: {e}"))?;
+
+            WinHttpReceiveResponse(req, std::ptr::null_mut())
+                .map_err(|e| format!("Response failed: {e}"))?;
+
+            let mut status_code = 0u32;
+            let mut status_sz = std::mem::size_of::<u32>() as u32;
+            WinHttpQueryHeaders(
+                req,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                PCWSTR::null(),
+                Some(&mut status_code as *mut u32 as *mut core::ffi::c_void),
+                &mut status_sz,
+                std::ptr::null_mut(),
+            )
+            .map_err(|e| format!("Query status failed: {e}"))?;
+
+            if matches!(status_code, 301 | 302 | 303 | 307 | 308) {
+                if hop >= MAX_REDIRECTS {
+                    return Err("Too many HTTP redirects while downloading update".to_string());
+                }
+                let mut loc_buf = vec![0u16; 4096];
+                let mut loc_sz = (loc_buf.len() * 2) as u32;
+                WinHttpQueryHeaders(
+                    req,
+                    WINHTTP_QUERY_LOCATION,
+                    PCWSTR::null(),
+                    Some(loc_buf.as_mut_ptr() as *mut core::ffi::c_void),
+                    &mut loc_sz,
+                    std::ptr::null_mut(),
+                )
+                .map_err(|e| format!("Redirect missing Location header: {e}"))?;
+                let location = String::from_utf16_lossy(&loc_buf[..(loc_sz as usize / 2)]);
+                let next_url = resolve_and_validate_redirect(&current_url, &location, cfg)?;
+                let next_parsed = crack_https_url(&next_url)?;
+                if !next_parsed.host.eq_ignore_ascii_case(&parsed.host) {
+                    active_headers = Some("Accept: application/octet-stream\r\n".to_string());
+                }
+                current_url = next_url;
+                continue;
             }
-            total_read += read as u64;
-            on_chunk(&buf[..read as usize], total_read)?;
+
+            let mut rate_rem = String::new();
+            let rem_name = to_wide_null("X-RateLimit-Remaining");
+            let mut rem_buf = [0u16; 64];
+            let mut rem_sz = (rem_buf.len() * 2) as u32;
+            if WinHttpQueryHeaders(
+                req,
+                WINHTTP_QUERY_CUSTOM,
+                PCWSTR(rem_name.as_ptr()),
+                Some(rem_buf.as_mut_ptr() as *mut core::ffi::c_void),
+                &mut rem_sz,
+                std::ptr::null_mut(),
+            )
+            .is_ok()
+            {
+                rate_rem = String::from_utf16_lossy(&rem_buf[..(rem_sz as usize / 2)]);
+            }
+
+            let mut total_read = 0u64;
+            loop {
+                let mut avail = 0u32;
+                WinHttpQueryDataAvailable(req, &mut avail)
+                    .map_err(|e| format!("Read probe failed: {e}"))?;
+                if avail == 0 {
+                    break;
+                }
+                let mut buf = vec![0u8; avail as usize];
+                let mut read = 0u32;
+                WinHttpReadData(
+                    req,
+                    buf.as_mut_ptr() as *mut core::ffi::c_void,
+                    avail,
+                    &mut read,
+                )
+                .map_err(|e| format!("WinHttpReadData failed: {e}"))?;
+                if read == 0 {
+                    break;
+                }
+                total_read += read as u64;
+                on_chunk(&buf[..read as usize], total_read)?;
+            }
+
+            return Ok((status_code, rate_rem));
         }
 
-        Ok((status_code, rate_rem))
+        Err("Too many HTTP redirects while downloading update".to_string())
     }
 }
 
@@ -419,6 +525,7 @@ pub fn fetch_text_https(url: &str, cfg: &UpdateConfig) -> Result<String, String>
     let mut body = Vec::new();
     let (status, rate_rem) = winhttp_get_bytes(
         url,
+        cfg,
         Some("Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n"),
         |chunk, total| {
             if total > 4 * 1024 * 1024 {
@@ -473,14 +580,19 @@ pub fn download_file_https(
     let mut file = File::create(&part).map_err(|e| e.to_string())?;
     let total_expected = expected_size.unwrap_or(0);
 
-    let res = winhttp_get_bytes(url, Some("Accept: application/octet-stream\r\n"), |chunk, total| {
-        if total > 256 * 1024 * 1024 {
-            return Err("Update package exceeded 256 MiB safety limit".into());
-        }
-        file.write_all(chunk).map_err(|e| e.to_string())?;
-        on_progress(total, total_expected);
-        Ok(())
-    });
+    let res = winhttp_get_bytes(
+        url,
+        cfg,
+        Some("Accept: application/octet-stream\r\n"),
+        |chunk, total| {
+            if total > 256 * 1024 * 1024 {
+                return Err("Update package exceeded 256 MiB safety limit".into());
+            }
+            file.write_all(chunk).map_err(|e| e.to_string())?;
+            on_progress(total, total_expected);
+            Ok(())
+        },
+    );
     drop(file);
 
     let (status, _) = match res {
@@ -526,6 +638,9 @@ pub struct StagedUpdate {
 /// 2) Dynamic `WindowsPowerShell\v1.0\powershell.exe` `Expand-Archive`
 /// 3) Pure-Rust `glass_core::zip_store` Store-mode reader
 pub fn extract_zip_to_dir(zip_path: &Path, dest_dir: &Path) -> Result<&'static str, String> {
+    // Pre-validate every archive entry path, limits, duplicates, symlinks, and offsets
+    // BEFORE invoking any extractor (tar.exe, PowerShell Expand-Archive, or internal zip_store).
+    validate_zip_archive_for_extraction(zip_path)?;
     fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
 
     let tar_exe = sys32_exe("tar.exe");
@@ -570,7 +685,13 @@ pub fn extract_zip_to_dir(zip_path: &Path, dest_dir: &Path) -> Result<&'static s
 
     if let Ok(entries) = read_zip_archive(zip_path) {
         for (rel, data) in entries {
-            let out_path = dest_dir.join(rel.replace('/', "\\"));
+            let mut out_path = dest_dir.to_path_buf();
+            for comp in Path::new(&rel).components() {
+                match comp {
+                    Component::Normal(seg) => out_path.push(seg),
+                    _ => return Err("Rejected unsafe archive extraction path".into()),
+                }
+            }
             if !out_path.starts_with(dest_dir) {
                 return Err("Rejected unsafe archive extraction path".into());
             }
@@ -585,6 +706,82 @@ pub fn extract_zip_to_dir(zip_path: &Path, dest_dir: &Path) -> Result<&'static s
     Err("Failed to extract portable update archive using tar.exe, PowerShell Expand-Archive, or internal reader".to_string())
 }
 
+fn verify_staged_package_integrity(
+    zip_path: &Path,
+    release: &ReleaseInfo,
+    asset: &ReleaseAsset,
+    cfg: &UpdateConfig,
+    pubkey_b64: &str,
+    fetch_text: &mut impl FnMut(&str) -> Result<String, String>,
+) -> Result<(bool, bool), String> {
+    let actual_size = fs::metadata(zip_path).map(|m| m.len()).unwrap_or(0);
+    let trimmed_key = pubkey_b64.trim();
+
+    if !trimmed_key.is_empty() {
+        let m_asset = release
+            .manifest_asset
+            .as_ref()
+            .ok_or_else(|| "Release is missing signed release-manifest.toml".to_string())?;
+        let s_asset = release
+            .manifest_sig_asset
+            .as_ref()
+            .ok_or_else(|| "Release is missing release-manifest.sig signature".to_string())?;
+        let manifest_txt = fetch_text(&m_asset.download_url)?;
+        let sig_txt = fetch_text(&s_asset.download_url)?;
+        verify_release_manifest_signature(manifest_txt.as_bytes(), &sig_txt, trimmed_key)?;
+        let manifest = parse_release_manifest(&manifest_txt)?;
+        let expected_hash = verify_manifest_for_asset(
+            &manifest,
+            &release.version,
+            PORTABLE_ARCH,
+            &asset.name,
+            actual_size,
+        )?;
+        let actual_hash = sha256_file(zip_path)?;
+        if !constant_time_hex_eq(&actual_hash, &expected_hash) {
+            return Err("Signed manifest SHA-256 mismatch; download rejected.".to_string());
+        }
+        return Ok((true, true));
+    }
+
+    if let Some(m_asset) = &release.manifest_asset {
+        let manifest_txt = fetch_text(&m_asset.download_url)?;
+        let manifest = parse_release_manifest(&manifest_txt)?;
+        let expected_hash = verify_manifest_for_asset(
+            &manifest,
+            &release.version,
+            PORTABLE_ARCH,
+            &asset.name,
+            actual_size,
+        )?;
+        let actual_hash = sha256_file(zip_path)?;
+        if !constant_time_hex_eq(&actual_hash, &expected_hash) {
+            return Err("Manifest SHA-256 verification failed; download rejected.".to_string());
+        }
+        return Ok((true, false));
+    }
+
+    if let Some(sum_asset) = &release.checksums_asset {
+        let sums_txt = fetch_text(&sum_asset.download_url)?;
+        let expected_hash = parse_sha256sums(&sums_txt, &asset.name)
+            .ok_or_else(|| format!("SHA256SUMS did not list {}", asset.name))?;
+        let actual_hash = sha256_file(zip_path)?;
+        if !constant_time_hex_eq(&actual_hash, &expected_hash) {
+            return Err("SHA-256 checksum verification failed; download rejected.".to_string());
+        }
+        return Ok((true, false));
+    }
+
+    if is_official_repo(cfg) {
+        return Err(
+            "Official release is missing SHA256SUMS.txt / release-manifest.toml; unverified package rejected."
+                .to_string(),
+        );
+    }
+
+    Ok((false, false))
+}
+
 pub fn stage_portable_update(
     release: &ReleaseInfo,
     cfg: &AppConfig,
@@ -594,6 +791,7 @@ pub fn stage_portable_update(
         .portable_asset
         .as_ref()
         .ok_or_else(|| "Release contains no compatible Windows-x64 Portable ZIP".to_string())?;
+    let safe_asset_name = validate_asset_filename(&asset.name)?;
 
     let updates_root = paths::updates_dir();
     let staged_dir = updates_root.join("staging");
@@ -601,7 +799,7 @@ pub fn stage_portable_update(
     let _ = fs::remove_dir_all(&staged_dir);
     fs::create_dir_all(&staged_dir).map_err(|e| e.to_string())?;
 
-    let zip_path = updates_root.join(&asset.name);
+    let zip_path = updates_root.join(safe_asset_name);
     download_file_https(
         &asset.download_url,
         &zip_path,
@@ -610,75 +808,20 @@ pub fn stage_portable_update(
         &mut on_progress,
     )?;
 
-    let mut sha256_verified = false;
-    let mut manifest_signature_verified = false;
-    let pubkey_b64 = RELEASE_SIGNING_PUBLIC_KEY_B64.trim();
-
-    if !pubkey_b64.is_empty() {
-        let m_asset = release.manifest_asset.as_ref().ok_or_else(|| {
-            let _ = fs::remove_file(&zip_path);
-            "Release is missing signed release-manifest.toml".to_string()
-        })?;
-        let s_asset = release.manifest_sig_asset.as_ref().ok_or_else(|| {
-            let _ = fs::remove_file(&zip_path);
-            "Release is missing release-manifest.sig signature".to_string()
-        })?;
-        let manifest_txt = fetch_text_https(&m_asset.download_url, &cfg.updates)?;
-        let sig_txt = fetch_text_https(&s_asset.download_url, &cfg.updates)?;
-        if let Err(e) =
-            verify_release_manifest_signature(manifest_txt.as_bytes(), &sig_txt, pubkey_b64)
-        {
+    let (sha256_verified, manifest_signature_verified) = match verify_staged_package_integrity(
+        &zip_path,
+        release,
+        asset,
+        &cfg.updates,
+        RELEASE_SIGNING_PUBLIC_KEY_B64,
+        &mut |u| fetch_text_https(u, &cfg.updates),
+    ) {
+        Ok(flags) => flags,
+        Err(e) => {
             let _ = fs::remove_file(&zip_path);
             return Err(e);
         }
-        manifest_signature_verified = true;
-        let manifest = parse_release_manifest(&manifest_txt)?;
-        let expected_hash = verify_manifest_for_asset(
-            &manifest,
-            &release.version,
-            PORTABLE_ARCH,
-            &asset.name,
-            asset.size,
-        )?;
-        let actual_hash = sha256_file(&zip_path)?;
-        if !constant_time_hex_eq(&actual_hash, &expected_hash) {
-            let _ = fs::remove_file(&zip_path);
-            return Err("Signed manifest SHA-256 mismatch; download rejected.".to_string());
-        }
-        sha256_verified = true;
-    } else if let Some(m_asset) = &release.manifest_asset {
-        let manifest_txt = fetch_text_https(&m_asset.download_url, &cfg.updates)?;
-        let manifest = parse_release_manifest(&manifest_txt)?;
-        let expected_hash = verify_manifest_for_asset(
-            &manifest,
-            &release.version,
-            PORTABLE_ARCH,
-            &asset.name,
-            asset.size,
-        )?;
-        let actual_hash = sha256_file(&zip_path)?;
-        if !constant_time_hex_eq(&actual_hash, &expected_hash) {
-            let _ = fs::remove_file(&zip_path);
-            return Err("Manifest SHA-256 verification failed; download rejected.".to_string());
-        }
-        sha256_verified = true;
-    } else if let Some(sum_asset) = &release.checksums_asset {
-        let sums_txt = fetch_text_https(&sum_asset.download_url, &cfg.updates)?;
-        let expected_hash = parse_sha256sums(&sums_txt, &asset.name)
-            .ok_or_else(|| format!("SHA256SUMS did not list {}", asset.name))?;
-        let actual_hash = sha256_file(&zip_path)?;
-        if !constant_time_hex_eq(&actual_hash, &expected_hash) {
-            let _ = fs::remove_file(&zip_path);
-            return Err("SHA-256 checksum verification failed; download rejected.".to_string());
-        }
-        sha256_verified = true;
-    } else if is_official_repo(&cfg.updates) {
-        let _ = fs::remove_file(&zip_path);
-        return Err(
-            "Official release is missing SHA256SUMS.txt / release-manifest.toml; unverified package rejected."
-                .to_string(),
-        );
-    }
+    };
 
     if cfg.backup.auto_backup_before_update || cfg.updates.auto_backup_before_update {
         let _ = create_auto_backup(cfg, &format!("pre-update-v{}", release.version));
@@ -1151,6 +1294,271 @@ mod tests {
         )
         .unwrap();
         assert!(hist.contains("RolledBack"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn encode_base64_for_test(input: &[u8]) -> String {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+        for chunk in input.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+            let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((n >> 18) & 63) as usize] as char);
+            out.push(TABLE[((n >> 12) & 63) as usize] as char);
+            if chunk.len() > 1 {
+                out.push(TABLE[((n >> 6) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+            if chunk.len() > 2 {
+                out.push(TABLE[(n & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn redirect_validator_blocks_untrusted_hosts_downgrades_and_protocol_relative_urls() {
+        let cfg = UpdateConfig::default();
+        assert!(!is_allowed_update_url(
+            "https://github.com@evil.example.com/a.zip",
+            &cfg
+        ));
+        assert!(!is_allowed_update_url(
+            "https://github.com:8443/a.zip",
+            &cfg
+        ));
+
+        assert_eq!(
+            resolve_and_validate_redirect(
+                "https://github.com/leqsiii/GlassShell/releases/download/v1.0.1/a.zip",
+                "https://objects.githubusercontent.com/github-production-release-asset/a.zip",
+                &cfg
+            )
+            .unwrap(),
+            "https://objects.githubusercontent.com/github-production-release-asset/a.zip"
+        );
+        assert_eq!(
+            resolve_and_validate_redirect(
+                "https://github.com/leqsiii/GlassShell/releases/download/v1.0.1/a.zip",
+                "/leqsiii/GlassShell/releases/download/v1.0.1/b.zip",
+                &cfg
+            )
+            .unwrap(),
+            "https://github.com/leqsiii/GlassShell/releases/download/v1.0.1/b.zip"
+        );
+
+        assert!(resolve_and_validate_redirect(
+            "https://github.com/a.zip",
+            "https://evil.example.com/a.zip",
+            &cfg
+        )
+        .is_err());
+        assert!(resolve_and_validate_redirect(
+            "https://github.com/a.zip",
+            "http://objects.githubusercontent.com/a.zip",
+            &cfg
+        )
+        .is_err());
+        assert!(resolve_and_validate_redirect(
+            "https://github.com/a.zip",
+            "//evil.example.com/a.zip",
+            &cfg
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn extract_zip_rejects_zip_slip_before_extraction() {
+        let root = std::env::temp_dir().join(format!("glass_zipslip_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dest = root.join("dest");
+        fs::create_dir_all(&dest).unwrap();
+        let zip_path = root.join("malicious.zip");
+        let escaped = root.join("zip_slip_escape.txt");
+
+        // Build a raw Store ZIP with "../zip_slip_escape.txt"
+        let name = b"../zip_slip_escape.txt";
+        let data = b"PWNED";
+        let crc = glass_core::zip_store::crc32(data);
+        let size = data.len() as u32;
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+        raw.extend_from_slice(&20u16.to_le_bytes());
+        raw.extend_from_slice(&0x0800u16.to_le_bytes());
+        raw.extend_from_slice(&0u16.to_le_bytes());
+        raw.extend_from_slice(&0u16.to_le_bytes());
+        raw.extend_from_slice(&0u16.to_le_bytes());
+        raw.extend_from_slice(&crc.to_le_bytes());
+        raw.extend_from_slice(&size.to_le_bytes());
+        raw.extend_from_slice(&size.to_le_bytes());
+        raw.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        raw.extend_from_slice(&0u16.to_le_bytes());
+        raw.extend_from_slice(name);
+        raw.extend_from_slice(data);
+        let cd_offset = raw.len() as u32;
+        let mut cd = Vec::new();
+        cd.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+        cd.extend_from_slice(&20u16.to_le_bytes());
+        cd.extend_from_slice(&20u16.to_le_bytes());
+        cd.extend_from_slice(&0x0800u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&crc.to_le_bytes());
+        cd.extend_from_slice(&size.to_le_bytes());
+        cd.extend_from_slice(&size.to_le_bytes());
+        cd.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u32.to_le_bytes());
+        cd.extend_from_slice(&0u32.to_le_bytes());
+        cd.extend_from_slice(name);
+        let cd_size = cd.len() as u32;
+        raw.extend_from_slice(&cd);
+        raw.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+        raw.extend_from_slice(&0u16.to_le_bytes());
+        raw.extend_from_slice(&0u16.to_le_bytes());
+        raw.extend_from_slice(&1u16.to_le_bytes());
+        raw.extend_from_slice(&1u16.to_le_bytes());
+        raw.extend_from_slice(&cd_size.to_le_bytes());
+        raw.extend_from_slice(&cd_offset.to_le_bytes());
+        raw.extend_from_slice(&0u16.to_le_bytes());
+        fs::write(&zip_path, &raw).unwrap();
+
+        assert!(extract_zip_to_dir(&zip_path, &dest).is_err());
+        assert!(
+            !escaped.exists(),
+            "Zip Slip file must never be created outside dest_dir"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn strict_ecdsa_verification_enforces_signature_without_bypass() {
+        let root = std::env::temp_dir().join(format!("glass_ecdsa_strict_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let zip_name = "GlassShell-v1.0.1-Windows-x64-Portable.zip";
+        let zip_path = root.join(zip_name);
+        let zip_bytes = b"SIGNED_PACKAGE_BYTES";
+        fs::write(&zip_path, zip_bytes).unwrap();
+        let zip_sha = sha256_bytes(zip_bytes).unwrap();
+
+        let manifest_txt = format!(
+            "schema_version = 1\napp_name = \"GlassShell\"\nversion = \"1.0.1\"\ntag = \"v1.0.1\"\nprerelease = false\n\n[[assets]]\nname = \"{zip_name}\"\narchitecture = \"Windows-x64\"\nsize = {}\nsha256 = \"{zip_sha}\"\n",
+            zip_bytes.len()
+        );
+        let (pub_blob, sig_bytes) = sign_ecdsa_p256_for_test(manifest_txt.as_bytes());
+        let pub_b64 = encode_base64_for_test(&pub_blob);
+        let sig_b64 = encode_base64_for_test(&sig_bytes);
+
+        let asset = ReleaseAsset {
+            name: zip_name.to_string(),
+            size: zip_bytes.len() as u64,
+            download_url: "https://github.com/leqsiii/GlassShell/releases/download/v1.0.1/pkg.zip"
+                .to_string(),
+        };
+        let manifest_asset = ReleaseAsset {
+            name: "release-manifest.toml".to_string(),
+            size: manifest_txt.len() as u64,
+            download_url: "https://github.com/leqsiii/GlassShell/releases/download/v1.0.1/release-manifest.toml"
+                .to_string(),
+        };
+        let sig_asset = ReleaseAsset {
+            name: "release-manifest.sig".to_string(),
+            size: sig_b64.len() as u64,
+            download_url: "https://github.com/leqsiii/GlassShell/releases/download/v1.0.1/release-manifest.sig"
+                .to_string(),
+        };
+        let sums_asset = ReleaseAsset {
+            name: "SHA256SUMS.txt".to_string(),
+            size: 128,
+            download_url: "https://github.com/leqsiii/GlassShell/releases/download/v1.0.1/SHA256SUMS.txt"
+                .to_string(),
+        };
+
+        let cfg = UpdateConfig {
+            custom_update_source_enabled: true,
+            ..Default::default()
+        };
+
+        // 1) Missing signature must fail even when checksums & custom source are enabled
+        let release_no_sig = ReleaseInfo {
+            tag_name: "v1.0.1".to_string(),
+            version: glass_core::semver::SemVer::parse("1.0.1").unwrap(),
+            title: "v1.0.1".to_string(),
+            published_at: String::new(),
+            notes: String::new(),
+            html_url: String::new(),
+            prerelease: false,
+            draft: false,
+            portable_asset: Some(asset.clone()),
+            checksums_asset: Some(sums_asset.clone()),
+            manifest_asset: Some(manifest_asset.clone()),
+            manifest_sig_asset: None,
+        };
+        assert!(verify_staged_package_integrity(
+            &zip_path,
+            &release_no_sig,
+            &asset,
+            &cfg,
+            &pub_b64,
+            &mut |_| Ok(manifest_txt.clone()),
+        )
+        .is_err());
+
+        // 2) Tampered signature must fail
+        let release_full = ReleaseInfo {
+            manifest_sig_asset: Some(sig_asset.clone()),
+            ..release_no_sig
+        };
+        let mut bad_sig = sig_bytes.clone();
+        bad_sig[0] ^= 0xFF;
+        let bad_sig_b64 = encode_base64_for_test(&bad_sig);
+        assert!(verify_staged_package_integrity(
+            &zip_path,
+            &release_full,
+            &asset,
+            &cfg,
+            &pub_b64,
+            &mut |u| {
+                if u.ends_with(".sig") {
+                    Ok(bad_sig_b64.clone())
+                } else {
+                    Ok(manifest_txt.clone())
+                }
+            },
+        )
+        .is_err());
+
+        // 3) Valid signature + matching SHA-256 succeeds
+        let res = verify_staged_package_integrity(
+            &zip_path,
+            &release_full,
+            &asset,
+            &cfg,
+            &pub_b64,
+            &mut |u| {
+                if u.ends_with(".sig") {
+                    Ok(sig_b64.clone())
+                } else {
+                    Ok(manifest_txt.clone())
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(res, (true, true));
 
         let _ = fs::remove_dir_all(&root);
     }

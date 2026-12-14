@@ -7,7 +7,7 @@ use crate::paths;
 use crate::semver::SemVer;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +89,34 @@ pub fn releases_api_url(cfg: &UpdateConfig) -> String {
     )
 }
 
+pub fn validate_asset_filename(name: &str) -> Result<&str, String> {
+    if name.is_empty()
+        || name.len() > 255
+        || name.trim() != name
+        || name == "."
+        || name == ".."
+        || name.ends_with('.')
+        || name.ends_with(' ')
+        || name.contains('\0')
+        || name.chars().any(|c| {
+            c.is_control()
+                || matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
+        })
+        || crate::zip_store::is_windows_reserved_device_name(name)
+    {
+        return Err(format!("Unsafe remote asset filename rejected: {name}"));
+    }
+    let mut comps = Path::new(name).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) => Ok(name),
+        _ => Err(format!("Unsafe remote asset filename rejected: {name}")),
+    }
+}
+
+pub fn is_safe_asset_filename(name: &str) -> bool {
+    validate_asset_filename(name).is_ok()
+}
+
 pub fn parse_github_releases_json(json_str: &str) -> Result<Vec<ReleaseInfo>, String> {
     let val = parse_json(json_str)?;
     let arr = val
@@ -139,6 +167,9 @@ pub fn parse_github_releases_json(json_str: &str) -> Result<Vec<ReleaseInfo>, St
                 let Some(name) = a.get("name").and_then(|v| v.as_str()) else {
                     continue;
                 };
+                if !is_safe_asset_filename(name) {
+                    continue;
+                }
                 let Some(url) = a.get("browser_download_url").and_then(|v| v.as_str()) else {
                     continue;
                 };
@@ -332,7 +363,7 @@ pub fn verify_manifest_for_asset(
             entry.architecture
         ));
     }
-    if actual_size > 0 && entry.size != actual_size {
+    if actual_size == 0 || entry.size != actual_size {
         return Err(format!(
             "Release manifest size mismatch for {asset_name}: expected {}, got {actual_size}",
             entry.size
@@ -559,5 +590,49 @@ sha256 = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF"
         assert!(decode_base64_strict("").is_err());
         assert!(decode_base64_strict("!!!").is_err());
         assert!(decode_base64_strict("aG=s").is_err());
+    }
+
+    #[test]
+    fn asset_filename_validator_rejects_traversal_slashes_nul_and_reserved_names() {
+        assert!(validate_asset_filename("GlassShell-v1.0.1-Windows-x64-Portable.zip").is_ok());
+        assert!(validate_asset_filename("SHA256SUMS.txt").is_ok());
+
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../evil.zip",
+            "sub/evil.zip",
+            r"sub\evil.zip",
+            "C:evil.zip",
+            "evil.zip:stream",
+            "evil\0.zip",
+            "CON.zip",
+            "NUL",
+            "aux.txt",
+            "LPT1.zip",
+            "trailing.",
+            " leading.zip",
+        ] {
+            assert!(
+                validate_asset_filename(bad).is_err(),
+                "expected '{bad}' to be rejected"
+            );
+        }
+
+        let json = r#"[
+          {
+            "tag_name": "v1.1.0",
+            "prerelease": false,
+            "draft": false,
+            "assets": [
+              {"name": "../evil-Windows-x64-Portable.zip", "size": 100, "browser_download_url": "https://github.com/leqsiii/GlassShell/releases/download/v1.1.0/evil.zip"},
+              {"name": "CON.zip", "size": 100, "browser_download_url": "https://github.com/leqsiii/GlassShell/releases/download/v1.1.0/con.zip"}
+            ]
+          }
+        ]"#;
+        let parsed = parse_github_releases_json(json).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert!(parsed[0].portable_asset.is_none());
     }
 }

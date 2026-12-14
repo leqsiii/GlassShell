@@ -160,15 +160,28 @@ impl<'a> Parser<'a> {
                         b'u' => {
                             let code = self.parse_hex4()?;
                             if (0xD800..=0xDBFF).contains(&code) {
-                                if self.bytes[self.pos..].starts_with(b"\\u") {
-                                    self.pos += 2;
-                                    let low = self.parse_hex4()?;
-                                    let combined =
-                                        0x10000 + (((code as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
-                                    if let Some(ch) = char::from_u32(combined) {
-                                        out.push(ch);
-                                    }
+                                if !self.bytes[self.pos..].starts_with(b"\\u") {
+                                    return Err(
+                                        "Unpaired UTF-16 high surrogate in JSON string".to_string()
+                                    );
                                 }
+                                self.pos += 2;
+                                let low = self.parse_hex4()?;
+                                if !(0xDC00..=0xDFFF).contains(&low) {
+                                    return Err(format!(
+                                        "Invalid UTF-16 low surrogate 0x{low:04X} following high surrogate"
+                                    ));
+                                }
+                                let combined = 0x10000
+                                    + (((code as u32 - 0xD800) << 10) | (low as u32 - 0xDC00));
+                                let ch = char::from_u32(combined).ok_or_else(|| {
+                                    "Invalid combined Unicode scalar value".to_string()
+                                })?;
+                                out.push(ch);
+                            } else if (0xDC00..=0xDFFF).contains(&code) {
+                                return Err(format!(
+                                    "Unpaired UTF-16 low surrogate 0x{code:04X} in JSON string"
+                                ));
                             } else if let Some(ch) = char::from_u32(code as u32) {
                                 out.push(ch);
                             }
@@ -242,6 +255,9 @@ impl<'a> Parser<'a> {
         let n = s
             .parse::<f64>()
             .map_err(|e| format!("Invalid number '{s}': {e}"))?;
+        if !n.is_finite() {
+            return Err(format!("JSON number overflow (non-finite): '{s}'"));
+        }
         Ok(JsonValue::Number(n))
     }
 
@@ -435,5 +451,20 @@ mod tests {
         assert_eq!(arr[0].get("prerelease").and_then(|v| v.as_bool()), Some(false));
         let assets = arr[0].get("assets").unwrap().as_array().unwrap();
         assert_eq!(assets[0].get("size").and_then(|v| v.as_u64()), Some(2500000));
+    }
+
+    #[test]
+    fn json_surrogate_validation_decodes_valid_and_rejects_broken_pairs() {
+        let ok = parse_json(r#""\uD83D\uDE00""#).unwrap();
+        assert_eq!(ok.as_str(), Some("😀"));
+
+        // Low surrogate < 0xDC00 (previously underflowed and panicked)
+        assert!(parse_json(r#""\uD800\u0041""#).is_err());
+        // Low surrogate > 0xDFFF
+        assert!(parse_json(r#""\uD800\uE000""#).is_err());
+        // Unpaired high surrogate
+        assert!(parse_json(r#""\uD800""#).is_err());
+        // Unpaired low surrogate
+        assert!(parse_json(r#""\uDC00""#).is_err());
     }
 }

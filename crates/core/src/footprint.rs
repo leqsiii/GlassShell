@@ -48,9 +48,44 @@ pub struct InstallationManifest {
     pub entries: Vec<FootprintEntry>,
 }
 
-pub fn dir_size_bytes(path: &Path) -> u64 {
-    if path.is_file() {
-        return fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+const MAX_DIR_WALK_DEPTH: usize = 64;
+
+#[cfg(windows)]
+fn is_reparse_directory_attrs(attrs: u32) -> bool {
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
+    (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0
+}
+
+fn is_symlink_or_junction(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if is_reparse_directory_attrs(meta.file_attributes()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn dir_size_bytes_inner(path: &Path, depth: usize) -> u64 {
+    if depth > MAX_DIR_WALK_DEPTH {
+        return 0;
+    }
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if is_symlink_or_junction(&meta) {
+        return 0;
+    }
+    if meta.is_file() {
+        return meta.len();
+    }
+    if !meta.is_dir() {
+        return 0;
     }
     let Ok(rd) = fs::read_dir(path) else {
         return 0;
@@ -58,13 +93,23 @@ pub fn dir_size_bytes(path: &Path) -> u64 {
     let mut total = 0u64;
     for entry in rd.flatten() {
         let p = entry.path();
-        if p.is_file() {
-            total = total.saturating_add(entry.metadata().map(|m| m.len()).unwrap_or(0));
-        } else if p.is_dir() {
-            total = total.saturating_add(dir_size_bytes(&p));
+        let Ok(em) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if is_symlink_or_junction(&em) {
+            continue;
+        }
+        if em.is_file() {
+            total = total.saturating_add(em.len());
+        } else if em.is_dir() {
+            total = total.saturating_add(dir_size_bytes_inner(&p, depth + 1));
         }
     }
     total
+}
+
+pub fn dir_size_bytes(path: &Path) -> u64 {
+    dir_size_bytes_inner(path, 0)
 }
 
 pub fn collect_system_footprint(autostart_enabled: bool, exe_path_override: Option<&Path>) -> InstallationManifest {
@@ -217,5 +262,59 @@ mod tests {
         assert_eq!(manifest.app_name, "GlassShell");
         assert!(manifest.entries.iter().any(|e| e.name == "Data/Config"));
         assert!(manifest.entries.iter().any(|e| e.kind == FootprintKind::RegistryValue && !e.required));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dir_size_bytes_ignores_ntfs_junction_target() {
+        assert!(is_reparse_directory_attrs(0x0400 | 0x0010));
+        assert!(!is_reparse_directory_attrs(0x0010));
+        assert!(!is_reparse_directory_attrs(0x0020));
+        assert!(!is_reparse_directory_attrs(0x0400 | 0x0020));
+
+        let root = std::env::temp_dir().join(format!("glass_dir_size_junc_{}", std::process::id()));
+        let scanned = root.join("scanned");
+        let external = root.join("external");
+        let junction = scanned.join("link_to_external");
+        let _ = fs::remove_dir(&junction);
+        let _ = fs::remove_dir_all(&root);
+
+        fs::create_dir_all(&scanned).unwrap();
+        fs::create_dir_all(&external).unwrap();
+        fs::write(scanned.join("local.bin"), vec![1u8; 10]).unwrap();
+        fs::write(external.join("secret.bin"), vec![2u8; 1024]).unwrap();
+
+        assert_eq!(dir_size_bytes(&scanned), 10);
+
+        let link_created = std::process::Command::new(r"C:\Windows\System32\cmd.exe")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &junction.to_string_lossy(),
+                &external.to_string_lossy(),
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+            || std::os::windows::fs::symlink_dir(&external, &junction).is_ok();
+
+        if link_created {
+            assert_eq!(dir_size_bytes(&scanned), 10);
+            assert_eq!(dir_size_bytes(&junction), 0);
+            let _ = fs::remove_dir(&junction);
+        }
+
+        // Also verify against a built-in Windows reparse directory if visible in this environment.
+        let os_link = Path::new(r"C:\Users\All Users");
+        if let Ok(m) = fs::symlink_metadata(os_link) {
+            if is_symlink_or_junction(&m) {
+                assert_eq!(dir_size_bytes(os_link), 0);
+            }
+        }
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

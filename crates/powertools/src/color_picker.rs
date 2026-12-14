@@ -84,7 +84,7 @@ impl ColorPickerState {
 
         let tokens = &self.tokens;
         let ts = tokens.text_scale.clamp(0.8, 1.4);
-        self.surface.begin_frame();
+        let frame = self.surface.begin_frame_guard();
         unsafe {
             let Ok(bg_b) = self.surface.get_or_create_brush(tokens.popover_bg) else { return; };
             let Ok(rim_b) = self.surface.get_or_create_brush(tokens.border) else { return; };
@@ -135,11 +135,23 @@ impl ColorPickerState {
                 windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
             );
         }
-        let _ = self.surface.end_frame();
+        let _ = frame.finish(&self.surface);
     }
 }
 
 unsafe extern "system" fn cp_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        cp_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+unsafe fn cp_wnd_proc_inner(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,

@@ -4,7 +4,7 @@ use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDIBits, GetObjectW,
-    SelectObject, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
+    SelectObject, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC,
 };
 use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
 use windows::Win32::UI::Shell::{
@@ -16,6 +16,28 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, DrawIconEx, GetClassLongPtrW, GetIconInfo, SendMessageTimeoutW, DI_NORMAL,
     GCLP_HICON, HICON, ICONINFO, ICON_BIG, ICON_SMALL2, SMTO_ABORTIFHUNG, WM_GETICON,
 };
+
+struct DcGuard(HDC);
+impl Drop for DcGuard {
+    fn drop(&mut self) {
+        if !self.0.0.is_null() {
+            unsafe {
+                let _ = DeleteDC(self.0);
+            }
+        }
+    }
+}
+
+struct BitmapGuard(HBITMAP);
+impl Drop for BitmapGuard {
+    fn drop(&mut self) {
+        if !self.0.0.is_null() {
+            unsafe {
+                let _ = DeleteObject(self.0);
+            }
+        }
+    }
+}
 
 fn to_wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(Some(0)).collect()
@@ -131,8 +153,8 @@ fn hicon_to_premul_bgra(hicon: HICON, size: u32) -> Option<(u32, u32, Vec<u8>)> 
             }
         }
 
-        let hdc = CreateCompatibleDC(None);
-        if hdc.0.is_null() {
+        let hdc_guard = DcGuard(CreateCompatibleDC(None));
+        if hdc_guard.0.0.is_null() {
             return None;
         }
 
@@ -150,22 +172,22 @@ fn hicon_to_premul_bgra(hicon: HICON, size: u32) -> Option<(u32, u32, Vec<u8>)> 
         };
 
         let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
-        let Ok(hbm) = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
-            let _ = DeleteDC(hdc);
+        let Ok(hbm_raw) = CreateDIBSection(hdc_guard.0, &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+        else {
             return None;
         };
-        if hbm.0.is_null() || bits.is_null() {
-            let _ = DeleteDC(hdc);
+        let hbm_guard = BitmapGuard(hbm_raw);
+        if hbm_guard.0.0.is_null() || bits.is_null() {
             return None;
         }
 
-        let old = SelectObject(hdc, hbm);
+        let old = SelectObject(hdc_guard.0, hbm_guard.0);
         let pixel_count = (size * size) as usize;
         let byte_len = pixel_count * 4;
         std::ptr::write_bytes(bits as *mut u8, 0, byte_len);
 
         let _ = DrawIconEx(
-            hdc,
+            hdc_guard.0,
             0,
             0,
             hicon,
@@ -179,9 +201,9 @@ fn hicon_to_premul_bgra(hicon: HICON, size: u32) -> Option<(u32, u32, Vec<u8>)> 
         let mut data = vec![0u8; byte_len];
         std::ptr::copy_nonoverlapping(bits as *const u8, data.as_mut_ptr(), byte_len);
 
-        SelectObject(hdc, old);
-        let _ = DeleteObject(hbm);
-        let _ = DeleteDC(hdc);
+        SelectObject(hdc_guard.0, old);
+        drop(hbm_guard);
+        drop(hdc_guard);
 
         // Check if icon has any alpha or non-zero RGB (legacy 24-bit icons)
         let mut has_alpha = false;
@@ -241,8 +263,8 @@ fn hbitmap_to_premul_bgra(hbm: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
         let w_u = w as u32;
         let h_u = h as u32;
 
-        let hdc = CreateCompatibleDC(None);
-        if hdc.0.is_null() {
+        let hdc_guard = DcGuard(CreateCompatibleDC(None));
+        if hdc_guard.0.0.is_null() {
             return None;
         }
         let mut bmi = BITMAPINFO {
@@ -259,7 +281,7 @@ fn hbitmap_to_premul_bgra(hbm: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
         };
         let mut data = vec![0u8; (w_u * h_u * 4) as usize];
         let lines = GetDIBits(
-            hdc,
+            hdc_guard.0,
             hbm,
             0,
             h_u,
@@ -267,7 +289,7 @@ fn hbitmap_to_premul_bgra(hbm: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
             &mut bmi,
             DIB_RGB_COLORS,
         );
-        let _ = DeleteDC(hdc);
+        drop(hdc_guard);
         if lines == 0 {
             return None;
         }
@@ -353,8 +375,8 @@ unsafe fn extract_icon_from_color_and_mask(
     let h_u = h as u32;
     let byte_len = (w_u * h_u * 4) as usize;
 
-    let hdc = CreateCompatibleDC(None);
-    if hdc.0.is_null() {
+    let hdc_guard = DcGuard(CreateCompatibleDC(None));
+    if hdc_guard.0.0.is_null() {
         return None;
     }
     let mut bmi = BITMAPINFO {
@@ -371,7 +393,7 @@ unsafe fn extract_icon_from_color_and_mask(
     };
     let mut color_data = vec![0u8; byte_len];
     let lines = GetDIBits(
-        hdc,
+        hdc_guard.0,
         hbm_color,
         0,
         h_u,
@@ -380,13 +402,11 @@ unsafe fn extract_icon_from_color_and_mask(
         DIB_RGB_COLORS,
     );
     if lines == 0 {
-        let _ = DeleteDC(hdc);
         return None;
     }
 
     let has_alpha = color_data.chunks_exact(4).any(|px| px[3] != 0);
     if has_alpha {
-        let _ = DeleteDC(hdc);
         for px in color_data.chunks_exact_mut(4) {
             let a = px[3] as u32;
             px[0] = ((px[0] as u32 * a + 127) / 255) as u8;
@@ -412,7 +432,7 @@ unsafe fn extract_icon_from_color_and_mask(
         };
         let mut mask_data = vec![0u8; byte_len];
         let mask_lines = GetDIBits(
-            hdc,
+            hdc_guard.0,
             hbm_mask,
             0,
             h_u,
@@ -420,7 +440,7 @@ unsafe fn extract_icon_from_color_and_mask(
             &mut mask_bmi,
             DIB_RGB_COLORS,
         );
-        let _ = DeleteDC(hdc);
+        drop(hdc_guard);
         if mask_lines > 0 {
             let mut any_visible = false;
             for (cpx, mpx) in color_data.chunks_exact_mut(4).zip(mask_data.chunks_exact(4)) {
@@ -442,7 +462,6 @@ unsafe fn extract_icon_from_color_and_mask(
         return None;
     }
 
-    let _ = DeleteDC(hdc);
     None
 }
 

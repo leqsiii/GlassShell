@@ -487,7 +487,7 @@ impl PreviewStripState {
         };
         let ctx = &surface.d2d_ctx;
         let tokens = DesignTokens::from_theme(&self.theme);
-        surface.begin_frame();
+        let frame = surface.begin_frame_guard();
 
         unsafe {
             let Ok(rim_idle) = surface.get_or_create_brush(tokens.border) else { return; };
@@ -712,7 +712,7 @@ impl PreviewStripState {
             }
         }
 
-        let _ = surface.end_frame_immediate();
+        let _ = frame.finish_immediate(surface);
     }
 
     fn is_cursor_inside_strip(&self) -> bool {
@@ -757,10 +757,25 @@ unsafe extern "system" fn thumb_host_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    DefWindowProcW(hwnd, msg, wparam, lparam)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
 unsafe extern "system" fn overlay_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        overlay_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+unsafe fn overlay_wnd_proc_inner(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -939,37 +954,62 @@ impl DwmPreviewPopup {
                 }
             });
 
-            let thumb_hwnd = CreateWindowExW(
-                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOPMOST,
-                w!("GlassShellDwmPreviewHost"),
-                w!(""),
-                WS_POPUP,
-                0,
-                0,
-                240,
-                140,
-                HWND::default(),
-                HMENU::default(),
-                hinstance,
-                None,
-            )
-            .ok()?;
+            struct HwndGuard(HWND);
+            impl HwndGuard {
+                fn take(mut self) -> HWND {
+                    let h = self.0;
+                    self.0 = HWND::default();
+                    h
+                }
+            }
+            impl Drop for HwndGuard {
+                fn drop(&mut self) {
+                    if !self.0.0.is_null() {
+                        unsafe {
+                            let _ = DestroyWindow(self.0);
+                        }
+                    }
+                }
+            }
 
-            let overlay_hwnd = CreateWindowExW(
-                WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
-                w!("GlassShellDwmPreviewOverlay"),
-                w!(""),
-                WS_POPUP,
-                0,
-                0,
-                240,
-                140,
-                HWND::default(),
-                HMENU::default(),
-                hinstance,
-                None,
-            )
-            .ok()?;
+            let thumb_guard = HwndGuard(
+                CreateWindowExW(
+                    WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOPMOST,
+                    w!("GlassShellDwmPreviewHost"),
+                    w!(""),
+                    WS_POPUP,
+                    0,
+                    0,
+                    240,
+                    140,
+                    HWND::default(),
+                    HMENU::default(),
+                    hinstance,
+                    None,
+                )
+                .ok()?,
+            );
+
+            let overlay_guard = HwndGuard(
+                CreateWindowExW(
+                    WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                    w!("GlassShellDwmPreviewOverlay"),
+                    w!(""),
+                    WS_POPUP,
+                    0,
+                    0,
+                    240,
+                    140,
+                    HWND::default(),
+                    HMENU::default(),
+                    hinstance,
+                    None,
+                )
+                .ok()?,
+            );
+
+            let thumb_hwnd = thumb_guard.take();
+            let overlay_hwnd = overlay_guard.take();
 
             apply_backdrop_ex(thumb_hwnd, BackdropStyle::None, dark_mode, false);
             let dpi = (GetDpiForWindow(overlay_hwnd) as f32).max(96.0);
@@ -1156,7 +1196,11 @@ impl DwmPreviewPopup {
 impl Drop for DwmPreviewPopup {
     fn drop(&mut self) {
         self.hide();
-        STRIP.with(|c| *c.borrow_mut() = None);
+        STRIP.with(|c| {
+            if let Ok(mut g) = c.try_borrow_mut() {
+                *g = None;
+            }
+        });
         unsafe {
             if !self.overlay_hwnd.0.is_null() {
                 let _ = DestroyWindow(self.overlay_hwnd);

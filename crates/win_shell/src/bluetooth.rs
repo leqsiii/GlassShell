@@ -8,7 +8,9 @@ use windows::Win32::Devices::Bluetooth::{
     BLUETOOTH_SERVICE_DISABLE, BLUETOOTH_SERVICE_ENABLE,
 };
 use windows::Win32::Foundation::{ERROR_SUCCESS, FreeLibrary, HANDLE};
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::LibraryLoader::{
+    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BtDeviceType {
@@ -124,7 +126,9 @@ pub fn extract_bt_mac_from_instance_id(instance_id: &str) -> Option<String> {
 fn query_os_bluetooth_battery_map() -> HashMap<String, u8> {
     let mut map = HashMap::new();
     unsafe {
-        let Ok(hmod) = LoadLibraryW(w!("cfgmgr32.dll")) else {
+        let Ok(hmod) =
+            LoadLibraryExW(w!("cfgmgr32.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+        else {
             return map;
         };
         struct LibGuard(windows::Win32::Foundation::HMODULE);

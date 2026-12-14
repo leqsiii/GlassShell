@@ -1974,6 +1974,18 @@ unsafe extern "system" fn backdrop_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        backdrop_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+unsafe fn backdrop_wnd_proc_inner(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     match msg {
         WM_ERASEBKGND => LRESULT(1),
         WM_WINDOWPOSCHANGING => {
@@ -2004,6 +2016,18 @@ unsafe extern "system" fn backdrop_wnd_proc(
 }
 
 unsafe extern "system" fn edge_trigger_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        edge_trigger_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+unsafe fn edge_trigger_wnd_proc_inner(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -2209,6 +2233,18 @@ impl DropCallbacks for EdgeDropCallbacks {
 }
 
 unsafe extern "system" fn dock_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        dock_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+unsafe fn dock_wnd_proc_inner(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -2655,8 +2691,29 @@ impl DockController {
             let screen_w_px = GetSystemMetrics(SM_CXSCREEN);
             let screen_h_px = GetSystemMetrics(SM_CYSCREEN);
 
+            struct HwndGuard(HWND);
+            impl HwndGuard {
+                fn hwnd(&self) -> HWND {
+                    self.0
+                }
+                fn take(mut self) -> HWND {
+                    let h = self.0;
+                    self.0 = HWND::default();
+                    h
+                }
+            }
+            impl Drop for HwndGuard {
+                fn drop(&mut self) {
+                    if !self.0.0.is_null() {
+                        unsafe {
+                            let _ = DestroyWindow(self.0);
+                        }
+                    }
+                }
+            }
+
             // 3px invisible bottom-edge trigger for zero-CPU auto-hide wake-up
-            let edge_trigger_hwnd = CreateWindowExW(
+            let edge_trigger_guard = HwndGuard(CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
                 w!("GlassShellEdgeTrigger"),
                 w!(""),
@@ -2669,10 +2726,15 @@ impl DockController {
                 HMENU::default(),
                 hinstance,
                 None,
-            )?;
-            let _ = SetLayeredWindowAttributes(edge_trigger_hwnd, COLORREF(0), 1, LWA_ALPHA);
+            )?);
+            let _ = SetLayeredWindowAttributes(
+                edge_trigger_guard.hwnd(),
+                COLORREF(0),
+                1,
+                LWA_ALPHA,
+            );
 
-            let initial_backdrop_hwnd = CreateWindowExW(
+            let initial_backdrop_guard = HwndGuard(CreateWindowExW(
                 WS_EX_NOREDIRECTIONBITMAP
                     | WS_EX_TOOLWINDOW
                     | WS_EX_NOACTIVATE
@@ -2689,14 +2751,14 @@ impl DockController {
                 HMENU::default(),
                 hinstance,
                 None,
-            )?;
+            )?);
 
-            let (backdrop_hwnd, composition_blur) =
-                match RoundedBlurBackdrop::new(initial_backdrop_hwnd, 22.0) {
-                    Ok(cb) => (initial_backdrop_hwnd, Some(cb)),
+            let (backdrop_guard, composition_blur) =
+                match RoundedBlurBackdrop::new(initial_backdrop_guard.hwnd(), 22.0) {
+                    Ok(cb) => (initial_backdrop_guard, Some(cb)),
                     Err(_) => {
-                        let _ = DestroyWindow(initial_backdrop_hwnd);
-                        let fallback_hwnd = CreateWindowExW(
+                        drop(initial_backdrop_guard);
+                        let fallback_guard = HwndGuard(CreateWindowExW(
                             WS_EX_TOOLWINDOW
                                 | WS_EX_NOACTIVATE
                                 | WS_EX_TRANSPARENT
@@ -2712,9 +2774,9 @@ impl DockController {
                             HMENU::default(),
                             hinstance,
                             None,
-                        )?;
+                        )?);
                         apply_backdrop_ex(
-                            fallback_hwnd,
+                            fallback_guard.hwnd(),
                             if config.theme.blur_enabled {
                                 BackdropStyle::BlurBehind
                             } else {
@@ -2723,11 +2785,11 @@ impl DockController {
                             config.theme.dark_mode,
                             true,
                         );
-                        (fallback_hwnd, None)
+                        (fallback_guard, None)
                     }
                 };
 
-            let dock_hwnd = CreateWindowExW(
+            let dock_guard = HwndGuard(CreateWindowExW(
                 WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
                 w!("GlassShellDock"),
                 w!("GlassShell"),
@@ -2740,9 +2802,9 @@ impl DockController {
                 HMENU::default(),
                 hinstance,
                 None,
-            )?;
+            )?);
 
-            let dpi = (GetDpiForWindow(dock_hwnd) as f32).max(96.0);
+            let dpi = (GetDpiForWindow(dock_guard.hwnd()) as f32).max(96.0);
             let hide_tb = config.dock.hide_windows_taskbar;
             let dark = config.theme.dark_mode;
             let taskbar_guard = TaskbarGuard::new(hide_tb);
@@ -2758,12 +2820,15 @@ impl DockController {
             let preview = DwmPreviewPopup::new_themed(&config.dock, &config.theme);
             let _dark = dark;
             let surface = GfxSurface::new_with_options(
-                dock_hwnd,
+                dock_guard.hwnd(),
                 600,
                 80,
                 dpi,
                 config.performance.hardware_acceleration,
             )?;
+            let edge_trigger_hwnd = edge_trigger_guard.take();
+            let backdrop_hwnd = backdrop_guard.take();
+            let dock_hwnd = dock_guard.take();
             let model = DockModel::new(config);
             let renderer = DockRenderer::new();
 
@@ -2926,7 +2991,12 @@ impl Drop for DockController {
     fn drop(&mut self) {
         remove_tray_icon(self.hwnd);
         let active_backdrop = HOST
-            .with(|c| c.borrow_mut().take().map(|h| h.backdrop_hwnd))
+            .with(|c| {
+                c.try_borrow_mut()
+                    .ok()
+                    .and_then(|mut g| g.take())
+                    .map(|h| h.backdrop_hwnd)
+            })
             .unwrap_or(self.backdrop_hwnd);
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_AUTOHIDE_ID);

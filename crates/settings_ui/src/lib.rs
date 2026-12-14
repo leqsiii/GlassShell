@@ -98,6 +98,41 @@ struct ScopedApplyCb {
     call: unsafe fn(*mut (), &AppConfig, &ConfigChangeSet),
 }
 
+impl ScopedApplyCb {
+    /// Invokes the callback stored in `slot` while temporarily taking ownership out of `slot`
+    /// so any re-entrant invocation on this thread observes `None` and cannot create an
+    /// aliasing `&mut F` (preventing mutable aliasing UB).
+    fn invoke_guarded(
+        slot: &RefCell<Option<ScopedApplyCb>>,
+        cfg: &AppConfig,
+        diff: &ConfigChangeSet,
+    ) -> bool {
+        let Some(cb) = slot.try_borrow_mut().ok().and_then(|mut g| g.take()) else {
+            return false;
+        };
+        struct Restore<'a> {
+            slot: &'a RefCell<Option<ScopedApplyCb>>,
+            cb: Option<ScopedApplyCb>,
+        }
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                if let Some(cb) = self.cb.take() {
+                    if let Ok(mut g) = self.slot.try_borrow_mut() {
+                        *g = Some(cb);
+                    }
+                }
+            }
+        }
+        let restore = Restore { slot, cb: Some(cb) };
+        if let Some(cb_ref) = restore.cb.as_ref() {
+            // SAFETY: `cb` has been exclusively removed from `slot` for the duration of this call;
+            // no re-entrant caller on this thread can obtain `&mut F` until `restore` drops.
+            unsafe { (cb_ref.call)(cb_ref.data, cfg, diff) };
+        }
+        true
+    }
+}
+
 unsafe fn call_scoped_apply_cb<F: FnMut(&AppConfig, &ConfigChangeSet)>(
     data: *mut (),
     cfg: &AppConfig,
@@ -118,14 +153,9 @@ fn notify_apply_cb(cfg: &AppConfig, diff: &ConfigChangeSet) {
     if !diff.any() {
         return;
     }
-    let cb_opt = APPLY_CB.with(|cell| {
-        cell.try_borrow()
-            .ok()
-            .and_then(|g| g.as_ref().map(|cb| (cb.data, cb.call)))
+    APPLY_CB.with(|cell| {
+        let _ = ScopedApplyCb::invoke_guarded(cell, cfg, diff);
     });
-    if let Some((data, call)) = cb_opt {
-        unsafe { call(data, cfg, diff) };
-    }
 }
 
 enum DeferredAction {
@@ -494,7 +524,7 @@ impl SettingsState {
         };
         let sep_x = if rtl { side_x0 } else { side_x1 };
 
-        self.surface.begin_frame();
+        let frame = self.surface.begin_frame_guard();
         let jump_target_y = unsafe {
             let ctx = &self.surface.d2d_ctx;
             let Ok(bg_b) = self.surface.get_or_create_brush(tokens.bg_primary) else {
@@ -1408,7 +1438,7 @@ impl SettingsState {
         };
 
         self.rebuild_focus_targets();
-        let _ = self.surface.end_frame();
+        let _ = frame.finish(&self.surface);
         jump_target_y
     }
 
@@ -2362,6 +2392,18 @@ unsafe extern "system" fn settings_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        settings_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+unsafe fn settings_wnd_proc_inner(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     match msg {
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
@@ -3039,7 +3081,11 @@ where
     struct Guard;
     impl Drop for Guard {
         fn drop(&mut self) {
-            APPLY_CB.with(|cell| *cell.borrow_mut() = None);
+            APPLY_CB.with(|cell| {
+                if let Ok(mut g) = cell.try_borrow_mut() {
+                    *g = None;
+                }
+            });
             SET_OPEN.store(false, Ordering::SeqCst);
         }
     }
@@ -3491,5 +3537,40 @@ mod tests {
         unsafe {
             let _ = DestroyWindow(hwnd);
         }
+    }
+
+    #[test]
+    fn scoped_apply_cb_blocks_reentrant_invocation_without_aliasing() {
+        let slot: RefCell<Option<ScopedApplyCb>> = RefCell::new(None);
+        let mut call_count = 0usize;
+        let mut reentrant_result = Some(true);
+
+        let mut cb = |cfg: &AppConfig, diff: &ConfigChangeSet| {
+            call_count += 1;
+            if call_count == 1 {
+                // Attempt re-entrant invocation on the exact same slot from inside `&mut F`.
+                reentrant_result = Some(ScopedApplyCb::invoke_guarded(&slot, cfg, diff));
+            }
+        };
+
+        fn make_scoped_cb<F: FnMut(&AppConfig, &ConfigChangeSet)>(f: &mut F) -> ScopedApplyCb {
+            ScopedApplyCb {
+                data: (f as *mut F).cast(),
+                call: call_scoped_apply_cb::<F>,
+            }
+        }
+        *slot.borrow_mut() = Some(make_scoped_cb(&mut cb));
+
+        let cfg = AppConfig::default();
+        let diff = ConfigChangeSet::default();
+        assert!(ScopedApplyCb::invoke_guarded(&slot, &cfg, &diff));
+        assert_eq!(reentrant_result, Some(false));
+        assert_eq!(call_count, 1);
+
+        // Slot must be cleanly restored after the first call finishes.
+        assert!(ScopedApplyCb::invoke_guarded(&slot, &cfg, &diff));
+        assert_eq!(call_count, 2);
+
+        *slot.borrow_mut() = None;
     }
 }

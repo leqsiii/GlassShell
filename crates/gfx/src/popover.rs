@@ -58,30 +58,33 @@ unsafe extern "system" fn outside_click_mouse_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if code >= 0 {
-        let msg = wparam.0 as u32;
-        if msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN {
-            let raw = TRANSIENT_HOOK_HWND.load(Ordering::SeqCst);
-            if raw != 0 && lparam.0 != 0 {
-                let hwnd = HWND(raw as *mut _);
-                if IsWindow(hwnd).as_bool() && GetCapture() != hwnd {
-                    let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
-                    let mut rect = RECT::default();
-                    if GetWindowRect(hwnd, &mut rect).is_ok() {
-                        let inside = info.pt.x >= rect.left
-                            && info.pt.x <= rect.right
-                            && info.pt.y >= rect.top
-                            && info.pt.y <= rect.bottom;
-                        if !inside {
-                            LAST_OUTSIDE_DISMISS_MS.store(now_epoch_ms(), Ordering::SeqCst);
-                            let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        if code >= 0 {
+            let msg = wparam.0 as u32;
+            if msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN {
+                let raw = TRANSIENT_HOOK_HWND.load(Ordering::SeqCst);
+                if raw != 0 && lparam.0 != 0 {
+                    let hwnd = HWND(raw as *mut _);
+                    if IsWindow(hwnd).as_bool() && GetCapture() != hwnd {
+                        let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+                        let mut rect = RECT::default();
+                        if GetWindowRect(hwnd, &mut rect).is_ok() {
+                            let inside = info.pt.x >= rect.left
+                                && info.pt.x <= rect.right
+                                && info.pt.y >= rect.top
+                                && info.pt.y <= rect.bottom;
+                            if !inside {
+                                LAST_OUTSIDE_DISMISS_MS.store(now_epoch_ms(), Ordering::SeqCst);
+                                let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                            }
                         }
                     }
                 }
             }
         }
-    }
-    CallNextHookEx(HHOOK::default(), code, wparam, lparam)
+        CallNextHookEx(HHOOK::default(), code, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| CallNextHookEx(HHOOK::default(), code, wparam, lparam))
 }
 
 /// Reliably brings a popup/modal window (Launchpad, Spotlight, Settings, Flyouts) to foreground
@@ -431,7 +434,7 @@ impl PopoverState {
             bottom,
         };
 
-        self.surface.begin_frame();
+        let frame = self.surface.begin_frame_guard();
         unsafe {
             let t = &self.tokens;
             let pop_rad = t.radii.popover;
@@ -640,11 +643,23 @@ impl PopoverState {
                 }
             }
         }
-        let _ = self.surface.end_frame_immediate();
+        let _ = frame.finish_immediate(&self.surface);
     }
 }
 
 unsafe extern "system" fn popover_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        popover_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+unsafe fn popover_wnd_proc_inner(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,

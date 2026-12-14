@@ -305,7 +305,7 @@ impl AboutState {
         };
 
         let ctx = &self.surface.d2d_ctx;
-        self.surface.begin_frame();
+        let frame = self.surface.begin_frame_guard();
         unsafe {
             ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
@@ -588,11 +588,23 @@ impl AboutState {
                 );
             }
         }
-        let _ = self.surface.end_frame();
+        let _ = frame.finish(&self.surface);
     }
 }
 
 unsafe extern "system" fn about_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        about_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+unsafe fn about_wnd_proc_inner(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,

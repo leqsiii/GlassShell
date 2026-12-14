@@ -800,9 +800,9 @@ fn forward_to_explorer(
     lparam: LPARAM,
 ) -> Option<LRESULT> {
     let explorer_hwnd_raw = HOST_SHARED.with(|c| {
-        c.borrow()
-            .as_ref()
-            .and_then(|s| s.lock().ok().map(|g| g.explorer_tray_hwnd))
+        c.try_borrow()
+            .ok()
+            .and_then(|g| g.as_ref().and_then(|s| s.lock().ok().map(|st| st.explorer_tray_hwnd)))
             .unwrap_or(0)
     });
 
@@ -812,9 +812,11 @@ fn forward_to_explorer(
             if let Some(fresh) = find_real_explorer_tray_hwnd() {
                 h = fresh;
                 HOST_SHARED.with(|c| {
-                    if let Some(s) = c.borrow().as_ref() {
-                        if let Ok(mut g) = s.lock() {
-                            g.explorer_tray_hwnd = fresh.0 as isize;
+                    if let Ok(guard) = c.try_borrow() {
+                        if let Some(s) = guard.as_ref() {
+                            if let Ok(mut g) = s.lock() {
+                                g.explorer_tray_hwnd = fresh.0 as isize;
+                            }
                         }
                     }
                 });
@@ -935,14 +937,18 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) {
 
     // Synchronously extract live HICON pixels BEFORE WM_COPYDATA returns, because
     // the calling application is allowed to DestroyIcon(hIcon) immediately afterward!
-    let live_icon_pixels = if (pkt.flags & NIF_ICON.0) != 0 && pkt.hicon != 0 {
+    let mut live_icon_pixels = if (pkt.flags & NIF_ICON.0) != 0 && pkt.hicon != 0 {
         extract_icon_from_hicon(pkt.hicon, 32).map(Arc::new)
     } else {
         None
     };
 
-    HOST_SHARED.with(|c| {
-        let Some(shared) = c.borrow().clone() else { return };
+    let shared_opt = HOST_SHARED.with(|c| c.try_borrow().ok().and_then(|g| g.clone()));
+    let Some(shared) = shared_opt else {
+        return;
+    };
+
+    let needs_new_insert = {
         let Ok(mut g) = shared.lock() else { return };
 
         match pkt.message {
@@ -952,13 +958,15 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) {
                     g.icon_rects.remove(&removed.key);
                     g.notify_ui();
                 }
+                false
             }
             m if m == NIM_SETVERSION.0 => {
                 if let Some(pos) = g.find_icon_index(key, guid_opt) {
                     g.icons[pos].version = pkt.version;
                 }
+                false
             }
-            m if m == NIM_SETFOCUS.0 => {}
+            m if m == NIM_SETFOCUS.0 => false,
             m if m == NIM_ADD.0 || m == NIM_MODIFY.0 => {
                 if pkt.hwnd == 0 {
                     return;
@@ -986,7 +994,8 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) {
                     if let Some(gd) = guid_opt {
                         if icon.guid != Some(gd) {
                             icon.guid = Some(gd);
-                            icon.stable_id = build_stable_id(icon.guid, &icon.exe_path, icon.key.uid);
+                            icon.stable_id =
+                                build_stable_id(icon.guid, &icon.exe_path, icon.key.uid);
                             changed = true;
                         }
                     }
@@ -1005,7 +1014,7 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) {
                             changed = true;
                         }
                     }
-                    if let Some(px) = live_icon_pixels {
+                    if let Some(px) = live_icon_pixels.take() {
                         icon.icon_rgba = Some(px);
                         if let Some(rev) = bumped_rev {
                             icon.icon_revision = rev;
@@ -1021,57 +1030,95 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) {
                     if changed {
                         g.notify_ui();
                     }
+                    false
                 } else {
-                    let exe_path = exe_path_for_pid(pid).unwrap_or_default();
-                    let tooltip = if (pkt.flags & NIF_TIP.0) != 0 {
-                        pkt.tooltip
-                    } else {
-                        String::new()
-                    };
-                    if is_filtered_system_tray_icon(guid_opt, &exe_path, &tooltip) {
-                        return;
-                    }
-                    let stable_id = build_stable_id(guid_opt, &exe_path, pkt.uid);
-                    let is_promoted = g.resolve_promoted(&stable_id, guid_opt, &exe_path);
-                    let name = pretty_app_label(&exe_path, &tooltip);
-                    let is_hidden = (pkt.flags & NIF_STATE.0) != 0
-                        && (pkt.state_mask & NIS_HIDDEN.0) != 0
-                        && (pkt.state & NIS_HIDDEN.0) != 0;
-                    let icon_rgba = live_icon_pixels
-                        .or_else(|| extract_icon_from_path(&exe_path, 32).map(Arc::new));
-                    g.next_revision = g.next_revision.wrapping_add(1).max(1);
-                    let rev = g.next_revision;
-
-                    g.icons.push(TrayAppIcon {
-                        key,
-                        stable_id,
-                        guid: guid_opt,
-                        callback_message: if (pkt.flags & NIF_MESSAGE.0) != 0 {
-                            pkt.callback_message
-                        } else {
-                            0
-                        },
-                        version: 0,
-                        tooltip,
-                        name,
-                        exe_path,
-                        pid,
-                        is_promoted,
-                        is_hidden,
-                        icon_revision: rev,
-                        icon_rgba,
-                    });
-                    g.notify_ui();
+                    true
                 }
             }
-            _ => {}
+            _ => false,
         }
+    };
+
+    if !needs_new_insert {
+        return;
+    }
+
+    // Perform process query & STA COM icon extraction strictly OUTSIDE `shared.lock()`
+    // so re-entrant `WM_COPYDATA` pumped by COM on this thread can never self-deadlock.
+    let exe_path = exe_path_for_pid(pid).unwrap_or_default();
+    let tooltip = if (pkt.flags & NIF_TIP.0) != 0 {
+        pkt.tooltip
+    } else {
+        String::new()
+    };
+    if is_filtered_system_tray_icon(guid_opt, &exe_path, &tooltip) {
+        return;
+    }
+    let stable_id = build_stable_id(guid_opt, &exe_path, pkt.uid);
+    let name = pretty_app_label(&exe_path, &tooltip);
+    let is_hidden = (pkt.flags & NIF_STATE.0) != 0
+        && (pkt.state_mask & NIS_HIDDEN.0) != 0
+        && (pkt.state & NIS_HIDDEN.0) != 0;
+    let icon_rgba = live_icon_pixels
+        .or_else(|| extract_icon_from_path(&exe_path, 32).map(Arc::new));
+
+    let Ok(mut g) = shared.lock() else { return };
+    if let Some(pos) = g.find_icon_index(key, guid_opt) {
+        let mut changed = false;
+        let bumped_rev = if icon_rgba.is_some() {
+            g.next_revision = g.next_revision.wrapping_add(1).max(1);
+            Some(g.next_revision)
+        } else {
+            None
+        };
+        let icon = &mut g.icons[pos];
+        if !tooltip.is_empty() && icon.tooltip != tooltip {
+            icon.tooltip = tooltip;
+            icon.name = name;
+            changed = true;
+        }
+        if let Some(px) = icon_rgba {
+            icon.icon_rgba = Some(px);
+            if let Some(rev) = bumped_rev {
+                icon.icon_revision = rev;
+            }
+            changed = true;
+        }
+        if changed {
+            g.notify_ui();
+        }
+        return;
+    }
+
+    let is_promoted = g.resolve_promoted(&stable_id, guid_opt, &exe_path);
+    g.next_revision = g.next_revision.wrapping_add(1).max(1);
+    let rev = g.next_revision;
+
+    g.icons.push(TrayAppIcon {
+        key,
+        stable_id,
+        guid: guid_opt,
+        callback_message: if (pkt.flags & NIF_MESSAGE.0) != 0 {
+            pkt.callback_message
+        } else {
+            0
+        },
+        version: 0,
+        tooltip,
+        name,
+        exe_path,
+        pid,
+        is_promoted,
+        is_hidden,
+        icon_revision: rev,
+        icon_rgba,
     });
+    g.notify_ui();
 }
 
 fn handle_get_rect_packet(pkt: ParsedGetRectPacket) -> Option<LRESULT> {
     HOST_SHARED.with(|c| {
-        let shared = c.borrow().clone()?;
+        let shared = c.try_borrow().ok()?.clone()?;
         let g = shared.lock().ok()?;
         let rect = g.find_rect(pkt.hwnd, pkt.uid, pkt.guid)?;
         let width = (rect[2] - rect[0]).max(1);
@@ -1102,6 +1149,18 @@ fn ensure_host_z_order(host_hwnd: HWND) {
 }
 
 unsafe extern "system" fn tray_host_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        tray_host_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+unsafe fn tray_host_wnd_proc_inner(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -1152,9 +1211,9 @@ unsafe extern "system" fn tray_host_wnd_proc(
                 let _ = KillTimer(hwnd, wparam.0);
                 ensure_host_z_order(hwnd);
                 let wm_tc = HOST_SHARED.with(|c| {
-                    c.borrow()
-                        .as_ref()
-                        .and_then(|s| s.lock().ok().map(|g| g.wm_taskbar_created))
+                    c.try_borrow()
+                        .ok()
+                        .and_then(|g| g.as_ref().and_then(|s| s.lock().ok().map(|st| st.wm_taskbar_created)))
                         .unwrap_or(0)
                 });
                 broadcast_taskbar_created(wm_tc);
@@ -1164,7 +1223,7 @@ unsafe extern "system" fn tray_host_wnd_proc(
                 let _ = SetTimer(hwnd, TIMER_TRAY_MAINT_ID, desired, None);
                 ensure_host_z_order(hwnd);
                 HOST_SHARED.with(|c| {
-                    if let Some(shared) = c.borrow().clone() {
+                    if let Some(shared) = c.try_borrow().ok().and_then(|g| g.clone()) {
                         if let Ok(mut g) = shared.lock() {
                             let before = g.icons.len();
                             g.icons
@@ -1195,9 +1254,9 @@ unsafe extern "system" fn tray_host_wnd_proc(
         _ => {
             // If Explorer restarts and broadcasts TaskbarCreated, re-claim topmost Z-order
             let wm_tc = HOST_SHARED.with(|c| {
-                c.borrow()
-                    .as_ref()
-                    .and_then(|s| s.lock().ok().map(|g| g.wm_taskbar_created))
+                c.try_borrow()
+                    .ok()
+                    .and_then(|g| g.as_ref().and_then(|s| s.lock().ok().map(|st| st.wm_taskbar_created)))
                     .unwrap_or(0)
             });
             if wm_tc != 0 && msg == wm_tc {
@@ -1215,7 +1274,10 @@ unsafe extern "system" fn tray_notify_child_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    DefWindowProcW(hwnd, msg, wparam, lparam)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
 fn run_tray_host_thread(shared: Arc<Mutex<TraySharedState>>, host_hwnd_out: Arc<AtomicIsize>) {

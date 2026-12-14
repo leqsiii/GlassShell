@@ -473,7 +473,7 @@ impl SpotlightState {
         let tokens = &self.tokens;
         let ts = tokens.text_scale.clamp(0.8, 1.4);
         let rtl = self.lang.is_rtl();
-        self.surface.begin_frame();
+        let frame = self.surface.begin_frame_guard();
         unsafe {
             let top_c = color_with_alpha(tokens.surface_elevated, a);
             let bot_c = color_with_alpha(tokens.surface_glass, a);
@@ -733,11 +733,23 @@ impl SpotlightState {
                 }
             }
         }
-        let _ = self.surface.end_frame_immediate();
+        let _ = frame.finish_immediate(&self.surface);
     }
 }
 
 unsafe extern "system" fn spot_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        spot_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+unsafe fn spot_wnd_proc_inner(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,

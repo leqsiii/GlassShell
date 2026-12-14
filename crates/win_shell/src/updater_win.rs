@@ -272,7 +272,11 @@ pub fn resolve_and_validate_redirect(
     if loc.is_empty() || loc.chars().any(|c| c.is_control()) {
         return Err("Invalid empty or malformed redirect Location header".to_string());
     }
-    let candidate = if loc.len() >= 8 && loc[..8].eq_ignore_ascii_case("https://") {
+    let candidate = if loc
+        .get(..8)
+        .map(|p| p.eq_ignore_ascii_case("https://"))
+        .unwrap_or(false)
+    {
         loc.to_string()
     } else if loc.starts_with("//") {
         format!("https:{loc}")

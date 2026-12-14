@@ -264,7 +264,7 @@ impl MediaBanner {
             return;
         };
 
-        surface.begin_frame();
+        let frame = surface.begin_frame_guard();
         unsafe {
             let ctx = &surface.d2d_ctx;
             let t = &self.tokens;
@@ -295,7 +295,7 @@ impl MediaBanner {
             let (c1, c2) = PALETTES[(hash as usize) % PALETTES.len()];
 
             let Ok(bg_b) = surface.get_or_create_vertical_gradient(top_c, bot_c, 0.0, self.height) else {
-                let _ = surface.end_frame_immediate();
+                let _ = frame.finish_immediate(surface);
                 return;
             };
 
@@ -646,11 +646,23 @@ impl MediaBanner {
                 );
             }
         }
-        let _ = surface.end_frame_immediate();
+        let _ = frame.finish_immediate(surface);
     }
 }
 
 unsafe extern "system" fn banner_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        banner_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+unsafe fn banner_wnd_proc_inner(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,

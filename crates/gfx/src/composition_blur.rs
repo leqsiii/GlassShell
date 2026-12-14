@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::sync::Mutex;
 use windows::core::{
     implement, interface, IUnknown, IUnknown_Vtbl, Interface, Result, GUID, HRESULT, HSTRING,
     PCWSTR,
@@ -17,7 +18,7 @@ use windows::UI::Composition::{
     CompositionEffectSourceParameter, CompositionRoundedRectangleGeometry, Compositor,
     SpriteVisual,
 };
-use windows::Win32::Foundation::{BOOL, E_INVALIDARG, HWND};
+use windows::Win32::Foundation::{BOOL, E_FAIL, E_INVALIDARG, HWND};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_BORDER_MODE_HARD;
 use windows::Win32::Graphics::Direct2D::{
     CLSID_D2D1GaussianBlur, D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED,
@@ -50,7 +51,7 @@ unsafe trait IGraphicsEffectD2D1Interop: IUnknown {
 
 #[implement(IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectD2D1Interop)]
 struct GaussianBlurEffect {
-    name: RefCell<HSTRING>,
+    name: Mutex<HSTRING>,
     blur_amount: f32,
     source: CompositionEffectSourceParameter,
 }
@@ -59,7 +60,7 @@ impl GaussianBlurEffect {
     fn new(blur_amount: f32) -> Result<Self> {
         let source = CompositionEffectSourceParameter::Create(&HSTRING::from("backdrop"))?;
         Ok(Self {
-            name: RefCell::new(HSTRING::from("GlassBlur")),
+            name: Mutex::new(HSTRING::from("GlassBlur")),
             blur_amount: blur_amount.clamp(0.0, 100.0),
             source,
         })
@@ -70,23 +71,34 @@ impl IGraphicsEffectSource_Impl for GaussianBlurEffect_Impl {}
 
 impl IGraphicsEffect_Impl for GaussianBlurEffect_Impl {
     fn Name(&self) -> Result<HSTRING> {
-        Ok(self.name.borrow().clone())
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let guard = self.name.lock().unwrap_or_else(|e| e.into_inner());
+            Ok(guard.clone())
+        }))
+        .unwrap_or_else(|_| Err(windows::core::Error::from(E_FAIL)))
     }
 
     fn SetName(&self, name: &HSTRING) -> Result<()> {
-        *self.name.borrow_mut() = name.clone();
-        Ok(())
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut guard = self.name.lock().unwrap_or_else(|e| e.into_inner());
+            *guard = name.clone();
+            Ok(())
+        }))
+        .unwrap_or_else(|_| Err(windows::core::Error::from(E_FAIL)))
     }
 }
 
 #[allow(non_snake_case)]
 impl IGraphicsEffectD2D1Interop_Impl for GaussianBlurEffect_Impl {
     unsafe fn GetEffectId(&self, id: *mut GUID) -> HRESULT {
-        if id.is_null() {
-            return E_INVALIDARG;
-        }
-        *id = CLSID_D2D1GaussianBlur;
-        HRESULT(0)
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            if id.is_null() {
+                return E_INVALIDARG;
+            }
+            *id = CLSID_D2D1GaussianBlur;
+            HRESULT(0)
+        }))
+        .unwrap_or(E_FAIL)
     }
 
     unsafe fn GetNamedPropertyMapping(
@@ -95,79 +107,94 @@ impl IGraphicsEffectD2D1Interop_Impl for GaussianBlurEffect_Impl {
         index: *mut u32,
         mapping: *mut u32,
     ) -> HRESULT {
-        if name.is_null() || index.is_null() || mapping.is_null() {
-            return E_INVALIDARG;
-        }
-        let Ok(name_str) = name.to_string() else {
-            return E_INVALIDARG;
-        };
-        match name_str.as_str() {
-            "BlurAmount" => {
-                *index = 0;
-                *mapping = GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT;
-                HRESULT(0)
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            if name.is_null() || index.is_null() || mapping.is_null() {
+                return E_INVALIDARG;
             }
-            "Optimization" => {
-                *index = 1;
-                *mapping = GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT;
-                HRESULT(0)
+            let Ok(name_str) = name.to_string() else {
+                return E_INVALIDARG;
+            };
+            match name_str.as_str() {
+                "BlurAmount" => {
+                    *index = 0;
+                    *mapping = GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT;
+                    HRESULT(0)
+                }
+                "Optimization" => {
+                    *index = 1;
+                    *mapping = GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT;
+                    HRESULT(0)
+                }
+                "BorderMode" => {
+                    *index = 2;
+                    *mapping = GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT;
+                    HRESULT(0)
+                }
+                _ => E_INVALIDARG,
             }
-            "BorderMode" => {
-                *index = 2;
-                *mapping = GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT;
-                HRESULT(0)
-            }
-            _ => E_INVALIDARG,
-        }
+        }))
+        .unwrap_or(E_FAIL)
     }
 
     unsafe fn GetPropertyCount(&self, count: *mut u32) -> HRESULT {
-        if count.is_null() {
-            return E_INVALIDARG;
-        }
-        *count = 3;
-        HRESULT(0)
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            if count.is_null() {
+                return E_INVALIDARG;
+            }
+            *count = 3;
+            HRESULT(0)
+        }))
+        .unwrap_or(E_FAIL)
     }
 
     unsafe fn GetProperty(&self, index: u32, value: *mut *mut c_void) -> HRESULT {
-        if value.is_null() {
-            return E_INVALIDARG;
-        }
-        *value = std::ptr::null_mut();
-        let prop_res: Result<windows::core::IInspectable> = match index {
-            0 => PropertyValue::CreateSingle(self.blur_amount),
-            1 => PropertyValue::CreateUInt32(D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED.0 as u32),
-            2 => PropertyValue::CreateUInt32(D2D1_BORDER_MODE_HARD.0 as u32),
-            _ => return E_INVALIDARG,
-        };
-        match prop_res.and_then(|insp| insp.cast::<IPropertyValue>()) {
-            Ok(pv) => {
-                *value = pv.into_raw();
-                HRESULT(0)
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            if value.is_null() {
+                return E_INVALIDARG;
             }
-            Err(e) => e.code(),
-        }
+            *value = std::ptr::null_mut();
+            let prop_res: Result<windows::core::IInspectable> = match index {
+                0 => PropertyValue::CreateSingle(self.blur_amount),
+                1 => PropertyValue::CreateUInt32(D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED.0 as u32),
+                2 => PropertyValue::CreateUInt32(D2D1_BORDER_MODE_HARD.0 as u32),
+                _ => return E_INVALIDARG,
+            };
+            match prop_res.and_then(|insp| insp.cast::<IPropertyValue>()) {
+                Ok(pv) => {
+                    *value = pv.into_raw();
+                    HRESULT(0)
+                }
+                Err(e) => e.code(),
+            }
+        }))
+        .unwrap_or(E_FAIL)
     }
 
     unsafe fn GetSource(&self, index: u32, source: *mut *mut c_void) -> HRESULT {
-        if source.is_null() || index != 0 {
-            return E_INVALIDARG;
-        }
-        match self.source.cast::<IGraphicsEffectSource>() {
-            Ok(src) => {
-                *source = src.into_raw();
-                HRESULT(0)
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            if source.is_null() || index != 0 {
+                return E_INVALIDARG;
             }
-            Err(e) => e.code(),
-        }
+            match self.source.cast::<IGraphicsEffectSource>() {
+                Ok(src) => {
+                    *source = src.into_raw();
+                    HRESULT(0)
+                }
+                Err(e) => e.code(),
+            }
+        }))
+        .unwrap_or(E_FAIL)
     }
 
     unsafe fn GetSourceCount(&self, count: *mut u32) -> HRESULT {
-        if count.is_null() {
-            return E_INVALIDARG;
-        }
-        *count = 1;
-        HRESULT(0)
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            if count.is_null() {
+                return E_INVALIDARG;
+            }
+            *count = 1;
+            HRESULT(0)
+        }))
+        .unwrap_or(E_FAIL)
     }
 }
 
@@ -348,5 +375,8 @@ mod tests {
             assert!(!src_ptr.is_null());
             let _src = IGraphicsEffectSource::from_raw(src_ptr);
         }
+        assert_eq!(fx.Name().unwrap().to_string(), "GlassBlur");
+        fx.SetName(&HSTRING::from("UpdatedBlur")).unwrap();
+        assert_eq!(fx.Name().unwrap().to_string(), "UpdatedBlur");
     }
 }

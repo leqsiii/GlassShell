@@ -891,7 +891,7 @@ impl TopBarState {
             && self.telemetry.adaptive_rgb.is_some();
 
         self.zones.clear();
-        self.surface.begin_frame();
+        let frame = self.surface.begin_frame_guard();
 
         unsafe {
             let text_c = blend_rgba([0.96, 0.97, 1.0, 0.96], [0.06, 0.06, 0.08, 0.96], lb);
@@ -1835,7 +1835,7 @@ impl TopBarState {
             }
         }
 
-        let _ = self.surface.end_frame_immediate();
+        let _ = frame.finish_immediate(&self.surface);
         self.render_secondary_bars();
     }
 
@@ -2010,7 +2010,7 @@ impl TopBarState {
             let h = self.height_dip;
             let s = (h / 28.0).clamp(0.76, 1.75);
             sb.zones.clear();
-            sb.surface.begin_frame();
+            let frame = sb.surface.begin_frame_guard();
             unsafe {
                 let ctx = &sb.surface.d2d_ctx;
                 let sb_rtl = self.lang.is_rtl();
@@ -2023,7 +2023,7 @@ impl TopBarState {
                     sb.surface.create_font_ex(12.6 * s * sb_ts, FontWeight::SemiBold, TextAlign::Leading, sb_rtl),
                     sb.surface.create_font_ex(12.2 * s * sb_ts, FontWeight::Medium, TextAlign::Leading, sb_rtl),
                 ) else {
-                    let _ = sb.surface.end_frame_immediate();
+                    let _ = frame.finish_immediate(&sb.surface);
                     continue;
                 };
 
@@ -2214,7 +2214,7 @@ impl TopBarState {
                 }
                 let _ = muted_b;
             }
-            let _ = sb.surface.end_frame_immediate();
+            let _ = frame.finish_immediate(&sb.surface);
         }
     }
 
@@ -4619,17 +4619,32 @@ unsafe extern "system" fn topbar_backdrop_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    match msg {
-        WM_ERASEBKGND => LRESULT(1),
-        WM_PAINT => {
-            paint_transparent_backdrop(hwnd);
-            LRESULT(0)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        match msg {
+            WM_ERASEBKGND => LRESULT(1),
+            WM_PAINT => {
+                paint_transparent_backdrop(hwnd);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
-    }
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
 unsafe extern "system" fn topbar_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        topbar_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+unsafe fn topbar_wnd_proc_inner(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -5043,7 +5058,7 @@ unsafe extern "system" fn topbar_wnd_proc(
         WM_APP_SECONDARY_ACTION => {
             if let Some(act) = SecondaryZoneAction::from_usize(wparam.0) {
                 let target_ax = TOPBAR.with(|c| {
-                    let g = c.borrow();
+                    let g = c.try_borrow().ok()?;
                     let st = g.as_ref()?;
                     let found = st.zones.iter().find(|z| match (act, &z.kind) {
                         (SecondaryZoneAction::Logo, HitZoneKind::SystemLogo)
@@ -5188,6 +5203,18 @@ unsafe extern "system" fn secondary_topbar_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        secondary_topbar_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+unsafe fn secondary_topbar_wnd_proc_inner(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     match msg {
         WM_ERASEBKGND => LRESULT(1),
         WM_NCHITTEST => LRESULT(HTCLIENT as isize),
@@ -5251,7 +5278,28 @@ fn create_secondary_topbar(
         let width_px = mon.width().max(320);
         let height_px = dip_to_px(height_dip, dpi).max(20);
 
-        let backdrop_hwnd = CreateWindowExW(
+        struct HwndGuard(HWND);
+        impl HwndGuard {
+            fn hwnd(&self) -> HWND {
+                self.0
+            }
+            fn take(mut self) -> HWND {
+                let h = self.0;
+                self.0 = HWND::default();
+                h
+            }
+        }
+        impl Drop for HwndGuard {
+            fn drop(&mut self) {
+                if !self.0.0.is_null() {
+                    unsafe {
+                        let _ = DestroyWindow(self.0);
+                    }
+                }
+            }
+        }
+
+        let backdrop_guard = HwndGuard(CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOPMOST,
             w!("GlassShellTopBarBackdrop"),
             w!(""),
@@ -5264,9 +5312,9 @@ fn create_secondary_topbar(
             HMENU::default(),
             hinstance,
             None,
-        )?;
+        )?);
 
-        let bar_hwnd = CreateWindowExW(
+        let bar_guard = HwndGuard(CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
             w!("GlassShellTopBarSecondary"),
             w!("GlassShell TopBar"),
@@ -5279,7 +5327,10 @@ fn create_secondary_topbar(
             HMENU::default(),
             hinstance,
             None,
-        )?;
+        )?);
+
+        let backdrop_hwnd = backdrop_guard.hwnd();
+        let bar_hwnd = bar_guard.hwnd();
 
         apply_backdrop_ex(
             backdrop_hwnd,
@@ -5318,6 +5369,8 @@ fn create_secondary_topbar(
         };
 
         let surface = GfxSurface::new(bar_hwnd, width_px as u32, height_px as u32, dpi)?;
+        let bar_hwnd = bar_guard.take();
+        let backdrop_hwnd = backdrop_guard.take();
         Ok(SecondaryTopBar {
             hmonitor: mon.hmonitor,
             monitor_rect: mon.rect,
@@ -5390,7 +5443,28 @@ impl TopBarController {
 
             let screen_w_px = GetSystemMetrics(SM_CXSCREEN);
 
-            let backdrop_hwnd = CreateWindowExW(
+            struct HwndGuard(HWND);
+            impl HwndGuard {
+                fn hwnd(&self) -> HWND {
+                    self.0
+                }
+                fn take(mut self) -> HWND {
+                    let h = self.0;
+                    self.0 = HWND::default();
+                    h
+                }
+            }
+            impl Drop for HwndGuard {
+                fn drop(&mut self) {
+                    if !self.0.0.is_null() {
+                        unsafe {
+                            let _ = DestroyWindow(self.0);
+                        }
+                    }
+                }
+            }
+
+            let backdrop_guard = HwndGuard(CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOPMOST,
                 w!("GlassShellTopBarBackdrop"),
                 w!(""),
@@ -5403,9 +5477,9 @@ impl TopBarController {
                 HMENU::default(),
                 hinstance,
                 None,
-            )?;
+            )?);
 
-            let bar_hwnd = CreateWindowExW(
+            let bar_guard = HwndGuard(CreateWindowExW(
                 WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
                 w!("GlassShellTopBar"),
                 w!("GlassShell TopBar"),
@@ -5418,7 +5492,10 @@ impl TopBarController {
                 HMENU::default(),
                 hinstance,
                 None,
-            )?;
+            )?);
+
+            let backdrop_hwnd = backdrop_guard.hwnd();
+            let bar_hwnd = bar_guard.hwnd();
 
             let dpi = (GetDpiForWindow(bar_hwnd) as f32).max(96.0);
             let height_dip = config.topbar.height;
@@ -5446,6 +5523,8 @@ impl TopBarController {
             };
 
             let surface = GfxSurface::new(bar_hwnd, screen_w_px as u32, height_px as u32, dpi)?;
+            let bar_hwnd = bar_guard.take();
+            let backdrop_hwnd = backdrop_guard.take();
             let global_menu =
                 GlobalMenuService::start(bar_hwnd.0 as isize, WM_APP_TOPBAR_ASYNC_UPDATE);
             let tray_mirror = SystemTrayMirror::start(
@@ -5592,7 +5671,11 @@ impl Drop for TopBarController {
             let _ = KillTimer(self.hwnd, TIMER_ADAPTIVE_SETTLE2_ID);
             let _ = KillTimer(self.hwnd, TIMER_HOVER_SWITCH_ID);
         }
-        TOPBAR.with(|c| *c.borrow_mut() = None);
+        TOPBAR.with(|c| {
+            if let Ok(mut g) = c.try_borrow_mut() {
+                *g = None;
+            }
+        });
         destroy_tray_tooltip();
         destroy_media_banner();
         unsafe {

@@ -487,6 +487,32 @@ fn is_windows_gui_exe(path: &Path) -> bool {
         && u16::from_le_bytes([pe_bytes[24 + 68], pe_bytes[24 + 69]]) == 2
 }
 
+/// Parses up to 4 `(lang, code_page)` pairs from a potentially unaligned byte slice.
+fn parse_lang_code_pages(bytes: &[u8]) -> Vec<String> {
+    bytes
+        .chunks_exact(4)
+        .take(4)
+        .map(|chunk| {
+            let lang = u16::from_ne_bytes([chunk[0], chunk[1]]);
+            let code_page = u16::from_ne_bytes([chunk[2], chunk[3]]);
+            format!("{lang:04x}{code_page:04x}")
+        })
+        .collect()
+}
+
+/// Decodes a NUL-terminated UTF-16 string from a potentially unaligned byte slice.
+fn read_unaligned_utf16_bytes(bytes: &[u8]) -> String {
+    let mut units = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks_exact(2) {
+        let ch = u16::from_ne_bytes([pair[0], pair[1]]);
+        if ch == 0 {
+            break;
+        }
+        units.push(ch);
+    }
+    String::from_utf16_lossy(&units)
+}
+
 /// Reads `FileDescription` or `ProductName` from an executable's Win32 VersionInfo resource.
 fn read_exe_display_name(exe_path: &Path) -> Option<String> {
     let path_str = exe_path.to_str()?;
@@ -497,7 +523,8 @@ fn read_exe_display_name(exe_path: &Path) -> Option<String> {
         if size == 0 || size > 1024 * 1024 {
             return None;
         }
-        let mut buf = vec![0u8; size as usize];
+        // Use 8-byte aligned storage for GetFileVersionInfoW.
+        let mut buf = vec![0u64; (size as usize).div_ceil(std::mem::size_of::<u64>())];
         if GetFileVersionInfoW(
             PCWSTR(wide.as_ptr()),
             handle,
@@ -509,12 +536,8 @@ fn read_exe_display_name(exe_path: &Path) -> Option<String> {
             return None;
         }
 
-        #[repr(C)]
-        #[derive(Clone, Copy)]
-        struct LangCodePage {
-            lang: u16,
-            code_page: u16,
-        }
+        let buf_start = buf.as_ptr() as usize;
+        let buf_end = buf_start.saturating_add(size as usize);
 
         let mut trans_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
         let mut trans_len = 0u32;
@@ -530,10 +553,12 @@ fn read_exe_display_name(exe_path: &Path) -> Option<String> {
             && !trans_ptr.is_null()
             && trans_len >= 4
         {
-            let count = (trans_len as usize) / std::mem::size_of::<LangCodePage>();
-            let slice = std::slice::from_raw_parts(trans_ptr as *const LangCodePage, count);
-            for lcp in slice.iter().take(4) {
-                candidates.push(format!("{:04x}{:04x}", lcp.lang, lcp.code_page));
+            let p_addr = trans_ptr as usize;
+            if p_addr >= buf_start && p_addr < buf_end {
+                let avail = (buf_end - p_addr).min(trans_len as usize);
+                // SAFETY: `p_addr..p_addr+avail` lies strictly within `buf`.
+                let raw = std::slice::from_raw_parts(trans_ptr as *const u8, avail);
+                candidates.extend(parse_lang_code_pages(raw));
             }
         }
         candidates.push("040904b0".to_string());
@@ -554,15 +579,20 @@ fn read_exe_display_name(exe_path: &Path) -> Option<String> {
                     && !val_ptr.is_null()
                     && val_len > 1
                 {
-                    let wslice = std::slice::from_raw_parts(val_ptr as *const u16, val_len as usize);
-                    let end = wslice.iter().position(|&c| c == 0).unwrap_or(wslice.len());
-                    let s = String::from_utf16_lossy(&wslice[..end]).trim().to_string();
-                    if !s.is_empty()
-                        && !s.eq_ignore_ascii_case("TODO: <File description>")
-                        && !s.eq_ignore_ascii_case("Application")
-                        && !s.eq_ignore_ascii_case("Launcher")
-                    {
-                        return Some(s);
+                    let p_addr = val_ptr as usize;
+                    if p_addr >= buf_start && p_addr < buf_end {
+                        let byte_len = (val_len as usize).saturating_mul(2);
+                        let avail = (buf_end - p_addr).min(byte_len);
+                        // SAFETY: `p_addr..p_addr+avail` lies strictly within `buf`.
+                        let raw = std::slice::from_raw_parts(val_ptr as *const u8, avail);
+                        let s = read_unaligned_utf16_bytes(raw).trim().to_string();
+                        if !s.is_empty()
+                            && !s.eq_ignore_ascii_case("TODO: <File description>")
+                            && !s.eq_ignore_ascii_case("Application")
+                            && !s.eq_ignore_ascii_case("Launcher")
+                        {
+                            return Some(s);
+                        }
                     }
                 }
             }
@@ -1642,5 +1672,36 @@ mod tests {
             assert!(!is_windows_gui_exe(cmd));
         }
         assert!(!is_windows_gui_exe(Path::new(r"C:\NonExistent\nope.exe")));
+    }
+
+    #[test]
+    fn parses_unaligned_lang_code_pages_and_utf16_strings_safely() {
+        // Put 2 LangCodePage entries at an odd offset (unaligned).
+        let mut trans_raw = vec![0xFFu8];
+        trans_raw.extend_from_slice(&0x0409u16.to_ne_bytes());
+        trans_raw.extend_from_slice(&0x04B0u16.to_ne_bytes());
+        trans_raw.extend_from_slice(&0x0419u16.to_ne_bytes());
+        trans_raw.extend_from_slice(&0x04E3u16.to_ne_bytes());
+        trans_raw.push(0x99); // trailing partial byte
+        assert_eq!(
+            parse_lang_code_pages(&trans_raw[1..]),
+            vec!["040904b0".to_string(), "041904e3".to_string()]
+        );
+
+        // Put UTF-16 string at an odd offset (unaligned) with NUL and trailing garbage.
+        let mut utf16_raw = vec![0xEEu8];
+        for ch in "GlassShell".encode_utf16().chain(std::iter::once(0u16)) {
+            utf16_raw.extend_from_slice(&ch.to_ne_bytes());
+        }
+        utf16_raw.extend_from_slice(&[0x41, 0x00, 0xFF]);
+        assert_eq!(read_unaligned_utf16_bytes(&utf16_raw[1..]), "GlassShell");
+
+        // Non-NUL-terminated odd-length buffer must stop cleanly at slice bounds.
+        let mut no_nul = vec![0xCCu8];
+        for ch in "OK".encode_utf16() {
+            no_nul.extend_from_slice(&ch.to_ne_bytes());
+        }
+        no_nul.push(0x77);
+        assert_eq!(read_unaligned_utf16_bytes(&no_nul[1..]), "OK");
     }
 }

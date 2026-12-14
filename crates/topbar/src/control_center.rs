@@ -1866,7 +1866,7 @@ impl ControlCenterState {
         let a = self.open_spring.value.clamp(0.0, 1.0);
         let layout = self.compute_layout();
 
-        self.surface.begin_frame();
+        let frame = self.surface.begin_frame_guard();
         unsafe {
             let rtl = self.lang.is_rtl();
             let top_c = color_with_alpha(t.surface_elevated, a);
@@ -3002,11 +3002,23 @@ impl ControlCenterState {
                 None,
             );
         }
-        let _ = self.surface.end_frame_immediate();
+        let _ = frame.finish_immediate(&self.surface);
     }
 }
 
 unsafe extern "system" fn cc_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        cc_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+unsafe fn cc_wnd_proc_inner(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,

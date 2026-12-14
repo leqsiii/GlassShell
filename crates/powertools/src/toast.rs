@@ -33,20 +33,23 @@ unsafe extern "system" fn toast_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg == WM_TIMER && wparam.0 == TIMER_TOAST_HIDE {
-        let _ = KillTimer(hwnd, TIMER_TOAST_HIDE);
-        let _ = ShowWindow(hwnd, SW_HIDE);
-        TOAST.with(|cell| {
-            if let Ok(mut guard) = cell.try_borrow_mut() {
-                if let Some(st) = guard.as_mut() {
-                    st.surface = None;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        if msg == WM_TIMER && wparam.0 == TIMER_TOAST_HIDE {
+            let _ = KillTimer(hwnd, TIMER_TOAST_HIDE);
+            let _ = ShowWindow(hwnd, SW_HIDE);
+            TOAST.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        st.surface = None;
+                    }
                 }
-            }
-        });
-        glass_gfx::trim_gpu_memory();
-        return LRESULT(0);
-    }
-    DefWindowProcW(hwnd, msg, wparam, lparam)
+            });
+            glass_gfx::trim_gpu_memory();
+            return LRESULT(0);
+        }
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
 /// Shows a sleek, non-blocking HUD toast pill themed with [`DesignTokens`] (zero overhead when idle).
@@ -148,7 +151,7 @@ pub fn show_hud_toast_themed(message: &str, theme: &ThemeConfig) {
             );
             let _ = surface.resize(w_px.max(1) as u32, h_px.max(1) as u32, st.dpi);
 
-            surface.begin_frame();
+            let frame = surface.begin_frame_guard();
             draw_toast_pill(
                 surface,
                 D2D_RECT_F {
@@ -163,7 +166,7 @@ pub fn show_hud_toast_themed(message: &str, theme: &ThemeConfig) {
                 1.0,
                 false,
             );
-            let _ = surface.end_frame();
+            let _ = frame.finish(surface);
             let _ = SetTimer(st.hwnd, TIMER_TOAST_HIDE, 1300, None);
         });
     }

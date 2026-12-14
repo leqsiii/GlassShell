@@ -151,6 +151,16 @@ unsafe fn is_trackable_app_window_base(hwnd: HWND, my_pid: u32) -> bool {
 }
 
 unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        enum_windows_proc_inner(hwnd, lparam)
+    }))
+    .unwrap_or(BOOL(0))
+}
+
+unsafe fn enum_windows_proc_inner(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    if lparam.0 == 0 {
+        return BOOL(0);
+    }
     let ctx = &mut *(lparam.0 as *mut EnumContext);
     if !is_trackable_app_window_base(hwnd, ctx.my_pid) {
         return BOOL(1);
@@ -392,6 +402,16 @@ struct BoundsCheckCtx {
 }
 
 unsafe extern "system" fn bounds_check_enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        bounds_check_enum_proc_inner(hwnd, lparam)
+    }))
+    .unwrap_or(BOOL(0))
+}
+
+unsafe fn bounds_check_enum_proc_inner(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    if lparam.0 == 0 {
+        return BOOL(0);
+    }
     let ctx = &mut *(lparam.0 as *mut BoundsCheckCtx);
     if !is_trackable_app_window_base(hwnd, ctx.my_pid) {
         return BOOL(1);
@@ -704,6 +724,16 @@ struct ForceMinEnumCtx {
 }
 
 unsafe extern "system" fn force_min_enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        force_min_enum_proc_inner(hwnd, lparam)
+    }))
+    .unwrap_or(BOOL(0))
+}
+
+unsafe fn force_min_enum_proc_inner(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    if lparam.0 == 0 {
+        return BOOL(0);
+    }
     let ctx = &mut *(lparam.0 as *mut ForceMinEnumCtx);
     if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
         return BOOL(1);

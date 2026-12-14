@@ -1374,7 +1374,7 @@ impl FlyoutState {
         let tokens = &self.tokens;
         let dark = tokens.dark;
         let a = self.open_spring.value.clamp(0.0, 1.0);
-        self.surface.begin_frame();
+        let frame = self.surface.begin_frame_guard();
         unsafe {
             let (top_c, bot_c) = (
                 color_with_alpha(tokens.surface_elevated, a),
@@ -4154,7 +4154,7 @@ impl FlyoutState {
                 }
             }
         }
-        let _ = self.surface.end_frame();
+        let _ = frame.finish(&self.surface);
     }
 
     fn handle_click(&mut self, x: f32, y: f32) {
@@ -5357,6 +5357,18 @@ fn spawn_display_refresh(hwnd: HWND) {
 }
 
 unsafe extern "system" fn flyout_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        flyout_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+unsafe fn flyout_wnd_proc_inner(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,

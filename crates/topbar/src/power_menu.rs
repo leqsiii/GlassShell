@@ -298,7 +298,7 @@ impl PowerMenuState {
         let ts = t.text_scale.clamp(0.85, 1.35);
         let rtl = self.lang.is_rtl();
 
-        self.surface.begin_frame();
+        let frame = self.surface.begin_frame_guard();
         unsafe {
             ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             let xf = Matrix3x2::translation(-cx_all, -cy_all)
@@ -324,7 +324,7 @@ impl PowerMenuState {
 
             let Ok(bg_b) = self.surface.get_or_create_vertical_gradient(top_c, bot_c, 0.0, self.h_dip) else {
                 ctx.SetTransform(&Matrix3x2::identity());
-                let _ = self.surface.end_frame_immediate();
+                let _ = frame.finish_immediate(&self.surface);
                 return;
             };
             let Ok(border_b) = self.surface.get_or_create_brush(border_c) else { return; };
@@ -558,11 +558,23 @@ impl PowerMenuState {
 
             ctx.SetTransform(&Matrix3x2::identity());
         }
-        let _ = self.surface.end_frame_immediate();
+        let _ = frame.finish_immediate(&self.surface);
     }
 }
 
 unsafe extern "system" fn power_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        power_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+unsafe fn power_wnd_proc_inner(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,

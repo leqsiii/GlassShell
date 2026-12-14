@@ -254,9 +254,9 @@ fn short_day_label(iso_date: &str, idx: usize, lang: UiLang) -> String {
             _ => "Today".into(),
         };
     }
-    if iso_date.len() >= 10 {
+    if let (Some(day), Some(month)) = (iso_date.get(8..10), iso_date.get(5..7)) {
         // Format DD.MM compactly
-        format!("{}.{}", &iso_date[8..10], &iso_date[5..7])
+        format!("{day}.{month}")
     } else {
         iso_date.to_string()
     }
@@ -459,7 +459,7 @@ impl WeatherFlyoutState {
         let ts = t.text_scale.clamp(0.85, 1.35);
         let rtl = self.lang.is_rtl();
 
-        self.surface.begin_frame();
+        let frame = self.surface.begin_frame_guard();
         unsafe {
             ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             let top_c = color_with_alpha(t.surface_elevated, a);
@@ -473,7 +473,7 @@ impl WeatherFlyoutState {
             let accent_c = color_with_alpha(t.accent, a);
 
             let Ok(bg_b) = self.surface.get_or_create_vertical_gradient(top_c, bot_c, 0.0, self.h_dip) else {
-                let _ = self.surface.end_frame_immediate();
+                let _ = frame.finish_immediate(&self.surface);
                 return;
             };
             let Ok(card_b) = self.surface.get_or_create_brush(card_c) else { return; };
@@ -819,11 +819,23 @@ impl WeatherFlyoutState {
                 );
             }
         }
-        let _ = self.surface.end_frame_immediate();
+        let _ = frame.finish_immediate(&self.surface);
     }
 }
 
 unsafe extern "system" fn wf_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        wf_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+unsafe fn wf_wnd_proc_inner(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -1235,5 +1247,21 @@ pub fn show_weather_flyout(
         let _ = DestroyWindow(hwnd);
         glass_gfx::trim_gpu_memory();
         updated
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_day_label_handles_valid_short_and_multibyte_utf8_dates_safely() {
+        assert_eq!(short_day_label("2026-12-15", 0, UiLang::En), "Today");
+        assert_eq!(short_day_label("2026-12-15", 0, UiLang::Ru), "Сегодня");
+        assert_eq!(short_day_label("2026-12-15", 1, UiLang::En), "15.12");
+        assert_eq!(short_day_label("2026", 2, UiLang::En), "2026");
+        // Multi-byte UTF-8 string whose byte length >= 10 with non-char-boundary indices 5/7/8/10
+        assert_eq!(short_day_label("Дата: пятница", 1, UiLang::Ru), "Дата: пятница");
+        assert_eq!(short_day_label("2026-аб-вг", 2, UiLang::Ru), "2026-аб-вг");
     }
 }

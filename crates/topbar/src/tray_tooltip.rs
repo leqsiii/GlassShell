@@ -36,7 +36,10 @@ unsafe extern "system" fn tooltip_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    DefWindowProcW(hwnd, msg, wparam, lparam)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
 fn ensure_tooltip_window() -> bool {
@@ -188,7 +191,7 @@ pub fn show_tray_tooltip_themed(
             bd.set_dark_mode(dark_mode);
         }
 
-        surface.begin_frame();
+        let frame = surface.begin_frame_guard();
         unsafe {
             let ctx = &surface.d2d_ctx;
             let bg_c = tokens.popover_bg;
@@ -231,7 +234,7 @@ pub fn show_tray_tooltip_themed(
                 }
             }
         }
-        let _ = surface.end_frame_immediate();
+        let _ = frame.finish_immediate(surface);
 
         unsafe {
             let _ = SetWindowPos(

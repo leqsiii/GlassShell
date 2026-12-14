@@ -1,11 +1,13 @@
 use crate::toast::show_hud_toast;
 use glass_core::UiLang;
 use glass_win_shell::{enumerate_app_windows, LocalDateTime};
-use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, RECT};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, RECT};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Memory::{
+    GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_LWIN,
     VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
@@ -17,6 +19,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const CF_UNICODETEXT_ID: u32 = 13;
+
+/// Decodes a UTF-16 byte buffer strictly bounded by `bytes.len()` (e.g. from `GlobalSize`),
+/// stopping at the first NUL code unit and ignoring any trailing odd byte.
+pub fn decode_bounded_utf16_bytes(bytes: &[u8]) -> String {
+    let mut units = Vec::with_capacity((bytes.len() / 2).min(4096));
+    for pair in bytes.chunks_exact(2) {
+        let ch = u16::from_ne_bytes([pair[0], pair[1]]);
+        if ch == 0 {
+            break;
+        }
+        units.push(ch);
+    }
+    String::from_utf16_lossy(&units)
+}
 
 /// Copies a UTF-16 plain text string cleanly to the Windows Clipboard.
 pub fn copy_text_to_clipboard(text: &str) -> bool {
@@ -32,8 +48,13 @@ pub fn copy_text_to_clipboard(text: &str) -> bool {
             if !ptr.is_null() {
                 std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, ptr as *mut u8, byte_len);
                 let _ = GlobalUnlock(hmem);
-                SetClipboardData(CF_UNICODETEXT_ID, HANDLE(hmem.0)).is_ok()
+                let set_ok = SetClipboardData(CF_UNICODETEXT_ID, HANDLE(hmem.0)).is_ok();
+                if !set_ok {
+                    let _ = GlobalFree(hmem);
+                }
+                set_ok
             } else {
+                let _ = GlobalFree(hmem);
                 false
             }
         } else {
@@ -44,23 +65,26 @@ pub fn copy_text_to_clipboard(text: &str) -> bool {
     }
 }
 
-/// Reads plain UTF-16 text from the Windows Clipboard (if available).
+/// Reads plain UTF-16 text from the Windows Clipboard (bounded strictly by `GlobalSize`).
 pub fn read_text_from_clipboard() -> Option<String> {
     unsafe {
         OpenClipboard(HWND::default()).ok()?;
         let result = (|| {
             let handle = GetClipboardData(CF_UNICODETEXT_ID).ok()?;
-            let ptr = GlobalLock(HGLOBAL(handle.0)) as *const u16;
+            let hglobal = HGLOBAL(handle.0);
+            let byte_size = GlobalSize(hglobal);
+            if byte_size < 2 {
+                return None;
+            }
+            let bounded_bytes = byte_size.min(2_000_000);
+            let ptr = GlobalLock(hglobal) as *const u8;
             if ptr.is_null() {
                 return None;
             }
-            let mut len = 0usize;
-            while *ptr.add(len) != 0 && len < 1_000_000 {
-                len += 1;
-            }
-            let slice = std::slice::from_raw_parts(ptr, len);
-            let s = String::from_utf16_lossy(slice);
-            let _ = GlobalUnlock(HGLOBAL(handle.0));
+            // SAFETY: `GlobalLock` succeeded and `bounded_bytes <= GlobalSize(hglobal)`.
+            let raw = std::slice::from_raw_parts(ptr, bounded_bytes);
+            let s = decode_bounded_utf16_bytes(raw);
+            let _ = GlobalUnlock(hglobal);
             Some(s)
         })();
         let _ = CloseClipboard();
@@ -303,5 +327,27 @@ mod tests {
             assert!(x + w <= work.2 && y + h <= work.3);
             assert!(w > 400 && h > 400);
         }
+    }
+
+    #[test]
+    fn decode_bounded_utf16_bytes_respects_size_limit_without_nul() {
+        // NUL-terminated Unicode string with trailing bytes after NUL
+        let mut with_nul = Vec::new();
+        for ch in "Привет 👋".encode_utf16().chain(std::iter::once(0u16)) {
+            with_nul.extend_from_slice(&ch.to_ne_bytes());
+        }
+        with_nul.extend_from_slice(&[0x58, 0x00, 0x59, 0x00]);
+        assert_eq!(decode_bounded_utf16_bytes(&with_nul), "Привет 👋");
+
+        // Non-NUL-terminated buffer with odd trailing byte (must stop cleanly at slice end)
+        let mut no_nul = Vec::new();
+        for ch in "Clip".encode_utf16() {
+            no_nul.extend_from_slice(&ch.to_ne_bytes());
+        }
+        no_nul.push(0xFF);
+        assert_eq!(decode_bounded_utf16_bytes(&no_nul), "Clip");
+
+        assert_eq!(decode_bounded_utf16_bytes(&[]), "");
+        assert_eq!(decode_bounded_utf16_bytes(&[0x41]), "");
     }
 }

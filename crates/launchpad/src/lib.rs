@@ -598,7 +598,7 @@ impl LaunchpadState {
         let tokens = &self.tokens;
         let ts = tokens.text_scale.clamp(0.8, 1.4);
         let rtl = self.lang.is_rtl();
-        self.surface.begin_frame();
+        let frame = self.surface.begin_frame_guard();
         unsafe {
             let bg_c = if tokens.dark {
                 D2D1_COLOR_F { r: 0.04, g: 0.05, b: 0.08, a: 0.66 * open_t }
@@ -904,7 +904,7 @@ impl LaunchpadState {
             })();
             let _ = draw_ok;
         }
-        let _ = self.surface.end_frame_immediate();
+        let _ = frame.finish_immediate(&self.surface);
     }
 }
 
@@ -1136,6 +1136,18 @@ fn handle_launchpad_rclick(x_px: i32, y_px: i32) {
 }
 
 unsafe extern "system" fn lp_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        lp_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+unsafe fn lp_wnd_proc_inner(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,

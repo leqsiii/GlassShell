@@ -23,8 +23,8 @@ use windows::Win32::Devices::Display::{
     QDC_ONLY_ACTIVE_PATHS,
 };
 use windows::Win32::Foundation::{
-    FreeLibrary, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, HANDLE, HLOCAL, HWND,
-    LocalFree, LPARAM, NTSTATUS, POINT, WPARAM,
+    FreeLibrary, GlobalFree, LocalFree, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS,
+    HANDLE, HLOCAL, HWND, LPARAM, NTSTATUS, POINT, WPARAM,
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE,
@@ -43,7 +43,9 @@ use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::LibraryLoader::{
+    GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Power::{
     CallNtPowerInformation, GetSystemPowerStatus, IsPwrHibernateAllowed, PowerEnumerate,
@@ -3071,7 +3073,9 @@ pub fn is_energy_saver_effective() -> bool {
 
 pub fn get_active_power_mode() -> PowerMode {
     unsafe {
-        if let Ok(lib) = LoadLibraryW(w!("powrprof.dll")) {
+        if let Ok(lib) =
+            LoadLibraryExW(w!("powrprof.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+        {
             type GetOverlayFn = unsafe extern "system" fn(*mut GUID) -> u32;
             let res = if let Some(proc) = GetProcAddress(lib, s!("PowerGetActualOverlayScheme")) {
                 let func: GetOverlayFn = std::mem::transmute(proc);
@@ -3121,7 +3125,9 @@ pub fn set_power_mode(mode: PowerMode) -> bool {
     };
 
     let overlay_ok = unsafe {
-        if let Ok(lib) = LoadLibraryW(w!("powrprof.dll")) {
+        if let Ok(lib) =
+            LoadLibraryExW(w!("powrprof.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+        {
             type SetOverlayFn = unsafe extern "system" fn(*const GUID) -> u32;
             let ok = if let Some(proc) = GetProcAddress(lib, s!("PowerSetActiveOverlayScheme")) {
                 let func: SetOverlayFn = std::mem::transmute(proc);
@@ -3632,11 +3638,11 @@ pub fn execute_sign_out() -> bool {
 /// required for `UserNotificationListener`. Unpackaged Win32 builds return `false`.
 pub fn is_user_notification_listener_available() -> bool {
     unsafe {
-        let Ok(hmod) = LoadLibraryW(w!("kernel32.dll")) else {
+        let Ok(hmod) = GetModuleHandleW(w!("kernel32.dll")) else {
             return false;
         };
         let proc = GetProcAddress(hmod, s!("GetCurrentPackageFullName"));
-        let res = if let Some(p) = proc {
+        if let Some(p) = proc {
             type FnPkg = unsafe extern "system" fn(*mut u32, *mut u16) -> i32;
             let f: FnPkg = std::mem::transmute(p);
             let mut len = 0u32;
@@ -3645,9 +3651,7 @@ pub fn is_user_notification_listener_available() -> bool {
             rc == 122
         } else {
             false
-        };
-        let _ = FreeLibrary(hmod);
-        res
+        }
     }
 }
 
@@ -4157,12 +4161,16 @@ pub fn copy_text_to_clipboard(text: &str) -> bool {
         };
         let ptr = GlobalLock(hmem);
         if ptr.is_null() {
+            let _ = GlobalFree(hmem);
             let _ = CloseClipboard();
             return false;
         }
         std::ptr::copy_nonoverlapping(wide.as_ptr(), ptr as *mut u16, wide.len());
         let _ = GlobalUnlock(hmem);
         let ok = SetClipboardData(CF_UNICODETEXT, HANDLE(hmem.0)).is_ok();
+        if !ok {
+            let _ = GlobalFree(hmem);
+        }
         let _ = CloseClipboard();
         ok
     }

@@ -303,7 +303,7 @@ impl ConfirmDialogState {
         let cy = self.height_dip * 0.5;
         let radius = t.radii.window;
 
-        self.surface.begin_frame();
+        let frame = self.surface.begin_frame_guard();
         unsafe {
             let xform = Matrix3x2 {
                 M11: scale,
@@ -547,11 +547,23 @@ impl ConfirmDialogState {
 
             ctx.SetTransform(&Matrix3x2::identity());
         }
-        let _ = self.surface.end_frame_immediate();
+        let _ = frame.finish_immediate(&self.surface);
     }
 }
 
 unsafe extern "system" fn confirm_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        confirm_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+unsafe fn confirm_wnd_proc_inner(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,

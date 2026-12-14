@@ -46,7 +46,7 @@ impl RulerState {
 
         let tokens = &self.tokens;
         let ts = tokens.text_scale.clamp(0.8, 1.4);
-        self.surface.begin_frame();
+        let frame = self.surface.begin_frame_guard();
         unsafe {
             let Ok(dim_b) = self.surface.get_or_create_brush(D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.14 }) else { return; };
             let Ok(accent_b) = self.surface.get_or_create_brush(color_with_alpha(tokens.accent, 0.92)) else { return; };
@@ -107,11 +107,23 @@ impl RulerState {
                 windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
             );
         }
-        let _ = self.surface.end_frame();
+        let _ = frame.finish(&self.surface);
     }
 }
 
 unsafe extern "system" fn ruler_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        ruler_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+unsafe fn ruler_wnd_proc_inner(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,

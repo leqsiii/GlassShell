@@ -120,10 +120,28 @@ fn now_millis() -> u64 {
 }
 
 fn push_cmd(cmd: ShellCommand) {
-    CMD_QUEUE.with(|q| q.borrow_mut().push_back(cmd));
+    CMD_QUEUE.with(|q| {
+        if let Ok(mut guard) = q.try_borrow_mut() {
+            guard.push_back(cmd);
+        }
+    });
 }
 
 unsafe extern "system" fn win_event_callback(
+    hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    event_thread: u32,
+    event_time: u32,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        win_event_callback_inner(hook, event, hwnd, id_object, id_child, event_thread, event_time);
+    }));
+}
+
+unsafe fn win_event_callback_inner(
     _hook: HWINEVENTHOOK,
     event: u32,
     hwnd: HWND,

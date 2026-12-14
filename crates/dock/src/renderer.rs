@@ -154,7 +154,7 @@ impl DockRenderer {
             .any(|it| matches!(it.kind, DockItemKind::Calendar))
             .then(LocalDateTime::now);
 
-        surface.begin_frame();
+        let frame = surface.begin_frame_guard();
 
         unsafe {
             // 1. Liquid Glass Capsule Pill + soft floating ambient shadow
@@ -601,7 +601,7 @@ impl DockRenderer {
             }
         }
 
-        surface.end_frame_immediate()
+        frame.finish_immediate(surface)
     }
 }
 

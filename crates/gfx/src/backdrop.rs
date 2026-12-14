@@ -246,14 +246,17 @@ unsafe extern "system" fn floating_backdrop_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    match msg {
-        WM_ERASEBKGND => LRESULT(1),
-        WM_PAINT => {
-            paint_transparent_backdrop(hwnd);
-            LRESULT(0)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        match msg {
+            WM_ERASEBKGND => LRESULT(1),
+            WM_PAINT => {
+                paint_transparent_backdrop(hwnd);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
-    }
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
 /// Companion GDI backdrop window that provides crisp hardware DWM blur clipped to Windows 11
@@ -357,8 +360,8 @@ impl GlassBackdropWindow {
         self.inset_x_px.set(0);
         self.inset_y_px.set(0);
         unsafe {
-            if !rgn.is_invalid() {
-                let _ = SetWindowRgn(self.hwnd, rgn, false);
+            if !rgn.is_invalid() && SetWindowRgn(self.hwnd, rgn, false) == 0 {
+                let _ = DeleteObject(rgn);
             }
             let _ = SetWindowPos(
                 self.hwnd,

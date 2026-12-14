@@ -346,12 +346,32 @@ fn is_virtual_or_tunnel_adapter(desc: &str, friendly: &str) -> bool {
     .any(|pat| combined.contains(pat))
 }
 
+/// Safely reads an IPv4 address from a potentially unaligned `SOCKADDR_IN` byte slice.
+pub(crate) fn read_ipv4_from_sockaddr_bytes(bytes: &[u8]) -> Option<std::net::Ipv4Addr> {
+    if bytes.len() < std::mem::size_of::<SOCKADDR_IN>() {
+        return None;
+    }
+    // SAFETY: `bytes.len() >= size_of::<SOCKADDR_IN>()` and `read_unaligned` does not require
+    // `SOCKADDR_IN` alignment on `bytes.as_ptr()`.
+    let sa = unsafe { std::ptr::read_unaligned(bytes.as_ptr() as *const SOCKADDR_IN) };
+    if sa.sin_family != AF_INET {
+        return None;
+    }
+    // SAFETY: `S_un_b` is a 4-byte representation of the IPv4 address union.
+    let b = unsafe { sa.sin_addr.S_un.S_un_b };
+    Some(std::net::Ipv4Addr::new(b.s_b1, b.s_b2, b.s_b3, b.s_b4))
+}
+
 fn query_network_adapters_iphlp() -> AdapterInfoSummary {
+    const _: () = assert!(
+        std::mem::align_of::<u64>() >= std::mem::align_of::<IP_ADAPTER_ADDRESSES_LH>()
+    );
     let mut summary = AdapterInfoSummary::default();
     let mut fallback_eth: Option<(String, String, u64)> = None;
     unsafe {
         let mut buf_len: u32 = 16 * 1024;
-        let mut buf = vec![0u8; buf_len as usize];
+        // Allocate `Vec<u64>` so the buffer satisfies `IP_ADAPTER_ADDRESSES_LH` alignment.
+        let mut buf = vec![0u64; (buf_len as usize).div_ceil(std::mem::size_of::<u64>())];
         let mut rc = GetAdaptersAddresses(
             AF_INET.0 as u32,
             GAA_FLAG_INCLUDE_PREFIX,
@@ -360,7 +380,10 @@ fn query_network_adapters_iphlp() -> AdapterInfoSummary {
             &mut buf_len,
         );
         if rc == ERROR_BUFFER_OVERFLOW.0 && buf_len > 0 && buf_len < 4 * 1024 * 1024 {
-            buf.resize(buf_len as usize, 0);
+            buf.resize(
+                (buf_len as usize).div_ceil(std::mem::size_of::<u64>()),
+                0,
+            );
             rc = GetAdaptersAddresses(
                 AF_INET.0 as u32,
                 GAA_FLAG_INCLUDE_PREFIX,
@@ -396,10 +419,11 @@ fn query_network_adapters_iphlp() -> AdapterInfoSummary {
                     if !ua.Address.lpSockaddr.is_null()
                         && ua.Address.iSockaddrLength >= std::mem::size_of::<SOCKADDR_IN>() as i32
                     {
-                        let sa = &*(ua.Address.lpSockaddr as *const SOCKADDR_IN);
-                        if sa.sin_family == AF_INET {
-                            let b = sa.sin_addr.S_un.S_un_b;
-                            let ip = std::net::Ipv4Addr::new(b.s_b1, b.s_b2, b.s_b3, b.s_b4);
+                        let sa_bytes = std::slice::from_raw_parts(
+                            ua.Address.lpSockaddr as *const u8,
+                            ua.Address.iSockaddrLength as usize,
+                        );
+                        if let Some(ip) = read_ipv4_from_sockaddr_bytes(sa_bytes) {
                             if !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified() {
                                 ipv4 = ip.to_string();
                                 break;
@@ -1952,5 +1976,31 @@ SSID 2 : CafeFree
     fn network_summary_no_location_runs_and_populates_cache_safely() {
         let _summary = get_network_summary_no_location();
         assert!(is_wifi_cache_initialized());
+    }
+
+    #[test]
+    fn reads_ipv4_from_unaligned_sockaddr_bytes() {
+        let mut sa = SOCKADDR_IN::default();
+        sa.sin_family = AF_INET;
+        sa.sin_addr.S_un.S_un_b.s_b1 = 192;
+        sa.sin_addr.S_un.S_un_b.s_b2 = 168;
+        sa.sin_addr.S_un.S_un_b.s_b3 = 1;
+        sa.sin_addr.S_un.S_un_b.s_b4 = 42;
+
+        // Place SOCKADDR_IN at an odd byte offset (unaligned) inside a byte vector.
+        let mut raw = vec![0xAAu8; 1 + std::mem::size_of::<SOCKADDR_IN>()];
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                &sa as *const SOCKADDR_IN as *const u8,
+                raw.as_mut_ptr().add(1),
+                std::mem::size_of::<SOCKADDR_IN>(),
+            );
+        }
+        assert_eq!(
+            read_ipv4_from_sockaddr_bytes(&raw[1..]),
+            Some(std::net::Ipv4Addr::new(192, 168, 1, 42))
+        );
+        // Short slice must safely return None.
+        assert_eq!(read_ipv4_from_sockaddr_bytes(&raw[1..5]), None);
     }
 }

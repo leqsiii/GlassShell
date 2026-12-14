@@ -51,7 +51,8 @@ pub use popover::{
 };
 pub use surface::{
     set_default_hardware_acceleration, shared_gfx_active_ref_count, shutdown_shared_gfx,
-    trim_gpu_memory, FontWeight, GfxSurface, IconBitmap, TextAlign,
+    trim_gpu_memory, validate_icon_bitmap_buffer, FontWeight, FrameGuard, GfxSurface, IconBitmap,
+    TextAlign,
 };
 pub use theme::{
     adjust_brightness, color_from_rgba, color_with_alpha, contrast_ratio, contrasting_text_on,

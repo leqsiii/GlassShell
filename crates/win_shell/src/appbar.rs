@@ -243,24 +243,30 @@ unsafe extern "system" fn collect_monitor_cb(
     _lprect: *mut RECT,
     lparam: LPARAM,
 ) -> BOOL {
-    let out = &mut *(lparam.0 as *mut Vec<MonitorDescriptor>);
-    let mut mi = MONITORINFO {
-        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    if GetMonitorInfoW(hmonitor, &mut mi).as_bool() {
-        let mut dpi_x: u32 = 96;
-        let mut dpi_y: u32 = 96;
-        let _ = GetDpiForMonitor(hmonitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
-        out.push(MonitorDescriptor {
-            hmonitor: hmonitor.0 as isize,
-            rect: mi.rcMonitor,
-            work_rect: mi.rcWork,
-            is_primary: (mi.dwFlags & MONITORINFOF_PRIMARY) != 0,
-            dpi: dpi_x.max(96),
-        });
-    }
-    BOOL(1)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        if lparam.0 == 0 {
+            return BOOL(0);
+        }
+        let out = &mut *(lparam.0 as *mut Vec<MonitorDescriptor>);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hmonitor, &mut mi).as_bool() {
+            let mut dpi_x: u32 = 96;
+            let mut dpi_y: u32 = 96;
+            let _ = GetDpiForMonitor(hmonitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
+            out.push(MonitorDescriptor {
+                hmonitor: hmonitor.0 as isize,
+                rect: mi.rcMonitor,
+                work_rect: mi.rcWork,
+                is_primary: (mi.dwFlags & MONITORINFOF_PRIMARY) != 0,
+                dpi: dpi_x.max(96),
+            });
+        }
+        BOOL(1)
+    }))
+    .unwrap_or(BOOL(0))
 }
 
 /// Enumerates all currently attached physical monitors (primary monitor first, then left-to-right).

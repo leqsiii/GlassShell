@@ -4,7 +4,7 @@ use std::hash::Hash;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::{Interface, Result, HSTRING};
-use windows::Win32::Foundation::{BOOL, E_FAIL, HWND};
+use windows::Win32::Foundation::{BOOL, E_FAIL, E_INVALIDARG, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
     D2D_POINT_2F, D2D_RECT_F,
@@ -1038,6 +1038,17 @@ impl GfxSurface {
         }
     }
 
+    /// Starts a Direct2D frame and returns an RAII [`FrameGuard`] that guarantees
+    /// `ID2D1DeviceContext::EndDraw` is always called even on early `return` or panic.
+    pub fn begin_frame_guard(&self) -> FrameGuard {
+        self.begin_frame();
+        FrameGuard {
+            d2d_ctx: self.d2d_ctx.clone(),
+            shared: Rc::clone(&self.shared),
+            finished: false,
+        }
+    }
+
     pub fn end_frame(&self) -> Result<()> {
         self.end_frame_with_sync(1)
     }
@@ -1080,6 +1091,10 @@ impl GfxSurface {
         height: u32,
         bgra_premul: &[u8],
     ) -> Result<IconBitmap> {
+        let stride = validate_icon_bitmap_buffer(width, height, bgra_premul.len())
+            .map_err(windows::core::Error::from)?;
+        // SAFETY: `validate_icon_bitmap_buffer` verified `width > 0`, `height > 0`,
+        // `stride == width * 4` without overflow, and `stride * height <= bgra_premul.len()`.
         unsafe {
             let props = D2D1_BITMAP_PROPERTIES1 {
                 pixelFormat: D2D1_PIXEL_FORMAT {
@@ -1094,7 +1109,7 @@ impl GfxSurface {
             let bitmap = self.d2d_ctx.CreateBitmap(
                 windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U { width, height },
                 Some(bgra_premul.as_ptr() as *const _),
-                width * 4,
+                stride,
                 &props,
             )?;
             Ok(IconBitmap {
@@ -1115,6 +1130,63 @@ impl GfxSurface {
 
     pub fn height_px(&self) -> u32 {
         self.height
+    }
+}
+
+/// Validates icon bitmap dimensions and buffer length using checked arithmetic,
+/// returning the byte stride (`width * 4`) or `E_INVALIDARG`.
+pub fn validate_icon_bitmap_buffer(
+    width: u32,
+    height: u32,
+    buf_len: usize,
+) -> std::result::Result<u32, windows::core::HRESULT> {
+    if width == 0 || height == 0 {
+        return Err(E_INVALIDARG);
+    }
+    let stride = width.checked_mul(4).ok_or(E_INVALIDARG)?;
+    let required = (stride as usize)
+        .checked_mul(height as usize)
+        .ok_or(E_INVALIDARG)?;
+    if required > buf_len {
+        return Err(E_INVALIDARG);
+    }
+    Ok(stride)
+}
+
+/// RAII guard returned by [`GfxSurface::begin_frame_guard`].
+/// Guarantees `ID2D1DeviceContext::EndDraw` is always called even on early `return` or panic,
+/// without holding a lifetime borrow on `GfxSurface`.
+pub struct FrameGuard {
+    d2d_ctx: ID2D1DeviceContext,
+    shared: Rc<SharedGfxContext>,
+    finished: bool,
+}
+
+impl FrameGuard {
+    /// Presents the frame with VSync (`surface.end_frame()`) and disarms the drop guard.
+    pub fn finish(mut self, surface: &GfxSurface) -> Result<()> {
+        self.finished = true;
+        surface.end_frame()
+    }
+
+    /// Presents the frame immediately (`surface.end_frame_immediate()`) and disarms the drop guard.
+    pub fn finish_immediate(mut self, surface: &GfxSurface) -> Result<()> {
+        self.finished = true;
+        surface.end_frame_immediate()
+    }
+}
+
+impl Drop for FrameGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            unsafe {
+                if let Err(e) = self.d2d_ctx.EndDraw(None, None) {
+                    if is_device_loss_hr(e.code().0) {
+                        invalidate_shared_gfx_if_matching(&self.shared);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1275,5 +1347,26 @@ pub(crate) mod tests {
         unsafe {
             let _ = DestroyWindow(hwnd);
         }
+    }
+
+    #[test]
+    fn validate_icon_bitmap_buffer_rejects_zero_overflow_and_short_buffers() {
+        assert_eq!(validate_icon_bitmap_buffer(32, 32, 32 * 32 * 4), Ok(128));
+        assert_eq!(validate_icon_bitmap_buffer(16, 16, 2000), Ok(64));
+
+        assert_eq!(validate_icon_bitmap_buffer(0, 16, 1024), Err(E_INVALIDARG));
+        assert_eq!(validate_icon_bitmap_buffer(16, 0, 1024), Err(E_INVALIDARG));
+        assert_eq!(
+            validate_icon_bitmap_buffer(32, 32, 32 * 32 * 4 - 1),
+            Err(E_INVALIDARG)
+        );
+        assert_eq!(
+            validate_icon_bitmap_buffer(0x4000_0001, 1, usize::MAX),
+            Err(E_INVALIDARG)
+        );
+        assert_eq!(
+            validate_icon_bitmap_buffer(u32::MAX, 2, usize::MAX),
+            Err(E_INVALIDARG)
+        );
     }
 }

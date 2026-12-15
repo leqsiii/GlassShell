@@ -21,6 +21,7 @@ jobs:
   release:
     name: Build, Sign & Publish Portable Windows x64 Release
     runs-on: windows-latest
+    timeout-minutes: 30
     env:
       HAS_SIGN_CERT: ${{ secrets.WINDOWS_SIGN_CERT_PFX != '' }}
     steps:

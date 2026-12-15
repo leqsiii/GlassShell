@@ -17,6 +17,7 @@ jobs:
   verify:
     name: Format, Clippy, Test & Portable Smoke Check (Windows x64)
     runs-on: windows-latest
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7

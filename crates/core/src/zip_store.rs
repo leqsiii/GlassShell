@@ -84,7 +84,9 @@ pub fn validate_archive_entry_path(
             || seg == ".."
             || seg.trim() != seg
             || seg.ends_with('.')
-            || seg.chars().any(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*'))
+            || seg
+                .chars()
+                .any(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*'))
             || is_windows_reserved_device_name(seg)
         {
             return Err(format!("Unsafe archive entry path rejected: {name}"));
@@ -119,7 +121,8 @@ pub fn write_zip_bytes(entries: &[(&str, &[u8])]) -> Result<Vec<u8>, String> {
         let crc = crc32(data);
         let size = u32::try_from(data.len()).map_err(|_| "Archive entry too large".to_string())?;
         let local_offset = u32::try_from(out.len()).map_err(|_| "Archive too large".to_string())?;
-        let name_len = u16::try_from(name_bytes.len()).map_err(|_| "Filename too long".to_string())?;
+        let name_len =
+            u16::try_from(name_bytes.len()).map_err(|_| "Filename too long".to_string())?;
 
         // Local file header
         out.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
@@ -260,7 +263,9 @@ fn register_path_collision_check(
 ) -> Result<(), String> {
     let lower = clean_path.to_ascii_lowercase();
     if !seen_paths.insert(lower.clone()) {
-        return Err(format!("Duplicate archive entry path rejected: {clean_path}"));
+        return Err(format!(
+            "Duplicate archive entry path rejected: {clean_path}"
+        ));
     }
     if is_dir {
         if file_paths.contains(&lower) {

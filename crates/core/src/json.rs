@@ -410,13 +410,19 @@ mod tests {
     #[test]
     fn pretty_json_roundtrip_handles_escapes_numbers_and_nested_values() {
         let mut inner = HashMap::new();
-        inner.insert("id".to_string(), JsonValue::String("clock\n\"test\"\\".to_string()));
+        inner.insert(
+            "id".to_string(),
+            JsonValue::String("clock\n\"test\"\\".to_string()),
+        );
         inner.insert("order".to_string(), JsonValue::Number(2.0));
         inner.insert("enabled".to_string(), JsonValue::Bool(true));
         inner.insert("extra".to_string(), JsonValue::Null);
         let mut root = HashMap::new();
         root.insert("schema_version".to_string(), JsonValue::Number(1.0));
-        root.insert("modules".to_string(), JsonValue::Array(vec![JsonValue::Object(inner)]));
+        root.insert(
+            "modules".to_string(),
+            JsonValue::Array(vec![JsonValue::Object(inner)]),
+        );
 
         let val = JsonValue::Object(root);
         let serialized = to_json_string_pretty(&val);
@@ -447,10 +453,19 @@ mod tests {
         let val = parse_json(src).unwrap();
         let arr = val.as_array().unwrap();
         assert_eq!(arr.len(), 1);
-        assert_eq!(arr[0].get("tag_name").and_then(|v| v.as_str()), Some("v1.0.0"));
-        assert_eq!(arr[0].get("prerelease").and_then(|v| v.as_bool()), Some(false));
+        assert_eq!(
+            arr[0].get("tag_name").and_then(|v| v.as_str()),
+            Some("v1.0.0")
+        );
+        assert_eq!(
+            arr[0].get("prerelease").and_then(|v| v.as_bool()),
+            Some(false)
+        );
         let assets = arr[0].get("assets").unwrap().as_array().unwrap();
-        assert_eq!(assets[0].get("size").and_then(|v| v.as_u64()), Some(2500000));
+        assert_eq!(
+            assets[0].get("size").and_then(|v| v.as_u64()),
+            Some(2500000)
+        );
     }
 
     #[test]

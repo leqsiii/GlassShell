@@ -164,12 +164,12 @@ fn strip_trailing_numeric_group(s: &str) -> &str {
 }
 
 /// Theme-aware variant of `show_tray_tooltip` using centralized `DesignTokens`.
-pub fn show_tray_tooltip_themed(
-    anchor_x_px: i32,
-    top_y_px: i32,
-    text: &str,
-    theme: &ThemeConfig,
-) {
+pub fn show_tray_tooltip_themed(anchor_x_px: i32, top_y_px: i32, text: &str, theme: &ThemeConfig) {
+    // Never float a tray tooltip on top of an active menu, flyout, or popover.
+    if glass_gfx::active_modal_hwnd() != 0 {
+        hide_tray_tooltip();
+        return;
+    }
     let dark_mode = theme.dark_mode;
     let tokens = DesignTokens::from_theme(theme);
     let clean_owned = sanitize_tray_tooltip(text);
@@ -255,7 +255,8 @@ pub fn show_tray_tooltip_themed(
             .map(|bd| bd.is_blur_enabled() != tokens.effects.blur_enabled)
             .unwrap_or(true)
         {
-            tt.backdrop = GlassBackdropWindow::new_with_blur(dark_mode, tokens.effects.blur_enabled);
+            tt.backdrop =
+                GlassBackdropWindow::new_with_blur(dark_mode, tokens.effects.blur_enabled);
         } else if let Some(ref bd) = tt.backdrop {
             bd.set_dark_mode(dark_mode);
         }
@@ -387,14 +388,8 @@ mod tests {
         );
         assert_eq!(sanitize_tray_tooltip("Discord (3)"), "Discord");
         assert_eq!(sanitize_tray_tooltip("Steam [1204]"), "Steam");
-        assert_eq!(
-            sanitize_tray_tooltip("App (64-bit) (99)"),
-            "App (64-bit)"
-        );
-        assert_eq!(
-            sanitize_tray_tooltip("Wi-Fi (5 GHz)"),
-            "Wi-Fi (5 GHz)"
-        );
+        assert_eq!(sanitize_tray_tooltip("App (64-bit) (99)"), "App (64-bit)");
+        assert_eq!(sanitize_tray_tooltip("Wi-Fi (5 GHz)"), "Wi-Fi (5 GHz)");
         assert_eq!(
             sanitize_tray_tooltip("Telegram Desktop (19982)\n2 unread"),
             "Telegram Desktop\n2 unread"

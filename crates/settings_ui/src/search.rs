@@ -394,7 +394,8 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         title_key: "tb_cfg.monitor",
         fallback_title: None,
         desc_key: "tb_cfg.monitor_desc",
-        keywords: "topbar monitor display screen all monitors multi-monitor монитор дисплей экран монітор",
+        keywords:
+            "topbar monitor display screen all monitors multi-monitor монитор дисплей экран монітор",
     },
     // Appearance
     SearchEntry {
@@ -811,7 +812,24 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         title_key: "updates.check_now",
         fallback_title: None,
         desc_key: "tab.updates_desc",
-        keywords: "updates check download install about version версія",
+        keywords: "updates check download install about version changelog release notes версія",
+    },
+    SearchEntry {
+        id: "upd.report_bug",
+        tab: SettingsTab::UpdatesAbout,
+        title_key: "upd.report_bug",
+        fallback_title: None,
+        desc_key: "upd.community_desc",
+        keywords: "bug report issue github diagnostics zip баг ошибка помилка диагностика",
+    },
+    SearchEntry {
+        id: "upd.feedback",
+        tab: SettingsTab::UpdatesAbout,
+        title_key: "upd.request_feature",
+        fallback_title: None,
+        desc_key: "upd.community_desc",
+        keywords:
+            "feature request discussions github idea feedback фича идея обсуждения пропозиція",
     },
 ];
 
@@ -899,13 +917,20 @@ mod tests {
         let mut tabs_seen = Vec::new();
         let mut ids_seen = HashSet::new();
         for entry in SEARCH_INDEX {
-            assert!(ids_seen.insert(entry.id), "duplicate search id: {}", entry.id);
+            assert!(
+                ids_seen.insert(entry.id),
+                "duplicate search id: {}",
+                entry.id
+            );
             if !tabs_seen.contains(&entry.tab) {
                 tabs_seen.push(entry.tab);
             }
         }
         for &tab in SettingsTab::ALL {
-            assert!(tabs_seen.contains(&tab), "tab missing from search index: {tab:?}");
+            assert!(
+                tabs_seen.contains(&tab),
+                "tab missing from search index: {tab:?}"
+            );
         }
     }
 
@@ -937,8 +962,14 @@ mod tests {
         let tabs_src = include_str!("tabs.rs");
         let search_src = include_str!("search.rs");
         let broken_key = concat!("wifi.", "open_network");
-        assert!(!tabs_src.contains(broken_key), "tabs.rs must not reference {broken_key}");
-        assert!(!search_src.contains(broken_key), "search.rs must not reference {broken_key}");
+        assert!(
+            !tabs_src.contains(broken_key),
+            "tabs.rs must not reference {broken_key}"
+        );
+        assert!(
+            !search_src.contains(broken_key),
+            "search.rs must not reference {broken_key}"
+        );
 
         for entry in SEARCH_INDEX {
             let quoted_id = format!("\"{}\"", entry.id);

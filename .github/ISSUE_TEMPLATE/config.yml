@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions, Ideas & Community Discussions
+    url: https://github.com/leqsiii/GlassShell/discussions
+    about: Ask questions, share setups/themes, or brainstorm future GlassShell features with the community.
+  - name: Report a Security Vulnerability
+    url: https://github.com/leqsiii/GlassShell/security/advisories/new
+    about: Privately report security issues without disclosing exploit details publicly.

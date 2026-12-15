@@ -26,7 +26,10 @@ use glass_core::backup::{
 use glass_core::diagnostics::export_diagnostics_zip;
 use glass_core::footprint::{collect_system_footprint, export_manifest_to_path, save_manifest};
 use glass_core::logging::set_log_level;
-use glass_core::meta::{APP_NAME, APP_VERSION, GITHUB_RELEASES_URL};
+use glass_core::meta::{
+    build_bug_report_url, APP_NAME, APP_VERSION, GITHUB_CHANGELOG_URL, GITHUB_DISCUSSIONS_URL,
+    GITHUB_FEATURE_REQUEST_URL, GITHUB_RELEASES_URL,
+};
 use glass_core::paths;
 use glass_core::updater::{load_update_history, UpdateCheckResult};
 use glass_core::{
@@ -48,9 +51,9 @@ use glass_win_shell::{
     generate_and_open_battery_report, get_battery_details, get_system_specs, is_autostart_enabled,
     is_windows_dark_theme_enabled, open_battery_settings, open_folder_in_explorer,
     open_url_in_browser, perform_safe_cleanup, pick_export_zip_path, pick_import_backup_path,
-    remove_all_registry_entries, set_autostart, set_battery_saver_threshold, set_power_mode,
-    set_screen_timeout_dc_minutes, set_sleep_timeout_dc_minutes, stage_portable_update,
-    CleanupOptions, StagedUpdate,
+    remove_all_registry_entries, reveal_file_in_explorer, set_autostart,
+    set_battery_saver_threshold, set_power_mode, set_screen_timeout_dc_minutes,
+    set_sleep_timeout_dc_minutes, stage_portable_update, CleanupOptions, StagedUpdate,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -62,8 +65,7 @@ use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
-    D2D1_ROUNDED_RECT,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -297,9 +299,10 @@ impl SettingsState {
             if self.config.theme.blur_enabled {
                 let mut rc = RECT::default();
                 if unsafe { GetWindowRect(self.hwnd, &mut rc).is_ok() } {
-                    let rad_px =
-                        (DesignTokens::from_theme(&self.config.theme).radii.window * self.dpi / 96.0)
-                            .round() as i32;
+                    let rad_px = (DesignTokens::from_theme(&self.config.theme).radii.window
+                        * self.dpi
+                        / 96.0)
+                        .round() as i32;
                     bd.sync_rounded(
                         self.hwnd,
                         rc.left,
@@ -610,13 +613,22 @@ impl SettingsState {
             ctx.FillRectangle(&seam_r, &side_b);
             ctx.DrawLine(
                 D2D_POINT_2F { x: sep_x, y: 2.0 },
-                D2D_POINT_2F { x: sep_x, y: self.h - 2.0 },
+                D2D_POINT_2F {
+                    x: sep_x,
+                    y: self.h - 2.0,
+                },
                 &div_b,
                 1.0,
                 None,
             );
             ctx.DrawRoundedRectangle(&outer, &border_b, 1.0, None);
-            draw_specular_rim(&self.surface, outer.rect, tokens.radii.window, &tokens, 0.72);
+            draw_specular_rim(
+                &self.surface,
+                outer.rect,
+                tokens.radii.window,
+                &tokens,
+                0.72,
+            );
 
             // Sidebar header: macOS close dot (soft × on hover only) + brand + aligned version badge
             let close_cx = if rtl { side_x1 - 20.0 } else { side_x0 + 20.0 };
@@ -637,12 +649,25 @@ impl SettingsState {
                 })
                 .unwrap_or(false);
             let dot_fill = if close_hov {
-                D2D1_COLOR_F { r: 0.99, g: 0.39, b: 0.36, a: 1.0 }
+                D2D1_COLOR_F {
+                    r: 0.99,
+                    g: 0.39,
+                    b: 0.36,
+                    a: 1.0,
+                }
             } else {
-                D2D1_COLOR_F { r: 0.95, g: 0.35, b: 0.32, a: 0.96 }
+                D2D1_COLOR_F {
+                    r: 0.95,
+                    g: 0.35,
+                    b: 0.32,
+                    a: 0.96,
+                }
             };
             let dot_ellipse = D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: close_cx, y: close_cy },
+                point: D2D_POINT_2F {
+                    x: close_cx,
+                    y: close_cy,
+                },
                 radiusX: 6.2,
                 radiusY: 6.2,
             };
@@ -671,7 +696,12 @@ impl SettingsState {
                         right: close_r.right,
                         bottom: close_r.bottom - 0.5,
                     },
-                    D2D1_COLOR_F { r: 0.24, g: 0.03, b: 0.03, a: 0.88 },
+                    D2D1_COLOR_F {
+                        r: 0.24,
+                        g: 0.03,
+                        b: 0.03,
+                        a: 0.88,
+                    },
                 );
             }
             self.controls.push(HitControl {
@@ -798,8 +828,14 @@ impl SettingsState {
             let side_list_top = search_r.bottom + 10.0;
             let side_list_bottom = self.h - 12.0;
             ctx.DrawLine(
-                D2D_POINT_2F { x: side_x0 + 12.0, y: side_list_top - 4.0 },
-                D2D_POINT_2F { x: side_x1 - 12.0, y: side_list_top - 4.0 },
+                D2D_POINT_2F {
+                    x: side_x0 + 12.0,
+                    y: side_list_top - 4.0,
+                },
+                D2D_POINT_2F {
+                    x: side_x1 - 12.0,
+                    y: side_list_top - 4.0,
+                },
                 &div_b,
                 0.8,
                 None,
@@ -919,17 +955,14 @@ impl SettingsState {
                         }
 
                         // Strict 20x20 DIP optical icon slot centered horizontally at +20 DIP
-                        let icon_col = if active { tokens.accent } else { tokens.text_secondary };
+                        let icon_col = if active {
+                            tokens.accent
+                        } else {
+                            tokens.text_secondary
+                        };
                         let icon_cx = if rtl { r.right - 20.0 } else { r.left + 20.0 };
                         let icon_cy = (r.top + r.bottom) * 0.5;
-                        draw_sidebar_tab_icon(
-                            &self.surface,
-                            tab,
-                            icon_cx,
-                            icon_cy,
-                            13.5,
-                            icon_col,
-                        );
+                        draw_sidebar_tab_icon(&self.surface, tab, icon_cx, icon_cy, 13.5, icon_col);
 
                         let lbl_r = if rtl {
                             D2D_RECT_F {
@@ -950,7 +983,11 @@ impl SettingsState {
                             &self.surface,
                             tab.label(lang),
                             tokens.typography.secondary,
-                            if active { FontWeight::SemiBold } else { FontWeight::Medium },
+                            if active {
+                                FontWeight::SemiBold
+                            } else {
+                                FontWeight::Medium
+                            },
                             TextAlign::Leading,
                             rtl,
                             lbl_r,
@@ -1026,8 +1063,14 @@ impl SettingsState {
                 tokens.text_secondary,
             );
             ctx.DrawLine(
-                D2D_POINT_2F { x: cx0, y: HEADER_H },
-                D2D_POINT_2F { x: cx1, y: HEADER_H },
+                D2D_POINT_2F {
+                    x: cx0,
+                    y: HEADER_H,
+                },
+                D2D_POINT_2F {
+                    x: cx1,
+                    y: HEADER_H,
+                },
                 &div_b,
                 0.8,
                 None,
@@ -1122,7 +1165,8 @@ impl SettingsState {
 
             // Interactive vertical scrollbar thumb
             if self.max_scroll > 1.0 {
-                let bar_h = (res.visible_h * (res.visible_h / res.content_h)).clamp(28.0, res.visible_h);
+                let bar_h =
+                    (res.visible_h * (res.visible_h / res.content_h)).clamp(28.0, res.visible_h);
                 let frac = self.scroll_y / self.max_scroll;
                 let bar_top = CONTENT_TOP + (res.visible_h - bar_h) * frac;
                 let bar_r = if rtl {
@@ -1222,14 +1266,8 @@ impl SettingsState {
             // Compute exact DirectWrite-measured Discard / Apply rects for pixel-accurate hover states
             let discard_lbl = lang.t("set.discard_changes");
             let apply_lbl = lang.t("set.apply_changes");
-            let est_rects = measure_apply_bar_rects(
-                &self.surface,
-                bar_r,
-                discard_lbl,
-                apply_lbl,
-                &tokens,
-                rtl,
-            );
+            let est_rects =
+                measure_apply_bar_rects(&self.surface, bar_r, discard_lbl, apply_lbl, &tokens, rtl);
             let (est_discard, est_apply) = (est_rects.discard, est_rects.apply);
             let pt_in = |r: D2D_RECT_F| {
                 self.hover_pos
@@ -1300,7 +1338,13 @@ impl SettingsState {
                     focused_target,
                     Some(FocusTarget::Control(fi)) if fi == self.controls.len()
                 ) {
-                    draw_focus_ring(&self.surface, review_hit, tokens.radii.control, &tokens, 1.0);
+                    draw_focus_ring(
+                        &self.surface,
+                        review_hit,
+                        tokens.radii.control,
+                        &tokens,
+                        1.0,
+                    );
                 }
                 self.controls.push(HitControl {
                     rect: review_hit,
@@ -1401,8 +1445,14 @@ impl SettingsState {
                 });
 
                 ctx.DrawLine(
-                    D2D_POINT_2F { x: drawer_r.left + 12.0, y: drawer_r.top + 40.0 },
-                    D2D_POINT_2F { x: drawer_r.right - 12.0, y: drawer_r.top + 40.0 },
+                    D2D_POINT_2F {
+                        x: drawer_r.left + 12.0,
+                        y: drawer_r.top + 40.0,
+                    },
+                    D2D_POINT_2F {
+                        x: drawer_r.right - 12.0,
+                        y: drawer_r.top + 40.0,
+                    },
                     &div_b,
                     0.8,
                     None,
@@ -1448,22 +1498,48 @@ impl SettingsState {
                             &hover_b,
                         );
                     }
-                    let left_txt = format!("{}  •  {}", item.tab.label(lang), lang.t(item.label_key));
+                    let left_txt =
+                        format!("{}  •  {}", item.tab.label(lang), lang.t(item.label_key));
                     let right_txt = if item.requires_restart {
-                        format!("{} → {}  ({})", item.old_value, item.new_value, lang.t("set.restart_required"))
+                        format!(
+                            "{} → {}  ({})",
+                            item.old_value,
+                            item.new_value,
+                            lang.t("set.restart_required")
+                        )
                     } else {
                         format!("{} → {}", item.old_value, item.new_value)
                     };
                     let mid_x = (row_r.left + row_r.right) * 0.52;
                     let (lr, rr_txt) = if rtl {
                         (
-                            D2D_RECT_F { left: mid_x, top: row_r.top, right: row_r.right - 10.0, bottom: row_r.bottom },
-                            D2D_RECT_F { left: row_r.left + 10.0, top: row_r.top, right: mid_x - 8.0, bottom: row_r.bottom },
+                            D2D_RECT_F {
+                                left: mid_x,
+                                top: row_r.top,
+                                right: row_r.right - 10.0,
+                                bottom: row_r.bottom,
+                            },
+                            D2D_RECT_F {
+                                left: row_r.left + 10.0,
+                                top: row_r.top,
+                                right: mid_x - 8.0,
+                                bottom: row_r.bottom,
+                            },
                         )
                     } else {
                         (
-                            D2D_RECT_F { left: row_r.left + 10.0, top: row_r.top, right: mid_x - 8.0, bottom: row_r.bottom },
-                            D2D_RECT_F { left: mid_x, top: row_r.top, right: row_r.right - 10.0, bottom: row_r.bottom },
+                            D2D_RECT_F {
+                                left: row_r.left + 10.0,
+                                top: row_r.top,
+                                right: mid_x - 8.0,
+                                bottom: row_r.bottom,
+                            },
+                            D2D_RECT_F {
+                                left: mid_x,
+                                top: row_r.top,
+                                right: row_r.right - 10.0,
+                                bottom: row_r.bottom,
+                            },
                         )
                     };
                     draw_line(
@@ -1484,7 +1560,11 @@ impl SettingsState {
                         TextAlign::Trailing,
                         rtl,
                         rr_txt,
-                        if item.requires_restart { tokens.warning } else { tokens.accent },
+                        if item.requires_restart {
+                            tokens.warning
+                        } else {
+                            tokens.accent
+                        },
                     );
                     overlay_controls.push(HitControl {
                         rect: row_r,
@@ -1562,15 +1642,39 @@ impl SettingsState {
                 let mut modal_ctrls = Vec::with_capacity(4);
                 let btns = if rtl {
                     [
-                        (lang.t("set.apply_and_close"), ControlAction::ApplyAndClose, ButtonVariant::Primary),
-                        (lang.t("set.discard_and_close"), ControlAction::DiscardAndClose, ButtonVariant::Danger),
-                        (lang.t("common.cancel"), ControlAction::CancelClose, ButtonVariant::Secondary),
+                        (
+                            lang.t("set.apply_and_close"),
+                            ControlAction::ApplyAndClose,
+                            ButtonVariant::Primary,
+                        ),
+                        (
+                            lang.t("set.discard_and_close"),
+                            ControlAction::DiscardAndClose,
+                            ButtonVariant::Danger,
+                        ),
+                        (
+                            lang.t("common.cancel"),
+                            ControlAction::CancelClose,
+                            ButtonVariant::Secondary,
+                        ),
                     ]
                 } else {
                     [
-                        (lang.t("common.cancel"), ControlAction::CancelClose, ButtonVariant::Secondary),
-                        (lang.t("set.discard_and_close"), ControlAction::DiscardAndClose, ButtonVariant::Danger),
-                        (lang.t("set.apply_and_close"), ControlAction::ApplyAndClose, ButtonVariant::Primary),
+                        (
+                            lang.t("common.cancel"),
+                            ControlAction::CancelClose,
+                            ButtonVariant::Secondary,
+                        ),
+                        (
+                            lang.t("set.discard_and_close"),
+                            ControlAction::DiscardAndClose,
+                            ButtonVariant::Danger,
+                        ),
+                        (
+                            lang.t("set.apply_and_close"),
+                            ControlAction::ApplyAndClose,
+                            ButtonVariant::Primary,
+                        ),
                     ]
                 };
                 self.controls.clear();
@@ -1585,7 +1689,9 @@ impl SettingsState {
                     };
                     let bhov = self
                         .hover_pos
-                        .map(|(hx, hy)| hx >= br.left && hx <= br.right && hy >= br.top && hy <= br.bottom)
+                        .map(|(hx, hy)| {
+                            hx >= br.left && hx <= br.right && hy >= br.top && hy <= br.bottom
+                        })
                         .unwrap_or(false);
                     let bfoc = matches!(focused_target, Some(FocusTarget::Control(fi)) if fi == i);
                     draw_button(
@@ -1610,7 +1716,12 @@ impl SettingsState {
                 }
                 // Swallow clicks outside the modal card safely (closes modal, not window)
                 modal_ctrls.push(HitControl {
-                    rect: D2D_RECT_F { left: 0.0, top: 0.0, right: self.w, bottom: self.h },
+                    rect: D2D_RECT_F {
+                        left: 0.0,
+                        top: 0.0,
+                        right: self.w,
+                        bottom: self.h,
+                    },
                     action: ControlAction::CancelClose,
                     focusable: false,
                 });
@@ -1629,7 +1740,9 @@ impl SettingsState {
         let Some(act) = self
             .controls
             .iter()
-            .find(|c| x >= c.rect.left && x <= c.rect.right && y >= c.rect.top && y <= c.rect.bottom)
+            .find(|c| {
+                x >= c.rect.left && x <= c.rect.right && y >= c.rect.top && y <= c.rect.bottom
+            })
             .map(|c| c.action.clone())
         else {
             self.search_focused = false;
@@ -1903,7 +2016,8 @@ impl SettingsState {
                 self.on_draft_mutated();
             }
             ControlAction::ToggleWeatherFahrenheit => {
-                self.config.topbar.weather.use_fahrenheit = !self.config.topbar.weather.use_fahrenheit;
+                self.config.topbar.weather.use_fahrenheit =
+                    !self.config.topbar.weather.use_fahrenheit;
                 self.on_draft_mutated();
             }
             ControlAction::ToggleDockSearchButton => {
@@ -2157,7 +2271,7 @@ impl SettingsState {
                         p.file_name().unwrap_or_default().to_string_lossy()
                     );
                 }
-                Err(e) => self.status_msg = format!("{e}"),
+                Err(e) => self.status_msg = e.to_string(),
             },
             ControlAction::ToggleAutoBackupBeforeUpdate => {
                 let next = !self.config.backup.auto_backup_before_update;
@@ -2188,7 +2302,7 @@ impl SettingsState {
                         self.status_msg = lang.t("set.backup_restored").into();
                         live_notify = Some((cfg, diff));
                     }
-                    Err(e) => self.status_msg = format!("{e}"),
+                    Err(e) => self.status_msg = e.to_string(),
                 }
             }
             ControlAction::DeleteLocalBackup(p) => {
@@ -2349,6 +2463,30 @@ impl SettingsState {
             ControlAction::OpenGitHubReleases => {
                 open_url_in_browser(GITHUB_RELEASES_URL);
             }
+            ControlAction::OpenChangelog => {
+                let target = self
+                    .latest_release
+                    .as_ref()
+                    .map(|r| r.html_url.as_str())
+                    .filter(|u| u.starts_with("https://"))
+                    .unwrap_or(GITHUB_CHANGELOG_URL);
+                open_url_in_browser(target);
+            }
+            ControlAction::ReportBug => {
+                let storage_mode = paths::current_paths().mode_label().to_string();
+                std::thread::spawn(move || {
+                    let specs = get_system_specs();
+                    let os_summary = format!("{} {}", specs.os_name, specs.os_build);
+                    let url = build_bug_report_url(os_summary.trim(), &storage_mode);
+                    open_url_in_browser(&url);
+                });
+            }
+            ControlAction::RequestFeature => {
+                open_url_in_browser(GITHUB_FEATURE_REQUEST_URL);
+            }
+            ControlAction::OpenDiscussions => {
+                open_url_in_browser(GITHUB_DISCUSSIONS_URL);
+            }
         }
         if !self.closed {
             self.render();
@@ -2368,7 +2506,7 @@ fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
             if let Some(dest) = pick_export_zip_path(owner_hwnd, &default_name) {
                 let msg = match create_backup_zip(&cfg, &dest, "user-export") {
                     Ok(()) => format!("{}", dest.display()),
-                    Err(e) => format!("{e}"),
+                    Err(e) => e.to_string(),
                 };
                 SET_ST.with(|c| {
                     if let Ok(mut guard) = c.try_borrow_mut() {
@@ -2401,7 +2539,7 @@ fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
                                         prev.manifest.app_version
                                     );
                                 }
-                                Err(e) => st.status_msg = format!("{e}"),
+                                Err(e) => st.status_msg = e.to_string(),
                             }
                             st.render();
                         }
@@ -2424,12 +2562,15 @@ fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
                     specs.graphics.join("; ")
                 );
                 let res = export_diagnostics_zip(&cfg, &specs_txt, is_autostart_enabled(), &dest);
+                if res.is_ok() {
+                    reveal_file_in_explorer(&dest);
+                }
                 SET_ST.with(|c| {
                     if let Ok(mut guard) = c.try_borrow_mut() {
                         if let Some(st) = guard.as_mut() {
                             st.status_msg = match res {
                                 Ok(()) => format!("{}", dest.display()),
-                                Err(e) => format!("{e}"),
+                                Err(e) => e.to_string(),
                             };
                             st.render();
                         }
@@ -2446,7 +2587,7 @@ fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
                         if let Some(st) = guard.as_mut() {
                             st.status_msg = match res {
                                 Ok(()) => format!("{}", toml_dest.display()),
-                                Err(e) => format!("{e}"),
+                                Err(e) => e.to_string(),
                             };
                             st.render();
                         }
@@ -2458,9 +2599,10 @@ fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
             let confirm = unsafe {
                 let lang = SET_ST
                     .with(|c| {
-                        c.try_borrow()
-                            .ok()
-                            .and_then(|g| g.as_ref().map(|s| detect_os_lang(&s.config.general.language)))
+                        c.try_borrow().ok().and_then(|g| {
+                            g.as_ref()
+                                .map(|s| detect_os_lang(&s.config.general.language))
+                        })
                     })
                     .unwrap_or(UiLang::En);
                 let msg_w: Vec<u16> = lang
@@ -2505,9 +2647,10 @@ fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
             let confirm = unsafe {
                 let lang = SET_ST
                     .with(|c| {
-                        c.try_borrow()
-                            .ok()
-                            .and_then(|g| g.as_ref().map(|s| detect_os_lang(&s.config.general.language)))
+                        c.try_borrow().ok().and_then(|g| {
+                            g.as_ref()
+                                .map(|s| detect_os_lang(&s.config.general.language))
+                        })
                     })
                     .unwrap_or(UiLang::En);
                 let msg_w: Vec<u16> = lang
@@ -2641,12 +2784,7 @@ unsafe extern "system" fn settings_wnd_proc(
     .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
-unsafe fn settings_wnd_proc_inner(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
@@ -2672,23 +2810,22 @@ unsafe fn settings_wnd_proc_inner(
                         } else {
                             None
                         };
-                        let drag_mod = if st.tab == SettingsTab::TopBar
-                            && st.search_query.trim().is_empty()
-                        {
-                            st.module_row_rects
-                                .iter()
-                                .find(|(_, r)| {
-                                    let x_ok = if rtl {
-                                        xd > r.left + 284.0 && xd <= r.right
-                                    } else {
-                                        xd >= r.left && xd < r.right - 284.0
-                                    };
-                                    x_ok && yd >= r.top && yd <= r.bottom
-                                })
-                                .map(|(idx, _)| *idx)
-                        } else {
-                            None
-                        };
+                        let drag_mod =
+                            if st.tab == SettingsTab::TopBar && st.search_query.trim().is_empty() {
+                                st.module_row_rects
+                                    .iter()
+                                    .find(|(_, r)| {
+                                        let x_ok = if rtl {
+                                            xd > r.left + 284.0 && xd <= r.right
+                                        } else {
+                                            xd >= r.left && xd < r.right - 284.0
+                                        };
+                                        x_ok && yd >= r.top && yd <= r.bottom
+                                    })
+                                    .map(|(idx, _)| *idx)
+                            } else {
+                                None
+                            };
 
                         if let Some(sb_r) = st.scrollbar_rect {
                             if xd >= sb_r.left - 4.0
@@ -2709,7 +2846,8 @@ unsafe fn settings_wnd_proc_inner(
                                 start_y: yd,
                                 cur_x: xd,
                                 cur_y: yd,
-                                grab_offset_x: (xd - chip_r.left).clamp(6.0, (chip_r.right - chip_r.left).max(16.0)),
+                                grab_offset_x: (xd - chip_r.left)
+                                    .clamp(6.0, (chip_r.right - chip_r.left).max(16.0)),
                                 chip_w: (chip_r.right - chip_r.left).max(24.0),
                                 active: false,
                                 target_zone: zone,
@@ -2734,11 +2872,7 @@ unsafe fn settings_wnd_proc_inner(
                             capture_pointer = true;
                             st.render();
                         } else if yd < 42.0 {
-                            let on_close = if rtl {
-                                xd >= st.w - 38.0
-                            } else {
-                                xd <= 38.0
-                            };
+                            let on_close = if rtl { xd >= st.w - 38.0 } else { xd <= 38.0 };
                             if !on_close {
                                 drag_window = true;
                             }
@@ -2750,7 +2884,12 @@ unsafe fn settings_wnd_proc_inner(
                 let _ = SetCapture(hwnd);
             } else if drag_window {
                 let _ = ReleaseCapture();
-                let _ = SendMessageW(hwnd, WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), LPARAM(0));
+                let _ = SendMessageW(
+                    hwnd,
+                    WM_NCLBUTTONDOWN,
+                    WPARAM(HTCAPTION as usize),
+                    LPARAM(0),
+                );
             }
             LRESULT(0)
         }
@@ -2775,10 +2914,8 @@ unsafe fn settings_wnd_proc_inner(
                         let rtl = detect_os_lang(&st.config.general.language).is_rtl();
                         if let Some((start_y, start_scroll)) = st.dragging_scrollbar {
                             let visible_h = (st.h - CONTENT_BOTTOM_PAD - CONTENT_TOP).max(1.0);
-                            let thumb_h = st
-                                .scrollbar_rect
-                                .map(|r| r.bottom - r.top)
-                                .unwrap_or(36.0);
+                            let thumb_h =
+                                st.scrollbar_rect.map(|r| r.bottom - r.top).unwrap_or(36.0);
                             let track_span = (visible_h - thumb_h).max(1.0);
                             let dy = yd - start_y;
                             let next_scroll = (start_scroll + dy * (st.max_scroll / track_span))
@@ -2914,14 +3051,14 @@ unsafe fn settings_wnd_proc_inner(
                                 if st.draft_mgr.close_confirm_open {
                                     return;
                                 }
-                                if ch == ' ' && !st.search_focused {
-                                    if (st.kb_nav && st.focus_idx.is_some())
+                                if ch == ' '
+                                    && !st.search_focused
+                                    && ((st.kb_nav && st.focus_idx.is_some())
                                         || (st.tab == SettingsTab::TopBar
                                             && st.search_query.is_empty()
-                                            && st.selected_module_idx.is_some())
-                                    {
-                                        return;
-                                    }
+                                            && st.selected_module_idx.is_some()))
+                                {
+                                    return;
                                 }
                                 if st.search_query.chars().count() < 48 {
                                     st.search_focused = true;
@@ -3042,7 +3179,11 @@ unsafe fn settings_wnd_proc_inner(
                                 }
                                 Some(cur) => {
                                     if shift_held {
-                                        if cur == 0 { len - 1 } else { cur - 1 }
+                                        if cur == 0 {
+                                            len - 1
+                                        } else {
+                                            cur - 1
+                                        }
                                     } else {
                                         (cur + 1) % len
                                     }
@@ -3052,7 +3193,9 @@ unsafe fn settings_wnd_proc_inner(
                             if let Some(target) = st.focus_targets.get(next).copied() {
                                 let rect_opt = match target {
                                     FocusTarget::Control(ci) => st.controls.get(ci).map(|c| c.rect),
-                                    FocusTarget::Slider(si) => st.sliders.get(si).map(|s| s.hit_rect),
+                                    FocusTarget::Slider(si) => {
+                                        st.sliders.get(si).map(|s| s.hit_rect)
+                                    }
                                 };
                                 if let Some(r) = rect_opt {
                                     let view_bottom = st.h - CONTENT_BOTTOM_PAD;
@@ -3063,10 +3206,12 @@ unsafe fn settings_wnd_proc_inner(
                                     };
                                     if in_content && st.max_scroll > 0.0 {
                                         if r.bottom > view_bottom - 12.0 {
-                                            st.scroll_y = (st.scroll_y + (r.bottom - (view_bottom - 24.0)))
+                                            st.scroll_y = (st.scroll_y
+                                                + (r.bottom - (view_bottom - 24.0)))
                                                 .clamp(0.0, st.max_scroll);
                                         } else if r.top < CONTENT_TOP + 12.0 {
-                                            st.scroll_y = (st.scroll_y - ((CONTENT_TOP + 24.0) - r.top))
+                                            st.scroll_y = (st.scroll_y
+                                                - ((CONTENT_TOP + 24.0) - r.top))
                                                 .clamp(0.0, st.max_scroll);
                                         }
                                     }
@@ -3136,11 +3281,13 @@ unsafe fn settings_wnd_proc_inner(
                     }
 
                     if matches!(vk, x if x == VK_UP.0 || x == VK_DOWN.0 || x == VK_SPACE.0) {
-                        if !st.search_query.trim().is_empty() && (vk == VK_UP.0 || vk == VK_DOWN.0) {
+                        if !st.search_query.trim().is_empty() && (vk == VK_UP.0 || vk == VK_DOWN.0)
+                        {
                             let matches = search_settings(&st.search_query, lang);
                             if !matches.is_empty() {
                                 if vk == VK_UP.0 {
-                                    st.search_selected_idx = st.search_selected_idx.saturating_sub(1);
+                                    st.search_selected_idx =
+                                        st.search_selected_idx.saturating_sub(1);
                                 } else {
                                     st.search_selected_idx =
                                         (st.search_selected_idx + 1).min(matches.len() - 1);
@@ -3327,7 +3474,10 @@ unsafe fn settings_wnd_proc_inner(
             LRESULT(0)
         }
         WM_APP_BATTERY_REPORT_DONE => {
-            let res = BATTERY_REPORT_MAILBOX.lock().ok().and_then(|mut g| g.take());
+            let res = BATTERY_REPORT_MAILBOX
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take());
             if let Some(report) = res {
                 SET_ST.with(|c| {
                     if let Ok(mut guard) = c.try_borrow_mut() {
@@ -3355,10 +3505,10 @@ unsafe fn settings_wnd_proc_inner(
                             let h_px = (r.bottom - r.top).max(1);
                             st.w = w_px as f32 * 96.0 / new_dpi;
                             st.h = h_px as f32 * 96.0 / new_dpi;
-                            let rad_px =
-                                (DesignTokens::from_theme(&st.config.theme).radii.window * new_dpi
-                                    / 96.0)
-                                    .round() as i32;
+                            let rad_px = (DesignTokens::from_theme(&st.config.theme).radii.window
+                                * new_dpi
+                                / 96.0)
+                                .round() as i32;
                             if let Some(ref bd) = st.backdrop {
                                 bd.sync_pair_rounded(
                                     hwnd,
@@ -3492,7 +3642,7 @@ where
             if !*reg.borrow() {
                 let app_icon = windows::Win32::UI::WindowsAndMessaging::LoadIconW(
                     hinstance,
-                    windows::core::PCWSTR(1 as *const u16),
+                    windows::core::PCWSTR(std::ptr::dangling::<u16>()),
                 )
                 .unwrap_or_default();
                 let wc = WNDCLASSEXW {
@@ -3758,6 +3908,104 @@ where
     }
 }
 
+pub(crate) fn resolve_preview_drop(
+    x_dip: f32,
+    zones: &[(TopBarZone, D2D_RECT_F); 3],
+    chips: &[(TopBarModuleId, TopBarZone, D2D_RECT_F)],
+    dragged_id: TopBarModuleId,
+) -> (TopBarZone, Option<TopBarModuleId>, f32) {
+    let mut best_zone = zones[0].0;
+    let mut best_rect = zones[0].1;
+    let mut best_dist = f32::INFINITY;
+    for &(z, r) in zones {
+        if x_dip >= r.left && x_dip <= r.right {
+            best_zone = z;
+            best_rect = r;
+            break;
+        }
+        let d = if x_dip < r.left {
+            r.left - x_dip
+        } else {
+            x_dip - r.right
+        };
+        if d < best_dist {
+            best_dist = d;
+            best_zone = z;
+            best_rect = r;
+        }
+    }
+
+    let mut zone_chips: Vec<(TopBarModuleId, D2D_RECT_F)> = chips
+        .iter()
+        .copied()
+        .filter(|&(id, z, _)| z == best_zone && id != dragged_id)
+        .map(|(id, _, r)| (id, r))
+        .collect();
+    zone_chips.sort_by(|a, b| {
+        a.1.left
+            .partial_cmp(&b.1.left)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    if zone_chips.is_empty() {
+        let ix = match best_zone {
+            TopBarZone::Left => best_rect.left + 6.0,
+            TopBarZone::Center => (best_rect.left + best_rect.right) * 0.5,
+            TopBarZone::Right => best_rect.right - 6.0,
+        };
+        return (best_zone, None, ix);
+    }
+
+    for &(id, r) in &zone_chips {
+        let mid = (r.left + r.right) * 0.5;
+        if x_dip < mid {
+            return (
+                best_zone,
+                Some(id),
+                (r.left - 2.0).max(best_rect.left + 3.0),
+            );
+        }
+    }
+    let last_r = zone_chips.last().map(|(_, r)| *r).unwrap_or(best_rect);
+    (
+        best_zone,
+        None,
+        (last_r.right + 2.0).min(best_rect.right - 3.0),
+    )
+}
+
+pub(crate) fn hit_test_hover_rects(
+    x: f32,
+    y: f32,
+    scrollbar_rect: Option<D2D_RECT_F>,
+    controls: &[HitControl],
+    sliders: &[SliderTrack],
+    module_row_rects: &[(usize, D2D_RECT_F)],
+) -> HoverTarget {
+    let contains = |r: D2D_RECT_F| x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+    if let Some(sr) = scrollbar_rect {
+        if contains(sr) {
+            return HoverTarget::Scrollbar;
+        }
+    }
+    for (idx, c) in controls.iter().enumerate().rev() {
+        if contains(c.rect) {
+            return HoverTarget::Control(idx);
+        }
+    }
+    for (idx, s) in sliders.iter().enumerate().rev() {
+        if contains(s.hit_rect) {
+            return HoverTarget::Slider(idx);
+        }
+    }
+    for &(mod_idx, r) in module_row_rects.iter().rev() {
+        if contains(r) {
+            return HoverTarget::ModuleRow(mod_idx);
+        }
+    }
+    HoverTarget::None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3794,7 +4042,8 @@ mod tests {
                 RegisterClassExW(&wc);
             });
             CreateWindowExW(
-                WS_EX_NOREDIRECTIONBITMAP | windows::Win32::UI::WindowsAndMessaging::WS_EX_TOOLWINDOW,
+                WS_EX_NOREDIRECTIONBITMAP
+                    | windows::Win32::UI::WindowsAndMessaging::WS_EX_TOOLWINDOW,
                 cls,
                 w!("Test"),
                 WS_POPUP,
@@ -3881,7 +4130,9 @@ mod tests {
                     },
                     glass_core::footprint::FootprintEntry {
                         name: "Autostart".into(),
-                        location: "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\GlassShell".into(),
+                        location:
+                            "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\GlassShell"
+                                .into(),
                         kind: glass_core::footprint::FootprintKind::RegistryValue,
                         purpose: "Optional login integration".into(),
                         required: false,
@@ -4080,24 +4331,52 @@ mod tests {
     fn hit_test_hover_detects_target_changes_only_when_crossing_controls() {
         let controls = vec![
             HitControl {
-                rect: D2D_RECT_F { left: 10.0, top: 10.0, right: 110.0, bottom: 40.0 },
+                rect: D2D_RECT_F {
+                    left: 10.0,
+                    top: 10.0,
+                    right: 110.0,
+                    bottom: 40.0,
+                },
                 action: ControlAction::ToggleBlur,
                 focusable: true,
             },
             HitControl {
-                rect: D2D_RECT_F { left: 10.0, top: 50.0, right: 110.0, bottom: 80.0 },
+                rect: D2D_RECT_F {
+                    left: 10.0,
+                    top: 50.0,
+                    right: 110.0,
+                    bottom: 80.0,
+                },
                 action: ControlAction::ToggleTopBar,
                 focusable: true,
             },
         ];
         let sliders = vec![SliderTrack {
-            hit_rect: D2D_RECT_F { left: 200.0, top: 10.0, right: 320.0, bottom: 36.0 },
+            hit_rect: D2D_RECT_F {
+                left: 200.0,
+                top: 10.0,
+                right: 320.0,
+                bottom: 36.0,
+            },
             track_left: 200.0,
             track_right: 320.0,
             kind: SliderKind::GlassOpacity,
         }];
-        let scrollbar = Some(D2D_RECT_F { left: 890.0, top: 60.0, right: 904.0, bottom: 200.0 });
-        let module_rows = vec![(0usize, D2D_RECT_F { left: 10.0, top: 100.0, right: 200.0, bottom: 132.0 })];
+        let scrollbar = Some(D2D_RECT_F {
+            left: 890.0,
+            top: 60.0,
+            right: 904.0,
+            bottom: 200.0,
+        });
+        let module_rows = vec![(
+            0usize,
+            D2D_RECT_F {
+                left: 10.0,
+                top: 100.0,
+                right: 200.0,
+                bottom: 132.0,
+            },
+        )];
 
         assert_eq!(
             hit_test_hover_rects(5.0, 5.0, scrollbar, &controls, &sliders, &module_rows),
@@ -4136,15 +4415,75 @@ mod tests {
     #[test]
     fn preview_drop_resolves_cross_zone_and_slot_order() {
         let zones = [
-            (TopBarZone::Left, D2D_RECT_F { left: 0.0, top: 0.0, right: 160.0, bottom: 36.0 }),
-            (TopBarZone::Center, D2D_RECT_F { left: 166.0, top: 0.0, right: 300.0, bottom: 36.0 }),
-            (TopBarZone::Right, D2D_RECT_F { left: 306.0, top: 0.0, right: 560.0, bottom: 36.0 }),
+            (
+                TopBarZone::Left,
+                D2D_RECT_F {
+                    left: 0.0,
+                    top: 0.0,
+                    right: 160.0,
+                    bottom: 36.0,
+                },
+            ),
+            (
+                TopBarZone::Center,
+                D2D_RECT_F {
+                    left: 166.0,
+                    top: 0.0,
+                    right: 300.0,
+                    bottom: 36.0,
+                },
+            ),
+            (
+                TopBarZone::Right,
+                D2D_RECT_F {
+                    left: 306.0,
+                    top: 0.0,
+                    right: 560.0,
+                    bottom: 36.0,
+                },
+            ),
         ];
         let chips = vec![
-            (TopBarModuleId::Logo, TopBarZone::Left, D2D_RECT_F { left: 8.0, top: 6.0, right: 32.0, bottom: 30.0 }),
-            (TopBarModuleId::Clock, TopBarZone::Center, D2D_RECT_F { left: 210.0, top: 6.0, right: 252.0, bottom: 30.0 }),
-            (TopBarModuleId::Wifi, TopBarZone::Right, D2D_RECT_F { left: 420.0, top: 6.0, right: 448.0, bottom: 30.0 }),
-            (TopBarModuleId::Volume, TopBarZone::Right, D2D_RECT_F { left: 454.0, top: 6.0, right: 482.0, bottom: 30.0 }),
+            (
+                TopBarModuleId::Logo,
+                TopBarZone::Left,
+                D2D_RECT_F {
+                    left: 8.0,
+                    top: 6.0,
+                    right: 32.0,
+                    bottom: 30.0,
+                },
+            ),
+            (
+                TopBarModuleId::Clock,
+                TopBarZone::Center,
+                D2D_RECT_F {
+                    left: 210.0,
+                    top: 6.0,
+                    right: 252.0,
+                    bottom: 30.0,
+                },
+            ),
+            (
+                TopBarModuleId::Wifi,
+                TopBarZone::Right,
+                D2D_RECT_F {
+                    left: 420.0,
+                    top: 6.0,
+                    right: 448.0,
+                    bottom: 30.0,
+                },
+            ),
+            (
+                TopBarModuleId::Volume,
+                TopBarZone::Right,
+                D2D_RECT_F {
+                    left: 454.0,
+                    top: 6.0,
+                    right: 482.0,
+                    bottom: 30.0,
+                },
+            ),
         ];
 
         // Drop Clock before Wifi in Right zone
@@ -4153,103 +4492,15 @@ mod tests {
         assert_eq!(before, Some(TopBarModuleId::Wifi));
 
         // Drop Wifi into Center zone after Clock
-        let (tz2, before2, _ix2) = resolve_preview_drop(270.0, &zones, &chips, TopBarModuleId::Wifi);
+        let (tz2, before2, _ix2) =
+            resolve_preview_drop(270.0, &zones, &chips, TopBarModuleId::Wifi);
         assert_eq!(tz2, TopBarZone::Center);
         assert_eq!(before2, None);
 
         // Drop Volume before Logo in Left zone
-        let (tz3, before3, _ix3) = resolve_preview_drop(10.0, &zones, &chips, TopBarModuleId::Volume);
+        let (tz3, before3, _ix3) =
+            resolve_preview_drop(10.0, &zones, &chips, TopBarModuleId::Volume);
         assert_eq!(tz3, TopBarZone::Left);
         assert_eq!(before3, Some(TopBarModuleId::Logo));
     }
-}
-
-pub(crate) fn resolve_preview_drop(
-    x_dip: f32,
-    zones: &[(TopBarZone, D2D_RECT_F); 3],
-    chips: &[(TopBarModuleId, TopBarZone, D2D_RECT_F)],
-    dragged_id: TopBarModuleId,
-) -> (TopBarZone, Option<TopBarModuleId>, f32) {
-    let mut best_zone = zones[0].0;
-    let mut best_rect = zones[0].1;
-    let mut best_dist = f32::INFINITY;
-    for &(z, r) in zones {
-        if x_dip >= r.left && x_dip <= r.right {
-            best_zone = z;
-            best_rect = r;
-            break;
-        }
-        let d = if x_dip < r.left {
-            r.left - x_dip
-        } else {
-            x_dip - r.right
-        };
-        if d < best_dist {
-            best_dist = d;
-            best_zone = z;
-            best_rect = r;
-        }
-    }
-
-    let mut zone_chips: Vec<(TopBarModuleId, D2D_RECT_F)> = chips
-        .iter()
-        .copied()
-        .filter(|&(id, z, _)| z == best_zone && id != dragged_id)
-        .map(|(id, _, r)| (id, r))
-        .collect();
-    zone_chips.sort_by(|a, b| {
-        a.1.left
-            .partial_cmp(&b.1.left)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-
-    if zone_chips.is_empty() {
-        let ix = match best_zone {
-            TopBarZone::Left => best_rect.left + 6.0,
-            TopBarZone::Center => (best_rect.left + best_rect.right) * 0.5,
-            TopBarZone::Right => best_rect.right - 6.0,
-        };
-        return (best_zone, None, ix);
-    }
-
-    for &(id, r) in &zone_chips {
-        let mid = (r.left + r.right) * 0.5;
-        if x_dip < mid {
-            return (best_zone, Some(id), (r.left - 2.0).max(best_rect.left + 3.0));
-        }
-    }
-    let last_r = zone_chips.last().map(|(_, r)| *r).unwrap_or(best_rect);
-    (best_zone, None, (last_r.right + 2.0).min(best_rect.right - 3.0))
-}
-
-pub(crate) fn hit_test_hover_rects(
-    x: f32,
-    y: f32,
-    scrollbar_rect: Option<D2D_RECT_F>,
-    controls: &[HitControl],
-    sliders: &[SliderTrack],
-    module_row_rects: &[(usize, D2D_RECT_F)],
-) -> HoverTarget {
-    let contains = |r: D2D_RECT_F| x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
-    if let Some(sr) = scrollbar_rect {
-        if contains(sr) {
-            return HoverTarget::Scrollbar;
-        }
-    }
-    for (idx, c) in controls.iter().enumerate().rev() {
-        if contains(c.rect) {
-            return HoverTarget::Control(idx);
-        }
-    }
-    for (idx, s) in sliders.iter().enumerate().rev() {
-        if contains(s.hit_rect) {
-            return HoverTarget::Slider(idx);
-        }
-    }
-    for &(mod_idx, r) in module_row_rects.iter().rev() {
-        if contains(r) {
-            return HoverTarget::ModuleRow(mod_idx);
-        }
-    }
-    HoverTarget::None
 }

@@ -69,9 +69,10 @@ impl DockIconWorker {
                             true,
                             glass_win_shell::extract_icon_from_hwnd(hwnd, &exe, job.px),
                         ),
-                        DockIconJobKind::Path(path) => {
-                            (false, glass_win_shell::extract_icon_from_path(&path, job.px))
-                        }
+                        DockIconJobKind::Path(path) => (
+                            false,
+                            glass_win_shell::extract_icon_from_path(&path, job.px),
+                        ),
                     };
                     if !alive_bg.load(Ordering::Acquire) {
                         break;
@@ -312,7 +313,11 @@ impl DockRenderer {
         let ctx = &surface.d2d_ctx;
         let theme = &model.config.theme;
         let tokens = DesignTokens::from_theme(theme);
-        let radius = model.config.dock.corner_radius.min(metrics.pill_height * 0.48);
+        let radius = model
+            .config
+            .dock
+            .corner_radius
+            .min(metrics.pill_height * 0.48);
         let now = model
             .items
             .iter()
@@ -409,7 +414,12 @@ impl DockRenderer {
                     b: 1.0,
                     a: if theme.dark_mode { 0.065 } else { 0.14 },
                 },
-                D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.0 },
+                D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.0,
+                },
                 pill_rect.top + 1.0,
                 sheen_bot,
             ) {
@@ -464,30 +474,40 @@ impl DockRenderer {
                     }
                     let top = metrics.pill_top + 11.0;
                     let bottom = metrics.pill_top + metrics.pill_height - 11.0;
-                    let sep_zero = D2D1_COLOR_F { a: 0.0, ..tokens.divider };
+                    let sep_zero = D2D1_COLOR_F {
+                        a: 0.0,
+                        ..tokens.divider
+                    };
                     let sep_mid = D2D1_COLOR_F {
                         a: (tokens.divider.a * 1.25).min(0.32),
                         ..tokens.divider
                     };
                     if let Ok(sep_gb) = surface.get_or_create_vertical_gradient3(
-                        sep_zero,
-                        0.5,
-                        sep_mid,
-                        sep_zero,
-                        top,
-                        bottom,
+                        sep_zero, 0.5, sep_mid, sep_zero, top, bottom,
                     ) {
                         ctx.DrawLine(
-                            D2D_POINT_2F { x: item.layout_cx, y: top },
-                            D2D_POINT_2F { x: item.layout_cx, y: bottom },
+                            D2D_POINT_2F {
+                                x: item.layout_cx,
+                                y: top,
+                            },
+                            D2D_POINT_2F {
+                                x: item.layout_cx,
+                                y: bottom,
+                            },
                             &sep_gb,
                             1.0,
                             None,
                         );
                     } else {
                         ctx.DrawLine(
-                            D2D_POINT_2F { x: item.layout_cx, y: top },
-                            D2D_POINT_2F { x: item.layout_cx, y: bottom },
+                            D2D_POINT_2F {
+                                x: item.layout_cx,
+                                y: top,
+                            },
+                            D2D_POINT_2F {
+                                x: item.layout_cx,
+                                y: bottom,
+                            },
                             &sep_brush,
                             1.0,
                             None,
@@ -591,9 +611,24 @@ impl DockRenderer {
                             ctx.DrawRoundedRectangle(&card_rr, &rim_brush, 1.0, None);
                             // Mini window dots in top-left of card
                             let dot_colors = [
-                                D2D1_COLOR_F { r: 1.0, g: 0.37, b: 0.34, a: 0.9 },
-                                D2D1_COLOR_F { r: 1.0, g: 0.74, b: 0.18, a: 0.9 },
-                                D2D1_COLOR_F { r: 0.16, g: 0.79, b: 0.25, a: 0.9 },
+                                D2D1_COLOR_F {
+                                    r: 1.0,
+                                    g: 0.37,
+                                    b: 0.34,
+                                    a: 0.9,
+                                },
+                                D2D1_COLOR_F {
+                                    r: 1.0,
+                                    g: 0.74,
+                                    b: 0.18,
+                                    a: 0.9,
+                                },
+                                D2D1_COLOR_F {
+                                    r: 0.16,
+                                    g: 0.79,
+                                    b: 0.25,
+                                    a: 0.9,
+                                },
                             ];
                             for (di, dc) in dot_colors.iter().enumerate() {
                                 if let Ok(db) = surface.get_or_create_brush(*dc) {
@@ -730,8 +765,14 @@ impl DockRenderer {
                             surface.get_or_create_brush(color_with_alpha(tokens.accent, 0.92))
                         {
                             ctx.DrawLine(
-                                D2D_POINT_2F { x: cx, y: metrics.pill_top + 9.0 },
-                                D2D_POINT_2F { x: cx, y: metrics.pill_top + metrics.pill_height - 9.0 },
+                                D2D_POINT_2F {
+                                    x: cx,
+                                    y: metrics.pill_top + 9.0,
+                                },
+                                D2D_POINT_2F {
+                                    x: cx,
+                                    y: metrics.pill_top + metrics.pill_height - 9.0,
+                                },
                                 &b,
                                 2.0,
                                 None,
@@ -829,7 +870,8 @@ impl DockRenderer {
                 if let Some(idx) = model.tooltip_index {
                     if let Some(item) = model.items.get(idx) {
                         if !item.label.is_empty() && !item.is_separator() {
-                            let arrow_tip_y = (item.layout_bottom - item.layout_size - 6.0).max(36.0);
+                            let arrow_tip_y =
+                                (item.layout_bottom - item.layout_size - 6.0).max(36.0);
                             let _ = draw_speech_tooltip_themed(
                                 surface,
                                 item.layout_cx,
@@ -845,6 +887,12 @@ impl DockRenderer {
         }
 
         frame.finish_immediate(surface)
+    }
+}
+
+impl Default for DockRenderer {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

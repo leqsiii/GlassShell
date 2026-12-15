@@ -308,10 +308,15 @@ impl SystemTrayMirror {
     ) {
         let target = {
             let Ok(g) = self.shared.lock() else { return };
-            g.icons
-                .iter()
-                .find(|it| it.key == key)
-                .map(|it| (it.key.hwnd, it.key.uid, it.callback_message, it.version, it.pid))
+            g.icons.iter().find(|it| it.key == key).map(|it| {
+                (
+                    it.key.hwnd,
+                    it.key.uid,
+                    it.callback_message,
+                    it.version,
+                    it.pid,
+                )
+            })
         };
         let Some((hwnd_raw, uid, cb_msg, version, pid)) = target else {
             return;
@@ -377,10 +382,13 @@ impl SystemTrayMirror {
     }
 
     fn prune_dead_icons(&self) {
-        let Ok(mut g) = self.shared.lock() else { return };
+        let Ok(mut g) = self.shared.lock() else {
+            return;
+        };
         let before = g.icons.len();
         unsafe {
-            g.icons.retain(|it| IsWindow(HWND(it.key.hwnd as *mut _)).as_bool());
+            g.icons
+                .retain(|it| IsWindow(HWND(it.key.hwnd as *mut _)).as_bool());
         }
         if g.icons.len() != before {
             let alive_keys: std::collections::HashSet<TrayIconKey> =
@@ -597,12 +605,8 @@ fn exe_path_for_pid(pid: u32) -> Option<String> {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = vec![0u16; 1024];
         let mut size = buf.len() as u32;
-        let ok = QueryFullProcessImageNameW(
-            h,
-            PROCESS_NAME_WIN32,
-            PWSTR(buf.as_mut_ptr()),
-            &mut size,
-        );
+        let ok =
+            QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut size);
         let _ = CloseHandle(h);
         if ok.is_ok() && size > 0 {
             Some(String::from_utf16_lossy(&buf[..size as usize]))
@@ -645,7 +649,7 @@ pub fn extract_exe_filename_lower(raw_path: &str) -> Option<String> {
         return None;
     }
     let file = trimmed
-        .rsplit(|c| c == '\\' || c == '/')
+        .rsplit(['\\', '/'])
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
@@ -802,14 +806,18 @@ fn forward_to_explorer(
     let explorer_hwnd_raw = HOST_SHARED.with(|c| {
         c.try_borrow()
             .ok()
-            .and_then(|g| g.as_ref().and_then(|s| s.lock().ok().map(|st| st.explorer_tray_hwnd)))
+            .and_then(|g| {
+                g.as_ref()
+                    .and_then(|s| s.lock().ok().map(|st| st.explorer_tray_hwnd))
+            })
             .unwrap_or(0)
     });
 
     let explorer = unsafe {
         let mut h = HWND(explorer_hwnd_raw as *mut _);
         if h.0.is_null() || h == host_hwnd || !IsWindow(h).as_bool() {
-            if let Some(fresh) = find_real_explorer_tray_hwnd() {
+            {
+                let fresh = find_real_explorer_tray_hwnd()?;
                 h = fresh;
                 HOST_SHARED.with(|c| {
                     if let Ok(guard) = c.try_borrow() {
@@ -820,8 +828,6 @@ fn forward_to_explorer(
                         }
                     }
                 });
-            } else {
-                return None;
             }
         }
         if h == host_hwnd {
@@ -1059,8 +1065,8 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) {
     let is_hidden = (pkt.flags & NIF_STATE.0) != 0
         && (pkt.state_mask & NIS_HIDDEN.0) != 0
         && (pkt.state & NIS_HIDDEN.0) != 0;
-    let icon_rgba = live_icon_pixels
-        .or_else(|| extract_icon_from_path(&exe_path, 32).map(Arc::new));
+    let icon_rgba =
+        live_icon_pixels.or_else(|| extract_icon_from_path(&exe_path, 32).map(Arc::new));
 
     let Ok(mut g) = shared.lock() else { return };
     if let Some(pos) = g.find_icon_index(key, guid_opt) {
@@ -1198,7 +1204,7 @@ unsafe fn tray_host_wnd_proc_inner(
                 return forward_to_explorer(hwnd, msg, wparam, lparam).unwrap_or(LRESULT(0));
             }
             // Forward AppBar (dwData == 0) and any other shell COPYDATA messages straight to Explorer!
-            return forward_to_explorer(hwnd, msg, wparam, lparam).unwrap_or(LRESULT(0));
+            forward_to_explorer(hwnd, msg, wparam, lparam).unwrap_or(LRESULT(0))
         }
         WM_SYSCOMMAND => {
             if let Some(res) = forward_to_explorer(hwnd, msg, wparam, lparam) {
@@ -1213,7 +1219,10 @@ unsafe fn tray_host_wnd_proc_inner(
                 let wm_tc = HOST_SHARED.with(|c| {
                     c.try_borrow()
                         .ok()
-                        .and_then(|g| g.as_ref().and_then(|s| s.lock().ok().map(|st| st.wm_taskbar_created)))
+                        .and_then(|g| {
+                            g.as_ref()
+                                .and_then(|s| s.lock().ok().map(|st| st.wm_taskbar_created))
+                        })
                         .unwrap_or(0)
                 });
                 broadcast_taskbar_created(wm_tc);
@@ -1256,7 +1265,10 @@ unsafe fn tray_host_wnd_proc_inner(
             let wm_tc = HOST_SHARED.with(|c| {
                 c.try_borrow()
                     .ok()
-                    .and_then(|g| g.as_ref().and_then(|s| s.lock().ok().map(|st| st.wm_taskbar_created)))
+                    .and_then(|g| {
+                        g.as_ref()
+                            .and_then(|s| s.lock().ok().map(|st| st.wm_taskbar_created))
+                    })
                     .unwrap_or(0)
             });
             if wm_tc != 0 && msg == wm_tc {
@@ -1359,7 +1371,12 @@ fn run_tray_host_thread(shared: Arc<Mutex<TraySharedState>>, host_hwnd_out: Arc<
         // running app — including HWND_MESSAGE owners like Steam — re-registers its real tray icon.
         let _ = SetTimer(hwnd, TIMER_BROADCAST_RETRY_ID, 80, None);
         let _ = SetTimer(hwnd, TIMER_BROADCAST_RETRY2_ID, 1500, None);
-        let _ = SetTimer(hwnd, TIMER_TRAY_MAINT_ID, TRAY_MAINT_INTERVAL_MS.load(Ordering::Relaxed), None);
+        let _ = SetTimer(
+            hwnd,
+            TIMER_TRAY_MAINT_ID,
+            TRAY_MAINT_INTERVAL_MS.load(Ordering::Relaxed),
+            None,
+        );
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, HWND::default(), 0, 0).0 > 0 {
@@ -1380,7 +1397,9 @@ mod tests {
     #[test]
     fn extracts_exe_name_from_both_plain_and_known_folder_guid_paths() {
         assert_eq!(
-            extract_exe_filename_lower(r"C:\Users\User\AppData\Roaming\Telegram Desktop\Telegram.exe"),
+            extract_exe_filename_lower(
+                r"C:\Users\User\AppData\Roaming\Telegram Desktop\Telegram.exe"
+            ),
             Some("telegram.exe".to_string())
         );
         assert_eq!(
@@ -1625,7 +1644,11 @@ mod tests {
             assert!(deleted, "Shell_NotifyIconW(NIM_DELETE) must succeed");
 
             // Verify real shell32.dll sent our exact expected packets
-            assert!(state.packets.len() >= 3, "expected ADD + SETVERSION + DELETE, got {:?}", state.packets);
+            assert!(
+                state.packets.len() >= 3,
+                "expected ADD + SETVERSION + DELETE, got {:?}",
+                state.packets
+            );
             let p_add = &state.packets[0];
             assert_eq!(p_add.message, NIM_ADD.0);
             assert_eq!(p_add.hwnd, owner.0 as isize);
@@ -1633,7 +1656,10 @@ mod tests {
             assert_eq!(p_add.callback_message, WM_USER + 99);
             assert_eq!(p_add.tooltip, "GlassShell Real Tray Test");
             assert!(p_add.guid.is_some());
-            assert!(state.extracted_icon_ok, "live HICON pixel extraction must succeed");
+            assert!(
+                state.extracted_icon_ok,
+                "live HICON pixel extraction must succeed"
+            );
 
             let p_ver = &state.packets[1];
             assert_eq!(p_ver.message, NIM_SETVERSION.0);
@@ -1644,7 +1670,10 @@ mod tests {
 
             // Verify real Shell_NotifyIconGetRect decoded our exact rect!
             let rect = rect_res.expect("Shell_NotifyIconGetRect must succeed");
-            assert_eq!((rect.left, rect.top, rect.right, rect.bottom), (1400, 4, 1424, 28));
+            assert_eq!(
+                (rect.left, rect.top, rect.right, rect.bottom),
+                (1400, 4, 1424, 28)
+            );
             assert_eq!(state.get_rect_calls.len(), 2);
         }
     }

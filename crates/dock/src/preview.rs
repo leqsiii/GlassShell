@@ -290,9 +290,24 @@ impl PreviewStripState {
             bottom,
         };
         let third = pill_w / 3.0;
-        let prev = D2D_RECT_F { left: pill.left, top: pill.top, right: pill.left + third, bottom: pill.bottom };
-        let play = D2D_RECT_F { left: pill.left + third, top: pill.top, right: pill.left + third * 2.0, bottom: pill.bottom };
-        let next = D2D_RECT_F { left: pill.left + third * 2.0, top: pill.top, right: pill.right, bottom: pill.bottom };
+        let prev = D2D_RECT_F {
+            left: pill.left,
+            top: pill.top,
+            right: pill.left + third,
+            bottom: pill.bottom,
+        };
+        let play = D2D_RECT_F {
+            left: pill.left + third,
+            top: pill.top,
+            right: pill.left + third * 2.0,
+            bottom: pill.bottom,
+        };
+        let next = D2D_RECT_F {
+            left: pill.left + third * 2.0,
+            top: pill.top,
+            right: pill.right,
+            bottom: pill.bottom,
+        };
         (pill, prev, play, next)
     }
 
@@ -376,7 +391,9 @@ impl PreviewStripState {
 
         // Ensure surface exists and resize before showing/resizing HWNDs so old pixels never flash
         if self.surface.is_none() {
-            let Ok(surface) = GfxSurface::new(self.overlay_hwnd, w_px as u32, h_px as u32, self.dpi) else {
+            let Ok(surface) =
+                GfxSurface::new(self.overlay_hwnd, w_px as u32, h_px as u32, self.dpi)
+            else {
                 self.hide();
                 return;
             };
@@ -544,7 +561,11 @@ impl PreviewStripState {
             let tray_top_c = color_with_alpha(
                 tokens.surface_elevated,
                 if self.theme.blur_enabled {
-                    if tokens.dark { 0.42 } else { 0.54 }
+                    if tokens.dark {
+                        0.42
+                    } else {
+                        0.54
+                    }
                 } else if tokens.dark {
                     0.88
                 } else {
@@ -554,7 +575,11 @@ impl PreviewStripState {
             let tray_bot_c = color_with_alpha(
                 tokens.surface_glass,
                 if self.theme.blur_enabled {
-                    if tokens.dark { 0.34 } else { 0.46 }
+                    if tokens.dark {
+                        0.34
+                    } else {
+                        0.46
+                    }
                 } else if tokens.dark {
                     0.84
                 } else {
@@ -582,47 +607,107 @@ impl PreviewStripState {
                 ctx.FillRoundedRectangle(&tray_rr, &tb);
             }
 
-            let Ok(rim_idle) = surface.get_or_create_brush(tokens.border) else { return; };
-            let Ok(rim_active) = surface.get_or_create_brush(color_with_alpha(tokens.accent, 0.92)) else { return; };
-            let Ok(rim_hover) = surface.get_or_create_brush(color_with_alpha(tokens.text, 0.42)) else { return; };
-            let Ok(sep_b) = surface.get_or_create_brush(tokens.separator) else { return; };
+            let Ok(rim_idle) = surface.get_or_create_brush(tokens.border) else {
+                return;
+            };
+            let Ok(rim_active) = surface.get_or_create_brush(color_with_alpha(tokens.accent, 0.92))
+            else {
+                return;
+            };
+            let Ok(rim_hover) = surface.get_or_create_brush(color_with_alpha(tokens.text, 0.42))
+            else {
+                return;
+            };
+            let Ok(sep_b) = surface.get_or_create_brush(tokens.separator) else {
+                return;
+            };
             let Ok(shadow_b) = surface.get_or_create_brush(D2D1_COLOR_F {
                 r: 0.0,
                 g: 0.0,
                 b: 0.0,
                 a: if tokens.dark { 0.24 } else { 0.10 },
-            }) else { return; };
+            }) else {
+                return;
+            };
             let Ok(well_b) = surface.get_or_create_brush(D2D1_COLOR_F {
                 r: if tokens.dark { 0.03 } else { 0.90 },
                 g: if tokens.dark { 0.04 } else { 0.92 },
                 b: if tokens.dark { 0.07 } else { 0.96 },
                 a: if tokens.dark { 0.18 } else { 0.14 },
-            }) else { return; };
-            let Ok(text_b) = surface.get_or_create_brush(tokens.text) else { return; };
-            let Ok(text_sec_b) = surface.get_or_create_brush(tokens.text_secondary) else { return; };
-            let Ok(muted_b) = surface.get_or_create_brush(tokens.muted) else { return; };
-            let Ok(accent_b) = surface.get_or_create_brush(tokens.accent) else { return; };
-            let Ok(accent_halo_b) = surface.get_or_create_brush(color_with_alpha(tokens.accent, 0.24)) else { return; };
-            let Ok(white_b) = surface.get_or_create_brush(D2D1_COLOR_F { r: 0.98, g: 0.98, b: 1.0, a: 0.98 }) else { return; };
-            let Ok(close_bg) = surface.get_or_create_brush(tokens.pill_glass_bg) else { return; };
-            let Ok(close_red) = surface.get_or_create_brush(tokens.danger) else { return; };
-            let Ok(pill_bg) = surface.get_or_create_brush(color_with_alpha(tokens.popover_bg, 0.86)) else { return; };
-            let Ok(pill_hi) = surface.get_or_create_brush(tokens.surface_hover) else { return; };
-            let Ok(pill_press) = surface.get_or_create_brush(tokens.control_pressed) else { return; };
-            let Ok(nav_bg) = surface.get_or_create_brush(tokens.pill_glass_bg) else { return; };
+            }) else {
+                return;
+            };
+            let Ok(text_b) = surface.get_or_create_brush(tokens.text) else {
+                return;
+            };
+            let Ok(text_sec_b) = surface.get_or_create_brush(tokens.text_secondary) else {
+                return;
+            };
+            let Ok(muted_b) = surface.get_or_create_brush(tokens.muted) else {
+                return;
+            };
+            let Ok(accent_b) = surface.get_or_create_brush(tokens.accent) else {
+                return;
+            };
+            let Ok(accent_halo_b) =
+                surface.get_or_create_brush(color_with_alpha(tokens.accent, 0.24))
+            else {
+                return;
+            };
+            let Ok(white_b) = surface.get_or_create_brush(D2D1_COLOR_F {
+                r: 0.98,
+                g: 0.98,
+                b: 1.0,
+                a: 0.98,
+            }) else {
+                return;
+            };
+            let Ok(close_bg) = surface.get_or_create_brush(tokens.pill_glass_bg) else {
+                return;
+            };
+            let Ok(close_red) = surface.get_or_create_brush(tokens.danger) else {
+                return;
+            };
+            let Ok(pill_bg) =
+                surface.get_or_create_brush(color_with_alpha(tokens.popover_bg, 0.86))
+            else {
+                return;
+            };
+            let Ok(pill_hi) = surface.get_or_create_brush(tokens.surface_hover) else {
+                return;
+            };
+            let Ok(pill_press) = surface.get_or_create_brush(tokens.control_pressed) else {
+                return;
+            };
+            let Ok(nav_bg) = surface.get_or_create_brush(tokens.pill_glass_bg) else {
+                return;
+            };
 
             let scale = tokens.typography.secondary / 12.5;
             let title_size = (if self.compact_mode { 11.0 } else { 11.8 }) * scale;
-            let Ok(title_font) = surface.create_font_ex(title_size, FontWeight::Medium, TextAlign::Leading, false) else { return; };
-            let Ok(nav_font) = surface.create_font_ex(13.5 * scale, FontWeight::SemiBold, TextAlign::Center, false) else { return; };
-            let Ok(badge_font) = surface.create_font_ex(10.8 * scale, FontWeight::Medium, TextAlign::Center, false) else { return; };
+            let Ok(title_font) =
+                surface.create_font_ex(title_size, FontWeight::Medium, TextAlign::Leading, false)
+            else {
+                return;
+            };
+            let Ok(nav_font) = surface.create_font_ex(
+                13.5 * scale,
+                FontWeight::SemiBold,
+                TextAlign::Center,
+                false,
+            ) else {
+                return;
+            };
+            let Ok(badge_font) =
+                surface.create_font_ex(10.8 * scale, FontWeight::Medium, TextAlign::Center, false)
+            else {
+                return;
+            };
 
             let hdr_h = self.header_height();
             let card_rad = 10.0_f32;
-            let hdr_top_c = color_with_alpha(
-                tokens.card_top,
-                if tokens.dark { 0.84 } else { 0.90 },
-            );
+            let hdr_top_c =
+                color_with_alpha(tokens.card_top, if tokens.dark { 0.84 } else { 0.90 });
             let hdr_bot_c = color_with_alpha(
                 tokens.surface_elevated,
                 if tokens.dark { 0.78 } else { 0.86 },
@@ -640,9 +725,13 @@ impl PreviewStripState {
                         | HoverTarget::MediaNext(s)
                         if s == slot
                 );
-                let is_card_pressed =
-                    self.pressed == HoverTarget::Card(slot) && self.hover == HoverTarget::Card(slot);
-                let press_in = if is_card_pressed && tokens.motion.enabled { 1.2 } else { 0.0 };
+                let is_card_pressed = self.pressed == HoverTarget::Card(slot)
+                    && self.hover == HoverTarget::Card(slot);
+                let press_in = if is_card_pressed && tokens.motion.enabled {
+                    1.2
+                } else {
+                    0.0
+                };
                 let cr = D2D_RECT_F {
                     left: raw_cr.left + press_in,
                     top: raw_cr.top + press_in,
@@ -695,8 +784,14 @@ impl PreviewStripState {
                 }
                 ctx.PopAxisAlignedClip();
                 ctx.DrawLine(
-                    D2D_POINT_2F { x: cr.left + 1.0, y: cr.top + hdr_h },
-                    D2D_POINT_2F { x: cr.right - 1.0, y: cr.top + hdr_h },
+                    D2D_POINT_2F {
+                        x: cr.left + 1.0,
+                        y: cr.top + hdr_h,
+                    },
+                    D2D_POINT_2F {
+                        x: cr.right - 1.0,
+                        y: cr.top + hdr_h,
+                    },
                     &sep_b,
                     1.0,
                     None,
@@ -708,7 +803,10 @@ impl PreviewStripState {
                 if win.is_active {
                     ctx.FillEllipse(
                         &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F { x: dot_x, y: hdr_cy },
+                            point: D2D_POINT_2F {
+                                x: dot_x,
+                                y: hdr_cy,
+                            },
                             radiusX: 4.4,
                             radiusY: 4.4,
                         },
@@ -716,7 +814,10 @@ impl PreviewStripState {
                     );
                     ctx.FillEllipse(
                         &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F { x: dot_x, y: hdr_cy },
+                            point: D2D_POINT_2F {
+                                x: dot_x,
+                                y: hdr_cy,
+                            },
                             radiusX: 2.6,
                             radiusY: 2.6,
                         },
@@ -725,7 +826,10 @@ impl PreviewStripState {
                 } else {
                     ctx.FillEllipse(
                         &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F { x: dot_x, y: hdr_cy },
+                            point: D2D_POINT_2F {
+                                x: dot_x,
+                                y: hdr_cy,
+                            },
                             radiusX: 2.2,
                             radiusY: 2.2,
                         },
@@ -796,15 +900,27 @@ impl PreviewStripState {
                     let x_brush = if is_close_hi { &white_b } else { &text_b };
                     let d = 3.1;
                     ctx.DrawLine(
-                        D2D_POINT_2F { x: cx - d, y: cy - d },
-                        D2D_POINT_2F { x: cx + d, y: cy + d },
+                        D2D_POINT_2F {
+                            x: cx - d,
+                            y: cy - d,
+                        },
+                        D2D_POINT_2F {
+                            x: cx + d,
+                            y: cy + d,
+                        },
                         x_brush,
                         1.4,
                         None,
                     );
                     ctx.DrawLine(
-                        D2D_POINT_2F { x: cx + d, y: cy - d },
-                        D2D_POINT_2F { x: cx - d, y: cy + d },
+                        D2D_POINT_2F {
+                            x: cx + d,
+                            y: cy - d,
+                        },
+                        D2D_POINT_2F {
+                            x: cx - d,
+                            y: cy + d,
+                        },
                         x_brush,
                         1.4,
                         None,
@@ -819,7 +935,8 @@ impl PreviewStripState {
                     ctx.DrawRoundedRectangle(&rr, &rim_hover, 1.15, None);
                 }
 
-                let show_media = self.media_controls_enabled && is_media_window(&win.exe_path, &win.title);
+                let show_media =
+                    self.media_controls_enabled && is_media_window(&win.exe_path, &win.title);
                 if show_media {
                     // Floating frosted glass media playback pill (<<  ▶  >>) over bottom of viewport
                     let (pill, prev_r, play_r, next_r) = self.media_pill_rects(slot);
@@ -863,16 +980,18 @@ impl PreviewStripState {
 
                     // Cached unit-triangle geometry (zero per-frame CreatePathGeometry allocations)
                     const KEY_PREVIEW_TRI: u64 = 0xD0C4_7201;
-                    if let Ok(tri_geom) = surface.get_or_create_path_geometry(KEY_PREVIEW_TRI, |s| {
-                        s.BeginFigure(
-                            D2D_POINT_2F { x: -0.45, y: -0.55 },
-                            D2D1_FIGURE_BEGIN_FILLED,
-                        );
-                        s.AddLine(D2D_POINT_2F { x: 0.55, y: 0.0 });
-                        s.AddLine(D2D_POINT_2F { x: -0.45, y: 0.55 });
-                        s.EndFigure(D2D1_FIGURE_END_CLOSED);
-                        Ok(())
-                    }) {
+                    if let Ok(tri_geom) =
+                        surface.get_or_create_path_geometry(KEY_PREVIEW_TRI, |s| {
+                            s.BeginFigure(
+                                D2D_POINT_2F { x: -0.45, y: -0.55 },
+                                D2D1_FIGURE_BEGIN_FILLED,
+                            );
+                            s.AddLine(D2D_POINT_2F { x: 0.55, y: 0.0 });
+                            s.AddLine(D2D_POINT_2F { x: -0.45, y: 0.55 });
+                            s.EndFigure(D2D1_FIGURE_END_CLOSED);
+                            Ok(())
+                        })
+                    {
                         let glyph_b = if tokens.dark { &white_b } else { &text_b };
                         let draw_tri = |cx: f32, cy: f32, size: f32, right_dir: bool| {
                             let sx = if right_dir { size } else { -size };
@@ -908,7 +1027,11 @@ impl PreviewStripState {
             if self.layout.has_scroll {
                 if self.scroll_offset > 0 {
                     let lr = self.scroll_left_rect();
-                    let lrr = D2D1_ROUNDED_RECT { rect: lr, radiusX: 7.0, radiusY: 7.0 };
+                    let lrr = D2D1_ROUNDED_RECT {
+                        rect: lr,
+                        radiusX: 7.0,
+                        radiusY: 7.0,
+                    };
                     let hov = matches!(self.hover, HoverTarget::ScrollLeft);
                     let pr = self.pressed == HoverTarget::ScrollLeft && hov;
                     ctx.FillRoundedRectangle(
@@ -923,11 +1046,22 @@ impl PreviewStripState {
                     );
                     draw_specular_rim(surface, lr, 7.0, &tokens, 0.85);
                     let lw: Vec<u16> = "‹".encode_utf16().collect();
-                    ctx.DrawText(&lw, &nav_font, &lr, &text_b, D2D1_DRAW_TEXT_OPTIONS_CLIP, windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL);
+                    ctx.DrawText(
+                        &lw,
+                        &nav_font,
+                        &lr,
+                        &text_b,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                    );
                 }
                 if self.scroll_offset + self.layout.visible_count < self.windows.len() {
                     let rr_nav = self.scroll_right_rect();
-                    let rrr = D2D1_ROUNDED_RECT { rect: rr_nav, radiusX: 7.0, radiusY: 7.0 };
+                    let rrr = D2D1_ROUNDED_RECT {
+                        rect: rr_nav,
+                        radiusX: 7.0,
+                        radiusY: 7.0,
+                    };
                     let hov = matches!(self.hover, HoverTarget::ScrollRight);
                     let pr = self.pressed == HoverTarget::ScrollRight && hov;
                     ctx.FillRoundedRectangle(
@@ -942,7 +1076,14 @@ impl PreviewStripState {
                     );
                     draw_specular_rim(surface, rr_nav, 7.0, &tokens, 0.85);
                     let rw: Vec<u16> = "›".encode_utf16().collect();
-                    ctx.DrawText(&rw, &nav_font, &rr_nav, &text_b, D2D1_DRAW_TEXT_OPTIONS_CLIP, windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL);
+                    ctx.DrawText(
+                        &rw,
+                        &nav_font,
+                        &rr_nav,
+                        &text_b,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                    );
                 }
 
                 let start_num = self.scroll_offset + 1;
@@ -955,7 +1096,14 @@ impl PreviewStripState {
                     right: self.layout.total_w,
                     bottom: self.layout.total_h - 2.0,
                 };
-                ctx.DrawText(&bw, &badge_font, &badge_rect, &text_sec_b, D2D1_DRAW_TEXT_OPTIONS_CLIP, windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL);
+                ctx.DrawText(
+                    &bw,
+                    &badge_font,
+                    &badge_rect,
+                    &text_sec_b,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                );
             }
 
             // Outer 1.0 DIP vertical-gradient specular rim around the frosted preview shelf
@@ -1026,12 +1174,7 @@ unsafe extern "system" fn overlay_wnd_proc(
     .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
-unsafe fn overlay_wnd_proc_inner(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+unsafe fn overlay_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_NCHITTEST => LRESULT(HTCLIENT as isize),
         WM_SETCURSOR => {
@@ -1126,7 +1269,12 @@ unsafe fn overlay_wnd_proc_inner(
                         st.hover = HoverTarget::None;
                         st.pressed = HoverTarget::None;
                         st.render_overlay();
-                        let _ = SetTimer(hwnd, TIMER_LEAVE_CHECK, st.hide_delay_ms.clamp(60, 800), None);
+                        let _ = SetTimer(
+                            hwnd,
+                            TIMER_LEAVE_CHECK,
+                            st.hide_delay_ms.clamp(60, 800),
+                            None,
+                        );
                     }
                 }
             });
@@ -1222,7 +1370,8 @@ unsafe fn overlay_wnd_proc_inner(
                                 st.rebuild_geometry_and_thumbs();
                             }
                             HoverTarget::ScrollRight => {
-                                let max_off = st.windows.len().saturating_sub(st.layout.visible_count);
+                                let max_off =
+                                    st.windows.len().saturating_sub(st.layout.visible_count);
                                 st.scroll_offset = (st.scroll_offset + 1).min(max_off);
                                 st.rebuild_geometry_and_thumbs();
                             }
@@ -1296,7 +1445,7 @@ impl DwmPreviewPopup {
             }
             impl Drop for HwndGuard {
                 fn drop(&mut self) {
-                    if !self.0.0.is_null() {
+                    if !self.0 .0.is_null() {
                         unsafe {
                             let _ = DestroyWindow(self.0);
                         }
@@ -1451,15 +1600,11 @@ impl DwmPreviewPopup {
                         unsafe {
                             let _ = KillTimer(st.overlay_hwnd, TIMER_LEAVE_CHECK);
                         }
-                        let meta_changed = st
-                            .windows
-                            .iter()
-                            .zip(windows.iter())
-                            .any(|(a, b)| {
-                                a.title != b.title
-                                    || a.is_active != b.is_active
-                                    || a.is_minimized != b.is_minimized
-                            });
+                        let meta_changed = st.windows.iter().zip(windows.iter()).any(|(a, b)| {
+                            a.title != b.title
+                                || a.is_active != b.is_active
+                                || a.is_minimized != b.is_minimized
+                        });
                         if meta_changed {
                             st.windows = windows.to_vec();
                             st.render_overlay();
@@ -1491,9 +1636,11 @@ impl DwmPreviewPopup {
 
     pub fn current_group_key(&self) -> Option<String> {
         STRIP.with(|c| {
-            c.try_borrow()
-                .ok()
-                .and_then(|g| g.as_ref().filter(|s| s.visible).map(|s| s.group_key.clone()))
+            c.try_borrow().ok().and_then(|g| {
+                g.as_ref()
+                    .filter(|s| s.visible)
+                    .map(|s| s.group_key.clone())
+            })
         })
     }
 
@@ -1562,8 +1709,14 @@ mod tests {
     #[test]
     fn media_detection_only_triggers_on_media_windows() {
         // Dedicated players -> true
-        assert!(is_media_window(r"C:\Users\User\AppData\Roaming\Spotify\Spotify.exe", "Spotify Free"));
-        assert!(is_media_window(r"C:\Program Files\VideoLAN\VLC\vlc.exe", "movie.mkv - VLC"));
+        assert!(is_media_window(
+            r"C:\Users\User\AppData\Roaming\Spotify\Spotify.exe",
+            "Spotify Free"
+        ));
+        assert!(is_media_window(
+            r"C:\Program Files\VideoLAN\VLC\vlc.exe",
+            "movie.mkv - VLC"
+        ));
 
         // Browser media tab -> true
         assert!(is_media_window(
@@ -1599,7 +1752,10 @@ mod tests {
         ));
 
         // Non-media apps -> false
-        assert!(!is_media_window(r"C:\Windows\System32\notepad.exe", "notes.txt - Notepad"));
+        assert!(!is_media_window(
+            r"C:\Windows\System32\notepad.exe",
+            "notes.txt - Notepad"
+        ));
     }
 
     #[test]

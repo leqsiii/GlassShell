@@ -7,7 +7,7 @@ use windows::Win32::Devices::Bluetooth::{
     BluetoothSetServiceState, BLUETOOTH_DEVICE_INFO, BLUETOOTH_DEVICE_SEARCH_PARAMS,
     BLUETOOTH_SERVICE_DISABLE, BLUETOOTH_SERVICE_ENABLE,
 };
-use windows::Win32::Foundation::{ERROR_SUCCESS, FreeLibrary, HANDLE};
+use windows::Win32::Foundation::{FreeLibrary, ERROR_SUCCESS, HANDLE};
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
@@ -126,8 +126,7 @@ pub fn extract_bt_mac_from_instance_id(instance_id: &str) -> Option<String> {
 fn query_os_bluetooth_battery_map() -> HashMap<String, u8> {
     let mut map = HashMap::new();
     unsafe {
-        let Ok(hmod) =
-            LoadLibraryExW(w!("cfgmgr32.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
+        let Ok(hmod) = LoadLibraryExW(w!("cfgmgr32.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
         else {
             return map;
         };
@@ -181,8 +180,12 @@ fn query_os_bluetooth_battery_map() -> HashMap<String, u8> {
             return map;
         }
         let mut buf = vec![0u16; list_len as usize];
-        if get_list(PCWSTR::null(), buf.as_mut_ptr(), list_len, CM_GETIDLIST_FILTER_PRESENT)
-            != CR_SUCCESS
+        if get_list(
+            PCWSTR::null(),
+            buf.as_mut_ptr(),
+            list_len,
+            CM_GETIDLIST_FILTER_PRESENT,
+        ) != CR_SUCCESS
         {
             return map;
         }
@@ -202,8 +205,11 @@ fn query_os_bluetooth_battery_map() -> HashMap<String, u8> {
             if let Some(mac) = extract_bt_mac_from_instance_id(&id) {
                 let id_w: Vec<u16> = id.encode_utf16().chain(std::iter::once(0)).collect();
                 let mut dev_inst = 0u32;
-                if locate(&mut dev_inst, PCWSTR(id_w.as_ptr()), CM_LOCATE_DEVNODE_NORMAL)
-                    == CR_SUCCESS
+                if locate(
+                    &mut dev_inst,
+                    PCWSTR(id_w.as_ptr()),
+                    CM_LOCATE_DEVNODE_NORMAL,
+                ) == CR_SUCCESS
                 {
                     let mut prop_type = 0u32;
                     let mut raw = [0u8; 4];
@@ -346,18 +352,12 @@ pub fn request_bluetooth_device_connect(address: u64, connect: bool) -> bool {
             ..Default::default()
         };
         info.Address.Anonymous.ullLong = address;
-        let ok_sink = BluetoothSetServiceState(
-            HANDLE::default(),
-            &info,
-            &AUDIO_SINK_SERVICE_UUID,
-            flags,
-        ) == ERROR_SUCCESS.0;
-        let ok_hfp = BluetoothSetServiceState(
-            HANDLE::default(),
-            &info,
-            &HANDSFREE_SERVICE_UUID,
-            flags,
-        ) == ERROR_SUCCESS.0;
+        let ok_sink =
+            BluetoothSetServiceState(HANDLE::default(), &info, &AUDIO_SINK_SERVICE_UUID, flags)
+                == ERROR_SUCCESS.0;
+        let ok_hfp =
+            BluetoothSetServiceState(HANDLE::default(), &info, &HANDSFREE_SERVICE_UUID, flags)
+                == ERROR_SUCCESS.0;
         ok_sink || ok_hfp
     }
 }
@@ -407,13 +407,18 @@ mod tests {
         assert_eq!(mac, "223344556677");
 
         assert_eq!(
-            extract_bt_mac_from_instance_id(r"BTHENUM\DEV_AABBCCDDEEFF\8&1234&0&BLUETOOTHDEVICE_AABBCCDDEEFF"),
+            extract_bt_mac_from_instance_id(
+                r"BTHENUM\DEV_AABBCCDDEEFF\8&1234&0&BLUETOOTHDEVICE_AABBCCDDEEFF"
+            ),
             Some("aabbccddeeff".to_string())
         );
         assert_eq!(
             extract_bt_mac_from_instance_id(r"BTHLE\DEV_112233445566\7&ABCD"),
             Some("112233445566".to_string())
         );
-        assert_eq!(extract_bt_mac_from_instance_id(r"USB\VID_045E&PID_070F\1234"), None);
+        assert_eq!(
+            extract_bt_mac_from_instance_id(r"USB\VID_045E&PID_070F\1234"),
+            None
+        );
     }
 }

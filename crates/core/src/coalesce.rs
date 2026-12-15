@@ -38,9 +38,8 @@ impl<T: Send + 'static> LatestValueWorker<T> {
                     let Ok(guard) = bg.0.lock() else {
                         break;
                     };
-                    let Ok(mut guard) = bg
-                        .1
-                        .wait_while(guard, |st| st.latest.is_none() && !st.stopped)
+                    let Ok(mut guard) =
+                        bg.1.wait_while(guard, |st| st.latest.is_none() && !st.stopped)
                     else {
                         break;
                     };

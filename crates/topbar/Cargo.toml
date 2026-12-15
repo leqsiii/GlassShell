@@ -10,3 +10,6 @@ glass_powertools = { path = "../powertools" }
 glass_win_shell = { path = "../win_shell" }
 windows-core.workspace = true
 windows.workspace = true
+
+[lints]
+workspace = true

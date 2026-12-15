@@ -112,7 +112,10 @@ pub fn dir_size_bytes(path: &Path) -> u64 {
     dir_size_bytes_inner(path, 0)
 }
 
-pub fn collect_system_footprint(autostart_enabled: bool, exe_path_override: Option<&Path>) -> InstallationManifest {
+pub fn collect_system_footprint(
+    autostart_enabled: bool,
+    exe_path_override: Option<&Path>,
+) -> InstallationManifest {
     let p = paths::current_paths();
     let exe_path = exe_path_override
         .map(PathBuf::from)
@@ -125,7 +128,8 @@ pub fn collect_system_footprint(autostart_enabled: bool, exe_path_override: Opti
         name: APP_EXE_NAME.to_string(),
         location: exe_path.display().to_string(),
         kind: FootprintKind::Executable,
-        purpose: "Main standalone portable executable (UI, Dock, TopBar, PowerTools, Updater)".into(),
+        purpose: "Main standalone portable executable (UI, Dock, TopBar, PowerTools, Updater)"
+            .into(),
         required: true,
         optional: false,
         user_enabled: true,
@@ -151,13 +155,55 @@ pub fn collect_system_footprint(autostart_enabled: bool, exe_path_override: Opti
     });
 
     let dirs = [
-        ("Data/Config", p.config_dir(), "Settings, installation manifest & update history", true, false),
-        ("Data/Backups", p.backups_dir(), "Portable ZIP configuration backups", false, true),
-        ("Data/Cache", p.cache_dir.clone(), "Cached icon metadata & transient files", false, true),
-        ("Data/Logs", p.logs_dir(), "Rolling diagnostic log files (redacted)", false, true),
-        ("Data/Themes", p.themes_dir(), "Custom user theme presets", false, true),
-        ("Data/Profiles", p.profiles_dir(), "User profile presets", false, true),
-        ("Updates", p.updates_dir.clone(), "Downloaded update ZIPs, staging & rollback backup", false, true),
+        (
+            "Data/Config",
+            p.config_dir(),
+            "Settings, installation manifest & update history",
+            true,
+            false,
+        ),
+        (
+            "Data/Backups",
+            p.backups_dir(),
+            "Portable ZIP configuration backups",
+            false,
+            true,
+        ),
+        (
+            "Data/Cache",
+            p.cache_dir.clone(),
+            "Cached icon metadata & transient files",
+            false,
+            true,
+        ),
+        (
+            "Data/Logs",
+            p.logs_dir(),
+            "Rolling diagnostic log files (redacted)",
+            false,
+            true,
+        ),
+        (
+            "Data/Themes",
+            p.themes_dir(),
+            "Custom user theme presets",
+            false,
+            true,
+        ),
+        (
+            "Data/Profiles",
+            p.profiles_dir(),
+            "User profile presets",
+            false,
+            true,
+        ),
+        (
+            "Updates",
+            p.updates_dir.clone(),
+            "Downloaded update ZIPs, staging & rollback backup",
+            false,
+            true,
+        ),
     ];
 
     for (name, path, purpose, required, removable) in dirs {
@@ -261,7 +307,10 @@ mod tests {
         let manifest = collect_system_footprint(false, None);
         assert_eq!(manifest.app_name, "GlassShell");
         assert!(manifest.entries.iter().any(|e| e.name == "Data/Config"));
-        assert!(manifest.entries.iter().any(|e| e.kind == FootprintKind::RegistryValue && !e.required));
+        assert!(manifest
+            .entries
+            .iter()
+            .any(|e| e.kind == FootprintKind::RegistryValue && !e.required));
     }
 
     #[cfg(windows)]

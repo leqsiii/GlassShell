@@ -7,10 +7,10 @@ use glass_gfx::{
     PopupAlignX, PopupAlignY, TextAlign,
 };
 use glass_win_shell::{
-    activate_or_toggle_window, copy_text_to_clipboard, enumerate_app_windows,
-    extract_icon_for_app, extract_icon_from_hwnd, get_cached_installed_apps_with_rev,
-    is_apps_scan_in_progress, is_installed_apps_cache_fresh, launch_app, request_apps_scan_notify,
-    ComApartmentGuard, InstalledApp, WindowInfo, WinXAction,
+    activate_or_toggle_window, copy_text_to_clipboard, enumerate_app_windows, extract_icon_for_app,
+    extract_icon_from_hwnd, get_cached_installed_apps_with_rev, is_apps_scan_in_progress,
+    is_installed_apps_cache_fresh, launch_app, request_apps_scan_notify, ComApartmentGuard,
+    InstalledApp, WinXAction, WindowInfo,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -48,8 +48,14 @@ const WM_APP_SPOT_ICON_READY: u32 = WM_APP + 62;
 type SpotRawIcon = Option<(u32, u32, Vec<u8>)>;
 
 enum SpotIconJobKind {
-    App { launch_path: String, icon_path: Option<String> },
-    Window { hwnd: isize, exe_path: String },
+    App {
+        launch_path: String,
+        icon_path: Option<String>,
+    },
+    Window {
+        hwnd: isize,
+        exe_path: String,
+    },
 }
 
 struct SpotIconJob {
@@ -127,6 +133,8 @@ pub enum SpotlightOutcome {
     OpenBackup,
     OpenFootprint,
     ExportDiagnostics,
+    ReportBug,
+    RequestFeature,
     ToggleTheme,
     ExportBackup,
     ImportBackup,
@@ -140,6 +148,8 @@ enum SpotSystemCmd {
     Backup,
     Footprint,
     Diagnostics,
+    ReportBug,
+    RequestFeature,
     ToggleTheme,
     ExportBackup,
     ImportBackup,
@@ -158,6 +168,8 @@ impl SpotSystemCmd {
         Self::Backup,
         Self::Footprint,
         Self::Diagnostics,
+        Self::ReportBug,
+        Self::RequestFeature,
         Self::ToggleTheme,
         Self::ExportBackup,
         Self::ImportBackup,
@@ -176,6 +188,8 @@ impl SpotSystemCmd {
             Self::Backup => "spot.cmd_backup",
             Self::Footprint => "spot.cmd_footprint",
             Self::Diagnostics => "spot.cmd_diagnostics",
+            Self::ReportBug => "spot.cmd_report_bug",
+            Self::RequestFeature => "spot.cmd_request_feature",
             Self::ToggleTheme => "spot.cmd_toggle_theme",
             Self::ExportBackup => "spot.cmd_export_backup",
             Self::ImportBackup => "spot.cmd_import_backup",
@@ -195,7 +209,11 @@ impl SpotSystemCmd {
             Self::Updates => "update updates release github оновлення обновления",
             Self::Backup => "backup restore copy резервна копія бэкап",
             Self::Footprint => "footprint cleanup manifest слід очистка",
-            Self::Diagnostics => "diagnostics logs debug діагностика логи",
+            Self::Diagnostics => "diagnostics logs debug zip діагностика логи диагностика",
+            Self::ReportBug => "bug report issue crash github feedback баг ошибка помилка",
+            Self::RequestFeature => {
+                "feature request idea discussions github фича идея ідея пропозиція"
+            }
             Self::ToggleTheme => "theme dark light appearance тема темная светлая",
             Self::ExportBackup => "backup export бэкап экспорт",
             Self::ImportBackup => "import restore импорт",
@@ -272,7 +290,10 @@ static SPOT_ICON_MAX: AtomicUsize = AtomicUsize::new(40);
 
 /// Applies the active performance-profile Spotlight icon cache limit (`12..=128`).
 pub fn set_spotlight_memory_budget(budget: MemoryBudget) {
-    SPOT_ICON_MAX.store(budget.spotlight_icon_max_entries.clamp(12, 128), Ordering::Relaxed);
+    SPOT_ICON_MAX.store(
+        budget.spotlight_icon_max_entries.clamp(12, 128),
+        Ordering::Relaxed,
+    );
 }
 
 const INPUT_H: f32 = 54.0;
@@ -312,7 +333,10 @@ fn fuzzy_app_score(name: &str, ql: &str) -> Option<i32> {
     if nl.starts_with(ql) {
         return Some(800 - (nl.len().min(60) as i32));
     }
-    if nl.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(ql)) {
+    if nl
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| w.starts_with(ql))
+    {
         return Some(650 - (nl.len().min(60) as i32));
     }
     if let Some(pos) = nl.find(ql) {
@@ -388,7 +412,10 @@ impl SpotlightState {
                         && !self.in_flight_icons.contains(&app.launch_path)
                     {
                         let worker = self.icon_worker.get_or_insert_with(|| {
-                            SpotIconWorker::start(self.hwnd.0 as isize, Arc::clone(&self.loader_alive))
+                            SpotIconWorker::start(
+                                self.hwnd.0 as isize,
+                                Arc::clone(&self.loader_alive),
+                            )
                         });
                         if worker
                             .tx
@@ -409,7 +436,10 @@ impl SpotlightState {
                     let key = format!("win:{}", win.exe_path);
                     if !self.icons.contains_key(&key) && !self.in_flight_icons.contains(&key) {
                         let worker = self.icon_worker.get_or_insert_with(|| {
-                            SpotIconWorker::start(self.hwnd.0 as isize, Arc::clone(&self.loader_alive))
+                            SpotIconWorker::start(
+                                self.hwnd.0 as isize,
+                                Arc::clone(&self.loader_alive),
+                            )
                         });
                         if worker
                             .tx
@@ -499,12 +529,9 @@ impl SpotlightState {
                 .collect();
             scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
 
-            let reserve_web = if looks_like_url(q) || self.results.len() + scored.len() == 0 {
-                1
-            } else {
-                1
-            };
-            let app_cap = MAX_RESULTS.saturating_sub(reserve_web);
+            // Always reserve 1 slot for the web/URL search action (whether URL-like or general query)
+            let _is_url = looks_like_url(q);
+            let app_cap = MAX_RESULTS.saturating_sub(1);
             for (_, app) in scored {
                 if self.results.len() >= app_cap {
                     break;
@@ -548,7 +575,13 @@ impl SpotlightState {
                     SpotSystemCmd::Updates => self.outcome = SpotlightOutcome::OpenUpdates,
                     SpotSystemCmd::Backup => self.outcome = SpotlightOutcome::OpenBackup,
                     SpotSystemCmd::Footprint => self.outcome = SpotlightOutcome::OpenFootprint,
-                    SpotSystemCmd::Diagnostics => self.outcome = SpotlightOutcome::ExportDiagnostics,
+                    SpotSystemCmd::Diagnostics => {
+                        self.outcome = SpotlightOutcome::ExportDiagnostics
+                    }
+                    SpotSystemCmd::ReportBug => self.outcome = SpotlightOutcome::ReportBug,
+                    SpotSystemCmd::RequestFeature => {
+                        self.outcome = SpotlightOutcome::RequestFeature
+                    }
                     SpotSystemCmd::ToggleTheme => self.outcome = SpotlightOutcome::ToggleTheme,
                     SpotSystemCmd::ExportBackup => self.outcome = SpotlightOutcome::ExportBackup,
                     SpotSystemCmd::ImportBackup => self.outcome = SpotlightOutcome::ImportBackup,
@@ -643,8 +676,24 @@ impl SpotlightState {
                     );
                     unsafe {
                         glass_gfx::defer_window_pos_pair(
-                            (self.hwnd, HWND_TOPMOST, self.x_px, new_y_px, self.w_px, self.h_px, SWP_NOACTIVATE),
-                            (bd.hwnd, self.hwnd, self.x_px + ix, new_y_px + iy, (self.w_px - ix * 2).max(2), (bh - iy * 2).max(2), SWP_NOACTIVATE),
+                            (
+                                self.hwnd,
+                                HWND_TOPMOST,
+                                self.x_px,
+                                new_y_px,
+                                self.w_px,
+                                self.h_px,
+                                SWP_NOACTIVATE,
+                            ),
+                            (
+                                bd.hwnd,
+                                self.hwnd,
+                                self.x_px + ix,
+                                new_y_px + iy,
+                                (self.w_px - ix * 2).max(2),
+                                (bh - iy * 2).max(2),
+                                SWP_NOACTIVATE,
+                            ),
                         );
                     }
                 } else {
@@ -721,17 +770,40 @@ impl SpotlightState {
             let inv_sub_c = color_with_alpha(tokens.text_inverse, 0.78 * a);
             let badge_c = color_with_alpha(tokens.surface_idle, a);
 
-            let Ok(bg_b) = self.surface.get_or_create_vertical_gradient(top_c, bot_c, 0.0, visible_h) else { return; };
+            let Ok(bg_b) = self
+                .surface
+                .get_or_create_vertical_gradient(top_c, bot_c, 0.0, visible_h)
+            else {
+                return;
+            };
 
-            let Ok(border_b) = self.surface.get_or_create_brush(border_c) else { return; };
-            let Ok(rim_b) = self.surface.get_or_create_brush(rim_c) else { return; };
-            let Ok(text_b) = self.surface.get_or_create_brush(text_c) else { return; };
-            let Ok(ph_b) = self.surface.get_or_create_brush(placeholder_c) else { return; };
-            let Ok(tag_b) = self.surface.get_or_create_brush(tag_c) else { return; };
-            let Ok(sel_b) = self.surface.get_or_create_brush(sel_c) else { return; };
-            let Ok(white_b) = self.surface.get_or_create_brush(inv_c) else { return; };
-            let Ok(white_sub_b) = self.surface.get_or_create_brush(inv_sub_c) else { return; };
-            let Ok(badge_bg_b) = self.surface.get_or_create_brush(badge_c) else { return; };
+            let Ok(border_b) = self.surface.get_or_create_brush(border_c) else {
+                return;
+            };
+            let Ok(rim_b) = self.surface.get_or_create_brush(rim_c) else {
+                return;
+            };
+            let Ok(text_b) = self.surface.get_or_create_brush(text_c) else {
+                return;
+            };
+            let Ok(ph_b) = self.surface.get_or_create_brush(placeholder_c) else {
+                return;
+            };
+            let Ok(tag_b) = self.surface.get_or_create_brush(tag_c) else {
+                return;
+            };
+            let Ok(sel_b) = self.surface.get_or_create_brush(sel_c) else {
+                return;
+            };
+            let Ok(white_b) = self.surface.get_or_create_brush(inv_c) else {
+                return;
+            };
+            let Ok(white_sub_b) = self.surface.get_or_create_brush(inv_sub_c) else {
+                return;
+            };
+            let Ok(badge_bg_b) = self.surface.get_or_create_brush(badge_c) else {
+                return;
+            };
 
             let ts_q = (ts * 100.0).round() as u16;
             let gfx_gen = self.surface.generation();
@@ -745,9 +817,24 @@ impl SpotlightState {
                     .unwrap_or(true);
                 if need {
                     let (Ok(input), Ok(row), Ok(tag)) = (
-                        self.surface.create_font_ex(19.0 * ts, FontWeight::Regular, TextAlign::Leading, rtl),
-                        self.surface.create_font_ex(13.5 * ts, FontWeight::Medium, TextAlign::Leading, rtl),
-                        self.surface.create_font_ex(11.5 * ts, FontWeight::Regular, TextAlign::Leading, rtl),
+                        self.surface.create_font_ex(
+                            19.0 * ts,
+                            FontWeight::Regular,
+                            TextAlign::Leading,
+                            rtl,
+                        ),
+                        self.surface.create_font_ex(
+                            13.5 * ts,
+                            FontWeight::Medium,
+                            TextAlign::Leading,
+                            rtl,
+                        ),
+                        self.surface.create_font_ex(
+                            11.5 * ts,
+                            FontWeight::Regular,
+                            TextAlign::Leading,
+                            rtl,
+                        ),
                     ) else {
                         return;
                     };
@@ -760,7 +847,9 @@ impl SpotlightState {
                         tag,
                     });
                 }
-                let Some(ref cf) = *slot else { return; };
+                let Some(ref cf) = *slot else {
+                    return;
+                };
                 (cf.input.clone(), cf.row.clone(), cf.tag.clone())
             };
 
@@ -778,7 +867,10 @@ impl SpotlightState {
             ctx.DrawRoundedRectangle(&card, &border_b, 1.0, None);
             ctx.DrawLine(
                 D2D_POINT_2F { x: 14.0, y: 1.2 },
-                D2D_POINT_2F { x: self.width_dip - 14.0, y: 1.2 },
+                D2D_POINT_2F {
+                    x: self.width_dip - 14.0,
+                    y: 1.2,
+                },
                 &rim_b,
                 0.8,
                 None,
@@ -786,7 +878,13 @@ impl SpotlightState {
 
             // Crisp vector magnifying glass inside the input bar (mirrored in RTL)
             let search_cx = if rtl { self.width_dip - 26.0 } else { 26.0 };
-            let _ = draw_vec_search(&self.surface, search_cx, INPUT_H * 0.5 + 1.0, 17.0, placeholder_c);
+            let _ = draw_vec_search(
+                &self.surface,
+                search_cx,
+                INPUT_H * 0.5 + 1.0,
+                17.0,
+                placeholder_c,
+            );
 
             let input_rect = if rtl {
                 D2D_RECT_F {
@@ -828,8 +926,14 @@ impl SpotlightState {
 
             if !self.results.is_empty() {
                 ctx.DrawLine(
-                    D2D_POINT_2F { x: 16.0, y: INPUT_H + 3.0 },
-                    D2D_POINT_2F { x: self.width_dip - 16.0, y: INPUT_H + 3.0 },
+                    D2D_POINT_2F {
+                        x: 16.0,
+                        y: INPUT_H + 3.0,
+                    },
+                    D2D_POINT_2F {
+                        x: self.width_dip - 16.0,
+                        y: INPUT_H + 3.0,
+                    },
                     &border_b,
                     1.0,
                     None,
@@ -887,7 +991,11 @@ impl SpotlightState {
                                 );
                             } else {
                                 ctx.FillRoundedRectangle(
-                                    &D2D1_ROUNDED_RECT { rect: icon_rect, radiusX: 5.0, radiusY: 5.0 },
+                                    &D2D1_ROUNDED_RECT {
+                                        rect: icon_rect,
+                                        radiusX: 5.0,
+                                        radiusY: 5.0,
+                                    },
                                     &badge_bg_b,
                                 );
                             }
@@ -911,14 +1019,22 @@ impl SpotlightState {
                                 );
                             } else {
                                 ctx.FillRoundedRectangle(
-                                    &D2D1_ROUNDED_RECT { rect: icon_rect, radiusX: 5.0, radiusY: 5.0 },
+                                    &D2D1_ROUNDED_RECT {
+                                        rect: icon_rect,
+                                        radiusX: 5.0,
+                                        radiusY: 5.0,
+                                    },
                                     &badge_bg_b,
                                 );
                             }
                         }
                         SearchResult::Calc(_) => {
                             ctx.FillRoundedRectangle(
-                                &D2D1_ROUNDED_RECT { rect: icon_rect, radiusX: 6.0, radiusY: 6.0 },
+                                &D2D1_ROUNDED_RECT {
+                                    rect: icon_rect,
+                                    radiusX: 6.0,
+                                    radiusY: 6.0,
+                                },
                                 &badge_bg_b,
                             );
                             let eq: Vec<u16> = "=".encode_utf16().collect();
@@ -933,15 +1049,34 @@ impl SpotlightState {
                         }
                         SearchResult::SystemCmd(cmd) => {
                             if *cmd == SpotSystemCmd::ToggleTheme {
-                                let _ = draw_vec_theme(&self.surface, icon_cx, icon_cy, 15.0, icon_color);
+                                let _ = draw_vec_theme(
+                                    &self.surface,
+                                    icon_cx,
+                                    icon_cy,
+                                    15.0,
+                                    icon_color,
+                                );
                             } else if *cmd == SpotSystemCmd::LockScreen {
-                                let _ = draw_vec_lock(&self.surface, icon_cx, icon_cy, 15.0, icon_color);
+                                let _ = draw_vec_lock(
+                                    &self.surface,
+                                    icon_cx,
+                                    icon_cy,
+                                    15.0,
+                                    icon_color,
+                                );
                             } else {
-                                let _ = draw_vec_bolt(&self.surface, icon_cx, icon_cy, 15.0, icon_color);
+                                let _ = draw_vec_bolt(
+                                    &self.surface,
+                                    icon_cx,
+                                    icon_cy,
+                                    15.0,
+                                    icon_color,
+                                );
                             }
                         }
                         SearchResult::Web(_) => {
-                            let _ = draw_vec_search(&self.surface, icon_cx, icon_cy, 15.0, icon_color);
+                            let _ =
+                                draw_vec_search(&self.surface, icon_cx, icon_cy, 15.0, icon_color);
                         }
                     }
 
@@ -1043,12 +1178,7 @@ unsafe extern "system" fn spot_wnd_proc(
     .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
-unsafe fn spot_wnd_proc_inner(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+unsafe fn spot_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_APP_SPOT_ICON_READY => {
             SPOT.with(|cell| {
@@ -1313,7 +1443,9 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
                         bd.set_blur_enabled(blur_enabled, dark_mode);
                     }
                 }
-                let Ok(surface) = GfxSurface::new(host.hwnd, w_px.max(1) as u32, h_px.max(1) as u32, dpi) else {
+                let Ok(surface) =
+                    GfxSurface::new(host.hwnd, w_px.max(1) as u32, h_px.max(1) as u32, dpi)
+                else {
                     if let Some(ref bd) = host.backdrop {
                         bd.hide();
                     }
@@ -1340,7 +1472,9 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
                     return SpotlightOutcome::None;
                 };
                 let backdrop = GlassBackdropWindow::new_with_blur(dark_mode, blur_enabled);
-                let Ok(surface) = GfxSurface::new(hwnd, w_px.max(1) as u32, h_px.max(1) as u32, dpi) else {
+                let Ok(surface) =
+                    GfxSurface::new(hwnd, w_px.max(1) as u32, h_px.max(1) as u32, dpi)
+                else {
                     if let Some(ref bd) = backdrop {
                         bd.hide();
                     }
@@ -1367,7 +1501,8 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
                 return SpotlightOutcome::None;
             };
             let backdrop = GlassBackdropWindow::new_with_blur(dark_mode, blur_enabled);
-            let Ok(surface) = GfxSurface::new(hwnd, w_px.max(1) as u32, h_px.max(1) as u32, dpi) else {
+            let Ok(surface) = GfxSurface::new(hwnd, w_px.max(1) as u32, h_px.max(1) as u32, dpi)
+            else {
                 if let Some(ref bd) = backdrop {
                     bd.hide();
                 }
@@ -1379,13 +1514,16 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
         let icons = HashMap::new();
 
         let (apps_rev, cached_apps) = get_cached_installed_apps_with_rev();
-        let needs_scan =
-            !is_installed_apps_cache_fresh() || cached_apps.is_empty() || is_apps_scan_in_progress();
+        let needs_scan = !is_installed_apps_cache_fresh()
+            || cached_apps.is_empty()
+            || is_apps_scan_in_progress();
         let loader_alive = Arc::new(AtomicBool::new(true));
 
         let windows: Vec<WindowInfo> = enumerate_app_windows()
             .into_iter()
-            .filter(|w| !w.exe_name.eq_ignore_ascii_case("glass_shell") && !w.title.trim().is_empty())
+            .filter(|w| {
+                !w.exe_name.eq_ignore_ascii_case("glass_shell") && !w.title.trim().is_empty()
+            })
             .collect();
 
         let anim_on = tokens.motion.enabled;
@@ -1444,10 +1582,22 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
         let _modal_guard = ActiveModalGuard::register(hwnd);
 
         if needs_scan {
-            request_apps_scan_notify(hwnd.0 as isize, WM_APP_SPOT_APPS_READY, Arc::clone(&loader_alive));
+            request_apps_scan_notify(
+                hwnd.0 as isize,
+                WM_APP_SPOT_APPS_READY,
+                Arc::clone(&loader_alive),
+            );
         }
 
-        let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px + slide_y0, w_px, h_px, SWP_SHOWWINDOW);
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            x_px,
+            y_px + slide_y0,
+            w_px,
+            h_px,
+            SWP_SHOWWINDOW,
+        );
         let _ = ShowWindow(hwnd, SW_SHOW);
         SPOT.with(|c| {
             if let Some(ref st_ref) = *c.borrow() {

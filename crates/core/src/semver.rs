@@ -36,7 +36,11 @@ pub struct SemVer {
 
 impl SemVer {
     pub fn parse(raw: &str) -> Option<Self> {
-        let trimmed = raw.trim().strip_prefix('v').or_else(|| raw.trim().strip_prefix('V')).unwrap_or(raw.trim());
+        let trimmed = raw
+            .trim()
+            .strip_prefix('v')
+            .or_else(|| raw.trim().strip_prefix('V'))
+            .unwrap_or(raw.trim());
         let without_build = trimmed.split('+').next()?;
         let (core, pre_str) = match without_build.split_once('-') {
             Some((c, p)) => (c, Some(p)),

@@ -7,3 +7,6 @@ edition.workspace = true
 glass_core = { path = "../core" }
 windows-core.workspace = true
 windows.workspace = true
+
+[lints]
+workspace = true

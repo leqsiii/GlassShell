@@ -4,55 +4,55 @@ use crate::edit_tray_logic::{
     compute_tray_expand_layout, exceeds_edit_drag_threshold, exceeds_tray_drag_threshold,
     resolve_edit_drop_target, rotate_point_deg, step_tray_expand_spring, EditDropTarget,
 };
-use crate::power_menu::show_power_menu;
-use crate::weather_flyout::{draw_weather_glyph, show_weather_flyout};
 use crate::flyouts::{
     show_battery_flyout, show_battery_flyout_ex, show_bluetooth_flyout, show_bluetooth_flyout_ex,
     show_calendar_flyout, show_display_flyout, show_layout_flyout, show_media_flyout,
-    show_microphone_flyout, show_projection_flyout_ex, show_sound_flyout,
-    show_sound_flyout_ex, show_tray_flyout, show_wifi_flyout, show_wifi_flyout_ex, FlyoutOutcome,
+    show_microphone_flyout, show_projection_flyout_ex, show_sound_flyout, show_sound_flyout_ex,
+    show_tray_flyout, show_wifi_flyout, show_wifi_flyout_ex, FlyoutOutcome,
 };
 use crate::media_banner::{
     destroy_media_banner, hide_media_banner, show_media_banner_themed, update_media_banner_state,
 };
 use crate::popover_manager::{PopoverId, PopoverManager, HOVER_INTENT_MS};
+use crate::power_menu::show_power_menu;
 use crate::tray_tooltip::{destroy_tray_tooltip, hide_tray_tooltip, show_tray_tooltip_themed};
+use crate::weather_flyout::{draw_weather_glyph, show_weather_flyout};
 use glass_core::{
     resolve_topbar_primary_index, topbar_uses_secondary_monitors, AppConfig, ModuleVisibility,
     Spring, SpringConfig, ThemeConfig, TopBarConfig, TopBarModuleId, TopBarModulesConfig,
     TopBarZone, UiLang,
 };
 use glass_gfx::{
-    apply_backdrop_ex, color_with_alpha, contrasting_text_on, defer_window_pos_pair,
-    dismiss_active_modal, dpi_from_wm_dpichanged, draw_liquid_glass_card, draw_specular_rim,
-    draw_vec_bluetooth_ex, draw_vec_bolt, draw_vec_coffee, draw_vec_control_center,
-    draw_vec_display, draw_vec_ethernet, draw_vec_glass_emblem, draw_vec_mic, draw_vec_music_note,
-    draw_vec_plug, draw_vec_search, draw_vec_speaker, draw_vec_wifi, paint_transparent_backdrop,
-    show_glass_popover_themed_rtl, show_macos_confirm_dialog, was_recently_dismissed_outside,
-    BackdropStyle, ConfirmDialogIcon, ConfirmDialogOptions, DesignTokens, FontWeight, GfxSurface,
-    IconBitmap, PopoverAnchor, PopoverEntry, TextAlign,
+    active_modal_hwnd, apply_backdrop_ex, color_with_alpha, contrasting_text_on,
+    defer_window_pos_pair, dismiss_active_modal, dpi_from_wm_dpichanged, draw_liquid_glass_card,
+    draw_specular_rim, draw_vec_bluetooth_ex, draw_vec_bolt, draw_vec_coffee,
+    draw_vec_control_center, draw_vec_display, draw_vec_ethernet, draw_vec_glass_emblem,
+    draw_vec_mic, draw_vec_music_note, draw_vec_plug, draw_vec_search, draw_vec_speaker,
+    draw_vec_wifi, paint_transparent_backdrop, show_glass_popover_themed_rtl,
+    show_macos_confirm_dialog, was_recently_dismissed_outside, BackdropStyle, ConfirmDialogIcon,
+    ConfirmDialogOptions, DesignTokens, FontWeight, GfxSurface, IconBitmap, PopoverAnchor,
+    PopoverEntry, TextAlign,
 };
 use glass_powertools::{
     get_ddc_brightness, is_awake_enabled, set_ddc_brightness, show_hud_toast_themed,
 };
 use glass_win_shell::{
     close_window, control_media_session_async, detect_os_lang, empty_recycle_bin,
-    enumerate_monitors, extract_icon_from_path,
-    focus_and_send_shortcut, force_toggle_show_desktop, get_battery_status_full,
-    get_cached_bluetooth_on, get_cached_network_state, get_external_foreground_hwnd,
-    get_foreground_app_name, get_foreground_exe_stem, get_keyboard_layout_code,
-    get_master_mic_volume, get_master_volume, handle_end_session_window_msg,
-    has_connected_bt_device_cached, hidden_tray_count,
-    hide_window_to_tray, is_foreground_fullscreen, is_light_color,
-    is_monitor_fullscreen, list_audio_output_devices, list_recent_items, open_battery_settings,
-    open_clipboard_history, open_emoji_picker, open_recent_item, open_snipping_tool,
-    open_user_folder, restore_all_hidden_tray_windows, sample_window_top_color,
-    set_bluetooth_radio_enabled, set_default_audio_output_device, set_master_mic_volume,
-    set_master_volume, set_tray_maint_interval_ms, set_wifi_radio_enabled, snap_window_left,
-    snap_window_right, toggle_master_mic_mute, toggle_master_mute, GlobalMenuItem,
-    GlobalMenuService, LocalDateTime, MediaControlCmd, MediaSessionService, MediaTrackInfo,
-    MicrophoneActivityService, MicrophoneUsageState, MonitorDescriptor, SystemTrayMirror,
-    TopAppBarGuard, TrayAppIcon, TrayIconKey, TrayMouseEvent, WinXAction,
+    enumerate_monitors, extract_icon_from_path, focus_and_send_shortcut, force_toggle_show_desktop,
+    get_battery_status_full, get_cached_bluetooth_on, get_cached_network_state,
+    get_external_foreground_hwnd, get_foreground_app_name, get_foreground_exe_stem,
+    get_keyboard_layout_code, get_master_mic_volume, get_master_volume,
+    handle_end_session_window_msg, has_connected_bt_device_cached, hidden_tray_count,
+    hide_window_to_tray, is_foreground_fullscreen, is_light_color, is_monitor_fullscreen,
+    list_audio_output_devices, list_recent_items, open_battery_settings, open_clipboard_history,
+    open_emoji_picker, open_recent_item, open_snipping_tool, open_user_folder,
+    restore_all_hidden_tray_windows, sample_window_top_color, set_bluetooth_radio_enabled,
+    set_default_audio_output_device, set_master_mic_volume, set_master_volume,
+    set_tray_maint_interval_ms, set_wifi_radio_enabled, snap_window_left, snap_window_right,
+    toggle_master_mic_mute, toggle_master_mute, GlobalMenuItem, GlobalMenuService, LocalDateTime,
+    MediaControlCmd, MediaSessionService, MediaTrackInfo, MicrophoneActivityService,
+    MicrophoneUsageState, MonitorDescriptor, SystemTrayMirror, TopAppBarGuard, TrayAppIcon,
+    TrayIconKey, TrayMouseEvent, WinXAction,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -363,16 +363,17 @@ pub fn app_preset_menus(exe_stem: &str, lang: UiLang) -> Vec<(&'static str, Pres
             (lang.t("menu.window"), PresetMenuCmd::BrowserWindow),
         ],
         "code" | "cursor" | "antigravity" | "windsurf" | "zed" | "idea64" | "pycharm64"
-        | "webstorm64" | "clion64" | "rider64" | "rustrover64" | "sublime_text"
-        | "notepad++" => vec![
-            (lang.t("menu.file"), PresetMenuCmd::CodeFile),
-            (lang.t("menu.edit"), PresetMenuCmd::CodeEdit),
-            (lang.t("menu.selection"), PresetMenuCmd::CodeSelection),
-            (lang.t("menu.view"), PresetMenuCmd::CodeView),
-            (lang.t("menu.go"), PresetMenuCmd::CodeGo),
-            (lang.t("menu.terminal"), PresetMenuCmd::CodeTerminal),
-            (lang.t("menu.window"), PresetMenuCmd::CodeWindow),
-        ],
+        | "webstorm64" | "clion64" | "rider64" | "rustrover64" | "sublime_text" | "notepad++" => {
+            vec![
+                (lang.t("menu.file"), PresetMenuCmd::CodeFile),
+                (lang.t("menu.edit"), PresetMenuCmd::CodeEdit),
+                (lang.t("menu.selection"), PresetMenuCmd::CodeSelection),
+                (lang.t("menu.view"), PresetMenuCmd::CodeView),
+                (lang.t("menu.go"), PresetMenuCmd::CodeGo),
+                (lang.t("menu.terminal"), PresetMenuCmd::CodeTerminal),
+                (lang.t("menu.window"), PresetMenuCmd::CodeWindow),
+            ]
+        }
         "telegram" | "discord" | "slack" | "teams" | "ms-teams" | "viber" | "whatsapp" => vec![
             (lang.t("menu.chat"), PresetMenuCmd::ChatMain),
             (lang.t("menu.edit"), PresetMenuCmd::GenericEdit),
@@ -478,7 +479,9 @@ impl TelemetrySnapshot {
             )
         } else {
             let (vol, m) = get_master_volume().unwrap_or((0.5, false));
-            let mm = get_master_mic_volume().map(|(_, muted)| muted).unwrap_or(false);
+            let mm = get_master_mic_volume()
+                .map(|(_, muted)| muted)
+                .unwrap_or(false);
             let bt = get_cached_bluetooth_on();
             let bt_conn = has_connected_bt_device_cached();
             let (has_wifi, won, _, eth_conn) = get_cached_network_state();
@@ -660,6 +663,7 @@ struct TopBarState {
     width_dip: f32,
     height_dip: f32,
     pending_secondary_click: Option<(SecondaryZoneAction, i32, i32, i32)>,
+    pending_deferred_lclick: Option<i32>,
     telemetry: TelemetrySnapshot,
     zones: Vec<HitZone>,
     tick_counter: u32,
@@ -715,12 +719,11 @@ fn resolve_main_topbar_monitor(cfg: &TopBarConfig) -> MonitorDescriptor {
             is_primary: true,
         };
     }
-    let idx = resolve_topbar_primary_index(
+    let idx = resolve_topbar_primary_index(cfg.monitor_mode, cfg.monitor_index, monitors.len());
+    if matches!(
         cfg.monitor_mode,
-        cfg.monitor_index,
-        monitors.len(),
-    );
-    if matches!(cfg.monitor_mode, glass_core::TopBarMonitorMode::Primary | glass_core::TopBarMonitorMode::All) {
+        glass_core::TopBarMonitorMode::Primary | glass_core::TopBarMonitorMode::All
+    ) {
         return monitors
             .iter()
             .copied()
@@ -744,12 +747,7 @@ impl TopBarState {
             .map(|it| (it.key, it.icon_revision))
             .collect();
         self.tray_icon_cache.retain(|k, _| live_keys.contains(k));
-        for item in self
-            .telemetry
-            .tray_icons
-            .iter()
-            .filter(|it| !it.is_hidden)
-        {
+        for item in self.telemetry.tray_icons.iter().filter(|it| !it.is_hidden) {
             let ck = (item.key, item.icon_revision);
             if !self.tray_icon_cache.contains_key(&ck) {
                 let bmp = item
@@ -799,7 +797,9 @@ impl TopBarState {
         let win_h_px = dip_to_px(self.effective_bar_window_height_dip(), self.dpi).max(20);
         let screen_w = self.screen_w_px.max(320);
         let y_px = dip_to_px(self.slide_y.value, self.dpi);
-        let _ = self.surface.resize(screen_w as u32, win_h_px as u32, self.dpi);
+        let _ = self
+            .surface
+            .resize(screen_w as u32, win_h_px as u32, self.dpi);
         unsafe {
             let ex = GetWindowLongPtrW(self.bar_hwnd, GWL_EXSTYLE);
             SetWindowLongPtrW(
@@ -838,7 +838,9 @@ impl TopBarState {
         let bar_h_px = dip_to_px(self.height_dip, self.dpi).max(20);
         let screen_w = self.screen_w_px.max(320);
         let y_px = dip_to_px(self.slide_y.value, self.dpi);
-        let _ = self.surface.resize(screen_w as u32, bar_h_px as u32, self.dpi);
+        let _ = self
+            .surface
+            .resize(screen_w as u32, bar_h_px as u32, self.dpi);
         unsafe {
             let ex = GetWindowLongPtrW(self.bar_hwnd, GWL_EXSTYLE);
             SetWindowLongPtrW(
@@ -983,7 +985,12 @@ impl TopBarState {
                 0.96
             };
             (
-                [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, adaptive_alpha],
+                [
+                    r as f32 / 255.0,
+                    g as f32 / 255.0,
+                    b as f32 / 255.0,
+                    adaptive_alpha,
+                ],
                 if is_light_color(r, g, b) { 1.0 } else { 0.0 },
             )
         } else if self.config.theme.dark_mode {
@@ -1005,7 +1012,9 @@ impl TopBarState {
             let color_diff = (0..4)
                 .map(|i| (self.target_bg[i] - self.cur_bg[i]).abs())
                 .fold(0.0f32, f32::max);
-            if color_diff > 0.0025 || (self.target_light_blend - self.cur_light_blend).abs() > 0.0025 {
+            if color_diff > 0.0025
+                || (self.target_light_blend - self.cur_light_blend).abs() > 0.0025
+            {
                 self.mark_animating();
             }
         }
@@ -1039,7 +1048,9 @@ impl TopBarState {
         let y_px = dip_to_px(self.slide_y.value, dpi);
         self.last_slide_px = y_px;
         let bar_win_h_px = dip_to_px(self.effective_bar_window_height_dip(), dpi).max(20);
-        let _ = self.surface.resize(screen_w as u32, bar_win_h_px as u32, dpi);
+        let _ = self
+            .surface
+            .resize(screen_w as u32, bar_win_h_px as u32, dpi);
 
         if self.config.topbar.enabled && !self.bar_window_hidden {
             let flags = if self.edit_mode {
@@ -1050,8 +1061,24 @@ impl TopBarState {
             if self.backdrop_visible {
                 unsafe {
                     defer_window_pos_pair(
-                        (self.bar_hwnd, HWND_TOPMOST, mon.rect.left, mon.rect.top + y_px, screen_w, bar_win_h_px, flags),
-                        (self.backdrop_hwnd, self.bar_hwnd, mon.rect.left, mon.rect.top + y_px, screen_w, height_px, SWP_NOACTIVATE | SWP_SHOWWINDOW),
+                        (
+                            self.bar_hwnd,
+                            HWND_TOPMOST,
+                            mon.rect.left,
+                            mon.rect.top + y_px,
+                            screen_w,
+                            bar_win_h_px,
+                            flags,
+                        ),
+                        (
+                            self.backdrop_hwnd,
+                            self.bar_hwnd,
+                            mon.rect.left,
+                            mon.rect.top + y_px,
+                            screen_w,
+                            height_px,
+                            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        ),
                     );
                 }
             } else {
@@ -1087,8 +1114,24 @@ impl TopBarState {
         if self.backdrop_visible {
             unsafe {
                 defer_window_pos_pair(
-                    (self.bar_hwnd, HWND_TOPMOST, self.monitor_rect.left, self.monitor_rect.top + y_px, screen_w, bar_win_h_px, flags),
-                    (self.backdrop_hwnd, self.bar_hwnd, self.monitor_rect.left, self.monitor_rect.top + y_px, screen_w, height_px, flags),
+                    (
+                        self.bar_hwnd,
+                        HWND_TOPMOST,
+                        self.monitor_rect.left,
+                        self.monitor_rect.top + y_px,
+                        screen_w,
+                        bar_win_h_px,
+                        flags,
+                    ),
+                    (
+                        self.backdrop_hwnd,
+                        self.bar_hwnd,
+                        self.monitor_rect.left,
+                        self.monitor_rect.top + y_px,
+                        screen_w,
+                        height_px,
+                        flags,
+                    ),
                 );
             }
         } else {
@@ -1145,7 +1188,12 @@ impl TopBarState {
         if motion.step_spring(&mut self.hover_alpha, dt) {
             still = true;
         }
-        if step_tray_expand_spring(&mut self.tray_expand_spring, self.tray_expanded, dt, &motion) {
+        if step_tray_expand_spring(
+            &mut self.tray_expand_spring,
+            self.tray_expanded,
+            dt,
+            &motion,
+        ) {
             still = true;
         }
         if self.edit_mode {
@@ -1283,7 +1331,7 @@ impl TopBarState {
             r: self.cur_bg[0],
             g: self.cur_bg[1],
             b: self.cur_bg[2],
-            a: (self.cur_bg[3].max(0.58)).min(0.92),
+            a: self.cur_bg[3].clamp(0.58, 0.92),
         };
         let ts = tokens.text_scale.clamp(0.88, 1.20);
         let scale_q = (s * 100.0).round() as u16;
@@ -1305,13 +1353,48 @@ impl TopBarState {
                 Ok(media),
                 Ok(media_btn),
             ) = (
-                self.surface.create_font_ex(13.5 * s * ts, FontWeight::SemiBold, TextAlign::Leading, rtl),
-                self.surface.create_font_ex(13.0 * s * ts, FontWeight::Medium, TextAlign::Leading, rtl),
-                self.surface.create_font_ex(13.0 * s * ts, FontWeight::Medium, TextAlign::Center, rtl),
-                self.surface.create_font_ex(13.2 * s * ts, FontWeight::Medium, TextAlign::Center, rtl),
-                self.surface.create_font_ex(10.3 * s * ts, FontWeight::SemiBold, TextAlign::Center, rtl),
-                self.surface.create_font_ex(12.2 * s * ts, FontWeight::Medium, TextAlign::Leading, rtl),
-                self.surface.create_font_ex(11.4 * s * ts, FontWeight::SemiBold, TextAlign::Center, false),
+                self.surface.create_font_ex(
+                    13.5 * s * ts,
+                    FontWeight::SemiBold,
+                    TextAlign::Leading,
+                    rtl,
+                ),
+                self.surface.create_font_ex(
+                    13.0 * s * ts,
+                    FontWeight::Medium,
+                    TextAlign::Leading,
+                    rtl,
+                ),
+                self.surface.create_font_ex(
+                    13.0 * s * ts,
+                    FontWeight::Medium,
+                    TextAlign::Center,
+                    rtl,
+                ),
+                self.surface.create_font_ex(
+                    13.2 * s * ts,
+                    FontWeight::Medium,
+                    TextAlign::Center,
+                    rtl,
+                ),
+                self.surface.create_font_ex(
+                    10.3 * s * ts,
+                    FontWeight::SemiBold,
+                    TextAlign::Center,
+                    rtl,
+                ),
+                self.surface.create_font_ex(
+                    12.2 * s * ts,
+                    FontWeight::Medium,
+                    TextAlign::Leading,
+                    rtl,
+                ),
+                self.surface.create_font_ex(
+                    11.4 * s * ts,
+                    FontWeight::SemiBold,
+                    TextAlign::Center,
+                    false,
+                ),
             ) {
                 self.cached_fonts = Some(CachedBarFonts {
                     gfx_gen,
@@ -1328,7 +1411,9 @@ impl TopBarState {
                 });
             }
         }
-        let Some(ref cf) = self.cached_fonts else { return; };
+        let Some(ref cf) = self.cached_fonts else {
+            return;
+        };
         let font_badge = cf.badge.clone();
         let font_media = cf.media.clone();
 
@@ -1336,52 +1421,77 @@ impl TopBarState {
         self.edit_capsules.clear();
         self.edit_shelf_capsules.clear();
 
-        let zone_rects = compute_edit_zone_rects(8.0 * s, w - 8.0 * s, 2.5 * s, h - 2.5 * s, 10.0 * s, rtl);
+        let zone_rects =
+            compute_edit_zone_rects(8.0 * s, w - 8.0 * s, 2.5 * s, h - 2.5 * s, 10.0 * s, rtl);
         self.edit_zone_rects = zone_rects;
 
-        let active_drag = self
-            .edit_drag
-            .as_ref()
-            .filter(|d| d.active)
-            .cloned();
+        let active_drag = self.edit_drag.as_ref().filter(|d| d.active).cloned();
 
         let frame = self.surface.begin_frame_guard();
         unsafe {
             let ctx = &self.surface.d2d_ctx;
-            let Ok(bg_b) = self.surface.get_or_create_brush(bg_c) else { return; };
-            let Ok(text_b) = self.surface.get_or_create_brush(text_c) else { return; };
-            let Ok(muted_b) = self.surface.get_or_create_brush(muted_c) else { return; };
-            let Ok(accent_b) = self.surface.get_or_create_brush(accent_c) else { return; };
+            let Ok(bg_b) = self.surface.get_or_create_brush(bg_c) else {
+                return;
+            };
+            let Ok(text_b) = self.surface.get_or_create_brush(text_c) else {
+                return;
+            };
+            let Ok(muted_b) = self.surface.get_or_create_brush(muted_c) else {
+                return;
+            };
+            let Ok(accent_b) = self.surface.get_or_create_brush(accent_c) else {
+                return;
+            };
             let Ok(zone_bg_b) = self.surface.get_or_create_brush(blend_rgba(
                 [1.0, 1.0, 1.0, 0.06],
                 [0.0, 0.0, 0.0, 0.04],
                 lb,
-            )) else { return; };
-            let Ok(zone_active_b) = self.surface.get_or_create_brush(color_with_alpha(tokens.accent, 0.14)) else { return; };
+            )) else {
+                return;
+            };
+            let Ok(zone_active_b) = self
+                .surface
+                .get_or_create_brush(color_with_alpha(tokens.accent, 0.14))
+            else {
+                return;
+            };
             let Ok(zone_div_b) = self.surface.get_or_create_brush(blend_rgba(
                 [1.0, 1.0, 1.0, 0.24],
                 [0.0, 0.0, 0.0, 0.16],
                 lb,
-            )) else { return; };
+            )) else {
+                return;
+            };
             let Ok(cap_bg_b) = self.surface.get_or_create_brush(blend_rgba(
                 [1.0, 1.0, 1.0, 0.14],
                 [1.0, 1.0, 1.0, 0.56],
                 lb,
-            )) else { return; };
+            )) else {
+                return;
+            };
             let Ok(cap_hover_b) = self.surface.get_or_create_brush(blend_rgba(
                 [1.0, 1.0, 1.0, 0.23],
                 [1.0, 1.0, 1.0, 0.78],
                 lb,
-            )) else { return; };
+            )) else {
+                return;
+            };
             let Ok(cap_border_b) = self.surface.get_or_create_brush(blend_rgba(
                 [1.0, 1.0, 1.0, 0.28],
                 [0.0, 0.0, 0.0, 0.14],
                 lb,
-            )) else { return; };
+            )) else {
+                return;
+            };
 
             // 1. TopBar backdrop strip `[0..h]`
             ctx.FillRectangle(
-                &D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h },
+                &D2D_RECT_F {
+                    left: 0.0,
+                    top: 0.0,
+                    right: w,
+                    bottom: h,
+                },
                 &bg_b,
             );
             ctx.DrawLine(
@@ -1404,7 +1514,14 @@ impl TopBarState {
                     radiusX: 6.5 * s,
                     radiusY: 6.5 * s,
                 };
-                ctx.FillRoundedRectangle(&zrr, if is_drop_zone { &zone_active_b } else { &zone_bg_b });
+                ctx.FillRoundedRectangle(
+                    &zrr,
+                    if is_drop_zone {
+                        &zone_active_b
+                    } else {
+                        &zone_bg_b
+                    },
+                );
                 ctx.DrawRoundedRectangle(
                     &zrr,
                     if is_drop_zone { &accent_b } else { &zone_div_b },
@@ -1414,8 +1531,14 @@ impl TopBarState {
                 if zi < 2 {
                     let div_x = (zr.right + zone_rects[zi + 1].1.left) * 0.5;
                     ctx.DrawLine(
-                        D2D_POINT_2F { x: div_x, y: 4.0 * s },
-                        D2D_POINT_2F { x: div_x, y: h - 4.0 * s },
+                        D2D_POINT_2F {
+                            x: div_x,
+                            y: 4.0 * s,
+                        },
+                        D2D_POINT_2F {
+                            x: div_x,
+                            y: h - 4.0 * s,
+                        },
                         &zone_div_b,
                         1.0,
                         None,
@@ -1451,8 +1574,8 @@ impl TopBarState {
                             (tw + 18.0 * s).clamp(32.0 * s, 118.0 * s)
                         })
                         .collect();
-                    let total_caps_w: f32 =
-                        widths.iter().sum::<f32>() + cap_gap * widths.len().saturating_sub(1) as f32;
+                    let total_caps_w: f32 = widths.iter().sum::<f32>()
+                        + cap_gap * widths.len().saturating_sub(1) as f32;
                     let avail_w = (zr.right - zr.left - pad_x * 2.0).max(20.0);
                     let scale_fit = if total_caps_w > avail_w {
                         (avail_w / total_caps_w).clamp(0.58, 1.0)
@@ -1469,12 +1592,14 @@ impl TopBarState {
                     // Subtle zone micro-tag in open margin of zone
                     let zlbl: Vec<u16> = self.lang.t(zone.i18n_key()).encode_utf16().collect();
                     let tag_rect = match *zone {
-                        TopBarZone::Left if cx + fitted_total + 44.0 * s < zr.right => Some(D2D_RECT_F {
-                            left: zr.right - 46.0 * s,
-                            top: zr.top,
-                            right: zr.right - 4.0 * s,
-                            bottom: zr.bottom,
-                        }),
+                        TopBarZone::Left if cx + fitted_total + 44.0 * s < zr.right => {
+                            Some(D2D_RECT_F {
+                                left: zr.right - 46.0 * s,
+                                top: zr.top,
+                                right: zr.right - 4.0 * s,
+                                bottom: zr.bottom,
+                            })
+                        }
                         TopBarZone::Right if cx - 44.0 * s > zr.left => Some(D2D_RECT_F {
                             left: zr.left + 4.0 * s,
                             top: zr.top,
@@ -1523,9 +1648,11 @@ impl TopBarState {
                             .map(|sp| sp.value)
                             .unwrap_or(0.0);
                         let draw_r = D2D_RECT_F {
-                            left: (base_rect.left + shift_x).clamp(zr.left + 2.0, zr.right - cw - 2.0),
+                            left: (base_rect.left + shift_x)
+                                .clamp(zr.left + 2.0, zr.right - cw - 2.0),
                             top: base_rect.top,
-                            right: (base_rect.right + shift_x).clamp(zr.left + cw + 2.0, zr.right - 2.0),
+                            right: (base_rect.right + shift_x)
+                                .clamp(zr.left + cw + 2.0, zr.right - 2.0),
                             bottom: base_rect.bottom,
                         };
                         let hovered = self.edit_hover_target == EditHoverTarget::BarModule(*id);
@@ -1534,7 +1661,10 @@ impl TopBarState {
                             radiusX: 5.5 * s,
                             radiusY: 5.5 * s,
                         };
-                        ctx.FillRoundedRectangle(&rr, if hovered { &cap_hover_b } else { &cap_bg_b });
+                        ctx.FillRoundedRectangle(
+                            &rr,
+                            if hovered { &cap_hover_b } else { &cap_bg_b },
+                        );
                         ctx.DrawRoundedRectangle(
                             &rr,
                             if hovered { &accent_b } else { &cap_border_b },
@@ -1614,8 +1744,10 @@ impl TopBarState {
             // Done & Reset buttons inside the shelf corner (mirrored for RTL)
             let done_lbl = self.lang.t("topbar.edit_done");
             let reset_lbl = self.lang.t("topbar.edit_reset");
-            let done_w = (self.surface.measure_text_width(done_lbl, &font_badge) + 26.0).clamp(62.0, 110.0);
-            let reset_w = (self.surface.measure_text_width(reset_lbl, &font_badge) + 22.0).clamp(58.0, 106.0);
+            let done_w =
+                (self.surface.measure_text_width(done_lbl, &font_badge) + 26.0).clamp(62.0, 110.0);
+            let reset_w =
+                (self.surface.measure_text_width(reset_lbl, &font_badge) + 22.0).clamp(58.0, 106.0);
             let btn_h = 24.0;
             let btn_top = (shelf_r.top + shelf_r.bottom - btn_h) * 0.5;
             let (done_rect, reset_rect, content_left, content_right) = if rtl {
@@ -1652,7 +1784,11 @@ impl TopBarState {
 
             // Draw Reset button
             let reset_hov = self.edit_hover_target == EditHoverTarget::Reset;
-            let reset_rr = D2D1_ROUNDED_RECT { rect: reset_rect, radiusX: 7.0, radiusY: 7.0 };
+            let reset_rr = D2D1_ROUNDED_RECT {
+                rect: reset_rect,
+                radiusX: 7.0,
+                radiusY: 7.0,
+            };
             ctx.FillRoundedRectangle(&reset_rr, if reset_hov { &cap_hover_b } else { &cap_bg_b });
             ctx.DrawRoundedRectangle(&reset_rr, &cap_border_b, 0.75, None);
             let rw: Vec<u16> = reset_lbl.encode_utf16().collect();
@@ -1677,7 +1813,11 @@ impl TopBarState {
                 self.surface.get_or_create_brush(done_bg),
                 self.surface.get_or_create_brush(done_fg),
             ) {
-                let done_rr = D2D1_ROUNDED_RECT { rect: done_rect, radiusX: 7.0, radiusY: 7.0 };
+                let done_rr = D2D1_ROUNDED_RECT {
+                    rect: done_rect,
+                    radiusX: 7.0,
+                    radiusY: 7.0,
+                };
                 ctx.FillRoundedRectangle(&done_rr, &db);
                 draw_specular_rim(&self.surface, done_rect, 7.0, &tokens, 0.85);
                 let dw: Vec<u16> = done_lbl.encode_utf16().collect();
@@ -1723,7 +1863,8 @@ impl TopBarState {
                 );
             } else {
                 let hdr = format!("{}:", self.lang.t("topbar.hidden_modules"));
-                let hdr_w = (self.surface.measure_text_width(&hdr, &font_badge) + 8.0).clamp(70.0, 180.0);
+                let hdr_w =
+                    (self.surface.measure_text_width(&hdr, &font_badge) + 8.0).clamp(70.0, 180.0);
                 let mut sx = content_left;
                 let hdr_u16: Vec<u16> = hdr.encode_utf16().collect();
                 ctx.DrawText(
@@ -1743,7 +1884,8 @@ impl TopBarState {
 
                 for id in hidden_mods {
                     let lbl = format!("+ {}", self.module_edit_label(id));
-                    let cw = (self.surface.measure_text_width(&lbl, &font_badge) + 18.0).clamp(48.0, 128.0);
+                    let cw = (self.surface.measure_text_width(&lbl, &font_badge) + 18.0)
+                        .clamp(48.0, 128.0);
                     if sx + cw > content_right {
                         break;
                     }
@@ -1755,7 +1897,11 @@ impl TopBarState {
                     };
                     self.edit_shelf_capsules.push((id, cr));
                     let hov = self.edit_hover_target == EditHoverTarget::ShelfModule(id);
-                    let rr = D2D1_ROUNDED_RECT { rect: cr, radiusX: 6.5, radiusY: 6.5 };
+                    let rr = D2D1_ROUNDED_RECT {
+                        rect: cr,
+                        radiusX: 6.5,
+                        radiusY: 6.5,
+                    };
                     ctx.FillRoundedRectangle(&rr, if hov { &cap_hover_b } else { &cap_bg_b });
                     ctx.DrawRoundedRectangle(
                         &rr,
@@ -1810,7 +1956,11 @@ impl TopBarState {
                 }
                 let ghost_bg = blend_rgba([0.16, 0.20, 0.28, 0.92], [0.98, 0.99, 1.0, 0.95], lb);
                 if let Ok(gb) = self.surface.get_or_create_brush(ghost_bg) {
-                    let grr = D2D1_ROUNDED_RECT { rect: ghost_r, radiusX: 6.5, radiusY: 6.5 };
+                    let grr = D2D1_ROUNDED_RECT {
+                        rect: ghost_r,
+                        radiusX: 6.5,
+                        radiusY: 6.5,
+                    };
                     ctx.FillRoundedRectangle(&grr, &gb);
                     ctx.DrawRoundedRectangle(&grr, &accent_b, 1.35, None);
                     draw_specular_rim(&self.surface, ghost_r, 6.5, &tokens, 0.9);
@@ -1907,17 +2057,36 @@ impl TopBarState {
             pill_border_c.a *= 0.60;
             let tokens = DesignTokens::from_theme(&self.config.theme);
             let accent_c = color_with_alpha(tokens.accent, 0.96);
-            let white_c = D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.98 };
+            let white_c = D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.98,
+            };
             let rtl = self.lang.is_rtl();
             let ts = tokens.text_scale.clamp(0.88, 1.25);
 
-            let Ok(bg_b) = self.surface.get_or_create_brush(bg_c) else { return; };
-            let Ok(text_b) = self.surface.get_or_create_brush(text_c) else { return; };
-            let Ok(muted_b) = self.surface.get_or_create_brush(muted_c) else { return; };
-            let Ok(pill_b) = self.surface.get_or_create_brush(pill_c) else { return; };
-            let Ok(pill_border_b) = self.surface.get_or_create_brush(pill_border_c) else { return; };
-            let Ok(accent_b) = self.surface.get_or_create_brush(accent_c) else { return; };
-            let Ok(white_b) = self.surface.get_or_create_brush(white_c) else { return; };
+            let Ok(bg_b) = self.surface.get_or_create_brush(bg_c) else {
+                return;
+            };
+            let Ok(text_b) = self.surface.get_or_create_brush(text_c) else {
+                return;
+            };
+            let Ok(muted_b) = self.surface.get_or_create_brush(muted_c) else {
+                return;
+            };
+            let Ok(pill_b) = self.surface.get_or_create_brush(pill_c) else {
+                return;
+            };
+            let Ok(pill_border_b) = self.surface.get_or_create_brush(pill_border_c) else {
+                return;
+            };
+            let Ok(accent_b) = self.surface.get_or_create_brush(accent_c) else {
+                return;
+            };
+            let Ok(white_b) = self.surface.get_or_create_brush(white_c) else {
+                return;
+            };
 
             let scale_q = (s * 100.0).round() as u16;
             let ts_q = (ts * 100.0).round() as u16;
@@ -1939,14 +2108,50 @@ impl TopBarState {
                     Ok(media),
                     Ok(media_btn),
                 ) = (
-                    self.surface.create_font_ex(13.5 * s * ts, FontWeight::SemiBold, TextAlign::Leading, rtl),
-                    self.surface.create_font_ex(13.0 * s * ts, FontWeight::Medium, TextAlign::Leading, rtl),
-                    self.surface.create_font_ex(13.0 * s * ts, FontWeight::Medium, TextAlign::Center, rtl),
-                    self.surface.create_font_ex(13.2 * s * ts, FontWeight::Medium, TextAlign::Center, rtl),
-                    self.surface.create_font_ex(10.3 * s * ts, FontWeight::SemiBold, TextAlign::Center, rtl),
-                    self.surface.create_font_ex(12.2 * s * ts, FontWeight::Medium, TextAlign::Leading, rtl),
-                    self.surface.create_font_ex(11.4 * s * ts, FontWeight::SemiBold, TextAlign::Center, false),
-                ) else {
+                    self.surface.create_font_ex(
+                        13.5 * s * ts,
+                        FontWeight::SemiBold,
+                        TextAlign::Leading,
+                        rtl,
+                    ),
+                    self.surface.create_font_ex(
+                        13.0 * s * ts,
+                        FontWeight::Medium,
+                        TextAlign::Leading,
+                        rtl,
+                    ),
+                    self.surface.create_font_ex(
+                        13.0 * s * ts,
+                        FontWeight::Medium,
+                        TextAlign::Center,
+                        rtl,
+                    ),
+                    self.surface.create_font_ex(
+                        13.2 * s * ts,
+                        FontWeight::Medium,
+                        TextAlign::Center,
+                        rtl,
+                    ),
+                    self.surface.create_font_ex(
+                        10.3 * s * ts,
+                        FontWeight::SemiBold,
+                        TextAlign::Center,
+                        rtl,
+                    ),
+                    self.surface.create_font_ex(
+                        12.2 * s * ts,
+                        FontWeight::Medium,
+                        TextAlign::Leading,
+                        rtl,
+                    ),
+                    self.surface.create_font_ex(
+                        11.4 * s * ts,
+                        FontWeight::SemiBold,
+                        TextAlign::Center,
+                        false,
+                    ),
+                )
+                else {
                     return;
                 };
                 self.cached_fonts = Some(CachedBarFonts {
@@ -1963,7 +2168,9 @@ impl TopBarState {
                     media_btn,
                 });
             }
-            let Some(ref cf) = self.cached_fonts else { return; };
+            let Some(ref cf) = self.cached_fonts else {
+                return;
+            };
             let font_bold = cf.bold.clone();
             let font_reg = cf.reg.clone();
             let font_menu_center = cf.menu_center.clone();
@@ -1972,7 +2179,12 @@ impl TopBarState {
             let font_media = cf.media.clone();
             let font_media_btn = cf.media_btn.clone();
 
-            let bar_rect = D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h };
+            let bar_rect = D2D_RECT_F {
+                left: 0.0,
+                top: 0.0,
+                right: w,
+                bottom: h,
+            };
             let mut drew_glass_grad = false;
             if !solid_adapted {
                 let top_bg = D2D1_COLOR_F {
@@ -1981,7 +2193,10 @@ impl TopBarState {
                     b: (bg_c.b + (1.0 - bg_c.b) * 0.04).min(1.0),
                     a: (bg_c.a * 1.05).min(0.95),
                 };
-                if let Ok(gb) = self.surface.get_or_create_vertical_gradient(top_bg, bg_c, 0.0, h) {
+                if let Ok(gb) = self
+                    .surface
+                    .get_or_create_vertical_gradient(top_bg, bg_c, 0.0, h)
+                {
                     ctx.FillRectangle(&bar_rect, &gb);
                     drew_glass_grad = true;
                 }
@@ -2035,9 +2250,13 @@ impl TopBarState {
                 }
             }
 
-            // Smooth spring-gliding macOS / MyDockFinder hover pill behind hovered menu or status item
+            // Smooth spring-gliding macOS / MyDockFinder hover pill behind hovered menu or status item.
+            // Suppressed whenever a menu/flyout is open (`active_zone_rect` / `popover_mgr.is_open()`)
+            // so a mid-flight hover pill never freezes alongside the active tab pill during modal loops.
             let ha = self.hover_alpha.value.clamp(0.0, 1.0);
-            if self.pressed_zone_bounds.is_none()
+            if self.active_zone_rect.is_none()
+                && !self.popover_mgr.is_open()
+                && self.pressed_zone_bounds.is_none()
                 && ha > 0.01
                 && self.hover_right.value > self.hover_left.value + 2.0
             {
@@ -2084,7 +2303,13 @@ impl TopBarState {
                         if self.modules_cfg.is_visible(TopBarModuleId::Logo, true) {
                             let logo_cx = left_x + 7.0 * s;
                             let logo_cy = h * 0.5;
-                            let _ = draw_vec_glass_emblem(&self.surface, logo_cx, logo_cy, 15.0 * s, text_c);
+                            let _ = draw_vec_glass_emblem(
+                                &self.surface,
+                                logo_cx,
+                                logo_cy,
+                                15.0 * s,
+                                text_c,
+                            );
                             self.zones.push(HitZone {
                                 left: (left_x - 7.0 * s).max(2.0),
                                 right: left_x + 21.0 * s,
@@ -2143,92 +2368,229 @@ impl TopBarState {
                     TopBarModuleId::Search => {
                         if self.modules_cfg.is_visible(TopBarModuleId::Search, true) {
                             let iw = 16.0 * s;
-                            let _ = draw_vec_search(&self.surface, left_x + iw * 0.5, h * 0.5, 14.5 * s, text_c);
-                            self.zones.push(HitZone { left: left_x - 4.0 * s, right: left_x + iw + 4.0 * s, kind: HitZoneKind::Search });
+                            let _ = draw_vec_search(
+                                &self.surface,
+                                left_x + iw * 0.5,
+                                h * 0.5,
+                                14.5 * s,
+                                text_c,
+                            );
+                            self.zones.push(HitZone {
+                                left: left_x - 4.0 * s,
+                                right: left_x + iw + 4.0 * s,
+                                kind: HitZoneKind::Search,
+                            });
                             left_x += iw + 10.5 * s;
                         }
                     }
                     TopBarModuleId::ControlCenter => {
-                        if self.modules_cfg.is_visible(TopBarModuleId::ControlCenter, true) {
+                        if self
+                            .modules_cfg
+                            .is_visible(TopBarModuleId::ControlCenter, true)
+                        {
                             let iw = 18.0 * s;
-                            let _ = draw_vec_control_center(&self.surface, left_x + iw * 0.5, h * 0.5, 16.0 * s, text_c);
-                            self.zones.push(HitZone { left: left_x - 4.0 * s, right: left_x + iw + 4.0 * s, kind: HitZoneKind::ControlCenter });
+                            let _ = draw_vec_control_center(
+                                &self.surface,
+                                left_x + iw * 0.5,
+                                h * 0.5,
+                                16.0 * s,
+                                text_c,
+                            );
+                            self.zones.push(HitZone {
+                                left: left_x - 4.0 * s,
+                                right: left_x + iw + 4.0 * s,
+                                kind: HitZoneKind::ControlCenter,
+                            });
                             left_x += iw + 10.5 * s;
                         }
                     }
                     TopBarModuleId::Volume => {
                         if self.modules_cfg.is_visible(TopBarModuleId::Volume, true) {
                             let iw = 18.0 * s;
-                            let _ = draw_vec_speaker(&self.surface, left_x + iw * 0.5, h * 0.5, 15.5 * s, text_c, self.telemetry.muted);
-                            self.zones.push(HitZone { left: left_x - 4.0 * s, right: left_x + iw + 4.0 * s, kind: HitZoneKind::Volume });
+                            let _ = draw_vec_speaker(
+                                &self.surface,
+                                left_x + iw * 0.5,
+                                h * 0.5,
+                                15.5 * s,
+                                text_c,
+                                self.telemetry.muted,
+                            );
+                            self.zones.push(HitZone {
+                                left: left_x - 4.0 * s,
+                                right: left_x + iw + 4.0 * s,
+                                kind: HitZoneKind::Volume,
+                            });
                             left_x += iw + 10.5 * s;
                         }
                     }
                     TopBarModuleId::Wifi => {
                         if self.modules_cfg.is_visible(TopBarModuleId::Wifi, true) {
                             let iw = 16.0 * s;
-                            let wc = if self.telemetry.wifi_on { text_c } else { muted_c };
-                            let _ = draw_vec_wifi(&self.surface, left_x + iw * 0.5, h * 0.5, 15.5 * s, wc);
-                            self.zones.push(HitZone { left: left_x - 4.0 * s, right: left_x + iw + 4.0 * s, kind: HitZoneKind::Wifi });
+                            let wc = if self.telemetry.wifi_on {
+                                text_c
+                            } else {
+                                muted_c
+                            };
+                            let _ = draw_vec_wifi(
+                                &self.surface,
+                                left_x + iw * 0.5,
+                                h * 0.5,
+                                15.5 * s,
+                                wc,
+                            );
+                            self.zones.push(HitZone {
+                                left: left_x - 4.0 * s,
+                                right: left_x + iw + 4.0 * s,
+                                kind: HitZoneKind::Wifi,
+                            });
                             left_x += iw + 10.5 * s;
                         }
                     }
                     TopBarModuleId::Bluetooth => {
-                        if self.modules_cfg.is_visible(TopBarModuleId::Bluetooth, self.telemetry.bt_on || self.telemetry.bt_has_connected) {
+                        if self.modules_cfg.is_visible(
+                            TopBarModuleId::Bluetooth,
+                            self.telemetry.bt_on || self.telemetry.bt_has_connected,
+                        ) {
                             let iw = 15.0 * s;
-                            let bc = if self.telemetry.bt_on { text_c } else { muted_c };
-                            let _ = draw_vec_bluetooth_ex(&self.surface, left_x + iw * 0.5, h * 0.5, 14.5 * s, bc, self.telemetry.bt_on);
-                            self.zones.push(HitZone { left: left_x - 4.0 * s, right: left_x + iw + 4.0 * s, kind: HitZoneKind::Bluetooth });
+                            let bc = if self.telemetry.bt_on {
+                                text_c
+                            } else {
+                                muted_c
+                            };
+                            let _ = draw_vec_bluetooth_ex(
+                                &self.surface,
+                                left_x + iw * 0.5,
+                                h * 0.5,
+                                14.5 * s,
+                                bc,
+                                self.telemetry.bt_on,
+                            );
+                            self.zones.push(HitZone {
+                                left: left_x - 4.0 * s,
+                                right: left_x + iw + 4.0 * s,
+                                kind: HitZoneKind::Bluetooth,
+                            });
                             left_x += iw + 10.5 * s;
                         }
                     }
                     TopBarModuleId::Display => {
                         if self.modules_cfg.is_visible(TopBarModuleId::Display, true) {
                             let iw = 16.0 * s;
-                            let _ = draw_vec_display(&self.surface, left_x + iw * 0.5, h * 0.5, 15.5 * s, text_c);
-                            self.zones.push(HitZone { left: left_x - 4.0 * s, right: left_x + iw + 4.0 * s, kind: HitZoneKind::Display });
+                            let _ = draw_vec_display(
+                                &self.surface,
+                                left_x + iw * 0.5,
+                                h * 0.5,
+                                15.5 * s,
+                                text_c,
+                            );
+                            self.zones.push(HitZone {
+                                left: left_x - 4.0 * s,
+                                right: left_x + iw + 4.0 * s,
+                                kind: HitZoneKind::Display,
+                            });
                             left_x += iw + 10.5 * s;
                         }
                     }
                     TopBarModuleId::KeepAwake => {
-                        if self.modules_cfg.is_visible(TopBarModuleId::KeepAwake, self.telemetry.keep_awake) {
+                        if self
+                            .modules_cfg
+                            .is_visible(TopBarModuleId::KeepAwake, self.telemetry.keep_awake)
+                        {
                             let iw = 15.0 * s;
-                            let kc = if self.telemetry.keep_awake { accent_c } else { muted_c };
-                            let _ = draw_vec_coffee(&self.surface, left_x + iw * 0.5, h * 0.5, 14.0 * s, kc);
-                            self.zones.push(HitZone { left: left_x - 4.0 * s, right: left_x + iw + 4.0 * s, kind: HitZoneKind::KeepAwake });
+                            let kc = if self.telemetry.keep_awake {
+                                accent_c
+                            } else {
+                                muted_c
+                            };
+                            let _ = draw_vec_coffee(
+                                &self.surface,
+                                left_x + iw * 0.5,
+                                h * 0.5,
+                                14.0 * s,
+                                kc,
+                            );
+                            self.zones.push(HitZone {
+                                left: left_x - 4.0 * s,
+                                right: left_x + iw + 4.0 * s,
+                                kind: HitZoneKind::KeepAwake,
+                            });
                             left_x += iw + 10.5 * s;
                         }
                     }
                     TopBarModuleId::Microphone => {
-                        if self.modules_cfg.is_visible(TopBarModuleId::Microphone, self.telemetry.mic_usage.active) {
+                        if self
+                            .modules_cfg
+                            .is_visible(TopBarModuleId::Microphone, self.telemetry.mic_usage.active)
+                        {
                             let iw = 15.0 * s;
-                            let mc = if self.telemetry.mic_muted { muted_c } else { text_c };
-                            let _ = draw_vec_mic(&self.surface, left_x + iw * 0.5, h * 0.5, 14.5 * s, mc, self.telemetry.mic_muted);
-                            self.zones.push(HitZone { left: left_x - 4.0 * s, right: left_x + iw + 4.0 * s, kind: HitZoneKind::Microphone });
+                            let mc = if self.telemetry.mic_muted {
+                                muted_c
+                            } else {
+                                text_c
+                            };
+                            let _ = draw_vec_mic(
+                                &self.surface,
+                                left_x + iw * 0.5,
+                                h * 0.5,
+                                14.5 * s,
+                                mc,
+                                self.telemetry.mic_muted,
+                            );
+                            self.zones.push(HitZone {
+                                left: left_x - 4.0 * s,
+                                right: left_x + iw + 4.0 * s,
+                                kind: HitZoneKind::Microphone,
+                            });
                             left_x += iw + 10.5 * s;
                         }
                     }
                     TopBarModuleId::KeyboardLayout => {
-                        if self.modules_cfg.is_visible(TopBarModuleId::KeyboardLayout, true) {
+                        if self
+                            .modules_cfg
+                            .is_visible(TopBarModuleId::KeyboardLayout, true)
+                        {
                             let bw = 25.5 * s;
                             let bh = 16.5 * s;
                             let top = (h - bh) * 0.5;
-                            let br = D2D_RECT_F { left: left_x, top, right: left_x + bw, bottom: top + bh };
-                            ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: br, radiusX: 4.5 * s, radiusY: 4.5 * s }, &pill_b);
+                            let br = D2D_RECT_F {
+                                left: left_x,
+                                top,
+                                right: left_x + bw,
+                                bottom: top + bh,
+                            };
+                            ctx.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: br,
+                                    radiusX: 4.5 * s,
+                                    radiusY: 4.5 * s,
+                                },
+                                &pill_b,
+                            );
                             let lw: Vec<u16> = self.telemetry.layout_code.encode_utf16().collect();
                             ctx.DrawText(&lw, &font_badge, &br, &text_b, D2D1_DRAW_TEXT_OPTIONS_NONE, windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL);
-                            self.zones.push(HitZone { left: left_x - 4.0 * s, right: left_x + bw + 4.0 * s, kind: HitZoneKind::KeyboardLayout });
+                            self.zones.push(HitZone {
+                                left: left_x - 4.0 * s,
+                                right: left_x + bw + 4.0 * s,
+                                kind: HitZoneKind::KeyboardLayout,
+                            });
                             left_x += bw + 10.5 * s;
                         }
                     }
                     TopBarModuleId::Battery => {
-                        if self.modules_cfg.is_visible(TopBarModuleId::Battery, self.telemetry.battery.is_some()) {
+                        if self
+                            .modules_cfg
+                            .is_visible(TopBarModuleId::Battery, self.telemetry.battery.is_some())
+                        {
                             if let Some((pct, _, _)) = self.telemetry.battery {
                                 let lbl = format!("{pct}%");
                                 let bw = self.surface.measure_text_width(&lbl, &font_reg) + 8.0 * s;
                                 let lw: Vec<u16> = lbl.encode_utf16().collect();
                                 ctx.DrawText(&lw, &font_reg, &D2D_RECT_F { left: left_x, top: 0.0, right: left_x + bw, bottom: h }, &text_b, D2D1_DRAW_TEXT_OPTIONS_NONE, windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL);
-                                self.zones.push(HitZone { left: left_x - 4.0 * s, right: left_x + bw + 4.0 * s, kind: HitZoneKind::Battery });
+                                self.zones.push(HitZone {
+                                    left: left_x - 4.0 * s,
+                                    right: left_x + bw + 4.0 * s,
+                                    kind: HitZoneKind::Battery,
+                                });
                                 left_x += bw + 10.0 * s;
                             }
                         }
@@ -2242,23 +2604,97 @@ impl TopBarState {
             for mod_id in &center_zone_mods {
                 let mw = match *mod_id {
                     TopBarModuleId::Clock if show_clock => Some(clock_w),
-                    TopBarModuleId::Logo if self.modules_cfg.is_visible(TopBarModuleId::Logo, true) => Some(20.0 * s),
-                    TopBarModuleId::ActiveApp if self.modules_cfg.is_visible(TopBarModuleId::ActiveApp, true) => {
-                        Some(self.surface.measure_text_width(&self.telemetry.app_name, &font_bold).clamp(34.0 * s, 180.0 * s))
+                    TopBarModuleId::Logo
+                        if self.modules_cfg.is_visible(TopBarModuleId::Logo, true) =>
+                    {
+                        Some(20.0 * s)
                     }
-                    TopBarModuleId::Search if self.modules_cfg.is_visible(TopBarModuleId::Search, true) => Some(18.0 * s),
-                    TopBarModuleId::ControlCenter if self.modules_cfg.is_visible(TopBarModuleId::ControlCenter, true) => Some(20.0 * s),
-                    TopBarModuleId::Volume if self.modules_cfg.is_visible(TopBarModuleId::Volume, true) => Some(18.0 * s),
-                    TopBarModuleId::Wifi if self.modules_cfg.is_visible(TopBarModuleId::Wifi, true) => Some(18.0 * s),
-                    TopBarModuleId::Bluetooth if self.modules_cfg.is_visible(TopBarModuleId::Bluetooth, self.telemetry.bt_on || self.telemetry.bt_has_connected) => Some(16.0 * s),
-                    TopBarModuleId::Display if self.modules_cfg.is_visible(TopBarModuleId::Display, true) => Some(18.0 * s),
-                    TopBarModuleId::KeepAwake if self.modules_cfg.is_visible(TopBarModuleId::KeepAwake, self.telemetry.keep_awake) => Some(16.0 * s),
-                    TopBarModuleId::Microphone if self.modules_cfg.is_visible(TopBarModuleId::Microphone, self.telemetry.mic_usage.active) => Some(16.0 * s),
-                    TopBarModuleId::KeyboardLayout if self.modules_cfg.is_visible(TopBarModuleId::KeyboardLayout, true) => Some(26.0 * s),
-                    TopBarModuleId::Battery if self.modules_cfg.is_visible(TopBarModuleId::Battery, self.telemetry.battery.is_some()) && self.telemetry.battery.is_some() => Some(34.0 * s),
+                    TopBarModuleId::ActiveApp
+                        if self.modules_cfg.is_visible(TopBarModuleId::ActiveApp, true) =>
+                    {
+                        Some(
+                            self.surface
+                                .measure_text_width(&self.telemetry.app_name, &font_bold)
+                                .clamp(34.0 * s, 180.0 * s),
+                        )
+                    }
+                    TopBarModuleId::Search
+                        if self.modules_cfg.is_visible(TopBarModuleId::Search, true) =>
+                    {
+                        Some(18.0 * s)
+                    }
+                    TopBarModuleId::ControlCenter
+                        if self
+                            .modules_cfg
+                            .is_visible(TopBarModuleId::ControlCenter, true) =>
+                    {
+                        Some(20.0 * s)
+                    }
+                    TopBarModuleId::Volume
+                        if self.modules_cfg.is_visible(TopBarModuleId::Volume, true) =>
+                    {
+                        Some(18.0 * s)
+                    }
+                    TopBarModuleId::Wifi
+                        if self.modules_cfg.is_visible(TopBarModuleId::Wifi, true) =>
+                    {
+                        Some(18.0 * s)
+                    }
+                    TopBarModuleId::Bluetooth
+                        if self.modules_cfg.is_visible(
+                            TopBarModuleId::Bluetooth,
+                            self.telemetry.bt_on || self.telemetry.bt_has_connected,
+                        ) =>
+                    {
+                        Some(16.0 * s)
+                    }
+                    TopBarModuleId::Display
+                        if self.modules_cfg.is_visible(TopBarModuleId::Display, true) =>
+                    {
+                        Some(18.0 * s)
+                    }
+                    TopBarModuleId::KeepAwake
+                        if self
+                            .modules_cfg
+                            .is_visible(TopBarModuleId::KeepAwake, self.telemetry.keep_awake) =>
+                    {
+                        Some(16.0 * s)
+                    }
+                    TopBarModuleId::Microphone
+                        if self.modules_cfg.is_visible(
+                            TopBarModuleId::Microphone,
+                            self.telemetry.mic_usage.active,
+                        ) =>
+                    {
+                        Some(16.0 * s)
+                    }
+                    TopBarModuleId::KeyboardLayout
+                        if self
+                            .modules_cfg
+                            .is_visible(TopBarModuleId::KeyboardLayout, true) =>
+                    {
+                        Some(26.0 * s)
+                    }
+                    TopBarModuleId::Battery
+                        if self.modules_cfg.is_visible(
+                            TopBarModuleId::Battery,
+                            self.telemetry.battery.is_some(),
+                        ) && self.telemetry.battery.is_some() =>
+                    {
+                        Some(34.0 * s)
+                    }
                     TopBarModuleId::MediaPlayer => {
-                        let media_active = self.telemetry.media.as_ref().map(|m| m.has_track()).unwrap_or(false);
-                        if self.modules_cfg.is_visible(TopBarModuleId::MediaPlayer, media_active) && media_active {
+                        let media_active = self
+                            .telemetry
+                            .media
+                            .as_ref()
+                            .map(|m| m.has_track())
+                            .unwrap_or(false);
+                        if self
+                            .modules_cfg
+                            .is_visible(TopBarModuleId::MediaPlayer, media_active)
+                            && media_active
+                        {
                             Some(170.0 * s)
                         } else {
                             None
@@ -2270,7 +2706,11 @@ impl TopBarState {
                     center_items.push((*mod_id, item_w));
                 }
             }
-            if center_clock && !center_items.iter().any(|(id, _)| *id == TopBarModuleId::Clock) {
+            if center_clock
+                && !center_items
+                    .iter()
+                    .any(|(id, _)| *id == TopBarModuleId::Clock)
+            {
                 center_items.push((TopBarModuleId::Clock, clock_w));
             }
             let center_gap = 10.0 * s;
@@ -2296,7 +2736,9 @@ impl TopBarState {
 
                 if use_uia_global {
                     for item in &self.telemetry.menu_items {
-                        let tw = self.surface.measure_text_width(&item.title, &font_menu_center);
+                        let tw = self
+                            .surface
+                            .measure_text_width(&item.title, &font_menu_center);
                         let iw = (tw + item_pad * 2.0).clamp(28.0 * s, 140.0 * s);
                         if left_x + iw > max_left_x {
                             break;
@@ -2305,7 +2747,12 @@ impl TopBarState {
                         ctx.DrawText(
                             &mw,
                             &font_menu_center,
-                            &D2D_RECT_F { left: left_x, top: 0.0, right: left_x + iw, bottom: h },
+                            &D2D_RECT_F {
+                                left: left_x,
+                                top: 0.0,
+                                right: left_x + iw,
+                                bottom: h,
+                            },
                             &muted_b,
                             D2D1_DRAW_TEXT_OPTIONS_NONE,
                             windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
@@ -2333,7 +2780,12 @@ impl TopBarState {
                         ctx.DrawText(
                             &mw,
                             &font_menu_center,
-                            &D2D_RECT_F { left: left_x, top: 0.0, right: left_x + iw, bottom: h },
+                            &D2D_RECT_F {
+                                left: left_x,
+                                top: 0.0,
+                                right: left_x + iw,
+                                bottom: h,
+                            },
                             &muted_b,
                             D2D1_DRAW_TEXT_OPTIONS_NONE,
                             windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
@@ -2370,79 +2822,231 @@ impl TopBarState {
                             });
                         }
                         TopBarModuleId::Logo => {
-                            let _ = draw_vec_glass_emblem(&self.surface, cx + *item_w * 0.5, h * 0.5, 15.0 * s, text_c);
-                            self.zones.push(HitZone { left: cx - 4.0 * s, right: cx + *item_w + 4.0 * s, kind: HitZoneKind::SystemLogo });
+                            let _ = draw_vec_glass_emblem(
+                                &self.surface,
+                                cx + *item_w * 0.5,
+                                h * 0.5,
+                                15.0 * s,
+                                text_c,
+                            );
+                            self.zones.push(HitZone {
+                                left: cx - 4.0 * s,
+                                right: cx + *item_w + 4.0 * s,
+                                kind: HitZoneKind::SystemLogo,
+                            });
                         }
                         TopBarModuleId::ActiveApp => {
                             let app_w: Vec<u16> = self.telemetry.app_name.encode_utf16().collect();
                             ctx.DrawText(&app_w, &font_bold, &D2D_RECT_F { left: cx, top: 0.0, right: cx + *item_w, bottom: h }, &text_b, D2D1_DRAW_TEXT_OPTIONS_CLIP, windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL);
-                            self.zones.push(HitZone { left: cx - 4.0 * s, right: cx + *item_w + 4.0 * s, kind: HitZoneKind::ActiveApp });
+                            self.zones.push(HitZone {
+                                left: cx - 4.0 * s,
+                                right: cx + *item_w + 4.0 * s,
+                                kind: HitZoneKind::ActiveApp,
+                            });
                         }
                         TopBarModuleId::Search => {
-                            let _ = draw_vec_search(&self.surface, cx + *item_w * 0.5, h * 0.5, 14.5 * s, text_c);
-                            self.zones.push(HitZone { left: cx - 4.0 * s, right: cx + *item_w + 4.0 * s, kind: HitZoneKind::Search });
+                            let _ = draw_vec_search(
+                                &self.surface,
+                                cx + *item_w * 0.5,
+                                h * 0.5,
+                                14.5 * s,
+                                text_c,
+                            );
+                            self.zones.push(HitZone {
+                                left: cx - 4.0 * s,
+                                right: cx + *item_w + 4.0 * s,
+                                kind: HitZoneKind::Search,
+                            });
                         }
                         TopBarModuleId::ControlCenter => {
-                            let _ = draw_vec_control_center(&self.surface, cx + *item_w * 0.5, h * 0.5, 16.0 * s, text_c);
-                            self.zones.push(HitZone { left: cx - 4.0 * s, right: cx + *item_w + 4.0 * s, kind: HitZoneKind::ControlCenter });
+                            let _ = draw_vec_control_center(
+                                &self.surface,
+                                cx + *item_w * 0.5,
+                                h * 0.5,
+                                16.0 * s,
+                                text_c,
+                            );
+                            self.zones.push(HitZone {
+                                left: cx - 4.0 * s,
+                                right: cx + *item_w + 4.0 * s,
+                                kind: HitZoneKind::ControlCenter,
+                            });
                         }
                         TopBarModuleId::Volume => {
-                            let _ = draw_vec_speaker(&self.surface, cx + *item_w * 0.5, h * 0.5, 15.5 * s, text_c, self.telemetry.muted);
-                            self.zones.push(HitZone { left: cx - 4.0 * s, right: cx + *item_w + 4.0 * s, kind: HitZoneKind::Volume });
+                            let _ = draw_vec_speaker(
+                                &self.surface,
+                                cx + *item_w * 0.5,
+                                h * 0.5,
+                                15.5 * s,
+                                text_c,
+                                self.telemetry.muted,
+                            );
+                            self.zones.push(HitZone {
+                                left: cx - 4.0 * s,
+                                right: cx + *item_w + 4.0 * s,
+                                kind: HitZoneKind::Volume,
+                            });
                         }
                         TopBarModuleId::Wifi => {
-                            let wc = if self.telemetry.wifi_on { text_c } else { muted_c };
-                            let _ = draw_vec_wifi(&self.surface, cx + *item_w * 0.5, h * 0.5, 15.5 * s, wc);
-                            self.zones.push(HitZone { left: cx - 4.0 * s, right: cx + *item_w + 4.0 * s, kind: HitZoneKind::Wifi });
+                            let wc = if self.telemetry.wifi_on {
+                                text_c
+                            } else {
+                                muted_c
+                            };
+                            let _ = draw_vec_wifi(
+                                &self.surface,
+                                cx + *item_w * 0.5,
+                                h * 0.5,
+                                15.5 * s,
+                                wc,
+                            );
+                            self.zones.push(HitZone {
+                                left: cx - 4.0 * s,
+                                right: cx + *item_w + 4.0 * s,
+                                kind: HitZoneKind::Wifi,
+                            });
                         }
                         TopBarModuleId::Bluetooth => {
-                            let bc = if self.telemetry.bt_on { text_c } else { muted_c };
-                            let _ = draw_vec_bluetooth_ex(&self.surface, cx + *item_w * 0.5, h * 0.5, 14.5 * s, bc, self.telemetry.bt_on);
-                            self.zones.push(HitZone { left: cx - 4.0 * s, right: cx + *item_w + 4.0 * s, kind: HitZoneKind::Bluetooth });
+                            let bc = if self.telemetry.bt_on {
+                                text_c
+                            } else {
+                                muted_c
+                            };
+                            let _ = draw_vec_bluetooth_ex(
+                                &self.surface,
+                                cx + *item_w * 0.5,
+                                h * 0.5,
+                                14.5 * s,
+                                bc,
+                                self.telemetry.bt_on,
+                            );
+                            self.zones.push(HitZone {
+                                left: cx - 4.0 * s,
+                                right: cx + *item_w + 4.0 * s,
+                                kind: HitZoneKind::Bluetooth,
+                            });
                         }
                         TopBarModuleId::Display => {
-                            let _ = draw_vec_display(&self.surface, cx + *item_w * 0.5, h * 0.5, 15.5 * s, text_c);
-                            self.zones.push(HitZone { left: cx - 4.0 * s, right: cx + *item_w + 4.0 * s, kind: HitZoneKind::Display });
+                            let _ = draw_vec_display(
+                                &self.surface,
+                                cx + *item_w * 0.5,
+                                h * 0.5,
+                                15.5 * s,
+                                text_c,
+                            );
+                            self.zones.push(HitZone {
+                                left: cx - 4.0 * s,
+                                right: cx + *item_w + 4.0 * s,
+                                kind: HitZoneKind::Display,
+                            });
                         }
                         TopBarModuleId::KeepAwake => {
-                            let kc = if self.telemetry.keep_awake { accent_c } else { muted_c };
-                            let _ = draw_vec_coffee(&self.surface, cx + *item_w * 0.5, h * 0.5, 14.0 * s, kc);
-                            self.zones.push(HitZone { left: cx - 4.0 * s, right: cx + *item_w + 4.0 * s, kind: HitZoneKind::KeepAwake });
+                            let kc = if self.telemetry.keep_awake {
+                                accent_c
+                            } else {
+                                muted_c
+                            };
+                            let _ = draw_vec_coffee(
+                                &self.surface,
+                                cx + *item_w * 0.5,
+                                h * 0.5,
+                                14.0 * s,
+                                kc,
+                            );
+                            self.zones.push(HitZone {
+                                left: cx - 4.0 * s,
+                                right: cx + *item_w + 4.0 * s,
+                                kind: HitZoneKind::KeepAwake,
+                            });
                         }
                         TopBarModuleId::Microphone => {
-                            let mc = if self.telemetry.mic_muted { muted_c } else { text_c };
-                            let _ = draw_vec_mic(&self.surface, cx + *item_w * 0.5, h * 0.5, 14.5 * s, mc, self.telemetry.mic_muted);
-                            self.zones.push(HitZone { left: cx - 4.0 * s, right: cx + *item_w + 4.0 * s, kind: HitZoneKind::Microphone });
+                            let mc = if self.telemetry.mic_muted {
+                                muted_c
+                            } else {
+                                text_c
+                            };
+                            let _ = draw_vec_mic(
+                                &self.surface,
+                                cx + *item_w * 0.5,
+                                h * 0.5,
+                                14.5 * s,
+                                mc,
+                                self.telemetry.mic_muted,
+                            );
+                            self.zones.push(HitZone {
+                                left: cx - 4.0 * s,
+                                right: cx + *item_w + 4.0 * s,
+                                kind: HitZoneKind::Microphone,
+                            });
                         }
                         TopBarModuleId::KeyboardLayout => {
                             let bh = 16.5 * s;
                             let top = (h - bh) * 0.5;
-                            let br = D2D_RECT_F { left: cx, top, right: cx + *item_w, bottom: top + bh };
-                            ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: br, radiusX: 4.5 * s, radiusY: 4.5 * s }, &pill_b);
+                            let br = D2D_RECT_F {
+                                left: cx,
+                                top,
+                                right: cx + *item_w,
+                                bottom: top + bh,
+                            };
+                            ctx.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: br,
+                                    radiusX: 4.5 * s,
+                                    radiusY: 4.5 * s,
+                                },
+                                &pill_b,
+                            );
                             let lw: Vec<u16> = self.telemetry.layout_code.encode_utf16().collect();
                             ctx.DrawText(&lw, &font_badge, &br, &text_b, D2D1_DRAW_TEXT_OPTIONS_NONE, windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL);
-                            self.zones.push(HitZone { left: cx - 4.0 * s, right: cx + *item_w + 4.0 * s, kind: HitZoneKind::KeyboardLayout });
+                            self.zones.push(HitZone {
+                                left: cx - 4.0 * s,
+                                right: cx + *item_w + 4.0 * s,
+                                kind: HitZoneKind::KeyboardLayout,
+                            });
                         }
                         TopBarModuleId::Battery => {
                             if let Some((pct, _, _)) = self.telemetry.battery {
                                 let lbl = format!("{pct}%");
                                 let lw: Vec<u16> = lbl.encode_utf16().collect();
                                 ctx.DrawText(&lw, &font_reg, &D2D_RECT_F { left: cx, top: 0.0, right: cx + *item_w, bottom: h }, &text_b, D2D1_DRAW_TEXT_OPTIONS_NONE, windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL);
-                                self.zones.push(HitZone { left: cx - 4.0 * s, right: cx + *item_w + 4.0 * s, kind: HitZoneKind::Battery });
+                                self.zones.push(HitZone {
+                                    left: cx - 4.0 * s,
+                                    right: cx + *item_w + 4.0 * s,
+                                    kind: HitZoneKind::Battery,
+                                });
                             }
                         }
                         TopBarModuleId::MediaPlayer => {
                             if let Some(ref track) = self.telemetry.media {
                                 if track.has_track() {
-                                    let pill_r = D2D_RECT_F { left: cx, top: 3.5 * s, right: cx + *item_w, bottom: h - 3.5 * s };
-                                    let pill_rr = D2D1_ROUNDED_RECT { rect: pill_r, radiusX: 9.0 * s, radiusY: 9.0 * s };
+                                    let pill_r = D2D_RECT_F {
+                                        left: cx,
+                                        top: 3.5 * s,
+                                        right: cx + *item_w,
+                                        bottom: h - 3.5 * s,
+                                    };
+                                    let pill_rr = D2D1_ROUNDED_RECT {
+                                        rect: pill_r,
+                                        radiusX: 9.0 * s,
+                                        radiusY: 9.0 * s,
+                                    };
                                     ctx.FillRoundedRectangle(&pill_rr, &pill_b);
                                     ctx.DrawRoundedRectangle(&pill_rr, &pill_border_b, 0.65, None);
-                                    let _ = draw_vec_music_note(&self.surface, cx + 12.0 * s, h * 0.5, 11.5 * s, text_c);
+                                    let _ = draw_vec_music_note(
+                                        &self.surface,
+                                        cx + 12.0 * s,
+                                        h * 0.5,
+                                        11.5 * s,
+                                        text_c,
+                                    );
                                     let line = track.display_line(22);
                                     let lw: Vec<u16> = line.encode_utf16().collect();
                                     ctx.DrawText(&lw, &font_media, &D2D_RECT_F { left: cx + 22.0 * s, top: 0.0, right: cx + *item_w - 8.0 * s, bottom: h }, &text_b, D2D1_DRAW_TEXT_OPTIONS_CLIP, windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL);
-                                    self.zones.push(HitZone { left: cx, right: cx + *item_w, kind: HitZoneKind::MediaPopup });
+                                    self.zones.push(HitZone {
+                                        left: cx,
+                                        right: cx + *item_w,
+                                        kind: HitZoneKind::MediaPopup,
+                                    });
                                 }
                             }
                         }
@@ -2503,7 +3107,8 @@ impl TopBarState {
                         if show_clock && !center_clock {
                             let left = cursor_x - clock_w;
                             if left >= min_right_x {
-                                let cw: Vec<u16> = self.telemetry.clock_str.encode_utf16().collect();
+                                let cw: Vec<u16> =
+                                    self.telemetry.clock_str.encode_utf16().collect();
                                 ctx.DrawText(
                                     &cw,
                                     &font_clock_center,
@@ -2594,11 +3199,20 @@ impl TopBarState {
                         }
                     }
                     TopBarModuleId::ControlCenter => {
-                        if self.modules_cfg.is_visible(TopBarModuleId::ControlCenter, true) {
+                        if self
+                            .modules_cfg
+                            .is_visible(TopBarModuleId::ControlCenter, true)
+                        {
                             let icon_w = 18.0 * s;
                             let left = cursor_x - icon_w;
                             if left >= min_right_x {
-                                let _ = draw_vec_control_center(&self.surface, left + icon_w * 0.5, h * 0.5, 16.0 * s, text_c);
+                                let _ = draw_vec_control_center(
+                                    &self.surface,
+                                    left + icon_w * 0.5,
+                                    h * 0.5,
+                                    16.0 * s,
+                                    text_c,
+                                );
                                 self.zones.push(HitZone {
                                     left: left - hit_pad,
                                     right: cursor_x + hit_pad,
@@ -2613,7 +3227,13 @@ impl TopBarState {
                             let icon_w = 16.0 * s;
                             let left = cursor_x - icon_w;
                             if left >= min_right_x {
-                                let _ = draw_vec_search(&self.surface, left + icon_w * 0.5, h * 0.5, 14.5 * s, text_c);
+                                let _ = draw_vec_search(
+                                    &self.surface,
+                                    left + icon_w * 0.5,
+                                    h * 0.5,
+                                    14.5 * s,
+                                    text_c,
+                                );
                                 self.zones.push(HitZone {
                                     left: left - hit_pad,
                                     right: cursor_x + hit_pad,
@@ -2624,7 +3244,10 @@ impl TopBarState {
                         }
                     }
                     TopBarModuleId::KeyboardLayout => {
-                        if self.modules_cfg.is_visible(TopBarModuleId::KeyboardLayout, true) {
+                        if self
+                            .modules_cfg
+                            .is_visible(TopBarModuleId::KeyboardLayout, true)
+                        {
                             let badge_w = 25.5 * s;
                             let badge_h = 16.5 * s;
                             let left = cursor_x - badge_w;
@@ -2660,7 +3283,8 @@ impl TopBarState {
                                     (0.7 * s).clamp(0.65, 1.0),
                                     None,
                                 );
-                                let lw: Vec<u16> = self.telemetry.layout_code.encode_utf16().collect();
+                                let lw: Vec<u16> =
+                                    self.telemetry.layout_code.encode_utf16().collect();
                                 ctx.DrawText(
                                     &lw,
                                     &font_badge,
@@ -2701,7 +3325,10 @@ impl TopBarState {
                         }
                     }
                     TopBarModuleId::Battery => {
-                        if self.modules_cfg.is_visible(TopBarModuleId::Battery, self.telemetry.battery.is_some()) {
+                        if self
+                            .modules_cfg
+                            .is_visible(TopBarModuleId::Battery, self.telemetry.battery.is_some())
+                        {
                             if let Some((pct, charging, saver)) = self.telemetry.battery {
                                 let bat_w = 24.0 * s;
                                 let bat_h = 11.0 * s;
@@ -2738,11 +3365,26 @@ impl TopBarState {
                                     );
                                     let fill_color = if self.config.battery.colorize_icon {
                                         if charging {
-                                            Some(D2D1_COLOR_F { r: 0.20, g: 0.84, b: 0.46, a: 0.96 })
+                                            Some(D2D1_COLOR_F {
+                                                r: 0.20,
+                                                g: 0.84,
+                                                b: 0.46,
+                                                a: 0.96,
+                                            })
                                         } else if pct <= 20 {
-                                            Some(D2D1_COLOR_F { r: 0.96, g: 0.30, b: 0.26, a: 0.96 })
+                                            Some(D2D1_COLOR_F {
+                                                r: 0.96,
+                                                g: 0.30,
+                                                b: 0.26,
+                                                a: 0.96,
+                                            })
                                         } else if saver {
-                                            Some(D2D1_COLOR_F { r: 0.98, g: 0.72, b: 0.18, a: 0.96 })
+                                            Some(D2D1_COLOR_F {
+                                                r: 0.98,
+                                                g: 0.72,
+                                                b: 0.18,
+                                                a: 0.96,
+                                            })
                                         } else {
                                             None
                                         }
@@ -2751,7 +3393,8 @@ impl TopBarState {
                                     };
                                     let fill_brush_opt = fill_color
                                         .and_then(|c| self.surface.get_or_create_brush(c).ok());
-                                    let fill_w = ((bat_w - 7.0 * s) * (pct as f32 / 100.0)).max(2.0 * s);
+                                    let fill_w =
+                                        ((bat_w - 7.0 * s) * (pct as f32 / 100.0)).max(2.0 * s);
                                     ctx.FillRoundedRectangle(
                                         &D2D1_ROUNDED_RECT {
                                             rect: D2D_RECT_F {
@@ -2766,22 +3409,42 @@ impl TopBarState {
                                         fill_brush_opt.as_ref().unwrap_or(&text_b),
                                     );
                                     if charging {
-                                        let sym_c = if self.config.battery.colorize_icon || light_surface {
-                                            white_c
-                                        } else {
-                                            D2D1_COLOR_F { r: 0.08, g: 0.10, b: 0.14, a: 0.96 }
-                                        };
+                                        let sym_c =
+                                            if self.config.battery.colorize_icon || light_surface {
+                                                white_c
+                                            } else {
+                                                D2D1_COLOR_F {
+                                                    r: 0.08,
+                                                    g: 0.10,
+                                                    b: 0.14,
+                                                    a: 0.96,
+                                                }
+                                            };
                                         let bcx = bat_left + (bat_w - 3.0 * s) * 0.5;
                                         let bcy = bat_top + bat_h * 0.5;
                                         if pct >= 80 {
-                                            let _ = draw_vec_plug(&self.surface, bcx, bcy, bat_h * 0.92, sym_c);
+                                            let _ = draw_vec_plug(
+                                                &self.surface,
+                                                bcx,
+                                                bcy,
+                                                bat_h * 0.92,
+                                                sym_c,
+                                            );
                                         } else {
-                                            let _ = draw_vec_bolt(&self.surface, bcx, bcy, bat_h * 0.92, sym_c);
+                                            let _ = draw_vec_bolt(
+                                                &self.surface,
+                                                bcx,
+                                                bcy,
+                                                bat_h * 0.92,
+                                                sym_c,
+                                            );
                                         }
                                     }
                                     let next_left = if self.config.battery.show_percentage {
                                         let pct_str = format!("{pct}%");
-                                        let pct_w = self.surface.measure_text_width(&pct_str, &font_reg) + 3.0 * s;
+                                        let pct_w =
+                                            self.surface.measure_text_width(&pct_str, &font_reg)
+                                                + 3.0 * s;
                                         let pct_left = bat_left - pct_w - 3.0 * s;
                                         let pw: Vec<u16> = pct_str.encode_utf16().collect();
                                         ctx.DrawText(
@@ -2811,7 +3474,13 @@ impl TopBarState {
                             let d_w = 16.0 * s;
                             let d_left = cursor_x - d_w;
                             if d_left >= min_right_x {
-                                let _ = draw_vec_display(&self.surface, d_left + d_w * 0.5, h * 0.5, 15.5 * s, text_c);
+                                let _ = draw_vec_display(
+                                    &self.surface,
+                                    d_left + d_w * 0.5,
+                                    h * 0.5,
+                                    15.5 * s,
+                                    text_c,
+                                );
                                 self.zones.push(HitZone {
                                     left: d_left - hit_pad,
                                     right: cursor_x + hit_pad,
@@ -2826,11 +3495,29 @@ impl TopBarState {
                             let wifi_w = 16.0 * s;
                             let wifi_left = cursor_x - wifi_w;
                             if wifi_left >= min_right_x {
-                                if !self.telemetry.has_wifi_adapter && self.telemetry.ethernet_connected {
-                                    let _ = draw_vec_ethernet(&self.surface, wifi_left + wifi_w * 0.5, h * 0.5, 15.0 * s, text_c);
+                                if !self.telemetry.has_wifi_adapter
+                                    && self.telemetry.ethernet_connected
+                                {
+                                    let _ = draw_vec_ethernet(
+                                        &self.surface,
+                                        wifi_left + wifi_w * 0.5,
+                                        h * 0.5,
+                                        15.0 * s,
+                                        text_c,
+                                    );
                                 } else {
-                                    let wifi_c = if self.telemetry.wifi_on { text_c } else { muted_c };
-                                    let _ = draw_vec_wifi(&self.surface, wifi_left + wifi_w * 0.5, h * 0.5, 15.5 * s, wifi_c);
+                                    let wifi_c = if self.telemetry.wifi_on {
+                                        text_c
+                                    } else {
+                                        muted_c
+                                    };
+                                    let _ = draw_vec_wifi(
+                                        &self.surface,
+                                        wifi_left + wifi_w * 0.5,
+                                        h * 0.5,
+                                        15.5 * s,
+                                        wifi_c,
+                                    );
                                 }
                                 self.zones.push(HitZone {
                                     left: wifi_left - hit_pad,
@@ -2849,7 +3536,11 @@ impl TopBarState {
                             let bt_w = 15.0 * s;
                             let bt_left = cursor_x - bt_w;
                             if bt_left >= min_right_x {
-                                let bt_c = if self.telemetry.bt_on { text_c } else { muted_c };
+                                let bt_c = if self.telemetry.bt_on {
+                                    text_c
+                                } else {
+                                    muted_c
+                                };
                                 let _ = draw_vec_bluetooth_ex(
                                     &self.surface,
                                     bt_left + bt_w * 0.5,
@@ -2868,12 +3559,25 @@ impl TopBarState {
                         }
                     }
                     TopBarModuleId::KeepAwake => {
-                        if self.modules_cfg.is_visible(TopBarModuleId::KeepAwake, self.telemetry.keep_awake) {
+                        if self
+                            .modules_cfg
+                            .is_visible(TopBarModuleId::KeepAwake, self.telemetry.keep_awake)
+                        {
                             let ka_w = 15.0 * s;
                             let ka_left = cursor_x - ka_w;
                             if ka_left >= min_right_x {
-                                let ka_c = if self.telemetry.keep_awake { accent_c } else { muted_c };
-                                let _ = draw_vec_coffee(&self.surface, ka_left + ka_w * 0.5, h * 0.5, 14.0 * s, ka_c);
+                                let ka_c = if self.telemetry.keep_awake {
+                                    accent_c
+                                } else {
+                                    muted_c
+                                };
+                                let _ = draw_vec_coffee(
+                                    &self.surface,
+                                    ka_left + ka_w * 0.5,
+                                    h * 0.5,
+                                    14.0 * s,
+                                    ka_c,
+                                );
                                 self.zones.push(HitZone {
                                     left: ka_left - hit_pad,
                                     right: cursor_x + hit_pad,
@@ -2884,11 +3588,18 @@ impl TopBarState {
                         }
                     }
                     TopBarModuleId::Microphone => {
-                        if self.modules_cfg.is_visible(TopBarModuleId::Microphone, self.telemetry.mic_usage.active) {
+                        if self
+                            .modules_cfg
+                            .is_visible(TopBarModuleId::Microphone, self.telemetry.mic_usage.active)
+                        {
                             let mic_w = 15.0 * s;
                             let mic_left = cursor_x - mic_w;
                             if mic_left >= min_right_x {
-                                let mic_c = if self.telemetry.mic_muted { muted_c } else { text_c };
+                                let mic_c = if self.telemetry.mic_muted {
+                                    muted_c
+                                } else {
+                                    text_c
+                                };
                                 let _ = draw_vec_mic(
                                     &self.surface,
                                     mic_left + mic_w * 0.5,
@@ -2923,8 +3634,12 @@ impl TopBarState {
                         }
                     }
                     TopBarModuleId::SystemTray => {
-                        let tray_ctx_active = !self.telemetry.tray_icons.is_empty() || self.telemetry.hidden_tray_count > 0;
-                        if self.modules_cfg.is_visible(TopBarModuleId::SystemTray, tray_ctx_active) {
+                        let tray_ctx_active = !self.telemetry.tray_icons.is_empty()
+                            || self.telemetry.hidden_tray_count > 0;
+                        if self
+                            .modules_cfg
+                            .is_visible(TopBarModuleId::SystemTray, tray_ctx_active)
+                        {
                             drew_tray_this_frame = true;
                             let icon_sz = 16.0 * s;
                             let icon_step = icon_sz + 8.5 * s;
@@ -2936,8 +3651,10 @@ impl TopBarState {
                                 .iter()
                                 .filter(|it| !it.is_promoted && !it.is_hidden)
                                 .collect();
-                            let drag_active = self.tray_drag.as_ref().map(|d| d.active).unwrap_or(false);
-                            let mut chev_needed = !overflow_items.is_empty() || hidden_n > 0 || drag_active;
+                            let drag_active =
+                                self.tray_drag.as_ref().map(|d| d.active).unwrap_or(false);
+                            let mut chev_needed =
+                                !overflow_items.is_empty() || hidden_n > 0 || drag_active;
                             let chev_w = if hidden_n > 0 {
                                 32.0 * s
                             } else if chev_needed {
@@ -2949,7 +3666,8 @@ impl TopBarState {
                             let mut drawn_rects: Vec<(TrayIconKey, [i32; 4])> = Vec::new();
                             let mut chevron_rect = [0i32; 4];
 
-                            let min_icon_x = min_right_x + chev_w + if chev_w > 0.0 { 8.0 * s } else { 2.0 * s };
+                            let min_icon_x =
+                                min_right_x + chev_w + if chev_w > 0.0 { 8.0 * s } else { 2.0 * s };
                             for item in self
                                 .telemetry
                                 .tray_icons
@@ -2974,7 +3692,9 @@ impl TopBarState {
                                     bottom: top_y + icon_sz,
                                 };
                                 let draw_opacity = if is_dragged_item { 0.32 } else { 1.0 };
-                                if let Some(Some(bmp)) = self.tray_icon_cache.get(&(item.key, item.icon_revision)) {
+                                if let Some(Some(bmp)) =
+                                    self.tray_icon_cache.get(&(item.key, item.icon_revision))
+                                {
                                     let src = D2D_RECT_F {
                                         left: 0.0,
                                         top: 0.0,
@@ -3069,7 +3789,10 @@ impl TopBarState {
                                     }
                                     ctx.DrawLine(
                                         D2D_POINT_2F { x: cx, y: 3.5 * s },
-                                        D2D_POINT_2F { x: cx, y: h - 3.5 * s },
+                                        D2D_POINT_2F {
+                                            x: cx,
+                                            y: h - 3.5 * s,
+                                        },
                                         &accent_b,
                                         1.5,
                                         None,
@@ -3105,15 +3828,27 @@ impl TopBarState {
                                 };
                                 let stroke_w = (1.5 * s).clamp(1.2, 2.3);
                                 ctx.DrawLine(
-                                    D2D_POINT_2F { x: p_top.0, y: p_top.1 },
-                                    D2D_POINT_2F { x: p_tip.0, y: p_tip.1 },
+                                    D2D_POINT_2F {
+                                        x: p_top.0,
+                                        y: p_top.1,
+                                    },
+                                    D2D_POINT_2F {
+                                        x: p_tip.0,
+                                        y: p_tip.1,
+                                    },
                                     chev_brush,
                                     stroke_w,
                                     None,
                                 );
                                 ctx.DrawLine(
-                                    D2D_POINT_2F { x: p_tip.0, y: p_tip.1 },
-                                    D2D_POINT_2F { x: p_bot.0, y: p_bot.1 },
+                                    D2D_POINT_2F {
+                                        x: p_tip.0,
+                                        y: p_tip.1,
+                                    },
+                                    D2D_POINT_2F {
+                                        x: p_bot.0,
+                                        y: p_bot.1,
+                                    },
                                     chev_brush,
                                     stroke_w,
                                     None,
@@ -3171,7 +3906,8 @@ impl TopBarState {
                                 // using RAII ClipRectGuard + OpacityLayerGuard (zero brush-cache churn)
                                 if expand.visible_width_dip > 1.5 && !overflow_items.is_empty() {
                                     let container_right = cursor_x;
-                                    let max_avail = (container_right - min_right_x - 6.0 * s).max(0.0);
+                                    let max_avail =
+                                        (container_right - min_right_x - 6.0 * s).max(0.0);
                                     let draw_w = expand.visible_width_dip.min(max_avail);
                                     if draw_w > 2.0 {
                                         let container_left = container_right - draw_w;
@@ -3183,17 +3919,21 @@ impl TopBarState {
                                         };
                                         {
                                             let _clip = ClipRectGuard::push(ctx, container_rect);
-                                            let _layer = self.surface.push_opacity_layer(
-                                                expand.opacity,
-                                                container_rect,
-                                            );
+                                            let _layer = self
+                                                .surface
+                                                .push_opacity_layer(expand.opacity, container_rect);
                                             let rr = D2D1_ROUNDED_RECT {
                                                 rect: container_rect,
                                                 radiusX: 7.0 * s,
                                                 radiusY: 7.0 * s,
                                             };
                                             ctx.FillRoundedRectangle(&rr, &pill_b);
-                                            ctx.DrawRoundedRectangle(&rr, &pill_border_b, 0.65, None);
+                                            ctx.DrawRoundedRectangle(
+                                                &rr,
+                                                &pill_border_b,
+                                                0.65,
+                                                None,
+                                            );
 
                                             let mut ov_cursor =
                                                 container_right - 6.0 * s + expand.slide_offset_dip;
@@ -3245,14 +3985,17 @@ impl TopBarState {
                                                         &accent_b,
                                                     );
                                                 }
-                                                if expand.progress > 0.35 && left >= container_left - 2.0 {
+                                                if expand.progress > 0.35
+                                                    && left >= container_left - 2.0
+                                                {
                                                     let tip = if !item.tooltip.trim().is_empty() {
                                                         item.tooltip.clone()
                                                     } else {
                                                         item.name.clone()
                                                     };
                                                     let hl = (left - 3.2 * s).max(container_left);
-                                                    let hr = (left + icon_sz + 3.2 * s).min(container_right);
+                                                    let hr = (left + icon_sz + 3.2 * s)
+                                                        .min(container_right);
                                                     drawn_rects.push((
                                                         item.key,
                                                         [
@@ -3281,16 +4024,26 @@ impl TopBarState {
                                 }
                             }
 
-                            self.tray_mirror.update_icon_rects(&drawn_rects, chevron_rect);
+                            self.tray_mirror
+                                .update_icon_rects(&drawn_rects, chevron_rect);
                         }
                     }
                     TopBarModuleId::MediaPlayer => {
-                        let media_active = self.telemetry.media.as_ref().map(|m| m.has_track()).unwrap_or(false);
-                        if self.modules_cfg.is_visible(TopBarModuleId::MediaPlayer, media_active) {
+                        let media_active = self
+                            .telemetry
+                            .media
+                            .as_ref()
+                            .map(|m| m.has_track())
+                            .unwrap_or(false);
+                        if self
+                            .modules_cfg
+                            .is_visible(TopBarModuleId::MediaPlayer, media_active)
+                        {
                             if let Some(ref track) = self.telemetry.media {
                                 if track.has_track() {
                                     let line = track.display_line(26);
-                                    let measured = self.surface.measure_text_width(&line, &font_media);
+                                    let measured =
+                                        self.surface.measure_text_width(&line, &font_media);
                                     let text_w = (measured + 28.0 * s).clamp(84.0 * s, 195.0 * s);
                                     let btn_group_w = 54.0 * s;
                                     let pill_w = text_w + btn_group_w;
@@ -3308,7 +4061,12 @@ impl TopBarState {
                                             radiusY: 9.0 * s,
                                         };
                                         ctx.FillRoundedRectangle(&pill_rr, &pill_b);
-                                        ctx.DrawRoundedRectangle(&pill_rr, &pill_border_b, 0.65, None);
+                                        ctx.DrawRoundedRectangle(
+                                            &pill_rr,
+                                            &pill_border_b,
+                                            0.65,
+                                            None,
+                                        );
                                         let _ = draw_vec_music_note(
                                             &self.surface,
                                             pill_left + 13.0 * s,
@@ -3335,7 +4093,8 @@ impl TopBarState {
                                         let bw = 16.0 * s;
                                         let pw_btn = 20.0 * s;
                                         let prev_w: Vec<u16> = "‹".encode_utf16().collect();
-                                        let play_s = if track.is_playing { "❚❚" } else { "▶" };
+                                        let play_s =
+                                            if track.is_playing { "❚❚" } else { "▶" };
                                         let play_w: Vec<u16> = play_s.encode_utf16().collect();
                                         let next_w: Vec<u16> = "›".encode_utf16().collect();
 
@@ -3343,10 +4102,26 @@ impl TopBarState {
                                         ctx.DrawText(&play_w, &font_media_btn, &D2D_RECT_F { left: bx + bw, top: 0.0, right: bx + bw + pw_btn, bottom: h }, &text_b, D2D1_DRAW_TEXT_OPTIONS_NONE, windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL);
                                         ctx.DrawText(&next_w, &font_media_btn, &D2D_RECT_F { left: bx + bw + pw_btn, top: 0.0, right: bx + bw * 2.0 + pw_btn, bottom: h }, &muted_b, D2D1_DRAW_TEXT_OPTIONS_NONE, windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL);
 
-                                        self.zones.push(HitZone { left: pill_left, right: bx - 1.0, kind: HitZoneKind::MediaPopup });
-                                        self.zones.push(HitZone { left: bx, right: bx + bw, kind: HitZoneKind::MediaPrev });
-                                        self.zones.push(HitZone { left: bx + bw, right: bx + bw + pw_btn, kind: HitZoneKind::MediaPlayPause });
-                                        self.zones.push(HitZone { left: bx + bw + pw_btn, right: cursor_x, kind: HitZoneKind::MediaNext });
+                                        self.zones.push(HitZone {
+                                            left: pill_left,
+                                            right: bx - 1.0,
+                                            kind: HitZoneKind::MediaPopup,
+                                        });
+                                        self.zones.push(HitZone {
+                                            left: bx,
+                                            right: bx + bw,
+                                            kind: HitZoneKind::MediaPrev,
+                                        });
+                                        self.zones.push(HitZone {
+                                            left: bx + bw,
+                                            right: bx + bw + pw_btn,
+                                            kind: HitZoneKind::MediaPlayPause,
+                                        });
+                                        self.zones.push(HitZone {
+                                            left: bx + bw + pw_btn,
+                                            right: cursor_x,
+                                            kind: HitZoneKind::MediaNext,
+                                        });
                                         cursor_x = pill_left - pill_gap;
                                     }
                                 }
@@ -3358,20 +4133,38 @@ impl TopBarState {
                             let lw = 18.0 * s;
                             let left = cursor_x - lw;
                             if left >= min_right_x {
-                                let _ = draw_vec_glass_emblem(&self.surface, left + lw * 0.5, h * 0.5, 15.0 * s, text_c);
-                                self.zones.push(HitZone { left: left - hit_pad, right: cursor_x + hit_pad, kind: HitZoneKind::SystemLogo });
+                                let _ = draw_vec_glass_emblem(
+                                    &self.surface,
+                                    left + lw * 0.5,
+                                    h * 0.5,
+                                    15.0 * s,
+                                    text_c,
+                                );
+                                self.zones.push(HitZone {
+                                    left: left - hit_pad,
+                                    right: cursor_x + hit_pad,
+                                    kind: HitZoneKind::SystemLogo,
+                                });
                                 cursor_x = left - mod_gap;
                             }
                         }
                     }
                     TopBarModuleId::ActiveApp => {
                         if self.modules_cfg.is_visible(TopBarModuleId::ActiveApp, true) {
-                            let app_m = self.surface.measure_text_width(&self.telemetry.app_name, &font_bold).clamp(34.0 * s, 160.0 * s);
+                            let app_m = self
+                                .surface
+                                .measure_text_width(&self.telemetry.app_name, &font_bold)
+                                .clamp(34.0 * s, 160.0 * s);
                             let left = cursor_x - app_m;
                             if left >= min_right_x {
-                                let app_w: Vec<u16> = self.telemetry.app_name.encode_utf16().collect();
+                                let app_w: Vec<u16> =
+                                    self.telemetry.app_name.encode_utf16().collect();
                                 ctx.DrawText(&app_w, &font_bold, &D2D_RECT_F { left, top: 0.0, right: cursor_x, bottom: h }, &text_b, D2D1_DRAW_TEXT_OPTIONS_CLIP, windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL);
-                                self.zones.push(HitZone { left: left - hit_pad, right: cursor_x + hit_pad, kind: HitZoneKind::ActiveApp });
+                                self.zones.push(HitZone {
+                                    left: left - hit_pad,
+                                    right: cursor_x + hit_pad,
+                                    kind: HitZoneKind::ActiveApp,
+                                });
                                 cursor_x = left - pill_gap;
                             }
                         }
@@ -3406,7 +4199,8 @@ impl TopBarState {
                     } else {
                         blend_rgba([0.78, 0.82, 0.92, 0.90], [0.28, 0.32, 0.44, 0.90], lb)
                     };
-                    let ghost_fill = blend_rgba([0.14, 0.17, 0.24, 0.92], [0.98, 0.99, 1.0, 0.94], lb);
+                    let ghost_fill =
+                        blend_rgba([0.14, 0.17, 0.24, 0.92], [0.98, 0.99, 1.0, 0.94], lb);
                     if let (Ok(gf), Ok(rb)) = (
                         self.surface.get_or_create_brush(ghost_fill),
                         self.surface.get_or_create_brush(ring_c),
@@ -3419,7 +4213,9 @@ impl TopBarState {
                         ctx.FillRoundedRectangle(&grr, &gf);
                         ctx.DrawRoundedRectangle(&grr, &rb, 1.35, None);
                     }
-                    if let Some(Some(bmp)) = self.tray_icon_cache.get(&(drag.key, drag.icon_revision)) {
+                    if let Some(Some(bmp)) =
+                        self.tray_icon_cache.get(&(drag.key, drag.icon_revision))
+                    {
                         let ic_pad = 2.0 * s;
                         let dest = D2D_RECT_F {
                             left: gx + ic_pad,
@@ -3512,8 +4308,11 @@ impl TopBarState {
                             g.update_rect(mon.rect, height_px);
                         }
                     } else {
-                        existing.appbar_guard =
-                            Some(TopAppBarGuard::register_on_rect(existing.bar_hwnd, mon.rect, height_px));
+                        existing.appbar_guard = Some(TopAppBarGuard::register_on_rect(
+                            existing.bar_hwnd,
+                            mon.rect,
+                            height_px,
+                        ));
                     }
                 } else {
                     existing.appbar_guard = None;
@@ -3564,13 +4363,9 @@ impl TopBarState {
                     dark,
                     false,
                 );
-            } else if let Ok(sb) = create_secondary_topbar(
-                mon,
-                self.height_dip,
-                reserve,
-                blur,
-                dark,
-            ) {
+            } else if let Ok(sb) =
+                create_secondary_topbar(mon, self.height_dip, reserve, blur, dark)
+            {
                 self.secondary_bars.push(sb);
             }
         }
@@ -3584,7 +4379,8 @@ impl TopBarState {
         }
         let mut any_shown = false;
         for sb in &mut self.secondary_bars {
-            let fs = self.config.general.auto_hide_fullscreen && is_monitor_fullscreen(sb.monitor_rect);
+            let fs =
+                self.config.general.auto_hide_fullscreen && is_monitor_fullscreen(sb.monitor_rect);
             if fs != sb.is_fullscreen_hidden {
                 sb.is_fullscreen_hidden = fs;
                 unsafe {
@@ -3674,8 +4470,18 @@ impl TopBarState {
                 .unwrap_or(true);
             if need_sb_fonts {
                 let (Ok(bold), Ok(reg)) = (
-                    sb.surface.create_font_ex(13.4 * s * sb_ts, FontWeight::SemiBold, TextAlign::Leading, sb_rtl),
-                    sb.surface.create_font_ex(13.0 * s * sb_ts, FontWeight::Medium, TextAlign::Leading, sb_rtl),
+                    sb.surface.create_font_ex(
+                        13.4 * s * sb_ts,
+                        FontWeight::SemiBold,
+                        TextAlign::Leading,
+                        sb_rtl,
+                    ),
+                    sb.surface.create_font_ex(
+                        13.0 * s * sb_ts,
+                        FontWeight::Medium,
+                        TextAlign::Leading,
+                        sb_rtl,
+                    ),
                 ) else {
                     continue;
                 };
@@ -3688,7 +4494,9 @@ impl TopBarState {
                     reg,
                 });
             }
-            let Some(ref cf) = sb.cached_fonts else { continue; };
+            let Some(ref cf) = sb.cached_fonts else {
+                continue;
+            };
             let font_bold = cf.bold.clone();
             let font_reg = cf.reg.clone();
 
@@ -3718,7 +4526,8 @@ impl TopBarState {
                 let mut left_x = 12.0 * s;
                 if self.modules_cfg.is_visible(TopBarModuleId::Logo, true) {
                     let _ = draw_vec_glass_emblem(&sb.surface, 19.0 * s, h * 0.5, 15.0 * s, text_c);
-                    sb.zones.push((5.0 * s, 33.0 * s, SecondaryZoneAction::Logo));
+                    sb.zones
+                        .push((5.0 * s, 33.0 * s, SecondaryZoneAction::Logo));
                     left_x = 42.0 * s;
                 }
                 if self.modules_cfg.is_visible(TopBarModuleId::ActiveApp, true) {
@@ -3764,8 +4573,11 @@ impl TopBarState {
                         D2D1_DRAW_TEXT_OPTIONS_NONE,
                         windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
                     );
-                    sb.zones
-                        .push((left - 4.0 * s, cursor_x + 4.0 * s, SecondaryZoneAction::Clock));
+                    sb.zones.push((
+                        left - 4.0 * s,
+                        cursor_x + 4.0 * s,
+                        SecondaryZoneAction::Clock,
+                    ));
                     cursor_x = left - 12.0 * s;
                 }
 
@@ -3793,7 +4605,11 @@ impl TopBarState {
                 if self.modules_cfg.is_visible(TopBarModuleId::Volume, true) {
                     let ic_w = 16.0 * s;
                     let left = cursor_x - ic_w;
-                    let col = if self.telemetry.muted { muted_c } else { text_c };
+                    let col = if self.telemetry.muted {
+                        muted_c
+                    } else {
+                        text_c
+                    };
                     let _ = draw_vec_speaker(
                         &sb.surface,
                         left + ic_w * 0.5,
@@ -3827,13 +4643,8 @@ impl TopBarState {
                         } else {
                             muted_c
                         };
-                        let _ = draw_vec_wifi(
-                            &sb.surface,
-                            left + ic_w * 0.5,
-                            h * 0.5,
-                            14.0 * s,
-                            col,
-                        );
+                        let _ =
+                            draw_vec_wifi(&sb.surface, left + ic_w * 0.5, h * 0.5, 14.0 * s, col);
                     }
                     sb.zones.push((
                         left - 4.0 * s,
@@ -3980,7 +4791,10 @@ impl TopBarState {
             .iter()
             .filter_map(|z| zone_to_popover_id(&z.kind))
             .collect();
-        if self.popover_mgr.should_dismiss_for_state(self.is_fullscreen_hidden, &visible_ids) {
+        if self
+            .popover_mgr
+            .should_dismiss_for_state(self.is_fullscreen_hidden, &visible_ids)
+        {
             dismiss_active_modal();
         }
     }
@@ -4034,20 +4848,31 @@ impl TopBarState {
         }
 
         let monitor_changed = mon.hmonitor != old_mon_hmon || mon.rect != old_mon_rect;
-        if enabled != old_enabled || reserve != old_reserve || height_px != old_height_px || monitor_changed {
+        if enabled != old_enabled
+            || reserve != old_reserve
+            || height_px != old_height_px
+            || monitor_changed
+        {
             if enabled && reserve {
                 if let Some(ref mut guard) = self.appbar_guard {
                     guard.update_rect(mon.rect, height_px);
                 } else {
-                    self.appbar_guard =
-                        Some(TopAppBarGuard::register_on_rect(self.bar_hwnd, mon.rect, height_px));
+                    self.appbar_guard = Some(TopAppBarGuard::register_on_rect(
+                        self.bar_hwnd,
+                        mon.rect,
+                        height_px,
+                    ));
                 }
             } else {
                 self.appbar_guard = None;
             }
         }
 
-        if enabled != old_enabled || height_px != old_height_px || screen_w != old_screen_w || monitor_changed {
+        if enabled != old_enabled
+            || height_px != old_height_px
+            || screen_w != old_screen_w
+            || monitor_changed
+        {
             unsafe {
                 if !enabled {
                     let _ = ShowWindow(self.bar_hwnd, SW_HIDE);
@@ -4059,10 +4884,28 @@ impl TopBarState {
                     self.slide_y.snap(0.0);
                     self.last_slide_px = 0;
                     defer_window_pos_pair(
-                        (self.bar_hwnd, HWND_TOPMOST, mon.rect.left, mon.rect.top, screen_w, height_px, SWP_NOACTIVATE | SWP_SHOWWINDOW),
-                        (self.backdrop_hwnd, self.bar_hwnd, mon.rect.left, mon.rect.top, screen_w, height_px, SWP_NOACTIVATE | SWP_SHOWWINDOW),
+                        (
+                            self.bar_hwnd,
+                            HWND_TOPMOST,
+                            mon.rect.left,
+                            mon.rect.top,
+                            screen_w,
+                            height_px,
+                            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        ),
+                        (
+                            self.backdrop_hwnd,
+                            self.bar_hwnd,
+                            mon.rect.left,
+                            mon.rect.top,
+                            screen_w,
+                            height_px,
+                            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        ),
                     );
-                    let _ = self.surface.resize(screen_w as u32, height_px as u32, self.dpi);
+                    let _ = self
+                        .surface
+                        .resize(screen_w as u32, height_px as u32, self.dpi);
                     self.backdrop_visible = true;
                 }
             }
@@ -4071,7 +4914,11 @@ impl TopBarState {
         if blur != old_blur || dark != old_dark || enabled != old_enabled {
             apply_backdrop_ex(
                 self.backdrop_hwnd,
-                if blur { BackdropStyle::Acrylic } else { BackdropStyle::None },
+                if blur {
+                    BackdropStyle::Acrylic
+                } else {
+                    BackdropStyle::None
+                },
                 dark,
                 false,
             );
@@ -4130,7 +4977,11 @@ fn execute_preset_menu(
                 item(2, "menu.new_window"),
                 item(
                     3,
-                    if is_gecko { "menu.new_private_gecko" } else { "menu.new_private" },
+                    if is_gecko {
+                        "menu.new_private_gecko"
+                    } else {
+                        "menu.new_private"
+                    },
                 ),
                 PopoverEntry::Separator,
                 item(4, "menu.reopen_tab"),
@@ -4139,7 +4990,14 @@ fn execute_preset_menu(
                 PopoverEntry::Separator,
                 item(7, "menu.close_tab"),
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'T' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'N' as u16),
@@ -4171,7 +5029,14 @@ fn execute_preset_menu(
                 PopoverEntry::Separator,
                 item(7, "menu.find_dots"),
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'Z' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'Y' as u16),
@@ -4196,7 +5061,14 @@ fn execute_preset_menu(
                 PopoverEntry::Separator,
                 item(6, "menu.devtools"),
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'R' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, true, false, b'R' as u16),
@@ -4219,7 +5091,14 @@ fn execute_preset_menu(
                 PopoverEntry::Separator,
                 item(5, "menu.clear_browsing"),
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, false, false, true, 0x25),
                     2 => focus_and_send_shortcut(fg_hwnd, false, false, true, 0x27),
@@ -4239,7 +5118,14 @@ fn execute_preset_menu(
                 item(3, "menu.open_explorer"),
                 item(4, "menu.reopen_tab"),
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'J' as u16),
                     2 => open_user_folder("Downloads"),
@@ -4256,7 +5142,14 @@ fn execute_preset_menu(
                 item(2, "menu.bookmark_mgr"),
                 item(3, "menu.bookmarks_bar"),
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'D' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, true, false, b'O' as u16),
@@ -4277,7 +5170,14 @@ fn execute_preset_menu(
                 PopoverEntry::Separator,
                 item(6, "menu.close_editor"),
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'N' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, true, false, b'N' as u16),
@@ -4303,7 +5203,14 @@ fn execute_preset_menu(
                 item(7, "menu.replace"),
                 item(8, "menu.find_workspace"),
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'Z' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'Y' as u16),
@@ -4324,7 +5231,14 @@ fn execute_preset_menu(
                 item(2, "menu.add_next_occ"),
                 item(3, "menu.select_all_occ"),
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'A' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'D' as u16),
@@ -4346,7 +5260,14 @@ fn execute_preset_menu(
                 item(6, "menu.zoom_in"),
                 item(7, "menu.zoom_out"),
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, true, false, b'P' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, true, false, b'E' as u16),
@@ -4367,7 +5288,14 @@ fn execute_preset_menu(
                 item(3, "menu.go_to_line"),
                 item(4, "menu.problems_panel"),
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'P' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, true, false, b'O' as u16),
@@ -4385,7 +5313,14 @@ fn execute_preset_menu(
                 PopoverEntry::Separator,
                 item(3, "menu.win_terminal"),
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, 0xC0),
                     2 => focus_and_send_shortcut(fg_hwnd, true, true, false, 0xC0),
@@ -4408,7 +5343,14 @@ fn execute_preset_menu(
                     danger: true,
                 },
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => WinXAction::FileExplorer.execute(),
                     2 => focus_and_send_shortcut(fg_hwnd, true, true, false, b'N' as u16),
@@ -4431,7 +5373,14 @@ fn execute_preset_menu(
                 item(4, "menu.paste"),
                 item(5, "menu.select_all"),
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'Z' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'X' as u16),
@@ -4451,7 +5400,14 @@ fn execute_preset_menu(
                 PopoverEntry::Separator,
                 item(4, "menu.refresh_f5"),
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => WinXAction::ControlPanel.execute(),
                     2 => WinXAction::WindowsSettings.execute(),
@@ -4474,7 +5430,14 @@ fn execute_preset_menu(
                 item(7, "menu.run_cmd"),
                 item(8, "menu.system_info"),
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => WinXAction::FileExplorer.execute(),
                     2 => open_user_folder("Desktop"),
@@ -4494,7 +5457,14 @@ fn execute_preset_menu(
                 item(1, "menu.min_all_win"),
                 item(2, "menu.restore_hidden_tray"),
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => {
                         let _ = force_toggle_show_desktop();
@@ -4522,7 +5492,14 @@ fn execute_preset_menu(
                 item(7, "dock.hide_to_tray"),
                 item(8, "menu.restore_hidden_tray"),
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, 0x09),
                     2 => focus_and_send_shortcut(fg_hwnd, true, true, false, 0x09),
@@ -4558,7 +5535,14 @@ fn execute_preset_menu(
                 item(3, "dock.hide_to_tray"),
                 item(4, "menu.restore_hidden_tray"),
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => {
                         minimize_target_window(fg_hwnd);
@@ -4590,7 +5574,14 @@ fn execute_preset_menu(
                 item(3, "menu.settings_ctrl_comma"),
                 item(4, "menu.emoji_picker"),
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'K' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'F' as u16),
@@ -4609,7 +5600,14 @@ fn execute_preset_menu(
                 PopoverEntry::Separator,
                 item(4, "menu.open_downloads"),
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, 0xBB),
                     2 => focus_and_send_shortcut(fg_hwnd, true, false, false, 0xBD),
@@ -4629,7 +5627,14 @@ fn execute_preset_menu(
                 item(4, "menu.open_pwsh"),
                 item(5, "dock.task_manager"),
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, true, false, b'T' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, true, false, b'N' as u16),
@@ -4649,7 +5654,14 @@ fn execute_preset_menu(
                 PopoverEntry::Separator,
                 item(4, "menu.clipboard_win_v"),
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, true, false, b'C' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, true, false, b'V' as u16),
@@ -4668,7 +5680,14 @@ fn execute_preset_menu(
                 item(3, "menu.zoom_out"),
                 item(4, "menu.default_size"),
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, true, false, b'P' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, false, false, 0xBB),
@@ -4694,7 +5713,14 @@ fn execute_preset_menu(
                     danger: true,
                 },
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => WinXAction::FileExplorer.execute(),
                     2 => open_user_folder("Desktop"),
@@ -4721,7 +5747,14 @@ fn execute_preset_menu(
                 PopoverEntry::Separator,
                 item(6, "menu.win_settings_plain"),
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => open_snipping_tool(),
                     2 => open_clipboard_history(),
@@ -4746,7 +5779,14 @@ fn execute_preset_menu(
                 item(6, "menu.restore_hidden_tray"),
                 item(7, "menu.show_desktop"),
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => snap_window_left(fg_hwnd),
                     2 => snap_window_right(fg_hwnd),
@@ -4784,7 +5824,14 @@ fn execute_preset_menu(
                 PopoverEntry::Separator,
                 item(4, "menu.close_ctrl_w"),
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'N' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'O' as u16),
@@ -4801,7 +5848,14 @@ fn execute_preset_menu(
                 item(2, "ctx.prev_track"),
                 item(3, "ctx.next_track"),
             ];
-            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, theme, lang.is_rtl(), entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match id {
                     1 => control_media_session_async("", MediaControlCmd::TogglePlayPause),
                     2 => control_media_session_async("", MediaControlCmd::Previous),
@@ -4880,6 +5934,12 @@ impl Drop for ActiveZoneGuard {
                     }
                     if self.clear_rect {
                         st.active_zone_rect = None;
+                        st.hovered_zone_bounds = None;
+                        st.pressed_zone_bounds = None;
+                        st.pressed_origin_bounds = None;
+                        st.pressed_armed = false;
+                        st.hover_alpha.snap(0.0);
+                        st.last_frame = Instant::now();
                         st.render();
                     }
                 }
@@ -4907,13 +5967,20 @@ struct ClickTarget {
 }
 
 fn handle_topbar_click_safe(x_px: i32) {
+    handle_topbar_click_safe_ex(x_px, false);
+}
+
+fn handle_topbar_click_safe_ex(x_px: i32, from_hover_switch: bool) {
     let target = TOPBAR.with(|c| {
         let Ok(mut guard) = c.try_borrow_mut() else {
             return None;
         };
         let st = guard.as_mut()?;
         let x_dip = x_px as f32 * 96.0 / st.dpi;
-        let idx = st.zones.iter().position(|z| x_dip >= z.left && x_dip <= z.right)?;
+        let idx = st
+            .zones
+            .iter()
+            .position(|z| x_dip >= z.left && x_dip <= z.right)?;
         let zone_bounds = (st.zones[idx].left, st.zones[idx].right);
         let zone_kind = st.zones[idx].kind.clone();
         // Smooth Bartender-style inline expand/collapse when clicking the tray arrow
@@ -4936,7 +6003,12 @@ fn handle_topbar_click_safe(x_px: i32) {
         let right_px = st.monitor_rect.right - dip_to_px(12.0, st.dpi);
         let tag = popup_zone_tag(&zone_kind);
         // If clicking the exact same TopBar button that just closed via outside-click hook, treat as toggle-close!
-        if tag.is_some() && tag == st.last_popup_zone_tag && was_recently_dismissed_outside(360) {
+        // Never suppress an explicit hover-switch so rapid left/right menu sweeping stays responsive.
+        if !from_hover_switch
+            && tag.is_some()
+            && tag == st.last_popup_zone_tag
+            && was_recently_dismissed_outside(360)
+        {
             st.last_popup_zone_tag = None;
             return None;
         }
@@ -4948,6 +6020,13 @@ fn handle_topbar_click_safe(x_px: i32) {
                 st.popover_mgr.begin_open(pid);
             }
             st.active_zone_rect = Some(zone_bounds);
+            st.hovered_zone_bounds = None;
+            st.pressed_zone_bounds = None;
+            st.pressed_origin_bounds = None;
+            st.pressed_armed = false;
+            st.hover_left.snap(zone_bounds.0);
+            st.hover_right.snap(zone_bounds.1);
+            st.hover_alpha.snap(0.0);
             st.render();
         }
         Some(ClickTarget {
@@ -4970,6 +6049,9 @@ fn handle_topbar_click_safe(x_px: i32) {
     });
 
     if let Some(ct) = target {
+        if ct.opens_popup {
+            hide_tray_tooltip();
+        }
         dispatch_topbar_click_target(ct);
     }
 }
@@ -5052,6 +6134,9 @@ fn dispatch_topbar_click_target(target: ClickTarget) {
         clear_rect: opens_popup,
         popover_id,
     };
+    if opens_popup {
+        hide_tray_tooltip();
+    }
 
     match kind {
         HitZoneKind::SystemLogo => {
@@ -5063,18 +6148,42 @@ fn dispatch_topbar_click_target(target: ClickTarget) {
                 }
             };
             let entries = vec![
-                PopoverEntry::Item { id: SYS_ABOUT, label: lang.t("tb.about_pc").into(), danger: false },
-                PopoverEntry::Item { id: SYS_SETTINGS, label: lang.t("dock.settings_menu").into(), danger: false },
-                PopoverEntry::Item { id: SYS_WIN_SETTINGS, label: lang.t("tb.win_settings_dots").into(), danger: false },
+                PopoverEntry::Item {
+                    id: SYS_ABOUT,
+                    label: lang.t("tb.about_pc").into(),
+                    danger: false,
+                },
+                PopoverEntry::Item {
+                    id: SYS_SETTINGS,
+                    label: lang.t("dock.settings_menu").into(),
+                    danger: false,
+                },
+                PopoverEntry::Item {
+                    id: SYS_WIN_SETTINGS,
+                    label: lang.t("tb.win_settings_dots").into(),
+                    danger: false,
+                },
                 PopoverEntry::Separator,
                 PopoverEntry::Item {
                     id: SYS_SPOTLIGHT,
                     label: format!("{} (Alt+Space)", lang.t("common.search")),
                     danger: false,
                 },
-                PopoverEntry::Item { id: SYS_RUN_DIALOG, label: lang.t("logo.run").into(), danger: false },
-                PopoverEntry::Item { id: SYS_TASKMGR, label: lang.t("dock.task_manager").into(), danger: false },
-                PopoverEntry::Item { id: SYS_RECENT_ITEMS, label: lang.t("logo.recent_items").into(), danger: false },
+                PopoverEntry::Item {
+                    id: SYS_RUN_DIALOG,
+                    label: lang.t("logo.run").into(),
+                    danger: false,
+                },
+                PopoverEntry::Item {
+                    id: SYS_TASKMGR,
+                    label: lang.t("dock.task_manager").into(),
+                    danger: false,
+                },
+                PopoverEntry::Item {
+                    id: SYS_RECENT_ITEMS,
+                    label: lang.t("logo.recent_items").into(),
+                    danger: false,
+                },
                 PopoverEntry::Separator,
                 PopoverEntry::Item {
                     id: SYS_POWER_MENU,
@@ -5082,10 +6191,25 @@ fn dispatch_topbar_click_target(target: ClickTarget) {
                     danger: false,
                 },
                 PopoverEntry::Separator,
-                PopoverEntry::Item { id: SYS_RESTART_APP, label: lang.t("dock.restart_app").into(), danger: false },
-                PopoverEntry::Item { id: SYS_QUIT, label: lang.t("dock.quit_app").into(), danger: true },
+                PopoverEntry::Item {
+                    id: SYS_RESTART_APP,
+                    label: lang.t("dock.restart_app").into(),
+                    danger: false,
+                },
+                PopoverEntry::Item {
+                    id: SYS_QUIT,
+                    label: lang.t("dock.quit_app").into(),
+                    danger: true,
+                },
             ];
-            if let Some(cmd) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(cmd) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                &theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 let cancel_lbl = lang.t("common.cancel");
                 let confirm_action = |icon: ConfirmDialogIcon,
                                       title: &str,
@@ -5114,7 +6238,11 @@ fn dispatch_topbar_click_target(target: ClickTarget) {
                     SYS_RECENT_ITEMS => {
                         let recent = list_recent_items(8);
                         let sub_entries = if recent.is_empty() {
-                            vec![PopoverEntry::Item { id: 0, label: lang.t("logo.no_recent").into(), danger: false }]
+                            vec![PopoverEntry::Item {
+                                id: 0,
+                                label: lang.t("logo.no_recent").into(),
+                                danger: false,
+                            }]
                         } else {
                             recent
                                 .iter()
@@ -5126,8 +6254,16 @@ fn dispatch_topbar_click_target(target: ClickTarget) {
                                 })
                                 .collect()
                         };
-                        if let Some(pick) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), sub_entries) {
-                            if let Some(item) = pick.checked_sub(1).and_then(|idx| recent.get(idx)) {
+                        if let Some(pick) = show_glass_popover_themed_rtl(
+                            anchor_x_px,
+                            anchor_y_px,
+                            PopoverAnchor::BelowTopBar,
+                            &theme,
+                            lang.is_rtl(),
+                            sub_entries,
+                        ) {
+                            if let Some(item) = pick.checked_sub(1).and_then(|idx| recent.get(idx))
+                            {
                                 open_recent_item(&item.path);
                             }
                         }
@@ -5156,7 +6292,11 @@ fn dispatch_topbar_click_target(target: ClickTarget) {
                     SYS_QUIT => {
                         if confirm_action(
                             ConfirmDialogIcon::AppQuit,
-                            tr("Quit GlassShell?", "Закрити GlassShell?", "Закрыть GlassShell?"),
+                            tr(
+                                "Quit GlassShell?",
+                                "Закрити GlassShell?",
+                                "Закрыть GlassShell?",
+                            ),
                             tr(
                                 "Your original Windows taskbar will be restored immediately.",
                                 "Стандартну панель завдань Windows буде негайно відновлено.",
@@ -5233,7 +6373,14 @@ fn dispatch_topbar_click_target(target: ClickTarget) {
                     danger: true,
                 });
             }
-            if let Some(cmd) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+            if let Some(cmd) = show_glass_popover_themed_rtl(
+                anchor_x_px,
+                anchor_y_px,
+                PopoverAnchor::BelowTopBar,
+                &theme,
+                lang.is_rtl(),
+                entries,
+            ) {
                 match cmd {
                     APP_MINIMIZE => minimize_target_window(effective_fg),
                     APP_MAXIMIZE => toggle_window_maximize_state(effective_fg),
@@ -5271,7 +6418,15 @@ fn dispatch_topbar_click_target(target: ClickTarget) {
             } else {
                 get_external_foreground_hwnd()
             };
-            if execute_preset_menu(cmd, &exe_stem, anchor_x_px, anchor_y_px, effective_fg, lang, &theme) {
+            if execute_preset_menu(
+                cmd,
+                &exe_stem,
+                anchor_x_px,
+                anchor_y_px,
+                effective_fg,
+                lang,
+                &theme,
+            ) {
                 TOPBAR.with(|c| {
                     if let Ok(mut guard) = c.try_borrow_mut() {
                         if let Some(st) = guard.as_mut() {
@@ -5395,7 +6550,11 @@ fn dispatch_topbar_click_target(target: ClickTarget) {
                 lang.t("mod.keep_awake").to_string()
             };
             let entries = vec![
-                PopoverEntry::Item { id: 0, label: status_lbl, danger: false },
+                PopoverEntry::Item {
+                    id: 0,
+                    label: status_lbl,
+                    danger: false,
+                },
                 PopoverEntry::Separator,
                 PopoverEntry::Item {
                     id: 1,
@@ -5580,7 +6739,13 @@ fn dispatch_topbar_click_target(target: ClickTarget) {
                     }
                     ControlCenterAction::OpenBluetooth => {
                         if matches!(
-                            show_bluetooth_flyout_ex(anchor_x_px, anchor_y_px, lang, &theme_cur, true),
+                            show_bluetooth_flyout_ex(
+                                anchor_x_px,
+                                anchor_y_px,
+                                lang,
+                                &theme_cur,
+                                true
+                            ),
                             FlyoutOutcome::BackToControlCenter
                         ) {
                             continue;
@@ -5631,7 +6796,13 @@ fn dispatch_topbar_click_target(target: ClickTarget) {
                     }
                     ControlCenterAction::OpenProjection => {
                         if matches!(
-                            show_projection_flyout_ex(anchor_x_px, anchor_y_px, lang, &theme_cur, true),
+                            show_projection_flyout_ex(
+                                anchor_x_px,
+                                anchor_y_px,
+                                lang,
+                                &theme_cur,
+                                true
+                            ),
                             FlyoutOutcome::BackToControlCenter
                         ) {
                             continue;
@@ -5801,8 +6972,12 @@ fn set_topbar_tray_pin_state(key: TrayIconKey, promoted: bool) {
     TOPBAR.with(|c| {
         if let Ok(mut guard) = c.try_borrow_mut() {
             if let Some(st) = guard.as_mut() {
-                if let Some((stable_id, new_val)) = st.tray_mirror.set_icon_promoted(key, promoted) {
-                    st.config.topbar.tray_pin_overrides.insert(stable_id, new_val);
+                if let Some((stable_id, new_val)) = st.tray_mirror.set_icon_promoted(key, promoted)
+                {
+                    st.config
+                        .topbar
+                        .tray_pin_overrides
+                        .insert(stable_id, new_val);
                     let _ = st.config.save();
                     let cfg = st.config.clone();
                     st.refresh_telemetry(true, false);
@@ -5820,7 +6995,10 @@ fn hit_topbar_tray_icon(x_px: i32) -> Option<(TrayIconKey, i32, UiLang, ThemeCon
         };
         let st = guard.as_ref()?;
         let x_dip = x_px as f32 * 96.0 / st.dpi;
-        let zone = st.zones.iter().find(|z| x_dip >= z.left && x_dip <= z.right)?;
+        let zone = st
+            .zones
+            .iter()
+            .find(|z| x_dip >= z.left && x_dip <= z.right)?;
         if let HitZoneKind::TrayIcon { key, .. } = zone.kind {
             Some((
                 key,
@@ -5834,7 +7012,12 @@ fn hit_topbar_tray_icon(x_px: i32) -> Option<(TrayIconKey, i32, UiLang, ThemeCon
     })
 }
 
-fn run_context_menu(anchor_x_px: i32, anchor_y_px: i32, theme: &ThemeConfig, entries: Vec<PopoverEntry>) -> Option<usize> {
+fn run_context_menu(
+    anchor_x_px: i32,
+    anchor_y_px: i32,
+    theme: &ThemeConfig,
+    entries: Vec<PopoverEntry>,
+) -> Option<usize> {
     let _guard = ActiveZoneGuard {
         clear_rect: false,
         popover_id: Some(PopoverId::ContextMenu),
@@ -6034,24 +7217,40 @@ fn handle_topbar_rclick_safe(x_px: i32) {
             } else {
                 lang.t("ctx.toggle_mute").to_string()
             };
-            entries.push(PopoverEntry::Item { id: 1, label: mute_lbl, danger: false });
-            entries.push(PopoverEntry::Item { id: 2, label: lang.t("ctx.sound_settings").into(), danger: false });
+            entries.push(PopoverEntry::Item {
+                id: 1,
+                label: mute_lbl,
+                danger: false,
+            });
+            entries.push(PopoverEntry::Item {
+                id: 2,
+                label: lang.t("ctx.sound_settings").into(),
+                danger: false,
+            });
             entries.push(PopoverEntry::Separator);
-            entries.push(PopoverEntry::Item { id: TOP_EDIT_MODULES, label: lang.t("topbar.edit_modules").into(), danger: false });
+            entries.push(PopoverEntry::Item {
+                id: TOP_EDIT_MODULES,
+                label: lang.t("topbar.edit_modules").into(),
+                danger: false,
+            });
             if let Some(cmd) = run_context_menu(x_px, anchor_y_px, &theme, entries) {
                 match cmd {
                     1 => {
                         toggle_master_mute();
                         TOPBAR.with(|c| {
                             if let Ok(mut g) = c.try_borrow_mut() {
-                                if let Some(s) = g.as_mut() { s.refresh_telemetry(true, false); }
+                                if let Some(s) = g.as_mut() {
+                                    s.refresh_telemetry(true, false);
+                                }
                             }
                         });
                     }
                     2 => WinXAction::SoundSettings.execute(),
                     TOP_EDIT_MODULES => TOPBAR.with(|c| {
                         if let Ok(mut g) = c.try_borrow_mut() {
-                            if let Some(s) = g.as_mut() { (s.callback)(TopBarAction::OpenTopBarSettings); }
+                            if let Some(s) = g.as_mut() {
+                                (s.callback)(TopBarAction::OpenTopBarSettings);
+                            }
                         }
                     }),
                     idx_id if idx_id >= 100 => {
@@ -6059,7 +7258,9 @@ fn handle_topbar_rclick_safe(x_px: i32) {
                             let _ = set_default_audio_output_device(&dev.id);
                             TOPBAR.with(|c| {
                                 if let Ok(mut g) = c.try_borrow_mut() {
-                                    if let Some(s) = g.as_mut() { s.refresh_telemetry(true, false); }
+                                    if let Some(s) = g.as_mut() {
+                                        s.refresh_telemetry(true, false);
+                                    }
                                 }
                             });
                         }
@@ -6073,12 +7274,28 @@ fn handle_topbar_rclick_safe(x_px: i32) {
             let entries = vec![
                 PopoverEntry::Item {
                     id: 1,
-                    label: format!("{} ({})", lang.t("ctx.toggle_wifi"), if wifi_on { lang.t("common.on") } else { lang.t("common.off") }),
+                    label: format!(
+                        "{} ({})",
+                        lang.t("ctx.toggle_wifi"),
+                        if wifi_on {
+                            lang.t("common.on")
+                        } else {
+                            lang.t("common.off")
+                        }
+                    ),
                     danger: false,
                 },
-                PopoverEntry::Item { id: 2, label: lang.t("ctx.network_settings").into(), danger: false },
+                PopoverEntry::Item {
+                    id: 2,
+                    label: lang.t("ctx.network_settings").into(),
+                    danger: false,
+                },
                 PopoverEntry::Separator,
-                PopoverEntry::Item { id: TOP_EDIT_MODULES, label: lang.t("topbar.edit_modules").into(), danger: false },
+                PopoverEntry::Item {
+                    id: TOP_EDIT_MODULES,
+                    label: lang.t("topbar.edit_modules").into(),
+                    danger: false,
+                },
             ];
             if let Some(cmd) = run_context_menu(x_px, anchor_y_px, &theme, entries) {
                 match cmd {
@@ -6086,14 +7303,18 @@ fn handle_topbar_rclick_safe(x_px: i32) {
                         let _ = set_wifi_radio_enabled(!wifi_on);
                         TOPBAR.with(|c| {
                             if let Ok(mut g) = c.try_borrow_mut() {
-                                if let Some(s) = g.as_mut() { s.refresh_telemetry(true, false); }
+                                if let Some(s) = g.as_mut() {
+                                    s.refresh_telemetry(true, false);
+                                }
                             }
                         });
                     }
                     2 => WinXAction::WifiSettings.execute(),
                     TOP_EDIT_MODULES => TOPBAR.with(|c| {
                         if let Ok(mut g) = c.try_borrow_mut() {
-                            if let Some(s) = g.as_mut() { (s.callback)(TopBarAction::OpenTopBarSettings); }
+                            if let Some(s) = g.as_mut() {
+                                (s.callback)(TopBarAction::OpenTopBarSettings);
+                            }
                         }
                     }),
                     _ => {}
@@ -6105,12 +7326,28 @@ fn handle_topbar_rclick_safe(x_px: i32) {
             let entries = vec![
                 PopoverEntry::Item {
                     id: 1,
-                    label: format!("{} ({})", lang.t("ctx.toggle_bt"), if bt_on { lang.t("common.on") } else { lang.t("common.off") }),
+                    label: format!(
+                        "{} ({})",
+                        lang.t("ctx.toggle_bt"),
+                        if bt_on {
+                            lang.t("common.on")
+                        } else {
+                            lang.t("common.off")
+                        }
+                    ),
                     danger: false,
                 },
-                PopoverEntry::Item { id: 2, label: lang.t("ctx.bluetooth_settings").into(), danger: false },
+                PopoverEntry::Item {
+                    id: 2,
+                    label: lang.t("ctx.bluetooth_settings").into(),
+                    danger: false,
+                },
                 PopoverEntry::Separator,
-                PopoverEntry::Item { id: TOP_EDIT_MODULES, label: lang.t("topbar.edit_modules").into(), danger: false },
+                PopoverEntry::Item {
+                    id: TOP_EDIT_MODULES,
+                    label: lang.t("topbar.edit_modules").into(),
+                    danger: false,
+                },
             ];
             if let Some(cmd) = run_context_menu(x_px, anchor_y_px, &theme, entries) {
                 match cmd {
@@ -6118,14 +7355,18 @@ fn handle_topbar_rclick_safe(x_px: i32) {
                         let _ = set_bluetooth_radio_enabled(!bt_on);
                         TOPBAR.with(|c| {
                             if let Ok(mut g) = c.try_borrow_mut() {
-                                if let Some(s) = g.as_mut() { s.refresh_telemetry(true, false); }
+                                if let Some(s) = g.as_mut() {
+                                    s.refresh_telemetry(true, false);
+                                }
                             }
                         });
                     }
                     2 => WinXAction::BluetoothSettings.execute(),
                     TOP_EDIT_MODULES => TOPBAR.with(|c| {
                         if let Ok(mut g) = c.try_borrow_mut() {
-                            if let Some(s) = g.as_mut() { (s.callback)(TopBarAction::OpenTopBarSettings); }
+                            if let Some(s) = g.as_mut() {
+                                (s.callback)(TopBarAction::OpenTopBarSettings);
+                            }
                         }
                     }),
                     _ => {}
@@ -6137,12 +7378,24 @@ fn handle_topbar_rclick_safe(x_px: i32) {
             let entries = vec![
                 PopoverEntry::Item {
                     id: 1,
-                    label: if mic_muted { format!("✓  {}", lang.t("ctx.toggle_mic_mute")) } else { lang.t("ctx.toggle_mic_mute").to_string() },
+                    label: if mic_muted {
+                        format!("✓  {}", lang.t("ctx.toggle_mic_mute"))
+                    } else {
+                        lang.t("ctx.toggle_mic_mute").to_string()
+                    },
                     danger: false,
                 },
-                PopoverEntry::Item { id: 2, label: lang.t("ctx.sound_settings").into(), danger: false },
+                PopoverEntry::Item {
+                    id: 2,
+                    label: lang.t("ctx.sound_settings").into(),
+                    danger: false,
+                },
                 PopoverEntry::Separator,
-                PopoverEntry::Item { id: TOP_EDIT_MODULES, label: lang.t("topbar.edit_modules").into(), danger: false },
+                PopoverEntry::Item {
+                    id: TOP_EDIT_MODULES,
+                    label: lang.t("topbar.edit_modules").into(),
+                    danger: false,
+                },
             ];
             if let Some(cmd) = run_context_menu(x_px, anchor_y_px, &theme, entries) {
                 match cmd {
@@ -6150,14 +7403,18 @@ fn handle_topbar_rclick_safe(x_px: i32) {
                         toggle_master_mic_mute();
                         TOPBAR.with(|c| {
                             if let Ok(mut g) = c.try_borrow_mut() {
-                                if let Some(s) = g.as_mut() { s.refresh_telemetry(true, false); }
+                                if let Some(s) = g.as_mut() {
+                                    s.refresh_telemetry(true, false);
+                                }
                             }
                         });
                     }
                     2 => WinXAction::SoundSettings.execute(),
                     TOP_EDIT_MODULES => TOPBAR.with(|c| {
                         if let Ok(mut g) = c.try_borrow_mut() {
-                            if let Some(s) = g.as_mut() { (s.callback)(TopBarAction::OpenTopBarSettings); }
+                            if let Some(s) = g.as_mut() {
+                                (s.callback)(TopBarAction::OpenTopBarSettings);
+                            }
                         }
                     }),
                     _ => {}
@@ -6169,13 +7426,29 @@ fn handle_topbar_rclick_safe(x_px: i32) {
             let entries = vec![
                 PopoverEntry::Item {
                     id: 1,
-                    label: if awake_now { lang.t("awake.disable").into() } else { lang.t("awake.enable").into() },
+                    label: if awake_now {
+                        lang.t("awake.disable").into()
+                    } else {
+                        lang.t("awake.enable").into()
+                    },
                     danger: false,
                 },
-                PopoverEntry::Item { id: 2, label: lang.t("ctx.battery_settings").into(), danger: false },
-                PopoverEntry::Item { id: 3, label: lang.t("ctx.power_settings").into(), danger: false },
+                PopoverEntry::Item {
+                    id: 2,
+                    label: lang.t("ctx.battery_settings").into(),
+                    danger: false,
+                },
+                PopoverEntry::Item {
+                    id: 3,
+                    label: lang.t("ctx.power_settings").into(),
+                    danger: false,
+                },
                 PopoverEntry::Separator,
-                PopoverEntry::Item { id: TOP_EDIT_MODULES, label: lang.t("topbar.edit_modules").into(), danger: false },
+                PopoverEntry::Item {
+                    id: TOP_EDIT_MODULES,
+                    label: lang.t("topbar.edit_modules").into(),
+                    danger: false,
+                },
             ];
             if let Some(cmd) = run_context_menu(x_px, anchor_y_px, &theme, entries) {
                 match cmd {
@@ -6192,13 +7465,17 @@ fn handle_topbar_rclick_safe(x_px: i32) {
                     }),
                     2 => TOPBAR.with(|c| {
                         if let Ok(mut g) = c.try_borrow_mut() {
-                            if let Some(s) = g.as_mut() { (s.callback)(TopBarAction::OpenBatterySettings); }
+                            if let Some(s) = g.as_mut() {
+                                (s.callback)(TopBarAction::OpenBatterySettings);
+                            }
                         }
                     }),
                     3 => open_battery_settings(),
                     TOP_EDIT_MODULES => TOPBAR.with(|c| {
                         if let Ok(mut g) = c.try_borrow_mut() {
-                            if let Some(s) = g.as_mut() { (s.callback)(TopBarAction::OpenTopBarSettings); }
+                            if let Some(s) = g.as_mut() {
+                                (s.callback)(TopBarAction::OpenTopBarSettings);
+                            }
                         }
                     }),
                     _ => {}
@@ -6210,11 +7487,19 @@ fn handle_topbar_rclick_safe(x_px: i32) {
             let entries = vec![
                 PopoverEntry::Item {
                     id: 1,
-                    label: if awake_now { lang.t("awake.disable").into() } else { lang.t("awake.enable").into() },
+                    label: if awake_now {
+                        lang.t("awake.disable").into()
+                    } else {
+                        lang.t("awake.enable").into()
+                    },
                     danger: false,
                 },
                 PopoverEntry::Separator,
-                PopoverEntry::Item { id: TOP_EDIT_MODULES, label: lang.t("topbar.edit_modules").into(), danger: false },
+                PopoverEntry::Item {
+                    id: TOP_EDIT_MODULES,
+                    label: lang.t("topbar.edit_modules").into(),
+                    danger: false,
+                },
             ];
             if let Some(cmd) = run_context_menu(x_px, anchor_y_px, &theme, entries) {
                 TOPBAR.with(|c| {
@@ -6308,12 +7593,14 @@ fn handle_topbar_rclick_safe(x_px: i32) {
                         });
                     }
                     2 => {
-                        let overflow_icons: Vec<TrayAppIcon> = all_tray
-                            .into_iter()
-                            .filter(|it| !it.is_promoted)
-                            .collect();
+                        let overflow_icons: Vec<TrayAppIcon> =
+                            all_tray.into_iter().filter(|it| !it.is_promoted).collect();
                         let dispatcher = Box::new(
-                            |key: TrayIconKey, ev: TrayMouseEvent, sx: i32, sy: i32, rect: [i32; 4]| {
+                            |key: TrayIconKey,
+                             ev: TrayMouseEvent,
+                             sx: i32,
+                             sy: i32,
+                             rect: [i32; 4]| {
                                 TOPBAR.with(|c2| {
                                     if let Ok(g2) = c2.try_borrow() {
                                         if let Some(s2) = g2.as_ref() {
@@ -6326,12 +7613,26 @@ fn handle_topbar_rclick_safe(x_px: i32) {
                                 });
                             },
                         );
-                        match show_tray_flyout(x_px, anchor_y_px, overflow_icons, lang, &theme, dispatcher) {
-                            FlyoutOutcome::TrayRightClick { key, screen_x, screen_y, icon_rect } => {
+                        match show_tray_flyout(
+                            x_px,
+                            anchor_y_px,
+                            overflow_icons,
+                            lang,
+                            &theme,
+                            dispatcher,
+                        ) {
+                            FlyoutOutcome::TrayRightClick {
+                                key,
+                                screen_x,
+                                screen_y,
+                                icon_rect,
+                            } => {
                                 TOPBAR.with(|c2| {
                                     if let Ok(g2) = c2.try_borrow() {
                                         if let Some(s2) = g2.as_ref() {
-                                            s2.tray_mirror.dispatch_right_click_sequence(key, screen_x, screen_y, icon_rect);
+                                            s2.tray_mirror.dispatch_right_click_sequence(
+                                                key, screen_x, screen_y, icon_rect,
+                                            );
                                         }
                                     }
                                 });
@@ -6369,13 +7670,34 @@ fn handle_topbar_rclick_safe(x_px: i32) {
             }
             return;
         }
-        Some(HitZoneKind::MediaPopup | HitZoneKind::MediaPrev | HitZoneKind::MediaPlayPause | HitZoneKind::MediaNext) => {
+        Some(
+            HitZoneKind::MediaPopup
+            | HitZoneKind::MediaPrev
+            | HitZoneKind::MediaPlayPause
+            | HitZoneKind::MediaNext,
+        ) => {
             let entries = vec![
-                PopoverEntry::Item { id: 1, label: lang.t("ctx.play_pause").into(), danger: false },
-                PopoverEntry::Item { id: 2, label: lang.t("ctx.prev_track").into(), danger: false },
-                PopoverEntry::Item { id: 3, label: lang.t("ctx.next_track").into(), danger: false },
+                PopoverEntry::Item {
+                    id: 1,
+                    label: lang.t("ctx.play_pause").into(),
+                    danger: false,
+                },
+                PopoverEntry::Item {
+                    id: 2,
+                    label: lang.t("ctx.prev_track").into(),
+                    danger: false,
+                },
+                PopoverEntry::Item {
+                    id: 3,
+                    label: lang.t("ctx.next_track").into(),
+                    danger: false,
+                },
                 PopoverEntry::Separator,
-                PopoverEntry::Item { id: TOP_EDIT_MODULES, label: lang.t("topbar.edit_modules").into(), danger: false },
+                PopoverEntry::Item {
+                    id: TOP_EDIT_MODULES,
+                    label: lang.t("topbar.edit_modules").into(),
+                    danger: false,
+                },
             ];
             if let Some(cmd) = run_context_menu(x_px, anchor_y_px, &theme, entries) {
                 match cmd {
@@ -6384,7 +7706,9 @@ fn handle_topbar_rclick_safe(x_px: i32) {
                     3 => control_media_session_async("", MediaControlCmd::Next),
                     TOP_EDIT_MODULES => TOPBAR.with(|c| {
                         if let Ok(mut g) = c.try_borrow_mut() {
-                            if let Some(s) = g.as_mut() { (s.callback)(TopBarAction::OpenTopBarSettings); }
+                            if let Some(s) = g.as_mut() {
+                                (s.callback)(TopBarAction::OpenTopBarSettings);
+                            }
                         }
                     }),
                     _ => {}
@@ -6396,7 +7720,13 @@ fn handle_topbar_rclick_safe(x_px: i32) {
     }
 
     let dark_mode = theme.dark_mode;
-    let _ = (global_menu, adaptive, adaptive_solid, media_bar, desktop_strip);
+    let _ = (
+        global_menu,
+        adaptive,
+        adaptive_solid,
+        media_bar,
+        desktop_strip,
+    );
 
     let mut entries = vec![
         PopoverEntry::Item {
@@ -6526,7 +7856,8 @@ fn handle_topbar_rclick_safe(x_px: i32) {
                                 } else {
                                     ModuleVisibility::Hidden
                                 };
-                                st.modules_cfg.set_mode(TopBarModuleId::MediaPlayer.as_str(), next_mode);
+                                st.modules_cfg
+                                    .set_mode(TopBarModuleId::MediaPlayer.as_str(), next_mode);
                                 let _ = st.modules_cfg.save_atomic();
                                 let _ = st.config.save();
                                 let cfg = st.config.clone();
@@ -6534,20 +7865,23 @@ fn handle_topbar_rclick_safe(x_px: i32) {
                                 (st.callback)(TopBarAction::ConfigChanged(cfg));
                             }
                             TOP_TOGGLE_GLOBAL_MENU => {
-                                st.config.topbar.show_global_menu = !st.config.topbar.show_global_menu;
+                                st.config.topbar.show_global_menu =
+                                    !st.config.topbar.show_global_menu;
                                 let _ = st.config.save();
                                 let cfg = st.config.clone();
                                 st.refresh_telemetry(true, true);
                                 (st.callback)(TopBarAction::ConfigChanged(cfg));
                             }
                             TOP_TOGGLE_TRAY => {
-                                st.config.topbar.show_system_tray = !st.config.topbar.show_system_tray;
+                                st.config.topbar.show_system_tray =
+                                    !st.config.topbar.show_system_tray;
                                 let next_mode = if st.config.topbar.show_system_tray {
                                     ModuleVisibility::Contextual
                                 } else {
                                     ModuleVisibility::Hidden
                                 };
-                                st.modules_cfg.set_mode(TopBarModuleId::SystemTray.as_str(), next_mode);
+                                st.modules_cfg
+                                    .set_mode(TopBarModuleId::SystemTray.as_str(), next_mode);
                                 let _ = st.modules_cfg.save_atomic();
                                 let _ = st.config.save();
                                 let cfg = st.config.clone();
@@ -6564,25 +7898,45 @@ fn handle_topbar_rclick_safe(x_px: i32) {
                                     .collect();
                                 drop(guard);
                                 let dispatcher = Box::new(
-                                    |key: TrayIconKey, ev: TrayMouseEvent, sx: i32, sy: i32, rect: [i32; 4]| {
+                                    |key: TrayIconKey,
+                                     ev: TrayMouseEvent,
+                                     sx: i32,
+                                     sy: i32,
+                                     rect: [i32; 4]| {
                                         TOPBAR.with(|c2| {
                                             if let Ok(guard2) = c2.try_borrow() {
                                                 if let Some(st2) = guard2.as_ref() {
                                                     if rect != [0, 0, 0, 0] {
-                                                        st2.tray_mirror.set_single_icon_rect(key, rect);
+                                                        st2.tray_mirror
+                                                            .set_single_icon_rect(key, rect);
                                                     }
-                                                    st2.tray_mirror.dispatch_mouse_event(key, ev, sx, sy);
+                                                    st2.tray_mirror
+                                                        .dispatch_mouse_event(key, ev, sx, sy);
                                                 }
                                             }
                                         });
                                     },
                                 );
-                                match show_tray_flyout(x_px, anchor_y_px, overflow_icons, lang, &theme, dispatcher) {
-                                    FlyoutOutcome::TrayRightClick { key, screen_x, screen_y, icon_rect } => {
+                                match show_tray_flyout(
+                                    x_px,
+                                    anchor_y_px,
+                                    overflow_icons,
+                                    lang,
+                                    &theme,
+                                    dispatcher,
+                                ) {
+                                    FlyoutOutcome::TrayRightClick {
+                                        key,
+                                        screen_x,
+                                        screen_y,
+                                        icon_rect,
+                                    } => {
                                         TOPBAR.with(|c2| {
                                             if let Ok(g2) = c2.try_borrow() {
                                                 if let Some(s2) = g2.as_ref() {
-                                                    s2.tray_mirror.dispatch_right_click_sequence(key, screen_x, screen_y, icon_rect);
+                                                    s2.tray_mirror.dispatch_right_click_sequence(
+                                                        key, screen_x, screen_y, icon_rect,
+                                                    );
                                                 }
                                             }
                                         });
@@ -6602,7 +7956,6 @@ fn handle_topbar_rclick_safe(x_px: i32) {
                                     }
                                     _ => {}
                                 }
-                                return;
                             }
                             _ => {}
                         }
@@ -6644,12 +7997,7 @@ unsafe extern "system" fn topbar_wnd_proc(
     .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
-unsafe fn topbar_wnd_proc_inner(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_NCHITTEST => LRESULT(HTCLIENT as isize),
         WM_MOUSEACTIVATE => {
@@ -6746,7 +8094,10 @@ unsafe fn topbar_wnd_proc_inner(
                                 return;
                             }
                             let hit_rect = |r: D2D_RECT_F| {
-                                x_dip >= r.left && x_dip <= r.right && y_dip >= r.top && y_dip <= r.bottom
+                                x_dip >= r.left
+                                    && x_dip <= r.right
+                                    && y_dip >= r.top
+                                    && y_dip <= r.bottom
                             };
                             let next_hov = if st.edit_done_rect.map(hit_rect).unwrap_or(false) {
                                 EditHoverTarget::Done
@@ -6776,7 +8127,8 @@ unsafe fn topbar_wnd_proc_inner(
                             let dy_dip = (y_px - drag.start_y_px) as f32 * 96.0 / st.dpi;
                             drag.cur_x_dip = x_dip;
                             drag.cur_y_dip = y_dip;
-                            let just_activated = !drag.active && exceeds_tray_drag_threshold(dx_dip, dy_dip);
+                            let just_activated =
+                                !drag.active && exceeds_tray_drag_threshold(dx_dip, dy_dip);
                             if just_activated {
                                 drag.active = true;
                                 hide_tip_now = true;
@@ -6805,8 +8157,8 @@ unsafe fn topbar_wnd_proc_inner(
 
                         let s = (st.height_dip / 28.0).clamp(0.76, 1.75);
                         let strip_w = (7.0 * s).clamp(6.0, 11.0);
-                        let over_corner = st.config.topbar.show_desktop_strip
-                            && x_dip >= st.width_dip - strip_w;
+                        let over_corner =
+                            st.config.topbar.show_desktop_strip && x_dip >= st.width_dip - strip_w;
                         let hovered_zone = if over_corner {
                             None
                         } else {
@@ -6817,7 +8169,8 @@ unsafe fn topbar_wnd_proc_inner(
                             })
                         };
                         let next_zone = hovered_zone.map(|z| (z.left, z.right));
-                        let next_pressed = if st.pressed_armed && st.pressed_origin_bounds.is_some() {
+                        let next_pressed = if st.pressed_armed && st.pressed_origin_bounds.is_some()
+                        {
                             if next_zone == st.pressed_origin_bounds {
                                 st.pressed_origin_bounds
                             } else {
@@ -6826,64 +8179,113 @@ unsafe fn topbar_wnd_proc_inner(
                         } else {
                             None
                         };
-                        let tip_y = st.last_slide_px + dip_to_px(st.height_dip + 5.0, st.dpi);
+                        let modal_active = st.popover_mgr.is_open()
+                            || st.active_zone_rect.is_some()
+                            || active_modal_hwnd() != 0;
+                        let tip_y = st.monitor_rect.top
+                            + st.last_slide_px
+                            + dip_to_px(st.height_dip + 5.0, st.dpi);
                         let dark = st.config.theme.dark_mode;
                         let lang = st.lang;
                         let mut arm_hover_timer = false;
                         if let Some(z) = hovered_zone {
                             let cx_px = dip_to_px((z.left + z.right) * 0.5, st.dpi);
+                            let screen_cx_px = st.monitor_rect.left + cx_px;
                             if st.popover_mgr.is_open() {
                                 let target = zone_to_popover_id(&z.kind).map(|pid| (pid, cx_px));
                                 if st.popover_mgr.on_topbar_hover(target, Instant::now()) {
                                     arm_hover_timer = true;
                                 }
                             }
-                            match &z.kind {
-                                HitZoneKind::TrayIcon { tooltip, .. } => {
-                                    tip_update = Some(Some((cx_px, tip_y, tooltip.clone(), dark)));
-                                }
-                                HitZoneKind::TrayOverflow => {
-                                    let lbl = if st.tray_expanded {
-                                        lang.t("tray.collapse_hidden")
-                                    } else {
-                                        lang.t("tray.expand_hidden")
+                            if modal_active {
+                                hide_tip_now = true;
+                            } else {
+                                match &z.kind {
+                                    HitZoneKind::TrayIcon { tooltip, .. } => {
+                                        tip_update = Some(Some((
+                                            screen_cx_px,
+                                            tip_y,
+                                            tooltip.clone(),
+                                            dark,
+                                        )));
                                     }
-                                    .to_string();
-                                    tip_update = Some(Some((cx_px, tip_y, lbl, dark)));
-                                }
-                                _ => {
-                                    tip_update = Some(None);
+                                    HitZoneKind::TrayOverflow => {
+                                        let lbl = if st.tray_expanded {
+                                            lang.t("tray.collapse_hidden")
+                                        } else {
+                                            lang.t("tray.expand_hidden")
+                                        }
+                                        .to_string();
+                                        tip_update = Some(Some((screen_cx_px, tip_y, lbl, dark)));
+                                    }
+                                    _ => {
+                                        tip_update = Some(None);
+                                    }
                                 }
                             }
                         } else {
                             if st.popover_mgr.is_open() {
                                 let _ = st.popover_mgr.on_topbar_hover(None, Instant::now());
                             }
-                            tip_update = Some(None);
+                            if modal_active {
+                                hide_tip_now = true;
+                            } else {
+                                tip_update = Some(None);
+                            }
                         }
                         if arm_hover_timer {
-                            let _ = SetTimer(hwnd, TIMER_HOVER_SWITCH_ID, (HOVER_INTENT_MS + 5) as u32, None);
+                            let _ = SetTimer(
+                                hwnd,
+                                TIMER_HOVER_SWITCH_ID,
+                                (HOVER_INTENT_MS + 5) as u32,
+                                None,
+                            );
                         }
-                        if over_corner != st.hover_desktop_corner
+                        if modal_active {
+                            // While a modal popover/flyout owns the message loop, the main
+                            // animation loop is paused — keep the gliding hover pill hidden so
+                            // it never freezes mid-flight alongside the active menu pill.
+                            let needs_clear = st.hover_desktop_corner
+                                || st.hovered_zone_bounds.is_some()
+                                || st.hover_alpha.value > 0.01
+                                || next_pressed != st.pressed_zone_bounds;
+                            st.hover_desktop_corner = false;
+                            st.hovered_zone_bounds = None;
+                            st.pressed_zone_bounds = next_pressed;
+                            st.hover_alpha.snap(0.0);
+                            if needs_clear {
+                                st.render();
+                            }
+                        } else if over_corner != st.hover_desktop_corner
                             || next_zone != st.hovered_zone_bounds
                             || next_pressed != st.pressed_zone_bounds
                         {
                             st.hover_desktop_corner = over_corner;
                             st.hovered_zone_bounds = next_zone;
                             st.pressed_zone_bounds = next_pressed;
+                            let motion_on = glass_gfx::global_motion().enabled;
                             if let Some((nl, nr)) = next_zone {
-                                if st.hover_alpha.value < 0.05 {
+                                let long_jump = (nl - st.hover_left.value).abs() > 220.0;
+                                if !motion_on || st.hover_alpha.value < 0.05 || long_jump {
                                     st.hover_left.snap(nl);
                                     st.hover_right.snap(nr);
                                 } else {
                                     st.hover_left.set_target(nl);
                                     st.hover_right.set_target(nr);
                                 }
-                                st.hover_alpha.set_target(1.0);
-                            } else {
+                                if motion_on {
+                                    st.hover_alpha.set_target(1.0);
+                                } else {
+                                    st.hover_alpha.snap(1.0);
+                                }
+                            } else if motion_on {
                                 st.hover_alpha.set_target(0.0);
+                            } else {
+                                st.hover_alpha.snap(0.0);
                             }
-                            st.mark_animating();
+                            if motion_on {
+                                st.mark_animating();
+                            }
                             st.render();
                         }
                     }
@@ -6937,7 +8339,8 @@ unsafe fn topbar_wnd_proc_inner(
             TOPBAR.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
-                        let had_drag = st.tray_drag.take().is_some() || st.edit_drag.take().is_some();
+                        let had_drag =
+                            st.tray_drag.take().is_some() || st.edit_drag.take().is_some();
                         if had_drag {
                             st.update_edit_neighbor_shifts();
                         }
@@ -6967,7 +8370,10 @@ unsafe fn topbar_wnd_proc_inner(
                         if st.edit_mode {
                             handled_edit = true;
                             let hit_rect = |r: D2D_RECT_F| {
-                                x_dip >= r.left && x_dip <= r.right && y_dip >= r.top && y_dip <= r.bottom
+                                x_dip >= r.left
+                                    && x_dip <= r.right
+                                    && y_dip >= r.top
+                                    && y_dip <= r.bottom
                             };
                             if st.edit_done_rect.map(hit_rect).unwrap_or(false) {
                                 st.exit_edit_mode();
@@ -6977,15 +8383,19 @@ unsafe fn topbar_wnd_proc_inner(
                                 st.reset_edit_modules();
                                 return;
                             }
-                            if let Some((id, _, r)) =
-                                st.edit_capsules.iter().find(|(_, _, r)| hit_rect(*r)).copied()
+                            if let Some((id, _, r)) = st
+                                .edit_capsules
+                                .iter()
+                                .find(|(_, _, r)| hit_rect(*r))
+                                .copied()
                             {
                                 st.edit_drag = Some(EditModuleDrag {
                                     id,
                                     from_shelf: false,
                                     start_x_dip: x_dip,
                                     start_y_dip: y_dip,
-                                    grab_offset_x: (x_dip - r.left).clamp(8.0, (r.right - r.left - 8.0).max(8.0)),
+                                    grab_offset_x: (x_dip - r.left)
+                                        .clamp(8.0, (r.right - r.left - 8.0).max(8.0)),
                                     capsule_w: r.right - r.left,
                                     cur_x_dip: x_dip,
                                     cur_y_dip: y_dip,
@@ -6995,15 +8405,19 @@ unsafe fn topbar_wnd_proc_inner(
                                 need_capture = true;
                                 return;
                             }
-                            if let Some((id, r)) =
-                                st.edit_shelf_capsules.iter().find(|(_, r)| hit_rect(*r)).copied()
+                            if let Some((id, r)) = st
+                                .edit_shelf_capsules
+                                .iter()
+                                .find(|(_, r)| hit_rect(*r))
+                                .copied()
                             {
                                 st.edit_drag = Some(EditModuleDrag {
                                     id,
                                     from_shelf: true,
                                     start_x_dip: x_dip,
                                     start_y_dip: y_dip,
-                                    grab_offset_x: (x_dip - r.left).clamp(8.0, (r.right - r.left - 8.0).max(8.0)),
+                                    grab_offset_x: (x_dip - r.left)
+                                        .clamp(8.0, (r.right - r.left - 8.0).max(8.0)),
                                     capsule_w: r.right - r.left,
                                     cur_x_dip: x_dip,
                                     cur_y_dip: y_dip,
@@ -7016,6 +8430,8 @@ unsafe fn topbar_wnd_proc_inner(
                             return;
                         }
 
+                        let _ = KillTimer(hwnd, TIMER_HOVER_SWITCH_ID);
+                        st.popover_mgr.clear_pending_switch();
                         let hit = st
                             .zones
                             .iter()
@@ -7042,6 +8458,7 @@ unsafe fn topbar_wnd_proc_inner(
                 }
                 return LRESULT(0);
             }
+            hide_tray_tooltip();
             if let Some((key, _, _, _)) = hit_topbar_tray_icon(x_px) {
                 hide_tray_tooltip();
                 TOPBAR.with(|c| {
@@ -7201,7 +8618,8 @@ unsafe fn topbar_wnd_proc_inner(
                                 show_hud_toast_themed(&label, &st.config.theme);
                             }
                             Some(HitZoneKind::Microphone) => {
-                                let (cur_vol, _muted) = get_master_mic_volume().unwrap_or((0.8, false));
+                                let (cur_vol, _muted) =
+                                    get_master_mic_volume().unwrap_or((0.8, false));
                                 let step = if delta > 0 { 0.05 } else { -0.05 };
                                 let next_vol = (cur_vol + step).clamp(0.0, 1.0);
                                 set_master_mic_volume(next_vol);
@@ -7210,14 +8628,7 @@ unsafe fn topbar_wnd_proc_inner(
                                 show_hud_toast_themed(&label, &st.config.theme);
                                 st.refresh_telemetry(true, false);
                             }
-                            Some(
-                                HitZoneKind::MediaPopup
-                                | HitZoneKind::MediaPrev
-                                | HitZoneKind::MediaPlayPause
-                                | HitZoneKind::MediaNext
-                                | HitZoneKind::Volume,
-                            )
-                            | _ => {
+                            _ => {
                                 let (cur_vol, _muted) = get_master_volume().unwrap_or((0.5, false));
                                 let step = if delta > 0 { 0.04 } else { -0.04 };
                                 let next_vol = (cur_vol + step).clamp(0.0, 1.0);
@@ -7235,7 +8646,15 @@ unsafe fn topbar_wnd_proc_inner(
             let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             let mut release_cap = false;
             let mut handled_edit = false;
-            let mut finished_tray_drag: Option<(TrayDragState, f32, f32, f32, bool, UiLang, ThemeConfig)> = None;
+            let mut finished_tray_drag: Option<(
+                TrayDragState,
+                f32,
+                f32,
+                f32,
+                bool,
+                UiLang,
+                ThemeConfig,
+            )> = None;
             let mut canceled_press = false;
             TOPBAR.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
@@ -7314,17 +8733,13 @@ unsafe fn topbar_wnd_proc_inner(
             if handled_edit {
                 return LRESULT(0);
             }
-            if let Some((drag, bar_h_dip, arrow_cx_dip, dpi, rtl, lang, theme)) = finished_tray_drag {
+            if let Some((drag, bar_h_dip, arrow_cx_dip, dpi, rtl, lang, theme)) = finished_tray_drag
+            {
                 if drag.active {
                     let drop_x = x_px as f32 * 96.0 / dpi;
                     let drop_y = y_px as f32 * 96.0 / dpi;
-                    let next_promoted = classify_tray_drop_promoted(
-                        drop_x,
-                        drop_y,
-                        bar_h_dip,
-                        arrow_cx_dip,
-                        rtl,
-                    );
+                    let next_promoted =
+                        classify_tray_drop_promoted(drop_x, drop_y, bar_h_dip, arrow_cx_dip, rtl);
                     if next_promoted != drag.originally_promoted {
                         set_topbar_tray_pin_state(drag.key, next_promoted);
                         let msg = if next_promoted {
@@ -7372,14 +8787,37 @@ unsafe fn topbar_wnd_proc_inner(
             }
             // If an ephemeral popup/flyout is already open, close it first and process click on flat stack!
             if dismiss_active_modal() {
-                let _ = PostMessageW(hwnd, WM_APP_DEFERRED_LCLICK, WPARAM(x_px as usize), LPARAM(0));
+                TOPBAR.with(|c| {
+                    if let Ok(mut g) = c.try_borrow_mut() {
+                        if let Some(st) = g.as_mut() {
+                            st.pending_deferred_lclick = Some(x_px);
+                        }
+                    }
+                });
+                let _ = PostMessageW(
+                    hwnd,
+                    WM_APP_DEFERRED_LCLICK,
+                    WPARAM(x_px as usize),
+                    LPARAM(0),
+                );
             } else {
                 handle_topbar_click_safe(x_px);
             }
             LRESULT(0)
         }
         WM_APP_DEFERRED_LCLICK => {
-            handle_topbar_click_safe(wparam.0 as i32);
+            if dismiss_active_modal() {
+                let _ = PostMessageW(hwnd, WM_APP_DEFERRED_LCLICK, wparam, LPARAM(0));
+            } else {
+                let latest_x = TOPBAR.with(|c| {
+                    c.try_borrow_mut()
+                        .ok()
+                        .and_then(|mut g| g.as_mut().and_then(|s| s.pending_deferred_lclick.take()))
+                });
+                if let Some(x_px) = latest_x {
+                    handle_topbar_click_safe(x_px);
+                }
+            }
             LRESULT(0)
         }
         WM_RBUTTONUP => {
@@ -7392,17 +8830,26 @@ unsafe fn topbar_wnd_proc_inner(
                             let x_dip = x_px as f32 * 96.0 / st.dpi;
                             let y_dip = y_px as f32 * 96.0 / st.dpi;
                             let hit_rect = |r: D2D_RECT_F| {
-                                x_dip >= r.left && x_dip <= r.right && y_dip >= r.top && y_dip <= r.bottom
+                                x_dip >= r.left
+                                    && x_dip <= r.right
+                                    && y_dip >= r.top
+                                    && y_dip <= r.bottom
                             };
-                            if let Some((id, _, _)) =
-                                st.edit_capsules.iter().find(|(_, _, r)| hit_rect(*r)).copied()
+                            if let Some((id, _, _)) = st
+                                .edit_capsules
+                                .iter()
+                                .find(|(_, _, r)| hit_rect(*r))
+                                .copied()
                             {
                                 let next = st.modules_cfg.mode_of(id).cycle();
                                 st.modules_cfg.set_mode(id.as_str(), next);
                                 st.commit_edit_modules_live();
                                 st.render();
-                            } else if let Some((id, _)) =
-                                st.edit_shelf_capsules.iter().find(|(_, r)| hit_rect(*r)).copied()
+                            } else if let Some((id, _)) = st
+                                .edit_shelf_capsules
+                                .iter()
+                                .find(|(_, r)| hit_rect(*r))
+                                .copied()
                             {
                                 st.modules_cfg.set_mode(id.as_str(), ModuleVisibility::Show);
                                 st.commit_edit_modules_live();
@@ -7418,14 +8865,23 @@ unsafe fn topbar_wnd_proc_inner(
                 return LRESULT(0);
             }
             if dismiss_active_modal() {
-                let _ = PostMessageW(hwnd, WM_APP_DEFERRED_RCLICK, WPARAM(x_px as usize), LPARAM(0));
+                let _ = PostMessageW(
+                    hwnd,
+                    WM_APP_DEFERRED_RCLICK,
+                    WPARAM(x_px as usize),
+                    LPARAM(0),
+                );
             } else {
                 handle_topbar_rclick_safe(x_px);
             }
             LRESULT(0)
         }
         WM_APP_DEFERRED_RCLICK => {
-            handle_topbar_rclick_safe(wparam.0 as i32);
+            if dismiss_active_modal() {
+                let _ = PostMessageW(hwnd, WM_APP_DEFERRED_RCLICK, wparam, LPARAM(0));
+            } else {
+                handle_topbar_rclick_safe(wparam.0 as i32);
+            }
             LRESULT(0)
         }
         WM_APP_MIC_UPDATE => {
@@ -7439,15 +8895,20 @@ unsafe fn topbar_wnd_proc_inner(
             LRESULT(0)
         }
         WM_APP_POPOVER_SWITCH => {
-            let next_ax = TOPBAR.with(|c| {
-                c.try_borrow_mut()
-                    .ok()
-                    .and_then(|mut g| g.as_mut().and_then(|s| s.popover_mgr.take_pending_switch()))
-                    .map(|(_, ax)| ax)
-            });
-            let ax = next_ax.unwrap_or(wparam.0 as i32);
-            if !dismiss_active_modal() {
-                handle_topbar_click_safe(ax);
+            if dismiss_active_modal() {
+                // Previous modal is still unwinding — re-post without consuming pending_switch.
+                let _ = PostMessageW(hwnd, WM_APP_POPOVER_SWITCH, wparam, LPARAM(0));
+            } else {
+                let next_ax = TOPBAR.with(|c| {
+                    c.try_borrow_mut()
+                        .ok()
+                        .and_then(|mut g| {
+                            g.as_mut().and_then(|s| s.popover_mgr.take_pending_switch())
+                        })
+                        .map(|(_, ax)| ax)
+                });
+                let ax = next_ax.unwrap_or(wparam.0 as i32);
+                handle_topbar_click_safe_ex(ax, true);
             }
             LRESULT(0)
         }
@@ -7466,7 +8927,12 @@ unsafe fn topbar_wnd_proc_inner(
                             }
                         }
                     });
-                    let _ = PostMessageW(hwnd, WM_APP_SECONDARY_ACTION, WPARAM(act as usize), LPARAM(0));
+                    let _ = PostMessageW(
+                        hwnd,
+                        WM_APP_SECONDARY_ACTION,
+                        WPARAM(act as usize),
+                        LPARAM(0),
+                    );
                 } else {
                     handle_secondary_topbar_click_safe(act, ax, ay, right_px);
                 }
@@ -7549,7 +9015,8 @@ unsafe fn topbar_wnd_proc_inner(
                             let mon = resolve_main_topbar_monitor(&st.config.topbar);
                             st.monitor_hmonitor = mon.hmonitor;
                             st.monitor_rect = mon.rect;
-                            let screen_w = mon.width().max((suggested.right - suggested.left).max(320));
+                            let screen_w =
+                                mon.width().max((suggested.right - suggested.left).max(320));
                             let height_px = dip_to_px(st.height_dip, new_dpi).max(20);
                             let bar_win_h_px =
                                 dip_to_px(st.effective_bar_window_height_dip(), new_dpi).max(20);
@@ -7558,15 +9025,33 @@ unsafe fn topbar_wnd_proc_inner(
                             if let Some(ref mut g) = st.appbar_guard {
                                 g.update_rect(mon.rect, height_px);
                             }
-                            let _ = st.surface.resize(screen_w as u32, bar_win_h_px as u32, new_dpi);
+                            let _ =
+                                st.surface
+                                    .resize(screen_w as u32, bar_win_h_px as u32, new_dpi);
                             if st.config.topbar.enabled && !st.bar_window_hidden {
                                 let y_px = dip_to_px(st.slide_y.value, new_dpi);
                                 st.last_slide_px = y_px;
                                 let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
                                 if st.backdrop_visible {
                                     defer_window_pos_pair(
-                                        (st.bar_hwnd, HWND_TOPMOST, mon.rect.left, mon.rect.top + y_px, screen_w, bar_win_h_px, flags),
-                                        (st.backdrop_hwnd, st.bar_hwnd, mon.rect.left, mon.rect.top + y_px, screen_w, height_px, flags),
+                                        (
+                                            st.bar_hwnd,
+                                            HWND_TOPMOST,
+                                            mon.rect.left,
+                                            mon.rect.top + y_px,
+                                            screen_w,
+                                            bar_win_h_px,
+                                            flags,
+                                        ),
+                                        (
+                                            st.backdrop_hwnd,
+                                            st.bar_hwnd,
+                                            mon.rect.left,
+                                            mon.rect.top + y_px,
+                                            screen_w,
+                                            height_px,
+                                            flags,
+                                        ),
                                     );
                                 } else {
                                     let _ = SetWindowPos(
@@ -7612,7 +9097,8 @@ unsafe fn topbar_wnd_proc_inner(
                         }
                     }
                 });
-            } else if wparam.0 == TIMER_ADAPTIVE_SETTLE_ID || wparam.0 == TIMER_ADAPTIVE_SETTLE2_ID {
+            } else if wparam.0 == TIMER_ADAPTIVE_SETTLE_ID || wparam.0 == TIMER_ADAPTIVE_SETTLE2_ID
+            {
                 let _ = KillTimer(hwnd, wparam.0);
                 TOPBAR.with(|c| {
                     if let Ok(mut guard) = c.try_borrow_mut() {
@@ -7626,12 +9112,20 @@ unsafe fn topbar_wnd_proc_inner(
                 let switch_ax = TOPBAR.with(|c| {
                     c.try_borrow_mut()
                         .ok()
-                        .and_then(|mut g| g.as_mut().and_then(|s| s.popover_mgr.poll_hover_intent(Instant::now())))
+                        .and_then(|mut g| {
+                            g.as_mut()
+                                .and_then(|s| s.popover_mgr.poll_hover_intent(Instant::now()))
+                        })
                         .map(|(_, ax)| ax)
                 });
                 if let Some(ax) = switch_ax {
                     if dismiss_active_modal() {
-                        let _ = PostMessageW(hwnd, WM_APP_POPOVER_SWITCH, WPARAM(ax as usize), LPARAM(0));
+                        let _ = PostMessageW(
+                            hwnd,
+                            WM_APP_POPOVER_SWITCH,
+                            WPARAM(ax as usize),
+                            LPARAM(0),
+                        );
                     } else {
                         handle_topbar_click_safe(ax);
                     }
@@ -7691,11 +9185,17 @@ unsafe fn secondary_topbar_wnd_proc_inner(
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         if let Some((new_dpi, _)) = dpi_info {
-                            if let Some(sb) = st.secondary_bars.iter_mut().find(|b| b.bar_hwnd == hwnd) {
+                            if let Some(sb) =
+                                st.secondary_bars.iter_mut().find(|b| b.bar_hwnd == hwnd)
+                            {
                                 sb.dpi = new_dpi;
                                 let height_px = dip_to_px(st.height_dip, new_dpi).max(20);
                                 sb.height_px = height_px;
-                                let _ = sb.surface.resize(sb.width_px.max(1) as u32, height_px as u32, new_dpi);
+                                let _ = sb.surface.resize(
+                                    sb.width_px.max(1) as u32,
+                                    height_px as u32,
+                                    new_dpi,
+                                );
                                 if let Some(ref mut g) = sb.appbar_guard {
                                     g.update_rect(sb.monitor_rect, height_px);
                                 }
@@ -7706,8 +9206,24 @@ unsafe fn secondary_topbar_wnd_proc_inner(
                                         SWP_SHOWWINDOW
                                     };
                                 defer_window_pos_pair(
-                                    (sb.bar_hwnd, HWND_TOPMOST, sb.monitor_rect.left, sb.monitor_rect.top, sb.width_px, height_px, sb_flags),
-                                    (sb.backdrop_hwnd, sb.bar_hwnd, sb.monitor_rect.left, sb.monitor_rect.top, sb.width_px, height_px, sb_flags),
+                                    (
+                                        sb.bar_hwnd,
+                                        HWND_TOPMOST,
+                                        sb.monitor_rect.left,
+                                        sb.monitor_rect.top,
+                                        sb.width_px,
+                                        height_px,
+                                        sb_flags,
+                                    ),
+                                    (
+                                        sb.backdrop_hwnd,
+                                        sb.bar_hwnd,
+                                        sb.monitor_rect.left,
+                                        sb.monitor_rect.top,
+                                        sb.width_px,
+                                        height_px,
+                                        sb_flags,
+                                    ),
                                 );
                             }
                         }
@@ -7745,7 +9261,12 @@ unsafe fn secondary_topbar_wnd_proc_inner(
                 })
             });
             if let Some((primary_hwnd, tag)) = forward {
-                let _ = PostMessageW(primary_hwnd, WM_APP_SECONDARY_ACTION, WPARAM(tag), LPARAM(0));
+                let _ = PostMessageW(
+                    primary_hwnd,
+                    WM_APP_SECONDARY_ACTION,
+                    WPARAM(tag),
+                    LPARAM(0),
+                );
             }
             LRESULT(0)
         }
@@ -7779,7 +9300,7 @@ fn create_secondary_topbar(
         }
         impl Drop for HwndGuard {
             fn drop(&mut self) {
-                if !self.0.0.is_null() {
+                if !self.0 .0.is_null() {
                     unsafe {
                         let _ = DestroyWindow(self.0);
                     }
@@ -7851,7 +9372,9 @@ fn create_secondary_topbar(
         );
 
         let appbar_guard = if reserve_work_area {
-            Some(TopAppBarGuard::register_on_rect(bar_hwnd, mon.rect, height_px))
+            Some(TopAppBarGuard::register_on_rect(
+                bar_hwnd, mon.rect, height_px,
+            ))
         } else {
             None
         };
@@ -7903,7 +9426,7 @@ impl TopBarController {
 
             let app_icon = windows::Win32::UI::WindowsAndMessaging::LoadIconW(
                 hinstance,
-                windows::core::PCWSTR(1 as *const u16),
+                windows::core::PCWSTR(std::ptr::dangling::<u16>()),
             )
             .unwrap_or_default();
             let wc = WNDCLASSEXW {
@@ -7946,7 +9469,7 @@ impl TopBarController {
             }
             impl Drop for HwndGuard {
                 fn drop(&mut self) {
-                    if !self.0.0.is_null() {
+                    if !self.0 .0.is_null() {
                         unsafe {
                             let _ = DestroyWindow(self.0);
                         }
@@ -8004,12 +9527,32 @@ impl TopBarController {
             );
 
             defer_window_pos_pair(
-                (bar_hwnd, HWND_TOPMOST, main_mon.rect.left, main_mon.rect.top, screen_w_px, height_px, SWP_NOACTIVATE | SWP_SHOWWINDOW),
-                (backdrop_hwnd, bar_hwnd, main_mon.rect.left, main_mon.rect.top, screen_w_px, height_px, SWP_NOACTIVATE | SWP_SHOWWINDOW),
+                (
+                    bar_hwnd,
+                    HWND_TOPMOST,
+                    main_mon.rect.left,
+                    main_mon.rect.top,
+                    screen_w_px,
+                    height_px,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                ),
+                (
+                    backdrop_hwnd,
+                    bar_hwnd,
+                    main_mon.rect.left,
+                    main_mon.rect.top,
+                    screen_w_px,
+                    height_px,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                ),
             );
 
             let appbar_guard = if config.topbar.enabled && config.topbar.reserve_work_area {
-                Some(TopAppBarGuard::register_on_rect(bar_hwnd, main_mon.rect, height_px))
+                Some(TopAppBarGuard::register_on_rect(
+                    bar_hwnd,
+                    main_mon.rect,
+                    height_px,
+                ))
             } else {
                 None
             };
@@ -8046,8 +9589,14 @@ impl TopBarController {
                 None,
             );
 
-            let init_edit_zones =
-                compute_edit_zone_rects(8.0, width_dip - 8.0, 2.5, height_dip - 2.5, 10.0, lang.is_rtl());
+            let init_edit_zones = compute_edit_zone_rects(
+                8.0,
+                width_dip - 8.0,
+                2.5,
+                height_dip - 2.5,
+                10.0,
+                lang.is_rtl(),
+            );
 
             let mut state = TopBarState {
                 bar_hwnd,
@@ -8086,6 +9635,7 @@ impl TopBarController {
                 width_dip,
                 height_dip,
                 pending_secondary_click: None,
+                pending_deferred_lclick: None,
                 telemetry,
                 zones: Vec::new(),
                 tick_counter: 0,
@@ -8273,7 +9823,10 @@ mod tests {
             }
         }
         assert_eq!(cur, target);
-        assert!(steps < 60, "expected smooth settle under 1 second, got {steps} frames");
+        assert!(
+            steps < 60,
+            "expected smooth settle under 1 second, got {steps} frames"
+        );
     }
 
     #[test]

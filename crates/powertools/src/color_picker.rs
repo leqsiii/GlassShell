@@ -1,7 +1,9 @@
 use crate::toast::show_hud_toast_themed;
 use crate::window_tools::copy_text_to_clipboard;
 use glass_core::{ThemeConfig, UiLang};
-use glass_gfx::{monitor_from_cursor, ActiveModalGuard, DesignTokens, FontWeight, GfxSurface, TextAlign};
+use glass_gfx::{
+    monitor_from_cursor, ActiveModalGuard, DesignTokens, FontWeight, GfxSurface, TextAlign,
+};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::w;
@@ -85,21 +87,50 @@ impl ColorPickerState {
         let ts = tokens.text_scale.clamp(0.8, 1.4);
         let frame = self.surface.begin_frame_guard();
         unsafe {
-            let Ok(bg_b) = self.surface.get_or_create_brush(tokens.popover_bg) else { return; };
-            let Ok(rim_b) = self.surface.get_or_create_brush(tokens.border) else { return; };
+            let Ok(bg_b) = self.surface.get_or_create_brush(tokens.popover_bg) else {
+                return;
+            };
+            let Ok(rim_b) = self.surface.get_or_create_brush(tokens.border) else {
+                return;
+            };
             let Ok(sw_b) = self.surface.get_or_create_brush(D2D1_COLOR_F {
                 r: r as f32 / 255.0,
                 g: g as f32 / 255.0,
                 b: b as f32 / 255.0,
                 a: 1.0,
-            }) else { return; };
-            let Ok(txt_b) = self.surface.get_or_create_brush(tokens.text) else { return; };
-            let Ok(sub_b) = self.surface.get_or_create_brush(tokens.muted) else { return; };
-            let Ok(f_hex) = self.surface.create_font_ex(14.5 * ts, FontWeight::Bold, TextAlign::Leading, self.rtl) else { return; };
-            let Ok(f_rgb) = self.surface.create_font_ex(11.5 * ts, FontWeight::Regular, TextAlign::Leading, self.rtl) else { return; };
+            }) else {
+                return;
+            };
+            let Ok(txt_b) = self.surface.get_or_create_brush(tokens.text) else {
+                return;
+            };
+            let Ok(sub_b) = self.surface.get_or_create_brush(tokens.muted) else {
+                return;
+            };
+            let Ok(f_hex) = self.surface.create_font_ex(
+                14.5 * ts,
+                FontWeight::Bold,
+                TextAlign::Leading,
+                self.rtl,
+            ) else {
+                return;
+            };
+            let Ok(f_rgb) = self.surface.create_font_ex(
+                11.5 * ts,
+                FontWeight::Regular,
+                TextAlign::Leading,
+                self.rtl,
+            ) else {
+                return;
+            };
 
             let card = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F { left: cx, top: cy, right: cx + card_w, bottom: cy + card_h },
+                rect: D2D_RECT_F {
+                    left: cx,
+                    top: cy,
+                    right: cx + card_w,
+                    bottom: cy + card_h,
+                },
                 radiusX: tokens.radius_card,
                 radiusY: tokens.radius_card,
             };
@@ -108,7 +139,12 @@ impl ColorPickerState {
 
             // Live color swatch box
             let swatch = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F { left: cx + 10.0, top: cy + 10.0, right: cx + 48.0, bottom: cy + 48.0 },
+                rect: D2D_RECT_F {
+                    left: cx + 10.0,
+                    top: cy + 10.0,
+                    right: cx + 48.0,
+                    bottom: cy + 48.0,
+                },
                 radiusX: 8.0,
                 radiusY: 8.0,
             };
@@ -119,7 +155,12 @@ impl ColorPickerState {
             ctx.DrawText(
                 &hw,
                 &f_hex,
-                &D2D_RECT_F { left: cx + 58.0, top: cy + 9.0, right: cx + card_w - 8.0, bottom: cy + 31.0 },
+                &D2D_RECT_F {
+                    left: cx + 58.0,
+                    top: cy + 9.0,
+                    right: cx + card_w - 8.0,
+                    bottom: cy + 31.0,
+                },
                 &txt_b,
                 D2D1_DRAW_TEXT_OPTIONS_NONE,
                 windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
@@ -128,7 +169,12 @@ impl ColorPickerState {
             ctx.DrawText(
                 &rw,
                 &f_rgb,
-                &D2D_RECT_F { left: cx + 58.0, top: cy + 31.0, right: cx + card_w - 8.0, bottom: cy + 50.0 },
+                &D2D_RECT_F {
+                    left: cx + 58.0,
+                    top: cy + 31.0,
+                    right: cx + card_w - 8.0,
+                    bottom: cy + 50.0,
+                },
                 &sub_b,
                 D2D1_DRAW_TEXT_OPTIONS_NONE,
                 windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
@@ -155,12 +201,7 @@ pub(crate) fn should_redraw_cursor_move(prev: (i32, i32), next: (i32, i32)) -> b
     prev != next
 }
 
-unsafe fn cp_wnd_proc_inner(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+unsafe fn cp_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_MOUSEMOVE => {
             CP.with(|c| {
@@ -293,7 +334,15 @@ pub fn show_color_picker_themed(theme: &ThemeConfig, lang: UiLang) {
             return;
         };
 
-        let _ = SetWindowPos(hwnd, HWND_TOPMOST, ox, oy, sw, sh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            ox,
+            oy,
+            sw,
+            sh,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
         let Ok(surface) = GfxSurface::new(hwnd, sw as u32, sh as u32, dpi) else {
             let _ = DestroyWindow(hwnd);
             glass_gfx::trim_gpu_memory();

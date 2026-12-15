@@ -20,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 struct DcGuard(HDC);
 impl Drop for DcGuard {
     fn drop(&mut self) {
-        if !self.0.0.is_null() {
+        if !self.0 .0.is_null() {
             unsafe {
                 let _ = DeleteDC(self.0);
             }
@@ -31,7 +31,7 @@ impl Drop for DcGuard {
 struct BitmapGuard(HBITMAP);
 impl Drop for BitmapGuard {
     fn drop(&mut self) {
-        if !self.0.0.is_null() {
+        if !self.0 .0.is_null() {
             unsafe {
                 let _ = DeleteObject(self.0);
             }
@@ -316,7 +316,9 @@ pub fn normalize_extracted_icon_bgra(
         // yet undersized (< 70% of canvas due to UWP tile padding or stripped SHIL_JUMBO canvas).
         if bbox_span >= (min_dim / 6).max(14) && bbox_span < (min_dim * 70 / 100) {
             // Target ~83% optical fill (8.5% margin on each side), matching Dock/Launchpad squircles.
-            let desired_canvas = ((bbox_span * 100 + 41) / 83).max(bbox_span + 4).min(min_dim);
+            let desired_canvas = ((bbox_span * 100 + 41) / 83)
+                .max(bbox_span + 4)
+                .min(min_dim);
             let mut out = vec![0u8; desired_canvas * desired_canvas * 4];
             let dst_x0 = (desired_canvas - bw) / 2;
             let dst_y0 = (desired_canvas - bh) / 2;
@@ -367,7 +369,7 @@ fn hicon_to_premul_bgra(hicon: HICON, size: u32) -> Option<(u32, u32, Vec<u8>)> 
         }
 
         let hdc_guard = DcGuard(CreateCompatibleDC(None));
-        if hdc_guard.0.0.is_null() {
+        if hdc_guard.0 .0.is_null() {
             return None;
         }
 
@@ -390,7 +392,7 @@ fn hicon_to_premul_bgra(hicon: HICON, size: u32) -> Option<(u32, u32, Vec<u8>)> 
             return None;
         };
         let hbm_guard = BitmapGuard(hbm_raw);
-        if hbm_guard.0.0.is_null() || bits.is_null() {
+        if hbm_guard.0 .0.is_null() || bits.is_null() {
             return None;
         }
 
@@ -421,7 +423,7 @@ fn hicon_to_premul_bgra(hicon: HICON, size: u32) -> Option<(u32, u32, Vec<u8>)> 
         // Check if icon has any alpha or non-zero RGB (legacy 24-bit icons)
         let mut has_alpha = false;
         let mut has_color = false;
-        for chunk in data.chunks_exact(4) {
+        for chunk in data.as_chunks::<4>().0 {
             if chunk[3] != 0 {
                 has_alpha = true;
             }
@@ -435,7 +437,7 @@ fn hicon_to_premul_bgra(hicon: HICON, size: u32) -> Option<(u32, u32, Vec<u8>)> 
         }
 
         // Premultiply RGB by alpha for Direct2D (D2D1_ALPHA_MODE_PREMULTIPLIED)
-        for chunk in data.chunks_exact_mut(4) {
+        for chunk in data.as_chunks_mut::<4>().0 {
             if !has_alpha {
                 if chunk[0] != 0 || chunk[1] != 0 || chunk[2] != 0 {
                     chunk[3] = 255;
@@ -477,7 +479,7 @@ fn hbitmap_to_premul_bgra(hbm: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
         let h_u = h as u32;
 
         let hdc_guard = DcGuard(CreateCompatibleDC(None));
-        if hdc_guard.0.0.is_null() {
+        if hdc_guard.0 .0.is_null() {
             return None;
         }
         let mut bmi = BITMAPINFO {
@@ -508,7 +510,7 @@ fn hbitmap_to_premul_bgra(hbm: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
         }
         let mut has_alpha = false;
         let mut has_color = false;
-        for chunk in data.chunks_exact(4) {
+        for chunk in data.as_chunks::<4>().0 {
             if chunk[3] != 0 {
                 has_alpha = true;
             }
@@ -519,7 +521,7 @@ fn hbitmap_to_premul_bgra(hbm: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
         if !has_alpha && !has_color {
             return None;
         }
-        for chunk in data.chunks_exact_mut(4) {
+        for chunk in data.as_chunks_mut::<4>().0 {
             if !has_alpha {
                 if chunk[0] != 0 || chunk[1] != 0 || chunk[2] != 0 {
                     chunk[3] = 255;
@@ -538,7 +540,10 @@ fn hbitmap_to_premul_bgra(hbm: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
 /// Extracts premultiplied BGRA8 pixels directly from a live Win32 `HICON` (e.g., from a
 /// system tray `NOTIFYICONDATA`), without destroying the caller-owned `HICON`.
 /// Preserves exact 32-bit ARGB alpha, anti-aliased edges, AND legacy 24-bit+mask pure-black pixels.
-pub fn extract_icon_from_hicon(hicon_raw: isize, fallback_size: u32) -> Option<(u32, u32, Vec<u8>)> {
+pub fn extract_icon_from_hicon(
+    hicon_raw: isize,
+    fallback_size: u32,
+) -> Option<(u32, u32, Vec<u8>)> {
     if hicon_raw == 0 {
         return None;
     }
@@ -589,7 +594,7 @@ unsafe fn extract_icon_from_color_and_mask(
     let byte_len = (w_u * h_u * 4) as usize;
 
     let hdc_guard = DcGuard(CreateCompatibleDC(None));
-    if hdc_guard.0.0.is_null() {
+    if hdc_guard.0 .0.is_null() {
         return None;
     }
     let mut bmi = BITMAPINFO {
@@ -618,9 +623,9 @@ unsafe fn extract_icon_from_color_and_mask(
         return None;
     }
 
-    let has_alpha = color_data.chunks_exact(4).any(|px| px[3] != 0);
+    let has_alpha = color_data.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
     if has_alpha {
-        for px in color_data.chunks_exact_mut(4) {
+        for px in color_data.as_chunks_mut::<4>().0 {
             let a = px[3] as u32;
             px[0] = ((px[0] as u32 * a + 127) / 255) as u8;
             px[1] = ((px[1] as u32 * a + 127) / 255) as u8;
@@ -656,7 +661,12 @@ unsafe fn extract_icon_from_color_and_mask(
         drop(hdc_guard);
         if mask_lines > 0 {
             let mut any_visible = false;
-            for (cpx, mpx) in color_data.chunks_exact_mut(4).zip(mask_data.chunks_exact(4)) {
+            for (cpx, mpx) in color_data
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(mask_data.as_chunks::<4>().0.iter())
+            {
                 // In AND mask, white (0xFF) = transparent, black (0x00) = opaque
                 if mpx[0] == 0 {
                     cpx[3] = 255;
@@ -700,7 +710,11 @@ fn parse_url_icon_location(url_path: &str) -> Option<(String, i32)> {
     icon_file.map(|f| (f, icon_index))
 }
 
-fn extract_icon_by_index(file_path: &str, icon_index: i32, target_size: u32) -> Option<(u32, u32, Vec<u8>)> {
+fn extract_icon_by_index(
+    file_path: &str,
+    icon_index: i32,
+    target_size: u32,
+) -> Option<(u32, u32, Vec<u8>)> {
     if file_path.is_empty() {
         return None;
     }
@@ -744,10 +758,15 @@ pub fn extract_icon_from_path(path: &str, target_size: u32) -> Option<(u32, u32,
         // normalized to strip excess UWP tile padding and placeholder border boxes)
         let bounded_size = target_size.clamp(16, 256);
         if path.starts_with("shell:") {
-            if let Ok(factory) =
-                SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(PCWSTR(wide.as_ptr()), None)
-            {
-                let req_size = if bounded_size >= 64 { 256 } else { bounded_size };
+            if let Ok(factory) = SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(
+                PCWSTR(wide.as_ptr()),
+                None,
+            ) {
+                let req_size = if bounded_size >= 64 {
+                    256
+                } else {
+                    bounded_size
+                };
                 let sz = SIZE {
                     cx: req_size as i32,
                     cy: req_size as i32,
@@ -758,8 +777,9 @@ pub fn extract_icon_from_path(path: &str, target_size: u32) -> Option<(u32, u32,
                     SIIGBF_BIGGERSIZEOK,
                 ] {
                     if let Ok(hbm) = factory.GetImage(sz, flags) {
-                        let res = hbitmap_to_premul_bgra(hbm)
-                            .map(|(w, h, data)| normalize_extracted_icon_bgra(data, w, h, bounded_size));
+                        let res = hbitmap_to_premul_bgra(hbm).map(|(w, h, data)| {
+                            normalize_extracted_icon_bgra(data, w, h, bounded_size)
+                        });
                         let _ = DeleteObject(hbm);
                         if res.is_some() {
                             return res;
@@ -825,7 +845,11 @@ pub fn extract_icon_from_path(path: &str, target_size: u32) -> Option<(u32, u32,
         if let Ok(factory) =
             SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(PCWSTR(wide.as_ptr()), None)
         {
-            let req_size = if bounded_size >= 64 { 256 } else { bounded_size };
+            let req_size = if bounded_size >= 64 {
+                256
+            } else {
+                bounded_size
+            };
             let sz = SIZE {
                 cx: req_size as i32,
                 cy: req_size as i32,
@@ -874,13 +898,7 @@ pub fn extract_icon_from_path(path: &str, target_size: u32) -> Option<(u32, u32,
 
         // 3. Fallback to ExtractIconExW
         let mut large_icon = HICON::default();
-        let extracted = ExtractIconExW(
-            PCWSTR(wide.as_ptr()),
-            0,
-            Some(&mut large_icon),
-            None,
-            1,
-        );
+        let extracted = ExtractIconExW(PCWSTR(wide.as_ptr()), 0, Some(&mut large_icon), None, 1);
         if extracted > 0 && !large_icon.0.is_null() {
             let result = hicon_to_premul_bgra(large_icon, target_size);
             let _ = DestroyIcon(large_icon);
@@ -991,13 +1009,7 @@ pub fn extract_recycle_bin_icon(target_size: u32) -> Option<(u32, u32, Vec<u8>)>
     unsafe {
         let mut large_icon = HICON::default();
         // imageres.dll index 54 is the standard empty Recycle Bin icon
-        let count = ExtractIconExW(
-            PCWSTR(wide.as_ptr()),
-            54,
-            Some(&mut large_icon),
-            None,
-            1,
-        );
+        let count = ExtractIconExW(PCWSTR(wide.as_ptr()), 54, Some(&mut large_icon), None, 1);
         if count > 0 && !large_icon.0.is_null() {
             let result = hicon_to_premul_bgra(large_icon, target_size);
             let _ = DestroyIcon(large_icon);
@@ -1014,7 +1026,7 @@ mod tests {
     #[test]
     fn downscale_reduces_oversized_1024_icon_to_budget() {
         let mut src = vec![0u8; 1024 * 1024 * 4];
-        for px in src.chunks_exact_mut(4) {
+        for px in src.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&[30, 120, 210, 255]);
         }
         let (w, h, dst) = downscale_premul_bgra(src, 1024, 1024, 64);
@@ -1051,8 +1063,12 @@ mod tests {
         let (w, h, dst) = downscale_premul_bgra(src, 256, 256, 64);
         assert_eq!((w, h), (64, 64));
         // Area average over 4x4 checkerboard blocks must yield ~128 without moire/aliasing
-        for px in dst.chunks_exact(4) {
-            assert!((126..=129).contains(&px[0]), "unexpected aliased channel: {}", px[0]);
+        for px in dst.as_chunks::<4>().0 {
+            assert!(
+                (126..=129).contains(&px[0]),
+                "unexpected aliased channel: {}",
+                px[0]
+            );
             assert_eq!(px[3], 255);
         }
     }
@@ -1077,7 +1093,7 @@ mod tests {
 
         let (nw, nh, norm) = normalize_extracted_icon_bgra(jumbo, 256, 256, 64);
         assert_eq!(nw, nh);
-        assert!(nw >= 54 && nw <= 64);
+        assert!((54..=64).contains(&nw));
         // Center pixel of normalized icon must now contain the opaque blue-orange app icon, NOT transparent void!
         let mid = ((nh as usize / 2) * nw as usize + (nw as usize / 2)) * 4;
         assert_eq!(norm[mid + 3], 255);

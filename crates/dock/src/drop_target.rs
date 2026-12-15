@@ -93,6 +93,7 @@ pub struct DockDropTarget {
 }
 
 impl DockDropTarget {
+    #[allow(clippy::new_ret_no_self)]
     pub fn new<C: DropCallbacks>(callbacks: C) -> IDropTarget {
         Self {
             callbacks: Box::new(callbacks),

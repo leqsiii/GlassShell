@@ -20,10 +20,7 @@ pub fn set_global_motion(anim: &AnimationConfig, os_reduced_motion: bool) {
 
 /// Returns the current process-wide runtime [`MotionTokens`].
 pub fn global_motion() -> MotionTokens {
-    global_motion_cell()
-        .lock()
-        .map(|g| *g)
-        .unwrap_or_default()
+    global_motion_cell().lock().map(|g| *g).unwrap_or_default()
 }
 
 /// Centralized motion and animation tokens derived from [`AnimationConfig`] and OS Reduced Motion.

@@ -9,7 +9,7 @@ use crate::model::{
 use crate::search::search_settings;
 use glass_core::backup::{active_backups_dir, BackupCategory};
 use glass_core::footprint::OwnershipStatus;
-use glass_core::meta::{APP_NAME, APP_VERSION, GITHUB_RELEASES_URL, GITHUB_REPO_URL};
+use glass_core::meta::{has_release_signing_public_key, APP_NAME, APP_VERSION, GITHUB_REPO_URL};
 use glass_core::paths;
 use glass_core::updater::UpdateCheckResult;
 use glass_core::{
@@ -252,7 +252,14 @@ impl InsetGroup {
         self.row_index += 1;
     }
 
-    fn draw_row_highlight(&self, p: &PageCtx, row: D2D_RECT_F, hovered: bool, jumped: bool, accent_tint: bool) {
+    fn draw_row_highlight(
+        &self,
+        p: &PageCtx,
+        row: D2D_RECT_F,
+        hovered: bool,
+        jumped: bool,
+        accent_tint: bool,
+    ) {
         let inset = D2D_RECT_F {
             left: row.left + 3.0,
             top: row.top + 2.0,
@@ -276,13 +283,14 @@ impl InsetGroup {
                 }
             }
             if jumped {
-                if let Ok(bd) = p
-                    .st
-                    .surface
-                    .get_or_create_brush(color_with_alpha(p.tokens.accent, 0.72))
+                if let Ok(bd) =
+                    p.st.surface
+                        .get_or_create_brush(color_with_alpha(p.tokens.accent, 0.72))
                 {
                     unsafe {
-                        p.st.surface.d2d_ctx.DrawRoundedRectangle(&rr, &bd, 1.1, None);
+                        p.st.surface
+                            .d2d_ctx
+                            .DrawRoundedRectangle(&rr, &bd, 1.1, None);
                     }
                 }
             }
@@ -336,7 +344,9 @@ fn group_info_row(
         right: p.cx1,
         bottom: *y + h,
     };
-    let jumped = setting_id.map(|id| p.note_setting_y(id, *y)).unwrap_or(false);
+    let jumped = setting_id
+        .map(|id| p.note_setting_y(id, *y))
+        .unwrap_or(false);
     grp.divider_if_needed(p, *y);
     if p.is_visible(row) {
         grp.draw_row_highlight(p, row, false, jumped, highlight_accent);
@@ -478,11 +488,10 @@ fn group_slider_row(
     if p.is_visible(row) {
         let focused = p.is_slider_focused(sliders.len());
         let hovered = p.is_hovered(row);
-        let is_dragging = p
-            .st
-            .dragging_slider
-            .map(|(dk, _, _)| dk == kind)
-            .unwrap_or(false);
+        let is_dragging =
+            p.st.dragging_slider
+                .map(|(dk, _, _)| dk == kind)
+                .unwrap_or(false);
         grp.draw_row_highlight(p, row, hovered || is_dragging, jumped, false);
 
         let pad = p.tokens.metrics.card_padding;
@@ -595,7 +604,13 @@ fn group_slider_row(
                 right: row.right - 3.0,
                 bottom: row.bottom - 2.0,
             };
-            draw_focus_ring(&p.st.surface, focus_r, p.tokens.radii.control, p.tokens, 1.0);
+            draw_focus_ring(
+                &p.st.surface,
+                focus_r,
+                p.tokens.radii.control,
+                p.tokens,
+                1.0,
+            );
         }
 
         if row.bottom > CONTENT_TOP && row.top < p.view_bottom {
@@ -703,7 +718,9 @@ fn group_segmented_row(
         right: p.cx1,
         bottom: *y + h,
     };
-    let jumped = setting_id.map(|id| p.note_setting_y(id, *y)).unwrap_or(false);
+    let jumped = setting_id
+        .map(|id| p.note_setting_y(id, *y))
+        .unwrap_or(false);
     grp.divider_if_needed(p, *y);
     if p.is_visible(row) {
         if jumped {
@@ -926,7 +943,9 @@ fn render_search_results(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mu
         return;
     }
 
-    let selected_idx = p.st.search_selected_idx.min(matches.len().saturating_sub(1));
+    let selected_idx =
+        p.st.search_selected_idx
+            .min(matches.len().saturating_sub(1));
     let row_h = (p.tokens.metrics.row_height + 6.0).clamp(48.0, 62.0);
     let pad = p.tokens.metrics.card_padding;
     let total_h = row_h * matches.len() as f32;
@@ -1277,30 +1296,197 @@ fn render_dock(
 
     section_heading(p, y, p.lang.t("set.sec_sizing"));
     let mut g1 = InsetGroup::begin(p, *y, sh * 4.0);
-    group_slider_row(&mut g1, p, y, "dock.icon_size", p.lang.t("dock_cfg.icon_size"), p.lang.t("dock_cfg.icon_size_desc"), SliderKind::DockIconSize, cfg, bat, sliders);
-    group_slider_row(&mut g1, p, y, "dock.max_icon_size", p.lang.t("dock_cfg.magnification"), p.lang.t("dock_cfg.magnification_desc"), SliderKind::DockMaxIconSize, cfg, bat, sliders);
-    group_slider_row(&mut g1, p, y, "dock.mag_range", p.lang.t("dock_cfg.mag_radius"), p.lang.t("dock_cfg.mag_radius_desc"), SliderKind::DockMagnifyRange, cfg, bat, sliders);
-    group_slider_row(&mut g1, p, y, "dock.spacing", p.lang.t("dock_cfg.spacing"), p.lang.t("dock_cfg.spacing_desc"), SliderKind::DockIconSpacing, cfg, bat, sliders);
+    group_slider_row(
+        &mut g1,
+        p,
+        y,
+        "dock.icon_size",
+        p.lang.t("dock_cfg.icon_size"),
+        p.lang.t("dock_cfg.icon_size_desc"),
+        SliderKind::DockIconSize,
+        cfg,
+        bat,
+        sliders,
+    );
+    group_slider_row(
+        &mut g1,
+        p,
+        y,
+        "dock.max_icon_size",
+        p.lang.t("dock_cfg.magnification"),
+        p.lang.t("dock_cfg.magnification_desc"),
+        SliderKind::DockMaxIconSize,
+        cfg,
+        bat,
+        sliders,
+    );
+    group_slider_row(
+        &mut g1,
+        p,
+        y,
+        "dock.mag_range",
+        p.lang.t("dock_cfg.mag_radius"),
+        p.lang.t("dock_cfg.mag_radius_desc"),
+        SliderKind::DockMagnifyRange,
+        cfg,
+        bat,
+        sliders,
+    );
+    group_slider_row(
+        &mut g1,
+        p,
+        y,
+        "dock.spacing",
+        p.lang.t("dock_cfg.spacing"),
+        p.lang.t("dock_cfg.spacing_desc"),
+        SliderKind::DockIconSpacing,
+        cfg,
+        bat,
+        sliders,
+    );
     g1.end(p, y);
 
     section_heading(p, y, p.lang.t("set.sec_motion"));
     let mut g2 = InsetGroup::begin(p, *y, sh * 3.0);
-    group_slider_row(&mut g2, p, y, "dock.slide_speed", p.lang.t("dock_cfg.slide_speed"), p.lang.t("dock_cfg.slide_speed_desc"), SliderKind::DockSlideSpeed, cfg, bat, sliders);
-    group_slider_row(&mut g2, p, y, "dock.auto_hide_delay", p.lang.t("dock_cfg.hide_delay"), p.lang.t("dock_cfg.hide_delay_desc"), SliderKind::DockAutoHideDelay, cfg, bat, sliders);
-    group_slider_row(&mut g2, p, y, "dock.reveal_delay", p.lang.t("dock_cfg.reveal_delay"), p.lang.t("dock_cfg.reveal_delay_desc"), SliderKind::DockRevealDelay, cfg, bat, sliders);
+    group_slider_row(
+        &mut g2,
+        p,
+        y,
+        "dock.slide_speed",
+        p.lang.t("dock_cfg.slide_speed"),
+        p.lang.t("dock_cfg.slide_speed_desc"),
+        SliderKind::DockSlideSpeed,
+        cfg,
+        bat,
+        sliders,
+    );
+    group_slider_row(
+        &mut g2,
+        p,
+        y,
+        "dock.auto_hide_delay",
+        p.lang.t("dock_cfg.hide_delay"),
+        p.lang.t("dock_cfg.hide_delay_desc"),
+        SliderKind::DockAutoHideDelay,
+        cfg,
+        bat,
+        sliders,
+    );
+    group_slider_row(
+        &mut g2,
+        p,
+        y,
+        "dock.reveal_delay",
+        p.lang.t("dock_cfg.reveal_delay"),
+        p.lang.t("dock_cfg.reveal_delay_desc"),
+        SliderKind::DockRevealDelay,
+        cfg,
+        bat,
+        sliders,
+    );
     g2.end(p, y);
 
     section_heading(p, y, p.lang.t("set.sec_behavior"));
     let mut g3 = InsetGroup::begin(p, *y, th * 9.0);
-    group_toggle_row(&mut g3, p, y, "dock.auto_hide", p.lang.t("dock_cfg.auto_hide"), p.lang.t("dock_cfg.auto_hide_desc"), cfg.dock.auto_hide, ControlAction::ToggleAutoHide, controls);
-    group_toggle_row(&mut g3, p, y, "dock.auto_hide_max", p.lang.t("dock_cfg.hide_maximized"), p.lang.t("dock_cfg.hide_maximized_desc"), cfg.dock.auto_hide_maximized, ControlAction::ToggleAutoHideMax, controls);
-    group_toggle_row(&mut g3, p, y, "dock.always_desktop", p.lang.t("dock_cfg.show_desktop"), p.lang.t("dock_cfg.show_desktop_desc"), cfg.dock.always_show_on_desktop, ControlAction::ToggleAlwaysOnDesktop, controls);
-    group_toggle_row(&mut g3, p, y, "dock.hide_taskbar", p.lang.t("dock.hide_taskbar"), p.lang.t("dock_cfg.hide_win_taskbar_desc"), cfg.dock.hide_windows_taskbar, ControlAction::ToggleHideTaskbar, controls);
-    group_toggle_row(&mut g3, p, y, "dock.auto_hide_fs", p.lang.t("dock_cfg.hide_fullscreen"), p.lang.t("dock_cfg.hide_fullscreen_desc"), cfg.dock.auto_hide_fullscreen, ControlAction::ToggleAutoHideFs, controls);
-    group_toggle_row(&mut g3, p, y, "dock.start_btn", p.lang.t("dock_cfg.start_btn"), p.lang.t("dock_cfg.start_btn_desc"), cfg.dock.show_start_button, ControlAction::ToggleStartBtn, controls);
-    group_toggle_row(&mut g3, p, y, "dock.launchpad_btn", p.lang.t("dock_cfg.launchpad_btn"), p.lang.t("dock_cfg.launchpad_btn_desc"), cfg.dock.show_launchpad_button, ControlAction::ToggleLaunchpadBtn, controls);
-    group_toggle_row(&mut g3, p, y, "dock.search_btn", p.lang.t("dock_cfg.search_btn"), p.lang.t("dock_cfg.search_btn_desc"), cfg.dock.show_search_button, ControlAction::ToggleDockSearchButton, controls);
-    group_toggle_row(&mut g3, p, y, "dock.cal_minimized", p.lang.t("dock_cfg.cal_minimized"), p.lang.t("dock_cfg.cal_minimized_desc"), cfg.dock.show_minimized_windows, ControlAction::ToggleCalendarAndMin, controls);
+    group_toggle_row(
+        &mut g3,
+        p,
+        y,
+        "dock.auto_hide",
+        p.lang.t("dock_cfg.auto_hide"),
+        p.lang.t("dock_cfg.auto_hide_desc"),
+        cfg.dock.auto_hide,
+        ControlAction::ToggleAutoHide,
+        controls,
+    );
+    group_toggle_row(
+        &mut g3,
+        p,
+        y,
+        "dock.auto_hide_max",
+        p.lang.t("dock_cfg.hide_maximized"),
+        p.lang.t("dock_cfg.hide_maximized_desc"),
+        cfg.dock.auto_hide_maximized,
+        ControlAction::ToggleAutoHideMax,
+        controls,
+    );
+    group_toggle_row(
+        &mut g3,
+        p,
+        y,
+        "dock.always_desktop",
+        p.lang.t("dock_cfg.show_desktop"),
+        p.lang.t("dock_cfg.show_desktop_desc"),
+        cfg.dock.always_show_on_desktop,
+        ControlAction::ToggleAlwaysOnDesktop,
+        controls,
+    );
+    group_toggle_row(
+        &mut g3,
+        p,
+        y,
+        "dock.hide_taskbar",
+        p.lang.t("dock.hide_taskbar"),
+        p.lang.t("dock_cfg.hide_win_taskbar_desc"),
+        cfg.dock.hide_windows_taskbar,
+        ControlAction::ToggleHideTaskbar,
+        controls,
+    );
+    group_toggle_row(
+        &mut g3,
+        p,
+        y,
+        "dock.auto_hide_fs",
+        p.lang.t("dock_cfg.hide_fullscreen"),
+        p.lang.t("dock_cfg.hide_fullscreen_desc"),
+        cfg.dock.auto_hide_fullscreen,
+        ControlAction::ToggleAutoHideFs,
+        controls,
+    );
+    group_toggle_row(
+        &mut g3,
+        p,
+        y,
+        "dock.start_btn",
+        p.lang.t("dock_cfg.start_btn"),
+        p.lang.t("dock_cfg.start_btn_desc"),
+        cfg.dock.show_start_button,
+        ControlAction::ToggleStartBtn,
+        controls,
+    );
+    group_toggle_row(
+        &mut g3,
+        p,
+        y,
+        "dock.launchpad_btn",
+        p.lang.t("dock_cfg.launchpad_btn"),
+        p.lang.t("dock_cfg.launchpad_btn_desc"),
+        cfg.dock.show_launchpad_button,
+        ControlAction::ToggleLaunchpadBtn,
+        controls,
+    );
+    group_toggle_row(
+        &mut g3,
+        p,
+        y,
+        "dock.search_btn",
+        p.lang.t("dock_cfg.search_btn"),
+        p.lang.t("dock_cfg.search_btn_desc"),
+        cfg.dock.show_search_button,
+        ControlAction::ToggleDockSearchButton,
+        controls,
+    );
+    group_toggle_row(
+        &mut g3,
+        p,
+        y,
+        "dock.cal_minimized",
+        p.lang.t("dock_cfg.cal_minimized"),
+        p.lang.t("dock_cfg.cal_minimized_desc"),
+        cfg.dock.show_minimized_windows,
+        ControlAction::ToggleCalendarAndMin,
+        controls,
+    );
     g3.end(p, y);
 
     section_heading(p, y, p.lang.t("dock_cfg.monitor"));
@@ -1323,7 +1509,15 @@ fn render_dock(
         .map(|(lbl, sel, act)| (lbl.as_str(), *sel, act.clone()))
         .collect();
     let mut g4 = InsetGroup::begin(p, *y, seg_inset_row_h(p.tokens));
-    group_segmented_row(&mut g4, p, y, Some("dock.monitor"), None, &dock_mon_opts, controls);
+    group_segmented_row(
+        &mut g4,
+        p,
+        y,
+        Some("dock.monitor"),
+        None,
+        &dock_mon_opts,
+        controls,
+    );
     g4.end(p, y);
 }
 
@@ -1342,17 +1536,91 @@ fn render_previews(
 
     section_heading(p, y, p.lang.t("set.sec_preview_behavior"));
     let mut g1 = InsetGroup::begin(p, *y, th * 3.0);
-    group_toggle_row(&mut g1, p, y, "prev.enabled", p.lang.t("prev.dwm_title"), p.lang.t("prev.dwm_desc"), cfg.dock.show_window_previews, ControlAction::TogglePreviews, controls);
-    group_toggle_row(&mut g1, p, y, "prev.compact", p.lang.t("prev.compact"), p.lang.t("prev.compact_desc"), cfg.dock.preview_compact_mode, ControlAction::TogglePreviewCompact, controls);
-    group_toggle_row(&mut g1, p, y, "prev.media", p.lang.t("prev.media_controls"), p.lang.t("prev.media_controls_desc"), cfg.dock.preview_media_controls, ControlAction::TogglePreviewMedia, controls);
+    group_toggle_row(
+        &mut g1,
+        p,
+        y,
+        "prev.enabled",
+        p.lang.t("prev.dwm_title"),
+        p.lang.t("prev.dwm_desc"),
+        cfg.dock.show_window_previews,
+        ControlAction::TogglePreviews,
+        controls,
+    );
+    group_toggle_row(
+        &mut g1,
+        p,
+        y,
+        "prev.compact",
+        p.lang.t("prev.compact"),
+        p.lang.t("prev.compact_desc"),
+        cfg.dock.preview_compact_mode,
+        ControlAction::TogglePreviewCompact,
+        controls,
+    );
+    group_toggle_row(
+        &mut g1,
+        p,
+        y,
+        "prev.media",
+        p.lang.t("prev.media_controls"),
+        p.lang.t("prev.media_controls_desc"),
+        cfg.dock.preview_media_controls,
+        ControlAction::TogglePreviewMedia,
+        controls,
+    );
     g1.end(p, y);
 
     section_heading(p, y, p.lang.t("set.sec_preview_layout"));
     let mut g2 = InsetGroup::begin(p, *y, sh * 4.0);
-    group_slider_row(&mut g2, p, y, "prev.hover_delay", p.lang.t("prev.hover_delay"), p.lang.t("prev.hover_delay_desc"), SliderKind::PreviewShowDelay, cfg, bat, sliders);
-    group_slider_row(&mut g2, p, y, "prev.card_width", p.lang.t("prev.card_width"), p.lang.t("prev.card_width_desc"), SliderKind::PreviewCardSize, cfg, bat, sliders);
-    group_slider_row(&mut g2, p, y, "prev.max_cards", p.lang.t("prev.max_cards"), p.lang.t("prev.max_cards_desc"), SliderKind::PreviewMaxVisible, cfg, bat, sliders);
-    group_slider_row(&mut g2, p, y, "prev.hide_delay", p.lang.t("prev.hide_delay"), p.lang.t("prev.hide_delay_desc"), SliderKind::PreviewHideDelay, cfg, bat, sliders);
+    group_slider_row(
+        &mut g2,
+        p,
+        y,
+        "prev.hover_delay",
+        p.lang.t("prev.hover_delay"),
+        p.lang.t("prev.hover_delay_desc"),
+        SliderKind::PreviewShowDelay,
+        cfg,
+        bat,
+        sliders,
+    );
+    group_slider_row(
+        &mut g2,
+        p,
+        y,
+        "prev.card_width",
+        p.lang.t("prev.card_width"),
+        p.lang.t("prev.card_width_desc"),
+        SliderKind::PreviewCardSize,
+        cfg,
+        bat,
+        sliders,
+    );
+    group_slider_row(
+        &mut g2,
+        p,
+        y,
+        "prev.max_cards",
+        p.lang.t("prev.max_cards"),
+        p.lang.t("prev.max_cards_desc"),
+        SliderKind::PreviewMaxVisible,
+        cfg,
+        bat,
+        sliders,
+    );
+    group_slider_row(
+        &mut g2,
+        p,
+        y,
+        "prev.hide_delay",
+        p.lang.t("prev.hide_delay"),
+        p.lang.t("prev.hide_delay_desc"),
+        SliderKind::PreviewHideDelay,
+        cfg,
+        bat,
+        sliders,
+    );
     g2.end(p, y);
 }
 
@@ -1559,12 +1827,11 @@ fn render_topbar(
                 TopBarZone::Center => TextAlign::Center,
                 TopBarZone::Right => TextAlign::Trailing,
             };
-            let is_drop_zone = p
-                .st
-                .dragging_preview_module
-                .as_ref()
-                .map(|d| d.active && d.target_zone == *zone)
-                .unwrap_or(false);
+            let is_drop_zone =
+                p.st.dragging_preview_module
+                    .as_ref()
+                    .map(|d| d.active && d.target_zone == *zone)
+                    .unwrap_or(false);
             draw_text_line(
                 p.st,
                 p.lang.t(zone.i18n_key()),
@@ -1586,7 +1853,14 @@ fn render_topbar(
         }
 
         unsafe {
-            if let (Ok(bg_b), Ok(bd_b), Ok(chip_acc_b), Ok(chip_idle_b), Ok(accent_b), Ok(zone_hi_b)) = (
+            if let (
+                Ok(bg_b),
+                Ok(bd_b),
+                Ok(chip_acc_b),
+                Ok(chip_idle_b),
+                Ok(accent_b),
+                Ok(zone_hi_b),
+            ) = (
                 p.st.surface.get_or_create_brush(p.tokens.seg_track_bg),
                 p.st.surface.get_or_create_brush(p.tokens.border),
                 p.st.surface.get_or_create_brush(p.tokens.accent_soft),
@@ -1601,13 +1875,11 @@ fn render_topbar(
                     radiusY: p.tokens.radii.md,
                 };
                 p.st.surface.d2d_ctx.FillRoundedRectangle(&bar_rr, &bg_b);
-                p.st.surface.d2d_ctx.DrawRoundedRectangle(&bar_rr, &bd_b, 0.9, None);
+                p.st.surface
+                    .d2d_ctx
+                    .DrawRoundedRectangle(&bar_rr, &bd_b, 0.9, None);
 
-                let active_drag = p
-                    .st
-                    .dragging_preview_module
-                    .as_ref()
-                    .filter(|d| d.active);
+                let active_drag = p.st.dragging_preview_module.as_ref().filter(|d| d.active);
 
                 // Subtle zone dividers + drop-target zone glow
                 for (zi, (zone, zr)) in preview_zone_rects.iter().enumerate() {
@@ -1632,8 +1904,14 @@ fn render_topbar(
                     if zi > 0 {
                         let div_x = zr.left - z_gap * 0.5;
                         p.st.surface.d2d_ctx.DrawLine(
-                            D2D_POINT_2F { x: div_x, y: bar_r.top + 6.0 },
-                            D2D_POINT_2F { x: div_x, y: bar_r.bottom - 6.0 },
+                            D2D_POINT_2F {
+                                x: div_x,
+                                y: bar_r.top + 6.0,
+                            },
+                            D2D_POINT_2F {
+                                x: div_x,
+                                y: bar_r.bottom - 6.0,
+                            },
                             &bd_b,
                             0.9,
                             None,
@@ -1695,14 +1973,17 @@ fn render_topbar(
                             radiusY: 5.5,
                         };
                         if is_dragged {
-                            if let Ok(ghost_slot_b) = p
-                                .st
-                                .surface
-                                .get_or_create_brush(color_with_alpha(p.tokens.accent, 0.14))
+                            if let Ok(ghost_slot_b) =
+                                p.st.surface
+                                    .get_or_create_brush(color_with_alpha(p.tokens.accent, 0.14))
                             {
-                                p.st.surface.d2d_ctx.FillRoundedRectangle(&chip_rr, &ghost_slot_b);
+                                p.st.surface
+                                    .d2d_ctx
+                                    .FillRoundedRectangle(&chip_rr, &ghost_slot_b);
                             }
-                            p.st.surface.d2d_ctx.DrawRoundedRectangle(&chip_rr, &accent_b, 1.0, None);
+                            p.st.surface
+                                .d2d_ctx
+                                .DrawRoundedRectangle(&chip_rr, &accent_b, 1.0, None);
                         } else {
                             let fill_brush = if is_hovered {
                                 p.st.surface
@@ -1713,16 +1994,22 @@ fn render_topbar(
                             };
                             p.st.surface.d2d_ctx.FillRoundedRectangle(
                                 &chip_rr,
-                                fill_brush.as_ref().unwrap_or(if mode == ModuleVisibility::Show {
-                                    &chip_acc_b
-                                } else {
-                                    &chip_idle_b
-                                }),
+                                fill_brush
+                                    .as_ref()
+                                    .unwrap_or(if mode == ModuleVisibility::Show {
+                                        &chip_acc_b
+                                    } else {
+                                        &chip_idle_b
+                                    }),
                             );
                             if is_hovered {
-                                p.st.surface.d2d_ctx.DrawRoundedRectangle(&chip_rr, &accent_b, 0.9, None);
+                                p.st.surface
+                                    .d2d_ctx
+                                    .DrawRoundedRectangle(&chip_rr, &accent_b, 0.9, None);
                             } else if mode == ModuleVisibility::Contextual {
-                                p.st.surface.d2d_ctx.DrawRoundedRectangle(&chip_rr, &bd_b, 0.9, None);
+                                p.st.surface
+                                    .d2d_ctx
+                                    .DrawRoundedRectangle(&chip_rr, &bd_b, 0.9, None);
                             }
                             let lbl = module_preview_tag(id);
                             if id == TopBarModuleId::Clock {
@@ -1777,7 +2064,8 @@ fn render_topbar(
                     let gw = drag.chip_w.clamp(24.0, 56.0);
                     let gh = (bar_r.bottom - bar_r.top) - 10.0;
                     let gl = (drag.cur_x - drag.grab_offset_x).clamp(bar_r.left, bar_r.right - gw);
-                    let gt = (drag.cur_y - gh * 0.5).clamp(bar_r.top - 10.0, bar_r.bottom - gh + 10.0);
+                    let gt =
+                        (drag.cur_y - gh * 0.5).clamp(bar_r.top - 10.0, bar_r.bottom - gh + 10.0);
                     let ghost = D2D_RECT_F {
                         left: gl,
                         top: gt,
@@ -1811,7 +2099,9 @@ fn render_topbar(
                             radiusY: 6.0,
                         };
                         p.st.surface.d2d_ctx.FillRoundedRectangle(&g_rr, &gb);
-                        p.st.surface.d2d_ctx.DrawRoundedRectangle(&g_rr, &accent_b, 1.2, None);
+                        p.st.surface
+                            .d2d_ctx
+                            .DrawRoundedRectangle(&g_rr, &accent_b, 1.2, None);
                         draw_specular_rim(&p.st.surface, ghost, 6.0, p.tokens, 0.9);
                         draw_text_line(
                             p.st,
@@ -1866,11 +2156,10 @@ fn render_topbar(
         if p.is_visible(row) {
             module_row_rects.push((idx, row));
             let is_selected = p.st.selected_module_idx == Some(idx);
-            let is_dragging = p
-                .st
-                .dragging_module
-                .map(|(di, _)| di == idx)
-                .unwrap_or(false);
+            let is_dragging =
+                p.st.dragging_module
+                    .map(|(di, _)| di == idx)
+                    .unwrap_or(false);
             let hovered = p.is_hovered(row);
             mod_grp.draw_row_highlight(p, row, hovered, is_selected || is_dragging, false);
 
@@ -1987,7 +2276,9 @@ fn render_topbar(
                 p.tokens.border
             }) {
                 unsafe {
-                    p.st.surface.d2d_ctx.DrawRoundedRectangle(&z_rr, &zbd, 0.85, None);
+                    p.st.surface
+                        .d2d_ctx
+                        .DrawRoundedRectangle(&z_rr, &zbd, 0.85, None);
                 }
             }
             draw_text_line(
@@ -2061,9 +2352,21 @@ fn render_topbar(
                 }
             }
             let modes = [
-                (ModuleVisibility::Show, p.lang.t("topbar.mode_show"), 56.0_f32),
-                (ModuleVisibility::Contextual, p.lang.t("topbar.mode_contextual"), 66.0_f32),
-                (ModuleVisibility::Hidden, p.lang.t("topbar.mode_hidden"), 56.0_f32),
+                (
+                    ModuleVisibility::Show,
+                    p.lang.t("topbar.mode_show"),
+                    56.0_f32,
+                ),
+                (
+                    ModuleVisibility::Contextual,
+                    p.lang.t("topbar.mode_contextual"),
+                    66.0_f32,
+                ),
+                (
+                    ModuleVisibility::Hidden,
+                    p.lang.t("topbar.mode_hidden"),
+                    56.0_f32,
+                ),
             ];
             let mut mx = track_r.left + 2.0;
             let iter_modes: Vec<(ModuleVisibility, &str, f32)> = if p.rtl {
@@ -2084,11 +2387,9 @@ fn render_topbar(
                 // Semantic pill styling: Show = Accent, Contextual = Soft Accent, Hidden = Calm Neutral Gray!
                 let (fill_opt, border_opt, text_col) = if active {
                     match m {
-                        ModuleVisibility::Show => (
-                            Some(p.tokens.accent),
-                            None,
-                            p.tokens.accent_text,
-                        ),
+                        ModuleVisibility::Show => {
+                            (Some(p.tokens.accent), None, p.tokens.accent_text)
+                        }
                         ModuleVisibility::Contextual => (
                             Some(p.tokens.accent_soft),
                             Some(color_with_alpha(p.tokens.accent, 0.55)),
@@ -2121,7 +2422,9 @@ fn render_topbar(
                 if let Some(bc) = border_opt {
                     if let Ok(bb) = p.st.surface.get_or_create_brush(bc) {
                         unsafe {
-                            p.st.surface.d2d_ctx.DrawRoundedRectangle(&pill_rr, &bb, 0.9, None);
+                            p.st.surface
+                                .d2d_ctx
+                                .DrawRoundedRectangle(&pill_rr, &bb, 0.9, None);
                         }
                     }
                 }
@@ -2149,7 +2452,12 @@ fn render_topbar(
 
             for (btn_r, lbl, enabled, act) in [
                 (up_r, "↑", idx > 0, ControlAction::MoveTopBarModuleUp(idx)),
-                (dn_r, "↓", idx + 1 < total_mods, ControlAction::MoveTopBarModuleDown(idx)),
+                (
+                    dn_r,
+                    "↓",
+                    idx + 1 < total_mods,
+                    ControlAction::MoveTopBarModuleDown(idx),
+                ),
             ] {
                 let bhov = enabled && p.is_hovered(btn_r);
                 let fill_c = if bhov {
@@ -2208,8 +2516,14 @@ fn render_topbar(
                 if let Ok(acc_b) = p.st.surface.get_or_create_brush(p.tokens.accent) {
                     unsafe {
                         p.st.surface.d2d_ctx.DrawLine(
-                            D2D_POINT_2F { x: p.cx0 + 8.0, y: line_y },
-                            D2D_POINT_2F { x: p.cx1 - 8.0, y: line_y },
+                            D2D_POINT_2F {
+                                x: p.cx0 + 8.0,
+                                y: line_y,
+                            },
+                            D2D_POINT_2F {
+                                x: p.cx1 - 8.0,
+                                y: line_y,
+                            },
                             &acc_b,
                             2.0,
                             None,
@@ -2227,29 +2541,151 @@ fn render_topbar(
 
     section_heading(p, y, p.lang.t("tb_cfg.section"));
     let mut tb_grp = InsetGroup::begin(p, *y, th * 6.0 + sh);
-    group_toggle_row(&mut tb_grp, p, y, "topbar.enable", p.lang.t("tb_cfg.enable"), p.lang.t("tb_cfg.enable_desc"), cfg.topbar.enabled, ControlAction::ToggleTopBar, controls);
-    group_toggle_row(&mut tb_grp, p, y, "topbar.corner_strip", p.lang.t("tb_cfg.corner_strip"), p.lang.t("tb_cfg.corner_strip_desc"), cfg.topbar.show_desktop_strip, ControlAction::ToggleDesktopStrip, controls);
-    group_toggle_row(&mut tb_grp, p, y, "topbar.adaptive_color", p.lang.t("tb_cfg.adaptive_color"), p.lang.t("tb_cfg.adaptive_color_desc"), cfg.topbar.adaptive_color, ControlAction::ToggleAdaptiveBar, controls);
-    group_toggle_row(&mut tb_grp, p, y, "topbar.adaptive_solid", p.lang.t("tb_cfg.adaptive_solid"), p.lang.t("tb_cfg.adaptive_solid_desc"), cfg.topbar.adaptive_disable_glass, ControlAction::ToggleAdaptiveSolid, controls);
-    group_toggle_row(&mut tb_grp, p, y, "topbar.reserve_workarea", p.lang.t("tb_cfg.reserve_workarea"), p.lang.t("tb_cfg.reserve_workarea_desc"), cfg.topbar.reserve_work_area, ControlAction::ToggleReserveWorkArea, controls);
-    group_toggle_row(&mut tb_grp, p, y, "topbar.global_menu", p.lang.t("tb_cfg.global_menu"), p.lang.t("tb_cfg.global_menu_desc"), cfg.topbar.show_global_menu, ControlAction::ToggleGlobalMenu, controls);
-    group_slider_row(&mut tb_grp, p, y, "topbar.height", p.lang.t("tb_cfg.height"), p.lang.t("tb_cfg.height_desc"), SliderKind::TopBarHeight, cfg, bat, sliders);
+    group_toggle_row(
+        &mut tb_grp,
+        p,
+        y,
+        "topbar.enable",
+        p.lang.t("tb_cfg.enable"),
+        p.lang.t("tb_cfg.enable_desc"),
+        cfg.topbar.enabled,
+        ControlAction::ToggleTopBar,
+        controls,
+    );
+    group_toggle_row(
+        &mut tb_grp,
+        p,
+        y,
+        "topbar.corner_strip",
+        p.lang.t("tb_cfg.corner_strip"),
+        p.lang.t("tb_cfg.corner_strip_desc"),
+        cfg.topbar.show_desktop_strip,
+        ControlAction::ToggleDesktopStrip,
+        controls,
+    );
+    group_toggle_row(
+        &mut tb_grp,
+        p,
+        y,
+        "topbar.adaptive_color",
+        p.lang.t("tb_cfg.adaptive_color"),
+        p.lang.t("tb_cfg.adaptive_color_desc"),
+        cfg.topbar.adaptive_color,
+        ControlAction::ToggleAdaptiveBar,
+        controls,
+    );
+    group_toggle_row(
+        &mut tb_grp,
+        p,
+        y,
+        "topbar.adaptive_solid",
+        p.lang.t("tb_cfg.adaptive_solid"),
+        p.lang.t("tb_cfg.adaptive_solid_desc"),
+        cfg.topbar.adaptive_disable_glass,
+        ControlAction::ToggleAdaptiveSolid,
+        controls,
+    );
+    group_toggle_row(
+        &mut tb_grp,
+        p,
+        y,
+        "topbar.reserve_workarea",
+        p.lang.t("tb_cfg.reserve_workarea"),
+        p.lang.t("tb_cfg.reserve_workarea_desc"),
+        cfg.topbar.reserve_work_area,
+        ControlAction::ToggleReserveWorkArea,
+        controls,
+    );
+    group_toggle_row(
+        &mut tb_grp,
+        p,
+        y,
+        "topbar.global_menu",
+        p.lang.t("tb_cfg.global_menu"),
+        p.lang.t("tb_cfg.global_menu_desc"),
+        cfg.topbar.show_global_menu,
+        ControlAction::ToggleGlobalMenu,
+        controls,
+    );
+    group_slider_row(
+        &mut tb_grp,
+        p,
+        y,
+        "topbar.height",
+        p.lang.t("tb_cfg.height"),
+        p.lang.t("tb_cfg.height_desc"),
+        SliderKind::TopBarHeight,
+        cfg,
+        bat,
+        sliders,
+    );
     tb_grp.end(p, y);
 
     section_heading(p, y, p.lang.t("set.sec_clock_weather"));
     let cw_count = if cfg.topbar.weather.enabled { 6.0 } else { 5.0 };
     let mut cw_grp = InsetGroup::begin(p, *y, th * cw_count);
-    group_toggle_row(&mut cw_grp, p, y, "topbar.clock_centered", p.lang.t("tb_cfg.center_clock"), p.lang.t("tb_cfg.center_clock_desc"), cfg.topbar.clock_centered, ControlAction::ToggleClockCentered, controls);
-    group_toggle_row(&mut cw_grp, p, y, "topbar.clock_24h", p.lang.t("clock.24h"), p.lang.t("clock.24h_desc"), cfg.topbar.clock_24h, ControlAction::ToggleClock24h, controls);
-    group_toggle_row(&mut cw_grp, p, y, "topbar.clock_seconds", p.lang.t("clock.seconds"), p.lang.t("clock.seconds_desc"), cfg.topbar.clock_show_seconds, ControlAction::ToggleClockSeconds, controls);
-    group_toggle_row(&mut cw_grp, p, y, "topbar.clock_date", p.lang.t("clock.show_date"), p.lang.t("clock.show_date_desc"), cfg.topbar.clock_show_date, ControlAction::ToggleClockShowDate, controls);
+    group_toggle_row(
+        &mut cw_grp,
+        p,
+        y,
+        "topbar.clock_centered",
+        p.lang.t("tb_cfg.center_clock"),
+        p.lang.t("tb_cfg.center_clock_desc"),
+        cfg.topbar.clock_centered,
+        ControlAction::ToggleClockCentered,
+        controls,
+    );
+    group_toggle_row(
+        &mut cw_grp,
+        p,
+        y,
+        "topbar.clock_24h",
+        p.lang.t("clock.24h"),
+        p.lang.t("clock.24h_desc"),
+        cfg.topbar.clock_24h,
+        ControlAction::ToggleClock24h,
+        controls,
+    );
+    group_toggle_row(
+        &mut cw_grp,
+        p,
+        y,
+        "topbar.clock_seconds",
+        p.lang.t("clock.seconds"),
+        p.lang.t("clock.seconds_desc"),
+        cfg.topbar.clock_show_seconds,
+        ControlAction::ToggleClockSeconds,
+        controls,
+    );
+    group_toggle_row(
+        &mut cw_grp,
+        p,
+        y,
+        "topbar.clock_date",
+        p.lang.t("clock.show_date"),
+        p.lang.t("clock.show_date_desc"),
+        cfg.topbar.clock_show_date,
+        ControlAction::ToggleClockShowDate,
+        controls,
+    );
     let weather_title = p.lang.t("tb_cfg.weather_title");
-    let weather_desc = if cfg.topbar.weather.has_coords && !cfg.topbar.weather.city_name.is_empty() {
+    let weather_desc = if cfg.topbar.weather.has_coords && !cfg.topbar.weather.city_name.is_empty()
+    {
         p.lang.t("tb_cfg.weather_desc_city")
     } else {
         p.lang.t("tb_cfg.weather_desc_unset")
     };
-    group_toggle_row(&mut cw_grp, p, y, "topbar.weather_enabled", weather_title, weather_desc, cfg.topbar.weather.enabled, ControlAction::ToggleWeatherWidget, controls);
+    group_toggle_row(
+        &mut cw_grp,
+        p,
+        y,
+        "topbar.weather_enabled",
+        weather_title,
+        weather_desc,
+        cfg.topbar.weather.enabled,
+        ControlAction::ToggleWeatherWidget,
+        controls,
+    );
     if cfg.topbar.weather.enabled {
         group_toggle_row(
             &mut cw_grp,
@@ -2281,7 +2717,8 @@ fn render_topbar(
     for (idx, _) in monitors.iter().enumerate().take(4) {
         tb_mon_owned.push((
             format!("{} {}", p.lang.t("monitor.display_n"), idx + 1),
-            cfg.topbar.monitor_mode == TopBarMonitorMode::Specific && cfg.topbar.monitor_index == idx,
+            cfg.topbar.monitor_mode == TopBarMonitorMode::Specific
+                && cfg.topbar.monitor_index == idx,
             ControlAction::SetTopBarMonitor(TopBarMonitorMode::Specific, idx),
         ));
     }
@@ -2290,7 +2727,15 @@ fn render_topbar(
         .map(|(lbl, sel, act)| (lbl.as_str(), *sel, act.clone()))
         .collect();
     let mut mon_grp = InsetGroup::begin(p, *y, seg_inset_row_h(p.tokens));
-    group_segmented_row(&mut mon_grp, p, y, Some("topbar.monitor"), None, &tb_mon_opts, controls);
+    group_segmented_row(
+        &mut mon_grp,
+        p,
+        y,
+        Some("topbar.monitor"),
+        None,
+        &tb_mon_opts,
+        controls,
+    );
     mon_grp.end(p, y);
 }
 
@@ -2315,9 +2760,21 @@ fn render_appearance(
         Some("app.theme_mode"),
         None,
         &[
-            (p.lang.t("theme.system"), cur_mode == ThemeMode::System, ControlAction::SetThemeMode(ThemeMode::System)),
-            (p.lang.t("theme.dark"), cur_mode == ThemeMode::Dark, ControlAction::SetThemeMode(ThemeMode::Dark)),
-            (p.lang.t("theme.light"), cur_mode == ThemeMode::Light, ControlAction::SetThemeMode(ThemeMode::Light)),
+            (
+                p.lang.t("theme.system"),
+                cur_mode == ThemeMode::System,
+                ControlAction::SetThemeMode(ThemeMode::System),
+            ),
+            (
+                p.lang.t("theme.dark"),
+                cur_mode == ThemeMode::Dark,
+                ControlAction::SetThemeMode(ThemeMode::Dark),
+            ),
+            (
+                p.lang.t("theme.light"),
+                cur_mode == ThemeMode::Light,
+                ControlAction::SetThemeMode(ThemeMode::Light),
+            ),
         ],
         controls,
     );
@@ -2431,9 +2888,21 @@ fn render_appearance(
         Some("app.density"),
         Some(p.lang.t("app_cfg.density")),
         &[
-            (p.lang.t("app_cfg.compact"), p.st.config.theme.ui_density == UiDensity::Compact, ControlAction::SetUiDensity(UiDensity::Compact)),
-            (p.lang.t("app_cfg.comfortable"), p.st.config.theme.ui_density == UiDensity::Comfortable, ControlAction::SetUiDensity(UiDensity::Comfortable)),
-            (p.lang.t("app_cfg.spacious"), p.st.config.theme.ui_density == UiDensity::Spacious, ControlAction::SetUiDensity(UiDensity::Spacious)),
+            (
+                p.lang.t("app_cfg.compact"),
+                p.st.config.theme.ui_density == UiDensity::Compact,
+                ControlAction::SetUiDensity(UiDensity::Compact),
+            ),
+            (
+                p.lang.t("app_cfg.comfortable"),
+                p.st.config.theme.ui_density == UiDensity::Comfortable,
+                ControlAction::SetUiDensity(UiDensity::Comfortable),
+            ),
+            (
+                p.lang.t("app_cfg.spacious"),
+                p.st.config.theme.ui_density == UiDensity::Spacious,
+                ControlAction::SetUiDensity(UiDensity::Spacious),
+            ),
         ],
         controls,
     );
@@ -2445,10 +2914,53 @@ fn render_appearance(
     let th = toggle_row_h(p.tokens);
     let sh = slider_row_h(p.tokens);
     let mut g2 = InsetGroup::begin(p, *y, th + sh * 3.0);
-    group_toggle_row(&mut g2, p, y, "app.blur", p.lang.t("app_cfg.blur"), p.lang.t("app_cfg.blur_desc"), cfg.theme.blur_enabled, ControlAction::ToggleBlur, controls);
-    group_slider_row(&mut g2, p, y, "app.opacity", p.lang.t("app_cfg.opacity"), p.lang.t("app_cfg.opacity_desc"), SliderKind::GlassOpacity, cfg, bat, sliders);
-    group_slider_row(&mut g2, p, y, "app.corner_radius", p.lang.t("app_cfg.corner_radius"), p.lang.t("app_cfg.corner_radius_desc"), SliderKind::DockCornerRadius, cfg, bat, sliders);
-    group_slider_row(&mut g2, p, y, "app.text_scale", p.lang.t("app_cfg.text_scale"), p.lang.t("app_cfg.text_scale_desc"), SliderKind::TextScale, cfg, bat, sliders);
+    group_toggle_row(
+        &mut g2,
+        p,
+        y,
+        "app.blur",
+        p.lang.t("app_cfg.blur"),
+        p.lang.t("app_cfg.blur_desc"),
+        cfg.theme.blur_enabled,
+        ControlAction::ToggleBlur,
+        controls,
+    );
+    group_slider_row(
+        &mut g2,
+        p,
+        y,
+        "app.opacity",
+        p.lang.t("app_cfg.opacity"),
+        p.lang.t("app_cfg.opacity_desc"),
+        SliderKind::GlassOpacity,
+        cfg,
+        bat,
+        sliders,
+    );
+    group_slider_row(
+        &mut g2,
+        p,
+        y,
+        "app.corner_radius",
+        p.lang.t("app_cfg.corner_radius"),
+        p.lang.t("app_cfg.corner_radius_desc"),
+        SliderKind::DockCornerRadius,
+        cfg,
+        bat,
+        sliders,
+    );
+    group_slider_row(
+        &mut g2,
+        p,
+        y,
+        "app.text_scale",
+        p.lang.t("app_cfg.text_scale"),
+        p.lang.t("app_cfg.text_scale_desc"),
+        SliderKind::TextScale,
+        cfg,
+        bat,
+        sliders,
+    );
     g2.end(p, y);
 }
 
@@ -2467,10 +2979,51 @@ fn render_animations(
 
     section_heading(p, y, p.lang.t("set.sec_motion"));
     let mut grp = InsetGroup::begin(p, *y, th * 3.0 + sh);
-    group_toggle_row(&mut grp, p, y, "anim.enabled", p.lang.t("anim.enable"), p.lang.t("anim.enable_desc"), cfg.animations.enabled, ControlAction::ToggleAnimations, controls);
-    group_toggle_row(&mut grp, p, y, "anim.reduced_motion", p.lang.t("anim.reduced_motion"), p.lang.t("anim.reduced_motion_desc"), cfg.animations.reduced_motion, ControlAction::ToggleReducedMotion, controls);
-    group_toggle_row(&mut grp, p, y, "anim.respect_os", p.lang.t("anim.respect_os"), p.lang.t("anim.respect_os_desc"), cfg.animations.respect_os_reduced_motion, ControlAction::ToggleRespectOsMotion, controls);
-    group_slider_row(&mut grp, p, y, "anim.speed", p.lang.t("anim.speed"), p.lang.t("anim.speed_desc"), SliderKind::AnimIntensity, cfg, bat, sliders);
+    group_toggle_row(
+        &mut grp,
+        p,
+        y,
+        "anim.enabled",
+        p.lang.t("anim.enable"),
+        p.lang.t("anim.enable_desc"),
+        cfg.animations.enabled,
+        ControlAction::ToggleAnimations,
+        controls,
+    );
+    group_toggle_row(
+        &mut grp,
+        p,
+        y,
+        "anim.reduced_motion",
+        p.lang.t("anim.reduced_motion"),
+        p.lang.t("anim.reduced_motion_desc"),
+        cfg.animations.reduced_motion,
+        ControlAction::ToggleReducedMotion,
+        controls,
+    );
+    group_toggle_row(
+        &mut grp,
+        p,
+        y,
+        "anim.respect_os",
+        p.lang.t("anim.respect_os"),
+        p.lang.t("anim.respect_os_desc"),
+        cfg.animations.respect_os_reduced_motion,
+        ControlAction::ToggleRespectOsMotion,
+        controls,
+    );
+    group_slider_row(
+        &mut grp,
+        p,
+        y,
+        "anim.speed",
+        p.lang.t("anim.speed"),
+        p.lang.t("anim.speed_desc"),
+        SliderKind::AnimIntensity,
+        cfg,
+        bat,
+        sliders,
+    );
     grp.end(p, y);
 }
 
@@ -2497,13 +3050,34 @@ fn render_performance(
         Some("perf.profile"),
         None,
         &[
-            (p.lang.t("perf.low"), prof == PerformanceProfile::LowResource, ControlAction::SetPerfProfile(PerformanceProfile::LowResource)),
-            (p.lang.t("perf.balanced"), prof == PerformanceProfile::Balanced, ControlAction::SetPerfProfile(PerformanceProfile::Balanced)),
-            (p.lang.t("perf.high"), prof == PerformanceProfile::HighQuality, ControlAction::SetPerfProfile(PerformanceProfile::HighQuality)),
+            (
+                p.lang.t("perf.low"),
+                prof == PerformanceProfile::LowResource,
+                ControlAction::SetPerfProfile(PerformanceProfile::LowResource),
+            ),
+            (
+                p.lang.t("perf.balanced"),
+                prof == PerformanceProfile::Balanced,
+                ControlAction::SetPerfProfile(PerformanceProfile::Balanced),
+            ),
+            (
+                p.lang.t("perf.high"),
+                prof == PerformanceProfile::HighQuality,
+                ControlAction::SetPerfProfile(PerformanceProfile::HighQuality),
+            ),
         ],
         controls,
     );
-    group_info_row(&mut g1, p, y, None, p.lang.t("perf.behavior"), prof_summary, true, false);
+    group_info_row(
+        &mut g1,
+        p,
+        y,
+        None,
+        p.lang.t("perf.behavior"),
+        prof_summary,
+        true,
+        false,
+    );
     g1.end(p, y);
 
     section_heading(p, y, p.lang.t("set.sec_hardware"));
@@ -2520,12 +3094,47 @@ fn render_performance(
         "GPU: {} ({} MB VRAM){}",
         hw.gpu_name,
         hw.gpu_vram_mb,
-        if hw.is_software_warp_only { " • WARP" } else { "" }
+        if hw.is_software_warp_only {
+            " • WARP"
+        } else {
+            ""
+        }
     );
     let mut g2 = InsetGroup::begin(p, *y, th * 2.0 + sh + info_row_h(p.tokens));
-    group_toggle_row(&mut g2, p, y, "perf.gpu", p.lang.t("perf.gpu_title"), p.lang.t("perf.gpu_desc"), cfg.performance.hardware_acceleration, ControlAction::ToggleHardwareAccel, controls);
-    group_toggle_row(&mut g2, p, y, "perf.pause_hidden", p.lang.t("perf.pause_hidden"), p.lang.t("perf.pause_hidden_desc"), cfg.performance.pause_hidden_rendering, ControlAction::TogglePauseHidden, controls);
-    group_slider_row(&mut g2, p, y, "perf.cache_limit", p.lang.t("perf.cache_limit"), p.lang.t("perf.cache_limit_desc"), SliderKind::CacheLimitMb, cfg, bat, sliders);
+    group_toggle_row(
+        &mut g2,
+        p,
+        y,
+        "perf.gpu",
+        p.lang.t("perf.gpu_title"),
+        p.lang.t("perf.gpu_desc"),
+        cfg.performance.hardware_acceleration,
+        ControlAction::ToggleHardwareAccel,
+        controls,
+    );
+    group_toggle_row(
+        &mut g2,
+        p,
+        y,
+        "perf.pause_hidden",
+        p.lang.t("perf.pause_hidden"),
+        p.lang.t("perf.pause_hidden_desc"),
+        cfg.performance.pause_hidden_rendering,
+        ControlAction::TogglePauseHidden,
+        controls,
+    );
+    group_slider_row(
+        &mut g2,
+        p,
+        y,
+        "perf.cache_limit",
+        p.lang.t("perf.cache_limit"),
+        p.lang.t("perf.cache_limit_desc"),
+        SliderKind::CacheLimitMb,
+        cfg,
+        bat,
+        sliders,
+    );
     group_info_row(&mut g2, p, y, None, &hw_line1, &hw_line2, false, true);
     g2.end(p, y);
 }
@@ -2557,7 +3166,16 @@ fn render_battery(
 
     section_heading(p, y, p.lang.t("set.sec_power_mode"));
     let mut g1 = InsetGroup::begin(p, *y, info_row_h(p.tokens) + seg_inset_row_h(p.tokens));
-    group_info_row(&mut g1, p, y, Some("bat.power_mode"), &status_title, sub_str, false, false);
+    group_info_row(
+        &mut g1,
+        p,
+        y,
+        Some("bat.power_mode"),
+        &status_title,
+        sub_str,
+        false,
+        false,
+    );
     group_segmented_row(
         &mut g1,
         p,
@@ -2565,9 +3183,21 @@ fn render_battery(
         Some("bat.power_mode_seg"),
         None,
         &[
-            (p.lang.t("bat.power_saver"), bat.power_mode == PowerMode::PowerSaver, ControlAction::SetPowerMode(PowerMode::PowerSaver)),
-            (p.lang.t("perf.balanced"), bat.power_mode == PowerMode::Balanced, ControlAction::SetPowerMode(PowerMode::Balanced)),
-            (p.lang.t("tab.performance"), bat.power_mode == PowerMode::HighPerformance, ControlAction::SetPowerMode(PowerMode::HighPerformance)),
+            (
+                p.lang.t("bat.power_saver"),
+                bat.power_mode == PowerMode::PowerSaver,
+                ControlAction::SetPowerMode(PowerMode::PowerSaver),
+            ),
+            (
+                p.lang.t("perf.balanced"),
+                bat.power_mode == PowerMode::Balanced,
+                ControlAction::SetPowerMode(PowerMode::Balanced),
+            ),
+            (
+                p.lang.t("tab.performance"),
+                bat.power_mode == PowerMode::HighPerformance,
+                ControlAction::SetPowerMode(PowerMode::HighPerformance),
+            ),
         ],
         controls,
     );
@@ -2577,27 +3207,119 @@ fn render_battery(
     let cfg = &p.st.config;
     let sh = slider_row_h(p.tokens);
     let mut g2 = InsetGroup::begin(p, *y, sh * 4.0);
-    group_slider_row(&mut g2, p, y, "bat.screen_off", p.lang.t("bat.screen_off"), p.lang.t("bat.screen_off_desc"), SliderKind::BatteryScreenTimeout, cfg, bat, sliders);
-    group_slider_row(&mut g2, p, y, "bat.sleep", p.lang.t("bat.sleep"), p.lang.t("bat.sleep_desc"), SliderKind::BatterySleepTimeout, cfg, bat, sliders);
-    group_slider_row(&mut g2, p, y, "bat.saver_threshold", p.lang.t("bat.saver_threshold"), p.lang.t("bat.saver_threshold_desc"), SliderKind::BatterySaverThreshold, cfg, bat, sliders);
-    group_slider_row(&mut g2, p, y, "bat.low_alert", p.lang.t("bat.low_alert"), p.lang.t("bat.low_alert_desc"), SliderKind::LowBatteryAlertPct, cfg, bat, sliders);
+    group_slider_row(
+        &mut g2,
+        p,
+        y,
+        "bat.screen_off",
+        p.lang.t("bat.screen_off"),
+        p.lang.t("bat.screen_off_desc"),
+        SliderKind::BatteryScreenTimeout,
+        cfg,
+        bat,
+        sliders,
+    );
+    group_slider_row(
+        &mut g2,
+        p,
+        y,
+        "bat.sleep",
+        p.lang.t("bat.sleep"),
+        p.lang.t("bat.sleep_desc"),
+        SliderKind::BatterySleepTimeout,
+        cfg,
+        bat,
+        sliders,
+    );
+    group_slider_row(
+        &mut g2,
+        p,
+        y,
+        "bat.saver_threshold",
+        p.lang.t("bat.saver_threshold"),
+        p.lang.t("bat.saver_threshold_desc"),
+        SliderKind::BatterySaverThreshold,
+        cfg,
+        bat,
+        sliders,
+    );
+    group_slider_row(
+        &mut g2,
+        p,
+        y,
+        "bat.low_alert",
+        p.lang.t("bat.low_alert"),
+        p.lang.t("bat.low_alert_desc"),
+        SliderKind::LowBatteryAlertPct,
+        cfg,
+        bat,
+        sliders,
+    );
     g2.end(p, y);
 
     section_heading(p, y, p.lang.t("set.sec_battery_bar"));
     let th = toggle_row_h(p.tokens);
     let mut g3 = InsetGroup::begin(p, *y, th * 4.0);
-    group_toggle_row(&mut g3, p, y, "bat.show_topbar", p.lang.t("bat.show_topbar"), p.lang.t("bat.show_topbar_desc"), cfg.topbar.show_battery, ControlAction::ToggleShowBattery, controls);
-    group_toggle_row(&mut g3, p, y, "bat.show_pct", p.lang.t("bat.show_pct"), p.lang.t("bat.show_pct_desc"), cfg.battery.show_percentage, ControlAction::ToggleBatPercentage, controls);
-    group_toggle_row(&mut g3, p, y, "bat.colorize", p.lang.t("bat.colorize"), p.lang.t("bat.colorize_desc"), cfg.battery.colorize_icon, ControlAction::ToggleBatColorize, controls);
-    group_toggle_row(&mut g3, p, y, "bat.reduce_blur", p.lang.t("bat.reduce_blur"), p.lang.t("bat.reduce_blur_desc"), cfg.battery.reduce_effects_on_battery_saver, ControlAction::ToggleBatReduceEffects, controls);
+    group_toggle_row(
+        &mut g3,
+        p,
+        y,
+        "bat.show_topbar",
+        p.lang.t("bat.show_topbar"),
+        p.lang.t("bat.show_topbar_desc"),
+        cfg.topbar.show_battery,
+        ControlAction::ToggleShowBattery,
+        controls,
+    );
+    group_toggle_row(
+        &mut g3,
+        p,
+        y,
+        "bat.show_pct",
+        p.lang.t("bat.show_pct"),
+        p.lang.t("bat.show_pct_desc"),
+        cfg.battery.show_percentage,
+        ControlAction::ToggleBatPercentage,
+        controls,
+    );
+    group_toggle_row(
+        &mut g3,
+        p,
+        y,
+        "bat.colorize",
+        p.lang.t("bat.colorize"),
+        p.lang.t("bat.colorize_desc"),
+        cfg.battery.colorize_icon,
+        ControlAction::ToggleBatColorize,
+        controls,
+    );
+    group_toggle_row(
+        &mut g3,
+        p,
+        y,
+        "bat.reduce_blur",
+        p.lang.t("bat.reduce_blur"),
+        p.lang.t("bat.reduce_blur_desc"),
+        cfg.battery.reduce_effects_on_battery_saver,
+        ControlAction::ToggleBatReduceEffects,
+        controls,
+    );
     g3.end(p, y);
 
     button_row(
         p,
         y,
         &[
-            (p.lang.t("bat.health_report"), ControlAction::GenerateBatteryReport, ButtonVariant::Secondary),
-            (p.lang.t("bat.win_power"), ControlAction::OpenWinPowerSettings, ButtonVariant::Secondary),
+            (
+                p.lang.t("bat.health_report"),
+                ControlAction::GenerateBatteryReport,
+                ButtonVariant::Secondary,
+            ),
+            (
+                p.lang.t("bat.win_power"),
+                ControlAction::OpenWinPowerSettings,
+                ButtonVariant::Secondary,
+            ),
         ],
         controls,
     );
@@ -2610,16 +3332,116 @@ fn render_powertools(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f3
     let th = toggle_row_h(p.tokens);
     section_heading(p, y, p.lang.t("set.sec_utilities"));
     let mut grp = InsetGroup::begin(p, *y, th * 10.0);
-    group_toggle_row(&mut grp, p, y, "pt.always_on_top", p.lang.t("pt_cfg.aot_title"), p.lang.t("pt_cfg.aot_desc"), pt.always_on_top, ControlAction::TogglePtAlwaysOnTop, controls);
-    group_toggle_row(&mut grp, p, y, "pt.awake", p.lang.t("pt_cfg.awake_title"), p.lang.t("pt_cfg.awake_desc"), pt.awake, ControlAction::TogglePtAwake, controls);
-    group_toggle_row(&mut grp, p, y, "pt.color_picker", p.lang.t("pt_cfg.color_picker_title"), p.lang.t("pt_cfg.color_picker_desc"), pt.color_picker, ControlAction::TogglePtColorPicker, controls);
-    group_toggle_row(&mut grp, p, y, "pt.window_hopper", p.lang.t("pt_cfg.hopper_title"), p.lang.t("pt_cfg.hopper_desc"), pt.window_hopper, ControlAction::TogglePtWindowHopper, controls);
-    group_toggle_row(&mut grp, p, y, "pt.plain_paste", p.lang.t("pt_cfg.plain_paste_title"), p.lang.t("pt_cfg.plain_paste_desc"), pt.plain_text_paste, ControlAction::TogglePtPlainPaste, controls);
-    group_toggle_row(&mut grp, p, y, "pt.light_switch", p.lang.t("pt_cfg.light_switch_title"), p.lang.t("pt_cfg.light_switch_desc"), pt.light_switch, ControlAction::TogglePtLightSwitch, controls);
-    group_toggle_row(&mut grp, p, y, "pt.screen_ruler", p.lang.t("pt_cfg.ruler_title"), p.lang.t("pt_cfg.ruler_desc"), pt.screen_ruler, ControlAction::TogglePtScreenRuler, controls);
-    group_toggle_row(&mut grp, p, y, "pt.fancy_zones", p.lang.t("pt_cfg.fancy_zones_title"), p.lang.t("pt_cfg.fancy_zones_desc"), pt.fancy_zones, ControlAction::TogglePtFancyZones, controls);
-    group_toggle_row(&mut grp, p, y, "pt.power_display", p.lang.t("pt_cfg.ddc_title"), p.lang.t("pt_cfg.ddc_desc"), pt.power_display, ControlAction::TogglePtPowerDisplay, controls);
-    group_toggle_row(&mut grp, p, y, "pt.grab_move", p.lang.t("pt_cfg.alt_drag_title"), p.lang.t("pt_cfg.alt_drag_desc"), pt.grab_and_move, ControlAction::TogglePtGrabMove, controls);
+    group_toggle_row(
+        &mut grp,
+        p,
+        y,
+        "pt.always_on_top",
+        p.lang.t("pt_cfg.aot_title"),
+        p.lang.t("pt_cfg.aot_desc"),
+        pt.always_on_top,
+        ControlAction::TogglePtAlwaysOnTop,
+        controls,
+    );
+    group_toggle_row(
+        &mut grp,
+        p,
+        y,
+        "pt.awake",
+        p.lang.t("pt_cfg.awake_title"),
+        p.lang.t("pt_cfg.awake_desc"),
+        pt.awake,
+        ControlAction::TogglePtAwake,
+        controls,
+    );
+    group_toggle_row(
+        &mut grp,
+        p,
+        y,
+        "pt.color_picker",
+        p.lang.t("pt_cfg.color_picker_title"),
+        p.lang.t("pt_cfg.color_picker_desc"),
+        pt.color_picker,
+        ControlAction::TogglePtColorPicker,
+        controls,
+    );
+    group_toggle_row(
+        &mut grp,
+        p,
+        y,
+        "pt.window_hopper",
+        p.lang.t("pt_cfg.hopper_title"),
+        p.lang.t("pt_cfg.hopper_desc"),
+        pt.window_hopper,
+        ControlAction::TogglePtWindowHopper,
+        controls,
+    );
+    group_toggle_row(
+        &mut grp,
+        p,
+        y,
+        "pt.plain_paste",
+        p.lang.t("pt_cfg.plain_paste_title"),
+        p.lang.t("pt_cfg.plain_paste_desc"),
+        pt.plain_text_paste,
+        ControlAction::TogglePtPlainPaste,
+        controls,
+    );
+    group_toggle_row(
+        &mut grp,
+        p,
+        y,
+        "pt.light_switch",
+        p.lang.t("pt_cfg.light_switch_title"),
+        p.lang.t("pt_cfg.light_switch_desc"),
+        pt.light_switch,
+        ControlAction::TogglePtLightSwitch,
+        controls,
+    );
+    group_toggle_row(
+        &mut grp,
+        p,
+        y,
+        "pt.screen_ruler",
+        p.lang.t("pt_cfg.ruler_title"),
+        p.lang.t("pt_cfg.ruler_desc"),
+        pt.screen_ruler,
+        ControlAction::TogglePtScreenRuler,
+        controls,
+    );
+    group_toggle_row(
+        &mut grp,
+        p,
+        y,
+        "pt.fancy_zones",
+        p.lang.t("pt_cfg.fancy_zones_title"),
+        p.lang.t("pt_cfg.fancy_zones_desc"),
+        pt.fancy_zones,
+        ControlAction::TogglePtFancyZones,
+        controls,
+    );
+    group_toggle_row(
+        &mut grp,
+        p,
+        y,
+        "pt.power_display",
+        p.lang.t("pt_cfg.ddc_title"),
+        p.lang.t("pt_cfg.ddc_desc"),
+        pt.power_display,
+        ControlAction::TogglePtPowerDisplay,
+        controls,
+    );
+    group_toggle_row(
+        &mut grp,
+        p,
+        y,
+        "pt.grab_move",
+        p.lang.t("pt_cfg.alt_drag_title"),
+        p.lang.t("pt_cfg.alt_drag_desc"),
+        pt.grab_and_move,
+        ControlAction::TogglePtGrabMove,
+        controls,
+    );
     grp.end(p, y);
 }
 
@@ -2631,11 +3453,61 @@ fn render_notifications_privacy(p: &mut PageCtx, controls: &mut Vec<HitControl>,
 
     section_heading(p, y, p.lang.t("cal.notifications_title"));
     let mut g1 = InsetGroup::begin(p, *y, th * 5.0);
-    group_toggle_row(&mut g1, p, y, "notif.enabled", p.lang.t("notif.enable"), p.lang.t("notif.enable_desc"), cfg.notifications.enabled, ControlAction::ToggleNotifications, controls);
-    group_toggle_row(&mut g1, p, y, "notif.updates", p.lang.t("notif.updates"), p.lang.t("notif.updates_desc"), cfg.notifications.update_notifications, ControlAction::ToggleUpdateNotifs, controls);
-    group_toggle_row(&mut g1, p, y, "notif.media", p.lang.t("notif.media"), p.lang.t("notif.media_desc"), cfg.notifications.media_toast, ControlAction::ToggleMediaToast, controls);
-    group_toggle_row(&mut g1, p, y, "notif.battery", p.lang.t("notif.battery"), p.lang.t("notif.battery_desc"), cfg.notifications.battery_alerts, ControlAction::ToggleBatteryAlerts, controls);
-    group_toggle_row(&mut g1, p, y, "notif.sounds", p.lang.t("notif.sounds"), p.lang.t("notif.sounds_desc"), cfg.notifications.sounds_enabled, ControlAction::ToggleSounds, controls);
+    group_toggle_row(
+        &mut g1,
+        p,
+        y,
+        "notif.enabled",
+        p.lang.t("notif.enable"),
+        p.lang.t("notif.enable_desc"),
+        cfg.notifications.enabled,
+        ControlAction::ToggleNotifications,
+        controls,
+    );
+    group_toggle_row(
+        &mut g1,
+        p,
+        y,
+        "notif.updates",
+        p.lang.t("notif.updates"),
+        p.lang.t("notif.updates_desc"),
+        cfg.notifications.update_notifications,
+        ControlAction::ToggleUpdateNotifs,
+        controls,
+    );
+    group_toggle_row(
+        &mut g1,
+        p,
+        y,
+        "notif.media",
+        p.lang.t("notif.media"),
+        p.lang.t("notif.media_desc"),
+        cfg.notifications.media_toast,
+        ControlAction::ToggleMediaToast,
+        controls,
+    );
+    group_toggle_row(
+        &mut g1,
+        p,
+        y,
+        "notif.battery",
+        p.lang.t("notif.battery"),
+        p.lang.t("notif.battery_desc"),
+        cfg.notifications.battery_alerts,
+        ControlAction::ToggleBatteryAlerts,
+        controls,
+    );
+    group_toggle_row(
+        &mut g1,
+        p,
+        y,
+        "notif.sounds",
+        p.lang.t("notif.sounds"),
+        p.lang.t("notif.sounds_desc"),
+        cfg.notifications.sounds_enabled,
+        ControlAction::ToggleSounds,
+        controls,
+    );
     g1.end(p, y);
 
     section_heading(p, y, p.lang.t("priv.section"));
@@ -2645,7 +3517,16 @@ fn render_notifications_privacy(p: &mut PageCtx, controls: &mut Vec<HitControl>,
         *y,
         info_row_h(p.tokens) + labeled_seg_row_h(p.tokens) + th,
     );
-    group_info_row(&mut g2, p, y, None, p.lang.t("priv.zero_telemetry"), p.lang.t("priv.zero_telemetry_desc"), true, false);
+    group_info_row(
+        &mut g2,
+        p,
+        y,
+        None,
+        p.lang.t("priv.zero_telemetry"),
+        p.lang.t("priv.zero_telemetry_desc"),
+        true,
+        false,
+    );
     group_segmented_row(
         &mut g2,
         p,
@@ -2653,15 +3534,45 @@ fn render_notifications_privacy(p: &mut PageCtx, controls: &mut Vec<HitControl>,
         Some("priv.log_level"),
         Some(p.lang.t("priv.log_level")),
         &[
-            (p.lang.t("log.off"), ll == LogLevel::Off, ControlAction::SetLogLevel(LogLevel::Off)),
-            (p.lang.t("log.error"), ll == LogLevel::Error, ControlAction::SetLogLevel(LogLevel::Error)),
-            (p.lang.t("log.warn"), ll == LogLevel::Warn, ControlAction::SetLogLevel(LogLevel::Warn)),
-            (p.lang.t("log.info"), ll == LogLevel::Info, ControlAction::SetLogLevel(LogLevel::Info)),
-            (p.lang.t("log.debug"), ll == LogLevel::Debug, ControlAction::SetLogLevel(LogLevel::Debug)),
+            (
+                p.lang.t("log.off"),
+                ll == LogLevel::Off,
+                ControlAction::SetLogLevel(LogLevel::Off),
+            ),
+            (
+                p.lang.t("log.error"),
+                ll == LogLevel::Error,
+                ControlAction::SetLogLevel(LogLevel::Error),
+            ),
+            (
+                p.lang.t("log.warn"),
+                ll == LogLevel::Warn,
+                ControlAction::SetLogLevel(LogLevel::Warn),
+            ),
+            (
+                p.lang.t("log.info"),
+                ll == LogLevel::Info,
+                ControlAction::SetLogLevel(LogLevel::Info),
+            ),
+            (
+                p.lang.t("log.debug"),
+                ll == LogLevel::Debug,
+                ControlAction::SetLogLevel(LogLevel::Debug),
+            ),
         ],
         controls,
     );
-    group_toggle_row(&mut g2, p, y, "priv.diag_mode", p.lang.t("priv.diag_mode"), p.lang.t("priv.diag_mode_desc"), cfg.privacy.diagnostic_mode, ControlAction::ToggleDiagnosticMode, controls);
+    group_toggle_row(
+        &mut g2,
+        p,
+        y,
+        "priv.diag_mode",
+        p.lang.t("priv.diag_mode"),
+        p.lang.t("priv.diag_mode_desc"),
+        cfg.privacy.diagnostic_mode,
+        ControlAction::ToggleDiagnosticMode,
+        controls,
+    );
     g2.end(p, y);
 
     let _ = p.note_setting_y("priv.export_diag", *y);
@@ -2690,8 +3601,16 @@ fn render_backup_restore(
         p,
         y,
         &[
-            (p.lang.t("backup.export_zip"), ControlAction::ExportBackupZip, ButtonVariant::Primary),
-            (p.lang.t("backup.import_zip"), ControlAction::ImportBackupFile, ButtonVariant::Secondary),
+            (
+                p.lang.t("backup.export_zip"),
+                ControlAction::ExportBackupZip,
+                ButtonVariant::Primary,
+            ),
+            (
+                p.lang.t("backup.import_zip"),
+                ControlAction::ImportBackupFile,
+                ButtonVariant::Secondary,
+            ),
         ],
         controls,
     );
@@ -2706,10 +3625,26 @@ fn render_backup_restore(
         Some("bak.scope"),
         None,
         &[
-            (p.lang.t("common.all"), rc == BackupCategory::All, ControlAction::SetRestoreCategory(BackupCategory::All)),
-            (p.lang.t("tab.appearance"), rc == BackupCategory::Appearance, ControlAction::SetRestoreCategory(BackupCategory::Appearance)),
-            (p.lang.t("set.dock_and_bar"), rc == BackupCategory::DockAndTopBar, ControlAction::SetRestoreCategory(BackupCategory::DockAndTopBar)),
-            (p.lang.t("bak.perf_tools"), rc == BackupCategory::PerformanceAndPowerTools, ControlAction::SetRestoreCategory(BackupCategory::PerformanceAndPowerTools)),
+            (
+                p.lang.t("common.all"),
+                rc == BackupCategory::All,
+                ControlAction::SetRestoreCategory(BackupCategory::All),
+            ),
+            (
+                p.lang.t("tab.appearance"),
+                rc == BackupCategory::Appearance,
+                ControlAction::SetRestoreCategory(BackupCategory::Appearance),
+            ),
+            (
+                p.lang.t("set.dock_and_bar"),
+                rc == BackupCategory::DockAndTopBar,
+                ControlAction::SetRestoreCategory(BackupCategory::DockAndTopBar),
+            ),
+            (
+                p.lang.t("bak.perf_tools"),
+                rc == BackupCategory::PerformanceAndPowerTools,
+                ControlAction::SetRestoreCategory(BackupCategory::PerformanceAndPowerTools),
+            ),
         ],
         controls,
     );
@@ -2719,8 +3654,29 @@ fn render_backup_restore(
     let cfg = &p.st.config;
     let bat = &p.st.battery;
     let mut g_bak = InsetGroup::begin(p, *y, toggle_row_h(p.tokens) + slider_row_h(p.tokens));
-    group_toggle_row(&mut g_bak, p, y, "bak.auto_update", p.lang.t("bak.auto_before_update"), p.lang.t("bak.auto_before_update_desc"), cfg.backup.auto_backup_before_update, ControlAction::ToggleAutoBackupBeforeUpdate, controls);
-    group_slider_row(&mut g_bak, p, y, "bak.retention", p.lang.t("bak.retention"), p.lang.t("bak.retention_desc"), SliderKind::BackupRetention, cfg, bat, sliders);
+    group_toggle_row(
+        &mut g_bak,
+        p,
+        y,
+        "bak.auto_update",
+        p.lang.t("bak.auto_before_update"),
+        p.lang.t("bak.auto_before_update_desc"),
+        cfg.backup.auto_backup_before_update,
+        ControlAction::ToggleAutoBackupBeforeUpdate,
+        controls,
+    );
+    group_slider_row(
+        &mut g_bak,
+        p,
+        y,
+        "bak.retention",
+        p.lang.t("bak.retention"),
+        p.lang.t("bak.retention_desc"),
+        SliderKind::BackupRetention,
+        cfg,
+        bat,
+        sliders,
+    );
     g_bak.end(p, y);
 
     let bdir = active_backups_dir(&p.st.config);
@@ -2729,8 +3685,16 @@ fn render_backup_restore(
         p,
         y,
         &[
-            (p.lang.t("bak.create_now"), ControlAction::CreateQuickBackup, ButtonVariant::Secondary),
-            (p.lang.t("bak.open_folder"), ControlAction::OpenBackupsDir, ButtonVariant::Secondary),
+            (
+                p.lang.t("bak.create_now"),
+                ControlAction::CreateQuickBackup,
+                ButtonVariant::Secondary,
+            ),
+            (
+                p.lang.t("bak.open_folder"),
+                ControlAction::OpenBackupsDir,
+                ButtonVariant::Secondary,
+            ),
         ],
         controls,
     );
@@ -2915,9 +3879,8 @@ fn render_backup_restore(
 // ── 12. System Footprint & Cleanup ───────────────────────────────────────────────────────────
 
 fn measure_badge_w(p: &PageCtx, text: &str) -> f32 {
-    let text_w = p
-        .st
-        .cached_font(
+    let text_w =
+        p.st.cached_font(
             p.tokens.typography.badge,
             FontWeight::SemiBold,
             TextAlign::Center,
@@ -3121,9 +4084,21 @@ fn render_footprint_cleanup(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: 
         p,
         y,
         &[
-            (p.lang.t("fp.clear_cache"), ControlAction::ClearCache, ButtonVariant::Secondary),
-            (p.lang.t("fp.clear_logs"), ControlAction::ClearLogs, ButtonVariant::Secondary),
-            (p.lang.t("fp.clear_updates"), ControlAction::ClearUpdates, ButtonVariant::Secondary),
+            (
+                p.lang.t("fp.clear_cache"),
+                ControlAction::ClearCache,
+                ButtonVariant::Secondary,
+            ),
+            (
+                p.lang.t("fp.clear_logs"),
+                ControlAction::ClearLogs,
+                ButtonVariant::Secondary,
+            ),
+            (
+                p.lang.t("fp.clear_updates"),
+                ControlAction::ClearUpdates,
+                ButtonVariant::Secondary,
+            ),
         ],
         controls,
     );
@@ -3187,8 +4162,9 @@ fn render_updates_about(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut
         UpdateUiStatus::Result(UpdateCheckResult::Disabled) => {
             p.lang.t("set.updates_disabled").to_string()
         }
-        UpdateUiStatus::Result(UpdateCheckResult::OfflineOrError(e))
-        | UpdateUiStatus::Error(e) => e.clone(),
+        UpdateUiStatus::Result(UpdateCheckResult::OfflineOrError(e)) | UpdateUiStatus::Error(e) => {
+            e.clone()
+        }
         UpdateUiStatus::Downloading { downloaded, total } => {
             if *total > 0 {
                 let pct = (*downloaded as f64 * 100.0 / *total as f64).min(100.0);
@@ -3203,17 +4179,20 @@ fn render_updates_about(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut
         }
         UpdateUiStatus::ReadyToInstall(staged) => {
             let sig_lbl = if staged.manifest_signature_verified {
-                "ECDSA P-256 OK"
+                "SHA-256 + ECDSA P-256 OK"
+            } else if staged.sha256_verified {
+                "SHA-256 OK"
             } else {
-                "SHA-256"
+                "—"
             };
-            format!(
-                "v{} ({} • {})",
-                staged.version,
-                if staged.sha256_verified { "OK" } else { "—" },
-                sig_lbl
-            )
+            format!("v{} ({sig_lbl})", staged.version)
         }
+    };
+
+    let verify_badge = if has_release_signing_public_key() {
+        p.lang.t("upd.verification_signed")
+    } else {
+        p.lang.t("upd.verification_sha256")
     };
 
     let sub_info = if let Some(rel) = &p.st.latest_release {
@@ -3224,22 +4203,36 @@ fn render_updates_about(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut
             .unwrap_or_else(|| "—".into());
         format!(
             "{}  •  {}  •  {}",
-            if rel.published_at.is_empty() { "—" } else { &rel.published_at },
+            if rel.published_at.is_empty() {
+                "—"
+            } else {
+                &rel.published_at
+            },
             size_mb,
-            rel.notes.lines().next().unwrap_or(GITHUB_RELEASES_URL)
+            verify_badge
         )
     } else {
         format!(
-            "{}: {:?}  •  HTTPS + SHA256SUMS",
+            "{}: {:?}  •  {}",
             p.lang.t("upd.channel"),
-            p.st.config.updates.channel
+            p.st.config.updates.channel,
+            verify_badge
         )
     };
 
     let ch = p.st.config.updates.channel;
     let upd_grp_h = info_row_h(p.tokens) + labeled_seg_row_h(p.tokens) + toggle_row_h(p.tokens);
     let mut upd_grp = InsetGroup::begin(p, *y, upd_grp_h);
-    group_info_row(&mut upd_grp, p, y, None, &status_title, &sub_info, true, false);
+    group_info_row(
+        &mut upd_grp,
+        p,
+        y,
+        None,
+        &status_title,
+        &sub_info,
+        true,
+        false,
+    );
     group_segmented_row(
         &mut upd_grp,
         p,
@@ -3247,8 +4240,16 @@ fn render_updates_about(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut
         Some("upd.channel"),
         Some(p.lang.t("upd.channel")),
         &[
-            (p.lang.t("set.stable_channel"), ch == UpdateChannel::Stable, ControlAction::SetUpdateChannel(UpdateChannel::Stable)),
-            (p.lang.t("set.beta_channel"), ch == UpdateChannel::Beta, ControlAction::SetUpdateChannel(UpdateChannel::Beta)),
+            (
+                p.lang.t("set.stable_channel"),
+                ch == UpdateChannel::Stable,
+                ControlAction::SetUpdateChannel(UpdateChannel::Stable),
+            ),
+            (
+                p.lang.t("set.beta_channel"),
+                ch == UpdateChannel::Beta,
+                ControlAction::SetUpdateChannel(UpdateChannel::Beta),
+            ),
         ],
         controls,
     );
@@ -3299,19 +4300,63 @@ fn render_updates_about(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut
         p,
         y,
         &[
-            (p.lang.t("updates.check_now"), ControlAction::CheckForUpdates, ButtonVariant::Primary),
-            (p.lang.t("upd.open_releases"), ControlAction::OpenGitHubReleases, ButtonVariant::Secondary),
+            (
+                p.lang.t("updates.check_now"),
+                ControlAction::CheckForUpdates,
+                ButtonVariant::Primary,
+            ),
+            (
+                p.lang.t("upd.open_releases"),
+                ControlAction::OpenGitHubReleases,
+                ButtonVariant::Secondary,
+            ),
+            (
+                p.lang.t("upd.changelog"),
+                ControlAction::OpenChangelog,
+                ButtonVariant::Secondary,
+            ),
         ],
         controls,
     );
 
-    if p.st.latest_release.is_some() {
+    if let Some(rel) = p.st.latest_release.clone() {
+        let preview_lines: Vec<&str> = rel
+            .notes
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .take(3)
+            .collect();
+        if !preview_lines.is_empty() {
+            let notes_title = format!("{} — v{}", p.lang.t("upd.release_notes"), rel.version);
+            let notes_preview = preview_lines.join("  •  ");
+            let mut notes_grp = InsetGroup::begin(p, *y, info_row_h(p.tokens));
+            group_info_row(
+                &mut notes_grp,
+                p,
+                y,
+                None,
+                &notes_title,
+                &notes_preview,
+                false,
+                false,
+            );
+            notes_grp.end(p, y);
+        }
         button_row(
             p,
             y,
             &[
-                (p.lang.t("updates.download_install"), ControlAction::DownloadAndStageUpdate, ButtonVariant::Primary),
-                (p.lang.t("upd.skip_version"), ControlAction::SkipLatestVersion, ButtonVariant::Secondary),
+                (
+                    p.lang.t("updates.download_install"),
+                    ControlAction::DownloadAndStageUpdate,
+                    ButtonVariant::Primary,
+                ),
+                (
+                    p.lang.t("upd.skip_version"),
+                    ControlAction::SkipLatestVersion,
+                    ButtonVariant::Secondary,
+                ),
             ],
             controls,
         );
@@ -3403,7 +4448,15 @@ fn render_updates_about(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut
                 } else {
                     StatusTone::Neutral
                 };
-                draw_mini_badge(&p.st.surface, badge_r, &h.status, tone, p.tokens, 1.0, p.rtl);
+                draw_mini_badge(
+                    &p.st.surface,
+                    badge_r,
+                    &h.status,
+                    tone,
+                    p.tokens,
+                    1.0,
+                    p.rtl,
+                );
                 draw_text_line(
                     p.st,
                     &h.notes,
@@ -3425,6 +4478,56 @@ fn render_updates_about(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut
         h_grp.end(p, y);
     }
 
+    section_heading(p, y, p.lang.t("upd.sec_community"));
+    let _ = p.note_setting_y("upd.report_bug", *y);
+    let mut comm_grp = InsetGroup::begin(p, *y, info_row_h(p.tokens));
+    group_info_row(
+        &mut comm_grp,
+        p,
+        y,
+        None,
+        p.lang.t("upd.report_bug"),
+        p.lang.t("upd.community_desc"),
+        false,
+        false,
+    );
+    comm_grp.end(p, y);
+    button_row(
+        p,
+        y,
+        &[
+            (
+                p.lang.t("upd.report_bug"),
+                ControlAction::ReportBug,
+                ButtonVariant::Primary,
+            ),
+            (
+                p.lang.t("spot.cmd_diagnostics"),
+                ControlAction::ExportDiagnostics,
+                ButtonVariant::Secondary,
+            ),
+        ],
+        controls,
+    );
+    let _ = p.note_setting_y("upd.feedback", *y);
+    button_row(
+        p,
+        y,
+        &[
+            (
+                p.lang.t("upd.request_feature"),
+                ControlAction::RequestFeature,
+                ButtonVariant::Secondary,
+            ),
+            (
+                p.lang.t("upd.discussions"),
+                ControlAction::OpenDiscussions,
+                ButtonVariant::Secondary,
+            ),
+        ],
+        controls,
+    );
+
     section_heading(p, y, p.lang.t("set.sec_about"));
     let mut abt_grp = InsetGroup::begin(p, *y, info_row_h(p.tokens));
     group_info_row(
@@ -3433,7 +4536,7 @@ fn render_updates_about(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut
         y,
         None,
         &format!("{APP_NAME} v{APP_VERSION}  •  MIT (2026 leqsiii)"),
-        &format!("{GITHUB_REPO_URL}  •  Windows x64 Native Shell"),
+        &format!("{GITHUB_REPO_URL}  •  {verify_badge}"),
         false,
         true,
     );

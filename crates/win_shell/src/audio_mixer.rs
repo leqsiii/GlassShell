@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
-use windows::core::{GUID, HRESULT, HSTRING, Interface, IUnknown, PCWSTR};
+use windows::core::{IUnknown, Interface, GUID, HRESULT, HSTRING, PCWSTR};
 use windows::Media::Audio::{
     SetDefaultSpatialAudioFormatStatus, SpatialAudioDeviceConfiguration, SpatialAudioFormatSubtype,
 };
@@ -341,15 +341,11 @@ pub fn set_default_audio_output_device(device_id: &str) -> bool {
 
     const CLSID_POLICY_CONFIG_CLIENT: GUID =
         GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
-    const IID_POLICY_CONFIG: GUID =
-        GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
+    const IID_POLICY_CONFIG: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
 
-    let wide: Vec<u16> = OsStr::new(device_id)
-        .encode_wide()
-        .chain(Some(0))
-        .collect();
+    let wide: Vec<u16> = OsStr::new(device_id).encode_wide().chain(Some(0)).collect();
 
-    let result = {
+    {
         unsafe {
             let Ok(unk): Result<IUnknown, _> =
                 CoCreateInstance(&CLSID_POLICY_CONFIG_CLIENT, None, CLSCTX_ALL)
@@ -385,8 +381,7 @@ pub fn set_default_audio_output_device(device_id: &str) -> bool {
             release(iface_ptr);
             ok
         }
-    };
-    result
+    }
 }
 
 /// Switches the active Windows default audio input (microphone) device across all roles.
@@ -400,7 +395,10 @@ fn canonical_media_source_aliases(raw: &str) -> &'static [&'static str] {
         &["msedge", "microsoft edge"]
     } else if l.contains("chrome") {
         &["chrome", "google chrome"]
-    } else if l.contains("firefox") || l.contains("308046b0af4a39cb") || l.contains("e7cf176e110c211b") {
+    } else if l.contains("firefox")
+        || l.contains("308046b0af4a39cb")
+        || l.contains("e7cf176e110c211b")
+    {
         &["firefox", "mozilla firefox"]
     } else if l.contains("brave") {
         &["brave"]
@@ -443,10 +441,7 @@ fn canonical_media_source_aliases(raw: &str) -> &'static [&'static str] {
 
 fn extract_source_stem(source_app: &str) -> String {
     let after_bang = source_app.rsplit('!').next().unwrap_or(source_app);
-    let base = after_bang
-        .rsplit(['\\', '/'])
-        .next()
-        .unwrap_or(after_bang);
+    let base = after_bang.rsplit(['\\', '/']).next().unwrap_or(after_bang);
     let before_pkg = base.split('_').next().unwrap_or(base);
     let trimmed = before_pkg
         .trim_end_matches(".exe")
@@ -499,25 +494,26 @@ pub fn find_audio_session_for_media_source<'a>(
         let name_l = sess.name.to_lowercase();
 
         let mut score = 0i32;
-        if !src_stem.is_empty() && (src_stem == key_stem || src_stem == exe_stem || src_stem == name_l) {
+        if !src_stem.is_empty()
+            && (src_stem == key_stem || src_stem == exe_stem || src_stem == name_l)
+        {
             score = 100;
         } else if aliases
             .iter()
             .any(|a| *a == key_stem || *a == exe_stem || *a == name_l)
         {
             score = 90;
-        } else if !src_stem.is_empty()
+        } else if (!src_stem.is_empty()
             && src_stem.len() >= 3
             && (key_stem.contains(&src_stem)
                 || exe_stem.contains(&src_stem)
                 || name_l.contains(&src_stem)
                 || (!key_stem.is_empty() && key_stem.len() >= 3 && src_lower.contains(&key_stem))
-                || (!exe_stem.is_empty() && exe_stem.len() >= 3 && src_lower.contains(&exe_stem)))
+                || (!exe_stem.is_empty() && exe_stem.len() >= 3 && src_lower.contains(&exe_stem))))
+            || aliases
+                .iter()
+                .any(|a| key_stem.contains(a) || exe_stem.contains(a) || name_l.contains(a))
         {
-            score = 60;
-        } else if aliases.iter().any(|a| {
-            key_stem.contains(a) || exe_stem.contains(a) || name_l.contains(a)
-        }) {
             score = 60;
         }
 
@@ -752,12 +748,13 @@ mod tests {
             pretty_app_audio_name(r"C:\Users\User\AppData\Local\Discord\app\Discord.exe", ""),
             "Discord"
         );
+        assert_eq!(pretty_app_audio_name(r"C:\Games\mygame.exe", ""), "Mygame");
         assert_eq!(
-            pretty_app_audio_name(r"C:\Games\mygame.exe", ""),
-            "Mygame"
-        );
-        assert_eq!(
-            session_group_key(false, r"C:\Program Files (x86)\Steam\bin\cef\steamwebhelper.exe", 42),
+            session_group_key(
+                false,
+                r"C:\Program Files (x86)\Steam\bin\cef\steamwebhelper.exe",
+                42
+            ),
             "exe:steam.exe"
         );
         assert_eq!(session_group_key(true, "", 0), "sys:sounds");
@@ -819,8 +816,11 @@ mod tests {
         ];
 
         assert_eq!(
-            find_audio_session_for_media_source("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", &sessions)
-                .map(|s| s.key.as_str()),
+            find_audio_session_for_media_source(
+                "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify",
+                &sessions
+            )
+            .map(|s| s.key.as_str()),
             Some("exe:spotify.exe")
         );
         assert_eq!(
@@ -828,7 +828,8 @@ mod tests {
             Some("exe:msedge.exe")
         );
         assert_eq!(
-            find_audio_session_for_media_source("308046B0AF4A39CB", &sessions).map(|s| s.key.as_str()),
+            find_audio_session_for_media_source("308046B0AF4A39CB", &sessions)
+                .map(|s| s.key.as_str()),
             Some("exe:firefox.exe")
         );
         assert_eq!(

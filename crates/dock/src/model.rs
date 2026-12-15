@@ -8,22 +8,12 @@ pub enum DockItemKind {
     StartMenu,
     Launchpad,
     Search,
-    Pinned {
-        path: String,
-        args: String,
-    },
-    RunningApp {
-        exe_path: String,
-    },
+    Pinned { path: String, args: String },
+    RunningApp { exe_path: String },
     Calendar,
-    MinimizedWindow {
-        hwnd: isize,
-        exe_path: String,
-    },
+    MinimizedWindow { hwnd: isize, exe_path: String },
     Separator,
-    UserSeparator {
-        pinned_idx: usize,
-    },
+    UserSeparator { pinned_idx: usize },
     RecycleBin,
 }
 
@@ -217,7 +207,11 @@ impl DockModel {
                 (s, b)
             } else {
                 let mut sz = Spring::new(
-                    if animate_new { base_size * 0.45 } else { base_size },
+                    if animate_new {
+                        base_size * 0.45
+                    } else {
+                        base_size
+                    },
                     SpringConfig::MACOS_MAGNIFY,
                 );
                 sz.set_target(base_size);
@@ -362,7 +356,10 @@ impl DockModel {
             let minimized_list: Vec<&WindowInfo> = if self.config.dock.show_minimized_windows {
                 let mut ordered: Vec<&WindowInfo> = Vec::new();
                 for old_h in &prev_min_order {
-                    if let Some(w) = live_windows.iter().find(|w| w.is_minimized && w.hwnd == *old_h) {
+                    if let Some(w) = live_windows
+                        .iter()
+                        .find(|w| w.is_minimized && w.hwnd == *old_h)
+                    {
                         ordered.push(w);
                     }
                 }
@@ -517,7 +514,7 @@ impl DockModel {
                     let moved = self.config.dock.pinned_apps.remove(existing_idx);
                     self.config.dock.pinned_apps.insert(clamped, moved);
                     #[cfg(not(test))]
-        let _ = self.config.save();
+                    let _ = self.config.save();
                     return Some(clamped);
                 }
             }
@@ -577,13 +574,12 @@ impl DockModel {
             return Some(i);
         }
         for (i, item) in self.items.iter().enumerate() {
-            if matches!(item.kind, DockItemKind::UserSeparator { .. }) {
-                if (x - item.layout_cx).abs() <= 10.0
-                    && y >= item.layout_bottom - self.config.dock.icon_size - 8.0
-                    && y <= item.layout_bottom + 10.0
-                {
-                    return Some(i);
-                }
+            if matches!(item.kind, DockItemKind::UserSeparator { .. })
+                && (x - item.layout_cx).abs() <= 10.0
+                && y >= item.layout_bottom - self.config.dock.icon_size - 8.0
+                && y <= item.layout_bottom + 10.0
+            {
+                return Some(i);
             }
         }
         None
@@ -600,17 +596,12 @@ impl DockModel {
             .collect();
         if pinned_items.is_empty() {
             // Place right after Start/Launchpad if no pinned apps exist
-            if let Some(last_sys) = self
-                .items
-                .iter()
-                .rev()
-                .find(|it| {
-                    matches!(
-                        it.kind,
-                        DockItemKind::StartMenu | DockItemKind::Launchpad | DockItemKind::Search
-                    )
-                })
-            {
+            if let Some(last_sys) = self.items.iter().rev().find(|it| {
+                matches!(
+                    it.kind,
+                    DockItemKind::StartMenu | DockItemKind::Launchpad | DockItemKind::Search
+                )
+            }) {
                 return Some(last_sys.layout_cx + last_sys.layout_size * 0.5 + spacing * 0.5);
             }
             return Some(x_dip);
@@ -786,7 +777,10 @@ impl DockModel {
             }
         }
 
-        let eff_dt = dt * anim_cfg.effective_intensity().min(motion.intensity.max(0.25));
+        let eff_dt = dt
+            * anim_cfg
+                .effective_intensity()
+                .min(motion.intensity.max(0.25));
         let mut animating = false;
         for item in &mut self.items {
             if !item.is_separator() {
@@ -904,7 +898,13 @@ impl DockModel {
         let content: f32 = self
             .items
             .iter()
-            .map(|it| if it.is_separator() { 14.0 } else { cfg.icon_size })
+            .map(|it| {
+                if it.is_separator() {
+                    14.0
+                } else {
+                    cfg.icon_size
+                }
+            })
             .sum::<f32>()
             + cfg.icon_spacing * (self.items.len().saturating_sub(1) as f32);
         (content + cfg.padding_x * 2.0).max(80.0)

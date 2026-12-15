@@ -1,5 +1,5 @@
-use crate::com_guard::ComApartmentGuard;
 use crate::appbar::restore_all_monitor_work_areas;
+use crate::com_guard::ComApartmentGuard;
 use crate::taskbar::force_restore_taskbar;
 use glass_core::AppConfig;
 use std::cell::RefCell;
@@ -18,9 +18,9 @@ use windows::Win32::Devices::Display::{
     DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_DEVICE_INFO_SET_ADVANCED_COLOR_STATE,
     DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO, DISPLAYCONFIG_MODE_INFO,
     DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE, DISPLAYCONFIG_PATH_INFO,
-    DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE, DISPLAYCONFIG_TOPOLOGY_CLONE, DISPLAYCONFIG_TOPOLOGY_EXTEND, DISPLAYCONFIG_TOPOLOGY_EXTERNAL,
-    DISPLAYCONFIG_TOPOLOGY_ID, DISPLAYCONFIG_TOPOLOGY_INTERNAL, QDC_DATABASE_CURRENT,
-    QDC_ONLY_ACTIVE_PATHS,
+    DISPLAYCONFIG_SET_ADVANCED_COLOR_STATE, DISPLAYCONFIG_TOPOLOGY_CLONE,
+    DISPLAYCONFIG_TOPOLOGY_EXTEND, DISPLAYCONFIG_TOPOLOGY_EXTERNAL, DISPLAYCONFIG_TOPOLOGY_ID,
+    DISPLAYCONFIG_TOPOLOGY_INTERNAL, QDC_DATABASE_CURRENT, QDC_ONLY_ACTIVE_PATHS,
 };
 use windows::Win32::Foundation::{
     FreeLibrary, GlobalFree, LocalFree, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS,
@@ -30,9 +30,9 @@ use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE,
 };
 use windows::Win32::Graphics::Gdi::{
-    ChangeDisplaySettingsExW, EnumDisplaySettingsW, MonitorFromPoint, CDS_UPDATEREGISTRY,
-    DEVMODEW, DISP_CHANGE_SUCCESSFUL, DM_BITSPERPEL, DM_DISPLAYFREQUENCY, DM_PELSHEIGHT,
-    DM_PELSWIDTH, ENUM_CURRENT_SETTINGS, ENUM_DISPLAY_SETTINGS_MODE, MONITOR_DEFAULTTOPRIMARY,
+    ChangeDisplaySettingsExW, EnumDisplaySettingsW, MonitorFromPoint, CDS_UPDATEREGISTRY, DEVMODEW,
+    DISP_CHANGE_SUCCESSFUL, DM_BITSPERPEL, DM_DISPLAYFREQUENCY, DM_PELSHEIGHT, DM_PELSWIDTH,
+    ENUM_CURRENT_SETTINGS, ENUM_DISPLAY_SETTINGS_MODE, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
@@ -55,32 +55,30 @@ use windows::Win32::System::Power::{
     SYSTEM_BATTERY_STATE, SYSTEM_POWER_STATUS,
 };
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW,
-    RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
-    KEY_WRITE, REG_BINARY, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
+    RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_BINARY,
+    REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
-use windows::Win32::System::Shutdown::{ExitWindowsEx, LockWorkStation, EWX_LOGOFF, SHUTDOWN_REASON};
+use windows::Win32::System::Shutdown::{
+    ExitWindowsEx, LockWorkStation, EWX_LOGOFF, SHUTDOWN_REASON,
+};
 use windows::Win32::System::SystemInformation::{
     ComputerNameDnsHostname, GetComputerNameExW, GetLocalTime, GetSystemDirectoryW,
     GetSystemFirmwareTable, GetWindowsDirectoryW, GlobalMemoryStatusEx, FIRMWARE_TABLE_PROVIDER,
     MEMORYSTATUSEX,
 };
-use windows::Win32::UI::Accessibility::{
-    HCF_HIGHCONTRASTON, HIGHCONTRASTW, HIGHCONTRASTW_FLAGS,
-};
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI};
-use windows::Win32::System::Threading::{
-    AttachThreadInput, GetCurrentThreadId, CREATE_NO_WINDOW,
-};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId, CREATE_NO_WINDOW};
+use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW, HIGHCONTRASTW_FLAGS};
 use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT,
     OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyboardLayout, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
     KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_CONTROL, VK_D, VK_ESCAPE, VK_LEFT, VK_LWIN,
-    VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_OEM_PERIOD, VK_P,
-    VK_N, VK_RETURN, VK_RIGHT, VK_S, VK_SHIFT, VK_SPACE,
+    VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_N, VK_OEM_PERIOD,
+    VK_P, VK_RETURN, VK_RIGHT, VK_S, VK_SHIFT, VK_SPACE,
 };
 use windows::Win32::UI::Shell::{
     FOLDERID_Recent, SHEmptyRecycleBinW, SHGetKnownFolderPath, ShellExecuteW, KF_FLAG_DEFAULT,
@@ -332,8 +330,9 @@ fn focus_target_root(target_hwnd: isize) {
                 0
             };
             let target_tid = GetWindowThreadProcessId(target, None);
-            let attach_fg =
-                fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+            let attach_fg = fg_tid != 0
+                && fg_tid != cur_tid
+                && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
             let attach_tgt = target_tid != 0
                 && target_tid != cur_tid
                 && target_tid != fg_tid
@@ -365,7 +364,11 @@ pub fn focus_and_send_shortcut(target_hwnd: isize, ctrl: bool, shift: bool, alt:
                 ki: KEYBDINPUT {
                     wVk: key,
                     wScan: scan,
-                    dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() },
+                    dwFlags: if up {
+                        KEYEVENTF_KEYUP
+                    } else {
+                        Default::default()
+                    },
                     ..Default::default()
                 },
             },
@@ -581,7 +584,9 @@ unsafe fn native_read_scheme_name(scheme: &GUID) -> String {
         {
             let usable = (size as usize).min(buf.len());
             let utf16: Vec<u16> = buf[..usable]
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|c| u16::from_le_bytes([c[0], c[1]]))
                 .take_while(|&ch| ch != 0)
                 .collect();
@@ -822,7 +827,9 @@ pub enum WinXAction {
 impl WinXAction {
     pub fn execute(self) {
         match self {
-            Self::ProgramsAndFeatures => shell_exec("open", &sys32_exe("control.exe"), "appwiz.cpl"),
+            Self::ProgramsAndFeatures => {
+                shell_exec("open", &sys32_exe("control.exe"), "appwiz.cpl")
+            }
             Self::MobilityCenter => shell_exec("open", &sys32_exe("mblctr.exe"), ""),
             Self::PowerOptions => shell_exec("open", &sys32_exe("control.exe"), "powercfg.cpl"),
             Self::EventViewer => shell_exec("open", &sys32_exe("mmc.exe"), "eventvwr.msc"),
@@ -917,7 +924,11 @@ pub fn open_snipping_tool() {
                 ki: KEYBDINPUT {
                     wVk: key,
                     wScan: scan,
-                    dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() },
+                    dwFlags: if up {
+                        KEYEVENTF_KEYUP
+                    } else {
+                        Default::default()
+                    },
                     ..Default::default()
                 },
             },
@@ -1021,10 +1032,9 @@ fn now_unix_secs() -> u64 {
 
 fn default_night_light_state_blob() -> Vec<u8> {
     let mut blob = vec![
-        0x43, 0x42, 0x01, 0x00, 0x0A, 0x02, 0x01, 0x00, 0x2A, 0x06,
-        0x80, 0x80, 0x80, 0x80, 0x06, 0x2A, 0x2B, 0x0E, 0x13,
-        0x43, 0x42, 0x01, 0x00, 0xD0, 0x0A, 0x02, 0xC6, 0x14, 0xB8, 0x9C, 0xD2, 0xDF, 0xD2, 0x8E,
-        0xFB, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x43, 0x42, 0x01, 0x00, 0x0A, 0x02, 0x01, 0x00, 0x2A, 0x06, 0x80, 0x80, 0x80, 0x80, 0x06,
+        0x2A, 0x2B, 0x0E, 0x13, 0x43, 0x42, 0x01, 0x00, 0xD0, 0x0A, 0x02, 0xC6, 0x14, 0xB8, 0x9C,
+        0xD2, 0xDF, 0xD2, 0x8E, 0xFB, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
     ];
     bump_cloudstore_timestamp(&mut blob);
     blob
@@ -1035,10 +1045,9 @@ fn default_night_light_settings_blob(kelvin: u32) -> Vec<u8> {
     let b0 = (((k & 0x3F) << 1) | 0x80) as u8;
     let b1 = ((k >> 6) & 0xFF) as u8;
     let mut blob = vec![
-        0x43, 0x42, 0x01, 0x00, 0x0A, 0x02, 0x01, 0x00, 0x2A, 0x06,
-        0x80, 0x80, 0x80, 0x80, 0x06, 0x2A, 0x2B, 0x0E, 0x1B,
-        0x43, 0x42, 0x01, 0x00, 0xCA, 0x14, 0x0E, 0x15, 0x00, 0xCA, 0x1E, 0x0E, 0x07, 0x00,
-        0xCF, 0x28, b0, b1, 0xCA, 0x32, 0x00, 0xCA, 0x3C, 0x00, 0x00, 0x00,
+        0x43, 0x42, 0x01, 0x00, 0x0A, 0x02, 0x01, 0x00, 0x2A, 0x06, 0x80, 0x80, 0x80, 0x80, 0x06,
+        0x2A, 0x2B, 0x0E, 0x1B, 0x43, 0x42, 0x01, 0x00, 0xCA, 0x14, 0x0E, 0x15, 0x00, 0xCA, 0x1E,
+        0x0E, 0x07, 0x00, 0xCF, 0x28, b0, b1, 0xCA, 0x32, 0x00, 0xCA, 0x3C, 0x00, 0x00, 0x00,
     ];
     bump_cloudstore_timestamp(&mut blob);
     blob
@@ -1591,8 +1600,13 @@ pub fn set_display_refresh_rate(hz: u32) -> bool {
         }
         dm.dmDisplayFrequency = hz;
         dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
-        ChangeDisplaySettingsExW(PCWSTR::null(), Some(&dm), HWND::default(), CDS_UPDATEREGISTRY, None)
-            == DISP_CHANGE_SUCCESSFUL
+        ChangeDisplaySettingsExW(
+            PCWSTR::null(),
+            Some(&dm),
+            HWND::default(),
+            CDS_UPDATEREGISTRY,
+            None,
+        ) == DISP_CHANGE_SUCCESSFUL
     }
 }
 
@@ -2177,7 +2191,8 @@ pub struct HardwareProfile {
 
 pub fn is_os_reduced_motion_enabled() -> bool {
     unsafe {
-        let mut anim_enabled: windows::Win32::Foundation::BOOL = windows::Win32::Foundation::BOOL(1);
+        let mut anim_enabled: windows::Win32::Foundation::BOOL =
+            windows::Win32::Foundation::BOOL(1);
         if SystemParametersInfoW(
             SPI_GETCLIENTAREAANIMATION,
             0,
@@ -2223,7 +2238,8 @@ pub fn set_windows_dark_theme_enabled(dark: bool) -> bool {
             return false;
         }
         let ok1 = RegSetValueExW(hkey, w!("AppsUseLightTheme"), 0, REG_DWORD, Some(&bytes)).is_ok();
-        let ok2 = RegSetValueExW(hkey, w!("SystemUsesLightTheme"), 0, REG_DWORD, Some(&bytes)).is_ok();
+        let ok2 =
+            RegSetValueExW(hkey, w!("SystemUsesLightTheme"), 0, REG_DWORD, Some(&bytes)).is_ok();
         let _ = RegCloseKey(hkey);
         if ok1 || ok2 {
             let area = w!("ImmersiveColorSet");
@@ -2308,8 +2324,32 @@ pub fn open_folder_in_explorer(path: &Path) {
     } else {
         path
     };
-    let s = target.to_string_lossy().to_string();
-    shell_exec("open", &win_root_exe("explorer.exe"), &format!("\"{s}\""));
+    let s = target
+        .to_string_lossy()
+        .replace('"', "")
+        .trim_end_matches('\\')
+        .to_string();
+    let arg = if s.ends_with(':') {
+        format!("\"{s}\\\"")
+    } else {
+        format!("\"{s}\"")
+    };
+    shell_exec("open", &win_root_exe("explorer.exe"), &arg);
+}
+
+/// Opens Windows Explorer with `path` selected (or its parent folder if `path` does not exist yet).
+pub fn reveal_file_in_explorer(path: &Path) {
+    if path.exists() {
+        let s = path
+            .to_string_lossy()
+            .replace('"', "")
+            .trim_end_matches('\\')
+            .to_string();
+        let arg = format!("/select,\"{s}\"");
+        shell_exec("open", &win_root_exe("explorer.exe"), &arg);
+    } else {
+        open_folder_in_explorer(path);
+    }
 }
 
 pub fn open_url_in_browser(url: &str) {
@@ -2448,7 +2488,11 @@ fn is_dir_link(meta: &fs::Metadata) -> bool {
     }
 }
 
-fn unlink_symlink_or_junction(path: &Path, meta: &fs::Metadata, failures: &mut Vec<String>) -> bool {
+fn unlink_symlink_or_junction(
+    path: &Path,
+    meta: &fs::Metadata,
+    failures: &mut Vec<String>,
+) -> bool {
     let res = if is_dir_link(meta) {
         fs::remove_dir(path)
     } else {
@@ -2462,11 +2506,7 @@ fn unlink_symlink_or_junction(path: &Path, meta: &fs::Metadata, failures: &mut V
     }
 }
 
-fn remove_dir_best_effort(
-    dir: &Path,
-    bytes_freed: &mut u64,
-    failures: &mut Vec<String>,
-) -> bool {
+fn remove_dir_best_effort(dir: &Path, bytes_freed: &mut u64, failures: &mut Vec<String>) -> bool {
     remove_dir_best_effort_inner(dir, bytes_freed, failures, 0)
 }
 
@@ -2477,7 +2517,10 @@ fn remove_dir_best_effort_inner(
     depth: usize,
 ) -> bool {
     if depth > MAX_CLEANUP_WALK_DEPTH {
-        failures.push(format!("{}: maximum directory depth exceeded", dir.display()));
+        failures.push(format!(
+            "{}: maximum directory depth exceeded",
+            dir.display()
+        ));
         return false;
     }
     let meta = match fs::symlink_metadata(dir) {
@@ -2566,7 +2609,10 @@ fn build_self_delete_command(exe: &Path, pid: u32) -> Command {
     cmd
 }
 
-pub fn perform_safe_cleanup(opts: &CleanupOptions, current_cfg: Option<&AppConfig>) -> CleanupReport {
+pub fn perform_safe_cleanup(
+    opts: &CleanupOptions,
+    current_cfg: Option<&AppConfig>,
+) -> CleanupReport {
     let paths = glass_core::paths::current_paths();
     perform_safe_cleanup_with_paths(opts, current_cfg, &paths, true)
 }
@@ -2601,9 +2647,13 @@ fn perform_safe_cleanup_internal(
     }
 
     if opts.remove_verified_registry {
-        let found_val = simulated_autostart_val
-            .map(|s| s.to_string())
-            .or_else(|| if apply_live_os_ops { read_run_autostart_value() } else { None });
+        let found_val = simulated_autostart_val.map(|s| s.to_string()).or_else(|| {
+            if apply_live_os_ops {
+                read_run_autostart_value()
+            } else {
+                None
+            }
+        });
 
         if let Some(val) = found_val {
             if is_owned_autostart_value(&val) {
@@ -2649,7 +2699,8 @@ fn perform_safe_cleanup_internal(
                 {
                     let _ = RegCloseKey(hkey);
                     if RegDeleteTreeW(HKEY_CURRENT_USER, APP_REG_SUBKEY).is_ok() {
-                        rep.registry_removed.push(r"HKCU\Software\GlassShell".into());
+                        rep.registry_removed
+                            .push(r"HKCU\Software\GlassShell".into());
                     }
                 }
             }
@@ -2701,7 +2752,8 @@ fn perform_safe_cleanup_internal(
         let mut freed_here = 0u64;
         if remove_dir_best_effort(&dir, &mut freed_here, &mut rep.failures) {
             rep.bytes_freed = rep.bytes_freed.saturating_add(freed_here);
-            rep.removed_items.push(format!("{label}: {}", dir.display()));
+            rep.removed_items
+                .push(format!("{label}: {}", dir.display()));
         } else {
             rep.bytes_freed = rep.bytes_freed.saturating_add(freed_here);
             if freed_here > 0 {
@@ -2712,8 +2764,10 @@ fn perform_safe_cleanup_internal(
     }
 
     if !opts.remove_config_and_data && paths.config_path().exists() {
-        rep.preserved_items
-            .push(format!("Config preserved: {}", paths.config_path().display()));
+        rep.preserved_items.push(format!(
+            "Config preserved: {}",
+            paths.config_path().display()
+        ));
     }
 
     if opts.delete_exe && apply_live_os_ops {
@@ -2766,9 +2820,10 @@ pub fn pick_export_zip_path(owner: HWND, default_name: &str) -> Option<PathBuf> 
 pub fn pick_import_backup_path(owner: HWND) -> Option<PathBuf> {
     unsafe {
         let mut buf = vec![0u16; 520];
-        let filter: Vec<u16> = "GlassShell Backup (*.zip;*.toml)\0*.zip;*.toml\0All Files (*.*)\0*.*\0\0"
-            .encode_utf16()
-            .collect();
+        let filter: Vec<u16> =
+            "GlassShell Backup (*.zip;*.toml)\0*.zip;*.toml\0All Files (*.*)\0*.*\0\0"
+                .encode_utf16()
+                .collect();
         let title = to_wide("Import GlassShell Backup");
 
         let mut ofn = OPENFILENAMEW {
@@ -2964,7 +3019,8 @@ pub fn evaluate_battery_recommendations(
     if details.power_mode == PowerMode::HighPerformance {
         recs.push(BatteryRecommendation::UseBalancedPowerMode);
     }
-    if details.present && (details.screen_timeout_dc_min == 0 || details.screen_timeout_dc_min > 5) {
+    if details.present && (details.screen_timeout_dc_min == 0 || details.screen_timeout_dc_min > 5)
+    {
         recs.push(BatteryRecommendation::ShortenScreenTimeout);
     }
     if details.present && (details.sleep_timeout_dc_min == 0 || details.sleep_timeout_dc_min > 10) {
@@ -3024,7 +3080,10 @@ pub fn parse_powercfg_dc_hex(output: &str) -> Option<u32> {
         let trimmed = line.trim();
         if let Some((_, rhs)) = trimmed.rsplit_once(':') {
             let token = rhs.trim();
-            if let Some(hex) = token.strip_prefix("0x").or_else(|| token.strip_prefix("0X")) {
+            if let Some(hex) = token
+                .strip_prefix("0x")
+                .or_else(|| token.strip_prefix("0X"))
+            {
                 if let Ok(val) = u32::from_str_radix(hex.trim(), 16) {
                     last_hex = Some(val);
                 }
@@ -3058,13 +3117,8 @@ fn write_native_dc_value(subgroup: &GUID, setting: &GUID, val: u32) -> bool {
         let Some(active) = native_active_power_scheme() else {
             return false;
         };
-        let rc = PowerWriteDCValueIndex(
-            HKEY::default(),
-            &active,
-            Some(subgroup),
-            Some(setting),
-            val,
-        );
+        let rc =
+            PowerWriteDCValueIndex(HKEY::default(), &active, Some(subgroup), Some(setting), val);
         if rc != ERROR_SUCCESS.0 {
             return false;
         }
@@ -3077,13 +3131,8 @@ fn write_native_ac_value(subgroup: &GUID, setting: &GUID, val: u32) -> bool {
         let Some(active) = native_active_power_scheme() else {
             return false;
         };
-        let rc = PowerWriteACValueIndex(
-            HKEY::default(),
-            &active,
-            Some(subgroup),
-            Some(setting),
-            val,
-        );
+        let rc =
+            PowerWriteACValueIndex(HKEY::default(), &active, Some(subgroup), Some(setting), val);
         if rc != ERROR_SUCCESS {
             return false;
         }
@@ -3106,7 +3155,11 @@ pub fn toggle_energy_saver(enable: bool) -> bool {
         SAVED_ES_THRESHOLD.load(Ordering::Relaxed).min(99)
     };
     let ok_dc = set_battery_saver_threshold(threshold);
-    let ok_ac = if write_native_ac_value(&GUID_SUB_ENERGYSAVER, &GUID_ESBATTTHRESHOLD, threshold as u32) {
+    let ok_ac = if write_native_ac_value(
+        &GUID_SUB_ENERGYSAVER,
+        &GUID_ESBATTTHRESHOLD,
+        threshold as u32,
+    ) {
         true
     } else {
         let val = threshold.to_string();
@@ -3147,9 +3200,7 @@ pub fn is_energy_saver_effective() -> bool {
 
 pub fn get_active_power_mode() -> PowerMode {
     unsafe {
-        if let Ok(lib) =
-            LoadLibraryExW(w!("powrprof.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
-        {
+        if let Ok(lib) = LoadLibraryExW(w!("powrprof.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) {
             type GetOverlayFn = unsafe extern "system" fn(*mut GUID) -> u32;
             let res = if let Some(proc) = GetProcAddress(lib, s!("PowerGetActualOverlayScheme")) {
                 let func: GetOverlayFn = std::mem::transmute(proc);
@@ -3199,9 +3250,7 @@ pub fn set_power_mode(mode: PowerMode) -> bool {
     };
 
     let overlay_ok = unsafe {
-        if let Ok(lib) =
-            LoadLibraryExW(w!("powrprof.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)
-        {
+        if let Ok(lib) = LoadLibraryExW(w!("powrprof.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) {
             type SetOverlayFn = unsafe extern "system" fn(*const GUID) -> u32;
             let ok = if let Some(proc) = GetProcAddress(lib, s!("PowerSetActiveOverlayScheme")) {
                 let func: SetOverlayFn = std::mem::transmute(proc);
@@ -3301,7 +3350,11 @@ pub fn get_battery_details() -> BatteryDetails {
     let mut status = SYSTEM_POWER_STATUS::default();
     let ok = unsafe { GetSystemPowerStatus(&mut status).is_ok() };
     let present = ok && status.BatteryFlag != 128 && status.BatteryLifePercent <= 100;
-    let percent = if present { status.BatteryLifePercent } else { 100 };
+    let percent = if present {
+        status.BatteryLifePercent
+    } else {
+        100
+    };
     let ac_online = ok && status.ACLineStatus == 1;
     let is_charging = ok && (status.ACLineStatus == 1 || (status.BatteryFlag & 8) != 0);
     let battery_saver = ok && (status.SystemStatusFlag & 1) != 0;
@@ -3339,7 +3392,11 @@ pub fn get_battery_details() -> BatteryDetails {
             if rate_signed != i32::MIN && rate_signed != 0 && rate_signed.abs() < 400_000 {
                 power_rate_mw = Some(rate_signed);
             }
-            if !ac_online && remaining_secs.is_none() && sbs.EstimatedTime > 0 && sbs.EstimatedTime < 200_000 {
+            if !ac_online
+                && remaining_secs.is_none()
+                && sbs.EstimatedTime > 0
+                && sbs.EstimatedTime < 200_000
+            {
                 remaining_secs = Some(sbs.EstimatedTime);
             }
             if is_charging {
@@ -3348,7 +3405,7 @@ pub fn get_battery_details() -> BatteryDetails {
                 {
                     if rate > 500 && max_c > rem_c {
                         let secs = (((max_c - rem_c) as f64 / rate as f64) * 3600.0).round() as u32;
-                        if secs >= 60 && secs < 86_400 {
+                        if (60..86_400).contains(&secs) {
                             time_to_full_secs = Some(secs);
                         }
                     }
@@ -3363,9 +3420,10 @@ pub fn get_battery_details() -> BatteryDetails {
     let sleep_timeout_dc_min = query_native_dc_value(&GUID_SUB_SLEEP, &GUID_STANDBYIDLE)
         .map(|s| s / 60)
         .unwrap_or(15);
-    let battery_saver_threshold = query_native_dc_value(&GUID_SUB_ENERGYSAVER, &GUID_ESBATTTHRESHOLD)
-        .map(|v| v.min(100) as u8)
-        .unwrap_or(20);
+    let battery_saver_threshold =
+        query_native_dc_value(&GUID_SUB_ENERGYSAVER, &GUID_ESBATTTHRESHOLD)
+            .map(|v| v.min(100) as u8)
+            .unwrap_or(20);
 
     BatteryDetails {
         present,
@@ -3673,16 +3731,46 @@ pub fn localized_month_name(month: u16, lang: glass_core::UiLang) -> &'static st
     let idx = (month as usize).saturating_sub(1).min(11);
     match lang {
         glass_core::UiLang::Ru => [
-            "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь",
-            "Октябрь", "Ноябрь", "Декабрь",
+            "Январь",
+            "Февраль",
+            "Март",
+            "Апрель",
+            "Май",
+            "Июнь",
+            "Июль",
+            "Август",
+            "Сентябрь",
+            "Октябрь",
+            "Ноябрь",
+            "Декабрь",
         ][idx],
         glass_core::UiLang::Uk => [
-            "Січень", "Лютий", "Березень", "Квітень", "Травень", "Червень", "Липень", "Серпень",
-            "Вересень", "Жовтень", "Листопад", "Грудень",
+            "Січень",
+            "Лютий",
+            "Березень",
+            "Квітень",
+            "Травень",
+            "Червень",
+            "Липень",
+            "Серпень",
+            "Вересень",
+            "Жовтень",
+            "Листопад",
+            "Грудень",
         ][idx],
         _ => [
-            "January", "February", "March", "April", "May", "June", "July", "August",
-            "September", "October", "November", "December",
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
         ][idx],
     }
 }
@@ -3788,7 +3876,7 @@ pub fn list_recent_items(limit: usize) -> Vec<RecentItem> {
             .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
         candidates.push((mtime, stem, p));
     }
-    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
     for (_, name, path) in candidates.into_iter().take(limit) {
         items.push(RecentItem {
             name,
@@ -4021,18 +4109,27 @@ pub fn get_system_specs() -> SystemSpecs {
         .is_ok()
             && len > 0
         {
-            String::from_utf16_lossy(&buf[..len as usize]).trim().to_string()
+            String::from_utf16_lossy(&buf[..len as usize])
+                .trim()
+                .to_string()
         } else {
             std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".into())
         }
     };
 
     let bios_key = w!(r"HARDWARE\DESCRIPTION\System\BIOS");
-    let product = read_reg_string(HKEY_LOCAL_MACHINE, bios_key, w!("SystemProductName"))
-        .filter(|s| !s.eq_ignore_ascii_case("System Product Name") && !s.eq_ignore_ascii_case("To Be Filled By O.E.M."));
-    let mfg = read_reg_string(HKEY_LOCAL_MACHINE, bios_key, w!("SystemManufacturer"))
-        .filter(|s| !s.eq_ignore_ascii_case("System manufacturer") && !s.eq_ignore_ascii_case("To Be Filled By O.E.M."));
-    let model_line = product.or(mfg).unwrap_or_else(|| "Windows Workstation".into());
+    let product =
+        read_reg_string(HKEY_LOCAL_MACHINE, bios_key, w!("SystemProductName")).filter(|s| {
+            !s.eq_ignore_ascii_case("System Product Name")
+                && !s.eq_ignore_ascii_case("To Be Filled By O.E.M.")
+        });
+    let mfg = read_reg_string(HKEY_LOCAL_MACHINE, bios_key, w!("SystemManufacturer")).filter(|s| {
+        !s.eq_ignore_ascii_case("System manufacturer")
+            && !s.eq_ignore_ascii_case("To Be Filled By O.E.M.")
+    });
+    let model_line = product
+        .or(mfg)
+        .unwrap_or_else(|| "Windows Workstation".into());
 
     let is_laptop = get_battery_status_full().is_some()
         || computer_name.to_ascii_uppercase().contains("LAPTOP");
@@ -4089,8 +4186,9 @@ pub fn get_system_specs() -> SystemSpecs {
                         .iter()
                         .position(|&c| c == 0)
                         .unwrap_or(desc.Description.len());
-                    let raw_name =
-                        String::from_utf16_lossy(&desc.Description[..end]).trim().to_string();
+                    let raw_name = String::from_utf16_lossy(&desc.Description[..end])
+                        .trim()
+                        .to_string();
                     let name = raw_name
                         .replace("(R)", "")
                         .replace("(TM)", "")
@@ -4113,7 +4211,7 @@ pub fn get_system_specs() -> SystemSpecs {
         }
     }
     // Present highest-VRAM discrete GPU first so the main graphics card is immediately visible
-    gpu_entries.sort_by(|a, b| b.0.cmp(&a.0));
+    gpu_entries.sort_by_key(|a| std::cmp::Reverse(a.0));
     let mut graphics: Vec<String> = gpu_entries.into_iter().map(|(_, s)| s).collect();
     if graphics.is_empty() {
         graphics.push("Standard Display Adapter".into());
@@ -4148,9 +4246,11 @@ pub fn get_system_specs() -> SystemSpecs {
     };
     let size_label = if total_gb > 0.0 {
         // Show standard nominal module size cleanly alongside usable if hardware-reserved reduces it
-        let nominal = [4.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0, 64.0, 96.0, 128.0, 192.0, 256.0]
-            .into_iter()
-            .find(|&n| total_gb <= n && (n - total_gb) <= n * 0.12);
+        let nominal = [
+            4.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0, 64.0, 96.0, 128.0, 192.0, 256.0,
+        ]
+        .into_iter()
+        .find(|&n| total_gb <= n && (n - total_gb) <= n * 0.12);
         if let Some(nom) = nominal {
             if (nom - total_gb).abs() < 0.25 {
                 format!("{} GB", nom as u64)
@@ -4321,13 +4421,14 @@ Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)
     fn night_light_bond_blob_works_even_with_schedule_length() {
         // Real Windows 11 blob where schedule adds extra bytes so len byte at [18] is 0x21 (not 0x13/0x15)
         let mut scheduled_off = vec![
-            0x43, 0x42, 0x01, 0x00, 0x0A, 0x02, 0x01, 0x00, 0x2A, 0x06,
-            0xB2, 0xAA, 0x9C, 0xC1, 0x06, 0x2A, 0x2B, 0x0E, 0x21,
-            0x43, 0x42, 0x01, 0x00, 0xD0, 0x0A, 0x02, 0xC6, 0x14, 0x00, 0x00,
+            0x43, 0x42, 0x01, 0x00, 0x0A, 0x02, 0x01, 0x00, 0x2A, 0x06, 0xB2, 0xAA, 0x9C, 0xC1,
+            0x06, 0x2A, 0x2B, 0x0E, 0x21, 0x43, 0x42, 0x01, 0x00, 0xD0, 0x0A, 0x02, 0xC6, 0x14,
+            0x00, 0x00,
         ];
         assert_eq!(parse_night_light_enabled(&scheduled_off), Some(false));
 
-        let (on_blob, is_on) = toggle_night_light_blob(&scheduled_off).expect("toggle scheduled on");
+        let (on_blob, is_on) =
+            toggle_night_light_blob(&scheduled_off).expect("toggle scheduled on");
         assert!(is_on);
         assert_eq!(on_blob[18], 0x23);
         assert_eq!(&on_blob[23..25], &[0x10, 0x00]);
@@ -4372,10 +4473,14 @@ Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)
 
     #[test]
     fn autostart_ownership_check_rejects_foreign_entries() {
-        assert!(is_owned_autostart_value(r#""C:\Tools\GlassShell\glass_shell.exe""#));
+        assert!(is_owned_autostart_value(
+            r#""C:\Tools\GlassShell\glass_shell.exe""#
+        ));
         assert!(is_owned_autostart_value(r"D:\Portable\GLASS_SHELL.EXE"));
         assert!(!is_owned_autostart_value(""));
-        assert!(!is_owned_autostart_value(r#""C:\Program Files\OtherApp\other.exe""#));
+        assert!(!is_owned_autostart_value(
+            r#""C:\Program Files\OtherApp\other.exe""#
+        ));
     }
 
     #[test]
@@ -4521,9 +4626,12 @@ Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)
     fn advanced_cleanup_handles_external_data_dir_and_locked_files_gracefully() {
         use std::os::windows::fs::OpenOptionsExt;
 
-        let exe_dir = std::env::temp_dir().join(format!("glass_cleanup_exe_{}", std::process::id()));
-        let ext_data = std::env::temp_dir().join(format!("glass_cleanup_ext_{}", std::process::id()));
-        let export_zip = std::env::temp_dir().join(format!("glass_cleanup_bak_{}.zip", std::process::id()));
+        let exe_dir =
+            std::env::temp_dir().join(format!("glass_cleanup_exe_{}", std::process::id()));
+        let ext_data =
+            std::env::temp_dir().join(format!("glass_cleanup_ext_{}", std::process::id()));
+        let export_zip =
+            std::env::temp_dir().join(format!("glass_cleanup_bak_{}.zip", std::process::id()));
         let _ = fs::remove_dir_all(&exe_dir);
         let _ = fs::remove_dir_all(&ext_data);
         let _ = fs::remove_file(&export_zip);
@@ -4613,12 +4721,24 @@ Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)
             minute: 5,
             second: 9,
         };
-        assert_eq!(dt.format_topbar_configured(glass_core::UiLang::En, true, false, true), "Dec 6 Sun 00:05");
-        assert_eq!(dt.format_topbar_configured(glass_core::UiLang::En, false, true, false), "12:05:09 AM");
-        assert_eq!(dt.format_topbar_configured(glass_core::UiLang::Uk, true, true, true), "6 гру, Нд 00:05:09");
+        assert_eq!(
+            dt.format_topbar_configured(glass_core::UiLang::En, true, false, true),
+            "Dec 6 Sun 00:05"
+        );
+        assert_eq!(
+            dt.format_topbar_configured(glass_core::UiLang::En, false, true, false),
+            "12:05:09 AM"
+        );
+        assert_eq!(
+            dt.format_topbar_configured(glass_core::UiLang::Uk, true, true, true),
+            "6 гру, Нд 00:05:09"
+        );
 
         let noon = LocalDateTime { hour: 12, ..dt };
-        assert_eq!(noon.format_topbar_configured(glass_core::UiLang::En, false, false, false), "12:05 PM");
+        assert_eq!(
+            noon.format_topbar_configured(glass_core::UiLang::En, false, false, false),
+            "12:05 PM"
+        );
         assert!(!is_user_notification_listener_available());
     }
 
@@ -4630,7 +4750,10 @@ Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)
         assert!(parse_guid_str("not-a-guid").is_none());
 
         let plans = list_power_plans();
-        assert!(!plans.is_empty(), "Native PowerEnumerate should list at least one scheme");
+        assert!(
+            !plans.is_empty(),
+            "Native PowerEnumerate should list at least one scheme"
+        );
         let details = get_battery_details();
         assert!(details.battery_saver_threshold <= 100);
     }
@@ -4695,7 +4818,10 @@ Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)
         assert!(failures.is_empty());
         assert!(!victim.exists(), "cleanup target dir should be removed");
         assert!(!junction.exists(), "junction link should be removed");
-        assert!(sentinel.exists(), "external sentinel file must survive intact");
+        assert!(
+            sentinel.exists(),
+            "external sentinel file must survive intact"
+        );
         assert_eq!(fs::read(&sentinel).unwrap(), b"DO_NOT_DELETE");
 
         let _ = fs::remove_dir_all(&root);
@@ -4712,7 +4838,10 @@ Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)
 
         for arg in cmd.get_args() {
             let s = arg.to_string_lossy();
-            assert!(!s.contains("calc.exe"), "arg must not interpolate path: {s}");
+            assert!(
+                !s.contains("calc.exe"),
+                "arg must not interpolate path: {s}"
+            );
             assert!(!s.contains("%TEMP%"), "arg must not interpolate path: {s}");
         }
 

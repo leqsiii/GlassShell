@@ -14,8 +14,7 @@ use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
-    D2D1_ROUNDED_RECT,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -143,7 +142,12 @@ fn layout_power_cards(items_len: usize, rtl: bool) -> (f32, f32, Vec<D2D_RECT_F>
     let footer_h = 26.0_f32;
 
     let w = pad * 2.0 + card_w * cols as f32 + gap * (cols as f32 - 1.0);
-    let h = pad + header_h + rows as f32 * card_h + (rows.saturating_sub(1)) as f32 * gap + footer_h + pad * 0.5;
+    let h = pad
+        + header_h
+        + rows as f32 * card_h
+        + (rows.saturating_sub(1)) as f32 * gap
+        + footer_h
+        + pad * 0.5;
 
     let mut rects = Vec::with_capacity(items_len);
     for idx in 0..items_len {
@@ -302,7 +306,10 @@ impl PowerMenuState {
             let danger_c = color_with_alpha(t.danger, a);
             let accent_c = color_with_alpha(t.accent, a);
 
-            let Ok(bg_b) = self.surface.get_or_create_vertical_gradient(top_c, bot_c, 0.0, self.h_dip) else {
+            let Ok(bg_b) = self
+                .surface
+                .get_or_create_vertical_gradient(top_c, bot_c, 0.0, self.h_dip)
+            else {
                 ctx.SetTransform(&Matrix3x2::identity());
                 let _ = frame.finish_immediate(&self.surface);
                 return;
@@ -310,9 +317,16 @@ impl PowerMenuState {
             let (Ok(text_b), Ok(muted_b), Ok(font_hdr), Ok(font_lbl), Ok(font_sub)) = (
                 self.surface.get_or_create_brush(text_c),
                 self.surface.get_or_create_brush(muted_c),
-                self.surface.create_font_ex(13.0 * ts, FontWeight::SemiBold, TextAlign::Leading, rtl),
-                self.surface.create_font_ex(11.6 * ts, FontWeight::Medium, TextAlign::Center, rtl),
-                self.surface.create_font_ex(10.0 * ts, FontWeight::Regular, TextAlign::Center, rtl),
+                self.surface.create_font_ex(
+                    13.0 * ts,
+                    FontWeight::SemiBold,
+                    TextAlign::Leading,
+                    rtl,
+                ),
+                self.surface
+                    .create_font_ex(11.6 * ts, FontWeight::Medium, TextAlign::Center, rtl),
+                self.surface
+                    .create_font_ex(10.0 * ts, FontWeight::Regular, TextAlign::Center, rtl),
             ) else {
                 ctx.SetTransform(&Matrix3x2::identity());
                 let _ = frame.finish_immediate(&self.surface);
@@ -339,9 +353,19 @@ impl PowerMenuState {
             let hdr_txt = self.lang.t("power.title");
             let hw: Vec<u16> = hdr_txt.encode_utf16().collect();
             let hdr_rect = if rtl {
-                D2D_RECT_F { left: 18.0, top: 18.0, right: self.w_dip - 40.0, bottom: 40.0 }
+                D2D_RECT_F {
+                    left: 18.0,
+                    top: 18.0,
+                    right: self.w_dip - 40.0,
+                    bottom: 40.0,
+                }
             } else {
-                D2D_RECT_F { left: 40.0, top: 18.0, right: self.w_dip - 18.0, bottom: 40.0 }
+                D2D_RECT_F {
+                    left: 40.0,
+                    top: 18.0,
+                    right: self.w_dip - 18.0,
+                    bottom: 40.0,
+                }
             };
             ctx.DrawText(
                 &hw,
@@ -364,13 +388,27 @@ impl PowerMenuState {
                     right: raw_r.right,
                     bottom: raw_r.bottom + lift,
                 };
-                let rr = D2D1_ROUNDED_RECT { rect: r, radiusX: 11.0, radiusY: 11.0 };
+                let rr = D2D1_ROUNDED_RECT {
+                    rect: r,
+                    radiusX: 11.0,
+                    radiusY: 11.0,
+                };
 
                 let fill_c = if is_armed {
                     if choice.is_danger() {
-                        D2D1_COLOR_F { r: t.danger.r, g: t.danger.g, b: t.danger.b, a: 0.88 * a }
+                        D2D1_COLOR_F {
+                            r: t.danger.r,
+                            g: t.danger.g,
+                            b: t.danger.b,
+                            a: 0.88 * a,
+                        }
                     } else {
-                        D2D1_COLOR_F { r: t.accent.r, g: t.accent.g, b: t.accent.b, a: 0.86 * a }
+                        D2D1_COLOR_F {
+                            r: t.accent.r,
+                            g: t.accent.g,
+                            b: t.accent.b,
+                            a: 0.86 * a,
+                        }
                     }
                 } else if choice.is_danger() {
                     D2D1_COLOR_F {
@@ -391,9 +429,19 @@ impl PowerMenuState {
                     ctx.FillRoundedRectangle(&rr, &fb);
                 }
                 let card_border = if is_armed {
-                    D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.28 * a }
+                    D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 0.28 * a,
+                    }
                 } else if choice.is_danger() {
-                    D2D1_COLOR_F { r: t.danger.r, g: t.danger.g, b: t.danger.b, a: (0.20 + 0.24 * hov) * a }
+                    D2D1_COLOR_F {
+                        r: t.danger.r,
+                        g: t.danger.g,
+                        b: t.danger.b,
+                        a: (0.20 + 0.24 * hov) * a,
+                    }
                 } else if hov > 0.05 {
                     color_with_alpha(t.specular_top, (0.55 + 0.35 * hov) * a)
                 } else {
@@ -407,9 +455,19 @@ impl PowerMenuState {
                 let icx = (r.left + r.right) * 0.5;
                 let icy = r.top + 32.0;
                 let badge_c = if is_armed {
-                    D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.22 * a }
+                    D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 0.22 * a,
+                    }
                 } else if choice.is_danger() {
-                    D2D1_COLOR_F { r: t.danger.r, g: t.danger.g, b: t.danger.b, a: 0.22 * a }
+                    D2D1_COLOR_F {
+                        r: t.danger.r,
+                        g: t.danger.g,
+                        b: t.danger.b,
+                        a: 0.22 * a,
+                    }
                 } else {
                     color_with_alpha(t.surface_hover, (0.75 + 0.25 * hov) * a)
                 };
@@ -425,7 +483,12 @@ impl PowerMenuState {
                 }
 
                 let fg_c = if is_armed {
-                    D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.98 * a }
+                    D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 0.98 * a,
+                    }
                 } else if choice.is_danger() {
                     danger_c
                 } else {
@@ -445,7 +508,10 @@ impl PowerMenuState {
                         if let Ok(dot_b) = self.surface.get_or_create_brush(fg_c) {
                             ctx.FillEllipse(
                                 &D2D1_ELLIPSE {
-                                    point: D2D_POINT_2F { x: icx + 6.5, y: icy - 5.5 },
+                                    point: D2D_POINT_2F {
+                                        x: icx + 6.5,
+                                        y: icy - 5.5,
+                                    },
                                     radiusX: 2.0,
                                     radiusY: 2.0,
                                 },
@@ -550,12 +616,7 @@ unsafe extern "system" fn power_wnd_proc(
     .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
-unsafe fn power_wnd_proc_inner(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+unsafe fn power_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_MOUSEMOVE => {
             let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
@@ -887,9 +948,20 @@ pub fn show_power_menu(
         POWER_ST.with(|c| {
             if let Some(ref st_ref) = *c.borrow() {
                 if let Some(ref bd) = st_ref.backdrop {
-                    bd.sync_pair_rounded(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, rad_px, SWP_SHOWWINDOW, true);
+                    bd.sync_pair_rounded(
+                        hwnd,
+                        HWND_TOPMOST,
+                        x_px,
+                        y_px,
+                        w_px,
+                        h_px,
+                        rad_px,
+                        SWP_SHOWWINDOW,
+                        true,
+                    );
                 } else {
-                    let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
+                    let _ =
+                        SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
                 }
             }
         });
@@ -917,6 +989,15 @@ pub fn show_power_menu(
                     }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                    let closed_now = POWER_ST.with(|c| {
+                        c.try_borrow()
+                            .ok()
+                            .and_then(|g| g.as_ref().map(|s| s.closed))
+                            .unwrap_or(true)
+                    });
+                    if closed_now {
+                        break;
+                    }
                 }
                 if quit_received {
                     break;
@@ -945,6 +1026,15 @@ pub fn show_power_menu(
                     }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                    let closed_now = POWER_ST.with(|c| {
+                        c.try_borrow()
+                            .ok()
+                            .and_then(|g| g.as_ref().map(|s| s.closed))
+                            .unwrap_or(true)
+                    });
+                    if closed_now {
+                        break;
+                    }
                 }
                 if quit_received {
                     break;

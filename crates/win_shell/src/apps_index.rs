@@ -171,19 +171,14 @@ fn save_disk_cache(apps: &[InstalledApp]) {
     }
     let tmp = path.with_extension("tsv.tmp");
     let data = serialize_disk_cache(apps);
-    if fs::write(&tmp, data).is_ok() {
-        if fs::rename(&tmp, &path).is_err() {
-            let _ = fs::copy(&tmp, &path);
-            let _ = fs::remove_file(&tmp);
-        }
+    if fs::write(&tmp, data).is_ok() && fs::rename(&tmp, &path).is_err() {
+        let _ = fs::copy(&tmp, &path);
+        let _ = fs::remove_file(&tmp);
     }
 }
 
 fn ensure_disk_cache_hydrated() {
-    let needs_hydrate = APPS_CACHE
-        .lock()
-        .map(|g| g.is_none())
-        .unwrap_or(false);
+    let needs_hydrate = APPS_CACHE.lock().map(|g| g.is_none()).unwrap_or(false);
     if !needs_hydrate {
         return;
     }
@@ -228,12 +223,7 @@ fn notify_waiters() {
     for w in waiters {
         if w.alive.load(Ordering::Relaxed) && w.hwnd_raw != 0 {
             unsafe {
-                let _ = PostMessageW(
-                    HWND(w.hwnd_raw as *mut _),
-                    w.msg_id,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
+                let _ = PostMessageW(HWND(w.hwnd_raw as *mut _), w.msg_id, WPARAM(0), LPARAM(0));
             }
         }
     }
@@ -358,9 +348,9 @@ fn is_non_app_uninstall_entry(name_lower: &str, path_lower: &str) -> bool {
         return true;
     }
     if name_lower.contains("kb")
-        && name_lower
-            .split(|c: char| !c.is_alphanumeric())
-            .any(|tok| tok.starts_with("kb") && tok.len() >= 6 && tok[2..].chars().all(|d| d.is_ascii_digit()))
+        && name_lower.split(|c: char| !c.is_alphanumeric()).any(|tok| {
+            tok.starts_with("kb") && tok.len() >= 6 && tok[2..].chars().all(|d| d.is_ascii_digit())
+        })
     {
         return true;
     }
@@ -431,7 +421,12 @@ fn clean_command_path(raw: &str) -> Option<(String, Option<String>)> {
     // Handle "C:\Path\App.exe,0" or "C:\Path\App.exe,-1"
     if let Some((before_comma, idx_str)) = s.rsplit_once(',') {
         let idx_trim = idx_str.trim();
-        if !idx_trim.is_empty() && idx_trim.trim_start_matches('-').chars().all(|c| c.is_ascii_digit()) {
+        if !idx_trim.is_empty()
+            && idx_trim
+                .trim_start_matches('-')
+                .chars()
+                .all(|c| c.is_ascii_digit())
+        {
             let clean_p = before_comma.trim().trim_matches('"');
             if !clean_p.is_empty() {
                 return Some((clean_p.to_string(), Some(s.to_string())));
@@ -459,8 +454,9 @@ fn is_windows_gui_exe(path: &Path) -> bool {
     if n < 64 || &header[0..2] != b"MZ" {
         return false;
     }
-    let e_lfanew = u32::from_le_bytes([header[0x3C], header[0x3D], header[0x3E], header[0x3F]]) as usize;
-    if e_lfanew < 64 || e_lfanew > 64 * 1024 {
+    let e_lfanew =
+        u32::from_le_bytes([header[0x3C], header[0x3D], header[0x3E], header[0x3F]]) as usize;
+    if !(64..=64 * 1024).contains(&e_lfanew) {
         return false;
     }
 
@@ -490,7 +486,9 @@ fn is_windows_gui_exe(path: &Path) -> bool {
 /// Parses up to 4 `(lang, code_page)` pairs from a potentially unaligned byte slice.
 fn parse_lang_code_pages(bytes: &[u8]) -> Vec<String> {
     bytes
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .take(4)
         .map(|chunk| {
             let lang = u16::from_ne_bytes([chunk[0], chunk[1]]);
@@ -503,7 +501,7 @@ fn parse_lang_code_pages(bytes: &[u8]) -> Vec<String> {
 /// Decodes a NUL-terminated UTF-16 string from a potentially unaligned byte slice.
 fn read_unaligned_utf16_bytes(bytes: &[u8]) -> String {
     let mut units = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         let ch = u16::from_ne_bytes([pair[0], pair[1]]);
         if ch == 0 {
             break;
@@ -670,7 +668,7 @@ impl AppCollector {
 
     fn snapshot_sorted(&self) -> Vec<InstalledApp> {
         let mut out = self.apps.clone();
-        out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        out.sort_by_key(|a| a.name.to_lowercase());
         out
     }
 }
@@ -736,7 +734,10 @@ fn scan_shortcut_dir_recursive(
                 .filter(|t| !t.is_empty() && Path::new(t).exists());
             if let Some(t) = target_opt {
                 let t_lower = t.to_lowercase();
-                if t_lower.ends_with(".chm") || t_lower.ends_with(".hlp") || t_lower.ends_with(".txt") {
+                if t_lower.ends_with(".chm")
+                    || t_lower.ends_with(".hlp")
+                    || t_lower.ends_with(".txt")
+                {
                     continue;
                 }
                 if let Some(t_stem) = Path::new(t).file_stem().and_then(|s| s.to_str()) {
@@ -767,15 +768,14 @@ fn read_reg_string(key: HKEY, name: PCWSTR) -> Option<String> {
         let mut ty = REG_VALUE_TYPE(0);
         let mut bytes = 0u32;
         if RegQueryValueExW(key, name, None, Some(&mut ty), None, Some(&mut bytes)).is_err()
-            || bytes < 2
-            || bytes > 16384
+            || !(2..=16384).contains(&bytes)
         {
             return None;
         }
         if ty != REG_SZ && ty != REG_EXPAND_SZ {
             return None;
         }
-        let mut buf = vec![0u16; (bytes as usize + 1) / 2];
+        let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];
         if RegQueryValueExW(
             key,
             name,
@@ -877,7 +877,10 @@ fn scan_registry_app_paths(hive: HKEY, collector: &mut AppCollector) {
                 .and_then(|s| s.to_str())
                 .map(|s| s.to_lowercase())
                 .unwrap_or_default();
-            if stem_lower.is_empty() || is_helper_exe_stem(&stem_lower) || !is_windows_gui_exe(exe_path) {
+            if stem_lower.is_empty()
+                || is_helper_exe_stem(&stem_lower)
+                || !is_windows_gui_exe(exe_path)
+            {
                 continue;
             }
             let display_name = read_exe_display_name(exe_path).unwrap_or_else(|| {
@@ -962,7 +965,7 @@ fn find_primary_gui_exe_in_dir(dir: &Path, display_name: &str) -> Option<String>
         candidates.push((score, p.to_string_lossy().to_string()));
     }
 
-    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
     if candidates.len() == 1 || candidates.first().map(|c| c.0).unwrap_or(0) >= 60 {
         candidates.into_iter().next().map(|(_, p)| p)
     } else {
@@ -1022,7 +1025,8 @@ fn scan_registry_uninstall(hive: HKEY, sam_extra: u32, collector: &mut AppCollec
                 continue;
             }
 
-            let sys_comp = read_reg_dword(sub, PCWSTR(to_wide("SystemComponent").as_ptr())).unwrap_or(0);
+            let sys_comp =
+                read_reg_dword(sub, PCWSTR(to_wide("SystemComponent").as_ptr())).unwrap_or(0);
             let parent_key = read_reg_string(sub, PCWSTR(to_wide("ParentKeyName").as_ptr()));
             let release_type = read_reg_string(sub, PCWSTR(to_wide("ReleaseType").as_ptr()));
             let display_name = read_reg_string(sub, PCWSTR(to_wide("DisplayName").as_ptr()));
@@ -1107,7 +1111,8 @@ fn scan_shell_apps_folder(collector: &mut AppCollector) {
         else {
             return;
         };
-        let Ok(enum_items): Result<IEnumShellItems, _> = folder.BindToHandler(None, &BHID_EnumItems)
+        let Ok(enum_items): Result<IEnumShellItems, _> =
+            folder.BindToHandler(None, &BHID_EnumItems)
         else {
             return;
         };
@@ -1155,7 +1160,8 @@ fn scan_shell_apps_folder(collector: &mut AppCollector) {
                     }
                     let is_fs_path = (parsing_trim.len() >= 3
                         && parsing_trim.as_bytes()[1] == b':'
-                        && (parsing_trim.as_bytes()[2] == b'\\' || parsing_trim.as_bytes()[2] == b'/'))
+                        && (parsing_trim.as_bytes()[2] == b'\\'
+                            || parsing_trim.as_bytes()[2] == b'/'))
                         || parsing_trim.starts_with(r"\\");
 
                     if is_fs_path {
@@ -1239,7 +1245,9 @@ fn scan_program_dirs(collector: &mut AppCollector) {
                 .to_string();
             let folder_lower = folder_name.to_lowercase();
             if folder_lower.is_empty()
-                || SKIP_DIRS.iter().any(|s| folder_lower == *s || folder_lower.starts_with("windows "))
+                || SKIP_DIRS
+                    .iter()
+                    .any(|s| folder_lower == *s || folder_lower.starts_with("windows "))
             {
                 continue;
             }

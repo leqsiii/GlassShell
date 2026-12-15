@@ -84,7 +84,10 @@ pub fn create_backup_zip(cfg: &AppConfig, dest: &Path, label: &str) -> Result<()
     )
 }
 
-pub fn inspect_backup(src: &Path, current_cfg: Option<&AppConfig>) -> Result<BackupPreview, String> {
+pub fn inspect_backup(
+    src: &Path,
+    current_cfg: Option<&AppConfig>,
+) -> Result<BackupPreview, String> {
     let ext = src
         .extension()
         .and_then(|e| e.to_str())
@@ -109,7 +112,10 @@ pub fn inspect_backup(src: &Path, current_cfg: Option<&AppConfig>) -> Result<Bac
         return Ok(BackupPreview {
             manifest: BackupManifest {
                 app_version: "legacy-toml".to_string(),
-                schema_version: mig.as_ref().map(|m| m.from_version).unwrap_or(CONFIG_SCHEMA_VERSION),
+                schema_version: mig
+                    .as_ref()
+                    .map(|m| m.from_version)
+                    .unwrap_or(CONFIG_SCHEMA_VERSION),
                 created_unix_secs: 0,
                 portable_mode: false,
                 label: "TOML Snapshot".to_string(),
@@ -133,13 +139,15 @@ pub fn inspect_backup(src: &Path, current_cfg: Option<&AppConfig>) -> Result<Bac
         .map(|(_, b)| b.as_slice())
         .ok_or("Backup archive is missing settings.toml")?;
 
-    let manifest_str = std::str::from_utf8(manifest_bytes).map_err(|_| "Invalid UTF-8 in manifest.toml")?;
+    let manifest_str =
+        std::str::from_utf8(manifest_bytes).map_err(|_| "Invalid UTF-8 in manifest.toml")?;
     let manifest: BackupManifest = toml::from_str(manifest_str).map_err(|e| e.to_string())?;
 
     if crc32(settings_bytes) != manifest.settings_crc32 {
         return Err("Backup settings CRC-32 integrity check failed".to_string());
     }
-    let settings_str = std::str::from_utf8(settings_bytes).map_err(|_| "Invalid UTF-8 in settings.toml")?;
+    let settings_str =
+        std::str::from_utf8(settings_bytes).map_err(|_| "Invalid UTF-8 in settings.toml")?;
     let (cfg, mig) = AppConfig::parse_and_migrate(settings_str, None)?;
 
     let mut conflicts = Vec::new();
@@ -186,7 +194,9 @@ fn is_safe_restored_path(path: &str) -> bool {
 }
 
 fn sanitize_restored_paths(cfg: &mut AppConfig) {
-    cfg.dock.pinned_apps.retain(|p| p.is_separator() || is_safe_restored_path(&p.path));
+    cfg.dock
+        .pinned_apps
+        .retain(|p| p.is_separator() || is_safe_restored_path(&p.path));
     for p in &mut cfg.dock.pinned_apps {
         if !p.is_separator() {
             if let Some(ref ic) = p.icon_path {
@@ -262,7 +272,13 @@ pub fn create_auto_backup(cfg: &AppConfig, label: &str) -> Result<PathBuf, Strin
     let ts = now_unix_secs();
     let safe_label: String = label
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect();
     let safe_label = if safe_label.is_empty() {
         "auto".to_string()
@@ -287,7 +303,11 @@ pub fn list_local_backups(cfg: &AppConfig) -> Vec<LocalBackupEntry> {
         if !p.is_file() {
             continue;
         }
-        let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
         if ext != "zip" && ext != "toml" {
             continue;
         }
@@ -316,7 +336,7 @@ pub fn list_local_backups(cfg: &AppConfig) -> Vec<LocalBackupEntry> {
             }),
         }
     }
-    items.sort_by(|a, b| b.created_unix_secs.cmp(&a.created_unix_secs));
+    items.sort_by_key(|a| std::cmp::Reverse(a.created_unix_secs));
     items
 }
 
@@ -446,19 +466,36 @@ mod tests {
         let partial_name_1 = dir.join("GlassShell.zip");
         let partial_name_2 = dir.join("GlassShell-v1.0.0.zip");
 
-        for p in [&b1, &b2, &b3, &foreign_txt, &foreign_zip, &partial_name_1, &partial_name_2] {
+        for p in [
+            &b1,
+            &b2,
+            &b3,
+            &foreign_txt,
+            &foreign_zip,
+            &partial_name_1,
+            &partial_name_2,
+        ] {
             fs::write(p, b"data").unwrap();
         }
 
         prune_old_backups(&dir, 1);
 
         assert!(!b1.exists(), "oldest GlassShell backup should be pruned");
-        assert!(!b2.exists(), "second oldest GlassShell backup should be pruned");
+        assert!(
+            !b2.exists(),
+            "second oldest GlassShell backup should be pruned"
+        );
         assert!(b3.exists(), "newest GlassShell backup must be kept");
         assert!(foreign_txt.exists(), "foreign txt file must not be deleted");
         assert!(foreign_zip.exists(), "foreign zip file must not be deleted");
-        assert!(partial_name_1.exists(), "non-matching GlassShell.zip must not be deleted");
-        assert!(partial_name_2.exists(), "incomplete backup filename must not be deleted");
+        assert!(
+            partial_name_1.exists(),
+            "non-matching GlassShell.zip must not be deleted"
+        );
+        assert!(
+            partial_name_2.exists(),
+            "incomplete backup filename must not be deleted"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

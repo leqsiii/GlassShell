@@ -147,7 +147,9 @@ pub fn verify_ecdsa_p256_signature(
 
             BCryptVerifySignature(hkey, None, &digest, signature, BCRYPT_FLAGS(0))
                 .ok()
-                .map_err(|_| "Release manifest ECDSA P-256 signature verification failed".to_string())
+                .map_err(|_| {
+                    "Release manifest ECDSA P-256 signature verification failed".to_string()
+                })
         })();
 
         if !hkey.0.is_null() {
@@ -173,7 +175,8 @@ pub fn verify_release_manifest_signature(
 
 /// Streams a file through Windows BCrypt SHA-256 without loading the entire file into RAM.
 pub fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file = File::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
+    let mut file =
+        File::open(path).map_err(|e| format!("Failed to open {}: {e}", path.display()))?;
     let mut alg = BCRYPT_ALG_HANDLE::default();
     unsafe {
         BCryptOpenAlgorithmProvider(
@@ -182,8 +185,8 @@ pub fn sha256_file(path: &Path) -> Result<String, String> {
             None,
             BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0),
         )
-            .ok()
-            .map_err(|e| format!("BCryptOpenAlgorithmProvider failed: {e}"))?;
+        .ok()
+        .map_err(|e| format!("BCryptOpenAlgorithmProvider failed: {e}"))?;
         let mut hash = BCRYPT_HASH_HANDLE::default();
         let res = (|| {
             BCryptCreateHash(alg, &mut hash, None, None, 0)
@@ -424,15 +427,8 @@ fn winhttp_get_bytes(
                 .as_deref()
                 .unwrap_or("Accept: application/vnd.github+json\r\n");
             let headers_w = to_wide_null(headers_str);
-            WinHttpSendRequest(
-                req,
-                Some(&headers_w[..headers_w.len() - 1]),
-                None,
-                0,
-                0,
-                0,
-            )
-            .map_err(|e| format!("Network request failed: {e}"))?;
+            WinHttpSendRequest(req, Some(&headers_w[..headers_w.len() - 1]), None, 0, 0, 0)
+                .map_err(|e| format!("Network request failed: {e}"))?;
 
             WinHttpReceiveResponse(req, std::ptr::null_mut())
                 .map_err(|e| format!("Response failed: {e}"))?;
@@ -621,10 +617,12 @@ pub fn download_file_https(
             }
         }
     }
-    fs::rename(&part, dest).or_else(|_| {
-        let _ = fs::remove_file(dest);
-        fs::rename(&part, dest)
-    }).map_err(|e| e.to_string())
+    fs::rename(&part, dest)
+        .or_else(|_| {
+            let _ = fs::remove_file(dest);
+            fs::rename(&part, dest)
+        })
+        .map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Clone)]
@@ -661,7 +659,11 @@ pub fn extract_zip_to_dir(zip_path: &Path, dest_dir: &Path) -> Result<&'static s
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
-    if tar_ok && fs::read_dir(dest_dir).map(|mut r| r.next().is_some()).unwrap_or(false) {
+    if tar_ok
+        && fs::read_dir(dest_dir)
+            .map(|mut r| r.next().is_some())
+            .unwrap_or(false)
+    {
         return Ok("tar.exe");
     }
 
@@ -683,7 +685,11 @@ pub fn extract_zip_to_dir(zip_path: &Path, dest_dir: &Path) -> Result<&'static s
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
-    if pwsh_ok && fs::read_dir(dest_dir).map(|mut r| r.next().is_some()).unwrap_or(false) {
+    if pwsh_ok
+        && fs::read_dir(dest_dir)
+            .map(|mut r| r.next().is_some())
+            .unwrap_or(false)
+    {
         return Ok("powershell Expand-Archive");
     }
 
@@ -1171,10 +1177,7 @@ mod tests {
 
     #[test]
     fn extract_zip_handles_spaces_and_unicode_paths() {
-        let root = std::env::temp_dir().join(format!(
-            "GlassShell Тест Zip {}",
-            std::process::id()
-        ));
+        let root = std::env::temp_dir().join(format!("GlassShell Тест Zip {}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let zip_path = root.join("GlassShell v1.0.1 Test.zip");
@@ -1246,7 +1249,10 @@ mod tests {
             b"BINARY_V100"
         );
         let hist = fs::read_to_string(
-            target.join("Data").join("Config").join("update_history.toml"),
+            target
+                .join("Data")
+                .join("Config")
+                .join("update_history.toml"),
         )
         .unwrap();
         assert!(hist.contains("Installed"));
@@ -1294,7 +1300,10 @@ mod tests {
             "keep = true\n"
         );
         let hist = fs::read_to_string(
-            target.join("Data").join("Config").join("update_history.toml"),
+            target
+                .join("Data")
+                .join("Config")
+                .join("update_history.toml"),
         )
         .unwrap();
         assert!(hist.contains("RolledBack"));
@@ -1488,8 +1497,9 @@ mod tests {
         let sums_asset = ReleaseAsset {
             name: "SHA256SUMS.txt".to_string(),
             size: 128,
-            download_url: "https://github.com/leqsiii/GlassShell/releases/download/v1.0.1/SHA256SUMS.txt"
-                .to_string(),
+            download_url:
+                "https://github.com/leqsiii/GlassShell/releases/download/v1.0.1/SHA256SUMS.txt"
+                    .to_string(),
         };
 
         let cfg = UpdateConfig {
@@ -1565,5 +1575,23 @@ mod tests {
         assert_eq!(res, (true, true));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn embedded_release_signing_public_key_imports_into_windows_cng() {
+        let key_b64 = RELEASE_SIGNING_PUBLIC_KEY_B64.trim();
+        assert!(
+            !key_b64.is_empty(),
+            "RELEASE_SIGNING_PUBLIC_KEY_B64 must be configured"
+        );
+        let blob = decode_base64_strict(key_b64).expect("valid Base64 public key");
+        // Verify CNG imports the key and rejects an invalid zeroed signature cleanly
+        // (error must be signature mismatch, NOT key import or header failure).
+        let err = verify_ecdsa_p256_signature(&blob, b"test-manifest", &[0u8; 64])
+            .expect_err("zero signature must be rejected");
+        assert!(
+            err.contains("verification failed"),
+            "expected CNG signature verification error after successful key import, got: {err}"
+        );
     }
 }

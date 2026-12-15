@@ -258,12 +258,18 @@ impl SliderKind {
             Self::DockCornerRadius => cfg.dock.corner_radius = v.round(),
             Self::TextScale => cfg.theme.text_scale = (v * 20.0).round() / 20.0,
             Self::AnimIntensity => cfg.animations.intensity = (v * 20.0).round() / 20.0,
-            Self::CacheLimitMb => cfg.performance.cache_limit_mb = ((v / 16.0).round() * 16.0) as u32,
+            Self::CacheLimitMb => {
+                cfg.performance.cache_limit_mb = ((v / 16.0).round() * 16.0) as u32
+            }
             Self::BackupRetention => cfg.backup.max_backups = v.round() as usize,
             Self::BatteryScreenTimeout => bat.screen_timeout_dc_min = v.round() as u32,
             Self::BatterySleepTimeout => bat.sleep_timeout_dc_min = (v / 5.0).round() as u32 * 5,
-            Self::BatterySaverThreshold => bat.battery_saver_threshold = ((v / 5.0).round() * 5.0) as u8,
-            Self::LowBatteryAlertPct => cfg.battery.low_battery_alert_pct = ((v / 5.0).round() * 5.0) as u8,
+            Self::BatterySaverThreshold => {
+                bat.battery_saver_threshold = ((v / 5.0).round() * 5.0) as u8
+            }
+            Self::LowBatteryAlertPct => {
+                cfg.battery.low_battery_alert_pct = ((v / 5.0).round() * 5.0) as u8
+            }
         }
     }
 
@@ -455,6 +461,10 @@ pub enum ControlAction {
     DownloadAndStageUpdate,
     SkipLatestVersion,
     OpenGitHubReleases,
+    OpenChangelog,
+    ReportBug,
+    RequestFeature,
+    OpenDiscussions,
 }
 
 #[derive(Debug, Clone)]
@@ -608,9 +618,7 @@ impl SettingsState {
         rtl: bool,
         mono: bool,
     ) -> Option<IDWriteTextFormat> {
-        let size_q = (size.max(6.0) * 10.0)
-            .round()
-            .clamp(60.0, u16::MAX as f32) as u16;
+        let size_q = (size.max(6.0) * 10.0).round().clamp(60.0, u16::MAX as f32) as u16;
         let key = (size_q, weight as u8, align as u8, rtl, mono);
         let gen = self.surface.generation();
         if let Ok(mut cache) = self.font_cache.try_borrow_mut() {
@@ -622,7 +630,9 @@ impl SettingsState {
                 return Some(existing.clone());
             }
             let fmt = if mono {
-                self.surface.create_mono_font(size, weight, align, rtl).ok()?
+                self.surface
+                    .create_mono_font(size, weight, align, rtl)
+                    .ok()?
             } else {
                 self.surface.create_font_ex(size, weight, align, rtl).ok()?
             };

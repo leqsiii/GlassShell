@@ -16,14 +16,38 @@ pub struct AccentPreset {
 }
 
 pub const ACCENT_PRESETS: &[AccentPreset] = &[
-    AccentPreset { name: "Ocean Blue", rgba: [0.04, 0.52, 1.00, 1.0] },
-    AccentPreset { name: "Cyan",       rgba: [0.05, 0.72, 0.90, 1.0] },
-    AccentPreset { name: "Emerald",    rgba: [0.12, 0.74, 0.45, 1.0] },
-    AccentPreset { name: "Violet",     rgba: [0.56, 0.36, 0.96, 1.0] },
-    AccentPreset { name: "Rose",       rgba: [0.92, 0.28, 0.48, 1.0] },
-    AccentPreset { name: "Amber",      rgba: [0.95, 0.62, 0.12, 1.0] },
-    AccentPreset { name: "Coral",      rgba: [0.95, 0.42, 0.26, 1.0] },
-    AccentPreset { name: "Graphite",   rgba: [0.46, 0.50, 0.58, 1.0] },
+    AccentPreset {
+        name: "Ocean Blue",
+        rgba: [0.04, 0.52, 1.00, 1.0],
+    },
+    AccentPreset {
+        name: "Cyan",
+        rgba: [0.05, 0.72, 0.90, 1.0],
+    },
+    AccentPreset {
+        name: "Emerald",
+        rgba: [0.12, 0.74, 0.45, 1.0],
+    },
+    AccentPreset {
+        name: "Violet",
+        rgba: [0.56, 0.36, 0.96, 1.0],
+    },
+    AccentPreset {
+        name: "Rose",
+        rgba: [0.92, 0.28, 0.48, 1.0],
+    },
+    AccentPreset {
+        name: "Amber",
+        rgba: [0.95, 0.62, 0.12, 1.0],
+    },
+    AccentPreset {
+        name: "Coral",
+        rgba: [0.95, 0.42, 0.26, 1.0],
+    },
+    AccentPreset {
+        name: "Graphite",
+        rgba: [0.46, 0.50, 0.58, 1.0],
+    },
 ];
 
 pub fn resolve_dark_mode(cfg: &ThemeConfig, os_dark: bool) -> bool {
@@ -367,40 +391,123 @@ impl DesignTokens {
             focus_ring_width: 1.8,
         };
 
-        let motion = motion;
-
         if dark {
-            let bg = D2D1_COLOR_F { r: 0.095, g: 0.105, b: 0.125, a: bg_alpha };
-            let sidebar = D2D1_COLOR_F { r: 0.075, g: 0.085, b: 0.105, a: (bg_alpha - 0.01).clamp(0.70, 0.98) };
-            let surface_glass = D2D1_COLOR_F { r: 0.11, g: 0.125, b: 0.17, a: glass_alpha };
-            let surface_elevated = D2D1_COLOR_F { r: 0.15, g: 0.17, b: 0.22, a: elevated_alpha };
-            let border = D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: (0.095 * border_scale).clamp(0.03, 0.34) };
-            let divider = D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: (0.075 * border_scale).clamp(0.025, 0.26) };
-            let rim = D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: (0.105 * border_scale).clamp(0.03, 0.36) };
-            let muted = D2D1_COLOR_F { r: 0.64, g: 0.68, b: 0.75, a: 0.92 };
-            let text = D2D1_COLOR_F { r: 0.96, g: 0.97, b: 1.0, a: 1.0 };
+            let bg = D2D1_COLOR_F {
+                r: 0.095,
+                g: 0.105,
+                b: 0.125,
+                a: bg_alpha,
+            };
+            let sidebar = D2D1_COLOR_F {
+                r: 0.075,
+                g: 0.085,
+                b: 0.105,
+                a: (bg_alpha - 0.01).clamp(0.70, 0.98),
+            };
+            let surface_glass = D2D1_COLOR_F {
+                r: 0.11,
+                g: 0.125,
+                b: 0.17,
+                a: glass_alpha,
+            };
+            let surface_elevated = D2D1_COLOR_F {
+                r: 0.15,
+                g: 0.17,
+                b: 0.22,
+                a: elevated_alpha,
+            };
+            let border = D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: (0.095 * border_scale).clamp(0.03, 0.34),
+            };
+            let divider = D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: (0.075 * border_scale).clamp(0.025, 0.26),
+            };
+            let rim = D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: (0.105 * border_scale).clamp(0.03, 0.36),
+            };
+            let muted = D2D1_COLOR_F {
+                r: 0.64,
+                g: 0.68,
+                b: 0.75,
+                a: 0.92,
+            };
+            let text = D2D1_COLOR_F {
+                r: 0.96,
+                g: 0.97,
+                b: 1.0,
+                a: 1.0,
+            };
 
             Self {
                 dark: true,
                 bg,
                 sidebar,
-                card: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.055 },
-                card_hover: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.095 },
+                card: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.055,
+                },
+                card_hover: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.095,
+                },
                 border,
                 text,
                 muted,
                 accent,
                 accent_soft,
-                success: D2D1_COLOR_F { r: 0.18, g: 0.78, b: 0.45, a: 1.0 },
-                warning: D2D1_COLOR_F { r: 0.96, g: 0.68, b: 0.18, a: 1.0 },
-                danger: D2D1_COLOR_F { r: 0.92, g: 0.24, b: 0.26, a: 1.0 },
+                success: D2D1_COLOR_F {
+                    r: 0.18,
+                    g: 0.78,
+                    b: 0.45,
+                    a: 1.0,
+                },
+                warning: D2D1_COLOR_F {
+                    r: 0.96,
+                    g: 0.68,
+                    b: 0.18,
+                    a: 1.0,
+                },
+                danger: D2D1_COLOR_F {
+                    r: 0.92,
+                    g: 0.24,
+                    b: 0.26,
+                    a: 1.0,
+                },
                 surface_glass,
                 surface_elevated,
-                surface_hover: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.10 },
-                surface_idle: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.14 },
+                surface_hover: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.10,
+                },
+                surface_idle: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.14,
+                },
                 separator: divider,
                 rim,
-                text_inverse: D2D1_COLOR_F { r: 0.08, g: 0.09, b: 0.12, a: 1.0 },
+                text_inverse: D2D1_COLOR_F {
+                    r: 0.08,
+                    g: 0.09,
+                    b: 0.12,
+                    a: 1.0,
+                },
                 bg_primary: bg,
                 bg_secondary: sidebar,
                 popover_bg: surface_glass,
@@ -410,10 +517,30 @@ impl DesignTokens {
                 accent_active,
                 accent_text,
                 focus_ring,
-                control_pressed: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.16 },
-                disabled_bg: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.04 },
-                disabled_text: D2D1_COLOR_F { r: 0.62, g: 0.66, b: 0.74, a: 0.68 },
-                shadow_color: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: effects.shadow_opacity },
+                control_pressed: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.16,
+                },
+                disabled_bg: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.04,
+                },
+                disabled_text: D2D1_COLOR_F {
+                    r: 0.62,
+                    g: 0.66,
+                    b: 0.74,
+                    a: 0.68,
+                },
+                shadow_color: D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: effects.shadow_opacity,
+                },
                 specular_top: D2D1_COLOR_F {
                     r: 1.0,
                     g: 1.0,
@@ -426,8 +553,18 @@ impl DesignTokens {
                     b: 1.0,
                     a: (0.035 * border_scale).clamp(0.012, 0.16),
                 },
-                card_top: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.082 },
-                pill_glass_bg: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.085 },
+                card_top: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.082,
+                },
+                pill_glass_bg: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.085,
+                },
                 pill_glass_border: D2D1_COLOR_F {
                     r: 1.0,
                     g: 1.0,
@@ -440,21 +577,66 @@ impl DesignTokens {
                     b: 0.094,
                     a: (bg_alpha + 0.03).clamp(0.76, 0.99),
                 },
-                inset_group_bg: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.048 },
-                inset_group_top: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.075 },
+                inset_group_bg: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.048,
+                },
+                inset_group_top: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.075,
+                },
                 hairline_divider: D2D1_COLOR_F {
                     r: 1.0,
                     g: 1.0,
                     b: 1.0,
                     a: (0.065 * border_scale).clamp(0.025, 0.20),
                 },
-                seg_track_bg: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.28 },
-                seg_pill_bg: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.145 },
-                seg_pill_top: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.22 },
-                danger_glass_bg: D2D1_COLOR_F { r: 0.94, g: 0.25, b: 0.28, a: 0.14 },
-                danger_glass_hover: D2D1_COLOR_F { r: 0.94, g: 0.25, b: 0.28, a: 0.26 },
-                danger_glass_border: D2D1_COLOR_F { r: 0.98, g: 0.36, b: 0.38, a: 0.34 },
-                danger_text: D2D1_COLOR_F { r: 1.0, g: 0.48, b: 0.49, a: 1.0 },
+                seg_track_bg: D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.28,
+                },
+                seg_pill_bg: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.145,
+                },
+                seg_pill_top: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.22,
+                },
+                danger_glass_bg: D2D1_COLOR_F {
+                    r: 0.94,
+                    g: 0.25,
+                    b: 0.28,
+                    a: 0.14,
+                },
+                danger_glass_hover: D2D1_COLOR_F {
+                    r: 0.94,
+                    g: 0.25,
+                    b: 0.28,
+                    a: 0.26,
+                },
+                danger_glass_border: D2D1_COLOR_F {
+                    r: 0.98,
+                    g: 0.36,
+                    b: 0.38,
+                    a: 0.34,
+                },
+                danger_text: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 0.48,
+                    b: 0.49,
+                    a: 1.0,
+                },
                 radius_window: 14.0,
                 radius_card: 10.0,
                 radius_button: 8.5,
@@ -474,37 +656,122 @@ impl DesignTokens {
                 motion,
             }
         } else {
-            let bg = D2D1_COLOR_F { r: 0.95, g: 0.96, b: 0.98, a: bg_alpha };
-            let sidebar = D2D1_COLOR_F { r: 0.90, g: 0.915, b: 0.945, a: (bg_alpha - 0.01).clamp(0.72, 0.98) };
-            let surface_glass = D2D1_COLOR_F { r: 0.95, g: 0.965, b: 0.99, a: glass_alpha };
-            let surface_elevated = D2D1_COLOR_F { r: 0.98, g: 0.99, b: 1.0, a: elevated_alpha };
-            let border = D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: (0.095 * border_scale).clamp(0.03, 0.32) };
-            let divider = D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: (0.075 * border_scale).clamp(0.025, 0.24) };
-            let rim = D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: (0.34 * border_scale).clamp(0.12, 0.65) };
-            let muted = D2D1_COLOR_F { r: 0.36, g: 0.39, b: 0.45, a: 0.92 };
-            let text = D2D1_COLOR_F { r: 0.10, g: 0.11, b: 0.14, a: 1.0 };
+            let bg = D2D1_COLOR_F {
+                r: 0.95,
+                g: 0.96,
+                b: 0.98,
+                a: bg_alpha,
+            };
+            let sidebar = D2D1_COLOR_F {
+                r: 0.90,
+                g: 0.915,
+                b: 0.945,
+                a: (bg_alpha - 0.01).clamp(0.72, 0.98),
+            };
+            let surface_glass = D2D1_COLOR_F {
+                r: 0.95,
+                g: 0.965,
+                b: 0.99,
+                a: glass_alpha,
+            };
+            let surface_elevated = D2D1_COLOR_F {
+                r: 0.98,
+                g: 0.99,
+                b: 1.0,
+                a: elevated_alpha,
+            };
+            let border = D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: (0.095 * border_scale).clamp(0.03, 0.32),
+            };
+            let divider = D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: (0.075 * border_scale).clamp(0.025, 0.24),
+            };
+            let rim = D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: (0.34 * border_scale).clamp(0.12, 0.65),
+            };
+            let muted = D2D1_COLOR_F {
+                r: 0.36,
+                g: 0.39,
+                b: 0.45,
+                a: 0.92,
+            };
+            let text = D2D1_COLOR_F {
+                r: 0.10,
+                g: 0.11,
+                b: 0.14,
+                a: 1.0,
+            };
 
             Self {
                 dark: false,
                 bg,
                 sidebar,
-                card: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.045 },
-                card_hover: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.08 },
+                card: D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.045,
+                },
+                card_hover: D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.08,
+                },
                 border,
                 text,
                 muted,
                 accent,
                 accent_soft,
-                success: D2D1_COLOR_F { r: 0.10, g: 0.64, b: 0.36, a: 1.0 },
-                warning: D2D1_COLOR_F { r: 0.85, g: 0.52, b: 0.08, a: 1.0 },
-                danger: D2D1_COLOR_F { r: 0.86, g: 0.20, b: 0.22, a: 1.0 },
+                success: D2D1_COLOR_F {
+                    r: 0.10,
+                    g: 0.64,
+                    b: 0.36,
+                    a: 1.0,
+                },
+                warning: D2D1_COLOR_F {
+                    r: 0.85,
+                    g: 0.52,
+                    b: 0.08,
+                    a: 1.0,
+                },
+                danger: D2D1_COLOR_F {
+                    r: 0.86,
+                    g: 0.20,
+                    b: 0.22,
+                    a: 1.0,
+                },
                 surface_glass,
                 surface_elevated,
-                surface_hover: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.07 },
-                surface_idle: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.09 },
+                surface_hover: D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.07,
+                },
+                surface_idle: D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.09,
+                },
                 separator: divider,
                 rim,
-                text_inverse: D2D1_COLOR_F { r: 0.98, g: 0.99, b: 1.0, a: 1.0 },
+                text_inverse: D2D1_COLOR_F {
+                    r: 0.98,
+                    g: 0.99,
+                    b: 1.0,
+                    a: 1.0,
+                },
                 bg_primary: bg,
                 bg_secondary: sidebar,
                 popover_bg: surface_glass,
@@ -514,10 +781,30 @@ impl DesignTokens {
                 accent_active,
                 accent_text,
                 focus_ring,
-                control_pressed: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.13 },
-                disabled_bg: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.03 },
-                disabled_text: D2D1_COLOR_F { r: 0.32, g: 0.35, b: 0.42, a: 0.66 },
-                shadow_color: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: effects.shadow_opacity },
+                control_pressed: D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.13,
+                },
+                disabled_bg: D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.03,
+                },
+                disabled_text: D2D1_COLOR_F {
+                    r: 0.32,
+                    g: 0.35,
+                    b: 0.42,
+                    a: 0.66,
+                },
+                shadow_color: D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: effects.shadow_opacity,
+                },
                 specular_top: D2D1_COLOR_F {
                     r: 1.0,
                     g: 1.0,
@@ -530,8 +817,18 @@ impl DesignTokens {
                     b: 0.0,
                     a: (0.075 * border_scale).clamp(0.025, 0.24),
                 },
-                card_top: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.56 },
-                pill_glass_bg: D2D1_COLOR_F { r: 0.06, g: 0.08, b: 0.14, a: 0.06 },
+                card_top: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.56,
+                },
+                pill_glass_bg: D2D1_COLOR_F {
+                    r: 0.06,
+                    g: 0.08,
+                    b: 0.14,
+                    a: 0.06,
+                },
                 pill_glass_border: D2D1_COLOR_F {
                     r: 0.06,
                     g: 0.08,
@@ -544,21 +841,66 @@ impl DesignTokens {
                     b: 0.928,
                     a: (bg_alpha + 0.02).clamp(0.76, 0.99),
                 },
-                inset_group_bg: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.62 },
-                inset_group_top: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.82 },
+                inset_group_bg: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.62,
+                },
+                inset_group_top: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.82,
+                },
                 hairline_divider: D2D1_COLOR_F {
                     r: 0.0,
                     g: 0.0,
                     b: 0.0,
                     a: (0.06 * border_scale).clamp(0.025, 0.18),
                 },
-                seg_track_bg: D2D1_COLOR_F { r: 0.06, g: 0.08, b: 0.14, a: 0.075 },
-                seg_pill_bg: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.88 },
-                seg_pill_top: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.98 },
-                danger_glass_bg: D2D1_COLOR_F { r: 0.86, g: 0.18, b: 0.21, a: 0.10 },
-                danger_glass_hover: D2D1_COLOR_F { r: 0.86, g: 0.18, b: 0.21, a: 0.20 },
-                danger_glass_border: D2D1_COLOR_F { r: 0.86, g: 0.18, b: 0.21, a: 0.28 },
-                danger_text: D2D1_COLOR_F { r: 0.64, g: 0.08, b: 0.11, a: 1.0 },
+                seg_track_bg: D2D1_COLOR_F {
+                    r: 0.06,
+                    g: 0.08,
+                    b: 0.14,
+                    a: 0.075,
+                },
+                seg_pill_bg: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.88,
+                },
+                seg_pill_top: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.98,
+                },
+                danger_glass_bg: D2D1_COLOR_F {
+                    r: 0.86,
+                    g: 0.18,
+                    b: 0.21,
+                    a: 0.10,
+                },
+                danger_glass_hover: D2D1_COLOR_F {
+                    r: 0.86,
+                    g: 0.18,
+                    b: 0.21,
+                    a: 0.20,
+                },
+                danger_glass_border: D2D1_COLOR_F {
+                    r: 0.86,
+                    g: 0.18,
+                    b: 0.21,
+                    a: 0.28,
+                },
+                danger_text: D2D1_COLOR_F {
+                    r: 0.64,
+                    g: 0.08,
+                    b: 0.11,
+                    a: 1.0,
+                },
                 radius_window: 14.0,
                 radius_card: 10.0,
                 radius_button: 8.5,
@@ -602,7 +944,9 @@ pub fn draw_specular_rim(
     let top_c = color_with_alpha(tokens.specular_top, a);
     let bot_c = color_with_alpha(tokens.specular_bottom, a);
     unsafe {
-        if let Ok(grad) = surface.get_or_create_vertical_gradient(top_c, bot_c, rect.top, rect.bottom) {
+        if let Ok(grad) =
+            surface.get_or_create_vertical_gradient(top_c, bot_c, rect.top, rect.bottom)
+        {
             surface.d2d_ctx.DrawRoundedRectangle(&rr, &grad, 1.0, None);
         } else if let Ok(solid) = surface.get_or_create_brush(color_with_alpha(tokens.border, a)) {
             surface.d2d_ctx.DrawRoundedRectangle(&rr, &solid, 1.0, None);
@@ -673,7 +1017,9 @@ pub fn draw_liquid_glass_card(
         };
         let top_c = color_with_alpha(top_base, a);
         let bot_c = color_with_alpha(bot_base, a);
-        if let Ok(grad_b) = surface.get_or_create_vertical_gradient(top_c, bot_c, rect.top, rect.bottom) {
+        if let Ok(grad_b) =
+            surface.get_or_create_vertical_gradient(top_c, bot_c, rect.top, rect.bottom)
+        {
             ctx.FillRoundedRectangle(&rr, &grad_b);
         } else if let Ok(fill_b) = surface.get_or_create_brush(bot_c) {
             ctx.FillRoundedRectangle(&rr, &fill_b);
@@ -681,7 +1027,11 @@ pub fn draw_liquid_glass_card(
     }
 
     // 3. Delicate 1.0 DIP vertical-gradient specular edge (lighter at rest, crisper on hover)
-    let rim_a = if hovered || pressed { 0.90 * a } else { 0.68 * a };
+    let rim_a = if hovered || pressed {
+        0.90 * a
+    } else {
+        0.68 * a
+    };
     draw_specular_rim(surface, rect, radius, tokens, rim_a);
 }
 
@@ -696,11 +1046,26 @@ pub fn pill_slider_palette(
     if enabled {
         let track_c = color_with_alpha(tokens.surface_idle, a);
         let fill_c = if tokens.dark {
-            D2D1_COLOR_F { r: 0.97, g: 0.98, b: 1.0, a: 0.96 * a }
+            D2D1_COLOR_F {
+                r: 0.97,
+                g: 0.98,
+                b: 1.0,
+                a: 0.96 * a,
+            }
         } else {
-            D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.98 * a }
+            D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.98 * a,
+            }
         };
-        let num_c = D2D1_COLOR_F { r: 0.14, g: 0.16, b: 0.22, a: 0.96 * a };
+        let num_c = D2D1_COLOR_F {
+            r: 0.14,
+            g: 0.16,
+            b: 0.22,
+            a: 0.96 * a,
+        };
         let ring_c = D2D1_COLOR_F {
             r: 0.0,
             g: 0.0,
@@ -710,15 +1075,45 @@ pub fn pill_slider_palette(
         (track_c, fill_c, num_c, ring_c)
     } else if tokens.dark {
         let track_c = color_with_alpha(tokens.surface_idle, 0.72 * a);
-        let fill_c = D2D1_COLOR_F { r: 0.25, g: 0.28, b: 0.36, a: 0.86 * a };
-        let num_c = D2D1_COLOR_F { r: 0.91, g: 0.94, b: 0.99, a: 0.92 * a };
-        let ring_c = D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.14 * a };
+        let fill_c = D2D1_COLOR_F {
+            r: 0.25,
+            g: 0.28,
+            b: 0.36,
+            a: 0.86 * a,
+        };
+        let num_c = D2D1_COLOR_F {
+            r: 0.91,
+            g: 0.94,
+            b: 0.99,
+            a: 0.92 * a,
+        };
+        let ring_c = D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.14 * a,
+        };
         (track_c, fill_c, num_c, ring_c)
     } else {
         let track_c = color_with_alpha(tokens.surface_idle, 0.78 * a);
-        let fill_c = D2D1_COLOR_F { r: 0.80, g: 0.83, b: 0.88, a: 0.88 * a };
-        let num_c = D2D1_COLOR_F { r: 0.13, g: 0.15, b: 0.21, a: 0.90 * a };
-        let ring_c = D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.15 * a };
+        let fill_c = D2D1_COLOR_F {
+            r: 0.80,
+            g: 0.83,
+            b: 0.88,
+            a: 0.88 * a,
+        };
+        let num_c = D2D1_COLOR_F {
+            r: 0.13,
+            g: 0.15,
+            b: 0.21,
+            a: 0.90 * a,
+        };
+        let ring_c = D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.15 * a,
+        };
         (track_c, fill_c, num_c, ring_c)
     }
 }
@@ -753,19 +1148,39 @@ pub fn draw_glass_pill_slider_state(
     unsafe {
         let (track_c, fill_c, num_c, ring_c) = pill_slider_palette(tokens, enabled, a);
 
-        let Ok(track_b) = surface.get_or_create_brush(track_c) else { return; };
-        let Ok(fill_b) = surface.get_or_create_brush(fill_c) else { return; };
-        let Ok(num_b) = surface.get_or_create_brush(num_c) else { return; };
-        let Ok(ring_b) = surface.get_or_create_brush(ring_c) else { return; };
-        let Ok(font_num) = surface.create_medium_font(tokens.typography.numeric.clamp(10.5, 14.0), false) else { return; };
+        let Ok(track_b) = surface.get_or_create_brush(track_c) else {
+            return;
+        };
+        let Ok(fill_b) = surface.get_or_create_brush(fill_c) else {
+            return;
+        };
+        let Ok(num_b) = surface.get_or_create_brush(num_c) else {
+            return;
+        };
+        let Ok(ring_b) = surface.get_or_create_brush(ring_c) else {
+            return;
+        };
+        let Ok(font_num) =
+            surface.create_medium_font(tokens.typography.numeric.clamp(10.5, 14.0), false)
+        else {
+            return;
+        };
 
         ctx.FillRoundedRectangle(
-            &D2D1_ROUNDED_RECT { rect, radiusX: r, radiusY: r },
+            &D2D1_ROUNDED_RECT {
+                rect,
+                radiusX: r,
+                radiusY: r,
+            },
             &track_b,
         );
         if !tokens.dark || !enabled {
             ctx.DrawRoundedRectangle(
-                &D2D1_ROUNDED_RECT { rect, radiusX: r, radiusY: r },
+                &D2D1_ROUNDED_RECT {
+                    rect,
+                    radiusX: r,
+                    radiusY: r,
+                },
                 &ring_b,
                 0.8,
                 None,
@@ -781,14 +1196,21 @@ pub fn draw_glass_pill_slider_state(
             bottom: rect.bottom,
         };
         ctx.FillRoundedRectangle(
-            &D2D1_ROUNDED_RECT { rect: fill_rect, radiusX: r, radiusY: r },
+            &D2D1_ROUNDED_RECT {
+                rect: fill_rect,
+                radiusX: r,
+                radiusY: r,
+            },
             &fill_b,
         );
 
         if enabled {
             ctx.DrawEllipse(
                 &D2D1_ELLIPSE {
-                    point: D2D_POINT_2F { x: fill_rect.right - r, y: rect.top + r },
+                    point: D2D_POINT_2F {
+                        x: fill_rect.right - r,
+                        y: rect.top + r,
+                    },
                     radiusX: (r - 0.5).max(0.5),
                     radiusY: (r - 0.5).max(0.5),
                 },
@@ -798,7 +1220,11 @@ pub fn draw_glass_pill_slider_state(
             );
         } else {
             ctx.DrawRoundedRectangle(
-                &D2D1_ROUNDED_RECT { rect: fill_rect, radiusX: r, radiusY: r },
+                &D2D1_ROUNDED_RECT {
+                    rect: fill_rect,
+                    radiusX: r,
+                    radiusY: r,
+                },
                 &ring_b,
                 0.85,
                 None,
@@ -869,18 +1295,34 @@ pub fn draw_glass_warmth_slider(
             a: if tokens.dark { 0.20 * a } else { 0.24 * a },
         };
 
-        let Ok(track_b) = surface.get_or_create_brush(track_c) else { return; };
-        let Ok(fill_b) = surface.get_or_create_brush(fill_c) else { return; };
-        let Ok(knob_b) = surface.get_or_create_brush(knob_c) else { return; };
-        let Ok(ring_b) = surface.get_or_create_brush(ring_c) else { return; };
+        let Ok(track_b) = surface.get_or_create_brush(track_c) else {
+            return;
+        };
+        let Ok(fill_b) = surface.get_or_create_brush(fill_c) else {
+            return;
+        };
+        let Ok(knob_b) = surface.get_or_create_brush(knob_c) else {
+            return;
+        };
+        let Ok(ring_b) = surface.get_or_create_brush(ring_c) else {
+            return;
+        };
 
         ctx.FillRoundedRectangle(
-            &D2D1_ROUNDED_RECT { rect, radiusX: r, radiusY: r },
+            &D2D1_ROUNDED_RECT {
+                rect,
+                radiusX: r,
+                radiusY: r,
+            },
             &track_b,
         );
         if !tokens.dark {
             ctx.DrawRoundedRectangle(
-                &D2D1_ROUNDED_RECT { rect, radiusX: r, radiusY: r },
+                &D2D1_ROUNDED_RECT {
+                    rect,
+                    radiusX: r,
+                    radiusY: r,
+                },
                 &ring_b,
                 0.8,
                 None,
@@ -896,7 +1338,11 @@ pub fn draw_glass_warmth_slider(
             bottom: rect.bottom,
         };
         ctx.FillRoundedRectangle(
-            &D2D1_ROUNDED_RECT { rect: fill_rect, radiusX: r, radiusY: r },
+            &D2D1_ROUNDED_RECT {
+                rect: fill_rect,
+                radiusX: r,
+                radiusY: r,
+            },
             &fill_b,
         );
 
@@ -905,7 +1351,10 @@ pub fn draw_glass_warmth_slider(
         let knob_cy = rect.top + r;
         ctx.FillEllipse(
             &D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: knob_cx, y: knob_cy },
+                point: D2D_POINT_2F {
+                    x: knob_cx,
+                    y: knob_cy,
+                },
                 radiusX: knob_r,
                 radiusY: knob_r,
             },
@@ -913,7 +1362,10 @@ pub fn draw_glass_warmth_slider(
         );
         ctx.DrawEllipse(
             &D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: knob_cx, y: knob_cy },
+                point: D2D_POINT_2F {
+                    x: knob_cx,
+                    y: knob_cy,
+                },
                 radiusX: knob_r,
                 radiusY: knob_r,
             },
@@ -942,16 +1394,36 @@ pub fn draw_glass_compact_slider(
     let r = h * 0.5;
     unsafe {
         let track_c = if tokens.dark {
-            D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.125 * a }
+            D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.125 * a,
+            }
         } else {
-            D2D1_COLOR_F { r: 0.04, g: 0.06, b: 0.12, a: 0.095 * a }
+            D2D1_COLOR_F {
+                r: 0.04,
+                g: 0.06,
+                b: 0.12,
+                a: 0.095 * a,
+            }
         };
         let fill_c = if muted {
             color_with_alpha(tokens.muted, 0.45 * a)
         } else if tokens.dark {
-            D2D1_COLOR_F { r: 0.96, g: 0.97, b: 1.0, a: 0.92 * a }
+            D2D1_COLOR_F {
+                r: 0.96,
+                g: 0.97,
+                b: 1.0,
+                a: 0.92 * a,
+            }
         } else {
-            D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.97 * a }
+            D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.97 * a,
+            }
         };
         let knob_c = D2D1_COLOR_F {
             r: 1.0,
@@ -966,18 +1438,34 @@ pub fn draw_glass_compact_slider(
             a: if tokens.dark { 0.16 * a } else { 0.18 * a },
         };
 
-        let Ok(track_b) = surface.get_or_create_brush(track_c) else { return; };
-        let Ok(fill_b) = surface.get_or_create_brush(fill_c) else { return; };
-        let Ok(knob_b) = surface.get_or_create_brush(knob_c) else { return; };
-        let Ok(ring_b) = surface.get_or_create_brush(ring_c) else { return; };
+        let Ok(track_b) = surface.get_or_create_brush(track_c) else {
+            return;
+        };
+        let Ok(fill_b) = surface.get_or_create_brush(fill_c) else {
+            return;
+        };
+        let Ok(knob_b) = surface.get_or_create_brush(knob_c) else {
+            return;
+        };
+        let Ok(ring_b) = surface.get_or_create_brush(ring_c) else {
+            return;
+        };
 
         ctx.FillRoundedRectangle(
-            &D2D1_ROUNDED_RECT { rect, radiusX: r, radiusY: r },
+            &D2D1_ROUNDED_RECT {
+                rect,
+                radiusX: r,
+                radiusY: r,
+            },
             &track_b,
         );
         if !tokens.dark {
             ctx.DrawRoundedRectangle(
-                &D2D1_ROUNDED_RECT { rect, radiusX: r, radiusY: r },
+                &D2D1_ROUNDED_RECT {
+                    rect,
+                    radiusX: r,
+                    radiusY: r,
+                },
                 &ring_b,
                 0.7,
                 None,
@@ -992,17 +1480,32 @@ pub fn draw_glass_compact_slider(
             bottom: rect.bottom,
         };
         ctx.FillRoundedRectangle(
-            &D2D1_ROUNDED_RECT { rect: fill_rect, radiusX: r, radiusY: r },
+            &D2D1_ROUNDED_RECT {
+                rect: fill_rect,
+                radiusX: r,
+                radiusY: r,
+            },
             &fill_b,
         );
         let knob_r = (r - 1.5).max(3.5);
-        let knob_pt = D2D_POINT_2F { x: fill_rect.right - r, y: rect.top + r };
+        let knob_pt = D2D_POINT_2F {
+            x: fill_rect.right - r,
+            y: rect.top + r,
+        };
         ctx.FillEllipse(
-            &D2D1_ELLIPSE { point: knob_pt, radiusX: knob_r, radiusY: knob_r },
+            &D2D1_ELLIPSE {
+                point: knob_pt,
+                radiusX: knob_r,
+                radiusY: knob_r,
+            },
             &knob_b,
         );
         ctx.DrawEllipse(
-            &D2D1_ELLIPSE { point: knob_pt, radiusX: knob_r, radiusY: knob_r },
+            &D2D1_ELLIPSE {
+                point: knob_pt,
+                radiusX: knob_r,
+                radiusY: knob_r,
+            },
             &ring_b,
             0.75,
             None,
@@ -1034,7 +1537,12 @@ mod tests {
         assert!(light_tokens.surface_glass.r > 0.9);
         assert!(light_tokens.text_inverse.r > 0.9);
 
-        let c = D2D1_COLOR_F { r: 0.2, g: 0.4, b: 0.6, a: 0.5 };
+        let c = D2D1_COLOR_F {
+            r: 0.2,
+            g: 0.4,
+            b: 0.6,
+            a: 0.5,
+        };
         let scaled = color_with_alpha(c, 0.5);
         assert!((scaled.a - 0.25).abs() < 1e-6);
         assert_eq!(color_with_alpha(c, 3.0).a, 1.0);
@@ -1125,7 +1633,10 @@ mod tests {
             let mut cfg = ThemeConfig::default();
             cfg.dark_mode = dark;
             let tokens = DesignTokens::from_theme(&cfg);
-            let base = D2D1_COLOR_F { a: 1.0, ..tokens.surface_glass };
+            let base = D2D1_COLOR_F {
+                a: 1.0,
+                ..tokens.surface_glass
+            };
             for enabled in [true, false] {
                 let (_, fill, num, _) = pill_slider_palette(&tokens, enabled, 1.0);
                 let comp_fill = blend_over(fill, base);
@@ -1154,7 +1665,10 @@ mod tests {
             let mut cfg = ThemeConfig::default();
             cfg.dark_mode = dark;
             let tokens = DesignTokens::from_theme(&cfg);
-            let base = D2D1_COLOR_F { a: 1.0, ..tokens.bg_primary };
+            let base = D2D1_COLOR_F {
+                a: 1.0,
+                ..tokens.bg_primary
+            };
             for btn_bg in [tokens.danger_glass_bg, tokens.danger_glass_hover] {
                 let comp_bg = blend_over(btn_bg, base);
                 let ratio = contrast_ratio(comp_bg, tokens.danger_text);

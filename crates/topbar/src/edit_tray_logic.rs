@@ -352,14 +352,24 @@ mod tests {
         assert!(exceeds_tray_drag_threshold(4.0, 4.5)); // ~6.02 DIP >= 5.5 DIP
 
         // LTR: arrow at x=1200; left of arrow = hide under arrow (false), right = always show (true)
-        assert!(!classify_tray_drop_promoted(1150.0, 14.0, 28.0, 1200.0, false));
-        assert!(classify_tray_drop_promoted(1240.0, 14.0, 28.0, 1200.0, false));
+        assert!(!classify_tray_drop_promoted(
+            1150.0, 14.0, 28.0, 1200.0, false
+        ));
+        assert!(classify_tray_drop_promoted(
+            1240.0, 14.0, 28.0, 1200.0, false
+        ));
         // Dragging down off TopBar always hides under arrow regardless of X
-        assert!(!classify_tray_drop_promoted(1240.0, 50.0, 28.0, 1200.0, false));
+        assert!(!classify_tray_drop_promoted(
+            1240.0, 50.0, 28.0, 1200.0, false
+        ));
 
         // RTL: mirrored sides
-        assert!(classify_tray_drop_promoted(1150.0, 14.0, 28.0, 1200.0, true));
-        assert!(!classify_tray_drop_promoted(1240.0, 14.0, 28.0, 1200.0, true));
+        assert!(classify_tray_drop_promoted(
+            1150.0, 14.0, 28.0, 1200.0, true
+        ));
+        assert!(!classify_tray_drop_promoted(
+            1240.0, 14.0, 28.0, 1200.0, true
+        ));
     }
 
     #[test]
@@ -387,28 +397,45 @@ mod tests {
             (
                 TopBarModuleId::Logo,
                 TopBarZone::Left,
-                D2D_RECT_F { left: 16.0, top: 4.0, right: 56.0, bottom: 24.0 },
+                D2D_RECT_F {
+                    left: 16.0,
+                    top: 4.0,
+                    right: 56.0,
+                    bottom: 24.0,
+                },
             ),
             (
                 TopBarModuleId::Wifi,
                 TopBarZone::Right,
-                D2D_RECT_F { left: 700.0, top: 4.0, right: 760.0, bottom: 24.0 },
+                D2D_RECT_F {
+                    left: 700.0,
+                    top: 4.0,
+                    right: 760.0,
+                    bottom: 24.0,
+                },
             ),
             (
                 TopBarModuleId::Clock,
                 TopBarZone::Right,
-                D2D_RECT_F { left: 770.0, top: 4.0, right: 860.0, bottom: 24.0 },
+                D2D_RECT_F {
+                    left: 770.0,
+                    top: 4.0,
+                    right: 860.0,
+                    bottom: 24.0,
+                },
             ),
         ];
 
         // Drag Clock into Center zone (empty)
         let center_mid = (zones[1].1.left + zones[1].1.right) * 0.5;
-        let drop_center = resolve_edit_drop_target(center_mid, &zones, &capsules, TopBarModuleId::Clock);
+        let drop_center =
+            resolve_edit_drop_target(center_mid, &zones, &capsules, TopBarModuleId::Clock);
         assert_eq!(drop_center.zone, TopBarZone::Center);
         assert_eq!(drop_center.before_id, None);
 
         // Drag Clock before Wifi in Right zone
-        let drop_before_wifi = resolve_edit_drop_target(710.0, &zones, &capsules, TopBarModuleId::Clock);
+        let drop_before_wifi =
+            resolve_edit_drop_target(710.0, &zones, &capsules, TopBarModuleId::Clock);
         assert_eq!(drop_before_wifi.zone, TopBarZone::Right);
         assert_eq!(drop_before_wifi.before_id, Some(TopBarModuleId::Wifi));
 
@@ -443,6 +470,9 @@ mod tests {
             24.0,
         );
         assert!(shifts.get(&TopBarModuleId::Wifi).copied().unwrap_or(0.0) > 0.0);
-        assert_eq!(shifts.get(&TopBarModuleId::Logo).copied().unwrap_or(99.0), 0.0);
+        assert_eq!(
+            shifts.get(&TopBarModuleId::Logo).copied().unwrap_or(99.0),
+            0.0
+        );
     }
 }

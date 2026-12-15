@@ -2,9 +2,7 @@
 
 use crate::icons_vec::{draw_vec_chevron_right, draw_vec_search, draw_vec_spinner_ring};
 use crate::surface::{FontWeight, GfxSurface, TextAlign};
-use crate::theme::{
-    color_with_alpha, contrasting_text_on, draw_specular_rim, DesignTokens,
-};
+use crate::theme::{color_with_alpha, contrasting_text_on, draw_specular_rim, DesignTokens};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D_POINT_2F, D2D_RECT_F,
 };
@@ -185,12 +183,7 @@ pub fn draw_section_header(
 
 /// Draws a macOS Sequoia / Raycast Inset Grouped List container (`draw_liquid_glass_card`
 /// layered glass volume, soft offset shadow, and 1.0 DIP top-lit specular border).
-pub fn draw_inset_group(
-    surface: &GfxSurface,
-    rect: D2D_RECT_F,
-    tokens: &DesignTokens,
-    alpha: f32,
-) {
+pub fn draw_inset_group(surface: &GfxSurface, rect: D2D_RECT_F, tokens: &DesignTokens, alpha: f32) {
     let a = alpha.clamp(0.0, 1.0);
     if a <= 0.004 || rect.bottom <= rect.top || rect.right <= rect.left {
         return;
@@ -358,24 +351,48 @@ pub fn draw_mini_badge(
         StatusTone::Accent => (
             color_with_alpha(tokens.accent, if tokens.dark { 0.18 } else { 0.12 }),
             color_with_alpha(tokens.accent, if tokens.dark { 0.34 } else { 0.26 }),
-            if tokens.dark { tokens.text } else { tokens.accent },
+            if tokens.dark {
+                tokens.text
+            } else {
+                tokens.accent
+            },
         ),
         StatusTone::Success => (
             color_with_alpha(tokens.success, if tokens.dark { 0.18 } else { 0.12 }),
             color_with_alpha(tokens.success, if tokens.dark { 0.36 } else { 0.28 }),
             if tokens.dark {
-                D2D1_COLOR_F { r: 0.45, g: 0.92, b: 0.64, a: 1.0 }
+                D2D1_COLOR_F {
+                    r: 0.45,
+                    g: 0.92,
+                    b: 0.64,
+                    a: 1.0,
+                }
             } else {
-                D2D1_COLOR_F { r: 0.06, g: 0.48, b: 0.25, a: 1.0 }
+                D2D1_COLOR_F {
+                    r: 0.06,
+                    g: 0.48,
+                    b: 0.25,
+                    a: 1.0,
+                }
             },
         ),
         StatusTone::Warning => (
             color_with_alpha(tokens.warning, if tokens.dark { 0.18 } else { 0.14 }),
             color_with_alpha(tokens.warning, if tokens.dark { 0.36 } else { 0.30 }),
             if tokens.dark {
-                D2D1_COLOR_F { r: 0.99, g: 0.78, b: 0.34, a: 1.0 }
+                D2D1_COLOR_F {
+                    r: 0.99,
+                    g: 0.78,
+                    b: 0.34,
+                    a: 1.0,
+                }
             } else {
-                D2D1_COLOR_F { r: 0.62, g: 0.36, b: 0.02, a: 1.0 }
+                D2D1_COLOR_F {
+                    r: 0.62,
+                    g: 0.36,
+                    b: 0.02,
+                    a: 1.0,
+                }
             },
         ),
         StatusTone::Danger => (
@@ -439,7 +456,9 @@ pub fn draw_settings_card(
             surface.d2d_ctx.FillRoundedRectangle(&rr, &bg_b);
         }
         if let Ok(border_b) = surface.get_or_create_brush(color_with_alpha(tokens.border, a)) {
-            surface.d2d_ctx.DrawRoundedRectangle(&rr, &border_b, 0.9, None);
+            surface
+                .d2d_ctx
+                .DrawRoundedRectangle(&rr, &border_b, 0.9, None);
         }
     }
     if state.focused && !state.disabled {
@@ -619,8 +638,8 @@ pub fn draw_toggle(
 ) {
     let a = alpha.clamp(0.0, 1.0) * if state.disabled { 0.55 } else { 1.0 };
     let p = on_progress.clamp(0.0, 1.0);
-    let pill_w = (rect.right - rect.left).min(38.0).max(28.0);
-    let pill_h = (rect.bottom - rect.top).min(20.0).max(16.0);
+    let pill_w = (rect.right - rect.left).clamp(28.0, 38.0);
+    let pill_h = (rect.bottom - rect.top).clamp(16.0, 20.0);
     let cx = (rect.left + rect.right) * 0.5;
     let cy = (rect.top + rect.bottom) * 0.5;
     let pill = D2D_RECT_F {
@@ -659,7 +678,9 @@ pub fn draw_toggle(
             surface.d2d_ctx.FillRoundedRectangle(&rr, &tb);
         }
         if p < 0.5 {
-            if let Ok(bb) = surface.get_or_create_brush(color_with_alpha(tokens.border, a * (1.0 - p))) {
+            if let Ok(bb) =
+                surface.get_or_create_brush(color_with_alpha(tokens.border, a * (1.0 - p)))
+            {
                 surface.d2d_ctx.DrawRoundedRectangle(&rr, &bb, 0.85, None);
             }
         }
@@ -697,7 +718,11 @@ pub fn draw_slider(
     let a = alpha.clamp(0.0, 1.0) * if state.disabled { 0.55 } else { 1.0 };
     let v = value.clamp(0.0, 1.0);
     let badge_w = if value_label.is_some() { 54.0 } else { 0.0 };
-    let gap = if value_label.is_some() { tokens.space.sm } else { 0.0 };
+    let gap = if value_label.is_some() {
+        tokens.space.sm
+    } else {
+        0.0
+    };
 
     let thumb_half_w = if state.pressed {
         11.5
@@ -853,7 +878,12 @@ pub fn draw_slider(
             );
         }
         // Top-lit glass pill fill
-        let thumb_top = D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.99 * a };
+        let thumb_top = D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.99 * a,
+        };
         let thumb_bot = D2D1_COLOR_F {
             r: if tokens.dark { 0.88 } else { 0.94 },
             g: if tokens.dark { 0.90 } else { 0.95 },
@@ -878,12 +908,24 @@ pub fn draw_slider(
         let rim_c = if state.pressed {
             color_with_alpha(tokens.accent, 0.72 * a)
         } else if tokens.dark {
-            D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.45 * a }
+            D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.45 * a,
+            }
         } else {
-            D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.16 * a }
+            D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.16 * a,
+            }
         };
         if let Ok(rb) = surface.get_or_create_brush(rim_c) {
-            surface.d2d_ctx.DrawRoundedRectangle(&knob_rr, &rb, 0.9, None);
+            surface
+                .d2d_ctx
+                .DrawRoundedRectangle(&knob_rr, &rb, 0.9, None);
         }
     }
 
@@ -898,7 +940,9 @@ pub fn draw_slider(
                 surface.d2d_ctx.FillRoundedRectangle(&badge_rr, &bb);
             }
             if let Ok(bd) = surface.get_or_create_brush(color_with_alpha(tokens.border, a)) {
-                surface.d2d_ctx.DrawRoundedRectangle(&badge_rr, &bd, 0.8, None);
+                surface
+                    .d2d_ctx
+                    .DrawRoundedRectangle(&badge_rr, &bd, 0.8, None);
             }
         }
         surface.draw_tabular_line(
@@ -955,7 +999,11 @@ pub fn draw_dropdown(
     }
 
     let pad = 10.0;
-    let chev_x = if rtl { rect.left + 12.0 } else { rect.right - 12.0 };
+    let chev_x = if rtl {
+        rect.left + 12.0
+    } else {
+        rect.right - 12.0
+    };
     let chev_y = (rect.top + rect.bottom) * 0.5;
     let text_r = if rtl {
         D2D_RECT_F {
@@ -987,7 +1035,13 @@ pub fn draw_dropdown(
         text_r,
         color_with_alpha(fg, a),
     );
-    let _ = draw_vec_chevron_right(surface, chev_x, chev_y, 9.0, color_with_alpha(tokens.text_secondary, a));
+    let _ = draw_vec_chevron_right(
+        surface,
+        chev_x,
+        chev_y,
+        9.0,
+        color_with_alpha(tokens.text_secondary, a),
+    );
     if state.focused && !state.disabled {
         draw_focus_ring(surface, rect, tokens.radii.control, tokens, a);
     }
@@ -1060,7 +1114,9 @@ pub fn draw_segmented_control_animated(
             surface.d2d_ctx.FillRoundedRectangle(&track_rr, &tb);
         }
         if let Ok(bd) = surface.get_or_create_brush(color_with_alpha(tokens.hairline_divider, a)) {
-            surface.d2d_ctx.DrawRoundedRectangle(&track_rr, &bd, 0.85, None);
+            surface
+                .d2d_ctx
+                .DrawRoundedRectangle(&track_rr, &bd, 0.85, None);
         }
     }
 
@@ -1068,7 +1124,11 @@ pub fn draw_segmented_control_animated(
     if n > 2 {
         let active_vis = pill_pos.map(|p| {
             let clamped = p.clamp(0.0, (n - 1) as f32);
-            if rtl { (n - 1) as f32 - clamped } else { clamped }
+            if rtl {
+                (n - 1) as f32 - clamped
+            } else {
+                clamped
+            }
         });
         if let Ok(div_b) =
             surface.get_or_create_brush(color_with_alpha(tokens.hairline_divider, 0.9 * a))
@@ -1081,8 +1141,14 @@ pub fn draw_segmented_control_animated(
                     let sx = rect.left + pad + sep as f32 * seg_w;
                     unsafe {
                         surface.d2d_ctx.DrawLine(
-                            D2D_POINT_2F { x: sx, y: rect.top + 7.5 },
-                            D2D_POINT_2F { x: sx, y: rect.bottom - 7.5 },
+                            D2D_POINT_2F {
+                                x: sx,
+                                y: rect.top + 7.5,
+                            },
+                            D2D_POINT_2F {
+                                x: sx,
+                                y: rect.bottom - 7.5,
+                            },
                             &div_b,
                             0.75,
                             None,
@@ -1102,7 +1168,8 @@ pub fn draw_segmented_control_animated(
             right: rect.left + pad + (vis_h + 1) as f32 * seg_w,
             bottom: rect.bottom - pad,
         };
-        if let Ok(hb) = surface.get_or_create_brush(color_with_alpha(tokens.surface_hover, 0.85 * a))
+        if let Ok(hb) =
+            surface.get_or_create_brush(color_with_alpha(tokens.surface_hover, 0.85 * a))
         {
             unsafe {
                 surface.d2d_ctx.FillRoundedRectangle(
@@ -1148,9 +1215,7 @@ pub fn draw_segmented_control_animated(
         let is_hov = hovered_idx == Some(idx) && !disabled;
         let fg = if disabled {
             tokens.disabled_text
-        } else if is_sel {
-            tokens.text
-        } else if is_hov {
+        } else if is_sel || is_hov {
             tokens.text
         } else {
             tokens.text_secondary
@@ -1159,7 +1224,11 @@ pub fn draw_segmented_control_animated(
             surface,
             label,
             tokens.typography.secondary,
-            if is_sel { FontWeight::SemiBold } else { FontWeight::Medium },
+            if is_sel {
+                FontWeight::SemiBold
+            } else {
+                FontWeight::Medium
+            },
             TextAlign::Center,
             rtl,
             seg_r,
@@ -1189,7 +1258,11 @@ pub fn draw_search_field(
     } else {
         tokens.card
     };
-    let border = if focused { tokens.accent } else { tokens.border };
+    let border = if focused {
+        tokens.accent
+    } else {
+        tokens.border
+    };
     let rr = D2D1_ROUNDED_RECT {
         rect,
         radiusX: tokens.radii.control,
@@ -1200,12 +1273,18 @@ pub fn draw_search_field(
             surface.d2d_ctx.FillRoundedRectangle(&rr, &bb);
         }
         if let Ok(bd) = surface.get_or_create_brush(color_with_alpha(border, a)) {
-            surface.d2d_ctx.DrawRoundedRectangle(&rr, &bd, if focused { 1.3 } else { 0.9 }, None);
+            surface
+                .d2d_ctx
+                .DrawRoundedRectangle(&rr, &bd, if focused { 1.3 } else { 0.9 }, None);
         }
     }
 
     let cy = (rect.top + rect.bottom) * 0.5;
-    let icon_x = if rtl { rect.right - 16.0 } else { rect.left + 16.0 };
+    let icon_x = if rtl {
+        rect.right - 16.0
+    } else {
+        rect.left + 16.0
+    };
     let _ = draw_vec_search(
         surface,
         icon_x,
@@ -1289,8 +1368,14 @@ pub fn draw_search_field(
                 if let Ok(cb) = surface.get_or_create_brush(color_with_alpha(tokens.accent, a)) {
                     unsafe {
                         surface.d2d_ctx.DrawLine(
-                            D2D_POINT_2F { x: caret_x, y: cy - 7.5 },
-                            D2D_POINT_2F { x: caret_x, y: cy + 7.5 },
+                            D2D_POINT_2F {
+                                x: caret_x,
+                                y: cy - 7.5,
+                            },
+                            D2D_POINT_2F {
+                                x: caret_x,
+                                y: cy + 7.5,
+                            },
                             &cb,
                             1.5,
                             None,
@@ -1380,13 +1465,23 @@ pub fn draw_button(
         }
         ButtonVariant::Ghost => {
             let base = if state.disabled {
-                D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+                D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.0,
+                }
             } else if state.pressed {
                 tokens.control_pressed
             } else if state.hovered {
                 tokens.surface_hover
             } else {
-                D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+                D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.0,
+                }
             };
             let text_c = if state.disabled {
                 tokens.disabled_text
@@ -1509,7 +1604,8 @@ pub fn draw_tooltip_bubble(
         return;
     }
     let font_size = tokens.typography.secondary.clamp(11.0, 15.0);
-    let Ok(font) = surface.create_font_ex(font_size, FontWeight::Medium, TextAlign::Center, rtl) else {
+    let Ok(font) = surface.create_font_ex(font_size, FontWeight::Medium, TextAlign::Center, rtl)
+    else {
         return;
     };
     let measured_w = surface.measure_text_width(text, &font);
@@ -1553,22 +1649,37 @@ pub fn draw_tooltip_bubble(
             radiusY: tokens.radii.md,
         };
         surface.d2d_ctx.FillRoundedRectangle(&rr, &bg_b);
-        surface.d2d_ctx.DrawRoundedRectangle(&rr, &border_b, 1.0, None);
+        surface
+            .d2d_ctx
+            .DrawRoundedRectangle(&rr, &border_b, 1.0, None);
 
         if let Ok(geom) = surface.d2d_factory.CreatePathGeometry() {
             if let Ok(sink) = geom.Open() {
-                let overlap_y = if arrow_down { base_y - 1.5 } else { base_y + 1.5 };
+                let overlap_y = if arrow_down {
+                    base_y - 1.5
+                } else {
+                    base_y + 1.5
+                };
                 sink.BeginFigure(
-                    D2D_POINT_2F { x: tip_x - arrow_half_w, y: overlap_y },
+                    D2D_POINT_2F {
+                        x: tip_x - arrow_half_w,
+                        y: overlap_y,
+                    },
                     D2D1_FIGURE_BEGIN_FILLED,
                 );
                 sink.AddLine(D2D_POINT_2F { x: tip_x, y: tip_y });
-                sink.AddLine(D2D_POINT_2F { x: tip_x + arrow_half_w, y: overlap_y });
+                sink.AddLine(D2D_POINT_2F {
+                    x: tip_x + arrow_half_w,
+                    y: overlap_y,
+                });
                 sink.EndFigure(D2D1_FIGURE_END_CLOSED);
                 if sink.Close().is_ok() {
                     surface.d2d_ctx.FillGeometry(&geom, &bg_b, None);
                     surface.d2d_ctx.DrawLine(
-                        D2D_POINT_2F { x: tip_x - arrow_half_w, y: base_y },
+                        D2D_POINT_2F {
+                            x: tip_x - arrow_half_w,
+                            y: base_y,
+                        },
                         D2D_POINT_2F { x: tip_x, y: tip_y },
                         &border_b,
                         1.0,
@@ -1576,7 +1687,10 @@ pub fn draw_tooltip_bubble(
                     );
                     surface.d2d_ctx.DrawLine(
                         D2D_POINT_2F { x: tip_x, y: tip_y },
-                        D2D_POINT_2F { x: tip_x + arrow_half_w, y: base_y },
+                        D2D_POINT_2F {
+                            x: tip_x + arrow_half_w,
+                            y: base_y,
+                        },
                         &border_b,
                         1.0,
                         None,
@@ -1616,16 +1730,22 @@ pub fn draw_toast_pill(
         radiusY: rad,
     };
     unsafe {
-        if let Ok(bg_b) = surface.get_or_create_brush(color_with_alpha(tokens.surface_elevated, a)) {
+        if let Ok(bg_b) = surface.get_or_create_brush(color_with_alpha(tokens.surface_elevated, a))
+        {
             surface.d2d_ctx.FillRoundedRectangle(&rr, &bg_b);
         }
         if let Ok(bd_b) = surface.get_or_create_brush(color_with_alpha(tokens.border, a)) {
             surface.d2d_ctx.DrawRoundedRectangle(&rr, &bd_b, 1.0, None);
         }
         if !matches!(tone, StatusTone::Neutral) {
-            let dot_x = if rtl { rect.right - 14.0 } else { rect.left + 14.0 };
+            let dot_x = if rtl {
+                rect.right - 14.0
+            } else {
+                rect.left + 14.0
+            };
             let dot_y = (rect.top + rect.bottom) * 0.5;
-            if let Ok(dot_b) = surface.get_or_create_brush(color_with_alpha(tone.color(tokens), a)) {
+            if let Ok(dot_b) = surface.get_or_create_brush(color_with_alpha(tone.color(tokens), a))
+            {
                 surface.d2d_ctx.FillEllipse(
                     &D2D1_ELLIPSE {
                         point: D2D_POINT_2F { x: dot_x, y: dot_y },
@@ -1679,9 +1799,15 @@ pub fn draw_progress_indicator(
             let r = h * 0.5;
             let fill_w = (rect.right - rect.left).max(0.0) * v;
             unsafe {
-                if let Ok(tb) = surface.get_or_create_brush(color_with_alpha(tokens.surface_idle, a)) {
+                if let Ok(tb) =
+                    surface.get_or_create_brush(color_with_alpha(tokens.surface_idle, a))
+                {
                     surface.d2d_ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT { rect, radiusX: r, radiusY: r },
+                        &D2D1_ROUNDED_RECT {
+                            rect,
+                            radiusX: r,
+                            radiusY: r,
+                        },
                         &tb,
                     );
                 }
@@ -1690,9 +1816,14 @@ pub fn draw_progress_indicator(
                         right: rect.left + fill_w.max(h.min(rect.right - rect.left)),
                         ..rect
                     };
-                    if let Ok(fb) = surface.get_or_create_brush(color_with_alpha(tokens.accent, a)) {
+                    if let Ok(fb) = surface.get_or_create_brush(color_with_alpha(tokens.accent, a))
+                    {
                         surface.d2d_ctx.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT { rect: fill_rect, radiusX: r, radiusY: r },
+                            &D2D1_ROUNDED_RECT {
+                                rect: fill_rect,
+                                radiusX: r,
+                                radiusY: r,
+                            },
                             &fb,
                         );
                     }
@@ -1702,7 +1833,9 @@ pub fn draw_progress_indicator(
         None => {
             let cx = (rect.left + rect.right) * 0.5;
             let cy = (rect.top + rect.bottom) * 0.5;
-            let sz = (rect.right - rect.left).min(rect.bottom - rect.top).clamp(12.0, 28.0);
+            let sz = (rect.right - rect.left)
+                .min(rect.bottom - rect.top)
+                .clamp(12.0, 28.0);
             let _ = draw_vec_spinner_ring(
                 surface,
                 cx,
@@ -1738,7 +1871,11 @@ pub fn draw_status_indicator(
             surface.d2d_ctx.FillRoundedRectangle(&rr, &bb);
         }
         let cy = (rect.top + rect.bottom) * 0.5;
-        let dot_x = if rtl { rect.right - 10.0 } else { rect.left + 10.0 };
+        let dot_x = if rtl {
+            rect.right - 10.0
+        } else {
+            rect.left + 10.0
+        };
         if let Ok(db) = surface.get_or_create_brush(color_with_alpha(tone_c, a)) {
             surface.d2d_ctx.FillEllipse(
                 &D2D1_ELLIPSE {
@@ -1858,7 +1995,10 @@ pub fn draw_device_list_item(
                 FontWeight::Medium,
                 TextAlign::Leading,
                 rtl,
-                D2D_RECT_F { bottom: mid_y + 1.0, ..text_r },
+                D2D_RECT_F {
+                    bottom: mid_y + 1.0,
+                    ..text_r
+                },
                 color_with_alpha(tokens.text, a),
             );
             draw_single_line(
@@ -1868,7 +2008,10 @@ pub fn draw_device_list_item(
                 FontWeight::Regular,
                 TextAlign::Leading,
                 rtl,
-                D2D_RECT_F { top: mid_y, ..text_r },
+                D2D_RECT_F {
+                    top: mid_y,
+                    ..text_r
+                },
                 color_with_alpha(tokens.text_secondary, a),
             );
         }
@@ -1895,7 +2038,14 @@ pub fn draw_device_list_item(
             TextAlign::Trailing,
             rtl,
             badge_r,
-            color_with_alpha(if active { tokens.accent } else { tokens.text_secondary }, a),
+            color_with_alpha(
+                if active {
+                    tokens.accent
+                } else {
+                    tokens.text_secondary
+                },
+                a,
+            ),
         );
     }
 
@@ -2040,9 +2190,12 @@ pub fn measure_apply_bar_rects(
     let btn_y = (rect.top + rect.bottom - btn_h) * 0.5;
     let bar_w = (rect.right - rect.left).max(1.0);
 
-    let (raw_apply_w, raw_discard_w) = if let Ok(fmt) =
-        surface.create_font_ex(tokens.typography.body, FontWeight::SemiBold, TextAlign::Center, rtl)
-    {
+    let (raw_apply_w, raw_discard_w) = if let Ok(fmt) = surface.create_font_ex(
+        tokens.typography.body,
+        FontWeight::SemiBold,
+        TextAlign::Center,
+        rtl,
+    ) {
         let aw = (surface.measure_text_width(apply_label, &fmt) + 32.0).ceil();
         let dw = (surface.measure_text_width(discard_label, &fmt) + 28.0).ceil();
         (aw.clamp(112.0, 260.0), dw.clamp(88.0, 210.0))
@@ -2055,7 +2208,10 @@ pub fn measure_apply_bar_rects(
     let total_raw = raw_apply_w + raw_discard_w;
     let (apply_w, discard_w) = if total_raw > max_btns_w && total_raw > 1.0 {
         let scale = max_btns_w / total_raw;
-        ((raw_apply_w * scale).max(96.0), (raw_discard_w * scale).max(76.0))
+        (
+            (raw_apply_w * scale).max(96.0),
+            (raw_discard_w * scale).max(76.0),
+        )
     } else {
         (raw_apply_w, raw_discard_w)
     };
@@ -2145,14 +2301,8 @@ pub fn draw_apply_changes_bar_animated(
     draw_specular_rim(surface, rect, tokens.radii.card, tokens, a);
 
     let pad = tokens.space.md;
-    let bar_rects = measure_apply_bar_rects(
-        surface,
-        rect,
-        labels.discard,
-        labels.apply,
-        tokens,
-        rtl,
-    );
+    let bar_rects =
+        measure_apply_bar_rects(surface, rect, labels.discard, labels.apply, tokens, rtl);
     let discard_r = bar_rects.discard;
     let apply_r = bar_rects.apply;
     let status_r = if rtl {
@@ -2188,7 +2338,11 @@ pub fn draw_apply_changes_bar_animated(
     };
     let dot_r = 3.8;
     let cy = (status_r.top + status_r.bottom) * 0.5;
-    let dot_x = if rtl { status_r.right - 7.0 } else { status_r.left + 7.0 };
+    let dot_x = if rtl {
+        status_r.right - 7.0
+    } else {
+        status_r.left + 7.0
+    };
     let dot_col = tone.color(tokens);
     unsafe {
         if let Ok(glow_b) = surface.get_or_create_brush(color_with_alpha(dot_col, 0.24 * a)) {
@@ -2213,9 +2367,15 @@ pub fn draw_apply_changes_bar_animated(
         }
     }
     let text_sr = if rtl {
-        D2D_RECT_F { right: status_r.right - 18.0, ..status_r }
+        D2D_RECT_F {
+            right: status_r.right - 18.0,
+            ..status_r
+        }
     } else {
-        D2D_RECT_F { left: status_r.left + 18.0, ..status_r }
+        D2D_RECT_F {
+            left: status_r.left + 18.0,
+            ..status_r
+        }
     };
     draw_single_line(
         surface,
@@ -2245,8 +2405,16 @@ pub fn draw_apply_changes_bar_animated(
             ..apply_r
         };
         let can_act = matches!(state, ApplyBarState::Dirty { .. } | ApplyBarState::Failed);
-        let eff_discard = if can_act { discard_state } else { ControlState::disabled() };
-        let eff_apply = if can_act { apply_state } else { ControlState::disabled() };
+        let eff_discard = if can_act {
+            discard_state
+        } else {
+            ControlState::disabled()
+        };
+        let eff_apply = if can_act {
+            apply_state
+        } else {
+            ControlState::disabled()
+        };
         let _layer = if act_t < 0.995 {
             Some(surface.push_opacity_layer(act_t, rect))
         } else {
@@ -2283,8 +2451,8 @@ pub fn draw_apply_changes_bar_animated(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::surface::tests::{create_headless_test_hwnd, TEST_GFX_LOCK};
     use crate::surface::shutdown_shared_gfx;
+    use crate::surface::tests::{create_headless_test_hwnd, TEST_GFX_LOCK};
     use glass_core::ThemeConfig;
     use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
 
@@ -2302,25 +2470,58 @@ mod tests {
             let tokens = DesignTokens::from_theme(&cfg);
 
             surf.begin_frame();
-            let header_r = D2D_RECT_F { left: 20.0, top: 12.0, right: 760.0, bottom: 34.0 };
-            let card_r = D2D_RECT_F { left: 20.0, top: 38.0, right: 760.0, bottom: 260.0 };
-            draw_settings_section(&surf, header_r, card_r, "Section", &[90.0, 150.0], &tokens, 1.0, rtl);
+            let header_r = D2D_RECT_F {
+                left: 20.0,
+                top: 12.0,
+                right: 760.0,
+                bottom: 34.0,
+            };
+            let card_r = D2D_RECT_F {
+                left: 20.0,
+                top: 38.0,
+                right: 760.0,
+                bottom: 260.0,
+            };
+            draw_settings_section(
+                &surf,
+                header_r,
+                card_r,
+                "Section",
+                &[90.0, 150.0],
+                &tokens,
+                1.0,
+                rtl,
+            );
 
-            let row1 = D2D_RECT_F { left: 20.0, top: 40.0, right: 760.0, bottom: 88.0 };
+            let row1 = D2D_RECT_F {
+                left: 20.0,
+                top: 40.0,
+                right: 760.0,
+                bottom: 88.0,
+            };
             let slot1 = draw_settings_row(
                 &surf,
                 row1,
                 "Setting Toggle",
                 Some("Secondary description"),
                 48.0,
-                ControlState { hovered: true, focused: true, ..ControlState::normal() },
+                ControlState {
+                    hovered: true,
+                    focused: true,
+                    ..ControlState::normal()
+                },
                 &tokens,
                 1.0,
                 rtl,
             );
             draw_toggle(&surf, slot1, 0.75, ControlState::normal(), &tokens, 1.0);
 
-            let row2 = D2D_RECT_F { left: 20.0, top: 94.0, right: 760.0, bottom: 144.0 };
+            let row2 = D2D_RECT_F {
+                left: 20.0,
+                top: 94.0,
+                right: 760.0,
+                bottom: 144.0,
+            };
             let slot2 = draw_settings_row(
                 &surf,
                 row2,
@@ -2332,18 +2533,72 @@ mod tests {
                 1.0,
                 rtl,
             );
-            let (tl, tr) = draw_slider(&surf, slot2, 0.65, Some("65%"), ControlState::normal(), &tokens, 1.0, rtl);
+            let (tl, tr) = draw_slider(
+                &surf,
+                slot2,
+                0.65,
+                Some("65%"),
+                ControlState::normal(),
+                &tokens,
+                1.0,
+                rtl,
+            );
             assert!(tr > tl);
 
-            let dd_r = D2D_RECT_F { left: 20.0, top: 160.0, right: 240.0, bottom: 194.0 };
-            draw_dropdown(&surf, dd_r, "English", true, ControlState::normal(), &tokens, 1.0, rtl);
+            let dd_r = D2D_RECT_F {
+                left: 20.0,
+                top: 160.0,
+                right: 240.0,
+                bottom: 194.0,
+            };
+            draw_dropdown(
+                &surf,
+                dd_r,
+                "English",
+                true,
+                ControlState::normal(),
+                &tokens,
+                1.0,
+                rtl,
+            );
 
-            let seg_r = D2D_RECT_F { left: 260.0, top: 160.0, right: 540.0, bottom: 194.0 };
-            let segs = draw_segmented_control(&surf, seg_r, &["Low", "Balanced", "High"], 1, Some(2), false, &tokens, 1.0, rtl);
+            let seg_r = D2D_RECT_F {
+                left: 260.0,
+                top: 160.0,
+                right: 540.0,
+                bottom: 194.0,
+            };
+            let segs = draw_segmented_control(
+                &surf,
+                seg_r,
+                &["Low", "Balanced", "High"],
+                1,
+                Some(2),
+                false,
+                &tokens,
+                1.0,
+                rtl,
+            );
             assert_eq!(segs.len(), 3);
 
-            let search_r = D2D_RECT_F { left: 560.0, top: 160.0, right: 760.0, bottom: 194.0 };
-            let clr = draw_search_field(&surf, search_r, "accent", "Search...", true, true, ControlState::normal(), &tokens, 1.0, rtl);
+            let search_r = D2D_RECT_F {
+                left: 560.0,
+                top: 160.0,
+                right: 760.0,
+                bottom: 194.0,
+            };
+            let clr = draw_search_field(
+                &surf,
+                search_r,
+                "accent",
+                "Search...",
+                true,
+                true,
+                ControlState::normal(),
+                &tokens,
+                1.0,
+                rtl,
+            );
             assert!(clr.is_some());
 
             for (idx, var) in [
@@ -2361,16 +2616,44 @@ mod tests {
                     right: 140.0 + idx as f32 * 130.0,
                     bottom: 244.0,
                 };
-                draw_button(&surf, br, "Action", var, ControlState::normal(), &tokens, 1.0, rtl);
+                draw_button(
+                    &surf,
+                    br,
+                    "Action",
+                    var,
+                    ControlState::normal(),
+                    &tokens,
+                    1.0,
+                    rtl,
+                );
             }
 
-            let icon_r = D2D_RECT_F { left: 560.0, top: 210.0, right: 594.0, bottom: 244.0 };
+            let icon_r = D2D_RECT_F {
+                left: 560.0,
+                top: 210.0,
+                right: 594.0,
+                bottom: 244.0,
+            };
             draw_icon_button(&surf, icon_r, true, ControlState::normal(), &tokens, 1.0);
 
-            draw_tooltip_bubble(&surf, 200.0, 310.0, "Tooltip Preview", true, &tokens, 1.0, rtl);
+            draw_tooltip_bubble(
+                &surf,
+                200.0,
+                310.0,
+                "Tooltip Preview",
+                true,
+                &tokens,
+                1.0,
+                rtl,
+            );
             draw_toast_pill(
                 &surf,
-                D2D_RECT_F { left: 280.0, top: 280.0, right: 480.0, bottom: 314.0 },
+                D2D_RECT_F {
+                    left: 280.0,
+                    top: 280.0,
+                    right: 480.0,
+                    bottom: 314.0,
+                },
                 "Saved",
                 StatusTone::Success,
                 &tokens,
@@ -2379,7 +2662,12 @@ mod tests {
             );
             draw_progress_indicator(
                 &surf,
-                D2D_RECT_F { left: 20.0, top: 330.0, right: 240.0, bottom: 336.0 },
+                D2D_RECT_F {
+                    left: 20.0,
+                    top: 330.0,
+                    right: 240.0,
+                    bottom: 336.0,
+                },
                 Some(0.6),
                 0.0,
                 &tokens,
@@ -2387,7 +2675,12 @@ mod tests {
             );
             draw_progress_indicator(
                 &surf,
-                D2D_RECT_F { left: 260.0, top: 324.0, right: 284.0, bottom: 348.0 },
+                D2D_RECT_F {
+                    left: 260.0,
+                    top: 324.0,
+                    right: 284.0,
+                    bottom: 348.0,
+                },
                 None,
                 1.2,
                 &tokens,
@@ -2395,7 +2688,12 @@ mod tests {
             );
             draw_status_indicator(
                 &surf,
-                D2D_RECT_F { left: 300.0, top: 322.0, right: 440.0, bottom: 346.0 },
+                D2D_RECT_F {
+                    left: 300.0,
+                    top: 322.0,
+                    right: 440.0,
+                    bottom: 346.0,
+                },
                 "Connected",
                 StatusTone::Success,
                 &tokens,
@@ -2404,7 +2702,12 @@ mod tests {
             );
             draw_device_list_item(
                 &surf,
-                D2D_RECT_F { left: 20.0, top: 360.0, right: 360.0, bottom: 408.0 },
+                D2D_RECT_F {
+                    left: 20.0,
+                    top: 360.0,
+                    right: 360.0,
+                    bottom: 408.0,
+                },
                 "WH-1000XM5",
                 Some("Battery 85%"),
                 Some("Active"),
@@ -2416,7 +2719,12 @@ mod tests {
             );
             draw_empty_state(
                 &surf,
-                D2D_RECT_F { left: 380.0, top: 360.0, right: 580.0, bottom: 430.0 },
+                D2D_RECT_F {
+                    left: 380.0,
+                    top: 360.0,
+                    right: 580.0,
+                    bottom: 430.0,
+                },
                 "No Items",
                 Some("Nothing matches filter"),
                 &tokens,
@@ -2425,7 +2733,12 @@ mod tests {
             );
             draw_loading_state(
                 &surf,
-                D2D_RECT_F { left: 600.0, top: 360.0, right: 760.0, bottom: 430.0 },
+                D2D_RECT_F {
+                    left: 600.0,
+                    top: 360.0,
+                    right: 760.0,
+                    bottom: 430.0,
+                },
                 "Loading...",
                 0.5,
                 &tokens,
@@ -2434,7 +2747,12 @@ mod tests {
             );
             let bar = draw_apply_changes_bar(
                 &surf,
-                D2D_RECT_F { left: 20.0, top: 560.0, right: 760.0, bottom: 612.0 },
+                D2D_RECT_F {
+                    left: 20.0,
+                    top: 560.0,
+                    right: 760.0,
+                    bottom: 612.0,
+                },
                 ApplyBarState::Dirty { count: 2 },
                 ApplyBarLabels {
                     status: "2 unsaved changes",
@@ -2453,7 +2771,12 @@ mod tests {
             // Long localized button labels must dynamically widen beyond legacy 132 DIP cap
             let ru_rects = measure_apply_bar_rects(
                 &surf,
-                D2D_RECT_F { left: 20.0, top: 560.0, right: 760.0, bottom: 612.0 },
+                D2D_RECT_F {
+                    left: 20.0,
+                    top: 560.0,
+                    right: 760.0,
+                    bottom: 612.0,
+                },
                 "Отменить",
                 "Применить изменения",
                 &tokens,
@@ -2465,7 +2788,8 @@ mod tests {
                 ru_rects.apply.right - ru_rects.apply.left
             );
 
-            surf.end_frame_immediate().expect("component frame should present cleanly");
+            surf.end_frame_immediate()
+                .expect("component frame should present cleanly");
         }
 
         drop(surf);

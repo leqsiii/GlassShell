@@ -1,6 +1,4 @@
-use glass_core::{
-    BoundedLruCache, MemoryBudget, PerformanceConfig, Spring, ThemeConfig, UiLang,
-};
+use glass_core::{BoundedLruCache, MemoryBudget, PerformanceConfig, Spring, ThemeConfig, UiLang};
 use glass_gfx::{
     apply_backdrop_ex, color_with_alpha, dpi_from_wm_dpichanged, draw_specular_rim,
     draw_vec_search, force_foreground_window, monitor_from_cursor, show_glass_popover_themed_rtl,
@@ -325,7 +323,12 @@ impl LaunchpadState {
         let sh = 36.0;
         let sx = (self.w_dip - sw) * 0.5;
         let sy = 38.0;
-        D2D_RECT_F { left: sx, top: sy, right: sx + sw, bottom: sy + sh }
+        D2D_RECT_F {
+            left: sx,
+            top: sy,
+            right: sx + sw,
+            bottom: sy + sh,
+        }
     }
 
     fn search_clear_rect(&self) -> Option<D2D_RECT_F> {
@@ -439,8 +442,7 @@ impl LaunchpadState {
                 }
             }
             for (path, icon_path) in candidate_items {
-                if let Some(Some(cached_px)) =
-                    cache_guard.as_deref_mut().and_then(|g| g.get(&path))
+                if let Some(Some(cached_px)) = cache_guard.as_deref_mut().and_then(|g| g.get(&path))
                 {
                     ready_from_ram.push((path, Some(cached_px.clone())));
                 } else if self.queued_icons.insert(path.clone()) {
@@ -450,7 +452,8 @@ impl LaunchpadState {
         }
 
         for (path, raw) in ready_from_ram {
-            let bmp = raw.and_then(|(w, h, data)| self.surface.create_icon_bitmap(w, h, &data).ok());
+            let bmp =
+                raw.and_then(|(w, h, data)| self.surface.create_icon_bitmap(w, h, &data).ok());
             if bmp.is_some() {
                 self.icons.insert(path, bmp);
             }
@@ -485,7 +488,7 @@ impl LaunchpadState {
                     }
                     batch += 1;
                     // Post progressive batches every 3 icons so icons pop in smoothly with zero stall
-                    if batch % 3 == 0 && alive.load(Ordering::Relaxed) {
+                    if batch.is_multiple_of(3) && alive.load(Ordering::Relaxed) {
                         unsafe {
                             let _ = PostMessageW(
                                 HWND(hwnd_raw as *mut _),
@@ -520,7 +523,8 @@ impl LaunchpadState {
             .unwrap_or_default();
         for (path, raw) in pending {
             if !matches!(self.icons.get(&path), Some(Some(_))) {
-                let bmp = raw.and_then(|(w, h, data)| self.surface.create_icon_bitmap(w, h, &data).ok());
+                let bmp =
+                    raw.and_then(|(w, h, data)| self.surface.create_icon_bitmap(w, h, &data).ok());
                 self.icons.insert(path, bmp);
                 uploaded = true;
             }
@@ -549,7 +553,8 @@ impl LaunchpadState {
             }
         }
         for (path, raw) in to_upload {
-            let bmp = raw.and_then(|(w, h, data)| self.surface.create_icon_bitmap(w, h, &data).ok());
+            let bmp =
+                raw.and_then(|(w, h, data)| self.surface.create_icon_bitmap(w, h, &data).ok());
             self.icons.insert(path, bmp);
             uploaded = true;
         }
@@ -560,7 +565,8 @@ impl LaunchpadState {
     fn sync_apps_from_cache(&mut self) -> bool {
         let (rev, cached) = get_cached_installed_apps_with_rev();
         let scanning = is_apps_scan_in_progress();
-        let changed = rev != self.apps_rev || cached.len() != self.apps.len() || scanning != self.is_scanning;
+        let changed =
+            rev != self.apps_rev || cached.len() != self.apps.len() || scanning != self.is_scanning;
         self.is_scanning = scanning;
         if rev != self.apps_rev || cached.len() != self.apps.len() {
             self.apps_rev = rev;
@@ -616,7 +622,10 @@ impl LaunchpadState {
             return;
         }
 
-        if self.apps.is_empty() && (self.is_scanning || is_apps_scan_in_progress()) && motion.enabled {
+        if self.apps.is_empty()
+            && (self.is_scanning || is_apps_scan_in_progress())
+            && motion.enabled
+        {
             still = true;
         }
 
@@ -642,7 +651,12 @@ impl LaunchpadState {
         let frame = self.surface.begin_frame_guard();
         unsafe {
             let bg_c = if tokens.dark {
-                D2D1_COLOR_F { r: 0.04, g: 0.05, b: 0.08, a: 0.68 * open_t }
+                D2D1_COLOR_F {
+                    r: 0.04,
+                    g: 0.05,
+                    b: 0.08,
+                    a: 0.68 * open_t,
+                }
             } else {
                 color_with_alpha(tokens.surface_glass, 0.80 * open_t)
             };
@@ -651,14 +665,26 @@ impl LaunchpadState {
                     r: 0.20,
                     g: 0.22,
                     b: 0.29,
-                    a: (if self.search_focused { 0.78 } else if self.search_hovered { 0.70 } else { 0.62 }) * open_t,
+                    a: (if self.search_focused {
+                        0.78
+                    } else if self.search_hovered {
+                        0.70
+                    } else {
+                        0.62
+                    }) * open_t,
                 }
             } else {
                 D2D1_COLOR_F {
                     r: 1.0,
                     g: 1.0,
                     b: 1.0,
-                    a: (if self.search_focused { 0.92 } else if self.search_hovered { 0.86 } else { 0.80 }) * open_t,
+                    a: (if self.search_focused {
+                        0.92
+                    } else if self.search_hovered {
+                        0.86
+                    } else {
+                        0.80
+                    }) * open_t,
                 }
             };
             let search_bot_c = if tokens.dark {
@@ -666,14 +692,26 @@ impl LaunchpadState {
                     r: 0.13,
                     g: 0.15,
                     b: 0.21,
-                    a: (if self.search_focused { 0.74 } else if self.search_hovered { 0.66 } else { 0.58 }) * open_t,
+                    a: (if self.search_focused {
+                        0.74
+                    } else if self.search_hovered {
+                        0.66
+                    } else {
+                        0.58
+                    }) * open_t,
                 }
             } else {
                 D2D1_COLOR_F {
                     r: 0.95,
                     g: 0.96,
                     b: 0.99,
-                    a: (if self.search_focused { 0.88 } else if self.search_hovered { 0.82 } else { 0.76 }) * open_t,
+                    a: (if self.search_focused {
+                        0.88
+                    } else if self.search_hovered {
+                        0.82
+                    } else {
+                        0.76
+                    }) * open_t,
                 }
             };
             let text_c = color_with_alpha(tokens.text, 0.97 * open_t);
@@ -763,7 +801,12 @@ impl LaunchpadState {
                 };
 
                 ctx.FillRectangle(
-                    &D2D_RECT_F { left: 0.0, top: 0.0, right: self.w_dip, bottom: self.h_dip },
+                    &D2D_RECT_F {
+                        left: 0.0,
+                        top: 0.0,
+                        right: self.w_dip,
+                        bottom: self.h_dip,
+                    },
                     &bg_b,
                 );
 
@@ -800,7 +843,11 @@ impl LaunchpadState {
                         None,
                     );
                 }
-                let srr = D2D1_ROUNDED_RECT { rect: srect, radiusX: srad, radiusY: srad };
+                let srr = D2D1_ROUNDED_RECT {
+                    rect: srect,
+                    radiusX: srad,
+                    radiusY: srad,
+                };
                 if let Ok(sgb) = self.surface.get_or_create_vertical_gradient(
                     search_top_c,
                     search_bot_c,
@@ -823,13 +870,7 @@ impl LaunchpadState {
                     sub_c
                 };
                 let scy = (srect.top + srect.bottom) * 0.5;
-                let _ = draw_vec_search(
-                    &self.surface,
-                    srect.left + 19.0,
-                    scy,
-                    14.5,
-                    icon_col,
-                );
+                let _ = draw_vec_search(&self.surface, srect.left + 19.0, scy, 14.5, icon_col);
                 let label_str = if self.query.is_empty() {
                     placeholder
                 } else {
@@ -846,7 +887,11 @@ impl LaunchpadState {
                     &lw,
                     &font_search,
                     &text_rect,
-                    if self.query.is_empty() { &sub_b } else { &text_b },
+                    if self.query.is_empty() {
+                        &sub_b
+                    } else {
+                        &text_b
+                    },
                     windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP,
                     windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
                 );
@@ -866,8 +911,14 @@ impl LaunchpadState {
                         (text_mid + measured_q * 0.5 + 2.0).min(text_rect.right - 2.0)
                     };
                     ctx.DrawLine(
-                        D2D_POINT_2F { x: caret_x, y: scy - 7.5 },
-                        D2D_POINT_2F { x: caret_x, y: scy + 7.5 },
+                        D2D_POINT_2F {
+                            x: caret_x,
+                            y: scy - 7.5,
+                        },
+                        D2D_POINT_2F {
+                            x: caret_x,
+                            y: scy + 7.5,
+                        },
                         &accent_b,
                         1.6,
                         None,
@@ -899,15 +950,27 @@ impl LaunchpadState {
                     let d = 2.8;
                     let xb = if self.clear_hovered { &text_b } else { &sub_b };
                     ctx.DrawLine(
-                        D2D_POINT_2F { x: ccx - d, y: ccy - d },
-                        D2D_POINT_2F { x: ccx + d, y: ccy + d },
+                        D2D_POINT_2F {
+                            x: ccx - d,
+                            y: ccy - d,
+                        },
+                        D2D_POINT_2F {
+                            x: ccx + d,
+                            y: ccy + d,
+                        },
                         xb,
                         1.4,
                         None,
                     );
                     ctx.DrawLine(
-                        D2D_POINT_2F { x: ccx + d, y: ccy - d },
-                        D2D_POINT_2F { x: ccx - d, y: ccy + d },
+                        D2D_POINT_2F {
+                            x: ccx + d,
+                            y: ccy - d,
+                        },
+                        D2D_POINT_2F {
+                            x: ccx - d,
+                            y: ccy + d,
+                        },
                         xb,
                         1.4,
                         None,
@@ -949,7 +1012,12 @@ impl LaunchpadState {
                         ctx.DrawText(
                             &ew,
                             &font_search,
-                            &D2D_RECT_F { left: 0.0, top: gt + 104.0, right: self.w_dip, bottom: gt + 148.0 },
+                            &D2D_RECT_F {
+                                left: 0.0,
+                                top: gt + 104.0,
+                                right: self.w_dip,
+                                bottom: gt + 148.0,
+                            },
                             &sub_b,
                             D2D1_DRAW_TEXT_OPTIONS_NONE,
                             windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
@@ -960,7 +1028,12 @@ impl LaunchpadState {
                         ctx.DrawText(
                             &ew,
                             &font_search,
-                            &D2D_RECT_F { left: 0.0, top: gt + 80.0, right: self.w_dip, bottom: gt + 130.0 },
+                            &D2D_RECT_F {
+                                left: 0.0,
+                                top: gt + 80.0,
+                                right: self.w_dip,
+                                bottom: gt + 130.0,
+                            },
                             &sub_b,
                             D2D1_DRAW_TEXT_OPTIONS_NONE,
                             windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
@@ -971,11 +1044,13 @@ impl LaunchpadState {
                 // Render visible page(s) during smooth horizontal spring swipe!
                 let base_icon_sz = 64.0_f32;
                 let first_vis_p = (page_pos.floor() as isize).max(0) as usize;
-                let last_vis_p = ((page_pos.ceil() as isize).max(0) as usize).min(pages.saturating_sub(1));
+                let last_vis_p =
+                    ((page_pos.ceil() as isize).max(0) as usize).min(pages.saturating_sub(1));
 
                 for p in first_vis_p..=last_vis_p {
                     let page_dx = (p as f32 - page_pos) * page_stride_x;
-                    let page_alpha = (1.0 - (p as f32 - page_pos).abs() * 0.55).clamp(0.0, 1.0) * open_t;
+                    let page_alpha =
+                        (1.0 - (p as f32 - page_pos).abs() * 0.55).clamp(0.0, 1.0) * open_t;
                     if page_alpha <= 0.01 {
                         continue;
                     }
@@ -1000,7 +1075,11 @@ impl LaunchpadState {
                             0.45
                         };
                         let icon_sz = base_icon_sz * zoom * hover_scale;
-                        let lift_y = if hover_scale >= 1.0 { -2.5 * hover_t } else { 0.8 };
+                        let lift_y = if hover_scale >= 1.0 {
+                            -2.5 * hover_t
+                        } else {
+                            0.8
+                        };
 
                         if hover_t > 0.04 && p == self.page {
                             let hov_rect = D2D_RECT_F {
@@ -1023,7 +1102,13 @@ impl LaunchpadState {
                                     &hb,
                                 );
                             }
-                            draw_specular_rim(&self.surface, hov_rect, 16.0, tokens, 0.55 * open_t * hover_t);
+                            draw_specular_rim(
+                                &self.surface,
+                                hov_rect,
+                                16.0,
+                                tokens,
+                                0.55 * open_t * hover_t,
+                            );
                         }
 
                         let app = &self.apps[app_idx];
@@ -1140,7 +1225,10 @@ impl LaunchpadState {
                         if in_lp {
                             ctx.FillEllipse(
                                 &D2D1_ELLIPSE {
-                                    point: D2D_POINT_2F { x: dest.right - 4.0, y: dest.top + 4.0 },
+                                    point: D2D_POINT_2F {
+                                        x: dest.right - 4.0,
+                                        y: dest.top + 4.0,
+                                    },
                                     radiusX: 5.0,
                                     radiusY: 5.0,
                                 },
@@ -1149,7 +1237,10 @@ impl LaunchpadState {
                         } else if in_dock {
                             ctx.FillEllipse(
                                 &D2D1_ELLIPSE {
-                                    point: D2D_POINT_2F { x: dest.right - 4.0, y: dest.top + 4.0 },
+                                    point: D2D_POINT_2F {
+                                        x: dest.right - 4.0,
+                                        y: dest.top + 4.0,
+                                    },
                                     radiusX: 4.0,
                                     radiusY: 4.0,
                                 },
@@ -1225,7 +1316,13 @@ impl LaunchpadState {
                             &pb,
                         );
                     }
-                    draw_specular_rim(&self.surface, pager_pill, pill_h * 0.5, tokens, 0.70 * open_t);
+                    draw_specular_rim(
+                        &self.surface,
+                        pager_pill,
+                        pill_h * 0.5,
+                        tokens,
+                        0.70 * open_t,
+                    );
 
                     for p in 0..pages {
                         let cx = start_x + p as f32 * spacing;
@@ -1387,7 +1484,15 @@ fn handle_launchpad_rclick(x_px: i32, y_px: i32) {
         None
     });
 
-    let Some((lp_hwnd, lang, theme, screen_x_px, screen_y_px, Some((name, path, is_lp_pinned, is_dock_pinned)))) = info else {
+    let Some((
+        lp_hwnd,
+        lang,
+        theme,
+        screen_x_px,
+        screen_y_px,
+        Some((name, path, is_lp_pinned, is_dock_pinned)),
+    )) = info
+    else {
         return;
     };
 
@@ -1399,9 +1504,7 @@ fn handle_launchpad_rclick(x_px: i32, y_px: i32) {
         },
         PopoverEntry::Item {
             id: APP_ADMIN,
-            label: lang
-                .t("lp.run_admin")
-                .into(),
+            label: lang.t("lp.run_admin").into(),
             danger: false,
         },
         PopoverEntry::Separator,
@@ -1427,9 +1530,7 @@ fn handle_launchpad_rclick(x_px: i32, y_px: i32) {
         },
         PopoverEntry::Item {
             id: APP_LOCATION,
-            label: lang
-                .t("lp.open_location")
-                .into(),
+            label: lang.t("lp.open_location").into(),
             danger: false,
         },
     ];
@@ -1496,12 +1597,7 @@ unsafe extern "system" fn lp_wnd_proc(
     .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
-unsafe fn lp_wnd_proc_inner(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+unsafe fn lp_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_NCHITTEST => LRESULT(HTCLIENT as isize),
         WM_SETCURSOR => {
@@ -1512,22 +1608,34 @@ unsafe fn lp_wnd_proc_inner(
                         if let Some(st) = guard.as_ref() {
                             let mut pt = windows::Win32::Foundation::POINT::default();
                             if GetCursorPos(&mut pt).is_ok() {
-                                let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+                                let _ =
+                                    windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
                                 let xd = pt.x as f32 * 96.0 / st.dpi;
                                 let yd = pt.y as f32 * 96.0 / st.dpi;
                                 let sr = st.search_rect();
                                 let in_clear = st
                                     .search_clear_rect()
-                                    .map(|cr| xd >= cr.left && xd <= cr.right && yd >= cr.top && yd <= cr.bottom)
+                                    .map(|cr| {
+                                        xd >= cr.left
+                                            && xd <= cr.right
+                                            && yd >= cr.top
+                                            && yd <= cr.bottom
+                                    })
                                     .unwrap_or(false);
-                                if !in_clear && xd >= sr.left && xd <= sr.right && yd >= sr.top && yd <= sr.bottom {
+                                if !in_clear
+                                    && xd >= sr.left
+                                    && xd <= sr.right
+                                    && yd >= sr.top
+                                    && yd <= sr.bottom
+                                {
                                     use_ibeam = true;
                                 }
                             }
                         }
                     }
                 });
-                let cur = LoadCursorW(None, if use_ibeam { IDC_IBEAM } else { IDC_ARROW }).unwrap_or_default();
+                let cur = LoadCursorW(None, if use_ibeam { IDC_IBEAM } else { IDC_ARROW })
+                    .unwrap_or_default();
                 let _ = SetCursor(cur);
                 return LRESULT(1);
             }
@@ -1548,7 +1656,12 @@ unsafe fn lp_wnd_proc_inner(
                         if st.is_in_search_area(xd, yd) {
                             let clicked_clear = st
                                 .search_clear_rect()
-                                .map(|cr| xd >= cr.left && xd <= cr.right && yd >= cr.top && yd <= cr.bottom)
+                                .map(|cr| {
+                                    xd >= cr.left
+                                        && xd <= cr.right
+                                        && yd >= cr.top
+                                        && yd <= cr.bottom
+                                })
                                 .unwrap_or(false);
                             st.search_focused = true;
                             st.drag_active = false;
@@ -1618,7 +1731,8 @@ unsafe fn lp_wnd_proc_inner(
                             }
                             let can_swipe = !st.pressed_on_dots && st.page_count() > 1;
                             if can_swipe
-                                && (st.drag_moved || (dx.abs() > 12.0 && dx.abs() >= dy.abs() * 1.1))
+                                && (st.drag_moved
+                                    || (dx.abs() > 12.0 && dx.abs() >= dy.abs() * 1.1))
                             {
                                 st.drag_moved = true;
                                 st.hovered = None;
@@ -1645,13 +1759,19 @@ unsafe fn lp_wnd_proc_inner(
                             }
                         }
                         let sr = st.search_rect();
-                        let next_sh = xd >= sr.left && xd <= sr.right && yd >= sr.top && yd <= sr.bottom;
+                        let next_sh =
+                            xd >= sr.left && xd <= sr.right && yd >= sr.top && yd <= sr.bottom;
                         let next_ch = st
                             .search_clear_rect()
-                            .map(|cr| xd >= cr.left && xd <= cr.right && yd >= cr.top && yd <= cr.bottom)
+                            .map(|cr| {
+                                xd >= cr.left && xd <= cr.right && yd >= cr.top && yd <= cr.bottom
+                            })
                             .unwrap_or(false);
                         let next = st.hit_test_grid(xd, yd);
-                        if next != st.hovered || next_sh != st.search_hovered || next_ch != st.clear_hovered {
+                        if next != st.hovered
+                            || next_sh != st.search_hovered
+                            || next_ch != st.clear_hovered
+                        {
                             st.hovered = next;
                             st.search_hovered = next_sh;
                             st.clear_hovered = next_ch;
@@ -1755,7 +1875,8 @@ unsafe fn lp_wnd_proc_inner(
                                 let max_p = st.page_count().saturating_sub(1);
                                 let projected = (st.page_spring.value + st.drag_vel_pages * 0.14)
                                     .round()
-                                    .clamp(0.0, max_p as f32) as usize;
+                                    .clamp(0.0, max_p as f32)
+                                    as usize;
                                 st.page = projected;
                                 st.page_spring.set_target(projected as f32);
                                 st.schedule_visible_icons();
@@ -1813,7 +1934,8 @@ unsafe fn lp_wnd_proc_inner(
                                 let max_p = st.page_count().saturating_sub(1);
                                 let projected = (st.page_spring.value + st.drag_vel_pages * 0.14)
                                     .round()
-                                    .clamp(0.0, max_p as f32) as usize;
+                                    .clamp(0.0, max_p as f32)
+                                    as usize;
                                 st.page = projected;
                                 st.page_spring.set_target(projected as f32);
                                 st.schedule_visible_icons();
@@ -2037,7 +2159,7 @@ pub fn show_launchpad_themed(
                 };
                 (host.hwnd, surface)
             } else {
-                drop(host);
+                let _ = host;
                 let Ok(hwnd) = CreateWindowExW(
                     WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
                     w!("GlassShellLaunchpad"),
@@ -2056,7 +2178,8 @@ pub fn show_launchpad_themed(
                 };
                 apply_backdrop_ex(hwnd, backdrop_style, dark_mode, false);
                 let _ = SetWindowPos(hwnd, HWND_TOPMOST, ox, oy, sw, sh, SWP_NOACTIVATE);
-                let Ok(surface) = GfxSurface::new(hwnd, sw.max(1) as u32, sh.max(1) as u32, dpi) else {
+                let Ok(surface) = GfxSurface::new(hwnd, sw.max(1) as u32, sh.max(1) as u32, dpi)
+                else {
                     let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
                     return empty_res;
                 };
@@ -2094,12 +2217,15 @@ pub fn show_launchpad_themed(
         // Instant open from in-memory or persistent disk cache; single-flight background scan
         // updates progressively if cache is missing, from disk, or stale.
         let (apps_rev, initial_apps) = get_cached_installed_apps_with_rev();
-        let needs_scan =
-            !is_installed_apps_cache_fresh() || initial_apps.is_empty() || is_apps_scan_in_progress();
+        let needs_scan = !is_installed_apps_cache_fresh()
+            || initial_apps.is_empty()
+            || is_apps_scan_in_progress();
         let loader_alive = Arc::new(AtomicBool::new(true));
 
-        let pinned_lower: HashSet<String> =
-            dock_pinned_paths.iter().map(|p| p.to_ascii_lowercase()).collect();
+        let pinned_lower: HashSet<String> = dock_pinned_paths
+            .iter()
+            .map(|p| p.to_ascii_lowercase())
+            .collect();
 
         let anim_on = tokens.motion.enabled;
         let mut open_spring = Spring::new(0.0, tokens.motion.open_spring);
@@ -2109,8 +2235,7 @@ pub fn show_launchpad_themed(
             open_spring.snap(1.0);
         }
         let page_spring = Spring::new(0.0, tokens.motion.open_spring);
-        let hover_springs =
-            std::array::from_fn(|_| Spring::new(1.0, tokens.motion.snappy_spring));
+        let hover_springs = std::array::from_fn(|_| Spring::new(1.0, tokens.motion.snappy_spring));
 
         let st = LaunchpadState {
             hwnd,
@@ -2182,7 +2307,11 @@ pub fn show_launchpad_themed(
         let _modal_guard = ActiveModalGuard::register(hwnd);
 
         if needs_scan {
-            request_apps_scan_notify(hwnd.0 as isize, WM_APP_LP_APPS_READY, Arc::clone(&loader_alive));
+            request_apps_scan_notify(
+                hwnd.0 as isize,
+                WM_APP_LP_APPS_READY,
+                Arc::clone(&loader_alive),
+            );
         }
         LP.with(|c| {
             if let Ok(mut guard) = c.try_borrow_mut() {
@@ -2320,15 +2449,30 @@ mod tests {
         // 7x5 grid starting at (200, 120) with wide 180x140 cells
         let (gl, gt, cw, ch) = (200.0, 120.0, 180.0, 140.0);
         // Center of slot 0 (col 0, row 0) -> cx = 290, cell_top = 120
-        assert_eq!(super::hit_test_grid_tile(290.0, 165.0, gl, gt, cw, ch, 10), Some(0));
+        assert_eq!(
+            super::hit_test_grid_tile(290.0, 165.0, gl, gt, cw, ch, 10),
+            Some(0)
+        );
         // Empty horizontal margin near cell edge (x = 205 < cx - 54 = 236) -> None (background)
-        assert_eq!(super::hit_test_grid_tile(205.0, 165.0, gl, gt, cw, ch, 10), None);
+        assert_eq!(
+            super::hit_test_grid_tile(205.0, 165.0, gl, gt, cw, ch, 10),
+            None
+        );
         // Empty vertical margin below label (y = 250 > 120 + 108 = 228) -> None (background)
-        assert_eq!(super::hit_test_grid_tile(290.0, 250.0, gl, gt, cw, ch, 10), None);
+        assert_eq!(
+            super::hit_test_grid_tile(290.0, 250.0, gl, gt, cw, ch, 10),
+            None
+        );
         // Empty slot beyond page_len -> None
-        assert_eq!(super::hit_test_grid_tile(290.0, 120.0 + ch * 2.0 + 40.0, gl, gt, cw, ch, 10), None);
+        assert_eq!(
+            super::hit_test_grid_tile(290.0, 120.0 + ch * 2.0 + 40.0, gl, gt, cw, ch, 10),
+            None
+        );
         // Outside grid -> None
-        assert_eq!(super::hit_test_grid_tile(50.0, 50.0, gl, gt, cw, ch, 10), None);
+        assert_eq!(
+            super::hit_test_grid_tile(50.0, 50.0, gl, gt, cw, ch, 10),
+            None
+        );
     }
 
     #[test]
@@ -2337,41 +2481,84 @@ mod tests {
 
         // Click on unused empty background (even with minor hand jitter) -> Dismiss
         assert_eq!(
-            decide_launchpad_lbuttonup(true, false, false, false, None, false, false, None, false, None),
+            decide_launchpad_lbuttonup(
+                true, false, false, false, None, false, false, None, false, None
+            ),
             LaunchpadClickAction::Dismiss
         );
         assert_eq!(
-            decide_launchpad_lbuttonup(true, false, true, false, None, false, false, None, false, None),
+            decide_launchpad_lbuttonup(
+                true, false, true, false, None, false, false, None, false, None
+            ),
             LaunchpadClickAction::Dismiss
         );
 
         // Horizontal swipe -> FinishSwipe (never dismisses)
         assert_eq!(
-            decide_launchpad_lbuttonup(true, true, true, false, None, false, false, None, false, None),
+            decide_launchpad_lbuttonup(
+                true, true, true, false, None, false, false, None, false, None
+            ),
             LaunchpadClickAction::FinishSwipe
         );
 
         // Click on app tile -> LaunchSlot; drag off app tile onto background -> Ignore
         assert_eq!(
-            decide_launchpad_lbuttonup(true, false, false, false, Some(3), false, false, None, false, Some(3)),
+            decide_launchpad_lbuttonup(
+                true,
+                false,
+                false,
+                false,
+                Some(3),
+                false,
+                false,
+                None,
+                false,
+                Some(3)
+            ),
             LaunchpadClickAction::LaunchSlot(3)
         );
         assert_eq!(
-            decide_launchpad_lbuttonup(true, false, false, false, Some(3), false, false, None, false, None),
+            decide_launchpad_lbuttonup(
+                true,
+                false,
+                false,
+                false,
+                Some(3),
+                false,
+                false,
+                None,
+                false,
+                None
+            ),
             LaunchpadClickAction::Ignore
         );
 
         // Search box and pagination dots -> do not dismiss
         assert_eq!(
-            decide_launchpad_lbuttonup(true, false, false, false, None, false, true, None, false, None),
+            decide_launchpad_lbuttonup(
+                true, false, false, false, None, false, true, None, false, None
+            ),
             LaunchpadClickAction::Ignore
         );
         assert_eq!(
-            decide_launchpad_lbuttonup(true, false, false, false, None, true, false, Some(2), true, None),
+            decide_launchpad_lbuttonup(
+                true,
+                false,
+                false,
+                false,
+                None,
+                true,
+                false,
+                Some(2),
+                true,
+                None
+            ),
             LaunchpadClickAction::SelectPage(2)
         );
         assert_eq!(
-            decide_launchpad_lbuttonup(true, false, false, false, None, true, false, None, true, None),
+            decide_launchpad_lbuttonup(
+                true, false, false, false, None, true, false, None, true, None
+            ),
             LaunchpadClickAction::Ignore
         );
     }

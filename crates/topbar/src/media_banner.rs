@@ -21,20 +21,18 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Brush, ID2D1DeviceContext, ID2D1RenderTarget, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
     D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
-    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LAYER_OPTIONS1_NONE,
-    D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
+    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, KillTimer, LoadCursorW, PostMessageW,
     RegisterClassExW, SetTimer, SetWindowPos, ShowWindow, HMENU, HWND_TOPMOST, IDC_ARROW,
-    MA_NOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_APP, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    MA_NOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_APP, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const BANNER_W_DIP: f32 = 286.0;
@@ -320,7 +318,13 @@ impl MediaBanner {
             let bar_c = color_with_alpha(t.accent, 0.56 * a);
 
             let mut hash: u32 = 2166136261;
-            for b in self.track.title.as_bytes().iter().chain(self.track.artist.as_bytes()) {
+            for b in self
+                .track
+                .title
+                .as_bytes()
+                .iter()
+                .chain(self.track.artist.as_bytes())
+            {
                 hash = hash.wrapping_mul(16777619) ^ (*b as u32);
             }
             const PALETTES: [([f32; 3], [f32; 3]); 6] = [
@@ -333,19 +337,41 @@ impl MediaBanner {
             ];
             let (c1, c2) = PALETTES[(hash as usize) % PALETTES.len()];
 
-            let Ok(bg_b) = surface.get_or_create_vertical_gradient(top_c, bot_c, 0.0, self.height) else {
+            let Ok(bg_b) = surface.get_or_create_vertical_gradient(top_c, bot_c, 0.0, self.height)
+            else {
                 let _ = frame.finish_immediate(surface);
                 return;
             };
 
-            let Ok(border_b) = surface.get_or_create_brush(border_c) else { return; };
-            let Ok(rim_b) = surface.get_or_create_brush(rim_c) else { return; };
-            let Ok(text_b) = surface.get_or_create_brush(text_c) else { return; };
-            let Ok(sub_b) = surface.get_or_create_brush(sub_c) else { return; };
-            let Ok(hover_b) = surface.get_or_create_brush(hover_c) else { return; };
-            let Ok(blue_b) = surface.get_or_create_brush(accent_c) else { return; };
-            let Ok(bar_b) = surface.get_or_create_brush(bar_c) else { return; };
-            let Ok(white_b) = surface.get_or_create_brush(D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.98 * a }) else { return; };
+            let Ok(border_b) = surface.get_or_create_brush(border_c) else {
+                return;
+            };
+            let Ok(rim_b) = surface.get_or_create_brush(rim_c) else {
+                return;
+            };
+            let Ok(text_b) = surface.get_or_create_brush(text_c) else {
+                return;
+            };
+            let Ok(sub_b) = surface.get_or_create_brush(sub_c) else {
+                return;
+            };
+            let Ok(hover_b) = surface.get_or_create_brush(hover_c) else {
+                return;
+            };
+            let Ok(blue_b) = surface.get_or_create_brush(accent_c) else {
+                return;
+            };
+            let Ok(bar_b) = surface.get_or_create_brush(bar_c) else {
+                return;
+            };
+            let Ok(white_b) = surface.get_or_create_brush(D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.98 * a,
+            }) else {
+                return;
+            };
 
             let outer = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
@@ -372,7 +398,12 @@ impl MediaBanner {
                 },
                 D2D1_GRADIENT_STOP {
                     position: 1.0,
-                    color: D2D1_COLOR_F { r: c2[0], g: c2[1], b: c2[2], a: 0.0 },
+                    color: D2D1_COLOR_F {
+                        r: c2[0],
+                        g: c2[1],
+                        b: c2[2],
+                        a: 0.0,
+                    },
                 },
             ];
             if let Ok(gs) = ID2D1RenderTarget::CreateGradientStopCollection(
@@ -384,7 +415,10 @@ impl MediaBanner {
                 if let Ok(gb) = ctx.CreateLinearGradientBrush(
                     &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
                         startPoint: D2D_POINT_2F { x: 0.0, y: 0.0 },
-                        endPoint: D2D_POINT_2F { x: self.width * 0.72, y: self.height },
+                        endPoint: D2D_POINT_2F {
+                            x: self.width * 0.72,
+                            y: self.height,
+                        },
                     },
                     None,
                     &gs,
@@ -446,11 +480,21 @@ impl MediaBanner {
                 let art_stops = [
                     D2D1_GRADIENT_STOP {
                         position: 0.0,
-                        color: D2D1_COLOR_F { r: c1[0], g: c1[1], b: c1[2], a },
+                        color: D2D1_COLOR_F {
+                            r: c1[0],
+                            g: c1[1],
+                            b: c1[2],
+                            a,
+                        },
                     },
                     D2D1_GRADIENT_STOP {
                         position: 1.0,
-                        color: D2D1_COLOR_F { r: c2[0], g: c2[1], b: c2[2], a },
+                        color: D2D1_COLOR_F {
+                            r: c2[0],
+                            g: c2[1],
+                            b: c2[2],
+                            a,
+                        },
                     },
                 ];
                 if let Ok(sc) = ID2D1RenderTarget::CreateGradientStopCollection(
@@ -461,8 +505,14 @@ impl MediaBanner {
                 ) {
                     if let Ok(gb) = ctx.CreateLinearGradientBrush(
                         &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                            startPoint: D2D_POINT_2F { x: art_r.left, y: art_r.top },
-                            endPoint: D2D_POINT_2F { x: art_r.right, y: art_r.bottom },
+                            startPoint: D2D_POINT_2F {
+                                x: art_r.left,
+                                y: art_r.top,
+                            },
+                            endPoint: D2D_POINT_2F {
+                                x: art_r.right,
+                                y: art_r.bottom,
+                            },
                         },
                         None,
                         &sc,
@@ -477,7 +527,12 @@ impl MediaBanner {
                     (art_r.left + art_r.right) * 0.5,
                     (art_r.top + art_r.bottom) * 0.5,
                     16.0,
-                    D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.98 * a },
+                    D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 0.98 * a,
+                    },
                 );
             }
             draw_specular_rim(surface, art_r, 9.0, &self.tokens, 0.50 * a);
@@ -497,7 +552,11 @@ impl MediaBanner {
                     a: 0.54 * a,
                 }) {
                     ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT { rect: bg_eq, radiusX: 2.8, radiusY: 2.8 },
+                        &D2D1_ROUNDED_RECT {
+                            rect: bg_eq,
+                            radiusX: 2.8,
+                            radiusY: 2.8,
+                        },
                         &dark_badge,
                     );
                 }
@@ -524,14 +583,29 @@ impl MediaBanner {
             let text_r_right = self.width - 78.0;
             let txt_scale = self.tokens.typography.secondary / 12.5;
             if let (Ok(font_title), Ok(font_sub)) = (
-                surface.create_font_ex(12.2 * txt_scale, FontWeight::SemiBold, TextAlign::Leading, false),
-                surface.create_font_ex(10.6 * txt_scale, FontWeight::Regular, TextAlign::Leading, false),
+                surface.create_font_ex(
+                    12.2 * txt_scale,
+                    FontWeight::SemiBold,
+                    TextAlign::Leading,
+                    false,
+                ),
+                surface.create_font_ex(
+                    10.6 * txt_scale,
+                    FontWeight::Regular,
+                    TextAlign::Leading,
+                    false,
+                ),
             ) {
                 let tw: Vec<u16> = self.track.title.encode_utf16().collect();
                 ctx.DrawText(
                     &tw,
                     &font_title,
-                    &D2D_RECT_F { left: 54.0, top: 9.0, right: text_r_right, bottom: 26.5 },
+                    &D2D_RECT_F {
+                        left: 54.0,
+                        top: 9.0,
+                        right: text_r_right,
+                        bottom: 26.5,
+                    },
                     &text_b,
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
                     windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
@@ -554,7 +628,12 @@ impl MediaBanner {
                 ctx.DrawText(
                     &sw,
                     &font_sub,
-                    &D2D_RECT_F { left: 54.0, top: 26.5, right: text_r_right, bottom: 43.0 },
+                    &D2D_RECT_F {
+                        left: 54.0,
+                        top: 26.5,
+                        right: text_r_right,
+                        bottom: 43.0,
+                    },
                     &sub_b,
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
                     windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
@@ -569,13 +648,22 @@ impl MediaBanner {
             let px = self.width - 64.0;
             if self.hovered_btn == Some(1) {
                 ctx.FillEllipse(
-                    &D2D1_ELLIPSE { point: D2D_POINT_2F { x: px, y: cy }, radiusX: 10.5, radiusY: 10.5 },
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: px, y: cy },
+                        radiusX: 10.5,
+                        radiusY: 10.5,
+                    },
                     &hover_b,
                 );
             }
             ctx.FillRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F { left: px - 4.6, top: cy - 3.6, right: px - 3.2, bottom: cy + 3.6 },
+                    rect: D2D_RECT_F {
+                        left: px - 4.6,
+                        top: cy - 3.6,
+                        right: px - 3.2,
+                        bottom: cy + 3.6,
+                    },
                     radiusX: 0.7,
                     radiusY: 0.7,
                 },
@@ -598,14 +686,23 @@ impl MediaBanner {
             let cx = self.width - 41.0;
             if self.hovered_btn == Some(2) {
                 ctx.FillEllipse(
-                    &D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: 12.0, radiusY: 12.0 },
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: cx, y: cy },
+                        radiusX: 12.0,
+                        radiusY: 12.0,
+                    },
                     &hover_b,
                 );
             }
             if self.track.is_playing {
                 ctx.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F { left: cx - 3.6, top: cy - 4.6, right: cx - 1.1, bottom: cy + 4.6 },
+                        rect: D2D_RECT_F {
+                            left: cx - 3.6,
+                            top: cy - 4.6,
+                            right: cx - 1.1,
+                            bottom: cy + 4.6,
+                        },
                         radiusX: 0.9,
                         radiusY: 0.9,
                     },
@@ -613,7 +710,12 @@ impl MediaBanner {
                 );
                 ctx.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F { left: cx + 1.1, top: cy - 4.6, right: cx + 3.6, bottom: cy + 4.6 },
+                        rect: D2D_RECT_F {
+                            left: cx + 1.1,
+                            top: cy - 4.6,
+                            right: cx + 3.6,
+                            bottom: cy + 4.6,
+                        },
                         radiusX: 0.9,
                         radiusY: 0.9,
                     },
@@ -638,7 +740,11 @@ impl MediaBanner {
             let nx = self.width - 18.0;
             if self.hovered_btn == Some(3) {
                 ctx.FillEllipse(
-                    &D2D1_ELLIPSE { point: D2D_POINT_2F { x: nx, y: cy }, radiusX: 10.5, radiusY: 10.5 },
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: nx, y: cy },
+                        radiusX: 10.5,
+                        radiusY: 10.5,
+                    },
                     &hover_b,
                 );
             }
@@ -656,7 +762,12 @@ impl MediaBanner {
             );
             ctx.FillRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F { left: nx + 3.2, top: cy - 3.6, right: nx + 4.6, bottom: cy + 3.6 },
+                    rect: D2D_RECT_F {
+                        left: nx + 3.2,
+                        top: cy - 3.6,
+                        right: nx + 4.6,
+                        bottom: cy + 3.6,
+                    },
                     radiusX: 0.7,
                     radiusY: 0.7,
                 },
@@ -671,7 +782,8 @@ impl MediaBanner {
             let rem = if self.hovered {
                 1.0
             } else {
-                (self.dismiss_at.saturating_duration_since(now).as_secs_f32() / total).clamp(0.0, 1.0)
+                (self.dismiss_at.saturating_duration_since(now).as_secs_f32() / total)
+                    .clamp(0.0, 1.0)
             };
             if rem > 0.01 && !self.hiding {
                 let bar_l = 16.0_f32;
@@ -707,12 +819,7 @@ unsafe extern "system" fn banner_wnd_proc(
     .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
-unsafe fn banner_wnd_proc_inner(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+unsafe fn banner_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_TIMER => {
@@ -728,7 +835,9 @@ unsafe fn banner_wnd_proc_inner(
             LRESULT(0)
         }
         WM_APP_BANNER_ART_READY => {
-            if let Some((title, (aw, ah, pixels))) = PENDING_BANNER_ART.lock().ok().and_then(|mut g| g.take()) {
+            if let Some((title, (aw, ah, pixels))) =
+                PENDING_BANNER_ART.lock().ok().and_then(|mut g| g.take())
+            {
                 BANNER.with(|cell| {
                     if let Ok(mut guard) = cell.try_borrow_mut() {
                         if let Some(b) = guard.as_mut() {
@@ -806,7 +915,10 @@ unsafe fn banner_wnd_proc_inner(
                         let y = y_px as f32 * 96.0 / b.dpi;
                         match banner_button_at(b.width, x, y) {
                             Some(1) => {
-                                control_media_session_async(&b.track.source_app, MediaControlCmd::Previous);
+                                control_media_session_async(
+                                    &b.track.source_app,
+                                    MediaControlCmd::Previous,
+                                );
                                 let now = Instant::now();
                                 b.shown_at = now;
                                 b.dismiss_at = now + Duration::from_millis(BANNER_HOLD_MS);
@@ -825,7 +937,10 @@ unsafe fn banner_wnd_proc_inner(
                                 b.render();
                             }
                             Some(3) => {
-                                control_media_session_async(&b.track.source_app, MediaControlCmd::Next);
+                                control_media_session_async(
+                                    &b.track.source_app,
+                                    MediaControlCmd::Next,
+                                );
                                 let now = Instant::now();
                                 b.shown_at = now;
                                 b.dismiss_at = now + Duration::from_millis(BANNER_HOLD_MS);
@@ -894,7 +1009,8 @@ fn ensure_banner_window(dark_mode: bool) -> bool {
                 dark_mode,
                 ..ThemeConfig::default()
             });
-            let backdrop = GlassBackdropWindow::new_with_blur(dark_mode, tokens.effects.blur_enabled);
+            let backdrop =
+                GlassBackdropWindow::new_with_blur(dark_mode, tokens.effects.blur_enabled);
             let now = Instant::now();
             *cell.borrow_mut() = Some(MediaBanner {
                 hwnd,
@@ -985,7 +1101,8 @@ pub fn show_media_banner_themed(track: MediaTrackInfo, top_y_px: i32, theme: &Th
             .map(|bd| bd.is_blur_enabled() != b.tokens.effects.blur_enabled)
             .unwrap_or(true)
         {
-            b.backdrop = GlassBackdropWindow::new_with_blur(dark_mode, b.tokens.effects.blur_enabled);
+            b.backdrop =
+                GlassBackdropWindow::new_with_blur(dark_mode, b.tokens.effects.blur_enabled);
         } else if let Some(ref bd) = b.backdrop {
             bd.set_dark_mode(dark_mode);
         }
@@ -1109,11 +1226,29 @@ mod tests {
 
     #[test]
     fn banner_timer_disarms_when_hidden_or_paused_hovered() {
-        assert_eq!(compute_banner_timer_ms(false, false, true, true, true, false, 2000), None);
-        assert_eq!(compute_banner_timer_ms(true, false, false, false, true, false, 2000), Some(16));
-        assert_eq!(compute_banner_timer_ms(true, true, true, false, true, false, 2000), Some(16));
-        assert_eq!(compute_banner_timer_ms(true, false, true, true, true, false, 2000), Some(33));
-        assert_eq!(compute_banner_timer_ms(true, false, true, false, true, true, 2000), None);
-        assert_eq!(compute_banner_timer_ms(true, false, true, false, true, false, 1800), Some(1800));
+        assert_eq!(
+            compute_banner_timer_ms(false, false, true, true, true, false, 2000),
+            None
+        );
+        assert_eq!(
+            compute_banner_timer_ms(true, false, false, false, true, false, 2000),
+            Some(16)
+        );
+        assert_eq!(
+            compute_banner_timer_ms(true, true, true, false, true, false, 2000),
+            Some(16)
+        );
+        assert_eq!(
+            compute_banner_timer_ms(true, false, true, true, true, false, 2000),
+            Some(33)
+        );
+        assert_eq!(
+            compute_banner_timer_ms(true, false, true, false, true, true, 2000),
+            None
+        );
+        assert_eq!(
+            compute_banner_timer_ms(true, false, true, false, true, false, 1800),
+            Some(1800)
+        );
     }
 }

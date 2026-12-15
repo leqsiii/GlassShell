@@ -1,17 +1,47 @@
 name: Feature Request
-description: Propose a new feature or improvement for GlassShell
+description: Suggest a new feature, customization option, or UX improvement for GlassShell
 title: "[Feature]: "
 labels: ["enhancement"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea for **GlassShell**? Tell us what would make your Windows desktop workflow even better!
+        For open-ended brainstorming or questions, you can also start a thread in [GitHub Discussions](https://github.com/leqsiii/GlassShell/discussions).
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area / Component
+      options:
+        - TopBar & System Tray
+        - Bottom Dock & Window Previews
+        - Control Center & Flyouts
+        - Settings Center
+        - Spotlight / Launchpad
+        - PowerTools
+        - Multi-Monitor & Per-Monitor DPI
+        - Portable / Updates / CLI
+        - Other
+    validations:
+      required: true
   - type: textarea
     id: problem
     attributes:
-      label: What problem does this solve?
+      label: What problem or workflow gap does this solve?
+      placeholder: Describe what feels missing or inconvenient today.
     validations:
       required: true
   - type: textarea
     id: solution
     attributes:
       label: Proposed behavior / UI
+      placeholder: Describe how you envision this feature working (controls, shortcuts, visual style).
     validations:
       required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context / References (Optional)
+      placeholder: Screenshots, macOS/Windows behavior references, or related ideas.
+    validations:
+      required: false

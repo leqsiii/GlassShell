@@ -206,7 +206,8 @@ fn ensure_ddc_worker() -> &'static (Mutex<BrightnessSlot>, Condvar) {
                         let Ok(guard) = pair.0.lock() else {
                             break;
                         };
-                        let Ok(mut guard) = pair.1.wait_while(guard, |slot| !slot.has_work()) else {
+                        let Ok(mut guard) = pair.1.wait_while(guard, |slot| !slot.has_work())
+                        else {
                             break;
                         };
                         guard.take_next()

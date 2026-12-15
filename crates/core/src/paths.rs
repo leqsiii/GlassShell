@@ -362,7 +362,7 @@ pub fn normalize_portable_path(raw: &str, exe_dir: Option<&Path>) -> String {
         }
     }
     // Longest prefix first to match %APPDATA% before %USERPROFILE%
-    replacements.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    replacements.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
 
     for (prefix, token) in replacements {
         let pl = prefix.to_ascii_lowercase();
@@ -424,16 +424,9 @@ pub fn redact_sensitive_text(input: &str) -> String {
     let mut out = input.to_string();
     if let Ok(user) = std::env::var("USERNAME") {
         if !user.is_empty() && user.len() >= 2 {
-            out = replace_case_insensitive(
-                &out,
-                &format!("\\Users\\{user}\\"),
-                "\\Users\\<USER>\\",
-            );
-            out = replace_case_insensitive(
-                &out,
-                &format!("/Users/{user}/"),
-                "/Users/<USER>/",
-            );
+            out =
+                replace_case_insensitive(&out, &format!("\\Users\\{user}\\"), "\\Users\\<USER>\\");
+            out = replace_case_insensitive(&out, &format!("/Users/{user}/"), "/Users/<USER>/");
         }
     }
     // Redact any C:\Users\<anything>\ patterns
@@ -503,7 +496,10 @@ mod tests {
         assert!(res.marker_present);
         assert!(!res.portable_dir_readonly);
         assert_eq!(res.data_dir, dir.join("Data"));
-        assert_eq!(res.config_path(), dir.join("Data").join("Config").join("config.toml"));
+        assert_eq!(
+            res.config_path(),
+            dir.join("Data").join("Config").join("config.toml")
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -530,7 +526,8 @@ mod tests {
 
     #[test]
     fn redacts_personal_paths_and_tokens() {
-        let raw = r"Error opening C:\Users\Olena\Documents\secret.txt with token ghp_1234567890abcdef";
+        let raw =
+            r"Error opening C:\Users\Olena\Documents\secret.txt with token ghp_1234567890abcdef";
         let red = redact_sensitive_text(raw);
         assert!(!red.contains("Olena"));
         assert!(!red.contains("1234567890abcdef"));
@@ -583,10 +580,8 @@ mod tests {
 
     #[test]
     fn supports_spaces_and_unicode_portable_paths() {
-        let dir = std::env::temp_dir().join(format!(
-            "GlassShell Тест Папка {}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("GlassShell Тест Папка {}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(PORTABLE_MARKER_FILE), "portable=1\n").unwrap();

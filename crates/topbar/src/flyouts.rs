@@ -24,21 +24,20 @@ use glass_win_shell::{
     list_audio_output_devices, list_bluetooth_devices, list_hidden_tray_windows,
     list_installed_keyboard_layouts, list_power_plans, list_spatial_audio_options,
     localized_month_name, open_battery_settings, open_emoji_picker, open_hdr_settings,
-    open_keyboard_settings, open_night_light, open_osk,
-    open_windows_notification_center, query_all_media_sessions_with_artwork,
-    query_bluetooth_radio_state, request_bluetooth_device_connect,
-    restore_all_hidden_tray_windows, restore_window_from_tray, scan_wifi_and_wait,
-    seek_media_session, set_active_power_plan, set_app_audio_mute, set_app_audio_volume,
-    set_awake_enabled, set_bluetooth_radio_enabled, set_default_audio_input_device,
-    set_default_audio_output_device, set_display_refresh_rate, set_display_topology,
-    set_master_mic_volume, set_master_volume, set_power_mode, set_primary_hdr_enabled,
-    set_spatial_audio_format, set_wifi_radio_enabled, toggle_energy_saver, toggle_master_mic_mute,
-    toggle_master_mute, toggle_night_light, zeroize_string, AppAudioSession, AudioOutputDevice,
-    BatteryDetails, BtConnectionState, BtDeviceInfo, ComApartmentGuard, DisplayModeInfo,
-    DisplayTopology, HiddenTrayApp, KeyboardLayoutEntry, LocalDateTime, MediaControlCmd,
-    MediaRepeatMode, MediaSessionItem, MediaTrackInfo, MicrophoneUsageState, PowerMode,
-    PowerPlanEntry, SpatialAudioOption, TrayAppIcon, TrayIconKey, TrayMouseEvent,
-    WifiConnectError, WifiNetwork, WifiStatus, WinXAction,
+    open_keyboard_settings, open_night_light, open_osk, open_windows_notification_center,
+    query_all_media_sessions_with_artwork, query_bluetooth_radio_state,
+    request_bluetooth_device_connect, restore_all_hidden_tray_windows, restore_window_from_tray,
+    scan_wifi_and_wait, seek_media_session, set_active_power_plan, set_app_audio_mute,
+    set_app_audio_volume, set_awake_enabled, set_bluetooth_radio_enabled,
+    set_default_audio_input_device, set_default_audio_output_device, set_display_refresh_rate,
+    set_display_topology, set_master_mic_volume, set_master_volume, set_power_mode,
+    set_primary_hdr_enabled, set_spatial_audio_format, set_wifi_radio_enabled, toggle_energy_saver,
+    toggle_master_mic_mute, toggle_master_mute, toggle_night_light, zeroize_string,
+    AppAudioSession, AudioOutputDevice, BatteryDetails, BtConnectionState, BtDeviceInfo,
+    ComApartmentGuard, DisplayModeInfo, DisplayTopology, HiddenTrayApp, KeyboardLayoutEntry,
+    LocalDateTime, MediaControlCmd, MediaRepeatMode, MediaSessionItem, MediaTrackInfo,
+    MicrophoneUsageState, PowerMode, PowerPlanEntry, SpatialAudioOption, TrayAppIcon, TrayIconKey,
+    TrayMouseEvent, WifiConnectError, WifiNetwork, WifiStatus, WinXAction,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -66,15 +65,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, HTCLIENT, IDC_ARROW,
-    IDC_IBEAM, KillTimer, LoadCursorW, PeekMessageW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SetCursor, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow,
-    TranslateMessage, WaitMessage, CS_DBLCLKS, HMENU, HWND_TOPMOST, MSG, PM_REMOVE,
-    SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP,
-    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_QUIT, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, KillTimer, LoadCursorW,
+    PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor, SetTimer,
+    SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, WaitMessage, CS_DBLCLKS, HMENU,
+    HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_IBEAM, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR,
+    WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 const TIMER_MEDIA_LIVE_ID: usize = 81;
@@ -504,7 +503,16 @@ fn compute_sound_layout(
     dev_count: usize,
     input_count: usize,
 ) -> SoundLayout {
-    compute_sound_layout_ex(width, app_count, false, 0, dev_count, input_count, false, false)
+    compute_sound_layout_ex(
+        width,
+        app_count,
+        false,
+        0,
+        dev_count,
+        input_count,
+        false,
+        false,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -642,12 +650,14 @@ fn wifi_other_networks(status: &WifiStatus) -> Vec<&WifiNetwork> {
         .collect()
 }
 
-fn compute_wifi_layout_ex(status: &WifiStatus, has_pwd_prompt: bool, has_error: bool) -> WifiLayout {
+fn compute_wifi_layout_ex(
+    status: &WifiStatus,
+    has_pwd_prompt: bool,
+    has_error: bool,
+) -> WifiLayout {
     let has_ethernet = status.ethernet_connected;
-    let has_preferred = status.has_wifi_adapter
-        && status.radio_on
-        && status.connected
-        && !status.ssid.is_empty();
+    let has_preferred =
+        status.has_wifi_adapter && status.radio_on && status.connected && !status.ssid.is_empty();
 
     let mut cur_y = 50.0_f32;
     let eth_y = if has_ethernet {
@@ -865,15 +875,27 @@ fn draw_square_chevron_btn(
         let dy = 2.3_f32;
         let (p_left, p_mid, p_right) = if point_up {
             (
-                D2D_POINT_2F { x: cx - dx, y: cy + dy },
+                D2D_POINT_2F {
+                    x: cx - dx,
+                    y: cy + dy,
+                },
                 D2D_POINT_2F { x: cx, y: cy - dy },
-                D2D_POINT_2F { x: cx + dx, y: cy + dy },
+                D2D_POINT_2F {
+                    x: cx + dx,
+                    y: cy + dy,
+                },
             )
         } else {
             (
-                D2D_POINT_2F { x: cx - dx, y: cy - dy },
+                D2D_POINT_2F {
+                    x: cx - dx,
+                    y: cy - dy,
+                },
                 D2D_POINT_2F { x: cx, y: cy + dy },
-                D2D_POINT_2F { x: cx + dx, y: cy - dy },
+                D2D_POINT_2F {
+                    x: cx + dx,
+                    y: cy - dy,
+                },
             )
         };
         ctx.DrawLine(p_left, p_mid, glyph_b, 1.55, None);
@@ -916,7 +938,12 @@ impl FlyoutState {
             }
             return;
         }
-        if let FlyoutKind::SystemTray { ref icons, ref hidden_apps, .. } = self.kind {
+        if let FlyoutKind::SystemTray {
+            ref icons,
+            ref hidden_apps,
+            ..
+        } = self.kind
+        {
             for item in icons {
                 let cache_k = (item.key, item.icon_revision);
                 if !self.tray_bitmaps.contains_key(&cache_k) {
@@ -968,7 +995,10 @@ impl FlyoutState {
             ..
         } = self.kind
         {
-            let has_sys_first = app_sessions.first().map(|s| s.is_system_sounds).unwrap_or(false);
+            let has_sys_first = app_sessions
+                .first()
+                .map(|s| s.is_system_sounds)
+                .unwrap_or(false);
             Some(compute_sound_layout_ex(
                 self.width,
                 app_sessions.len(),
@@ -1006,7 +1036,9 @@ impl FlyoutState {
         let slide_y = ((1.0 - t) * -12.0 * self.dpi / 96.0).round() as i32;
         self.win_y_px = self.target_y_px + slide_y;
         self.last_applied_y_px = self.win_y_px;
-        let _ = self.surface.resize(self.w_px.max(1) as u32, self.h_px.max(1) as u32, self.dpi);
+        let _ = self
+            .surface
+            .resize(self.w_px.max(1) as u32, self.h_px.max(1) as u32, self.dpi);
         let rad_px = (self.tokens.radius_popover * self.dpi / 96.0).round() as i32;
         if let Some(ref bd) = self.backdrop {
             bd.sync_pair_rounded(
@@ -1089,7 +1121,11 @@ impl FlyoutState {
     }
 
     fn header_left_x(&self) -> f32 {
-        if self.show_back { 42.0 } else { 16.0 }
+        if self.show_back {
+            42.0
+        } else {
+            16.0
+        }
     }
 
     fn focusable_rects(&self) -> Vec<D2D_RECT_F> {
@@ -1181,7 +1217,12 @@ impl FlyoutState {
                 source_scroll,
                 ..
             } => {
-                rects.extend(media_focus_rects(self.width, sessions, *selected, *source_scroll));
+                rects.extend(media_focus_rects(
+                    self.width,
+                    sessions,
+                    *selected,
+                    *source_scroll,
+                ));
             }
             FlyoutKind::Wifi {
                 status,
@@ -1481,7 +1522,9 @@ impl FlyoutState {
     fn update_slider(&mut self, x: f32) {
         match self.drag_target {
             DragTarget::MediaSeek => {
-                let Some(r) = self.media_seek_bar_rect() else { return; };
+                let Some(r) = self.media_seek_bar_rect() else {
+                    return;
+                };
                 let t = ((x - r.left) / (r.right - r.left).max(1.0)).clamp(0.0, 1.0);
                 if let FlyoutKind::Media {
                     ref sessions,
@@ -1524,7 +1567,9 @@ impl FlyoutState {
                 self.render();
             }
             DragTarget::AppSlider(app_idx) => {
-                let Some(layout) = self.sound_layout() else { return; };
+                let Some(layout) = self.sound_layout() else {
+                    return;
+                };
                 let rect_slot = if layout.has_sys_first && app_idx == 0 {
                     0
                 } else if layout.has_sys_first {
@@ -1534,7 +1579,11 @@ impl FlyoutState {
                 };
                 let (_, sr) = self.app_row_rects(&layout, rect_slot);
                 let t = ((x - sr.left) / (sr.right - sr.left).max(1.0)).clamp(0.0, 1.0);
-                if let FlyoutKind::Sound { ref mut app_sessions, .. } = self.kind {
+                if let FlyoutKind::Sound {
+                    ref mut app_sessions,
+                    ..
+                } = self.kind
+                {
                     if let Some(sess) = app_sessions.get_mut(app_idx) {
                         sess.volume = t;
                         if t > 0.001 {
@@ -1587,23 +1636,32 @@ impl FlyoutState {
         self.win_y_px = self.target_y_px + slide_y;
 
         match &mut self.kind {
-            FlyoutKind::Wifi { scanning, spin_angle, status, switch_anim, .. } => {
+            FlyoutKind::Wifi {
+                scanning,
+                spin_angle,
+                status,
+                switch_anim,
+                ..
+            } => {
                 if *scanning && motion.enabled {
                     *spin_angle = (*spin_angle + dt * 7.5) % (std::f32::consts::TAU);
                     still = true;
                 }
                 let sw_tgt = if status.radio_on { 1.0 } else { 0.0 };
-                let (next_sw, sw_moving) = motion.approach(*switch_anim, sw_tgt, dt, motion.fast_ms);
+                let (next_sw, sw_moving) =
+                    motion.approach(*switch_anim, sw_tgt, dt, motion.fast_ms);
                 *switch_anim = next_sw;
                 if sw_moving {
                     still = true;
                 }
             }
-            FlyoutKind::Bluetooth { toggling: true, spin_angle, .. } => {
-                if motion.enabled {
-                    *spin_angle = (*spin_angle + dt * 7.5) % (std::f32::consts::TAU);
-                    still = true;
-                }
+            FlyoutKind::Bluetooth {
+                toggling: true,
+                spin_angle,
+                ..
+            } if motion.enabled => {
+                *spin_angle = (*spin_angle + dt * 7.5) % (std::f32::consts::TAU);
+                still = true;
             }
             _ => {}
         }
@@ -1680,19 +1738,56 @@ impl FlyoutState {
             let danger_c = color_with_alpha(tokens.danger, a);
             let success_c = color_with_alpha(tokens.success, a);
 
-            let Ok(bg_b) = self.surface.get_or_create_vertical_gradient(top_c, bot_c, 0.0, self.height) else { return; };
-            let Ok(border_b) = self.surface.get_or_create_brush(border_c) else { return; };
-            let Ok(rim_b) = self.surface.get_or_create_brush(rim_c) else { return; };
-            let Ok(sep_b) = self.surface.get_or_create_brush(sep_c) else { return; };
-            let Ok(text_b) = self.surface.get_or_create_brush(text_c) else { return; };
-            let Ok(sub_b) = self.surface.get_or_create_brush(sub_c) else { return; };
-            let Ok(idle_b) = self.surface.get_or_create_brush(pill_idle_c) else { return; };
-            let Ok(hover_b) = self.surface.get_or_create_brush(hover_c) else { return; };
-            let Ok(accent_b) = self.surface.get_or_create_brush(accent_c) else { return; };
-            let Ok(danger_b) = self.surface.get_or_create_brush(danger_c) else { return; };
-            let Ok(success_b) = self.surface.get_or_create_brush(success_c) else { return; };
-            let Ok(white_b) = self.surface.get_or_create_brush(D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.98 * a }) else { return; };
-            let Ok(inv_b) = self.surface.get_or_create_brush(color_with_alpha(tokens.text_inverse, a)) else { return; };
+            let Ok(bg_b) =
+                self.surface
+                    .get_or_create_vertical_gradient(top_c, bot_c, 0.0, self.height)
+            else {
+                return;
+            };
+            let Ok(border_b) = self.surface.get_or_create_brush(border_c) else {
+                return;
+            };
+            let Ok(rim_b) = self.surface.get_or_create_brush(rim_c) else {
+                return;
+            };
+            let Ok(sep_b) = self.surface.get_or_create_brush(sep_c) else {
+                return;
+            };
+            let Ok(text_b) = self.surface.get_or_create_brush(text_c) else {
+                return;
+            };
+            let Ok(sub_b) = self.surface.get_or_create_brush(sub_c) else {
+                return;
+            };
+            let Ok(idle_b) = self.surface.get_or_create_brush(pill_idle_c) else {
+                return;
+            };
+            let Ok(hover_b) = self.surface.get_or_create_brush(hover_c) else {
+                return;
+            };
+            let Ok(accent_b) = self.surface.get_or_create_brush(accent_c) else {
+                return;
+            };
+            let Ok(danger_b) = self.surface.get_or_create_brush(danger_c) else {
+                return;
+            };
+            let Ok(success_b) = self.surface.get_or_create_brush(success_c) else {
+                return;
+            };
+            let Ok(white_b) = self.surface.get_or_create_brush(D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.98 * a,
+            }) else {
+                return;
+            };
+            let Ok(inv_b) = self
+                .surface
+                .get_or_create_brush(color_with_alpha(tokens.text_inverse, a))
+            else {
+                return;
+            };
 
             let rtl = self.lang.is_rtl();
             let ts = tokens.text_scale.clamp(0.8, 1.4);
@@ -1708,12 +1803,42 @@ impl FlyoutState {
                     .unwrap_or(true);
                 if need {
                     let (Ok(hdr), Ok(reg), Ok(sm), Ok(ctr), Ok(ctr_bold), Ok(badge)) = (
-                        self.surface.create_font_ex(14.0 * ts, FontWeight::Bold, TextAlign::Leading, rtl),
-                        self.surface.create_font_ex(12.8 * ts, FontWeight::Medium, TextAlign::Leading, rtl),
-                        self.surface.create_font_ex(11.6 * ts, FontWeight::Regular, TextAlign::Leading, rtl),
-                        self.surface.create_font_ex(13.0 * ts, FontWeight::Medium, TextAlign::Center, rtl),
-                        self.surface.create_font_ex(13.0 * ts, FontWeight::Bold, TextAlign::Center, rtl),
-                        self.surface.create_font_ex(10.0 * ts, FontWeight::Bold, TextAlign::Center, rtl),
+                        self.surface.create_font_ex(
+                            14.0 * ts,
+                            FontWeight::Bold,
+                            TextAlign::Leading,
+                            rtl,
+                        ),
+                        self.surface.create_font_ex(
+                            12.8 * ts,
+                            FontWeight::Medium,
+                            TextAlign::Leading,
+                            rtl,
+                        ),
+                        self.surface.create_font_ex(
+                            11.6 * ts,
+                            FontWeight::Regular,
+                            TextAlign::Leading,
+                            rtl,
+                        ),
+                        self.surface.create_font_ex(
+                            13.0 * ts,
+                            FontWeight::Medium,
+                            TextAlign::Center,
+                            rtl,
+                        ),
+                        self.surface.create_font_ex(
+                            13.0 * ts,
+                            FontWeight::Bold,
+                            TextAlign::Center,
+                            rtl,
+                        ),
+                        self.surface.create_font_ex(
+                            10.0 * ts,
+                            FontWeight::Bold,
+                            TextAlign::Center,
+                            rtl,
+                        ),
                     ) else {
                         return;
                     };
@@ -1729,7 +1854,9 @@ impl FlyoutState {
                         badge,
                     });
                 }
-                let Some(ref cf) = *slot else { return; };
+                let Some(ref cf) = *slot else {
+                    return;
+                };
                 (
                     cf.hdr.clone(),
                     cf.reg.clone(),
@@ -1741,7 +1868,12 @@ impl FlyoutState {
             };
 
             let outer = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F { left: 0.5, top: 0.5, right: self.width - 0.5, bottom: self.height - 0.5 },
+                rect: D2D_RECT_F {
+                    left: 0.5,
+                    top: 0.5,
+                    right: self.width - 0.5,
+                    bottom: self.height - 0.5,
+                },
                 radiusX: tokens.radius_popover,
                 radiusY: tokens.radius_popover,
             };
@@ -1749,33 +1881,50 @@ impl FlyoutState {
             let _ = (&border_b, &rim_b, &inv_b);
             draw_specular_rim(
                 &self.surface,
-                D2D_RECT_F { left: 0.0, top: 0.0, right: self.width, bottom: self.height },
+                D2D_RECT_F {
+                    left: 0.0,
+                    top: 0.0,
+                    right: self.width,
+                    bottom: self.height,
+                },
                 tokens.radius_popover,
                 tokens,
                 0.76 * a,
             );
 
-            let draw_text = |s: &str, f: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat, r: D2D_RECT_F, b: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush| {
-                let w: Vec<u16> = s.encode_utf16().collect();
-                ctx.DrawText(
-                    &w,
-                    f,
-                    &r,
-                    b,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-                );
-            };
+            let draw_text =
+                |s: &str,
+                 f: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+                 r: D2D_RECT_F,
+                 b: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush| {
+                    let w: Vec<u16> = s.encode_utf16().collect();
+                    ctx.DrawText(
+                        &w,
+                        f,
+                        &r,
+                        b,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                };
             let draw_sep = |y: f32| {
                 ctx.DrawLine(
                     D2D_POINT_2F { x: 16.0, y },
-                    D2D_POINT_2F { x: self.width - 16.0, y },
+                    D2D_POINT_2F {
+                        x: self.width - 16.0,
+                        y,
+                    },
                     &sep_b,
                     0.75,
                     None,
                 );
             };
-            let vec_white = D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.98 * a };
+            let vec_white = D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.98 * a,
+            };
             let vec_idle = if dark { vec_white } else { text_c };
             let hdr_left = self.header_left_x();
             if self.show_back
@@ -1790,8 +1939,16 @@ impl FlyoutState {
             {
                 let br = self.back_btn_rect();
                 ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT { rect: br, radiusX: 7.0, radiusY: 7.0 },
-                    if self.hover_row == Some(998) { &hover_b } else { &idle_b },
+                    &D2D1_ROUNDED_RECT {
+                        rect: br,
+                        radiusX: 7.0,
+                        radiusY: 7.0,
+                    },
+                    if self.hover_row == Some(998) {
+                        &hover_b
+                    } else {
+                        &idle_b
+                    },
                 );
                 let _ = draw_vec_chevron_left(
                     &self.surface,
@@ -1815,7 +1972,10 @@ impl FlyoutState {
                 } => {
                     let apps_collapsed = SOUND_APPS_COLLAPSED.load(Ordering::Relaxed);
                     let spatial_collapsed = SOUND_SPATIAL_COLLAPSED.load(Ordering::Relaxed);
-                    let has_sys_first = app_sessions.first().map(|s| s.is_system_sounds).unwrap_or(false);
+                    let has_sys_first = app_sessions
+                        .first()
+                        .map(|s| s.is_system_sounds)
+                        .unwrap_or(false);
                     let sl = compute_sound_layout_ex(
                         self.width,
                         app_sessions.len(),
@@ -1829,7 +1989,12 @@ impl FlyoutState {
                     draw_text(
                         self.lang.t("sound.title"),
                         &font_hdr,
-                        D2D_RECT_F { left: hdr_left, top: 10.0, right: self.width - 96.0, bottom: 34.0 },
+                        D2D_RECT_F {
+                            left: hdr_left,
+                            top: 10.0,
+                            right: self.width - 96.0,
+                            bottom: 34.0,
+                        },
                         &text_b,
                     );
                     let master_pct = if *muted {
@@ -1854,7 +2019,11 @@ impl FlyoutState {
                     let mcy = (sl.mute_btn.top + sl.mute_btn.bottom) * 0.5;
                     if *muted {
                         ctx.FillEllipse(
-                            &D2D1_ELLIPSE { point: D2D_POINT_2F { x: mcx, y: mcy }, radiusX: 11.5, radiusY: 11.5 },
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: mcx, y: mcy },
+                                radiusX: 11.5,
+                                radiusY: 11.5,
+                            },
                             &danger_b,
                         );
                     }
@@ -1892,8 +2061,14 @@ impl FlyoutState {
                         );
                         if sys_sess.muted {
                             ctx.DrawLine(
-                                D2D_POINT_2F { x: sys_cx - 8.0, y: sys_cy + 8.0 },
-                                D2D_POINT_2F { x: sys_cx + 8.0, y: sys_cy - 8.0 },
+                                D2D_POINT_2F {
+                                    x: sys_cx - 8.0,
+                                    y: sys_cy + 8.0,
+                                },
+                                D2D_POINT_2F {
+                                    x: sys_cx + 8.0,
+                                    y: sys_cy - 8.0,
+                                },
                                 &danger_b,
                                 1.8,
                                 None,
@@ -1903,7 +2078,12 @@ impl FlyoutState {
                         draw_text(
                             sys_lbl,
                             &font_reg,
-                            D2D_RECT_F { left: 46.0, top: sl.apps_header_y - 1.0, right: self.width - 90.0, bottom: sl.apps_header_y + 22.0 },
+                            D2D_RECT_F {
+                                left: 46.0,
+                                top: sl.apps_header_y - 1.0,
+                                right: self.width - 90.0,
+                                bottom: sl.apps_header_y + 22.0,
+                            },
                             if sys_sess.muted { &sub_b } else { &text_b },
                         );
                         let sys_pct = if sys_sess.muted {
@@ -1927,11 +2107,22 @@ impl FlyoutState {
                         draw_text(
                             self.lang.t("sound.app_mixer"),
                             &font_sm,
-                            D2D_RECT_F { left: 16.0, top: sl.apps_header_y + 2.0, right: self.width - 44.0, bottom: sl.apps_header_y + 20.0 },
+                            D2D_RECT_F {
+                                left: 16.0,
+                                top: sl.apps_header_y + 2.0,
+                                right: self.width - 44.0,
+                                bottom: sl.apps_header_y + 20.0,
+                            },
                             &sub_b,
                         );
                     }
-                    draw_square_chevron_btn(&self.surface, sl.apps_chevron, !apps_collapsed, &border_b, &glyph_base);
+                    draw_square_chevron_btn(
+                        &self.surface,
+                        sl.apps_chevron,
+                        !apps_collapsed,
+                        &border_b,
+                        &glyph_base,
+                    );
 
                     if !apps_collapsed {
                         if app_sessions.is_empty() {
@@ -1942,7 +2133,12 @@ impl FlyoutState {
                                     self.lang.t("sound.no_active_apps")
                                 },
                                 &font_sm,
-                                D2D_RECT_F { left: 16.0, top: sl.apps_start_y, right: self.width - 16.0, bottom: sl.apps_start_y + 22.0 },
+                                D2D_RECT_F {
+                                    left: 16.0,
+                                    top: sl.apps_start_y,
+                                    right: self.width - 16.0,
+                                    bottom: sl.apps_start_y + 22.0,
+                                },
                                 &sub_b,
                             );
                         } else {
@@ -1968,7 +2164,12 @@ impl FlyoutState {
                                 }
                                 let ry = slider_r.top - 23.0;
                                 if let Some(Some(bmp)) = self.app_icons.get(&sess.exe_path) {
-                                    let src = D2D_RECT_F { left: 0.0, top: 0.0, right: bmp.width as f32, bottom: bmp.height as f32 };
+                                    let src = D2D_RECT_F {
+                                        left: 0.0,
+                                        top: 0.0,
+                                        right: bmp.width as f32,
+                                        bottom: bmp.height as f32,
+                                    };
                                     ctx.DrawBitmap(
                                         &bmp.bitmap,
                                         Some(&icon_r),
@@ -1981,20 +2182,47 @@ impl FlyoutState {
                                     let icx = (icon_r.left + icon_r.right) * 0.5;
                                     let icy = (icon_r.top + icon_r.bottom) * 0.5;
                                     ctx.FillEllipse(
-                                        &D2D1_ELLIPSE { point: D2D_POINT_2F { x: icx, y: icy }, radiusX: 12.0, radiusY: 12.0 },
+                                        &D2D1_ELLIPSE {
+                                            point: D2D_POINT_2F { x: icx, y: icy },
+                                            radiusX: 12.0,
+                                            radiusY: 12.0,
+                                        },
                                         if sess.muted { &idle_b } else { &accent_b },
                                     );
-                                    let ic_col = if !sess.muted || dark { vec_white } else { text_c };
-                                    if sess.is_system_sounds {
-                                        let _ = draw_vec_speaker(&self.surface, icx, icy, 12.5, ic_col, sess.muted);
+                                    let ic_col = if !sess.muted || dark {
+                                        vec_white
                                     } else {
-                                        let _ = draw_vec_music_note(&self.surface, icx, icy, 12.5, ic_col);
+                                        text_c
+                                    };
+                                    if sess.is_system_sounds {
+                                        let _ = draw_vec_speaker(
+                                            &self.surface,
+                                            icx,
+                                            icy,
+                                            12.5,
+                                            ic_col,
+                                            sess.muted,
+                                        );
+                                    } else {
+                                        let _ = draw_vec_music_note(
+                                            &self.surface,
+                                            icx,
+                                            icy,
+                                            12.5,
+                                            ic_col,
+                                        );
                                     }
                                 }
                                 if sess.muted {
                                     ctx.DrawLine(
-                                        D2D_POINT_2F { x: icon_r.left + 3.0, y: icon_r.bottom - 3.0 },
-                                        D2D_POINT_2F { x: icon_r.right - 3.0, y: icon_r.top + 3.0 },
+                                        D2D_POINT_2F {
+                                            x: icon_r.left + 3.0,
+                                            y: icon_r.bottom - 3.0,
+                                        },
+                                        D2D_POINT_2F {
+                                            x: icon_r.right - 3.0,
+                                            y: icon_r.top + 3.0,
+                                        },
                                         &danger_b,
                                         2.0,
                                         None,
@@ -2008,7 +2236,14 @@ impl FlyoutState {
                                 let mut name_left = 52.0_f32;
                                 if sess.is_active && !sess.muted {
                                     ctx.FillEllipse(
-                                        &D2D1_ELLIPSE { point: D2D_POINT_2F { x: 56.0, y: ry + 11.0 }, radiusX: 3.0, radiusY: 3.0 },
+                                        &D2D1_ELLIPSE {
+                                            point: D2D_POINT_2F {
+                                                x: 56.0,
+                                                y: ry + 11.0,
+                                            },
+                                            radiusX: 3.0,
+                                            radiusY: 3.0,
+                                        },
                                         &success_b,
                                     );
                                     name_left = 64.0;
@@ -2016,7 +2251,12 @@ impl FlyoutState {
                                 draw_text(
                                     &app_label,
                                     &font_sm,
-                                    D2D_RECT_F { left: name_left, top: ry + 2.0, right: self.width - 56.0, bottom: ry + 20.0 },
+                                    D2D_RECT_F {
+                                        left: name_left,
+                                        top: ry + 2.0,
+                                        right: self.width - 56.0,
+                                        bottom: ry + 20.0,
+                                    },
                                     if sess.muted { &sub_b } else { &text_b },
                                 );
                                 let pct_str = if sess.muted {
@@ -2027,7 +2267,12 @@ impl FlyoutState {
                                 draw_text(
                                     &pct_str,
                                     &font_sm,
-                                    D2D_RECT_F { left: self.width - 52.0, top: ry + 2.0, right: self.width - 14.0, bottom: ry + 20.0 },
+                                    D2D_RECT_F {
+                                        left: self.width - 52.0,
+                                        top: ry + 2.0,
+                                        right: self.width - 14.0,
+                                        bottom: ry + 20.0,
+                                    },
                                     if sess.muted { &danger_b } else { &sub_b },
                                 );
                                 draw_glass_compact_slider(
@@ -2048,7 +2293,12 @@ impl FlyoutState {
                     draw_text(
                         self.lang.t("sound.output"),
                         &font_sm,
-                        D2D_RECT_F { left: 16.0, top: sl.devices_header_y, right: self.width - 16.0, bottom: sl.devices_header_y + 18.0 },
+                        D2D_RECT_F {
+                            left: 16.0,
+                            top: sl.devices_header_y,
+                            right: self.width - 16.0,
+                            bottom: sl.devices_header_y + 18.0,
+                        },
                         &sub_b,
                     );
 
@@ -2061,7 +2311,12 @@ impl FlyoutState {
                                 self.lang.t("sound.default_output")
                             },
                             &font_reg,
-                            D2D_RECT_F { left: 16.0, top: y, right: self.width - 14.0, bottom: y + 28.0 },
+                            D2D_RECT_F {
+                                left: 16.0,
+                                top: y,
+                                right: self.width - 14.0,
+                                bottom: y + 28.0,
+                            },
                             &sub_b,
                         );
                     }
@@ -2069,7 +2324,12 @@ impl FlyoutState {
                         if self.hover_row == Some(100 + dev_i) {
                             ctx.FillRoundedRectangle(
                                 &D2D1_ROUNDED_RECT {
-                                    rect: D2D_RECT_F { left: 8.0, top: y - 1.0, right: self.width - 8.0, bottom: y + 29.0 },
+                                    rect: D2D_RECT_F {
+                                        left: 8.0,
+                                        top: y - 1.0,
+                                        right: self.width - 8.0,
+                                        bottom: y + 29.0,
+                                    },
                                     radiusX: tokens.radius_pill,
                                     radiusY: tokens.radius_pill,
                                 },
@@ -2079,7 +2339,11 @@ impl FlyoutState {
                         let cx = 29.0;
                         let cy = y + 14.0;
                         ctx.FillEllipse(
-                            &D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: 11.5, radiusY: 11.5 },
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: cx, y: cy },
+                                radiusX: 11.5,
+                                radiusY: 11.5,
+                            },
                             if dev.is_default { &accent_b } else { &idle_b },
                         );
                         let ic_col = if dev.is_default { vec_white } else { vec_idle };
@@ -2087,7 +2351,12 @@ impl FlyoutState {
                         draw_text(
                             &dev.name,
                             &font_reg,
-                            D2D_RECT_F { left: 48.0, top: y, right: self.width - 14.0, bottom: y + 28.0 },
+                            D2D_RECT_F {
+                                left: 48.0,
+                                top: y,
+                                right: self.width - 14.0,
+                                bottom: y + 28.0,
+                            },
                             &text_b,
                         );
                         y += 32.0;
@@ -2099,7 +2368,12 @@ impl FlyoutState {
                     draw_text(
                         self.lang.t("sound.input"),
                         &font_sm,
-                        D2D_RECT_F { left: 16.0, top: sl.input_header_y, right: self.width - 16.0, bottom: sl.input_header_y + 18.0 },
+                        D2D_RECT_F {
+                            left: 16.0,
+                            top: sl.input_header_y,
+                            right: self.width - 16.0,
+                            bottom: sl.input_header_y + 18.0,
+                        },
                         &sub_b,
                     );
 
@@ -2112,7 +2386,12 @@ impl FlyoutState {
                                 self.lang.t("sound.default_input")
                             },
                             &font_reg,
-                            D2D_RECT_F { left: 16.0, top: iy, right: self.width - 14.0, bottom: iy + 28.0 },
+                            D2D_RECT_F {
+                                left: 16.0,
+                                top: iy,
+                                right: self.width - 14.0,
+                                bottom: iy + 28.0,
+                            },
                             &sub_b,
                         );
                     }
@@ -2120,7 +2399,12 @@ impl FlyoutState {
                         if self.hover_row == Some(200 + dev_i) {
                             ctx.FillRoundedRectangle(
                                 &D2D1_ROUNDED_RECT {
-                                    rect: D2D_RECT_F { left: 8.0, top: iy - 1.0, right: self.width - 8.0, bottom: iy + 29.0 },
+                                    rect: D2D_RECT_F {
+                                        left: 8.0,
+                                        top: iy - 1.0,
+                                        right: self.width - 8.0,
+                                        bottom: iy + 29.0,
+                                    },
                                     radiusX: tokens.radius_pill,
                                     radiusY: tokens.radius_pill,
                                 },
@@ -2130,7 +2414,11 @@ impl FlyoutState {
                         let cx = 29.0;
                         let cy = iy + 14.0;
                         ctx.FillEllipse(
-                            &D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: 11.5, radiusY: 11.5 },
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: cx, y: cy },
+                                radiusX: 11.5,
+                                radiusY: 11.5,
+                            },
                             if dev.is_default { &accent_b } else { &idle_b },
                         );
                         let ic_col = if dev.is_default { vec_white } else { vec_idle };
@@ -2138,7 +2426,12 @@ impl FlyoutState {
                         draw_text(
                             &dev.name,
                             &font_reg,
-                            D2D_RECT_F { left: 48.0, top: iy, right: self.width - 14.0, bottom: iy + 28.0 },
+                            D2D_RECT_F {
+                                left: 48.0,
+                                top: iy,
+                                right: self.width - 14.0,
+                                bottom: iy + 28.0,
+                            },
                             &text_b,
                         );
                         iy += 32.0;
@@ -2150,18 +2443,36 @@ impl FlyoutState {
                         draw_text(
                             self.lang.t("sound.spatial_audio"),
                             &font_reg,
-                            D2D_RECT_F { left: 16.0, top: sl.spatial_header_y - 1.0, right: self.width - 44.0, bottom: sl.spatial_header_y + 21.0 },
+                            D2D_RECT_F {
+                                left: 16.0,
+                                top: sl.spatial_header_y - 1.0,
+                                right: self.width - 44.0,
+                                bottom: sl.spatial_header_y + 21.0,
+                            },
                             &sub_b,
                         );
-                        draw_square_chevron_btn(&self.surface, sl.spatial_chevron, !spatial_collapsed, &border_b, &glyph_base);
+                        draw_square_chevron_btn(
+                            &self.surface,
+                            sl.spatial_chevron,
+                            !spatial_collapsed,
+                            &border_b,
+                            &glyph_base,
+                        );
 
                         if !spatial_collapsed {
-                            for (idx, opt) in spatial_options.iter().take(sl.visible_spatial).enumerate() {
+                            for (idx, opt) in
+                                spatial_options.iter().take(sl.visible_spatial).enumerate()
+                            {
                                 let ry = sl.spatial_start_y + idx as f32 * 30.0;
                                 if self.hover_row == Some(idx) {
                                     ctx.FillRoundedRectangle(
                                         &D2D1_ROUNDED_RECT {
-                                            rect: D2D_RECT_F { left: 8.0, top: ry - 1.0, right: self.width - 8.0, bottom: ry + 29.0 },
+                                            rect: D2D_RECT_F {
+                                                left: 8.0,
+                                                top: ry - 1.0,
+                                                right: self.width - 8.0,
+                                                bottom: ry + 29.0,
+                                            },
                                             radiusX: tokens.radius_pill,
                                             radiusY: tokens.radius_pill,
                                         },
@@ -2171,15 +2482,25 @@ impl FlyoutState {
                                 let cx = 29.0;
                                 let cy = ry + 14.0;
                                 ctx.FillEllipse(
-                                    &D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: 11.5, radiusY: 11.5 },
+                                    &D2D1_ELLIPSE {
+                                        point: D2D_POINT_2F { x: cx, y: cy },
+                                        radiusX: 11.5,
+                                        radiusY: 11.5,
+                                    },
                                     if opt.is_active { &accent_b } else { &idle_b },
                                 );
                                 let ic_col = if opt.is_active { vec_white } else { vec_idle };
-                                let _ = draw_vec_speaker(&self.surface, cx, cy, 13.0, ic_col, false);
+                                let _ =
+                                    draw_vec_speaker(&self.surface, cx, cy, 13.0, ic_col, false);
                                 draw_text(
                                     &opt.name,
                                     &font_reg,
-                                    D2D_RECT_F { left: 48.0, top: ry, right: self.width - 14.0, bottom: ry + 28.0 },
+                                    D2D_RECT_F {
+                                        left: 48.0,
+                                        top: ry,
+                                        right: self.width - 14.0,
+                                        bottom: ry + 28.0,
+                                    },
                                     &text_b,
                                 );
                             }
@@ -2190,7 +2511,12 @@ impl FlyoutState {
                     if self.hover_row == Some(999) {
                         ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F { left: 8.0, top: self.height - 37.0, right: self.width - 8.0, bottom: self.height - 7.0 },
+                                rect: D2D_RECT_F {
+                                    left: 8.0,
+                                    top: self.height - 37.0,
+                                    right: self.width - 8.0,
+                                    bottom: self.height - 7.0,
+                                },
                                 radiusX: tokens.radius_row,
                                 radiusY: tokens.radius_row,
                             },
@@ -2200,7 +2526,12 @@ impl FlyoutState {
                     draw_text(
                         self.lang.t("sound.settings"),
                         &font_reg,
-                        D2D_RECT_F { left: 16.0, top: self.height - 36.0, right: self.width - 16.0, bottom: self.height - 8.0 },
+                        D2D_RECT_F {
+                            left: 16.0,
+                            top: self.height - 36.0,
+                            right: self.width - 16.0,
+                            bottom: self.height - 8.0,
+                        },
                         &text_b,
                     );
                 }
@@ -2211,7 +2542,12 @@ impl FlyoutState {
                         if self.hover_row == Some(idx) {
                             ctx.FillRoundedRectangle(
                                 &D2D1_ROUNDED_RECT {
-                                    rect: D2D_RECT_F { left: 8.0, top: y - 1.0, right: self.width - 8.0, bottom: y + 29.0 },
+                                    rect: D2D_RECT_F {
+                                        left: 8.0,
+                                        top: y - 1.0,
+                                        right: self.width - 8.0,
+                                        bottom: y + 29.0,
+                                    },
                                     radiusX: tokens.radius_row,
                                     radiusY: tokens.radius_row,
                                 },
@@ -2222,12 +2558,26 @@ impl FlyoutState {
                             draw_text(
                                 "✓",
                                 &font_ctr_bold,
-                                D2D_RECT_F { left: 8.0, top: y, right: 28.0, bottom: y + 28.0 },
+                                D2D_RECT_F {
+                                    left: 8.0,
+                                    top: y,
+                                    right: 28.0,
+                                    bottom: y + 28.0,
+                                },
                                 &accent_b,
                             );
                         }
-                        let badge = D2D_RECT_F { left: 29.0, top: y + 5.0, right: 55.0, bottom: y + 23.0 };
-                        let badge_rr = D2D1_ROUNDED_RECT { rect: badge, radiusX: 4.5, radiusY: 4.5 };
+                        let badge = D2D_RECT_F {
+                            left: 29.0,
+                            top: y + 5.0,
+                            right: 55.0,
+                            bottom: y + 23.0,
+                        };
+                        let badge_rr = D2D1_ROUNDED_RECT {
+                            rect: badge,
+                            radiusX: 4.5,
+                            radiusY: 4.5,
+                        };
                         let kbd_fill_c = if entry.is_active {
                             color_with_alpha(tokens.accent_soft, a)
                         } else {
@@ -2248,7 +2598,12 @@ impl FlyoutState {
                         draw_text(
                             &entry.name,
                             &font_reg,
-                            D2D_RECT_F { left: 64.0, top: y, right: self.width - 14.0, bottom: y + 28.0 },
+                            D2D_RECT_F {
+                                left: 64.0,
+                                top: y,
+                                right: self.width - 14.0,
+                                bottom: y + 28.0,
+                            },
                             &text_b,
                         );
                         y += 32.0;
@@ -2258,7 +2613,12 @@ impl FlyoutState {
                     if self.hover_row == Some(100) {
                         ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F { left: 8.0, top: y - 1.0, right: self.width - 8.0, bottom: y + 28.0 },
+                                rect: D2D_RECT_F {
+                                    left: 8.0,
+                                    top: y - 1.0,
+                                    right: self.width - 8.0,
+                                    bottom: y + 28.0,
+                                },
                                 radiusX: tokens.radius_row,
                                 radiusY: tokens.radius_row,
                             },
@@ -2268,14 +2628,24 @@ impl FlyoutState {
                     draw_text(
                         self.lang.t("kb.emoji"),
                         &font_reg,
-                        D2D_RECT_F { left: 18.0, top: y, right: self.width - 14.0, bottom: y + 28.0 },
+                        D2D_RECT_F {
+                            left: 18.0,
+                            top: y,
+                            right: self.width - 14.0,
+                            bottom: y + 28.0,
+                        },
                         &text_b,
                     );
                     y += 30.0;
                     if self.hover_row == Some(101) {
                         ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F { left: 8.0, top: y - 1.0, right: self.width - 8.0, bottom: y + 28.0 },
+                                rect: D2D_RECT_F {
+                                    left: 8.0,
+                                    top: y - 1.0,
+                                    right: self.width - 8.0,
+                                    bottom: y + 28.0,
+                                },
                                 radiusX: tokens.radius_row,
                                 radiusY: tokens.radius_row,
                             },
@@ -2285,7 +2655,12 @@ impl FlyoutState {
                     draw_text(
                         self.lang.t("kb.osk"),
                         &font_reg,
-                        D2D_RECT_F { left: 18.0, top: y, right: self.width - 14.0, bottom: y + 28.0 },
+                        D2D_RECT_F {
+                            left: 18.0,
+                            top: y,
+                            right: self.width - 14.0,
+                            bottom: y + 28.0,
+                        },
                         &text_b,
                     );
                     y += 34.0;
@@ -2293,7 +2668,12 @@ impl FlyoutState {
                     if self.hover_row == Some(102) {
                         ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F { left: 8.0, top: y + 4.0, right: self.width - 8.0, bottom: self.height - 7.0 },
+                                rect: D2D_RECT_F {
+                                    left: 8.0,
+                                    top: y + 4.0,
+                                    right: self.width - 8.0,
+                                    bottom: self.height - 7.0,
+                                },
                                 radiusX: tokens.radius_row,
                                 radiusY: tokens.radius_row,
                             },
@@ -2303,7 +2683,12 @@ impl FlyoutState {
                     draw_text(
                         self.lang.t("kb.settings"),
                         &font_reg,
-                        D2D_RECT_F { left: 18.0, top: y + 6.0, right: self.width - 14.0, bottom: y + 34.0 },
+                        D2D_RECT_F {
+                            left: 18.0,
+                            top: y + 6.0,
+                            right: self.width - 14.0,
+                            bottom: y + 34.0,
+                        },
                         &text_b,
                     );
                 }
@@ -2323,43 +2708,57 @@ impl FlyoutState {
                     let active_sess = sessions.get(sel_idx);
                     let active_thumb = self.media_thumbs.get(sel_idx).and_then(|o| o.as_ref());
 
-                    let (t_title, t_artist, t_album, t_app, is_playing, pos, dur, shuffle_sup, is_shuffle, repeat_sup, repeat_mode) =
-                        if let Some(s) = active_sess {
-                            let display_pos = if let Some(sf) = *scrub_frac {
-                                (sf * s.info.duration_secs as f32).round() as u32
-                            } else if s.info.duration_secs > 0 {
-                                (*live_pos_secs).round().clamp(0.0, s.info.duration_secs as f32) as u32
-                            } else {
-                                s.info.position_secs
-                            };
-                            (
-                                s.info.title.as_str(),
-                                s.info.artist.as_str(),
-                                s.info.album.as_str(),
-                                s.info.pretty_source_app(),
-                                s.info.is_playing,
-                                display_pos,
-                                s.info.duration_secs,
-                                s.info.shuffle_supported,
-                                s.info.is_shuffle,
-                                s.info.repeat_supported,
-                                s.info.repeat_mode,
-                            )
+                    let (
+                        t_title,
+                        t_artist,
+                        t_album,
+                        t_app,
+                        is_playing,
+                        pos,
+                        dur,
+                        shuffle_sup,
+                        is_shuffle,
+                        repeat_sup,
+                        repeat_mode,
+                    ) = if let Some(s) = active_sess {
+                        let display_pos = if let Some(sf) = *scrub_frac {
+                            (sf * s.info.duration_secs as f32).round() as u32
+                        } else if s.info.duration_secs > 0 {
+                            (*live_pos_secs)
+                                .round()
+                                .clamp(0.0, s.info.duration_secs as f32)
+                                as u32
                         } else {
-                            (
-                                self.lang.t("media.not_playing"),
-                                self.lang.t("media.no_sessions"),
-                                "",
-                                self.lang.t("media.title").to_string(),
-                                false,
-                                0,
-                                0,
-                                false,
-                                false,
-                                false,
-                                MediaRepeatMode::None,
-                            )
+                            s.info.position_secs
                         };
+                        (
+                            s.info.title.as_str(),
+                            s.info.artist.as_str(),
+                            s.info.album.as_str(),
+                            s.info.pretty_source_app(),
+                            s.info.is_playing,
+                            display_pos,
+                            s.info.duration_secs,
+                            s.info.shuffle_supported,
+                            s.info.is_shuffle,
+                            s.info.repeat_supported,
+                            s.info.repeat_mode,
+                        )
+                    } else {
+                        (
+                            self.lang.t("media.not_playing"),
+                            self.lang.t("media.no_sessions"),
+                            "",
+                            self.lang.t("media.title").to_string(),
+                            false,
+                            0,
+                            0,
+                            false,
+                            false,
+                            false,
+                            MediaRepeatMode::None,
+                        )
+                    };
 
                     // Extract rich ambient tint palette from track metadata
                     let mut hash: u32 = 2166136261;
@@ -2382,7 +2781,12 @@ impl FlyoutState {
                         b: c1[2],
                         a: if dark { 0.15 * a } else { 0.08 * a },
                     };
-                    let glow_bot = D2D1_COLOR_F { r: c2[0], g: c2[1], b: c2[2], a: 0.0 };
+                    let glow_bot = D2D1_COLOR_F {
+                        r: c2[0],
+                        g: c2[1],
+                        b: c2[2],
+                        a: 0.0,
+                    };
                     if let Ok(gb) = self.surface.get_or_create_vertical_gradient(
                         glow_top,
                         glow_bot,
@@ -2391,7 +2795,12 @@ impl FlyoutState {
                     ) {
                         ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F { left: 2.0, top: 2.0, right: self.width - 2.0, bottom: 124.0 + top_off },
+                                rect: D2D_RECT_F {
+                                    left: 2.0,
+                                    top: 2.0,
+                                    right: self.width - 2.0,
+                                    bottom: 124.0 + top_off,
+                                },
                                 radiusX: tokens.radius_popover - 1.0,
                                 radiusY: tokens.radius_popover - 1.0,
                             },
@@ -2403,27 +2812,71 @@ impl FlyoutState {
                     if has_multi {
                         let need_nav = sessions.len() > 3;
                         let vis_count = sessions.len().min(3);
-                        let scroll_off = (*source_scroll).min(sessions.len().saturating_sub(vis_count));
+                        let scroll_off =
+                            (*source_scroll).min(sessions.len().saturating_sub(vis_count));
                         let left_x = if need_nav { 38.0_f32 } else { 14.0_f32 };
-                        let right_x = if need_nav { self.width - 74.0 } else { self.width - 14.0 };
+                        let right_x = if need_nav {
+                            self.width - 74.0
+                        } else {
+                            self.width - 14.0
+                        };
                         let avail_w = (right_x - left_x).max(60.0);
                         let chip_w = (avail_w - (vis_count - 1) as f32 * 5.0) / vis_count as f32;
 
                         if need_nav {
-                            let prev_r = D2D_RECT_F { left: 12.0, top: 10.0, right: 34.0, bottom: 32.0 };
-                            ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: prev_r, radiusX: tokens.radius_pill, radiusY: tokens.radius_pill }, &idle_b);
-                            draw_text("‹", &font_ctr_bold, prev_r, if scroll_off > 0 { &text_b } else { &sub_b });
+                            let prev_r = D2D_RECT_F {
+                                left: 12.0,
+                                top: 10.0,
+                                right: 34.0,
+                                bottom: 32.0,
+                            };
+                            ctx.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: prev_r,
+                                    radiusX: tokens.radius_pill,
+                                    radiusY: tokens.radius_pill,
+                                },
+                                &idle_b,
+                            );
+                            draw_text(
+                                "‹",
+                                &font_ctr_bold,
+                                prev_r,
+                                if scroll_off > 0 { &text_b } else { &sub_b },
+                            );
 
-                            let next_r = D2D_RECT_F { left: right_x + 4.0, top: 10.0, right: right_x + 26.0, bottom: 32.0 };
-                            ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: next_r, radiusX: tokens.radius_pill, radiusY: tokens.radius_pill }, &idle_b);
+                            let next_r = D2D_RECT_F {
+                                left: right_x + 4.0,
+                                top: 10.0,
+                                right: right_x + 26.0,
+                                bottom: 32.0,
+                            };
+                            ctx.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: next_r,
+                                    radiusX: tokens.radius_pill,
+                                    radiusY: tokens.radius_pill,
+                                },
+                                &idle_b,
+                            );
                             let can_next = scroll_off + vis_count < sessions.len();
-                            draw_text("›", &font_ctr_bold, next_r, if can_next { &text_b } else { &sub_b });
+                            draw_text(
+                                "›",
+                                &font_ctr_bold,
+                                next_r,
+                                if can_next { &text_b } else { &sub_b },
+                            );
 
                             let cnt = format!("{}/{}", sel_idx + 1, sessions.len());
                             draw_text(
                                 &cnt,
                                 &font_badge,
-                                D2D_RECT_F { left: right_x + 28.0, top: 10.0, right: self.width - 10.0, bottom: 32.0 },
+                                D2D_RECT_F {
+                                    left: right_x + 28.0,
+                                    top: 10.0,
+                                    right: self.width - 10.0,
+                                    bottom: 32.0,
+                                },
                                 &sub_b,
                             );
                         }
@@ -2432,13 +2885,27 @@ impl FlyoutState {
                             let i = scroll_off + slot;
                             let Some(sess) = sessions.get(i) else { break };
                             let cx0 = left_x + slot as f32 * (chip_w + 5.0);
-                            let cr = D2D_RECT_F { left: cx0, top: 10.0, right: cx0 + chip_w, bottom: 32.0 };
+                            let cr = D2D_RECT_F {
+                                left: cx0,
+                                top: 10.0,
+                                right: cx0 + chip_w,
+                                bottom: 32.0,
+                            };
                             let is_sel = i == sel_idx;
                             ctx.FillRoundedRectangle(
-                                &D2D1_ROUNDED_RECT { rect: cr, radiusX: tokens.radius_row, radiusY: tokens.radius_row },
+                                &D2D1_ROUNDED_RECT {
+                                    rect: cr,
+                                    radiusX: tokens.radius_row,
+                                    radiusY: tokens.radius_row,
+                                },
                                 if is_sel { &accent_b } else { &idle_b },
                             );
-                            let short_app: String = sess.info.pretty_source_app().chars().take(if need_nav { 9 } else { 14 }).collect();
+                            let short_app: String = sess
+                                .info
+                                .pretty_source_app()
+                                .chars()
+                                .take(if need_nav { 9 } else { 14 })
+                                .collect();
                             let lbl = if sess.info.is_playing {
                                 format!("● {short_app}")
                             } else {
@@ -2458,10 +2925,23 @@ impl FlyoutState {
 
                     // Album / Video Artwork Squircle (82x82)
                     let art_top = 16.0 + top_off;
-                    let art_r = D2D_RECT_F { left: 16.0, top: art_top, right: 98.0, bottom: art_top + 82.0 };
-                    let art_rr = D2D1_ROUNDED_RECT { rect: art_r, radiusX: 14.0, radiusY: 14.0 };
+                    let art_r = D2D_RECT_F {
+                        left: 16.0,
+                        top: art_top,
+                        right: 98.0,
+                        bottom: art_top + 82.0,
+                    };
+                    let art_rr = D2D1_ROUNDED_RECT {
+                        rect: art_r,
+                        radiusX: 14.0,
+                        radiusY: 14.0,
+                    };
                     if let Some(bmp) = active_thumb {
-                        if let Ok(clip_geom) = self.surface.d2d_factory.CreateRoundedRectangleGeometry(&art_rr) {
+                        if let Ok(clip_geom) = self
+                            .surface
+                            .d2d_factory
+                            .CreateRoundedRectangleGeometry(&art_rr)
+                        {
                             let mut layer_params = D2D1_LAYER_PARAMETERS1 {
                                 contentBounds: art_r,
                                 geometricMask: std::mem::ManuallyDrop::new(Some(clip_geom.into())),
@@ -2477,7 +2957,12 @@ impl FlyoutState {
                             let side = bw.min(bh);
                             let sx = (bw - side) * 0.5;
                             let sy = (bh - side) * 0.5;
-                            let src = D2D_RECT_F { left: sx, top: sy, right: sx + side, bottom: sy + side };
+                            let src = D2D_RECT_F {
+                                left: sx,
+                                top: sy,
+                                right: sx + side,
+                                bottom: sy + side,
+                            };
                             ctx.DrawBitmap(
                                 &bmp.bitmap,
                                 Some(&art_r),
@@ -2491,13 +2976,40 @@ impl FlyoutState {
                         }
                     } else {
                         let art_stops = [
-                            D2D1_GRADIENT_STOP { position: 0.0, color: D2D1_COLOR_F { r: c1[0], g: c1[1], b: c1[2], a } },
-                            D2D1_GRADIENT_STOP { position: 1.0, color: D2D1_COLOR_F { r: c2[0], g: c2[1], b: c2[2], a } },
+                            D2D1_GRADIENT_STOP {
+                                position: 0.0,
+                                color: D2D1_COLOR_F {
+                                    r: c1[0],
+                                    g: c1[1],
+                                    b: c1[2],
+                                    a,
+                                },
+                            },
+                            D2D1_GRADIENT_STOP {
+                                position: 1.0,
+                                color: D2D1_COLOR_F {
+                                    r: c2[0],
+                                    g: c2[1],
+                                    b: c2[2],
+                                    a,
+                                },
+                            },
                         ];
-                        if let Ok(sc) = ID2D1RenderTarget::CreateGradientStopCollection(ctx, &art_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
+                        if let Ok(sc) = ID2D1RenderTarget::CreateGradientStopCollection(
+                            ctx,
+                            &art_stops,
+                            D2D1_GAMMA_2_2,
+                            D2D1_EXTEND_MODE_CLAMP,
+                        ) {
                             let gp = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                                startPoint: D2D_POINT_2F { x: art_r.left, y: art_r.top },
-                                endPoint: D2D_POINT_2F { x: art_r.right, y: art_r.bottom },
+                                startPoint: D2D_POINT_2F {
+                                    x: art_r.left,
+                                    y: art_r.top,
+                                },
+                                endPoint: D2D_POINT_2F {
+                                    x: art_r.right,
+                                    y: art_r.bottom,
+                                },
                             };
                             if let Ok(gb) = ctx.CreateLinearGradientBrush(&gp, None, &sc) {
                                 ctx.FillRoundedRectangle(&art_rr, &gb);
@@ -2516,15 +3028,37 @@ impl FlyoutState {
                     draw_specular_rim(&self.surface, art_r, 14.0, tokens, 0.52 * a);
 
                     if is_playing {
-                        let bg_eq = D2D_RECT_F { left: art_r.right - 22.0, top: art_r.bottom - 18.0, right: art_r.right - 4.0, bottom: art_r.bottom - 4.0 };
-                        if let Ok(dark_badge) = self.surface.get_or_create_brush(D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.52 * a }) {
-                            ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: bg_eq, radiusX: 4.5, radiusY: 4.5 }, &dark_badge);
+                        let bg_eq = D2D_RECT_F {
+                            left: art_r.right - 22.0,
+                            top: art_r.bottom - 18.0,
+                            right: art_r.right - 4.0,
+                            bottom: art_r.bottom - 4.0,
+                        };
+                        if let Ok(dark_badge) = self.surface.get_or_create_brush(D2D1_COLOR_F {
+                            r: 0.0,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 0.52 * a,
+                        }) {
+                            ctx.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: bg_eq,
+                                    radiusX: 4.5,
+                                    radiusY: 4.5,
+                                },
+                                &dark_badge,
+                            );
                         }
                         for (bi, bh) in [(0, 5.0f32), (1, 9.5), (2, 7.0)] {
                             let bx = bg_eq.left + 3.5 + bi as f32 * 4.2;
                             ctx.FillRoundedRectangle(
                                 &D2D1_ROUNDED_RECT {
-                                    rect: D2D_RECT_F { left: bx, top: bg_eq.bottom - 2.5 - bh, right: bx + 2.4, bottom: bg_eq.bottom - 2.5 },
+                                    rect: D2D_RECT_F {
+                                        left: bx,
+                                        top: bg_eq.bottom - 2.5 - bh,
+                                        right: bx + 2.4,
+                                        bottom: bg_eq.bottom - 2.5,
+                                    },
                                     radiusX: 1.1,
                                     radiusY: 1.1,
                                 },
@@ -2535,7 +3069,8 @@ impl FlyoutState {
 
                     // Clickable Source Window Pill (delicate frosted Apple glass)
                     let jump_label = format!("{t_app}  ↗");
-                    let badge_w = (self.surface.measure_text_width(&jump_label, &font_badge) + 18.0)
+                    let badge_w = (self.surface.measure_text_width(&jump_label, &font_badge)
+                        + 18.0)
                         .clamp(72.0, self.width - 126.0);
                     let badge_r = D2D_RECT_F {
                         left: 110.0,
@@ -2551,19 +3086,38 @@ impl FlyoutState {
                     };
                     if let Ok(badge_bg_b) = self.surface.get_or_create_brush(badge_bg_c) {
                         ctx.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT { rect: badge_r, radiusX: 10.5, radiusY: 10.5 },
+                            &D2D1_ROUNDED_RECT {
+                                rect: badge_r,
+                                radiusX: 10.5,
+                                radiusY: 10.5,
+                            },
                             &badge_bg_b,
                         );
                     }
-                    draw_text(&jump_label, &font_badge, badge_r, if badge_hover { &text_b } else { &sub_b });
+                    draw_text(
+                        &jump_label,
+                        &font_badge,
+                        badge_r,
+                        if badge_hover { &text_b } else { &sub_b },
+                    );
 
                     // Clean 2-line wrapped title with automatic ellipsis
-                    if let Ok(font_title) = self.surface.create_font_ex(13.2 * ts, FontWeight::Bold, TextAlign::Leading, rtl) {
+                    if let Ok(font_title) = self.surface.create_font_ex(
+                        13.2 * ts,
+                        FontWeight::Bold,
+                        TextAlign::Leading,
+                        rtl,
+                    ) {
                         let text_b_base: ID2D1Brush = text_b.clone().into();
                         self.surface.draw_text_wrapped_ellipsis(
                             t_title,
                             &font_title,
-                            D2D_RECT_F { left: 110.0, top: art_top + 25.0, right: self.width - 14.0, bottom: art_top + 62.0 },
+                            D2D_RECT_F {
+                                left: 110.0,
+                                top: art_top + 25.0,
+                                right: self.width - 14.0,
+                                bottom: art_top + 62.0,
+                            },
                             &text_b_base,
                         );
                     }
@@ -2579,7 +3133,12 @@ impl FlyoutState {
                     draw_text(
                         &subtitle,
                         &font_sm,
-                        D2D_RECT_F { left: 110.0, top: art_top + 65.0, right: self.width - 14.0, bottom: art_top + 84.0 },
+                        D2D_RECT_F {
+                            left: 110.0,
+                            top: art_top + 65.0,
+                            right: self.width - 14.0,
+                            bottom: art_top + 84.0,
+                        },
                         &sub_b,
                     );
 
@@ -2601,14 +3160,29 @@ impl FlyoutState {
                     let bar_h = if bar_active { 5.5 } else { 3.5 };
                     let bar_top = bar_y - (bar_h - 3.5) * 0.5;
                     let track_c = if dark {
-                        D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.14 * a }
+                        D2D1_COLOR_F {
+                            r: 1.0,
+                            g: 1.0,
+                            b: 1.0,
+                            a: 0.14 * a,
+                        }
                     } else {
-                        D2D1_COLOR_F { r: 0.06, g: 0.08, b: 0.14, a: 0.12 * a }
+                        D2D1_COLOR_F {
+                            r: 0.06,
+                            g: 0.08,
+                            b: 0.14,
+                            a: 0.12 * a,
+                        }
                     };
                     if let Ok(track_b) = self.surface.get_or_create_brush(track_c) {
                         ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F { left: bar_l, top: bar_top, right: bar_r, bottom: bar_top + bar_h },
+                                rect: D2D_RECT_F {
+                                    left: bar_l,
+                                    top: bar_top,
+                                    right: bar_r,
+                                    bottom: bar_top + bar_h,
+                                },
                                 radiusX: bar_h * 0.5,
                                 radiusY: bar_h * 0.5,
                             },
@@ -2619,15 +3193,30 @@ impl FlyoutState {
                     let bar_col = if is_live {
                         danger_c
                     } else if dark {
-                        D2D1_COLOR_F { r: 0.98, g: 0.99, b: 1.0, a: (if bar_active { 0.96 } else { 0.84 }) * a }
+                        D2D1_COLOR_F {
+                            r: 0.98,
+                            g: 0.99,
+                            b: 1.0,
+                            a: (if bar_active { 0.96 } else { 0.84 }) * a,
+                        }
                     } else {
-                        D2D1_COLOR_F { r: 0.12, g: 0.14, b: 0.18, a: (if bar_active { 0.88 } else { 0.72 }) * a }
+                        D2D1_COLOR_F {
+                            r: 0.12,
+                            g: 0.14,
+                            b: 0.18,
+                            a: (if bar_active { 0.88 } else { 0.72 }) * a,
+                        }
                     };
                     if let Ok(fill_bar_b) = self.surface.get_or_create_brush(bar_col) {
                         if frac > 0.003 {
                             ctx.FillRoundedRectangle(
                                 &D2D1_ROUNDED_RECT {
-                                    rect: D2D_RECT_F { left: bar_l, top: bar_top, right: fill_x.max(bar_l + bar_h), bottom: bar_top + bar_h },
+                                    rect: D2D_RECT_F {
+                                        left: bar_l,
+                                        top: bar_top,
+                                        right: fill_x.max(bar_l + bar_h),
+                                        bottom: bar_top + bar_h,
+                                    },
                                     radiusX: bar_h * 0.5,
                                     radiusY: bar_h * 0.5,
                                 },
@@ -2640,7 +3229,10 @@ impl FlyoutState {
                         let knob_b = if dark { &white_b } else { &text_b };
                         ctx.FillEllipse(
                             &D2D1_ELLIPSE {
-                                point: D2D_POINT_2F { x: fill_x.clamp(bar_l + 4.0, bar_r - 4.0), y: bar_top + bar_h * 0.5 },
+                                point: D2D_POINT_2F {
+                                    x: fill_x.clamp(bar_l + 4.0, bar_r - 4.0),
+                                    y: bar_top + bar_h * 0.5,
+                                },
                                 radiusX: knob_r,
                                 radiusY: knob_r,
                             },
@@ -2650,25 +3242,56 @@ impl FlyoutState {
                     let fmt_mmss = |s: u32| format!("{}:{:02}", s / 60, s % 60);
                     if is_live {
                         ctx.FillEllipse(
-                            &D2D1_ELLIPSE { point: D2D_POINT_2F { x: bar_l + 4.0, y: bar_y + 15.0 }, radiusX: 3.5, radiusY: 3.5 },
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F {
+                                    x: bar_l + 4.0,
+                                    y: bar_y + 15.0,
+                                },
+                                radiusX: 3.5,
+                                radiusY: 3.5,
+                            },
                             &danger_b,
                         );
                         draw_text(
                             self.lang.t("media.live"),
                             &font_sm,
-                            D2D_RECT_F { left: bar_l + 12.0, top: bar_y + 7.0, right: bar_l + 68.0, bottom: bar_y + 23.0 },
+                            D2D_RECT_F {
+                                left: bar_l + 12.0,
+                                top: bar_y + 7.0,
+                                right: bar_l + 68.0,
+                                bottom: bar_y + 23.0,
+                            },
                             &text_b,
                         );
                     } else {
                         let left_t = fmt_mmss(pos);
-                        let right_t = if dur > 0 { fmt_mmss(dur) } else { "0:00".into() };
-                        draw_text(&left_t, &font_sm, D2D_RECT_F { left: bar_l, top: bar_y + 7.0, right: bar_l + 60.0, bottom: bar_y + 23.0 }, &sub_b);
+                        let right_t = if dur > 0 {
+                            fmt_mmss(dur)
+                        } else {
+                            "0:00".into()
+                        };
+                        draw_text(
+                            &left_t,
+                            &font_sm,
+                            D2D_RECT_F {
+                                left: bar_l,
+                                top: bar_y + 7.0,
+                                right: bar_l + 60.0,
+                                bottom: bar_y + 23.0,
+                            },
+                            &sub_b,
+                        );
                         let rw: Vec<u16> = right_t.encode_utf16().collect();
                         let tw = self.surface.measure_text_width(&right_t, &font_sm);
                         ctx.DrawText(
                             &rw,
                             &font_sm,
-                            &D2D_RECT_F { left: bar_r - tw - 2.0, top: bar_y + 7.0, right: bar_r, bottom: bar_y + 23.0 },
+                            &D2D_RECT_F {
+                                left: bar_r - tw - 2.0,
+                                top: bar_y + 7.0,
+                                right: bar_r,
+                                bottom: bar_y + 23.0,
+                            },
                             &sub_b,
                             D2D1_DRAW_TEXT_OPTIONS_NONE,
                             windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
@@ -2678,8 +3301,12 @@ impl FlyoutState {
                     // Minimalist Apple Now Playing Transport Controls (floating borderless glyphs + soft hover pill)
                     let cy = art_top + 148.0;
                     let cx = self.width * 0.5;
-                    let btn_hover_fill = color_with_alpha(tokens.surface_hover, (a * 1.45).min(1.0));
-                    let btn_hover_b = self.surface.get_or_create_brush(btn_hover_fill).unwrap_or_else(|_| idle_b.clone());
+                    let btn_hover_fill =
+                        color_with_alpha(tokens.surface_hover, (a * 1.45).min(1.0));
+                    let btn_hover_b = self
+                        .surface
+                        .get_or_create_brush(btn_hover_fill)
+                        .unwrap_or_else(|_| idle_b.clone());
                     let text_brush_base: ID2D1Brush = text_b.clone().into();
                     let sub_brush_base: ID2D1Brush = sub_b.clone().into();
                     let accent_brush_base: ID2D1Brush = accent_b.clone().into();
@@ -2689,23 +3316,150 @@ impl FlyoutState {
                         let sx = cx - 114.0;
                         if *hovered_btn == Some(7) {
                             ctx.FillEllipse(
-                                &D2D1_ELLIPSE { point: D2D_POINT_2F { x: sx, y: cy }, radiusX: 16.0, radiusY: 16.0 },
+                                &D2D1_ELLIPSE {
+                                    point: D2D_POINT_2F { x: sx, y: cy },
+                                    radiusX: 16.0,
+                                    radiusY: 16.0,
+                                },
                                 &btn_hover_b,
                             );
                         }
-                        let sh_b = if is_shuffle { &accent_b } else if *hovered_btn == Some(7) { &text_b } else { &sub_b };
-                        let sh_base = if is_shuffle { &accent_brush_base } else if *hovered_btn == Some(7) { &text_brush_base } else { &sub_brush_base };
-                        ctx.DrawLine(D2D_POINT_2F { x: sx - 6.0, y: cy + 4.0 }, D2D_POINT_2F { x: sx - 2.0, y: cy + 4.0 }, sh_b, 1.5, None);
-                        ctx.DrawLine(D2D_POINT_2F { x: sx - 2.0, y: cy + 4.0 }, D2D_POINT_2F { x: sx + 2.0, y: cy - 4.0 }, sh_b, 1.5, None);
-                        ctx.DrawLine(D2D_POINT_2F { x: sx + 2.0, y: cy - 4.0 }, D2D_POINT_2F { x: sx + 5.5, y: cy - 4.0 }, sh_b, 1.5, None);
-                        ctx.DrawLine(D2D_POINT_2F { x: sx - 6.0, y: cy - 4.0 }, D2D_POINT_2F { x: sx - 2.0, y: cy - 4.0 }, sh_b, 1.5, None);
-                        ctx.DrawLine(D2D_POINT_2F { x: sx - 2.0, y: cy - 4.0 }, D2D_POINT_2F { x: sx + 2.0, y: cy + 4.0 }, sh_b, 1.5, None);
-                        ctx.DrawLine(D2D_POINT_2F { x: sx + 2.0, y: cy + 4.0 }, D2D_POINT_2F { x: sx + 5.5, y: cy + 4.0 }, sh_b, 1.5, None);
-                        draw_filled_triangle(&self.surface.d2d_factory, ctx, D2D_POINT_2F { x: sx + 4.5, y: cy - 6.4 }, D2D_POINT_2F { x: sx + 7.4, y: cy - 4.0 }, D2D_POINT_2F { x: sx + 4.5, y: cy - 1.6 }, sh_base);
-                        draw_filled_triangle(&self.surface.d2d_factory, ctx, D2D_POINT_2F { x: sx + 4.5, y: cy + 1.6 }, D2D_POINT_2F { x: sx + 7.4, y: cy + 4.0 }, D2D_POINT_2F { x: sx + 4.5, y: cy + 6.4 }, sh_base);
+                        let sh_b = if is_shuffle {
+                            &accent_b
+                        } else if *hovered_btn == Some(7) {
+                            &text_b
+                        } else {
+                            &sub_b
+                        };
+                        let sh_base = if is_shuffle {
+                            &accent_brush_base
+                        } else if *hovered_btn == Some(7) {
+                            &text_brush_base
+                        } else {
+                            &sub_brush_base
+                        };
+                        ctx.DrawLine(
+                            D2D_POINT_2F {
+                                x: sx - 6.0,
+                                y: cy + 4.0,
+                            },
+                            D2D_POINT_2F {
+                                x: sx - 2.0,
+                                y: cy + 4.0,
+                            },
+                            sh_b,
+                            1.5,
+                            None,
+                        );
+                        ctx.DrawLine(
+                            D2D_POINT_2F {
+                                x: sx - 2.0,
+                                y: cy + 4.0,
+                            },
+                            D2D_POINT_2F {
+                                x: sx + 2.0,
+                                y: cy - 4.0,
+                            },
+                            sh_b,
+                            1.5,
+                            None,
+                        );
+                        ctx.DrawLine(
+                            D2D_POINT_2F {
+                                x: sx + 2.0,
+                                y: cy - 4.0,
+                            },
+                            D2D_POINT_2F {
+                                x: sx + 5.5,
+                                y: cy - 4.0,
+                            },
+                            sh_b,
+                            1.5,
+                            None,
+                        );
+                        ctx.DrawLine(
+                            D2D_POINT_2F {
+                                x: sx - 6.0,
+                                y: cy - 4.0,
+                            },
+                            D2D_POINT_2F {
+                                x: sx - 2.0,
+                                y: cy - 4.0,
+                            },
+                            sh_b,
+                            1.5,
+                            None,
+                        );
+                        ctx.DrawLine(
+                            D2D_POINT_2F {
+                                x: sx - 2.0,
+                                y: cy - 4.0,
+                            },
+                            D2D_POINT_2F {
+                                x: sx + 2.0,
+                                y: cy + 4.0,
+                            },
+                            sh_b,
+                            1.5,
+                            None,
+                        );
+                        ctx.DrawLine(
+                            D2D_POINT_2F {
+                                x: sx + 2.0,
+                                y: cy + 4.0,
+                            },
+                            D2D_POINT_2F {
+                                x: sx + 5.5,
+                                y: cy + 4.0,
+                            },
+                            sh_b,
+                            1.5,
+                            None,
+                        );
+                        draw_filled_triangle(
+                            &self.surface.d2d_factory,
+                            ctx,
+                            D2D_POINT_2F {
+                                x: sx + 4.5,
+                                y: cy - 6.4,
+                            },
+                            D2D_POINT_2F {
+                                x: sx + 7.4,
+                                y: cy - 4.0,
+                            },
+                            D2D_POINT_2F {
+                                x: sx + 4.5,
+                                y: cy - 1.6,
+                            },
+                            sh_base,
+                        );
+                        draw_filled_triangle(
+                            &self.surface.d2d_factory,
+                            ctx,
+                            D2D_POINT_2F {
+                                x: sx + 4.5,
+                                y: cy + 1.6,
+                            },
+                            D2D_POINT_2F {
+                                x: sx + 7.4,
+                                y: cy + 4.0,
+                            },
+                            D2D_POINT_2F {
+                                x: sx + 4.5,
+                                y: cy + 6.4,
+                            },
+                            sh_base,
+                        );
                         if is_shuffle {
                             ctx.FillEllipse(
-                                &D2D1_ELLIPSE { point: D2D_POINT_2F { x: sx, y: cy + 12.5 }, radiusX: 2.0, radiusY: 2.0 },
+                                &D2D1_ELLIPSE {
+                                    point: D2D_POINT_2F {
+                                        x: sx,
+                                        y: cy + 12.5,
+                                    },
+                                    radiusX: 2.0,
+                                    radiusY: 2.0,
+                                },
                                 &accent_b,
                             );
                         }
@@ -2715,13 +3469,22 @@ impl FlyoutState {
                     let px = cx - 58.0;
                     if *hovered_btn == Some(1) {
                         ctx.FillEllipse(
-                            &D2D1_ELLIPSE { point: D2D_POINT_2F { x: px, y: cy }, radiusX: 19.0, radiusY: 19.0 },
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: px, y: cy },
+                                radiusX: 19.0,
+                                radiusY: 19.0,
+                            },
                             &btn_hover_b,
                         );
                     }
                     ctx.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F { left: px - 8.2, top: cy - 6.2, right: px - 6.0, bottom: cy + 6.2 },
+                            rect: D2D_RECT_F {
+                                left: px - 8.2,
+                                top: cy - 6.2,
+                                right: px - 6.0,
+                                bottom: cy + 6.2,
+                            },
                             radiusX: 1.0,
                             radiusY: 1.0,
                         },
@@ -2731,30 +3494,51 @@ impl FlyoutState {
                         &self.surface.d2d_factory,
                         ctx,
                         D2D_POINT_2F { x: px - 5.2, y: cy },
-                        D2D_POINT_2F { x: px + 2.2, y: cy - 6.2 },
-                        D2D_POINT_2F { x: px + 2.2, y: cy + 6.2 },
+                        D2D_POINT_2F {
+                            x: px + 2.2,
+                            y: cy - 6.2,
+                        },
+                        D2D_POINT_2F {
+                            x: px + 2.2,
+                            y: cy + 6.2,
+                        },
                         &text_brush_base,
                     );
                     draw_filled_triangle(
                         &self.surface.d2d_factory,
                         ctx,
                         D2D_POINT_2F { x: px + 1.4, y: cy },
-                        D2D_POINT_2F { x: px + 8.8, y: cy - 6.2 },
-                        D2D_POINT_2F { x: px + 8.8, y: cy + 6.2 },
+                        D2D_POINT_2F {
+                            x: px + 8.8,
+                            y: cy - 6.2,
+                        },
+                        D2D_POINT_2F {
+                            x: px + 8.8,
+                            y: cy + 6.2,
+                        },
                         &text_brush_base,
                     );
 
                     // Center Play / Pause (pure Apple borderless glyph with subtle frosted hover halo)
                     if *hovered_btn == Some(2) {
                         ctx.FillEllipse(
-                            &D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: 23.0, radiusY: 23.0 },
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: cx, y: cy },
+                                radiusX: 23.0,
+                                radiusY: 23.0,
+                            },
                             &btn_hover_b,
                         );
                     }
                     if is_playing {
                         ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F { left: cx - 7.8, top: cy - 10.5, right: cx - 2.4, bottom: cy + 10.5 },
+                                rect: D2D_RECT_F {
+                                    left: cx - 7.8,
+                                    top: cy - 10.5,
+                                    right: cx - 2.4,
+                                    bottom: cy + 10.5,
+                                },
                                 radiusX: 2.2,
                                 radiusY: 2.2,
                             },
@@ -2762,7 +3546,12 @@ impl FlyoutState {
                         );
                         ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F { left: cx + 2.4, top: cy - 10.5, right: cx + 7.8, bottom: cy + 10.5 },
+                                rect: D2D_RECT_F {
+                                    left: cx + 2.4,
+                                    top: cy - 10.5,
+                                    right: cx + 7.8,
+                                    bottom: cy + 10.5,
+                                },
                                 radiusX: 2.2,
                                 radiusY: 2.2,
                             },
@@ -2772,9 +3561,18 @@ impl FlyoutState {
                         draw_filled_triangle(
                             &self.surface.d2d_factory,
                             ctx,
-                            D2D_POINT_2F { x: cx - 7.0, y: cy - 11.2 },
-                            D2D_POINT_2F { x: cx - 7.0, y: cy + 11.2 },
-                            D2D_POINT_2F { x: cx + 11.0, y: cy },
+                            D2D_POINT_2F {
+                                x: cx - 7.0,
+                                y: cy - 11.2,
+                            },
+                            D2D_POINT_2F {
+                                x: cx - 7.0,
+                                y: cy + 11.2,
+                            },
+                            D2D_POINT_2F {
+                                x: cx + 11.0,
+                                y: cy,
+                            },
                             &text_brush_base,
                         );
                     }
@@ -2783,29 +3581,50 @@ impl FlyoutState {
                     let nx = cx + 58.0;
                     if *hovered_btn == Some(3) {
                         ctx.FillEllipse(
-                            &D2D1_ELLIPSE { point: D2D_POINT_2F { x: nx, y: cy }, radiusX: 19.0, radiusY: 19.0 },
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: nx, y: cy },
+                                radiusX: 19.0,
+                                radiusY: 19.0,
+                            },
                             &btn_hover_b,
                         );
                     }
                     draw_filled_triangle(
                         &self.surface.d2d_factory,
                         ctx,
-                        D2D_POINT_2F { x: nx - 8.8, y: cy - 6.2 },
-                        D2D_POINT_2F { x: nx - 8.8, y: cy + 6.2 },
+                        D2D_POINT_2F {
+                            x: nx - 8.8,
+                            y: cy - 6.2,
+                        },
+                        D2D_POINT_2F {
+                            x: nx - 8.8,
+                            y: cy + 6.2,
+                        },
                         D2D_POINT_2F { x: nx - 1.4, y: cy },
                         &text_brush_base,
                     );
                     draw_filled_triangle(
                         &self.surface.d2d_factory,
                         ctx,
-                        D2D_POINT_2F { x: nx - 2.2, y: cy - 6.2 },
-                        D2D_POINT_2F { x: nx - 2.2, y: cy + 6.2 },
+                        D2D_POINT_2F {
+                            x: nx - 2.2,
+                            y: cy - 6.2,
+                        },
+                        D2D_POINT_2F {
+                            x: nx - 2.2,
+                            y: cy + 6.2,
+                        },
                         D2D_POINT_2F { x: nx + 5.2, y: cy },
                         &text_brush_base,
                     );
                     ctx.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F { left: nx + 6.0, top: cy - 6.2, right: nx + 8.2, bottom: cy + 6.2 },
+                            rect: D2D_RECT_F {
+                                left: nx + 6.0,
+                                top: cy - 6.2,
+                                right: nx + 8.2,
+                                bottom: cy + 6.2,
+                            },
                             radiusX: 1.0,
                             radiusY: 1.0,
                         },
@@ -2818,15 +3637,36 @@ impl FlyoutState {
                         let repeat_active = repeat_mode != MediaRepeatMode::None;
                         if *hovered_btn == Some(8) {
                             ctx.FillEllipse(
-                                &D2D1_ELLIPSE { point: D2D_POINT_2F { x: rx, y: cy }, radiusX: 16.0, radiusY: 16.0 },
+                                &D2D1_ELLIPSE {
+                                    point: D2D_POINT_2F { x: rx, y: cy },
+                                    radiusX: 16.0,
+                                    radiusY: 16.0,
+                                },
                                 &btn_hover_b,
                             );
                         }
-                        let rp_b = if repeat_active { &accent_b } else if *hovered_btn == Some(8) { &text_b } else { &sub_b };
-                        let rp_base = if repeat_active { &accent_brush_base } else if *hovered_btn == Some(8) { &text_brush_base } else { &sub_brush_base };
+                        let rp_b = if repeat_active {
+                            &accent_b
+                        } else if *hovered_btn == Some(8) {
+                            &text_b
+                        } else {
+                            &sub_b
+                        };
+                        let rp_base = if repeat_active {
+                            &accent_brush_base
+                        } else if *hovered_btn == Some(8) {
+                            &text_brush_base
+                        } else {
+                            &sub_brush_base
+                        };
                         ctx.DrawRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F { left: rx - 6.0, top: cy - 4.2, right: rx + 6.0, bottom: cy + 4.2 },
+                                rect: D2D_RECT_F {
+                                    left: rx - 6.0,
+                                    top: cy - 4.2,
+                                    right: rx + 6.0,
+                                    bottom: cy + 4.2,
+                                },
                                 radiusX: 3.0,
                                 radiusY: 3.0,
                             },
@@ -2834,22 +3674,73 @@ impl FlyoutState {
                             1.5,
                             None,
                         );
-                        draw_filled_triangle(&self.surface.d2d_factory, ctx, D2D_POINT_2F { x: rx + 0.5, y: cy - 6.6 }, D2D_POINT_2F { x: rx + 3.8, y: cy - 4.2 }, D2D_POINT_2F { x: rx + 0.5, y: cy - 1.8 }, rp_base);
-                        draw_filled_triangle(&self.surface.d2d_factory, ctx, D2D_POINT_2F { x: rx - 0.5, y: cy + 1.8 }, D2D_POINT_2F { x: rx - 3.8, y: cy + 4.2 }, D2D_POINT_2F { x: rx - 0.5, y: cy + 6.6 }, rp_base);
+                        draw_filled_triangle(
+                            &self.surface.d2d_factory,
+                            ctx,
+                            D2D_POINT_2F {
+                                x: rx + 0.5,
+                                y: cy - 6.6,
+                            },
+                            D2D_POINT_2F {
+                                x: rx + 3.8,
+                                y: cy - 4.2,
+                            },
+                            D2D_POINT_2F {
+                                x: rx + 0.5,
+                                y: cy - 1.8,
+                            },
+                            rp_base,
+                        );
+                        draw_filled_triangle(
+                            &self.surface.d2d_factory,
+                            ctx,
+                            D2D_POINT_2F {
+                                x: rx - 0.5,
+                                y: cy + 1.8,
+                            },
+                            D2D_POINT_2F {
+                                x: rx - 3.8,
+                                y: cy + 4.2,
+                            },
+                            D2D_POINT_2F {
+                                x: rx - 0.5,
+                                y: cy + 6.6,
+                            },
+                            rp_base,
+                        );
                         if repeat_mode == MediaRepeatMode::Track {
                             ctx.FillEllipse(
-                                &D2D1_ELLIPSE { point: D2D_POINT_2F { x: rx + 9.5, y: cy - 9.5 }, radiusX: 5.5, radiusY: 5.5 },
+                                &D2D1_ELLIPSE {
+                                    point: D2D_POINT_2F {
+                                        x: rx + 9.5,
+                                        y: cy - 9.5,
+                                    },
+                                    radiusX: 5.5,
+                                    radiusY: 5.5,
+                                },
                                 &accent_b,
                             );
                             draw_text(
                                 "1",
                                 &font_badge,
-                                D2D_RECT_F { left: rx + 4.0, top: cy - 15.5, right: rx + 15.0, bottom: cy - 3.5 },
+                                D2D_RECT_F {
+                                    left: rx + 4.0,
+                                    top: cy - 15.5,
+                                    right: rx + 15.0,
+                                    bottom: cy - 3.5,
+                                },
                                 &white_b,
                             );
                         } else if repeat_active {
                             ctx.FillEllipse(
-                                &D2D1_ELLIPSE { point: D2D_POINT_2F { x: rx, y: cy + 12.5 }, radiusX: 2.0, radiusY: 2.0 },
+                                &D2D1_ELLIPSE {
+                                    point: D2D_POINT_2F {
+                                        x: rx,
+                                        y: cy + 12.5,
+                                    },
+                                    radiusX: 2.0,
+                                    radiusY: 2.0,
+                                },
                                 &accent_b,
                             );
                         }
@@ -2973,12 +3864,7 @@ impl FlyoutState {
                             },
                             &idle_b,
                         );
-                        draw_text(
-                            self.lang.t("common.all"),
-                            &font_badge,
-                            all_btn_r,
-                            &text_b,
-                        );
+                        draw_text(self.lang.t("common.all"), &font_badge, all_btn_r, &text_b);
                         y += 22.0;
                         for (i, app) in hidden_apps.iter().take(5).enumerate() {
                             let row_r = D2D_RECT_F {
@@ -3056,7 +3942,11 @@ impl FlyoutState {
                     connecting_ssid,
                     error_msg,
                 } => {
-                    let wl = compute_wifi_layout_ex(status, password_target.is_some(), error_msg.is_some());
+                    let wl = compute_wifi_layout_ex(
+                        status,
+                        password_target.is_some(),
+                        error_msg.is_some(),
+                    );
                     let title_lbl = if !status.has_wifi_adapter && status.ethernet_connected {
                         self.lang.t("cc.network")
                     } else {
@@ -3065,12 +3955,22 @@ impl FlyoutState {
                     draw_text(
                         title_lbl,
                         &font_hdr,
-                        D2D_RECT_F { left: hdr_left, top: 10.0, right: self.width - 66.0, bottom: 36.0 },
+                        D2D_RECT_F {
+                            left: hdr_left,
+                            top: 10.0,
+                            right: self.width - 66.0,
+                            bottom: 36.0,
+                        },
                         &text_b,
                     );
 
                     if status.has_wifi_adapter {
-                        let sw = D2D_RECT_F { left: self.width - 56.0, top: 12.0, right: self.width - 14.0, bottom: 34.0 };
+                        let sw = D2D_RECT_F {
+                            left: self.width - 56.0,
+                            top: 12.0,
+                            right: self.width - 14.0,
+                            bottom: 34.0,
+                        };
                         let anim_t = switch_anim.clamp(0.0, 1.0);
                         let track_c = D2D1_COLOR_F {
                             r: pill_idle_c.r + (accent_c.r - pill_idle_c.r) * anim_t,
@@ -3080,11 +3980,16 @@ impl FlyoutState {
                         };
                         if let Ok(sw_b) = self.surface.get_or_create_brush(track_c) {
                             ctx.FillRoundedRectangle(
-                                &D2D1_ROUNDED_RECT { rect: sw, radiusX: 11.0, radiusY: 11.0 },
+                                &D2D1_ROUNDED_RECT {
+                                    rect: sw,
+                                    radiusX: 11.0,
+                                    radiusY: 11.0,
+                                },
                                 &sw_b,
                             );
                         }
-                        let knob_x = (sw.left + 11.0) + ((sw.right - 11.0) - (sw.left + 11.0)) * anim_t;
+                        let knob_x =
+                            (sw.left + 11.0) + ((sw.right - 11.0) - (sw.left + 11.0)) * anim_t;
                         ctx.FillEllipse(
                             &D2D1_ELLIPSE {
                                 point: D2D_POINT_2F { x: knob_x, y: 23.0 },
@@ -3102,18 +4007,36 @@ impl FlyoutState {
                         draw_text(
                             self.lang.t("wifi.ethernet"),
                             &font_sm,
-                            D2D_RECT_F { left: 16.0, top: ey, right: self.width - 16.0, bottom: ey + 16.0 },
+                            D2D_RECT_F {
+                                left: 16.0,
+                                top: ey,
+                                right: self.width - 16.0,
+                                bottom: ey + 16.0,
+                            },
                             &sub_b,
                         );
-                        let eth_card = D2D_RECT_F { left: 8.0, top: ey + 17.0, right: self.width - 8.0, bottom: ey + 55.0 };
+                        let eth_card = D2D_RECT_F {
+                            left: 8.0,
+                            top: ey + 17.0,
+                            right: self.width - 8.0,
+                            bottom: ey + 55.0,
+                        };
                         ctx.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT { rect: eth_card, radiusX: tokens.radius_row, radiusY: tokens.radius_row },
+                            &D2D1_ROUNDED_RECT {
+                                rect: eth_card,
+                                radiusX: tokens.radius_row,
+                                radiusY: tokens.radius_row,
+                            },
                             &hover_b,
                         );
                         let ecx = 29.0_f32;
                         let ecy = ey + 36.0_f32;
                         ctx.FillEllipse(
-                            &D2D1_ELLIPSE { point: D2D_POINT_2F { x: ecx, y: ecy }, radiusX: 12.0, radiusY: 12.0 },
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: ecx, y: ecy },
+                                radiusX: 12.0,
+                                radiusY: 12.0,
+                            },
                             &success_b,
                         );
                         let _ = draw_vec_ethernet(&self.surface, ecx, ecy, 13.0, vec_white);
@@ -3123,15 +4046,27 @@ impl FlyoutState {
                             self.lang.t("wifi.ethernet")
                         };
                         let conn_badge = self.lang.t("wifi.connected");
-                        let badge_w = self.surface.measure_text_width(conn_badge, &font_badge) + 12.0;
+                        let badge_w =
+                            self.surface.measure_text_width(conn_badge, &font_badge) + 12.0;
                         draw_text(
                             eth_title,
                             &font_reg,
-                            D2D_RECT_F { left: 48.0, top: ey + 18.0, right: self.width - 20.0 - badge_w, bottom: ey + 37.0 },
+                            D2D_RECT_F {
+                                left: 48.0,
+                                top: ey + 18.0,
+                                right: self.width - 20.0 - badge_w,
+                                bottom: ey + 37.0,
+                            },
                             &text_b,
                         );
-                        let sub_eth = match (status.ethernet_ipv4.is_empty(), status.ethernet_speed_mbps > 0) {
-                            (false, true) => format!("{}  •  {} Mbps", status.ethernet_ipv4, status.ethernet_speed_mbps),
+                        let sub_eth = match (
+                            status.ethernet_ipv4.is_empty(),
+                            status.ethernet_speed_mbps > 0,
+                        ) {
+                            (false, true) => format!(
+                                "{}  •  {} Mbps",
+                                status.ethernet_ipv4, status.ethernet_speed_mbps
+                            ),
                             (false, false) => status.ethernet_ipv4.clone(),
                             (true, true) => format!("{} Mbps", status.ethernet_speed_mbps),
                             (true, false) => "LAN".to_string(),
@@ -3139,7 +4074,12 @@ impl FlyoutState {
                         draw_text(
                             &sub_eth,
                             &font_sm,
-                            D2D_RECT_F { left: 48.0, top: ey + 36.0, right: self.width - 20.0 - badge_w, bottom: ey + 53.0 },
+                            D2D_RECT_F {
+                                left: 48.0,
+                                top: ey + 36.0,
+                                right: self.width - 20.0 - badge_w,
+                                bottom: ey + 53.0,
+                            },
                             &sub_b,
                         );
                         let badge_r = D2D_RECT_F {
@@ -3148,9 +4088,16 @@ impl FlyoutState {
                             right: self.width - 14.0,
                             bottom: ey + 45.0,
                         };
-                        if let Ok(sb) = self.surface.get_or_create_brush(color_with_alpha(tokens.success, 0.22 * a)) {
+                        if let Ok(sb) = self
+                            .surface
+                            .get_or_create_brush(color_with_alpha(tokens.success, 0.22 * a))
+                        {
                             ctx.FillRoundedRectangle(
-                                &D2D1_ROUNDED_RECT { rect: badge_r, radiusX: 6.0, radiusY: 6.0 },
+                                &D2D1_ROUNDED_RECT {
+                                    rect: badge_r,
+                                    radiusX: 6.0,
+                                    radiusY: 6.0,
+                                },
                                 &sb,
                             );
                         }
@@ -3163,23 +4110,48 @@ impl FlyoutState {
                         draw_text(
                             self.lang.t("wifi.preferred"),
                             &font_sm,
-                            D2D_RECT_F { left: 16.0, top: wy, right: self.width - 16.0, bottom: wy + 16.0 },
+                            D2D_RECT_F {
+                                left: 16.0,
+                                top: wy,
+                                right: self.width - 16.0,
+                                bottom: wy + 16.0,
+                            },
                             &sub_b,
                         );
-                        let row_r = D2D_RECT_F { left: 8.0, top: wy + 17.0, right: self.width - 8.0, bottom: wy + 51.0 };
+                        let row_r = D2D_RECT_F {
+                            left: 8.0,
+                            top: wy + 17.0,
+                            right: self.width - 8.0,
+                            bottom: wy + 51.0,
+                        };
                         if self.hover_row == Some(901) {
                             ctx.FillRoundedRectangle(
-                                &D2D1_ROUNDED_RECT { rect: row_r, radiusX: tokens.radius_row, radiusY: tokens.radius_row },
+                                &D2D1_ROUNDED_RECT {
+                                    rect: row_r,
+                                    radiusX: tokens.radius_row,
+                                    radiusY: tokens.radius_row,
+                                },
                                 &hover_b,
                             );
                         }
                         let cx = 29.0_f32;
                         let cy = wy + 34.0_f32;
                         ctx.FillEllipse(
-                            &D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: 12.0, radiusY: 12.0 },
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: cx, y: cy },
+                                radiusX: 12.0,
+                                radiusY: 12.0,
+                            },
                             &accent_b,
                         );
-                        let _ = draw_vec_wifi_strength(&self.surface, cx, cy, 13.0, vec_white, status.signal_pct);
+                        let _ = draw_vec_wifi_strength(
+                            &self.surface,
+                            cx,
+                            cy,
+                            13.0,
+                            vec_white,
+                            status.signal_pct,
+                        );
                         let ssid_right = if self.hover_row == Some(901) {
                             self.width - 144.0
                         } else {
@@ -3188,24 +4160,58 @@ impl FlyoutState {
                         draw_text(
                             &status.ssid,
                             &font_reg,
-                            D2D_RECT_F { left: 49.0, top: wy + 18.0, right: ssid_right, bottom: wy + 49.0 },
+                            D2D_RECT_F {
+                                left: 49.0,
+                                top: wy + 18.0,
+                                right: ssid_right,
+                                bottom: wy + 49.0,
+                            },
                             &text_b,
                         );
 
                         if self.hover_row == Some(901) {
-                            let forg_r = D2D_RECT_F { left: self.width - 140.0, top: wy + 24.0, right: self.width - 88.0, bottom: wy + 44.0 };
-                            ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: forg_r, radiusX: 6.0, radiusY: 6.0 }, &idle_b);
+                            let forg_r = D2D_RECT_F {
+                                left: self.width - 140.0,
+                                top: wy + 24.0,
+                                right: self.width - 88.0,
+                                bottom: wy + 44.0,
+                            };
+                            ctx.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: forg_r,
+                                    radiusX: 6.0,
+                                    radiusY: 6.0,
+                                },
+                                &idle_b,
+                            );
                             draw_text(self.lang.t("wifi.forget"), &font_badge, forg_r, &text_b);
 
-                            let disc_r = D2D_RECT_F { left: self.width - 84.0, top: wy + 24.0, right: self.width - 14.0, bottom: wy + 44.0 };
-                            ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: disc_r, radiusX: 6.0, radiusY: 6.0 }, &idle_b);
+                            let disc_r = D2D_RECT_F {
+                                left: self.width - 84.0,
+                                top: wy + 24.0,
+                                right: self.width - 14.0,
+                                bottom: wy + 44.0,
+                            };
+                            ctx.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: disc_r,
+                                    radiusX: 6.0,
+                                    radiusY: 6.0,
+                                },
+                                &idle_b,
+                            );
                             draw_text(self.lang.t("bt.disconnect"), &font_badge, disc_r, &text_b);
                         } else {
                             let sig_txt = format!("{}%", status.signal_pct);
                             draw_text(
                                 &sig_txt,
                                 &font_badge,
-                                D2D_RECT_F { left: self.width - 52.0, top: wy + 24.0, right: self.width - 14.0, bottom: wy + 44.0 },
+                                D2D_RECT_F {
+                                    left: self.width - 52.0,
+                                    top: wy + 24.0,
+                                    right: self.width - 14.0,
+                                    bottom: wy + 44.0,
+                                },
                                 &sub_b,
                             );
                         }
@@ -3227,11 +4233,18 @@ impl FlyoutState {
                         draw_text(
                             ip_txt,
                             &font_sm,
-                            D2D_RECT_F { left: 16.0, top: wy + 52.0, right: self.width * 0.60, bottom: wy + 70.0 },
+                            D2D_RECT_F {
+                                left: 16.0,
+                                top: wy + 52.0,
+                                right: self.width * 0.60,
+                                bottom: wy + 70.0,
+                            },
                             &sub_b,
                         );
                         if !status.link_speed.is_empty() && status_note.is_empty() {
-                            let sp_w = self.surface.measure_text_width(&status.link_speed, &font_sm);
+                            let sp_w = self
+                                .surface
+                                .measure_text_width(&status.link_speed, &font_sm);
                             draw_text(
                                 &status.link_speed,
                                 &font_sm,
@@ -3244,17 +4257,25 @@ impl FlyoutState {
                                 &sub_b,
                             );
                         }
-                        let extra_line = match (!status.radio_type.is_empty(), !status.bssid.is_empty()) {
-                            (true, true) => format!("{}  •  {}", status.radio_type, status.bssid),
-                            (true, false) => status.radio_type.clone(),
-                            (false, true) => status.bssid.clone(),
-                            (false, false) => String::new(),
-                        };
+                        let extra_line =
+                            match (!status.radio_type.is_empty(), !status.bssid.is_empty()) {
+                                (true, true) => {
+                                    format!("{}  •  {}", status.radio_type, status.bssid)
+                                }
+                                (true, false) => status.radio_type.clone(),
+                                (false, true) => status.bssid.clone(),
+                                (false, false) => String::new(),
+                            };
                         if !extra_line.is_empty() {
                             draw_text(
                                 &extra_line,
                                 &font_sm,
-                                D2D_RECT_F { left: 16.0, top: wy + 70.0, right: self.width - 16.0, bottom: wy + 87.0 },
+                                D2D_RECT_F {
+                                    left: 16.0,
+                                    top: wy + 70.0,
+                                    right: self.width - 16.0,
+                                    bottom: wy + 87.0,
+                                },
                                 &sub_b,
                             );
                         }
@@ -3262,19 +4283,67 @@ impl FlyoutState {
                     }
 
                     if let (Some(ey), Some(ref err)) = (wl.err_y, error_msg) {
-                        let er = D2D_RECT_F { left: 12.0, top: ey, right: self.width - 12.0, bottom: ey + 24.0 };
-                        ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: er, radiusX: 6.0, radiusY: 6.0 }, &danger_b);
+                        let er = D2D_RECT_F {
+                            left: 12.0,
+                            top: ey,
+                            right: self.width - 12.0,
+                            bottom: ey + 24.0,
+                        };
+                        ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: er,
+                                radiusX: 6.0,
+                                radiusY: 6.0,
+                            },
+                            &danger_b,
+                        );
                         draw_text(err, &font_badge, er, &white_b);
                     }
 
-                    if let (Some(py), Some((ref t_ssid, ref t_sec))) = (wl.pwd_box_y, password_target) {
-                        let card = D2D_RECT_F { left: 10.0, top: py, right: self.width - 10.0, bottom: py + 90.0 };
-                        ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: card, radiusX: 8.0, radiusY: 8.0 }, &hover_b);
+                    if let (Some(py), Some((ref t_ssid, ref t_sec))) =
+                        (wl.pwd_box_y, password_target)
+                    {
+                        let card = D2D_RECT_F {
+                            left: 10.0,
+                            top: py,
+                            right: self.width - 10.0,
+                            bottom: py + 90.0,
+                        };
+                        ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: card,
+                                radiusX: 8.0,
+                                radiusY: 8.0,
+                            },
+                            &hover_b,
+                        );
                         let hdr = format!("{t_ssid} ({t_sec})");
-                        draw_text(&hdr, &font_sm, D2D_RECT_F { left: 16.0, top: py + 4.0, right: self.width - 16.0, bottom: py + 22.0 }, &text_b);
+                        draw_text(
+                            &hdr,
+                            &font_sm,
+                            D2D_RECT_F {
+                                left: 16.0,
+                                top: py + 4.0,
+                                right: self.width - 16.0,
+                                bottom: py + 22.0,
+                            },
+                            &text_b,
+                        );
 
-                        let inp = D2D_RECT_F { left: 16.0, top: py + 24.0, right: self.width - 72.0, bottom: py + 50.0 };
-                        ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: inp, radiusX: 6.0, radiusY: 6.0 }, &idle_b);
+                        let inp = D2D_RECT_F {
+                            left: 16.0,
+                            top: py + 24.0,
+                            right: self.width - 72.0,
+                            bottom: py + 50.0,
+                        };
+                        ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: inp,
+                                radiusX: 6.0,
+                                radiusY: 6.0,
+                            },
+                            &idle_b,
+                        );
                         let disp: String = if password_buf.is_empty() {
                             self.lang.t("wifi.password_prompt").to_string()
                         } else if *password_masked {
@@ -3285,29 +4354,82 @@ impl FlyoutState {
                         draw_text(
                             &disp,
                             &font_reg,
-                            D2D_RECT_F { left: inp.left + 8.0, top: inp.top, right: inp.right - 8.0, bottom: inp.bottom },
-                            if password_buf.is_empty() { &sub_b } else { &text_b },
+                            D2D_RECT_F {
+                                left: inp.left + 8.0,
+                                top: inp.top,
+                                right: inp.right - 8.0,
+                                bottom: inp.bottom,
+                            },
+                            if password_buf.is_empty() {
+                                &sub_b
+                            } else {
+                                &text_b
+                            },
                         );
 
-                        let eye_r = D2D_RECT_F { left: self.width - 68.0, top: py + 24.0, right: self.width - 16.0, bottom: py + 50.0 };
-                        ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: eye_r, radiusX: 6.0, radiusY: 6.0 }, &idle_b);
+                        let eye_r = D2D_RECT_F {
+                            left: self.width - 68.0,
+                            top: py + 24.0,
+                            right: self.width - 16.0,
+                            bottom: py + 50.0,
+                        };
+                        ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: eye_r,
+                                radiusX: 6.0,
+                                radiusY: 6.0,
+                            },
+                            &idle_b,
+                        );
                         draw_text(
-                            if *password_masked { self.lang.t("wifi.show_password") } else { self.lang.t("wifi.hide_password") },
+                            if *password_masked {
+                                self.lang.t("wifi.show_password")
+                            } else {
+                                self.lang.t("wifi.hide_password")
+                            },
                             &font_badge,
                             eye_r,
                             &text_b,
                         );
 
-                        let conn_r = D2D_RECT_F { left: 16.0, top: py + 56.0, right: (self.width - 28.0) * 0.52, bottom: py + 82.0 };
-                        let canc_r = D2D_RECT_F { left: (self.width - 28.0) * 0.56, top: py + 56.0, right: self.width - 16.0, bottom: py + 82.0 };
-                        ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: conn_r, radiusX: 6.0, radiusY: 6.0 }, &accent_b);
+                        let conn_r = D2D_RECT_F {
+                            left: 16.0,
+                            top: py + 56.0,
+                            right: (self.width - 28.0) * 0.52,
+                            bottom: py + 82.0,
+                        };
+                        let canc_r = D2D_RECT_F {
+                            left: (self.width - 28.0) * 0.56,
+                            top: py + 56.0,
+                            right: self.width - 16.0,
+                            bottom: py + 82.0,
+                        };
+                        ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: conn_r,
+                                radiusX: 6.0,
+                                radiusY: 6.0,
+                            },
+                            &accent_b,
+                        );
                         draw_text(
-                            if connecting_ssid.is_some() { self.lang.t("wifi.connecting") } else { self.lang.t("wifi.connect") },
+                            if connecting_ssid.is_some() {
+                                self.lang.t("wifi.connecting")
+                            } else {
+                                self.lang.t("wifi.connect")
+                            },
                             &font_badge,
                             conn_r,
                             &white_b,
                         );
-                        ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: canc_r, radiusX: 6.0, radiusY: 6.0 }, &idle_b);
+                        ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: canc_r,
+                                radiusX: 6.0,
+                                radiusY: 6.0,
+                            },
+                            &idle_b,
+                        );
                         draw_text(self.lang.t("wifi.cancel"), &font_badge, canc_r, &text_b);
                     }
 
@@ -3320,14 +4442,24 @@ impl FlyoutState {
                         draw_text(
                             no_wifi_lbl,
                             &font_sm,
-                            D2D_RECT_F { left: 16.0, top: wl.other_hdr_y + 2.0, right: self.width - 16.0, bottom: wl.other_hdr_y + 26.0 },
+                            D2D_RECT_F {
+                                left: 16.0,
+                                top: wl.other_hdr_y + 2.0,
+                                right: self.width - 16.0,
+                                bottom: wl.other_hdr_y + 26.0,
+                            },
                             &sub_b,
                         );
                     } else {
                         draw_text(
                             self.lang.t("wifi.other_networks"),
                             &font_sm,
-                            D2D_RECT_F { left: 16.0, top: wl.other_hdr_y, right: self.width - 50.0, bottom: wl.other_hdr_y + 20.0 },
+                            D2D_RECT_F {
+                                left: 16.0,
+                                top: wl.other_hdr_y,
+                                right: self.width - 50.0,
+                                bottom: wl.other_hdr_y + 20.0,
+                            },
                             &sub_b,
                         );
                         if status.radio_on {
@@ -3339,14 +4471,25 @@ impl FlyoutState {
                             };
                             if self.hover_row == Some(902) {
                                 ctx.FillRoundedRectangle(
-                                    &D2D1_ROUNDED_RECT { rect: ref_r, radiusX: 6.0, radiusY: 6.0 },
+                                    &D2D1_ROUNDED_RECT {
+                                        rect: ref_r,
+                                        radiusX: 6.0,
+                                        radiusY: 6.0,
+                                    },
                                     &hover_b,
                                 );
                             }
                             let rcx = (ref_r.left + ref_r.right) * 0.5;
                             let rcy = (ref_r.top + ref_r.bottom) * 0.5;
                             if *scanning {
-                                let _ = draw_vec_spinner_ring(&self.surface, rcx, rcy, 16.0, text_c, *spin_angle);
+                                let _ = draw_vec_spinner_ring(
+                                    &self.surface,
+                                    rcx,
+                                    rcy,
+                                    16.0,
+                                    text_c,
+                                    *spin_angle,
+                                );
                             } else {
                                 let _ = draw_vec_refresh(&self.surface, rcx, rcy, 13.5, sub_c, 0.0);
                             }
@@ -3358,15 +4501,29 @@ impl FlyoutState {
                             draw_text(
                                 self.lang.t("wifi.off"),
                                 &font_sm,
-                                D2D_RECT_F { left: 16.0, top: y + 2.0, right: self.width - 16.0, bottom: y + 26.0 },
+                                D2D_RECT_F {
+                                    left: 16.0,
+                                    top: y + 2.0,
+                                    right: self.width - 16.0,
+                                    bottom: y + 26.0,
+                                },
                                 &sub_b,
                             );
                         } else if other_nets.is_empty() {
                             if !*scanning && !*loading {
-                                let loc_r = D2D_RECT_F { left: 8.0, top: y, right: self.width - 8.0, bottom: y + 32.0 };
+                                let loc_r = D2D_RECT_F {
+                                    left: 8.0,
+                                    top: y,
+                                    right: self.width - 8.0,
+                                    bottom: y + 32.0,
+                                };
                                 if self.hover_row == Some(903) {
                                     ctx.FillRoundedRectangle(
-                                        &D2D1_ROUNDED_RECT { rect: loc_r, radiusX: tokens.radius_row, radiusY: tokens.radius_row },
+                                        &D2D1_ROUNDED_RECT {
+                                            rect: loc_r,
+                                            radiusX: tokens.radius_row,
+                                            radiusY: tokens.radius_row,
+                                        },
                                         &hover_b,
                                     );
                                 }
@@ -3378,14 +4535,24 @@ impl FlyoutState {
                                 draw_text(
                                     msg,
                                     &font_sm,
-                                    D2D_RECT_F { left: 16.0, top: y + 2.0, right: self.width - 16.0, bottom: y + 30.0 },
+                                    D2D_RECT_F {
+                                        left: 16.0,
+                                        top: y + 2.0,
+                                        right: self.width - 16.0,
+                                        bottom: y + 30.0,
+                                    },
                                     &accent_b,
                                 );
                             } else {
                                 draw_text(
                                     self.lang.t("wifi.scanning"),
                                     &font_sm,
-                                    D2D_RECT_F { left: 16.0, top: y + 2.0, right: self.width - 16.0, bottom: y + 26.0 },
+                                    D2D_RECT_F {
+                                        left: 16.0,
+                                        top: y + 2.0,
+                                        right: self.width - 16.0,
+                                        bottom: y + 26.0,
+                                    },
                                     &sub_b,
                                 );
                             }
@@ -3397,7 +4564,12 @@ impl FlyoutState {
                                 if self.hover_row == Some(slot) {
                                     ctx.FillRoundedRectangle(
                                         &D2D1_ROUNDED_RECT {
-                                            rect: D2D_RECT_F { left: 8.0, top: y, right: self.width - 8.0, bottom: y + 32.0 },
+                                            rect: D2D_RECT_F {
+                                                left: 8.0,
+                                                top: y,
+                                                right: self.width - 8.0,
+                                                bottom: y + 32.0,
+                                            },
                                             radiusX: tokens.radius_row,
                                             radiusY: tokens.radius_row,
                                         },
@@ -3407,15 +4579,31 @@ impl FlyoutState {
                                 let cx = 29.0_f32;
                                 let cy = y + 16.0_f32;
                                 ctx.FillEllipse(
-                                    &D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: 12.0, radiusY: 12.0 },
+                                    &D2D1_ELLIPSE {
+                                        point: D2D_POINT_2F { x: cx, y: cy },
+                                        radiusX: 12.0,
+                                        radiusY: 12.0,
+                                    },
                                     &idle_b,
                                 );
                                 let sig_col = if dark { vec_white } else { text_c };
-                                let _ = draw_vec_wifi_strength(&self.surface, cx, cy, 13.0, sig_col, net.signal_pct);
+                                let _ = draw_vec_wifi_strength(
+                                    &self.surface,
+                                    cx,
+                                    cy,
+                                    13.0,
+                                    sig_col,
+                                    net.signal_pct,
+                                );
                                 draw_text(
                                     &net.ssid,
                                     &font_reg,
-                                    D2D_RECT_F { left: 49.0, top: y + 2.0, right: self.width - 88.0, bottom: y + 30.0 },
+                                    D2D_RECT_F {
+                                        left: 49.0,
+                                        top: y + 2.0,
+                                        right: self.width - 88.0,
+                                        bottom: y + 30.0,
+                                    },
                                     &text_b,
                                 );
                                 let sec_txt = if !net.secured {
@@ -3428,11 +4616,22 @@ impl FlyoutState {
                                 draw_text(
                                     sec_txt,
                                     &font_badge,
-                                    D2D_RECT_F { left: self.width - 86.0, top: y + 2.0, right: self.width - 36.0, bottom: y + 30.0 },
+                                    D2D_RECT_F {
+                                        left: self.width - 86.0,
+                                        top: y + 2.0,
+                                        right: self.width - 36.0,
+                                        bottom: y + 30.0,
+                                    },
                                     &sub_b,
                                 );
                                 if net.secured {
-                                    let _ = draw_vec_lock(&self.surface, self.width - 24.0, cy, 12.5, sub_c);
+                                    let _ = draw_vec_lock(
+                                        &self.surface,
+                                        self.width - 24.0,
+                                        cy,
+                                        12.5,
+                                        sub_c,
+                                    );
                                 }
                                 y += 34.0;
                             }
@@ -3443,7 +4642,12 @@ impl FlyoutState {
                     if self.hover_row == Some(900) {
                         ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F { left: 8.0, top: wl.footer_y, right: self.width - 8.0, bottom: wl.footer_y + 32.0 },
+                                rect: D2D_RECT_F {
+                                    left: 8.0,
+                                    top: wl.footer_y,
+                                    right: self.width - 8.0,
+                                    bottom: wl.footer_y + 32.0,
+                                },
                                 radiusX: tokens.radius_row,
                                 radiusY: tokens.radius_row,
                             },
@@ -3453,10 +4657,21 @@ impl FlyoutState {
                     draw_text(
                         self.lang.t("ctx.network_settings"),
                         &font_reg,
-                        D2D_RECT_F { left: 16.0, top: wl.footer_y + 1.0, right: self.width - 32.0, bottom: wl.footer_y + 31.0 },
+                        D2D_RECT_F {
+                            left: 16.0,
+                            top: wl.footer_y + 1.0,
+                            right: self.width - 32.0,
+                            bottom: wl.footer_y + 31.0,
+                        },
                         &text_b,
                     );
-                    let _ = draw_vec_chevron_right(&self.surface, self.width - 20.0, wl.footer_y + 16.0, 9.5, sub_c);
+                    let _ = draw_vec_chevron_right(
+                        &self.surface,
+                        self.width - 20.0,
+                        wl.footer_y + 16.0,
+                        9.5,
+                        sub_c,
+                    );
                 }
 
                 FlyoutKind::Bluetooth {
@@ -3472,21 +4687,50 @@ impl FlyoutState {
                     draw_text(
                         "Bluetooth",
                         &font_hdr,
-                        D2D_RECT_F { left: hdr_left, top: 12.0, right: 165.0, bottom: 38.0 },
+                        D2D_RECT_F {
+                            left: hdr_left,
+                            top: 12.0,
+                            right: 165.0,
+                            bottom: 38.0,
+                        },
                         &text_b,
                     );
                     if *available && *radio_on {
-                        let _ = draw_vec_refresh(&self.surface, self.width - 78.0, 24.0, 14.5, sub_c, if *toggling || *loading { *spin_angle } else { 0.0 });
+                        let _ = draw_vec_refresh(
+                            &self.surface,
+                            self.width - 78.0,
+                            24.0,
+                            14.5,
+                            sub_c,
+                            if *toggling || *loading {
+                                *spin_angle
+                            } else {
+                                0.0
+                            },
+                        );
                     }
-                    let sw = D2D_RECT_F { left: self.width - 60.0, top: 13.0, right: self.width - 16.0, bottom: 35.0 };
+                    let sw = D2D_RECT_F {
+                        left: self.width - 60.0,
+                        top: 13.0,
+                        right: self.width - 16.0,
+                        bottom: 35.0,
+                    };
                     ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT { rect: sw, radiusX: 11.0, radiusY: 11.0 },
+                        &D2D1_ROUNDED_RECT {
+                            rect: sw,
+                            radiusX: 11.0,
+                            radiusY: 11.0,
+                        },
                         if *radio_on { &accent_b } else { &idle_b },
                     );
                     ctx.FillEllipse(
                         &D2D1_ELLIPSE {
                             point: D2D_POINT_2F {
-                                x: if *radio_on { sw.right - 11.0 } else { sw.left + 11.0 },
+                                x: if *radio_on {
+                                    sw.right - 11.0
+                                } else {
+                                    sw.left + 11.0
+                                },
                                 y: 24.0,
                             },
                             radiusX: 8.5,
@@ -3500,7 +4744,12 @@ impl FlyoutState {
                         if self.hover_row == Some(0) {
                             ctx.FillRoundedRectangle(
                                 &D2D1_ROUNDED_RECT {
-                                    rect: D2D_RECT_F { left: 8.0, top: 54.0, right: self.width - 8.0, bottom: 98.0 },
+                                    rect: D2D_RECT_F {
+                                        left: 8.0,
+                                        top: 54.0,
+                                        right: self.width - 8.0,
+                                        bottom: 98.0,
+                                    },
                                     radiusX: tokens.radius_row,
                                     radiusY: tokens.radius_row,
                                 },
@@ -3508,11 +4757,22 @@ impl FlyoutState {
                             );
                         }
                         ctx.FillEllipse(
-                            &D2D1_ELLIPSE { point: D2D_POINT_2F { x: 32.0, y: 76.0 }, radiusX: 14.0, radiusY: 14.0 },
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: 32.0, y: 76.0 },
+                                radiusX: 14.0,
+                                radiusY: 14.0,
+                            },
                             if *radio_on { &accent_b } else { &idle_b },
                         );
                         let bt_ic = if *radio_on || dark { vec_white } else { text_c };
-                        let _ = draw_vec_bluetooth_ex(&self.surface, 32.0, 76.0, 15.0, bt_ic, *radio_on);
+                        let _ = draw_vec_bluetooth_ex(
+                            &self.surface,
+                            32.0,
+                            76.0,
+                            15.0,
+                            bt_ic,
+                            *radio_on,
+                        );
                         let status_lbl = if *loading {
                             self.lang.t("common.loading")
                         } else if *toggling {
@@ -3525,21 +4785,36 @@ impl FlyoutState {
                         draw_text(
                             status_lbl,
                             &font_reg,
-                            D2D_RECT_F { left: 54.0, top: 62.0, right: self.width - 16.0, bottom: 90.0 },
+                            D2D_RECT_F {
+                                left: 54.0,
+                                top: 62.0,
+                                right: self.width - 16.0,
+                                bottom: 90.0,
+                            },
                             &text_b,
                         );
                     } else {
                         draw_text(
                             self.lang.t("bt.paired_devices"),
                             &font_sm,
-                            D2D_RECT_F { left: 16.0, top: 54.0, right: self.width - 120.0, bottom: 72.0 },
+                            D2D_RECT_F {
+                                left: 16.0,
+                                top: 54.0,
+                                right: self.width - 120.0,
+                                bottom: 72.0,
+                            },
                             &sub_b,
                         );
                         if !status_note.is_empty() {
                             draw_text(
                                 status_note,
                                 &font_badge,
-                                D2D_RECT_F { left: self.width - 150.0, top: 54.0, right: self.width - 16.0, bottom: 72.0 },
+                                D2D_RECT_F {
+                                    left: self.width - 150.0,
+                                    top: 54.0,
+                                    right: self.width - 16.0,
+                                    bottom: 72.0,
+                                },
                                 &sub_b,
                             );
                         }
@@ -3547,40 +4822,73 @@ impl FlyoutState {
                             draw_text(
                                 self.lang.t("bt.no_devices"),
                                 &font_sm,
-                                D2D_RECT_F { left: 16.0, top: 78.0, right: self.width - 16.0, bottom: 108.0 },
+                                D2D_RECT_F {
+                                    left: 16.0,
+                                    top: 78.0,
+                                    right: self.width - 16.0,
+                                    bottom: 108.0,
+                                },
                                 &sub_b,
                             );
                         } else {
                             for (i, dev) in devices.iter().take(5).enumerate() {
                                 let ry = 76.0 + i as f32 * 40.0;
-                                let r = D2D_RECT_F { left: 8.0, top: ry, right: self.width - 8.0, bottom: ry + 36.0 };
+                                let r = D2D_RECT_F {
+                                    left: 8.0,
+                                    top: ry,
+                                    right: self.width - 8.0,
+                                    bottom: ry + 36.0,
+                                };
                                 if self.hover_row == Some(i) {
                                     ctx.FillRoundedRectangle(
-                                        &D2D1_ROUNDED_RECT { rect: r, radiusX: tokens.radius_row, radiusY: tokens.radius_row },
+                                        &D2D1_ROUNDED_RECT {
+                                            rect: r,
+                                            radiusX: tokens.radius_row,
+                                            radiusY: tokens.radius_row,
+                                        },
                                         &hover_b,
                                     );
                                 }
                                 let is_conn = dev.state == BtConnectionState::Connected;
                                 ctx.FillEllipse(
-                                    &D2D1_ELLIPSE { point: D2D_POINT_2F { x: 28.0, y: ry + 18.0 }, radiusX: 12.0, radiusY: 12.0 },
+                                    &D2D1_ELLIPSE {
+                                        point: D2D_POINT_2F {
+                                            x: 28.0,
+                                            y: ry + 18.0,
+                                        },
+                                        radiusX: 12.0,
+                                        radiusY: 12.0,
+                                    },
                                     if is_conn { &accent_b } else { &idle_b },
                                 );
                                 draw_text(
                                     dev.device_type.short_tag(),
                                     &font_badge,
-                                    D2D_RECT_F { left: 14.0, top: ry + 8.0, right: 42.0, bottom: ry + 28.0 },
+                                    D2D_RECT_F {
+                                        left: 14.0,
+                                        top: ry + 8.0,
+                                        right: 42.0,
+                                        bottom: ry + 28.0,
+                                    },
                                     if is_conn || dark { &white_b } else { &text_b },
                                 );
                                 draw_text(
                                     &dev.name,
                                     &font_reg,
-                                    D2D_RECT_F { left: 48.0, top: ry + 2.0, right: self.width - 96.0, bottom: ry + 20.0 },
+                                    D2D_RECT_F {
+                                        left: 48.0,
+                                        top: ry + 2.0,
+                                        right: self.width - 96.0,
+                                        bottom: ry + 20.0,
+                                    },
                                     &text_b,
                                 );
                                 let state_txt = match dev.state {
                                     BtConnectionState::Connected => self.lang.t("bt.connected"),
                                     BtConnectionState::Paired => self.lang.t("bt.paired"),
-                                    BtConnectionState::Disconnected => self.lang.t("bt.disconnected"),
+                                    BtConnectionState::Disconnected => {
+                                        self.lang.t("bt.disconnected")
+                                    }
                                 };
                                 let sub_line = if let Some(bp) = dev.battery_pct {
                                     format!("{state_txt} • {} {bp}%", self.lang.t("bt.battery"))
@@ -3590,12 +4898,26 @@ impl FlyoutState {
                                 draw_text(
                                     &sub_line,
                                     &font_sm,
-                                    D2D_RECT_F { left: 48.0, top: ry + 19.0, right: self.width - 96.0, bottom: ry + 34.0 },
+                                    D2D_RECT_F {
+                                        left: 48.0,
+                                        top: ry + 19.0,
+                                        right: self.width - 96.0,
+                                        bottom: ry + 34.0,
+                                    },
                                     &sub_b,
                                 );
-                                let btn = D2D_RECT_F { left: self.width - 92.0, top: ry + 8.0, right: self.width - 14.0, bottom: ry + 28.0 };
+                                let btn = D2D_RECT_F {
+                                    left: self.width - 92.0,
+                                    top: ry + 8.0,
+                                    right: self.width - 14.0,
+                                    bottom: ry + 28.0,
+                                };
                                 ctx.FillRoundedRectangle(
-                                    &D2D1_ROUNDED_RECT { rect: btn, radiusX: 6.0, radiusY: 6.0 },
+                                    &D2D1_ROUNDED_RECT {
+                                        rect: btn,
+                                        radiusX: 6.0,
+                                        radiusY: 6.0,
+                                    },
                                     if is_conn { &idle_b } else { &accent_b },
                                 );
                                 let act_lbl = if *busy_addr == Some(dev.address) {
@@ -3619,7 +4941,12 @@ impl FlyoutState {
                     if self.hover_row == Some(999) {
                         ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F { left: 8.0, top: self.height - 37.0, right: self.width - 8.0, bottom: self.height - 7.0 },
+                                rect: D2D_RECT_F {
+                                    left: 8.0,
+                                    top: self.height - 37.0,
+                                    right: self.width - 8.0,
+                                    bottom: self.height - 7.0,
+                                },
                                 radiusX: tokens.radius_row,
                                 radiusY: tokens.radius_row,
                             },
@@ -3629,23 +4956,48 @@ impl FlyoutState {
                     draw_text(
                         self.lang.t("ctx.bluetooth_settings"),
                         &font_reg,
-                        D2D_RECT_F { left: 16.0, top: self.height - 36.0, right: self.width - 16.0, bottom: self.height - 8.0 },
+                        D2D_RECT_F {
+                            left: 16.0,
+                            top: self.height - 36.0,
+                            right: self.width - 16.0,
+                            bottom: self.height - 8.0,
+                        },
                         &text_b,
                     );
                 }
 
-                FlyoutKind::Microphone { volume, muted, devices, mic_usage, loading } => {
+                FlyoutKind::Microphone {
+                    volume,
+                    muted,
+                    devices,
+                    mic_usage,
+                    loading,
+                } => {
                     draw_text(
                         self.lang.t("mod.microphone"),
                         &font_hdr,
-                        D2D_RECT_F { left: 16.0, top: 11.0, right: self.width - 54.0, bottom: 36.0 },
+                        D2D_RECT_F {
+                            left: 16.0,
+                            top: 11.0,
+                            right: self.width - 54.0,
+                            bottom: 36.0,
+                        },
                         &text_b,
                     );
-                    let mute_r = D2D_RECT_F { left: self.width - 46.0, top: 10.0, right: self.width - 16.0, bottom: 36.0 };
+                    let mute_r = D2D_RECT_F {
+                        left: self.width - 46.0,
+                        top: 10.0,
+                        right: self.width - 16.0,
+                        bottom: 36.0,
+                    };
                     let mcx = (mute_r.left + mute_r.right) * 0.5;
                     let mcy = (mute_r.top + mute_r.bottom) * 0.5;
                     ctx.FillEllipse(
-                        &D2D1_ELLIPSE { point: D2D_POINT_2F { x: mcx, y: mcy }, radiusX: 12.5, radiusY: 12.5 },
+                        &D2D1_ELLIPSE {
+                            point: D2D_POINT_2F { x: mcx, y: mcy },
+                            radiusX: 12.5,
+                            radiusY: 12.5,
+                        },
                         if *muted { &danger_b } else { &idle_b },
                     );
                     let mic_ic = if *muted || dark { vec_white } else { text_c };
@@ -3668,12 +5020,20 @@ impl FlyoutState {
                     };
                     if let Ok(dot_b) = self.surface.get_or_create_brush(dot_c) {
                         ctx.FillEllipse(
-                            &D2D1_ELLIPSE { point: D2D_POINT_2F { x: 21.0, y: 89.0 }, radiusX: 4.0, radiusY: 4.0 },
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: 21.0, y: 89.0 },
+                                radiusX: 4.0,
+                                radiusY: 4.0,
+                            },
                             &dot_b,
                         );
                     }
                     let status_line = if !mic_usage.apps.is_empty() {
-                        format!("{} {}", self.lang.t("mic.in_use_by"), mic_usage.primary_app_names())
+                        format!(
+                            "{} {}",
+                            self.lang.t("mic.in_use_by"),
+                            mic_usage.primary_app_names()
+                        )
                     } else if mic_usage.unknown_active {
                         self.lang.t("mic.active_unknown").to_string()
                     } else {
@@ -3682,7 +5042,12 @@ impl FlyoutState {
                     draw_text(
                         &status_line,
                         &font_sm,
-                        D2D_RECT_F { left: 31.0, top: 79.0, right: self.width - 14.0, bottom: 99.0 },
+                        D2D_RECT_F {
+                            left: 31.0,
+                            top: 79.0,
+                            right: self.width - 14.0,
+                            bottom: 99.0,
+                        },
                         if mic_usage.active { &text_b } else { &sub_b },
                     );
                     draw_sep(102.0);
@@ -3690,7 +5055,12 @@ impl FlyoutState {
                     draw_text(
                         self.lang.t("sound.input"),
                         &font_sm,
-                        D2D_RECT_F { left: 16.0, top: 106.0, right: self.width - 16.0, bottom: 124.0 },
+                        D2D_RECT_F {
+                            left: 16.0,
+                            top: 106.0,
+                            right: self.width - 16.0,
+                            bottom: 124.0,
+                        },
                         &sub_b,
                     );
                     let mut y = 128.0;
@@ -3702,7 +5072,12 @@ impl FlyoutState {
                                 self.lang.t("sound.default_input")
                             },
                             &font_sm,
-                            D2D_RECT_F { left: 16.0, top: y, right: self.width - 16.0, bottom: y + 26.0 },
+                            D2D_RECT_F {
+                                left: 16.0,
+                                top: y,
+                                right: self.width - 16.0,
+                                bottom: y + 26.0,
+                            },
                             &sub_b,
                         );
                     }
@@ -3710,7 +5085,12 @@ impl FlyoutState {
                         if self.hover_row == Some(i) {
                             ctx.FillRoundedRectangle(
                                 &D2D1_ROUNDED_RECT {
-                                    rect: D2D_RECT_F { left: 8.0, top: y - 1.0, right: self.width - 8.0, bottom: y + 31.0 },
+                                    rect: D2D_RECT_F {
+                                        left: 8.0,
+                                        top: y - 1.0,
+                                        right: self.width - 8.0,
+                                        bottom: y + 31.0,
+                                    },
                                     radiusX: tokens.radius_row,
                                     radiusY: tokens.radius_row,
                                 },
@@ -3720,19 +5100,37 @@ impl FlyoutState {
                         let cx = 29.0;
                         let cy = y + 15.0;
                         ctx.FillEllipse(
-                            &D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: 11.5, radiusY: 11.5 },
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: cx, y: cy },
+                                radiusX: 11.5,
+                                radiusY: 11.5,
+                            },
                             if dev.is_default {
-                                if *muted { &danger_b } else { &accent_b }
+                                if *muted {
+                                    &danger_b
+                                } else {
+                                    &accent_b
+                                }
                             } else {
                                 &idle_b
                             },
                         );
-                        let ic = if dev.is_default || dark { vec_white } else { text_c };
-                        let _ = draw_vec_mic(&self.surface, cx, cy, 13.0, ic, dev.is_default && *muted);
+                        let ic = if dev.is_default || dark {
+                            vec_white
+                        } else {
+                            text_c
+                        };
+                        let _ =
+                            draw_vec_mic(&self.surface, cx, cy, 13.0, ic, dev.is_default && *muted);
                         draw_text(
                             &dev.name,
                             &font_reg,
-                            D2D_RECT_F { left: 48.0, top: y + 1.0, right: self.width - 14.0, bottom: y + 29.0 },
+                            D2D_RECT_F {
+                                left: 48.0,
+                                top: y + 1.0,
+                                right: self.width - 14.0,
+                                bottom: y + 29.0,
+                            },
                             &text_b,
                         );
                         y += 34.0;
@@ -3741,7 +5139,12 @@ impl FlyoutState {
                     if self.hover_row == Some(999) {
                         ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F { left: 8.0, top: self.height - 37.0, right: self.width - 8.0, bottom: self.height - 7.0 },
+                                rect: D2D_RECT_F {
+                                    left: 8.0,
+                                    top: self.height - 37.0,
+                                    right: self.width - 8.0,
+                                    bottom: self.height - 7.0,
+                                },
                                 radiusX: tokens.radius_row,
                                 radiusY: tokens.radius_row,
                             },
@@ -3751,7 +5154,12 @@ impl FlyoutState {
                     draw_text(
                         self.lang.t("sound.settings"),
                         &font_reg,
-                        D2D_RECT_F { left: 16.0, top: self.height - 36.0, right: self.width - 16.0, bottom: self.height - 8.0 },
+                        D2D_RECT_F {
+                            left: 16.0,
+                            top: self.height - 36.0,
+                            right: self.width - 16.0,
+                            bottom: self.height - 8.0,
+                        },
                         &text_b,
                     );
                 }
@@ -3760,22 +5168,48 @@ impl FlyoutState {
                     draw_text(
                         self.lang.t("cc.projection"),
                         &font_hdr,
-                        D2D_RECT_F { left: hdr_left, top: 12.0, right: self.width - 16.0, bottom: 36.0 },
+                        D2D_RECT_F {
+                            left: hdr_left,
+                            top: 12.0,
+                            right: self.width - 16.0,
+                            bottom: 36.0,
+                        },
                         &text_b,
                     );
                     draw_sep(42.0);
                     let opts = [
-                        (0usize, DisplayTopology::Internal, self.lang.t("display.proj_pc_only")),
-                        (1usize, DisplayTopology::Clone, self.lang.t("display.proj_duplicate")),
-                        (2usize, DisplayTopology::Extend, self.lang.t("display.proj_extend")),
-                        (3usize, DisplayTopology::External, self.lang.t("display.proj_second_only")),
+                        (
+                            0usize,
+                            DisplayTopology::Internal,
+                            self.lang.t("display.proj_pc_only"),
+                        ),
+                        (
+                            1usize,
+                            DisplayTopology::Clone,
+                            self.lang.t("display.proj_duplicate"),
+                        ),
+                        (
+                            2usize,
+                            DisplayTopology::Extend,
+                            self.lang.t("display.proj_extend"),
+                        ),
+                        (
+                            3usize,
+                            DisplayTopology::External,
+                            self.lang.t("display.proj_second_only"),
+                        ),
                     ];
                     for (idx, topo, label) in opts {
                         let ry = 50.0 + idx as f32 * 38.0;
                         if self.hover_row == Some(idx) {
                             ctx.FillRoundedRectangle(
                                 &D2D1_ROUNDED_RECT {
-                                    rect: D2D_RECT_F { left: 8.0, top: ry - 1.0, right: self.width - 8.0, bottom: ry + 33.0 },
+                                    rect: D2D_RECT_F {
+                                        left: 8.0,
+                                        top: ry - 1.0,
+                                        right: self.width - 8.0,
+                                        bottom: ry + 33.0,
+                                    },
                                     radiusX: tokens.radius_row,
                                     radiusY: tokens.radius_row,
                                 },
@@ -3785,7 +5219,11 @@ impl FlyoutState {
                         let active = *current == topo;
                         let cy = ry + 16.0;
                         ctx.FillEllipse(
-                            &D2D1_ELLIPSE { point: D2D_POINT_2F { x: 30.0, y: cy }, radiusX: 13.0, radiusY: 13.0 },
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: 30.0, y: cy },
+                                radiusX: 13.0,
+                                radiusY: 13.0,
+                            },
                             if active { &accent_b } else { &idle_b },
                         );
                         let _ = draw_vec_projection_mode(
@@ -3799,7 +5237,12 @@ impl FlyoutState {
                         draw_text(
                             label,
                             &font_reg,
-                            D2D_RECT_F { left: 52.0, top: ry + 2.0, right: self.width - 14.0, bottom: ry + 30.0 },
+                            D2D_RECT_F {
+                                left: 52.0,
+                                top: ry + 2.0,
+                                right: self.width - 14.0,
+                                bottom: ry + 30.0,
+                            },
                             &text_b,
                         );
                     }
@@ -3820,11 +5263,19 @@ impl FlyoutState {
                     draw_text(
                         self.lang.t("cc.display"),
                         &font_hdr,
-                        D2D_RECT_F { left: 16.0, top: 12.0, right: 120.0, bottom: 36.0 },
+                        D2D_RECT_F {
+                            left: 16.0,
+                            top: 12.0,
+                            right: 120.0,
+                            bottom: 36.0,
+                        },
                         &text_b,
                     );
                     if mode_info.width > 0 {
-                        let res_badge = format!("{}×{} · {} Hz", mode_info.width, mode_info.height, mode_info.hz);
+                        let res_badge = format!(
+                            "{}×{} · {} Hz",
+                            mode_info.width, mode_info.height, mode_info.hz
+                        );
                         let rw = self.surface.measure_text_width(&res_badge, &font_sm);
                         draw_text(
                             &res_badge,
@@ -3839,7 +5290,13 @@ impl FlyoutState {
                         );
                     }
                     if *ddc_available {
-                        draw_glass_pill_slider(&self.surface, self.slider_rect(), *brightness, tokens, a);
+                        draw_glass_pill_slider(
+                            &self.surface,
+                            self.slider_rect(),
+                            *brightness,
+                            tokens,
+                            a,
+                        );
                     } else {
                         let unavail_r = D2D_RECT_F {
                             left: 16.0,
@@ -3847,9 +5304,16 @@ impl FlyoutState {
                             right: self.width - 16.0,
                             bottom: 68.0,
                         };
-                        let unavail_rr = D2D1_ROUNDED_RECT { rect: unavail_r, radiusX: 12.0, radiusY: 12.0 };
+                        let unavail_rr = D2D1_ROUNDED_RECT {
+                            rect: unavail_r,
+                            radiusX: 12.0,
+                            radiusY: 12.0,
+                        };
                         ctx.FillRoundedRectangle(&unavail_rr, &idle_b);
-                        if let Ok(rb) = self.surface.get_or_create_brush(color_with_alpha(tokens.pill_glass_border, a)) {
+                        if let Ok(rb) = self
+                            .surface
+                            .get_or_create_brush(color_with_alpha(tokens.pill_glass_border, a))
+                        {
                             ctx.DrawRoundedRectangle(&unavail_rr, &rb, 0.85, None);
                         }
                         let msg = if *ddc_loading {
@@ -3857,11 +5321,19 @@ impl FlyoutState {
                         } else {
                             self.lang.t("cc.brightness_unavailable")
                         };
-                        if let Ok(sec_b) = self.surface.get_or_create_brush(color_with_alpha(tokens.text_secondary, a)) {
+                        if let Ok(sec_b) = self
+                            .surface
+                            .get_or_create_brush(color_with_alpha(tokens.text_secondary, a))
+                        {
                             draw_text(
                                 msg,
                                 &font_sm,
-                                D2D_RECT_F { left: 26.0, top: 47.0, right: self.width - 24.0, bottom: 66.0 },
+                                D2D_RECT_F {
+                                    left: 26.0,
+                                    top: 47.0,
+                                    right: self.width - 24.0,
+                                    bottom: 66.0,
+                                },
                                 &sec_b,
                             );
                         }
@@ -3870,8 +5342,22 @@ impl FlyoutState {
 
                     // Toggle rows: Dark Mode, Night Light, and HDR (only when hdr_supported)
                     let mut toggle_rows: Vec<(usize, f32, bool, u8, &str, &str)> = vec![
-                        (0, dl.rows_start_y, dark, 0, self.lang.t("cc.theme_dark"), ""),
-                        (1, dl.rows_start_y + 34.0, *night_light, 1, self.lang.t("cc.night_light"), ""),
+                        (
+                            0,
+                            dl.rows_start_y,
+                            dark,
+                            0,
+                            self.lang.t("cc.theme_dark"),
+                            "",
+                        ),
+                        (
+                            1,
+                            dl.rows_start_y + 34.0,
+                            *night_light,
+                            1,
+                            self.lang.t("cc.night_light"),
+                            "",
+                        ),
                     ];
                     if let Some(hy) = dl.hdr_y {
                         let hdr_tag = if *hdr_enabled {
@@ -3885,7 +5371,12 @@ impl FlyoutState {
                         if self.hover_row == Some(row_idx) {
                             ctx.FillRoundedRectangle(
                                 &D2D1_ROUNDED_RECT {
-                                    rect: D2D_RECT_F { left: 8.0, top: ry - 1.0, right: self.width - 8.0, bottom: ry + 31.0 },
+                                    rect: D2D_RECT_F {
+                                        left: 8.0,
+                                        top: ry - 1.0,
+                                        right: self.width - 8.0,
+                                        bottom: ry + 31.0,
+                                    },
                                     radiusX: tokens.radius_pill,
                                     radiusY: tokens.radius_pill,
                                 },
@@ -3893,22 +5384,36 @@ impl FlyoutState {
                             );
                         }
                         ctx.FillEllipse(
-                            &D2D1_ELLIPSE { point: D2D_POINT_2F { x: 30.0, y: ry + 15.0 }, radiusX: 12.5, radiusY: 12.5 },
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F {
+                                    x: 30.0,
+                                    y: ry + 15.0,
+                                },
+                                radiusX: 12.5,
+                                radiusY: 12.5,
+                            },
                             if active { &accent_b } else { &idle_b },
                         );
                         let icon_col = if active { vec_white } else { vec_idle };
                         match kind_tag {
                             0 => {
-                                let _ = draw_vec_theme(&self.surface, 30.0, ry + 15.0, 14.0, icon_col);
+                                let _ =
+                                    draw_vec_theme(&self.surface, 30.0, ry + 15.0, 14.0, icon_col);
                             }
                             1 => {
-                                let _ = draw_vec_sun(&self.surface, 30.0, ry + 15.0, 14.0, icon_col);
+                                let _ =
+                                    draw_vec_sun(&self.surface, 30.0, ry + 15.0, 14.0, icon_col);
                             }
                             _ => {
                                 draw_text(
                                     self.lang.t("cc.hdr"),
                                     &font_badge,
-                                    D2D_RECT_F { left: 16.0, top: ry + 2.0, right: 44.0, bottom: ry + 28.0 },
+                                    D2D_RECT_F {
+                                        left: 16.0,
+                                        top: ry + 2.0,
+                                        right: 44.0,
+                                        bottom: ry + 28.0,
+                                    },
                                     if active { &white_b } else { &text_b },
                                 );
                             }
@@ -3916,7 +5421,12 @@ impl FlyoutState {
                         draw_text(
                             label,
                             &font_reg,
-                            D2D_RECT_F { left: 52.0, top: ry + 1.0, right: self.width - 72.0, bottom: ry + 29.0 },
+                            D2D_RECT_F {
+                                left: 52.0,
+                                top: ry + 1.0,
+                                right: self.width - 72.0,
+                                bottom: ry + 29.0,
+                            },
                             &text_b,
                         );
                         if !right_tag.is_empty() {
@@ -3924,7 +5434,12 @@ impl FlyoutState {
                             draw_text(
                                 right_tag,
                                 &font_sm,
-                                D2D_RECT_F { left: (self.width - 16.0 - tw - 2.0).max(self.width - 72.0), top: ry + 3.0, right: self.width - 14.0, bottom: ry + 27.0 },
+                                D2D_RECT_F {
+                                    left: (self.width - 16.0 - tw - 2.0).max(self.width - 72.0),
+                                    top: ry + 3.0,
+                                    right: self.width - 14.0,
+                                    bottom: ry + 27.0,
+                                },
                                 if active { &text_b } else { &sub_b },
                             );
                         }
@@ -3936,11 +5451,17 @@ impl FlyoutState {
                     draw_text(
                         self.lang.t("display.scale"),
                         &font_sm,
-                        D2D_RECT_F { left: 16.0, top: dl.scale_y + 2.0, right: self.width - 86.0, bottom: dl.scale_y + 22.0 },
+                        D2D_RECT_F {
+                            left: 16.0,
+                            top: dl.scale_y + 2.0,
+                            right: self.width - 86.0,
+                            bottom: dl.scale_y + 22.0,
+                        },
                         &sub_b,
                     );
                     let scale_lbl = format!("{}%", mode_info.scale_pct);
-                    let sw = (self.surface.measure_text_width(&scale_lbl, &font_badge) + 16.0).max(44.0);
+                    let sw =
+                        (self.surface.measure_text_width(&scale_lbl, &font_badge) + 16.0).max(44.0);
                     let scale_pill = D2D_RECT_F {
                         left: self.width - 16.0 - sw,
                         top: dl.scale_y + 1.0,
@@ -3948,7 +5469,11 @@ impl FlyoutState {
                         bottom: dl.scale_y + 23.0,
                     };
                     ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT { rect: scale_pill, radiusX: tokens.radius_pill, radiusY: tokens.radius_pill },
+                        &D2D1_ROUNDED_RECT {
+                            rect: scale_pill,
+                            radiusX: tokens.radius_pill,
+                            radiusY: tokens.radius_pill,
+                        },
                         &idle_b,
                     );
                     draw_text(&scale_lbl, &font_badge, scale_pill, &text_b);
@@ -3960,10 +5485,15 @@ impl FlyoutState {
                         draw_text(
                             self.lang.t("display.refresh_rate"),
                             &font_sm,
-                            D2D_RECT_F { left: 16.0, top: ry - 2.0, right: self.width - 16.0, bottom: ry + 16.0 },
+                            D2D_RECT_F {
+                                left: 16.0,
+                                top: ry - 2.0,
+                                right: self.width - 16.0,
+                                bottom: ry + 16.0,
+                            },
                             &sub_b,
                         );
-                        let cols = available_rates.len().min(4).max(1);
+                        let cols = available_rates.len().clamp(1, 4);
                         let gap = 6.0_f32;
                         let pill_w = (self.width - 32.0 - gap * (cols - 1) as f32) / cols as f32;
                         for (ri, &hz) in available_rates.iter().enumerate() {
@@ -3972,7 +5502,12 @@ impl FlyoutState {
                             let pl = 16.0 + col as f32 * (pill_w + gap);
                             let pt = ry + 20.0 + row as f32 * 32.0;
                             let pr = D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F { left: pl, top: pt, right: pl + pill_w, bottom: pt + 26.0 },
+                                rect: D2D_RECT_F {
+                                    left: pl,
+                                    top: pt,
+                                    right: pl + pill_w,
+                                    bottom: pt + 26.0,
+                                },
                                 radiusX: tokens.radius_pill,
                                 radiusY: tokens.radius_pill,
                             };
@@ -3988,7 +5523,12 @@ impl FlyoutState {
                                 },
                             );
                             let lbl = format!("{hz} Hz");
-                            draw_text(&lbl, &font_badge, pr.rect, if active_hz { &white_b } else { &text_b });
+                            draw_text(
+                                &lbl,
+                                &font_badge,
+                                pr.rect,
+                                if active_hz { &white_b } else { &text_b },
+                            );
                         }
                         if let Some(sep_y) = dl.sep_after_rates_y {
                             draw_sep(sep_y);
@@ -3999,7 +5539,12 @@ impl FlyoutState {
                     draw_text(
                         self.lang.t("cc.projection"),
                         &font_sm,
-                        D2D_RECT_F { left: 16.0, top: dl.proj_y + 6.0, right: 110.0, bottom: dl.proj_y + 28.0 },
+                        D2D_RECT_F {
+                            left: 16.0,
+                            top: dl.proj_y + 6.0,
+                            right: 110.0,
+                            bottom: dl.proj_y + 28.0,
+                        },
                         &sub_b,
                     );
                     let modes = [
@@ -4013,10 +5558,19 @@ impl FlyoutState {
                     let start_px = self.width - 16.0 - (4.0 * btn_w + 3.0 * btn_gap);
                     for (idx, topo) in modes {
                         let bl = start_px + idx as f32 * (btn_w + btn_gap);
-                        let br = D2D_RECT_F { left: bl, top: dl.proj_y + 2.0, right: bl + btn_w, bottom: dl.proj_y + 30.0 };
+                        let br = D2D_RECT_F {
+                            left: bl,
+                            top: dl.proj_y + 2.0,
+                            right: bl + btn_w,
+                            bottom: dl.proj_y + 30.0,
+                        };
                         let active = *topology == topo;
                         ctx.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT { rect: br, radiusX: tokens.radius_pill, radiusY: tokens.radius_pill },
+                            &D2D1_ROUNDED_RECT {
+                                rect: br,
+                                radiusX: tokens.radius_pill,
+                                radiusY: tokens.radius_pill,
+                            },
                             if active {
                                 &accent_b
                             } else if self.hover_row == Some(20 + idx as usize) {
@@ -4039,7 +5593,12 @@ impl FlyoutState {
                     if self.hover_row == Some(999) {
                         ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F { left: 8.0, top: self.height - 37.0, right: self.width - 8.0, bottom: self.height - 7.0 },
+                                rect: D2D_RECT_F {
+                                    left: 8.0,
+                                    top: self.height - 37.0,
+                                    right: self.width - 8.0,
+                                    bottom: self.height - 7.0,
+                                },
                                 radiusX: tokens.radius_row,
                                 radiusY: tokens.radius_row,
                             },
@@ -4049,18 +5608,35 @@ impl FlyoutState {
                     draw_text(
                         self.lang.t("display.settings"),
                         &font_reg,
-                        D2D_RECT_F { left: 16.0, top: self.height - 36.0, right: self.width - 16.0, bottom: self.height - 8.0 },
+                        D2D_RECT_F {
+                            left: 16.0,
+                            top: self.height - 36.0,
+                            right: self.width - 16.0,
+                            bottom: self.height - 8.0,
+                        },
                         &text_b,
                     );
                 }
 
-                FlyoutKind::Battery { details, plans, health_pct, energy_saver, awake, loading } => {
+                FlyoutKind::Battery {
+                    details,
+                    plans,
+                    health_pct,
+                    energy_saver,
+                    awake,
+                    loading,
+                } => {
                     let bl = compute_battery_layout(details.present, plans.len());
                     let title = self.lang.t("mod.battery");
                     draw_text(
                         title,
                         &font_hdr,
-                        D2D_RECT_F { left: hdr_left, top: 10.0, right: self.width - 96.0, bottom: 35.0 },
+                        D2D_RECT_F {
+                            left: hdr_left,
+                            top: 10.0,
+                            right: self.width - 96.0,
+                            bottom: 35.0,
+                        },
                         &text_b,
                     );
                     let pct_lbl = if *loading {
@@ -4143,7 +5719,11 @@ impl FlyoutState {
                         D2D_RECT_F {
                             left: 16.0,
                             top: 37.0,
-                            right: if hp_w > 0.0 { self.width - 22.0 - hp_w } else { self.width - 16.0 },
+                            right: if hp_w > 0.0 {
+                                self.width - 22.0 - hp_w
+                            } else {
+                                self.width - 16.0
+                            },
                             bottom: 54.0,
                         },
                         &sub_b,
@@ -4156,7 +5736,11 @@ impl FlyoutState {
                             bottom: 53.0,
                         };
                         ctx.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT { rect: hr, radiusX: 5.5, radiusY: 5.5 },
+                            &D2D1_ROUNDED_RECT {
+                                rect: hr,
+                                radiusX: 5.5,
+                                radiusY: 5.5,
+                            },
                             &idle_b,
                         );
                         draw_text(hp_str, &font_badge, hr, &sub_b);
@@ -4164,12 +5748,25 @@ impl FlyoutState {
 
                     // Smooth battery charge level bar
                     if let Some(by) = bl.bar_y {
-                        let bar_r = D2D_RECT_F { left: 16.0, top: by, right: self.width - 16.0, bottom: by + 7.5 };
+                        let bar_r = D2D_RECT_F {
+                            left: 16.0,
+                            top: by,
+                            right: self.width - 16.0,
+                            bottom: by + 7.5,
+                        };
                         ctx.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT { rect: bar_r, radiusX: 3.75, radiusY: 3.75 },
+                            &D2D1_ROUNDED_RECT {
+                                rect: bar_r,
+                                radiusX: 3.75,
+                                radiusY: 3.75,
+                            },
                             &idle_b,
                         );
-                        let frac = if *loading { 0.5 } else { (details.percent as f32 / 100.0).clamp(0.04, 1.0) };
+                        let frac = if *loading {
+                            0.5
+                        } else {
+                            (details.percent as f32 / 100.0).clamp(0.04, 1.0)
+                        };
                         let fill_w = (bar_r.right - bar_r.left) * frac;
                         let fill_col = if details.is_charging || *energy_saver {
                             success_c
@@ -4183,7 +5780,10 @@ impl FlyoutState {
                         if let Ok(fb) = self.surface.get_or_create_brush(fill_col) {
                             ctx.FillRoundedRectangle(
                                 &D2D1_ROUNDED_RECT {
-                                    rect: D2D_RECT_F { right: bar_r.left + fill_w, ..bar_r },
+                                    rect: D2D_RECT_F {
+                                        right: bar_r.left + fill_w,
+                                        ..bar_r
+                                    },
                                     radiusX: 3.75,
                                     radiusY: 3.75,
                                 },
@@ -4196,38 +5796,70 @@ impl FlyoutState {
                     draw_text(
                         self.lang.t("cc.power_plans"),
                         &font_sm,
-                        D2D_RECT_F { left: 16.0, top: bl.plans_hdr_y, right: self.width - 16.0, bottom: bl.plans_hdr_y + 18.0 },
+                        D2D_RECT_F {
+                            left: 16.0,
+                            top: bl.plans_hdr_y,
+                            right: self.width - 16.0,
+                            bottom: bl.plans_hdr_y + 18.0,
+                        },
                         &sub_b,
                     );
 
                     if !plans.is_empty() {
                         for (row_idx, plan) in plans.iter().take(bl.visible_plans).enumerate() {
                             let ry = bl.plans_start_y + row_idx as f32 * bl.plan_row_h;
-                            let row_r = D2D_RECT_F { left: 8.0, top: ry, right: self.width - 8.0, bottom: ry + 32.0 };
+                            let row_r = D2D_RECT_F {
+                                left: 8.0,
+                                top: ry,
+                                right: self.width - 8.0,
+                                bottom: ry + 32.0,
+                            };
                             if self.hover_row == Some(row_idx) {
                                 ctx.FillRoundedRectangle(
-                                    &D2D1_ROUNDED_RECT { rect: row_r, radiusX: tokens.radius_row, radiusY: tokens.radius_row },
+                                    &D2D1_ROUNDED_RECT {
+                                        rect: row_r,
+                                        radiusX: tokens.radius_row,
+                                        radiusY: tokens.radius_row,
+                                    },
                                     &hover_b,
                                 );
                             } else if plan.is_active {
-                                let tint = color_with_alpha(tokens.accent, if dark { 0.14 * a } else { 0.10 * a });
+                                let tint = color_with_alpha(
+                                    tokens.accent,
+                                    if dark { 0.14 * a } else { 0.10 * a },
+                                );
                                 if let Ok(tb) = self.surface.get_or_create_brush(tint) {
                                     ctx.FillRoundedRectangle(
-                                        &D2D1_ROUNDED_RECT { rect: row_r, radiusX: tokens.radius_row, radiusY: tokens.radius_row },
+                                        &D2D1_ROUNDED_RECT {
+                                            rect: row_r,
+                                            radiusX: tokens.radius_row,
+                                            radiusY: tokens.radius_row,
+                                        },
                                         &tb,
                                     );
                                 }
                             }
                             let cy = ry + 16.0;
                             ctx.FillEllipse(
-                                &D2D1_ELLIPSE { point: D2D_POINT_2F { x: 29.0, y: cy }, radiusX: 11.5, radiusY: 11.5 },
+                                &D2D1_ELLIPSE {
+                                    point: D2D_POINT_2F { x: 29.0, y: cy },
+                                    radiusX: 11.5,
+                                    radiusY: 11.5,
+                                },
                                 if plan.is_active { &accent_b } else { &idle_b },
                             );
                             let ic = if plan.is_active { vec_white } else { vec_idle };
                             let nl = plan.name.to_ascii_lowercase();
-                            if nl.contains("saver") || nl.contains("эконом") || nl.contains("економ") {
+                            if nl.contains("saver")
+                                || nl.contains("эконом")
+                                || nl.contains("економ")
+                            {
                                 let _ = draw_vec_leaf(&self.surface, 29.0, cy, 13.0, ic);
-                            } else if nl.contains("high") || nl.contains("perf") || nl.contains("высок") || nl.contains("прод") {
+                            } else if nl.contains("high")
+                                || nl.contains("perf")
+                                || nl.contains("высок")
+                                || nl.contains("прод")
+                            {
                                 let _ = draw_vec_bolt(&self.surface, 29.0, cy, 13.0, ic);
                             } else {
                                 let _ = draw_vec_balance(&self.surface, 29.0, cy, 13.0, ic);
@@ -4235,40 +5867,79 @@ impl FlyoutState {
                             draw_text(
                                 &plan.name,
                                 &font_reg,
-                                D2D_RECT_F { left: 48.0, top: ry + 1.0, right: self.width - 36.0, bottom: ry + 31.0 },
+                                D2D_RECT_F {
+                                    left: 48.0,
+                                    top: ry + 1.0,
+                                    right: self.width - 36.0,
+                                    bottom: ry + 31.0,
+                                },
                                 &text_b,
                             );
                             if plan.is_active {
-                                let _ = draw_vec_check(&self.surface, self.width - 22.0, cy, 12.0, accent_c);
+                                let _ = draw_vec_check(
+                                    &self.surface,
+                                    self.width - 22.0,
+                                    cy,
+                                    12.0,
+                                    accent_c,
+                                );
                             }
                         }
                     } else {
                         let modes = [
-                            (0usize, PowerMode::PowerSaver, self.lang.t("bat.power_saver")),
+                            (
+                                0usize,
+                                PowerMode::PowerSaver,
+                                self.lang.t("bat.power_saver"),
+                            ),
                             (1usize, PowerMode::Balanced, self.lang.t("perf.balanced")),
-                            (2usize, PowerMode::HighPerformance, self.lang.t("bat.best_perf")),
+                            (
+                                2usize,
+                                PowerMode::HighPerformance,
+                                self.lang.t("bat.best_perf"),
+                            ),
                         ];
                         for (row_idx, mode, label) in modes {
                             let ry = bl.plans_start_y + row_idx as f32 * bl.plan_row_h;
                             let active = details.power_mode == mode;
-                            let row_r = D2D_RECT_F { left: 8.0, top: ry, right: self.width - 8.0, bottom: ry + 32.0 };
+                            let row_r = D2D_RECT_F {
+                                left: 8.0,
+                                top: ry,
+                                right: self.width - 8.0,
+                                bottom: ry + 32.0,
+                            };
                             if self.hover_row == Some(row_idx) {
                                 ctx.FillRoundedRectangle(
-                                    &D2D1_ROUNDED_RECT { rect: row_r, radiusX: tokens.radius_row, radiusY: tokens.radius_row },
+                                    &D2D1_ROUNDED_RECT {
+                                        rect: row_r,
+                                        radiusX: tokens.radius_row,
+                                        radiusY: tokens.radius_row,
+                                    },
                                     &hover_b,
                                 );
                             } else if active {
-                                let tint = color_with_alpha(tokens.accent, if dark { 0.14 * a } else { 0.10 * a });
+                                let tint = color_with_alpha(
+                                    tokens.accent,
+                                    if dark { 0.14 * a } else { 0.10 * a },
+                                );
                                 if let Ok(tb) = self.surface.get_or_create_brush(tint) {
                                     ctx.FillRoundedRectangle(
-                                        &D2D1_ROUNDED_RECT { rect: row_r, radiusX: tokens.radius_row, radiusY: tokens.radius_row },
+                                        &D2D1_ROUNDED_RECT {
+                                            rect: row_r,
+                                            radiusX: tokens.radius_row,
+                                            radiusY: tokens.radius_row,
+                                        },
                                         &tb,
                                     );
                                 }
                             }
                             let cy = ry + 16.0;
                             ctx.FillEllipse(
-                                &D2D1_ELLIPSE { point: D2D_POINT_2F { x: 29.0, y: cy }, radiusX: 11.5, radiusY: 11.5 },
+                                &D2D1_ELLIPSE {
+                                    point: D2D_POINT_2F { x: 29.0, y: cy },
+                                    radiusX: 11.5,
+                                    radiusY: 11.5,
+                                },
                                 if active { &accent_b } else { &idle_b },
                             );
                             let ic = if active { vec_white } else { vec_idle };
@@ -4286,11 +5957,22 @@ impl FlyoutState {
                             draw_text(
                                 label,
                                 &font_reg,
-                                D2D_RECT_F { left: 48.0, top: ry + 1.0, right: self.width - 36.0, bottom: ry + 31.0 },
+                                D2D_RECT_F {
+                                    left: 48.0,
+                                    top: ry + 1.0,
+                                    right: self.width - 36.0,
+                                    bottom: ry + 31.0,
+                                },
                                 &text_b,
                             );
                             if active {
-                                let _ = draw_vec_check(&self.surface, self.width - 22.0, cy, 12.0, accent_c);
+                                let _ = draw_vec_check(
+                                    &self.surface,
+                                    self.width - 22.0,
+                                    cy,
+                                    12.0,
+                                    accent_c,
+                                );
                             }
                         }
                     }
@@ -4298,48 +5980,80 @@ impl FlyoutState {
                     draw_sep(bl.sep2_y);
 
                     // Toggle rows: Energy Saver & Keep Awake with sleek pill switches
-                    let draw_bat_switch_row = |ry: f32, hov_id: usize, active: bool, is_leaf: bool, label: &str| {
-                        let row_r = D2D_RECT_F { left: 8.0, top: ry, right: self.width - 8.0, bottom: ry + 34.0 };
-                        if self.hover_row == Some(hov_id) {
-                            ctx.FillRoundedRectangle(
-                                &D2D1_ROUNDED_RECT { rect: row_r, radiusX: tokens.radius_row, radiusY: tokens.radius_row },
-                                &hover_b,
-                            );
-                        }
-                        let cy = ry + 17.0;
-                        ctx.FillEllipse(
-                            &D2D1_ELLIPSE { point: D2D_POINT_2F { x: 29.0, y: cy }, radiusX: 11.5, radiusY: 11.5 },
-                            if active { &accent_b } else { &idle_b },
-                        );
-                        let ic = if active { vec_white } else { vec_idle };
-                        if is_leaf {
-                            let _ = draw_vec_leaf(&self.surface, 29.0, cy, 13.5, ic);
-                        } else {
-                            let _ = draw_vec_coffee(&self.surface, 29.0, cy, 13.5, ic);
-                        }
-                        draw_text(
-                            label,
-                            &font_reg,
-                            D2D_RECT_F { left: 48.0, top: ry + 2.0, right: self.width - 58.0, bottom: ry + 32.0 },
-                            &text_b,
-                        );
-                        let sw = D2D_RECT_F { left: self.width - 50.0, top: cy - 9.0, right: self.width - 16.0, bottom: cy + 9.0 };
-                        ctx.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT { rect: sw, radiusX: 9.0, radiusY: 9.0 },
-                            if active { &accent_b } else { &idle_b },
-                        );
-                        ctx.FillEllipse(
-                            &D2D1_ELLIPSE {
-                                point: D2D_POINT_2F {
-                                    x: if active { sw.right - 9.0 } else { sw.left + 9.0 },
-                                    y: cy,
+                    let draw_bat_switch_row =
+                        |ry: f32, hov_id: usize, active: bool, is_leaf: bool, label: &str| {
+                            let row_r = D2D_RECT_F {
+                                left: 8.0,
+                                top: ry,
+                                right: self.width - 8.0,
+                                bottom: ry + 34.0,
+                            };
+                            if self.hover_row == Some(hov_id) {
+                                ctx.FillRoundedRectangle(
+                                    &D2D1_ROUNDED_RECT {
+                                        rect: row_r,
+                                        radiusX: tokens.radius_row,
+                                        radiusY: tokens.radius_row,
+                                    },
+                                    &hover_b,
+                                );
+                            }
+                            let cy = ry + 17.0;
+                            ctx.FillEllipse(
+                                &D2D1_ELLIPSE {
+                                    point: D2D_POINT_2F { x: 29.0, y: cy },
+                                    radiusX: 11.5,
+                                    radiusY: 11.5,
                                 },
-                                radiusX: 6.8,
-                                radiusY: 6.8,
-                            },
-                            &white_b,
-                        );
-                    };
+                                if active { &accent_b } else { &idle_b },
+                            );
+                            let ic = if active { vec_white } else { vec_idle };
+                            if is_leaf {
+                                let _ = draw_vec_leaf(&self.surface, 29.0, cy, 13.5, ic);
+                            } else {
+                                let _ = draw_vec_coffee(&self.surface, 29.0, cy, 13.5, ic);
+                            }
+                            draw_text(
+                                label,
+                                &font_reg,
+                                D2D_RECT_F {
+                                    left: 48.0,
+                                    top: ry + 2.0,
+                                    right: self.width - 58.0,
+                                    bottom: ry + 32.0,
+                                },
+                                &text_b,
+                            );
+                            let sw = D2D_RECT_F {
+                                left: self.width - 50.0,
+                                top: cy - 9.0,
+                                right: self.width - 16.0,
+                                bottom: cy + 9.0,
+                            };
+                            ctx.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: sw,
+                                    radiusX: 9.0,
+                                    radiusY: 9.0,
+                                },
+                                if active { &accent_b } else { &idle_b },
+                            );
+                            ctx.FillEllipse(
+                                &D2D1_ELLIPSE {
+                                    point: D2D_POINT_2F {
+                                        x: if active {
+                                            sw.right - 9.0
+                                        } else {
+                                            sw.left + 9.0
+                                        },
+                                        y: cy,
+                                    },
+                                    radiusX: 6.8,
+                                    radiusY: 6.8,
+                                },
+                                &white_b,
+                            );
+                        };
 
                     let saver_lbl = match self.lang {
                         UiLang::Uk => "Енергозбереження",
@@ -4347,7 +6061,13 @@ impl FlyoutState {
                         _ => "Energy saver",
                     };
                     draw_bat_switch_row(bl.saver_y, 10, *energy_saver, true, saver_lbl);
-                    draw_bat_switch_row(bl.awake_y, 11, *awake, false, self.lang.t("bat.keep_awake_label"));
+                    draw_bat_switch_row(
+                        bl.awake_y,
+                        11,
+                        *awake,
+                        false,
+                        self.lang.t("bat.keep_awake_label"),
+                    );
 
                     draw_sep(bl.sep3_y);
 
@@ -4355,7 +6075,12 @@ impl FlyoutState {
                         if self.hover_row == Some(12) {
                             ctx.FillRoundedRectangle(
                                 &D2D1_ROUNDED_RECT {
-                                    rect: D2D_RECT_F { left: 8.0, top: ry, right: self.width - 8.0, bottom: ry + 30.0 },
+                                    rect: D2D_RECT_F {
+                                        left: 8.0,
+                                        top: ry,
+                                        right: self.width - 8.0,
+                                        bottom: ry + 30.0,
+                                    },
                                     radiusX: tokens.radius_row,
                                     radiusY: tokens.radius_row,
                                 },
@@ -4365,16 +6090,32 @@ impl FlyoutState {
                         draw_text(
                             self.lang.t("bat.health_report_dots"),
                             &font_reg,
-                            D2D_RECT_F { left: 16.0, top: ry + 1.0, right: self.width - 32.0, bottom: ry + 29.0 },
+                            D2D_RECT_F {
+                                left: 16.0,
+                                top: ry + 1.0,
+                                right: self.width - 32.0,
+                                bottom: ry + 29.0,
+                            },
                             &text_b,
                         );
-                        let _ = draw_vec_chevron_right(&self.surface, self.width - 20.0, ry + 15.0, 9.5, sub_c);
+                        let _ = draw_vec_chevron_right(
+                            &self.surface,
+                            self.width - 20.0,
+                            ry + 15.0,
+                            9.5,
+                            sub_c,
+                        );
                     }
 
                     if self.hover_row == Some(13) {
                         ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F { left: 8.0, top: bl.footer_y, right: self.width - 8.0, bottom: bl.footer_y + 32.0 },
+                                rect: D2D_RECT_F {
+                                    left: 8.0,
+                                    top: bl.footer_y,
+                                    right: self.width - 8.0,
+                                    bottom: bl.footer_y + 32.0,
+                                },
                                 radiusX: tokens.radius_row,
                                 radiusY: tokens.radius_row,
                             },
@@ -4385,10 +6126,21 @@ impl FlyoutState {
                     draw_text(
                         self.lang.t("bat.settings_dots"),
                         &font_reg,
-                        D2D_RECT_F { left: 44.0, top: bl.footer_y + 1.0, right: self.width - 32.0, bottom: bl.footer_y + 31.0 },
+                        D2D_RECT_F {
+                            left: 44.0,
+                            top: bl.footer_y + 1.0,
+                            right: self.width - 32.0,
+                            bottom: bl.footer_y + 31.0,
+                        },
                         &text_b,
                     );
-                    let _ = draw_vec_chevron_right(&self.surface, self.width - 20.0, bl.footer_y + 16.0, 9.5, sub_c);
+                    let _ = draw_vec_chevron_right(
+                        &self.surface,
+                        self.width - 20.0,
+                        bl.footer_y + 16.0,
+                        9.5,
+                        sub_c,
+                    );
                 }
 
                 FlyoutKind::Calendar {
@@ -4409,23 +6161,65 @@ impl FlyoutState {
                     draw_text(
                         &header,
                         &font_hdr,
-                        D2D_RECT_F { left: 16.0, top: 14.0, right: self.width - 128.0, bottom: 40.0 },
+                        D2D_RECT_F {
+                            left: 16.0,
+                            top: 14.0,
+                            right: self.width - 128.0,
+                            bottom: 40.0,
+                        },
                         &text_b,
                     );
-                    let today_btn = D2D_RECT_F { left: self.width - 124.0, top: 14.0, right: self.width - 72.0, bottom: 38.0 };
+                    let today_btn = D2D_RECT_F {
+                        left: self.width - 124.0,
+                        top: 14.0,
+                        right: self.width - 72.0,
+                        bottom: 38.0,
+                    };
                     ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT { rect: today_btn, radiusX: tokens.radius_pill, radiusY: tokens.radius_pill },
-                        if self.hover_row == Some(102) { &hover_b } else { &idle_b },
+                        &D2D1_ROUNDED_RECT {
+                            rect: today_btn,
+                            radiusX: tokens.radius_pill,
+                            radiusY: tokens.radius_pill,
+                        },
+                        if self.hover_row == Some(102) {
+                            &hover_b
+                        } else {
+                            &idle_b
+                        },
                     );
                     draw_text(self.lang.t("cal.today"), &font_badge, today_btn, &text_b);
 
-                    let prev_r = D2D_RECT_F { left: self.width - 68.0, top: 12.0, right: self.width - 42.0, bottom: 40.0 };
-                    let next_r = D2D_RECT_F { left: self.width - 40.0, top: 12.0, right: self.width - 14.0, bottom: 40.0 };
+                    let prev_r = D2D_RECT_F {
+                        left: self.width - 68.0,
+                        top: 12.0,
+                        right: self.width - 42.0,
+                        bottom: 40.0,
+                    };
+                    let next_r = D2D_RECT_F {
+                        left: self.width - 40.0,
+                        top: 12.0,
+                        right: self.width - 14.0,
+                        bottom: 40.0,
+                    };
                     if self.hover_row == Some(100) {
-                        ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: prev_r, radiusX: tokens.radius_pill, radiusY: tokens.radius_pill }, &hover_b);
+                        ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: prev_r,
+                                radiusX: tokens.radius_pill,
+                                radiusY: tokens.radius_pill,
+                            },
+                            &hover_b,
+                        );
                     }
                     if self.hover_row == Some(101) {
-                        ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: next_r, radiusX: tokens.radius_pill, radiusY: tokens.radius_pill }, &hover_b);
+                        ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: next_r,
+                                radiusX: tokens.radius_pill,
+                                radiusY: tokens.radius_pill,
+                            },
+                            &hover_b,
+                        );
                     }
                     draw_text("‹", &font_ctr_bold, prev_r, &text_b);
                     draw_text("›", &font_ctr_bold, next_r, &text_b);
@@ -4441,7 +6235,12 @@ impl FlyoutState {
                         draw_text(
                             name,
                             &font_ctr_bold,
-                            D2D_RECT_F { left: lx, top: 48.0, right: lx + cell_w, bottom: 72.0 },
+                            D2D_RECT_F {
+                                left: lx,
+                                top: 48.0,
+                                right: lx + cell_w,
+                                bottom: 72.0,
+                            },
                             &sub_b,
                         );
                     }
@@ -4454,14 +6253,18 @@ impl FlyoutState {
                         let row = idx / 7;
                         let lx = 12.0 + col as f32 * cell_w;
                         let ty = 78.0 + row as f32 * cell_h;
-                        let is_today =
-                            *view_year == *today_year && *view_month == *today_month && d == *today_day;
+                        let is_today = *view_year == *today_year
+                            && *view_month == *today_month
+                            && d == *today_day;
                         let is_selected = *selected_date == Some((*view_year, *view_month, d));
 
                         if is_today {
                             ctx.FillEllipse(
                                 &D2D1_ELLIPSE {
-                                    point: D2D_POINT_2F { x: lx + cell_w * 0.5, y: ty + cell_h * 0.5 },
+                                    point: D2D_POINT_2F {
+                                        x: lx + cell_w * 0.5,
+                                        y: ty + cell_h * 0.5,
+                                    },
                                     radiusX: 13.5,
                                     radiusY: 13.5,
                                 },
@@ -4473,7 +6276,10 @@ impl FlyoutState {
                             if let Ok(sb) = self.surface.get_or_create_brush(sel_c) {
                                 ctx.FillEllipse(
                                     &D2D1_ELLIPSE {
-                                        point: D2D_POINT_2F { x: lx + cell_w * 0.5, y: ty + cell_h * 0.5 },
+                                        point: D2D_POINT_2F {
+                                            x: lx + cell_w * 0.5,
+                                            y: ty + cell_h * 0.5,
+                                        },
                                         radiusX: 13.5,
                                         radiusY: 13.5,
                                     },
@@ -4482,7 +6288,10 @@ impl FlyoutState {
                             }
                             ctx.DrawEllipse(
                                 &D2D1_ELLIPSE {
-                                    point: D2D_POINT_2F { x: lx + cell_w * 0.5, y: ty + cell_h * 0.5 },
+                                    point: D2D_POINT_2F {
+                                        x: lx + cell_w * 0.5,
+                                        y: ty + cell_h * 0.5,
+                                    },
                                     radiusX: 13.5,
                                     radiusY: 13.5,
                                 },
@@ -4493,7 +6302,10 @@ impl FlyoutState {
                         } else if self.hover_row == Some(d as usize) {
                             ctx.FillEllipse(
                                 &D2D1_ELLIPSE {
-                                    point: D2D_POINT_2F { x: lx + cell_w * 0.5, y: ty + cell_h * 0.5 },
+                                    point: D2D_POINT_2F {
+                                        x: lx + cell_w * 0.5,
+                                        y: ty + cell_h * 0.5,
+                                    },
                                     radiusX: 13.5,
                                     radiusY: 13.5,
                                 },
@@ -4503,8 +6315,17 @@ impl FlyoutState {
                         let ds = d.to_string();
                         draw_text(
                             &ds,
-                            if is_today || is_selected { &font_ctr_bold } else { &font_ctr },
-                            D2D_RECT_F { left: lx, top: ty, right: lx + cell_w, bottom: ty + cell_h },
+                            if is_today || is_selected {
+                                &font_ctr_bold
+                            } else {
+                                &font_ctr
+                            },
+                            D2D_RECT_F {
+                                left: lx,
+                                top: ty,
+                                right: lx + cell_w,
+                                bottom: ty + cell_h,
+                            },
                             if is_today { &white_b } else { &text_b },
                         );
                     }
@@ -4514,19 +6335,34 @@ impl FlyoutState {
                     draw_text(
                         self.lang.t("cal.notifications_title"),
                         &font_sm,
-                        D2D_RECT_F { left: 16.0, top: self.height - 82.0, right: self.width - 16.0, bottom: self.height - 64.0 },
+                        D2D_RECT_F {
+                            left: 16.0,
+                            top: self.height - 82.0,
+                            right: self.width - 16.0,
+                            bottom: self.height - 64.0,
+                        },
                         &text_b,
                     );
                     draw_text(
                         self.lang.t("cal.notifications_win_managed"),
                         &font_sm,
-                        D2D_RECT_F { left: 16.0, top: self.height - 62.0, right: self.width - 16.0, bottom: self.height - 44.0 },
+                        D2D_RECT_F {
+                            left: 16.0,
+                            top: self.height - 62.0,
+                            right: self.width - 16.0,
+                            bottom: self.height - 44.0,
+                        },
                         &sub_b,
                     );
                     if self.hover_row == Some(200) {
                         ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F { left: 8.0, top: self.height - 39.0, right: self.width - 8.0, bottom: self.height - 8.0 },
+                                rect: D2D_RECT_F {
+                                    left: 8.0,
+                                    top: self.height - 39.0,
+                                    right: self.width - 8.0,
+                                    bottom: self.height - 8.0,
+                                },
                                 radiusX: tokens.radius_row,
                                 radiusY: tokens.radius_row,
                             },
@@ -4536,7 +6372,12 @@ impl FlyoutState {
                     draw_text(
                         self.lang.t("cal.open_notifications"),
                         &font_reg,
-                        D2D_RECT_F { left: 16.0, top: self.height - 37.0, right: self.width - 16.0, bottom: self.height - 9.0 },
+                        D2D_RECT_F {
+                            left: 16.0,
+                            top: self.height - 37.0,
+                            right: self.width - 16.0,
+                            bottom: self.height - 9.0,
+                        },
                         &accent_b,
                     );
                 }
@@ -4748,7 +6589,8 @@ impl FlyoutState {
                     if rect_hit(sl.spatial_chevron, x, y)
                         || (y >= sl.spatial_header_y - 4.0 && y <= sl.spatial_header_y + 22.0)
                     {
-                        let next_spatial_collapsed = !SOUND_SPATIAL_COLLAPSED.load(Ordering::Relaxed);
+                        let next_spatial_collapsed =
+                            !SOUND_SPATIAL_COLLAPSED.load(Ordering::Relaxed);
                         SOUND_SPATIAL_COLLAPSED.store(next_spatial_collapsed, Ordering::Relaxed);
                         let next_layout = compute_sound_layout_ex(
                             self.width,
@@ -4802,7 +6644,6 @@ impl FlyoutState {
                             });
                             self.render();
                         }
-                        return;
                     }
                 }
             }
@@ -4840,17 +6681,21 @@ impl FlyoutState {
                 let has_multi = sessions.len() > 1;
                 let top_off = if has_multi { 34.0_f32 } else { 0.0_f32 };
 
-                if has_multi && y >= 8.0 && y <= 34.0 {
+                if has_multi && (8.0..=34.0).contains(&y) {
                     let need_nav = sessions.len() > 3;
                     let vis_count = sessions.len().min(3);
                     let max_scroll = sessions.len().saturating_sub(vis_count);
                     let scroll_off = (*source_scroll).min(max_scroll);
                     let left_x = if need_nav { 38.0_f32 } else { 14.0_f32 };
-                    let right_x = if need_nav { self.width - 74.0 } else { self.width - 14.0 };
+                    let right_x = if need_nav {
+                        self.width - 74.0
+                    } else {
+                        self.width - 14.0
+                    };
                     let avail_w = (right_x - left_x).max(60.0);
                     let chip_w = (avail_w - (vis_count - 1) as f32 * 5.0) / vis_count as f32;
 
-                    if need_nav && x >= 10.0 && x <= 36.0 {
+                    if need_nav && (10.0..=36.0).contains(&x) {
                         *source_scroll = scroll_off.saturating_sub(1);
                         self.render();
                         return;
@@ -4983,8 +6828,9 @@ impl FlyoutState {
                 connecting_ssid,
                 error_msg,
             } => {
-                let wl = compute_wifi_layout_ex(status, password_target.is_some(), error_msg.is_some());
-                if status.has_wifi_adapter && y >= 8.0 && y <= 40.0 && x >= self.width - 62.0 {
+                let wl =
+                    compute_wifi_layout_ex(status, password_target.is_some(), error_msg.is_some());
+                if status.has_wifi_adapter && (8.0..=40.0).contains(&y) && x >= self.width - 62.0 {
                     let next_on = !status.radio_on;
                     status.radio_on = next_on;
                     if !next_on {
@@ -5005,7 +6851,11 @@ impl FlyoutState {
                     self.animating = true;
                     *net_scroll = 0;
                     status_note.clear();
-                    let next_wl = compute_wifi_layout_ex(status, password_target.is_some(), error_msg.is_some());
+                    let next_wl = compute_wifi_layout_ex(
+                        status,
+                        password_target.is_some(),
+                        error_msg.is_some(),
+                    );
                     self.resize_height_dip(next_wl.total_h);
                     self.render();
                     let hwnd_raw = self.hwnd.0 as isize;
@@ -5037,7 +6887,11 @@ impl FlyoutState {
                     return;
                 }
                 if let Some(wy) = wl.wifi_conn_y {
-                    if status.connected && !status.ssid.is_empty() && y >= wy + 17.0 && y <= wy + 51.0 {
+                    if status.connected
+                        && !status.ssid.is_empty()
+                        && y >= wy + 17.0
+                        && y <= wy + 51.0
+                    {
                         let cur_ssid = status.ssid.clone();
                         let is_forget = x >= self.width - 142.0 && x < self.width - 86.0;
                         *scanning = true;
@@ -5080,7 +6934,8 @@ impl FlyoutState {
                                 if let Some((target_ssid, target_sec)) = password_target.clone() {
                                     if !password_buf.is_empty() && connecting_ssid.is_none() {
                                         let mut pass = std::mem::take(password_buf);
-                                        *connecting_ssid = Some(self.lang.t("wifi.connecting").to_string());
+                                        *connecting_ssid =
+                                            Some(self.lang.t("wifi.connecting").to_string());
                                         *error_msg = None;
                                         *scanning = true;
                                         *spin_angle = 0.0;
@@ -5088,7 +6943,11 @@ impl FlyoutState {
                                         self.render();
                                         let hwnd_raw = self.hwnd.0 as isize;
                                         std::thread::spawn(move || {
-                                            let res = connect_wifi_with_password(&target_ssid, &mut pass, &target_sec);
+                                            let res = connect_wifi_with_password(
+                                                &target_ssid,
+                                                &mut pass,
+                                                &target_sec,
+                                            );
                                             zeroize_string(&mut pass);
                                             let fresh = get_wifi_status();
                                             if let Ok(mut g) = WIFI_CACHED_SNAP.lock() {
@@ -5130,7 +6989,8 @@ impl FlyoutState {
                     }
                     return;
                 }
-                let other_nets: Vec<WifiNetwork> = wifi_other_networks(status).into_iter().cloned().collect();
+                let other_nets: Vec<WifiNetwork> =
+                    wifi_other_networks(status).into_iter().cloned().collect();
                 if wl.show_other_section
                     && status.radio_on
                     && other_nets.is_empty()
@@ -5218,7 +7078,12 @@ impl FlyoutState {
                 if y >= self.height - 40.0 {
                     WinXAction::BluetoothSettings.execute();
                     self.closed = true;
-                } else if *available && *radio_on && y >= 8.0 && y <= 40.0 && x >= self.width - 92.0 && x < self.width - 62.0 {
+                } else if *available
+                    && *radio_on
+                    && (8.0..=40.0).contains(&y)
+                    && x >= self.width - 92.0
+                    && x < self.width - 62.0
+                {
                     if !*loading && !*toggling {
                         *loading = true;
                         *spin_angle = 0.0;
@@ -5227,7 +7092,7 @@ impl FlyoutState {
                         spawn_bt_refresh(self.hwnd, true);
                         self.render();
                     }
-                } else if y >= 8.0 && y <= 40.0 && x >= self.width - 62.0 {
+                } else if (8.0..=40.0).contains(&y) && x >= self.width - 62.0 {
                     if *available && !*toggling && !*loading {
                         *toggling = true;
                         *spin_angle = 0.0;
@@ -5239,7 +7104,12 @@ impl FlyoutState {
                         WinXAction::BluetoothSettings.execute();
                         self.closed = true;
                     }
-                } else if *available && *radio_on && !devices.is_empty() && y >= 74.0 && y < self.height - 42.0 {
+                } else if *available
+                    && *radio_on
+                    && !devices.is_empty()
+                    && y >= 74.0
+                    && y < self.height - 42.0
+                {
                     let slot = ((y - 74.0) / 40.0) as usize;
                     if slot < 5 {
                         if let Some(dev) = devices.get(slot).cloned() {
@@ -5255,10 +7125,7 @@ impl FlyoutState {
                                     let fresh = list_bluetooth_devices(false);
                                     push_async_update(
                                         hwnd_raw,
-                                        FlyoutAsyncUpdate::BtConnectResult {
-                                            ok,
-                                            devices: fresh,
-                                        },
+                                        FlyoutAsyncUpdate::BtConnectResult { ok, devices: fresh },
                                     );
                                 });
                             }
@@ -5269,8 +7136,13 @@ impl FlyoutState {
                     self.closed = true;
                 }
             }
-            FlyoutKind::Microphone { volume, muted, devices, .. } => {
-                if y >= 6.0 && y <= 40.0 && x >= self.width - 52.0 {
+            FlyoutKind::Microphone {
+                volume,
+                muted,
+                devices,
+                ..
+            } => {
+                if (6.0..=40.0).contains(&y) && x >= self.width - 52.0 {
                     toggle_master_mic_mute();
                     let (v, m) = get_master_mic_volume().unwrap_or((*volume, !*muted));
                     *volume = v;
@@ -5321,7 +7193,7 @@ impl FlyoutState {
                 }
             }
             FlyoutKind::Projection { current } => {
-                if y >= 48.0 && y <= 204.0 {
+                if (48.0..=204.0).contains(&y) {
                     let idx = ((y - 48.0) / 38.0) as usize;
                     let target = match idx {
                         0 => Some(DisplayTopology::Internal),
@@ -5370,10 +7242,11 @@ impl FlyoutState {
                         open_hdr_settings();
                         self.closed = true;
                     }
-                } else if let Some(ry) = dl.rates_y.filter(|&ry| {
-                    y >= ry + 18.0 && y <= ry + 20.0 + dl.rate_rows as f32 * 32.0
-                }) {
-                    let cols = available_rates.len().min(4).max(1);
+                } else if let Some(ry) = dl
+                    .rates_y
+                    .filter(|&ry| y >= ry + 18.0 && y <= ry + 20.0 + dl.rate_rows as f32 * 32.0)
+                {
+                    let cols = available_rates.len().clamp(1, 4);
                     let gap = 6.0_f32;
                     let pill_w = (self.width - 32.0 - gap * (cols - 1) as f32) / cols as f32;
                     for (ri, &hz) in available_rates.iter().enumerate() {
@@ -5381,12 +7254,18 @@ impl FlyoutState {
                         let col = ri % 4;
                         let pl = 16.0 + col as f32 * (pill_w + gap);
                         let pt = ry + 20.0 + row as f32 * 32.0;
-                        if x >= pl && x <= pl + pill_w && y >= pt - 2.0 && y <= pt + 28.0 && hz != mode_info.hz {
+                        if x >= pl
+                            && x <= pl + pill_w
+                            && y >= pt - 2.0
+                            && y <= pt + 28.0
+                            && hz != mode_info.hz
+                        {
                             if set_display_refresh_rate(hz) {
                                 let (new_info, new_rates) = get_current_display_info();
                                 *mode_info = new_info;
                                 *available_rates = new_rates;
-                                let next_dl = compute_display_layout(*hdr_supported, available_rates.len());
+                                let next_dl =
+                                    compute_display_layout(*hdr_supported, available_rates.len());
                                 if (next_dl.total_h - self.height).abs() > 1.0 {
                                     self.resize_height_dip(next_dl.total_h);
                                 }
@@ -5418,7 +7297,14 @@ impl FlyoutState {
                     self.closed = true;
                 }
             }
-            FlyoutKind::Battery { details, plans, health_pct, energy_saver, awake, .. } => {
+            FlyoutKind::Battery {
+                details,
+                plans,
+                health_pct,
+                energy_saver,
+                awake,
+                ..
+            } => {
                 let bl = compute_battery_layout(details.present, plans.len());
                 if y >= bl.plans_start_y && y < bl.plans_end_y {
                     let row_idx = ((y - bl.plans_start_y) / bl.plan_row_h) as usize;
@@ -5499,7 +7385,11 @@ impl FlyoutState {
                     set_awake_enabled(*awake);
                     self.outcome = FlyoutOutcome::ToggleAwake;
                     self.render();
-                } else if bl.report_y.map(|ry| y >= ry && y < ry + 32.0).unwrap_or(false) {
+                } else if bl
+                    .report_y
+                    .map(|ry| y >= ry && y < ry + 32.0)
+                    .unwrap_or(false)
+                {
                     self.closed = true;
                     std::thread::spawn(|| {
                         if generate_and_open_battery_report().is_none() {
@@ -5523,7 +7413,7 @@ impl FlyoutState {
                 if y >= self.height - 42.0 {
                     open_windows_notification_center();
                     self.closed = true;
-                } else if y >= 8.0 && y <= 44.0 {
+                } else if (8.0..=44.0).contains(&y) {
                     if x >= self.width - 124.0 && x < self.width - 70.0 {
                         *view_year = *today_year;
                         *view_month = *today_month;
@@ -5546,7 +7436,8 @@ impl FlyoutState {
                         }
                         self.render();
                     }
-                } else if y >= 78.0 && y < self.height - 92.0 && x >= 12.0 && x <= self.width - 12.0 {
+                } else if y >= 78.0 && y < self.height - 92.0 && x >= 12.0 && x <= self.width - 12.0
+                {
                     let cell_w = (self.width - 24.0) / 7.0;
                     let cell_h = 30.0_f32;
                     let col = ((x - 12.0) / cell_w) as u32;
@@ -5603,10 +7494,7 @@ fn spawn_wifi_refresh(hwnd: HWND) {
             *g = Some(quick.clone());
         }
         let fresh = if quick.has_wifi_adapter && quick.radio_on {
-            push_async_update(
-                hwnd_raw,
-                FlyoutAsyncUpdate::WifiQuick { status: quick },
-            );
+            push_async_update(hwnd_raw, FlyoutAsyncUpdate::WifiQuick { status: quick });
             scan_wifi_and_wait(3200)
         } else {
             quick
@@ -5776,12 +7664,7 @@ unsafe extern "system" fn flyout_wnd_proc(
     .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
-unsafe fn flyout_wnd_proc_inner(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+unsafe fn flyout_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_SETCURSOR => {
             if (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
@@ -5798,13 +7681,27 @@ unsafe fn flyout_wnd_proc_inner(
                             {
                                 if password_target.is_some() {
                                     let mut pt = POINT::default();
-                                    if windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt).is_ok() {
-                                        let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+                                    if windows::Win32::UI::WindowsAndMessaging::GetCursorPos(
+                                        &mut pt,
+                                    )
+                                    .is_ok()
+                                    {
+                                        let _ = windows::Win32::Graphics::Gdi::ScreenToClient(
+                                            hwnd, &mut pt,
+                                        );
                                         let x = pt.x as f32 * 96.0 / st.dpi;
                                         let y = pt.y as f32 * 96.0 / st.dpi;
-                                        let wl = compute_wifi_layout_ex(status, true, error_msg.is_some());
+                                        let wl = compute_wifi_layout_ex(
+                                            status,
+                                            true,
+                                            error_msg.is_some(),
+                                        );
                                         if let Some(py) = wl.pwd_box_y {
-                                            if x >= 18.0 && x <= st.width - 48.0 && y >= py + 24.0 && y <= py + 58.0 {
+                                            if x >= 18.0
+                                                && x <= st.width - 48.0
+                                                && y >= py + 24.0
+                                                && y <= py + 58.0
+                                            {
                                                 use_ibeam = true;
                                             }
                                         }
@@ -5814,7 +7711,8 @@ unsafe fn flyout_wnd_proc_inner(
                         }
                     }
                 });
-                let cur = LoadCursorW(None, if use_ibeam { IDC_IBEAM } else { IDC_ARROW }).unwrap_or_default();
+                let cur = LoadCursorW(None, if use_ibeam { IDC_IBEAM } else { IDC_ARROW })
+                    .unwrap_or_default();
                 let _ = SetCursor(cur);
                 return LRESULT(1);
             }
@@ -5847,7 +7745,12 @@ unsafe fn flyout_wnd_proc_inner(
                             capture = true;
                             st.update_slider(x);
                         } else if let Some(sl) = st.sound_layout() {
-                            if let FlyoutKind::Sound { ref app_sessions, app_scroll, .. } = st.kind {
+                            if let FlyoutKind::Sound {
+                                ref app_sessions,
+                                app_scroll,
+                                ..
+                            } = st.kind
+                            {
                                 for slot in 0..sl.visible_apps {
                                     let idx = app_scroll + slot;
                                     if idx >= app_sessions.len() {
@@ -5912,7 +7815,10 @@ unsafe fn flyout_wnd_proc_inner(
                     if let Some(st) = guard.as_mut() {
                         let x = x_px as f32 * 96.0 / st.dpi;
                         let y = y_px as f32 * 96.0 / st.dpi;
-                        let hit = if let FlyoutKind::SystemTray { ref icons, cols, .. } = st.kind {
+                        let hit = if let FlyoutKind::SystemTray {
+                            ref icons, cols, ..
+                        } = st.kind
+                        {
                             hit_test_tray_grid(x, y, cols, icons.len())
                                 .map(|idx| (icons[idx].key, cols, idx))
                         } else {
@@ -5945,7 +7851,10 @@ unsafe fn flyout_wnd_proc_inner(
                     if let Some(st) = guard.as_mut() {
                         let x = x_px as f32 * 96.0 / st.dpi;
                         let y = y_px as f32 * 96.0 / st.dpi;
-                        let hit = if let FlyoutKind::SystemTray { ref icons, cols, .. } = st.kind {
+                        let hit = if let FlyoutKind::SystemTray {
+                            ref icons, cols, ..
+                        } = st.kind
+                        {
                             hit_test_tray_grid(x, y, cols, icons.len())
                                 .map(|idx| (icons[idx].key, cols, idx))
                         } else {
@@ -6093,7 +8002,8 @@ unsafe fn flyout_wnd_proc_inner(
                                     && y < sl.spatial_end_y
                                 {
                                     let idx = ((y - sl.spatial_start_y) / 30.0) as usize;
-                                    (idx < spatial_options.len().min(sl.visible_spatial)).then_some(idx)
+                                    (idx < spatial_options.len().min(sl.visible_spatial))
+                                        .then_some(idx)
                                 } else if y >= sl.devices_start_y && y < sl.devices_end_y {
                                     let idx = ((y - sl.devices_start_y) / 32.0) as usize;
                                     (idx < devices.len().min(4)).then_some(100 + idx)
@@ -6128,7 +8038,13 @@ unsafe fn flyout_wnd_proc_inner(
                                 st.hover_row = next;
                                 st.render();
                             }
-                        } else if let FlyoutKind::Bluetooth { available, radio_on, ref devices, .. } = st.kind {
+                        } else if let FlyoutKind::Bluetooth {
+                            available,
+                            radio_on,
+                            ref devices,
+                            ..
+                        } = st.kind
+                        {
                             let next = if y >= st.height - 40.0 {
                                 Some(999)
                             } else if !available || !radio_on {
@@ -6143,10 +8059,15 @@ unsafe fn flyout_wnd_proc_inner(
                                 st.hover_row = next;
                                 st.render();
                             }
-                        } else if let FlyoutKind::Calendar { view_year, view_month, .. } = st.kind {
+                        } else if let FlyoutKind::Calendar {
+                            view_year,
+                            view_month,
+                            ..
+                        } = st.kind
+                        {
                             let next = if y >= st.height - 42.0 {
                                 Some(200)
-                            } else if y >= 8.0 && y <= 44.0 {
+                            } else if (8.0..=44.0).contains(&y) {
                                 if x >= st.width - 124.0 && x < st.width - 70.0 {
                                     Some(102)
                                 } else if x >= st.width - 70.0 && x < st.width - 41.0 {
@@ -6156,12 +8077,17 @@ unsafe fn flyout_wnd_proc_inner(
                                 } else {
                                     None
                                 }
-                            } else if y >= 78.0 && y < st.height - 92.0 && x >= 12.0 && x <= st.width - 12.0 {
+                            } else if y >= 78.0
+                                && y < st.height - 92.0
+                                && x >= 12.0
+                                && x <= st.width - 12.0
+                            {
                                 let cell_w = (st.width - 24.0) / 7.0;
                                 let cell_h = 30.0_f32;
                                 let col = ((x - 12.0) / cell_w) as u32;
                                 let row = ((y - 78.0) / cell_h) as u32;
-                                let (first_col, days) = calendar_month_layout(view_year, view_month);
+                                let (first_col, days) =
+                                    calendar_month_layout(view_year, view_month);
                                 let idx = row * 7 + col.min(6);
                                 if idx >= first_col && idx < first_col + days {
                                     Some((idx - first_col + 1) as usize)
@@ -6175,13 +8101,27 @@ unsafe fn flyout_wnd_proc_inner(
                                 st.hover_row = next;
                                 st.render();
                             }
-                        } else if let FlyoutKind::Wifi { ref status, net_scroll, ref password_target, ref error_msg, .. } = st.kind {
-                            let wl = compute_wifi_layout_ex(status, password_target.is_some(), error_msg.is_some());
+                        } else if let FlyoutKind::Wifi {
+                            ref status,
+                            net_scroll,
+                            ref password_target,
+                            ref error_msg,
+                            ..
+                        } = st.kind
+                        {
+                            let wl = compute_wifi_layout_ex(
+                                status,
+                                password_target.is_some(),
+                                error_msg.is_some(),
+                            );
                             let other_nets = wifi_other_networks(status);
                             let other_len = other_nets.len();
                             let next = if y >= wl.footer_y {
                                 Some(900)
-                            } else if let Some(wy) = wl.wifi_conn_y.filter(|&wy| status.connected && y >= wy + 17.0 && y <= wy + 51.0) {
+                            } else if let Some(wy) = wl
+                                .wifi_conn_y
+                                .filter(|&wy| status.connected && y >= wy + 17.0 && y <= wy + 51.0)
+                            {
                                 let _ = wy;
                                 Some(901)
                             } else if wl.show_other_section
@@ -6198,7 +8138,11 @@ unsafe fn flyout_wnd_proc_inner(
                                 && y <= wl.other_list_y + 34.0
                             {
                                 Some(903)
-                            } else if wl.show_other_section && status.radio_on && y >= wl.other_list_y && y < wl.footer_y - 4.0 {
+                            } else if wl.show_other_section
+                                && status.radio_on
+                                && y >= wl.other_list_y
+                                && y < wl.footer_y - 4.0
+                            {
                                 let slot = ((y - wl.other_list_y) / 34.0) as usize;
                                 (slot < 5 && net_scroll + slot < other_len).then_some(slot)
                             } else {
@@ -6208,7 +8152,12 @@ unsafe fn flyout_wnd_proc_inner(
                                 st.hover_row = next;
                                 st.render();
                             }
-                        } else if let FlyoutKind::Display { hdr_supported, ref available_rates, .. } = st.kind {
+                        } else if let FlyoutKind::Display {
+                            hdr_supported,
+                            ref available_rates,
+                            ..
+                        } = st.kind
+                        {
                             let dl = compute_display_layout(hdr_supported, available_rates.len());
                             let next = if y >= st.height - 40.0 {
                                 Some(999)
@@ -6221,16 +8170,21 @@ unsafe fn flyout_wnd_proc_inner(
                             } else if let Some(ry) = dl.rates_y.filter(|&ry| {
                                 y >= ry + 18.0 && y <= ry + 20.0 + dl.rate_rows as f32 * 32.0
                             }) {
-                                let cols = available_rates.len().min(4).max(1);
+                                let cols = available_rates.len().clamp(1, 4);
                                 let gap = 6.0_f32;
-                                let pill_w = (st.width - 32.0 - gap * (cols - 1) as f32) / cols as f32;
+                                let pill_w =
+                                    (st.width - 32.0 - gap * (cols - 1) as f32) / cols as f32;
                                 let mut hit = None;
                                 for ri in 0..available_rates.len() {
                                     let row = ri / 4;
                                     let col = ri % 4;
                                     let pl = 16.0 + col as f32 * (pill_w + gap);
                                     let pt = ry + 20.0 + row as f32 * 32.0;
-                                    if x >= pl && x <= pl + pill_w && y >= pt - 2.0 && y <= pt + 28.0 {
+                                    if x >= pl
+                                        && x <= pl + pill_w
+                                        && y >= pt - 2.0
+                                        && y <= pt + 28.0
+                                    {
                                         hit = Some(10 + ri);
                                         break;
                                     }
@@ -6273,7 +8227,10 @@ unsafe fn flyout_wnd_proc_inner(
                                 .get(sel_idx)
                                 .map(|s| (s.info.shuffle_supported, s.info.repeat_supported))
                                 .unwrap_or((false, false));
-                            let next = if shuffle_sup && (y - cy).abs() <= 18.0 && (x - (cx - 114.0)).abs() <= 17.0 {
+                            let next = if shuffle_sup
+                                && (y - cy).abs() <= 18.0
+                                && (x - (cx - 114.0)).abs() <= 17.0
+                            {
                                 Some(7)
                             } else if (y - cy).abs() <= 22.0 && (x - (cx - 58.0)).abs() <= 21.0 {
                                 Some(1)
@@ -6281,11 +8238,22 @@ unsafe fn flyout_wnd_proc_inner(
                                 Some(2)
                             } else if (y - cy).abs() <= 22.0 && (x - (cx + 58.0)).abs() <= 21.0 {
                                 Some(3)
-                            } else if repeat_sup && (y - cy).abs() <= 18.0 && (x - (cx + 114.0)).abs() <= 17.0 {
+                            } else if repeat_sup
+                                && (y - cy).abs() <= 18.0
+                                && (x - (cx + 114.0)).abs() <= 17.0
+                            {
                                 Some(8)
-                            } else if y >= art_top && y <= art_top + 24.0 && x >= 110.0 && x <= st.width - 14.0 {
+                            } else if y >= art_top
+                                && y <= art_top + 24.0
+                                && x >= 110.0
+                                && x <= st.width - 14.0
+                            {
                                 Some(4)
-                            } else if y >= bar_y - 9.0 && y <= bar_y + 13.0 && x >= 16.0 && x <= st.width - 16.0 {
+                            } else if y >= bar_y - 9.0
+                                && y <= bar_y + 13.0
+                                && x >= 16.0
+                                && x <= st.width - 16.0
+                            {
                                 Some(5)
                             } else {
                                 None
@@ -6351,7 +8319,12 @@ unsafe fn flyout_wnd_proc_inner(
                                     hide_tray_tooltip();
                                 }
                             }
-                        } else if let FlyoutKind::Battery { ref details, ref plans, .. } = st.kind {
+                        } else if let FlyoutKind::Battery {
+                            ref details,
+                            ref plans,
+                            ..
+                        } = st.kind
+                        {
                             let bl = compute_battery_layout(details.present, plans.len());
                             let next = if y >= bl.plans_start_y && y < bl.plans_end_y {
                                 Some(((y - bl.plans_start_y) / bl.plan_row_h) as usize)
@@ -6359,7 +8332,11 @@ unsafe fn flyout_wnd_proc_inner(
                                 Some(10)
                             } else if y >= bl.awake_y && y < bl.awake_y + 34.0 {
                                 Some(11)
-                            } else if bl.report_y.map(|ry| y >= ry && y < ry + 32.0).unwrap_or(false) {
+                            } else if bl
+                                .report_y
+                                .map(|ry| y >= ry && y < ry + 32.0)
+                                .unwrap_or(false)
+                            {
                                 Some(12)
                             } else if y >= bl.footer_y {
                                 Some(13)
@@ -6451,7 +8428,8 @@ unsafe fn flyout_wnd_proc_inner(
                                         if *selected < *source_scroll {
                                             *source_scroll = *selected;
                                         } else if *selected >= *source_scroll + 3 {
-                                            *source_scroll = (*selected - 2).min(sessions.len().saturating_sub(3));
+                                            *source_scroll = (*selected - 2)
+                                                .min(sessions.len().saturating_sub(3));
                                         }
                                         if let Some(s) = sessions.get(*selected) {
                                             *live_pos_secs = s.info.position_secs as f32;
@@ -6461,7 +8439,9 @@ unsafe fn flyout_wnd_proc_inner(
                                     }
                                 }
                             }
-                            FlyoutKind::Wifi { status, net_scroll, .. } => {
+                            FlyoutKind::Wifi {
+                                status, net_scroll, ..
+                            } => {
                                 let other_len = wifi_other_networks(status).len();
                                 if other_len > 5 {
                                     let max_off = other_len - 5;
@@ -6515,8 +8495,9 @@ unsafe fn flyout_wnd_proc_inner(
                                         let sel = selected.min(sessions.len().saturating_sub(1));
                                         if let Some(s) = sessions.get_mut(sel) {
                                             if s.info.duration_secs > 0 {
-                                                let target_secs =
-                                                    (sf * s.info.duration_secs as f32).round() as u32;
+                                                let target_secs = (sf * s.info.duration_secs as f32)
+                                                    .round()
+                                                    as u32;
                                                 s.info.position_secs = target_secs;
                                                 *live_pos_secs = target_secs as f32;
                                                 *last_tick = Instant::now();
@@ -6575,7 +8556,10 @@ unsafe fn flyout_wnd_proc_inner(
                     if let Some(st) = guard.as_mut() {
                         let x = x_px as f32 * 96.0 / st.dpi;
                         let y = y_px as f32 * 96.0 / st.dpi;
-                        let hit = if let FlyoutKind::SystemTray { ref icons, cols, .. } = st.kind {
+                        let hit = if let FlyoutKind::SystemTray {
+                            ref icons, cols, ..
+                        } = st.kind
+                        {
                             hit_test_tray_grid(x, y, cols, icons.len())
                                 .map(|idx| (icons[idx].key, cols, idx))
                         } else {
@@ -6706,11 +8690,23 @@ unsafe fn flyout_wnd_proc_inner(
                                         .unwrap_or_default();
                                     let prev_sig: Vec<(String, String, bool)> = sessions
                                         .iter()
-                                        .map(|s| (s.info.source_app.clone(), s.info.title.clone(), s.thumbnail.is_some()))
+                                        .map(|s| {
+                                            (
+                                                s.info.source_app.clone(),
+                                                s.info.title.clone(),
+                                                s.thumbnail.is_some(),
+                                            )
+                                        })
                                         .collect();
                                     let next_sig: Vec<(String, String, bool)> = fresh_sessions
                                         .iter()
-                                        .map(|s| (s.info.source_app.clone(), s.info.title.clone(), s.thumbnail.is_some()))
+                                        .map(|s| {
+                                            (
+                                                s.info.source_app.clone(),
+                                                s.info.title.clone(),
+                                                s.thumbnail.is_some(),
+                                            )
+                                        })
                                         .collect();
                                     rebuild_thumbs = prev_sig != next_sig;
 
@@ -6721,10 +8717,9 @@ unsafe fn flyout_wnd_proc_inner(
                                             Some(206.0 + if now_multi { 34.0 } else { 0.0 });
                                     }
                                     if !prev_source.is_empty() {
-                                        if let Some(idx) = sessions
-                                            .iter()
-                                            .position(|s| s.info.source_app.eq_ignore_ascii_case(&prev_source))
-                                        {
+                                        if let Some(idx) = sessions.iter().position(|s| {
+                                            s.info.source_app.eq_ignore_ascii_case(&prev_source)
+                                        }) {
                                             *selected = idx;
                                         }
                                     }
@@ -6747,20 +8742,22 @@ unsafe fn flyout_wnd_proc_inner(
                             if rebuild_thumbs {
                                 st.media_thumbs.clear();
                                 let accessible_title = match &st.kind {
-            FlyoutKind::Sound { .. } => w!("GlassShell Sound"),
-            FlyoutKind::Media { .. } => w!("GlassShell Media Player"),
-            FlyoutKind::Wifi { .. } => w!("GlassShell Wi-Fi"),
-            FlyoutKind::Bluetooth { .. } => w!("GlassShell Bluetooth"),
-            FlyoutKind::Microphone { .. } => w!("GlassShell Microphone"),
-            FlyoutKind::Display { .. } => w!("GlassShell Display"),
-            FlyoutKind::Battery { .. } => w!("GlassShell Battery"),
-            FlyoutKind::KeyboardLayout { .. } => w!("GlassShell Keyboard Layout"),
-            FlyoutKind::Calendar { .. } => w!("GlassShell Calendar"),
-            FlyoutKind::Projection { .. } => w!("GlassShell Projection"),
-            FlyoutKind::SystemTray { .. } => w!("GlassShell System Tray"),
-        };
-        let _ = SetWindowTextW(hwnd, accessible_title);
-        st.ensure_app_icons_loaded();
+                                    FlyoutKind::Sound { .. } => w!("GlassShell Sound"),
+                                    FlyoutKind::Media { .. } => w!("GlassShell Media Player"),
+                                    FlyoutKind::Wifi { .. } => w!("GlassShell Wi-Fi"),
+                                    FlyoutKind::Bluetooth { .. } => w!("GlassShell Bluetooth"),
+                                    FlyoutKind::Microphone { .. } => w!("GlassShell Microphone"),
+                                    FlyoutKind::Display { .. } => w!("GlassShell Display"),
+                                    FlyoutKind::Battery { .. } => w!("GlassShell Battery"),
+                                    FlyoutKind::KeyboardLayout { .. } => {
+                                        w!("GlassShell Keyboard Layout")
+                                    }
+                                    FlyoutKind::Calendar { .. } => w!("GlassShell Calendar"),
+                                    FlyoutKind::Projection { .. } => w!("GlassShell Projection"),
+                                    FlyoutKind::SystemTray { .. } => w!("GlassShell System Tray"),
+                                };
+                                let _ = SetWindowTextW(hwnd, accessible_title);
+                                st.ensure_app_icons_loaded();
                             }
                             st.render();
                         }
@@ -6798,7 +8795,11 @@ unsafe fn flyout_wnd_proc_inner(
                                 status_note.clear();
                                 *scanning = false;
                                 *loading = false;
-                                let wl = compute_wifi_layout_ex(status, password_target.is_some(), error_msg.is_some());
+                                let wl = compute_wifi_layout_ex(
+                                    status,
+                                    password_target.is_some(),
+                                    error_msg.is_some(),
+                                );
                                 if (wl.total_h - st.height).abs() > 1.0 {
                                     next_h = Some(wl.total_h);
                                 }
@@ -6845,7 +8846,10 @@ unsafe fn flyout_wnd_proc_inner(
                         if let Some(st) = guard.as_mut() {
                             for upd in updates {
                                 match upd {
-                                    FlyoutAsyncUpdate::Sound { open_settings, snap } => {
+                                    FlyoutAsyncUpdate::Sound {
+                                        open_settings,
+                                        snap,
+                                    } => {
                                         if open_settings {
                                             WinXAction::SoundSettings.execute();
                                             st.closed = true;
@@ -6871,11 +8875,16 @@ unsafe fn flyout_wnd_proc_inner(
                                                 *spatial_options = snap.spatial_options;
                                                 *app_sessions = snap.app_sessions;
                                                 *loading = false;
-                                                let max_off = app_sessions.len().saturating_sub(MAX_VISIBLE_AUDIO_APPS);
+                                                let max_off = app_sessions
+                                                    .len()
+                                                    .saturating_sub(MAX_VISIBLE_AUDIO_APPS);
                                                 if *app_scroll > max_off {
                                                     *app_scroll = max_off;
                                                 }
-                                                let has_sys = app_sessions.first().map(|s| s.is_system_sounds).unwrap_or(false);
+                                                let has_sys = app_sessions
+                                                    .first()
+                                                    .map(|s| s.is_system_sounds)
+                                                    .unwrap_or(false);
                                                 let sl = compute_sound_layout_ex(
                                                     st.width,
                                                     app_sessions.len(),
@@ -6891,20 +8900,38 @@ unsafe fn flyout_wnd_proc_inner(
                                                 }
                                             }
                                             let accessible_title = match &st.kind {
-            FlyoutKind::Sound { .. } => w!("GlassShell Sound"),
-            FlyoutKind::Media { .. } => w!("GlassShell Media Player"),
-            FlyoutKind::Wifi { .. } => w!("GlassShell Wi-Fi"),
-            FlyoutKind::Bluetooth { .. } => w!("GlassShell Bluetooth"),
-            FlyoutKind::Microphone { .. } => w!("GlassShell Microphone"),
-            FlyoutKind::Display { .. } => w!("GlassShell Display"),
-            FlyoutKind::Battery { .. } => w!("GlassShell Battery"),
-            FlyoutKind::KeyboardLayout { .. } => w!("GlassShell Keyboard Layout"),
-            FlyoutKind::Calendar { .. } => w!("GlassShell Calendar"),
-            FlyoutKind::Projection { .. } => w!("GlassShell Projection"),
-            FlyoutKind::SystemTray { .. } => w!("GlassShell System Tray"),
-        };
-        let _ = SetWindowTextW(hwnd, accessible_title);
-        st.ensure_app_icons_loaded();
+                                                FlyoutKind::Sound { .. } => w!("GlassShell Sound"),
+                                                FlyoutKind::Media { .. } => {
+                                                    w!("GlassShell Media Player")
+                                                }
+                                                FlyoutKind::Wifi { .. } => w!("GlassShell Wi-Fi"),
+                                                FlyoutKind::Bluetooth { .. } => {
+                                                    w!("GlassShell Bluetooth")
+                                                }
+                                                FlyoutKind::Microphone { .. } => {
+                                                    w!("GlassShell Microphone")
+                                                }
+                                                FlyoutKind::Display { .. } => {
+                                                    w!("GlassShell Display")
+                                                }
+                                                FlyoutKind::Battery { .. } => {
+                                                    w!("GlassShell Battery")
+                                                }
+                                                FlyoutKind::KeyboardLayout { .. } => {
+                                                    w!("GlassShell Keyboard Layout")
+                                                }
+                                                FlyoutKind::Calendar { .. } => {
+                                                    w!("GlassShell Calendar")
+                                                }
+                                                FlyoutKind::Projection { .. } => {
+                                                    w!("GlassShell Projection")
+                                                }
+                                                FlyoutKind::SystemTray { .. } => {
+                                                    w!("GlassShell System Tray")
+                                                }
+                                            };
+                                            let _ = SetWindowTextW(hwnd, accessible_title);
+                                            st.ensure_app_icons_loaded();
                                             if let Some(th) = next_h {
                                                 st.resize_height_dip(th);
                                             }
@@ -6922,7 +8949,11 @@ unsafe fn flyout_wnd_proc_inner(
                                         {
                                             *status = fresh;
                                             *loading = false;
-                                            let wl = compute_wifi_layout_ex(status, password_target.is_some(), error_msg.is_some());
+                                            let wl = compute_wifi_layout_ex(
+                                                status,
+                                                password_target.is_some(),
+                                                error_msg.is_some(),
+                                            );
                                             if (wl.total_h - st.height).abs() > 1.0 {
                                                 next_h = Some(wl.total_h);
                                             }
@@ -6931,7 +8962,10 @@ unsafe fn flyout_wnd_proc_inner(
                                             st.resize_height_dip(th);
                                         }
                                     }
-                                    FlyoutAsyncUpdate::Wifi { open_settings, status: fresh } => {
+                                    FlyoutAsyncUpdate::Wifi {
+                                        open_settings,
+                                        status: fresh,
+                                    } => {
                                         if open_settings {
                                             WinXAction::WifiSettings.execute();
                                             st.closed = true;
@@ -6950,14 +8984,19 @@ unsafe fn flyout_wnd_proc_inner(
                                         } = st.kind
                                         {
                                             *status = fresh;
-                                            let max_off = wifi_other_networks(status).len().saturating_sub(5);
+                                            let max_off =
+                                                wifi_other_networks(status).len().saturating_sub(5);
                                             if *net_scroll > max_off {
                                                 *net_scroll = max_off;
                                             }
                                             status_note.clear();
                                             *scanning = false;
                                             *loading = false;
-                                            let wl = compute_wifi_layout_ex(status, password_target.is_some(), error_msg.is_some());
+                                            let wl = compute_wifi_layout_ex(
+                                                status,
+                                                password_target.is_some(),
+                                                error_msg.is_some(),
+                                            );
                                             if (wl.total_h - st.height).abs() > 1.0 {
                                                 next_h = Some(wl.total_h);
                                             }
@@ -6982,7 +9021,8 @@ unsafe fn flyout_wnd_proc_inner(
                                         } = st.kind
                                         {
                                             *status = fresh;
-                                            let max_off = wifi_other_networks(status).len().saturating_sub(5);
+                                            let max_off =
+                                                wifi_other_networks(status).len().saturating_sub(5);
                                             if *net_scroll > max_off {
                                                 *net_scroll = max_off;
                                             }
@@ -6997,13 +9037,23 @@ unsafe fn flyout_wnd_proc_inner(
                                                     *error_msg = None;
                                                 }
                                                 Some(WifiConnectError::AuthFailed) => {
-                                                    *error_msg = Some(st.lang.t("wifi.auth_failed").to_string());
+                                                    *error_msg = Some(
+                                                        st.lang.t("wifi.auth_failed").to_string(),
+                                                    );
                                                 }
                                                 Some(_) => {
-                                                    *error_msg = Some(st.lang.t("wifi.connect_failed").to_string());
+                                                    *error_msg = Some(
+                                                        st.lang
+                                                            .t("wifi.connect_failed")
+                                                            .to_string(),
+                                                    );
                                                 }
                                             }
-                                            let wl = compute_wifi_layout_ex(status, password_target.is_some(), error_msg.is_some());
+                                            let wl = compute_wifi_layout_ex(
+                                                status,
+                                                password_target.is_some(),
+                                                error_msg.is_some(),
+                                            );
                                             if (wl.total_h - st.height).abs() > 1.0 {
                                                 next_h = Some(wl.total_h);
                                             }
@@ -7012,7 +9062,11 @@ unsafe fn flyout_wnd_proc_inner(
                                             st.resize_height_dip(th);
                                         }
                                     }
-                                    FlyoutAsyncUpdate::Bluetooth { available: avail, radio_on: on, devices: devs } => {
+                                    FlyoutAsyncUpdate::Bluetooth {
+                                        available: avail,
+                                        radio_on: on,
+                                        devices: devs,
+                                    } => {
                                         let mut next_h: Option<f32> = None;
                                         if let FlyoutKind::Bluetooth {
                                             ref mut available,
@@ -7030,7 +9084,12 @@ unsafe fn flyout_wnd_proc_inner(
                                             *loading = false;
                                             *busy_addr = None;
                                             *devices = devs;
-                                            let th = compute_bt_height(*available, *radio_on, *loading, devices.len());
+                                            let th = compute_bt_height(
+                                                *available,
+                                                *radio_on,
+                                                *loading,
+                                                devices.len(),
+                                            );
                                             if (th - st.height).abs() > 1.0 {
                                                 next_h = Some(th);
                                             }
@@ -7051,7 +9110,8 @@ unsafe fn flyout_wnd_proc_inner(
                                             *busy_addr = None;
                                             *devices = devs;
                                             if !ok {
-                                                *status_note = st.lang.t("bt.unavailable").to_string();
+                                                *status_note =
+                                                    st.lang.t("bt.unavailable").to_string();
                                                 open_settings_fallback = true;
                                             } else {
                                                 status_note.clear();
@@ -7084,7 +9144,10 @@ unsafe fn flyout_wnd_proc_inner(
                                             }
                                             *energy_saver = es;
                                             *loading = false;
-                                            let bl = compute_battery_layout(details.present, plans.len());
+                                            let bl = compute_battery_layout(
+                                                details.present,
+                                                plans.len(),
+                                            );
                                             if (bl.total_h - st.height).abs() > 1.0 {
                                                 next_h = Some(bl.total_h);
                                             }
@@ -7150,7 +9213,10 @@ unsafe fn flyout_wnd_proc_inner(
                                             *mode_info = snap.mode_info;
                                             *available_rates = snap.available_rates;
                                             *topology = snap.topology;
-                                            let dl = compute_display_layout(*hdr_supported, available_rates.len());
+                                            let dl = compute_display_layout(
+                                                *hdr_supported,
+                                                available_rates.len(),
+                                            );
                                             if (dl.total_h - st.height).abs() > 1.0 {
                                                 next_h = Some(dl.total_h);
                                             }
@@ -7235,10 +9301,15 @@ unsafe fn flyout_wnd_proc_inner(
                                     st.resize_height_dip(wl.total_h);
                                     st.render();
                                     true
-                                } else if vk == VK_RETURN.0 && !password_buf.is_empty() && connecting_ssid.is_none() {
-                                    if let Some((target_ssid, target_sec)) = password_target.clone() {
+                                } else if vk == VK_RETURN.0
+                                    && !password_buf.is_empty()
+                                    && connecting_ssid.is_none()
+                                {
+                                    if let Some((target_ssid, target_sec)) = password_target.clone()
+                                    {
                                         let mut pass = std::mem::take(password_buf);
-                                        *connecting_ssid = Some(st.lang.t("wifi.connecting").to_string());
+                                        *connecting_ssid =
+                                            Some(st.lang.t("wifi.connecting").to_string());
                                         *error_msg = None;
                                         *scanning = true;
                                         *spin_angle = 0.0;
@@ -7246,7 +9317,11 @@ unsafe fn flyout_wnd_proc_inner(
                                         let hwnd_raw = st.hwnd.0 as isize;
                                         st.render();
                                         std::thread::spawn(move || {
-                                            let res = connect_wifi_with_password(&target_ssid, &mut pass, &target_sec);
+                                            let res = connect_wifi_with_password(
+                                                &target_ssid,
+                                                &mut pass,
+                                                &target_sec,
+                                            );
                                             zeroize_string(&mut pass);
                                             let fresh = get_wifi_status();
                                             if let Ok(mut g) = WIFI_CACHED_SNAP.lock() {
@@ -7325,18 +9400,29 @@ unsafe fn flyout_wnd_proc_inner(
                                     st.kb_mode = true;
                                     st.render();
                                 }
-                                FlyoutKind::Display { brightness, ddc_available, .. } if *ddc_available => {
+                                FlyoutKind::Display {
+                                    brightness,
+                                    ddc_available,
+                                    ..
+                                } if *ddc_available => {
                                     *brightness = (*brightness + dir * 0.05).clamp(0.0, 1.0);
                                     set_ddc_brightness(*brightness);
                                     st.kb_mode = true;
                                     st.render();
                                 }
-                                FlyoutKind::Media { sessions, selected, live_pos_secs, .. } => {
+                                FlyoutKind::Media {
+                                    sessions,
+                                    selected,
+                                    live_pos_secs,
+                                    ..
+                                } => {
                                     let sel = (*selected).min(sessions.len().saturating_sub(1));
                                     if let Some(s) = sessions.get(sel) {
                                         if s.info.duration_secs > 0 {
-                                            let next_pos = ((*live_pos_secs + dir * 5.0).round() as i32)
-                                                .clamp(0, s.info.duration_secs as i32) as u32;
+                                            let next_pos = ((*live_pos_secs + dir * 5.0).round()
+                                                as i32)
+                                                .clamp(0, s.info.duration_secs as i32)
+                                                as u32;
                                             *live_pos_secs = next_pos as f32;
                                             seek_media_session(&s.info.source_app, next_pos);
                                             st.kb_mode = true;
@@ -7347,8 +9433,12 @@ unsafe fn flyout_wnd_proc_inner(
                                 _ => {
                                     let rects = st.focusable_rects();
                                     if !rects.is_empty() {
-                                        let delta = if vk == VK_RIGHT.0 { 1 } else { rects.len() - 1 };
-                                        let next = st.kb_focus_idx.map(|i| (i + delta) % rects.len()).unwrap_or(0);
+                                        let delta =
+                                            if vk == VK_RIGHT.0 { 1 } else { rects.len() - 1 };
+                                        let next = st
+                                            .kb_focus_idx
+                                            .map(|i| (i + delta) % rects.len())
+                                            .unwrap_or(0);
                                         st.kb_focus_idx = Some(next);
                                         st.kb_mode = true;
                                         st.render();
@@ -7360,7 +9450,10 @@ unsafe fn flyout_wnd_proc_inner(
                             if let Some(idx) = st.kb_focus_idx {
                                 if let Some(fr) = rects.get(idx).copied() {
                                     st.kb_mode = true;
-                                    st.handle_click((fr.left + fr.right) * 0.5, (fr.top + fr.bottom) * 0.5);
+                                    st.handle_click(
+                                        (fr.left + fr.right) * 0.5,
+                                        (fr.top + fr.bottom) * 0.5,
+                                    );
                                 }
                             } else if !rects.is_empty() {
                                 st.kb_focus_idx = Some(0);
@@ -7412,7 +9505,17 @@ fn show_flyout_window(
     lang: UiLang,
     theme: &ThemeConfig,
 ) -> FlyoutOutcome {
-    show_flyout_window_ex(anchor_x_px, top_px, width_dip, height_dip, kind, lang, theme, None, false)
+    show_flyout_window_ex(
+        anchor_x_px,
+        top_px,
+        width_dip,
+        height_dip,
+        kind,
+        lang,
+        theme,
+        None,
+        false,
+    )
 }
 
 fn show_flyout_window_ex(
@@ -7679,6 +9782,15 @@ fn show_flyout_window_ex(
                     }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                    let closed_now = FLYOUT.with(|c| {
+                        c.try_borrow()
+                            .ok()
+                            .and_then(|g| g.as_ref().map(|s| s.closed))
+                            .unwrap_or(true)
+                    });
+                    if closed_now {
+                        break;
+                    }
                 }
                 if quit_received {
                     break;
@@ -7707,6 +9819,15 @@ fn show_flyout_window_ex(
                     }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                    let closed_now = FLYOUT.with(|c| {
+                        c.try_borrow()
+                            .ok()
+                            .and_then(|g| g.as_ref().map(|s| s.closed))
+                            .unwrap_or(true)
+                    });
+                    if closed_now {
+                        break;
+                    }
                 }
                 if quit_received {
                     break;
@@ -7723,7 +9844,11 @@ fn show_flyout_window_ex(
 
         let outcome = FLYOUT.with(|c| {
             if let Some(mut s) = c.borrow_mut().take() {
-                if let FlyoutKind::Wifi { ref mut password_buf, .. } = s.kind {
+                if let FlyoutKind::Wifi {
+                    ref mut password_buf,
+                    ..
+                } = s.kind
+                {
                     zeroize_string(password_buf);
                 }
                 s.outcome
@@ -7840,7 +9965,10 @@ pub fn show_sound_flyout_ex(
             let (v, m) = get_master_volume().unwrap_or((0.5, false));
             (v, m, Vec::new(), Vec::new(), Vec::new(), Vec::new(), true)
         };
-    let has_sys_first = app_sessions.first().map(|s| s.is_system_sounds).unwrap_or(false);
+    let has_sys_first = app_sessions
+        .first()
+        .map(|s| s.is_system_sounds)
+        .unwrap_or(false);
     let width = 336.0;
     let apps_collapsed = SOUND_APPS_COLLAPSED.load(Ordering::Relaxed);
     let spatial_collapsed = SOUND_SPATIAL_COLLAPSED.load(Ordering::Relaxed);
@@ -7955,11 +10083,7 @@ pub fn show_tray_flyout(
     let hidden_apps = list_hidden_tray_windows();
     let hidden_vis = hidden_apps.len().min(5);
     let count = icons.len().min(TRAY_MAX_ICONS);
-    let cols = if count == 0 {
-        4
-    } else {
-        count.clamp(1, 5)
-    };
+    let cols = if count == 0 { 4 } else { count.clamp(1, 5) };
     let width = if count == 0 && hidden_vis == 0 {
         196.0
     } else {

@@ -211,7 +211,10 @@ mod tests {
 
     #[test]
     fn normalized_springs_converge_smoothly_at_240hz() {
-        for cfg in [SpringConfig::NORMALIZED_SMOOTH, SpringConfig::NORMALIZED_SNAPPY] {
+        for cfg in [
+            SpringConfig::NORMALIZED_SMOOTH,
+            SpringConfig::NORMALIZED_SNAPPY,
+        ] {
             let mut s = Spring::new(0.0, cfg);
             s.set_target(1.0);
             let mut steps = 0;

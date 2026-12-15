@@ -94,12 +94,8 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
                     }
                 }
                 WM_LBUTTONUP => {
-                    let was_dragging = DRAG.with(|d| {
-                        d.try_borrow_mut()
-                            .ok()
-                            .and_then(|mut g| g.take())
-                            .is_some()
-                    });
+                    let was_dragging =
+                        DRAG.with(|d| d.try_borrow_mut().ok().and_then(|mut g| g.take()).is_some());
                     if was_dragging {
                         return LRESULT(1);
                     }

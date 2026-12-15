@@ -8,9 +8,9 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Networking::WinHttp::{
-    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
-    WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
-    WinHttpSendRequest, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE,
+    WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
+    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
+    WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE,
     WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
 };
 
@@ -295,11 +295,7 @@ pub fn parse_forecast_json(raw: &str, use_fahrenheit: bool) -> Result<WeatherSna
         .and_then(|v| v.as_f64())
         .unwrap_or(0.0)
         .round() as i32;
-    let is_day = cur
-        .get("is_day")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(1.0)
-        >= 0.5;
+    let is_day = cur.get("is_day").and_then(|v| v.as_f64()).unwrap_or(1.0) >= 0.5;
 
     let mut daily = Vec::new();
     if let Some(d) = root.get("daily") {
@@ -366,7 +362,11 @@ pub fn fetch_weather_forecast(
     lon: f64,
     use_fahrenheit: bool,
 ) -> Result<WeatherSnapshot, String> {
-    let unit = if use_fahrenheit { "fahrenheit" } else { "celsius" };
+    let unit = if use_fahrenheit {
+        "fahrenheit"
+    } else {
+        "celsius"
+    };
     let path = format!(
         "/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min&temperature_unit={unit}&timezone=auto&forecast_days=5"
     );

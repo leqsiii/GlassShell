@@ -4,7 +4,7 @@ use glass_core::backup::{create_backup_zip, restore_backup, BackupCategory};
 use glass_core::diagnostics::export_diagnostics_zip;
 use glass_core::footprint::{collect_system_footprint, save_manifest};
 use glass_core::logging::{log_msg, set_log_level};
-use glass_core::meta::{APP_NAME, APP_VERSION};
+use glass_core::meta::{build_bug_report_url, APP_NAME, APP_VERSION, GITHUB_FEATURE_REQUEST_URL};
 use glass_core::paths::{self, PathInitOptions};
 use glass_core::updater::UpdateCheckResult;
 use glass_core::{AppConfig, ConfigChangeSet, EventThrottle, LogLevel, PinnedApp};
@@ -22,10 +22,11 @@ use glass_win_shell::{
     enforce_taskbar_hidden, enforce_taskbar_hidden_for_hwnd, force_restore_taskbar,
     get_system_specs, get_windows_build_number, handle_end_session_window_msg,
     is_autostart_enabled, is_os_reduced_motion_enabled, is_real_explorer_taskbar_hwnd,
-    is_taskbar_hidden, is_windows_dark_theme_enabled, launch_staged_updater, pick_export_zip_path,
-    pick_import_backup_path, prewarm_installed_apps_async, restore_all_hidden_tray_windows,
-    restore_all_monitor_work_areas, run_watchdog_loop, set_tray_maint_interval_ms,
-    shutdown_audio_thread_locals, spawn_watchdog_for_current_process, MIN_SUPPORTED_WINDOWS_BUILD,
+    is_taskbar_hidden, is_windows_dark_theme_enabled, launch_staged_updater, open_url_in_browser,
+    pick_export_zip_path, pick_import_backup_path, prewarm_installed_apps_async,
+    restore_all_hidden_tray_windows, restore_all_monitor_work_areas, reveal_file_in_explorer,
+    run_watchdog_loop, set_tray_maint_interval_ms, shutdown_audio_thread_locals,
+    spawn_watchdog_for_current_process, MIN_SUPPORTED_WINDOWS_BUILD,
 };
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -35,7 +36,7 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0,
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0,
     WPARAM,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -77,6 +78,8 @@ enum ShellCommand {
     OpenSettings,
     OpenSettingsTab(SettingsTab),
     ExportDiagnostics,
+    ReportBug,
+    RequestFeature,
     ToggleTheme,
     ExportBackup,
     ImportBackup,
@@ -152,7 +155,15 @@ unsafe extern "system" fn win_event_callback(
     event_time: u32,
 ) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        win_event_callback_inner(hook, event, hwnd, id_object, id_child, event_thread, event_time);
+        win_event_callback_inner(
+            hook,
+            event,
+            hwnd,
+            id_object,
+            id_child,
+            event_thread,
+            event_time,
+        );
     }));
 }
 
@@ -194,10 +205,7 @@ unsafe fn win_event_callback_inner(
         }
         if matches!(
             event,
-            EVENT_OBJECT_SHOW
-                | EVENT_OBJECT_HIDE
-                | EVENT_OBJECT_CLOAKED
-                | EVENT_OBJECT_UNCLOAKED
+            EVENT_OBJECT_SHOW | EVENT_OBJECT_HIDE | EVENT_OBJECT_CLOAKED | EVENT_OBJECT_UNCLOAKED
         ) {
             let now = now_millis();
             let prev = LAST_LOC_EVENT_MS.load(Ordering::Relaxed);
@@ -342,7 +350,11 @@ fn handle_cli_args(args: &[String]) -> (bool, Option<String>) {
             new_ver,
             relaunch,
         ) {
-            log_msg(LogLevel::Error, "updater", &format!("Update failed & rolled back: {e}"));
+            log_msg(
+                LogLevel::Error,
+                "updater",
+                &format!("Update failed & rolled back: {e}"),
+            );
         }
         return (true, None);
     }
@@ -424,9 +436,12 @@ fn handle_cli_args(args: &[String]) -> (bool, Option<String>) {
             specs.memory,
             specs.graphics.join("; ")
         );
-        if let Err(e) =
-            export_diagnostics_zip(&cfg, &specs_txt, is_autostart_enabled(), Path::new(&args[2]))
-        {
+        if let Err(e) = export_diagnostics_zip(
+            &cfg,
+            &specs_txt,
+            is_autostart_enabled(),
+            Path::new(&args[2]),
+        ) {
             eprintln!("Diagnostics export failed: {e}");
         }
         return (true, None);
@@ -449,7 +464,10 @@ fn export_diagnostics_interactive(cfg: &AppConfig, owner: HWND) {
                 specs.graphics.join("; ")
             );
             match export_diagnostics_zip(&cfg_clone, &specs_txt, is_autostart_enabled(), &dest) {
-                Ok(()) => queue_bg_toast("Diagnostics ZIP exported".into()),
+                Ok(()) => {
+                    reveal_file_in_explorer(&dest);
+                    queue_bg_toast("Diagnostics ZIP exported".into());
+                }
                 Err(e) => log_msg(LogLevel::Error, "diagnostics", &e),
             }
         });
@@ -559,7 +577,7 @@ impl SessionWindowGuard {
 
 impl Drop for SessionWindowGuard {
     fn drop(&mut self) {
-        if !self.0.0.is_null() {
+        if !self.0 .0.is_null() {
             unsafe {
                 let _ = DestroyWindow(self.0);
             }
@@ -783,7 +801,12 @@ fn main() {
     let mut pending_staged_update: Option<glass_win_shell::StagedUpdate> = None;
 
     unsafe {
-        let _ = RegisterHotKey(HWND::default(), HOTKEY_SPOTLIGHT_ID, MOD_ALT, VK_SPACE.0 as u32);
+        let _ = RegisterHotKey(
+            HWND::default(),
+            HOTKEY_SPOTLIGHT_ID,
+            MOD_ALT,
+            VK_SPACE.0 as u32,
+        );
 
         let hook_fg = SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND,
@@ -973,6 +996,10 @@ fn main() {
                                 SpotlightOutcome::ExportDiagnostics => {
                                     push_cmd(ShellCommand::ExportDiagnostics)
                                 }
+                                SpotlightOutcome::ReportBug => push_cmd(ShellCommand::ReportBug),
+                                SpotlightOutcome::RequestFeature => {
+                                    push_cmd(ShellCommand::RequestFeature)
+                                }
                                 SpotlightOutcome::ToggleTheme => {
                                     push_cmd(ShellCommand::ToggleTheme)
                                 }
@@ -1053,6 +1080,18 @@ fn main() {
                     }
                     ShellCommand::ExportDiagnostics => {
                         export_diagnostics_interactive(&config, dock.hwnd);
+                    }
+                    ShellCommand::ReportBug => {
+                        let storage_mode = paths::current_paths().mode_label().to_string();
+                        std::thread::spawn(move || {
+                            let specs = get_system_specs();
+                            let os_summary = format!("{} {}", specs.os_name, specs.os_build);
+                            let url = build_bug_report_url(os_summary.trim(), &storage_mode);
+                            open_url_in_browser(&url);
+                        });
+                    }
+                    ShellCommand::RequestFeature => {
+                        open_url_in_browser(GITHUB_FEATURE_REQUEST_URL);
                     }
                     ShellCommand::ToggleTheme => {
                         let next_dark = !config.theme.dark_mode;
@@ -1160,7 +1199,8 @@ fn main() {
                             is_os_reduced_motion_enabled(),
                         );
                         let os_dark = is_windows_dark_theme_enabled();
-                        if let Some((updated, _diff)) = compute_live_theme_update(&config, os_dark) {
+                        if let Some((updated, _diff)) = compute_live_theme_update(&config, os_dark)
+                        {
                             push_cmd(ShellCommand::ApplyConfig(updated));
                         }
                     }
@@ -1293,7 +1333,11 @@ fn main() {
 
     if let Some(staged) = pending_staged_update {
         if let Err(e) = launch_staged_updater(&staged) {
-            log_msg(LogLevel::Error, "updater", &format!("Failed to launch updater: {e}"));
+            log_msg(
+                LogLevel::Error,
+                "updater",
+                &format!("Failed to launch updater: {e}"),
+            );
         }
         return;
     }
@@ -1314,16 +1358,23 @@ mod tests {
     use glass_core::ThemeMode;
 
     #[test]
-    fn compute_live_theme_update_produces_non_empty_diff_for_system_mode_without_mutating_current() {
+    fn compute_live_theme_update_produces_non_empty_diff_for_system_mode_without_mutating_current()
+    {
         let mut current = AppConfig::default();
         current.theme.mode = Some(ThemeMode::System);
         current.theme.dark_mode = true;
 
         let (updated, diff) = compute_live_theme_update(&current, false)
             .expect("System theme should react when OS switches to Light");
-        assert!(current.theme.dark_mode, "current config must remain untouched");
+        assert!(
+            current.theme.dark_mode,
+            "current config must remain untouched"
+        );
         assert!(!updated.theme.dark_mode);
-        assert!(diff.theme, "ConfigChangeSet.theme must be true so Dock & TopBar repaint");
+        assert!(
+            diff.theme,
+            "ConfigChangeSet.theme must be true so Dock & TopBar repaint"
+        );
         assert!(diff.any());
 
         // No-op when OS theme already matches

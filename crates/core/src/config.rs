@@ -1,7 +1,5 @@
 use crate::meta::{DEFAULT_REPO_NAME, DEFAULT_REPO_OWNER};
-use crate::paths::{
-    self, expand_portable_path, normalize_portable_path,
-};
+use crate::paths::{self, expand_portable_path, normalize_portable_path};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -1145,7 +1143,8 @@ impl AppConfig {
     }
 
     pub fn validate_and_clamp(&mut self) {
-        self.dock.icon_size = clamp_finite_f32(self.dock.icon_size, 28.0, 96.0, default_icon_size());
+        self.dock.icon_size =
+            clamp_finite_f32(self.dock.icon_size, 28.0, 96.0, default_icon_size());
         self.dock.max_icon_size = clamp_finite_f32(
             self.dock.max_icon_size,
             self.dock.icon_size,
@@ -1317,7 +1316,11 @@ impl AppConfig {
 
         let mut deprecated_keys = Vec::new();
         if let Some(dock) = raw_val.get("dock").and_then(|v| v.as_table()) {
-            for k in ["genie_animation", "minimize_animation_style", "minimize_animation_ms"] {
+            for k in [
+                "genie_animation",
+                "minimize_animation_style",
+                "minimize_animation_ms",
+            ] {
                 if dock.contains_key(k) {
                     deprecated_keys.push(format!("dock.{k}"));
                 }
@@ -1464,7 +1467,9 @@ clock_centered = true
         let mig = migration.expect("migration report expected");
         assert_eq!(mig.from_version, 1);
         assert_eq!(mig.to_version, CONFIG_SCHEMA_VERSION);
-        assert!(mig.deprecated_keys.contains(&"dock.genie_animation".to_string()));
+        assert!(mig
+            .deprecated_keys
+            .contains(&"dock.genie_animation".to_string()));
         assert_eq!(parsed.dock.icon_size, 48.0);
         assert!(parsed.dock.auto_hide);
         assert!(parsed.dock.always_show_on_desktop);
@@ -1489,7 +1494,10 @@ clock_centered = true
         assert!(!PerformanceProfile::LowResource.effective_blur(true, false));
         assert!(PerformanceProfile::Balanced.effective_blur(true, false));
         assert!(!PerformanceProfile::HighQuality.effective_blur(true, true));
-        assert!(PerformanceProfile::LowResource.telemetry_interval_ms() > PerformanceProfile::HighQuality.telemetry_interval_ms());
+        assert!(
+            PerformanceProfile::LowResource.telemetry_interval_ms()
+                > PerformanceProfile::HighQuality.telemetry_interval_ms()
+        );
         assert!(!PerformanceProfile::LowResource.allow_live_previews(true));
         assert!(PerformanceProfile::Balanced.allow_live_previews(true));
     }
@@ -1635,9 +1643,15 @@ intensity = nan
         assert_eq!(cfg.theme.border_opacity, default_border_opacity());
         assert_eq!(cfg.theme.text_scale, default_text_scale());
         let def_acc = default_accent_color();
-        assert_eq!(cfg.theme.accent_color, [def_acc[0], def_acc[1], def_acc[2], 0.5]);
+        assert_eq!(
+            cfg.theme.accent_color,
+            [def_acc[0], def_acc[1], def_acc[2], 0.5]
+        );
         assert_eq!(cfg.animations.intensity, default_anim_intensity());
-        assert_eq!(cfg.animations.effective_intensity(), default_anim_intensity());
+        assert_eq!(
+            cfg.animations.effective_intensity(),
+            default_anim_intensity()
+        );
     }
 
     #[test]
@@ -1648,15 +1662,39 @@ intensity = nan
         assert_eq!(cfg.topbar.monitor_mode, TopBarMonitorMode::Primary);
         assert_eq!(cfg.topbar.monitor_index, 0);
 
-        assert_eq!(resolve_dock_monitor_index(DockMonitorMode::Primary, 2, 3), 0);
-        assert_eq!(resolve_dock_monitor_index(DockMonitorMode::Specific, 2, 3), 2);
-        assert_eq!(resolve_dock_monitor_index(DockMonitorMode::Specific, 5, 2), 0);
-        assert_eq!(resolve_dock_monitor_index(DockMonitorMode::Specific, 1, 0), 0);
+        assert_eq!(
+            resolve_dock_monitor_index(DockMonitorMode::Primary, 2, 3),
+            0
+        );
+        assert_eq!(
+            resolve_dock_monitor_index(DockMonitorMode::Specific, 2, 3),
+            2
+        );
+        assert_eq!(
+            resolve_dock_monitor_index(DockMonitorMode::Specific, 5, 2),
+            0
+        );
+        assert_eq!(
+            resolve_dock_monitor_index(DockMonitorMode::Specific, 1, 0),
+            0
+        );
 
-        assert_eq!(resolve_topbar_primary_index(TopBarMonitorMode::Primary, 2, 3), 0);
-        assert_eq!(resolve_topbar_primary_index(TopBarMonitorMode::All, 2, 3), 0);
-        assert_eq!(resolve_topbar_primary_index(TopBarMonitorMode::Specific, 1, 3), 1);
-        assert_eq!(resolve_topbar_primary_index(TopBarMonitorMode::Specific, 4, 2), 0);
+        assert_eq!(
+            resolve_topbar_primary_index(TopBarMonitorMode::Primary, 2, 3),
+            0
+        );
+        assert_eq!(
+            resolve_topbar_primary_index(TopBarMonitorMode::All, 2, 3),
+            0
+        );
+        assert_eq!(
+            resolve_topbar_primary_index(TopBarMonitorMode::Specific, 1, 3),
+            1
+        );
+        assert_eq!(
+            resolve_topbar_primary_index(TopBarMonitorMode::Specific, 4, 2),
+            0
+        );
 
         assert!(!topbar_uses_secondary_monitors(TopBarMonitorMode::Primary));
         assert!(!topbar_uses_secondary_monitors(TopBarMonitorMode::Specific));

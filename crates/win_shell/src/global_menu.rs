@@ -5,14 +5,11 @@ use std::thread;
 use windows::core::{Interface, VARIANT};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-use windows::Win32::System::Threading::{
-    AttachThreadInput, GetCurrentThreadId,
-};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
-    TreeScope_Children, TreeScope_Subtree, UIA_ControlTypePropertyId,
-    UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_MenuBarControlTypeId,
-    UIA_MenuItemControlTypeId,
+    TreeScope_Children, TreeScope_Subtree, UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId,
+    UIA_InvokePatternId, UIA_MenuBarControlTypeId, UIA_MenuItemControlTypeId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsWindow, PostMessageW,
@@ -118,7 +115,7 @@ fn find_app_menu_bar_items(
         let cond_mb = uia
             .CreatePropertyCondition(
                 UIA_ControlTypePropertyId,
-                &VARIANT::from(UIA_MenuBarControlTypeId.0 as i32),
+                &VARIANT::from(UIA_MenuBarControlTypeId.0),
             )
             .ok()?;
 
@@ -128,7 +125,7 @@ fn find_app_menu_bar_items(
         let cond_item = uia
             .CreatePropertyCondition(
                 UIA_ControlTypePropertyId,
-                &VARIANT::from(UIA_MenuItemControlTypeId.0 as i32),
+                &VARIANT::from(UIA_MenuItemControlTypeId.0),
             )
             .ok()?;
 
@@ -136,10 +133,7 @@ fn find_app_menu_bar_items(
             let Ok(bar) = bars.GetElement(i) else {
                 continue;
             };
-            let name = bar
-                .CurrentName()
-                .map(|b| b.to_string())
-                .unwrap_or_default();
+            let name = bar.CurrentName().map(|b| b.to_string()).unwrap_or_default();
             // Skip Win32 window System menu bar (top-left icon menu)
             if name.eq_ignore_ascii_case("System") {
                 continue;

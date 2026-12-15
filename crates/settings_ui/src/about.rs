@@ -1,10 +1,15 @@
-use glass_core::{ThemeConfig, UiLang};
+use glass_core::diagnostics::export_diagnostics_zip;
+use glass_core::meta::{build_bug_report_url, GITHUB_DISCUSSIONS_URL, GITHUB_FEATURE_REQUEST_URL};
+use glass_core::{paths, AppConfig, ThemeConfig, UiLang};
 use glass_gfx::{
     clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, draw_vec_desktop, draw_vec_laptop,
     force_foreground_window, monitor_from_cursor, ActiveModalGuard, DesignTokens, FontWeight,
     GfxSurface, GlassBackdropWindow, PopupAlignX, PopupAlignY, TextAlign,
 };
-use glass_win_shell::{copy_text_to_clipboard, get_system_specs, SystemSpecs, WinXAction};
+use glass_win_shell::{
+    copy_text_to_clipboard, get_system_specs, is_autostart_enabled, open_url_in_browser,
+    pick_export_zip_path, reveal_file_in_explorer, SystemSpecs, WinXAction,
+};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::Instant;
@@ -12,8 +17,7 @@ use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
-    D2D1_ROUNDED_RECT,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{IDWriteTextFormat, DWRITE_TEXT_METRICS};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -64,9 +68,17 @@ struct AboutState {
     close_center: (f32, f32),
     copy_rect: D2D_RECT_F,
     btn_rect: D2D_RECT_F,
+    bug_rect: D2D_RECT_F,
+    diag_rect: D2D_RECT_F,
+    feat_rect: D2D_RECT_F,
+    disc_rect: D2D_RECT_F,
     hover_close: bool,
     hover_copy: bool,
     hover_btn: bool,
+    hover_bug: bool,
+    hover_diag: bool,
+    hover_feat: bool,
+    hover_disc: bool,
     copied_at: Option<Instant>,
     closed: bool,
 }
@@ -156,9 +168,10 @@ fn measure_wrapped_text_height(
     }
     let wide: Vec<u16> = text.encode_utf16().collect();
     unsafe {
-        if let Ok(layout) = surface
-            .dwrite_factory
-            .CreateTextLayout(&wide, font, max_w.max(40.0), 300.0)
+        if let Ok(layout) =
+            surface
+                .dwrite_factory
+                .CreateTextLayout(&wide, font, max_w.max(40.0), 300.0)
         {
             let mut metrics = DWRITE_TEXT_METRICS::default();
             if layout.GetMetrics(&mut metrics).is_ok() {
@@ -245,34 +258,50 @@ impl AboutState {
             bottom: card_top + inner_h,
         };
 
-        let btn_top = self.card_rect.bottom + 16.0;
-        let btn_w = 132.0_f32;
-        let btn_h = 30.0_f32;
-        let btn_gap = 10.0_f32;
-        let pair_w = btn_w * 2.0 + btn_gap;
+        let btn_top = self.card_rect.bottom + 14.0;
+        let btn_w = 192.0_f32;
+        let btn_h = 28.0_f32;
+        let btn_gap_x = 10.0_f32;
+        let btn_gap_y = 8.0_f32;
+        let pair_w = btn_w * 2.0 + btn_gap_x;
         let pair_left = (self.w - pair_w) * 0.5;
-        let left_btn = D2D_RECT_F {
-            left: pair_left,
-            top: btn_top,
-            right: pair_left + btn_w,
-            bottom: btn_top + btn_h,
+        let mk_pair = |top: f32| {
+            let l = D2D_RECT_F {
+                left: pair_left,
+                top,
+                right: pair_left + btn_w,
+                bottom: top + btn_h,
+            };
+            let r = D2D_RECT_F {
+                left: pair_left + btn_w + btn_gap_x,
+                top,
+                right: pair_left + pair_w,
+                bottom: top + btn_h,
+            };
+            if rtl {
+                (r, l)
+            } else {
+                (l, r)
+            }
         };
-        let right_btn = D2D_RECT_F {
-            left: pair_left + btn_w + btn_gap,
-            top: btn_top,
-            right: pair_left + pair_w,
-            bottom: btn_top + btn_h,
-        };
-        if rtl {
-            self.close_center = (self.w - 19.0, 19.0);
-            self.btn_rect = left_btn;
-            self.copy_rect = right_btn;
+        let (copy_r, more_r) = mk_pair(btn_top);
+        let row2_top = btn_top + btn_h + btn_gap_y;
+        let (bug_r, diag_r) = mk_pair(row2_top);
+        let row3_top = row2_top + btn_h + btn_gap_y;
+        let (feat_r, disc_r) = mk_pair(row3_top);
+
+        self.close_center = if rtl {
+            (self.w - 19.0, 19.0)
         } else {
-            self.close_center = (19.0, 19.0);
-            self.copy_rect = left_btn;
-            self.btn_rect = right_btn;
-        }
-        self.h = (btn_top + btn_h + 38.0).ceil();
+            (19.0, 19.0)
+        };
+        self.copy_rect = copy_r;
+        self.btn_rect = more_r;
+        self.bug_rect = bug_r;
+        self.diag_rect = diag_r;
+        self.feat_rect = feat_r;
+        self.disc_rect = disc_r;
+        self.h = (row3_top + btn_h + 36.0).ceil();
     }
 
     fn render(&self) {
@@ -354,12 +383,26 @@ impl AboutState {
                     b: 0.04,
                     a: 0.88,
                 }),
-                self.surface.create_font_ex(18.5 * ts, FontWeight::Bold, TextAlign::Center, rtl),
-                self.surface.create_font_ex(12.2 * ts, FontWeight::Regular, TextAlign::Center, rtl),
-                self.surface.create_font_ex(11.8 * ts, FontWeight::SemiBold, TextAlign::Leading, rtl),
-                self.surface.create_font_ex(12.2 * ts, FontWeight::Medium, TextAlign::Leading, rtl),
-                self.surface.create_font_ex(11.0 * ts, FontWeight::Regular, TextAlign::Leading, rtl),
-                self.surface.create_font_ex(12.2 * ts, FontWeight::Medium, TextAlign::Center, rtl),
+                self.surface
+                    .create_font_ex(18.5 * ts, FontWeight::Bold, TextAlign::Center, rtl),
+                self.surface
+                    .create_font_ex(12.2 * ts, FontWeight::Regular, TextAlign::Center, rtl),
+                self.surface.create_font_ex(
+                    11.8 * ts,
+                    FontWeight::SemiBold,
+                    TextAlign::Leading,
+                    rtl,
+                ),
+                self.surface
+                    .create_font_ex(12.2 * ts, FontWeight::Medium, TextAlign::Leading, rtl),
+                self.surface.create_font_ex(
+                    11.0 * ts,
+                    FontWeight::Regular,
+                    TextAlign::Leading,
+                    rtl,
+                ),
+                self.surface
+                    .create_font_ex(12.2 * ts, FontWeight::Medium, TextAlign::Center, rtl),
             ) {
                 let outer = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
@@ -389,15 +432,27 @@ impl AboutState {
                     let cy = self.close_center.1;
                     let dlt = 2.6;
                     ctx.DrawLine(
-                        D2D_POINT_2F { x: cx - dlt, y: cy - dlt },
-                        D2D_POINT_2F { x: cx + dlt, y: cy + dlt },
+                        D2D_POINT_2F {
+                            x: cx - dlt,
+                            y: cy - dlt,
+                        },
+                        D2D_POINT_2F {
+                            x: cx + dlt,
+                            y: cy + dlt,
+                        },
                         &x_mark_b,
                         1.2,
                         None,
                     );
                     ctx.DrawLine(
-                        D2D_POINT_2F { x: cx + dlt, y: cy - dlt },
-                        D2D_POINT_2F { x: cx - dlt, y: cy + dlt },
+                        D2D_POINT_2F {
+                            x: cx + dlt,
+                            y: cy - dlt,
+                        },
+                        D2D_POINT_2F {
+                            x: cx - dlt,
+                            y: cy + dlt,
+                        },
                         &x_mark_b,
                         1.2,
                         None,
@@ -472,8 +527,14 @@ impl AboutState {
                     if r_idx > 0 {
                         let sep_y = row_y - row_pad_y;
                         ctx.DrawLine(
-                            D2D_POINT_2F { x: self.card_rect.left + 12.0, y: sep_y },
-                            D2D_POINT_2F { x: self.card_rect.right - 12.0, y: sep_y },
+                            D2D_POINT_2F {
+                                x: self.card_rect.left + 12.0,
+                                y: sep_y,
+                            },
+                            D2D_POINT_2F {
+                                x: self.card_rect.right - 12.0,
+                                y: sep_y,
+                            },
                             &sep_b,
                             0.75,
                             None,
@@ -520,14 +581,6 @@ impl AboutState {
                     row_y += row.total_h + row_pad_y * 2.0;
                 }
 
-                // "Copy Specs" button
-                let copy_rr = D2D1_ROUNDED_RECT {
-                    rect: self.copy_rect,
-                    radiusX: tokens.radius_button,
-                    radiusY: tokens.radius_button,
-                };
-                ctx.FillRoundedRectangle(&copy_rr, &copy_b);
-                ctx.DrawRoundedRectangle(&copy_rr, &border_b, 0.75, None);
                 let copied_recent = self
                     .copied_at
                     .map(|t| t.elapsed().as_secs_f32() < 2.0)
@@ -537,44 +590,62 @@ impl AboutState {
                 } else {
                     self.lang.t("about.copy_specs")
                 };
-                let copy_w: Vec<u16> = copy_txt.encode_utf16().collect();
-                ctx.DrawText(
-                    &copy_w,
-                    &btn_font,
-                    &D2D_RECT_F {
-                        left: self.copy_rect.left,
-                        top: self.copy_rect.top + 5.0,
-                        right: self.copy_rect.right,
-                        bottom: self.copy_rect.bottom - 3.0,
-                    },
-                    &val_b,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-                );
 
-                // "More info..." pill button
-                let btn_rr = D2D1_ROUNDED_RECT {
-                    rect: self.btn_rect,
-                    radiusX: tokens.radius_button,
-                    radiusY: tokens.radius_button,
-                };
-                ctx.FillRoundedRectangle(&btn_rr, &btn_b);
-                ctx.DrawRoundedRectangle(&btn_rr, &border_b, 0.75, None);
-                let btn_text = self.lang.t("about.more_info");
-                let btn_w_txt: Vec<u16> = btn_text.encode_utf16().collect();
-                ctx.DrawText(
-                    &btn_w_txt,
-                    &btn_font,
-                    &D2D_RECT_F {
-                        left: self.btn_rect.left,
-                        top: self.btn_rect.top + 5.0,
-                        right: self.btn_rect.right,
-                        bottom: self.btn_rect.bottom - 3.0,
-                    },
-                    &val_b,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-                );
+                let pill_buttons = [
+                    (self.copy_rect, copy_txt, self.hover_copy),
+                    (
+                        self.btn_rect,
+                        self.lang.t("about.more_info"),
+                        self.hover_btn,
+                    ),
+                    (self.bug_rect, self.lang.t("upd.report_bug"), self.hover_bug),
+                    (
+                        self.diag_rect,
+                        self.lang.t("spot.cmd_diagnostics"),
+                        self.hover_diag,
+                    ),
+                    (
+                        self.feat_rect,
+                        self.lang.t("upd.request_feature"),
+                        self.hover_feat,
+                    ),
+                    (
+                        self.disc_rect,
+                        self.lang.t("upd.discussions"),
+                        self.hover_disc,
+                    ),
+                ];
+                let _ = (&btn_b, &copy_b);
+                for (rect, text, hovered) in pill_buttons {
+                    let fill_col = if hovered {
+                        tokens.surface_hover
+                    } else {
+                        tokens.surface_idle
+                    };
+                    if let Ok(fill_b) = self.surface.get_or_create_brush(fill_col) {
+                        let rr = D2D1_ROUNDED_RECT {
+                            rect,
+                            radiusX: tokens.radius_button,
+                            radiusY: tokens.radius_button,
+                        };
+                        ctx.FillRoundedRectangle(&rr, &fill_b);
+                        ctx.DrawRoundedRectangle(&rr, &border_b, 0.75, None);
+                    }
+                    let tw: Vec<u16> = text.encode_utf16().collect();
+                    ctx.DrawText(
+                        &tw,
+                        &btn_font,
+                        &D2D_RECT_F {
+                            left: rect.left + 6.0,
+                            top: rect.top + 4.5,
+                            right: rect.right - 6.0,
+                            bottom: rect.bottom - 2.5,
+                        },
+                        &val_b,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
 
                 let ver_badge = format!("{} v{}", glass_core::APP_NAME, glass_core::APP_VERSION);
                 let vb_w: Vec<u16> = ver_badge.encode_utf16().collect();
@@ -583,7 +654,7 @@ impl AboutState {
                     &sub_center_font,
                     &D2D_RECT_F {
                         left: 16.0,
-                        top: self.btn_rect.bottom + 8.0,
+                        top: self.disc_rect.bottom + 8.0,
                         right: w - 16.0,
                         bottom: self.h - 6.0,
                     },
@@ -609,12 +680,7 @@ unsafe extern "system" fn about_wnd_proc(
     .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
-unsafe fn about_wnd_proc_inner(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+unsafe fn about_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_MOUSEMOVE => {
             ABOUT_ST.with(|cell| {
@@ -636,13 +702,25 @@ unsafe fn about_wnd_proc_inner(
                             dist_sq(x, y, st.close_center.0, st.close_center.1) <= 10.0 * 10.0;
                         let next_copy = rect_hit(st.copy_rect, x, y);
                         let next_btn = rect_hit(st.btn_rect, x, y);
+                        let next_bug = rect_hit(st.bug_rect, x, y);
+                        let next_diag = rect_hit(st.diag_rect, x, y);
+                        let next_feat = rect_hit(st.feat_rect, x, y);
+                        let next_disc = rect_hit(st.disc_rect, x, y);
                         if next_close != st.hover_close
                             || next_copy != st.hover_copy
                             || next_btn != st.hover_btn
+                            || next_bug != st.hover_bug
+                            || next_diag != st.hover_diag
+                            || next_feat != st.hover_feat
+                            || next_disc != st.hover_disc
                         {
                             st.hover_close = next_close;
                             st.hover_copy = next_copy;
                             st.hover_btn = next_btn;
+                            st.hover_bug = next_bug;
+                            st.hover_diag = next_diag;
+                            st.hover_feat = next_feat;
+                            st.hover_disc = next_disc;
                             st.render();
                         }
                     }
@@ -655,10 +733,21 @@ unsafe fn about_wnd_proc_inner(
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         st.tracking_mouse = false;
-                        if st.hover_close || st.hover_copy || st.hover_btn {
+                        if st.hover_close
+                            || st.hover_copy
+                            || st.hover_btn
+                            || st.hover_bug
+                            || st.hover_diag
+                            || st.hover_feat
+                            || st.hover_disc
+                        {
                             st.hover_close = false;
                             st.hover_copy = false;
                             st.hover_btn = false;
+                            st.hover_bug = false;
+                            st.hover_diag = false;
+                            st.hover_feat = false;
+                            st.hover_disc = false;
                             st.render();
                         }
                     }
@@ -707,7 +796,9 @@ unsafe fn about_wnd_proc_inner(
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
-            let mut action = 0u8; // 1 = close, 2 = more info, 3 = drag window, 4 = copy
+            // 1 = close, 2 = more info, 3 = drag window, 4 = copy, 5 = bug, 6 = diag, 7 = feat, 8 = discussions
+            let mut action = 0u8;
+            let mut specs_snapshot: Option<SystemSpecs> = None;
             ABOUT_ST.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
@@ -725,6 +816,16 @@ unsafe fn about_wnd_proc_inner(
                         } else if rect_hit(st.btn_rect, x, y) {
                             st.closed = true;
                             action = 2;
+                        } else if rect_hit(st.bug_rect, x, y) {
+                            specs_snapshot = Some(st.specs.clone());
+                            action = 5;
+                        } else if rect_hit(st.diag_rect, x, y) {
+                            specs_snapshot = Some(st.specs.clone());
+                            action = 6;
+                        } else if rect_hit(st.feat_rect, x, y) {
+                            action = 7;
+                        } else if rect_hit(st.disc_rect, x, y) {
+                            action = 8;
                         } else {
                             action = 3;
                         }
@@ -743,6 +844,42 @@ unsafe fn about_wnd_proc_inner(
                         WPARAM(HTCAPTION as usize),
                         LPARAM(0),
                     );
+                }
+                5 => {
+                    let os_summary = specs_snapshot
+                        .as_ref()
+                        .map(|s| format!("{} {}", s.os_name, s.os_build))
+                        .unwrap_or_default();
+                    let url = build_bug_report_url(
+                        os_summary.trim(),
+                        paths::current_paths().mode_label(),
+                    );
+                    open_url_in_browser(&url);
+                }
+                6 => {
+                    if let Some(dest) = pick_export_zip_path(hwnd, "GlassShell-diagnostics.zip") {
+                        let specs = specs_snapshot.unwrap_or_else(get_system_specs);
+                        let specs_txt = format!(
+                            "OS: {} {}\nCPU: {}\nRAM: {}\nGPU: {}\n",
+                            specs.os_name,
+                            specs.os_build,
+                            specs.processor,
+                            specs.memory,
+                            specs.graphics.join("; ")
+                        );
+                        let cfg = AppConfig::load_or_create();
+                        if export_diagnostics_zip(&cfg, &specs_txt, is_autostart_enabled(), &dest)
+                            .is_ok()
+                        {
+                            reveal_file_in_explorer(&dest);
+                        }
+                    }
+                }
+                7 => {
+                    open_url_in_browser(GITHUB_FEATURE_REQUEST_URL);
+                }
+                8 => {
+                    open_url_in_browser(GITHUB_DISCUSSIONS_URL);
                 }
                 _ => {}
             }
@@ -832,8 +969,11 @@ pub fn show_about_window_themed(theme: &ThemeConfig, lang: UiLang) {
         };
         ABOUT_REG.with(|reg| {
             if !*reg.borrow() {
-                let app_icon = LoadIconW(hinstance, windows::core::PCWSTR(1 as *const u16))
-                    .unwrap_or_default();
+                let app_icon = LoadIconW(
+                    hinstance,
+                    windows::core::PCWSTR(std::ptr::dangling::<u16>()),
+                )
+                .unwrap_or_default();
                 let wc = WNDCLASSEXW {
                     cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                     lpfnWndProc: Some(about_wnd_proc),
@@ -895,9 +1035,17 @@ pub fn show_about_window_themed(theme: &ThemeConfig, lang: UiLang) {
             close_center: (19.0, 19.0),
             copy_rect: D2D_RECT_F::default(),
             btn_rect: D2D_RECT_F::default(),
+            bug_rect: D2D_RECT_F::default(),
+            diag_rect: D2D_RECT_F::default(),
+            feat_rect: D2D_RECT_F::default(),
+            disc_rect: D2D_RECT_F::default(),
             hover_close: false,
             hover_copy: false,
             hover_btn: false,
+            hover_bug: false,
+            hover_diag: false,
+            hover_feat: false,
+            hover_disc: false,
             copied_at: None,
             closed: false,
         };

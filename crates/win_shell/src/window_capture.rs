@@ -112,7 +112,7 @@ pub fn capture_window_snapshot(
 
                         if ok {
                             let mut any_non_black = false;
-                            for px in bgra.chunks_exact_mut(4) {
+                            for px in bgra.as_chunks_mut::<4>().0 {
                                 if px[0] != 0 || px[1] != 0 || px[2] != 0 {
                                     any_non_black = true;
                                 }
@@ -235,7 +235,7 @@ pub fn capture_window_snapshot(
 
         // Force opaque alpha for captured window contents (PrintWindow leaves alpha 0 on GDI windows)
         let mut any_non_black = false;
-        for px in bgra.chunks_exact_mut(4) {
+        for px in bgra.as_chunks_mut::<4>().0 {
             if px[0] != 0 || px[1] != 0 || px[2] != 0 {
                 any_non_black = true;
             }

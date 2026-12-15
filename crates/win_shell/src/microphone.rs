@@ -28,12 +28,10 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 const CONSENT_MIC_KEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
-const CONSENT_MIC_NONPACKAGED_KEY: &str =
-    r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged";
+const CONSENT_MIC_NONPACKAGED_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged";
 const CONSENT_CAM_KEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam";
-const CONSENT_CAM_NONPACKAGED_KEY: &str =
-    r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam\NonPackaged";
+const CONSENT_CAM_NONPACKAGED_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam\NonPackaged";
 
 /// Returns `true` when any packaged or desktop app currently holds an active webcam ConsentStore session.
 pub fn is_camera_in_use() -> bool {
@@ -98,7 +96,8 @@ pub fn now_windows_filetime() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    secs.saturating_add(EPOCH_DIFF_SECS).saturating_mul(10_000_000)
+    secs.saturating_add(EPOCH_DIFF_SECS)
+        .saturating_mul(10_000_000)
 }
 
 /// Evaluates whether a `ConsentStore\microphone` entry represents active usage without trusting stale crashes.
@@ -474,7 +473,11 @@ unsafe impl Sync for OwnedEventHandle {}
 impl OwnedEventHandle {
     fn create(manual_reset: bool) -> Option<Self> {
         // SAFETY: Creating an unnamed Win32 event with default security attributes.
-        unsafe { CreateEventW(None, manual_reset, false, PCWSTR::null()).ok().map(Self) }
+        unsafe {
+            CreateEventW(None, manual_reset, false, PCWSTR::null())
+                .ok()
+                .map(Self)
+        }
     }
 
     fn signal(&self) {
@@ -625,10 +628,7 @@ impl MicrophoneActivityService {
     }
 
     pub fn current(&self) -> MicrophoneUsageState {
-        self.current
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default()
+        self.current.lock().map(|g| g.clone()).unwrap_or_default()
     }
 }
 
@@ -667,7 +667,11 @@ mod tests {
     fn active_record_filter_rejects_stopped_zero_and_stale_crash_records() {
         let now = 200_000_000_000_000u64;
         assert!(is_recent_active_record(now - 5_000_000, 0, now));
-        assert!(!is_recent_active_record(now - 5_000_000, now - 1_000_000, now));
+        assert!(!is_recent_active_record(
+            now - 5_000_000,
+            now - 1_000_000,
+            now
+        ));
         assert!(!is_recent_active_record(0, 0, now));
         assert!(!is_recent_active_record(
             now - MAX_ACTIVE_RECORD_AGE_100NS - 10,
@@ -686,7 +690,12 @@ mod tests {
             },
             now - 10_000_000,
         )];
-        let merged = merge_mic_sources(reg, vec!["Discord".to_string(), "OBS".to_string()], false, now);
+        let merged = merge_mic_sources(
+            reg,
+            vec!["Discord".to_string(), "OBS".to_string()],
+            false,
+            now,
+        );
         assert!(merged.active);
         assert_eq!(merged.apps.len(), 2);
         assert!(!merged.unknown_active);

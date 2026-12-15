@@ -2,7 +2,9 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use windows::core::{Interface, PCWSTR};
-use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ};
+use windows::Win32::System::Com::{
+    CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ,
+};
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 
 #[derive(Debug, Clone, PartialEq, Eq)]

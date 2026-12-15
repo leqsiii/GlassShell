@@ -211,7 +211,7 @@ fn render_icon_dib(size: u32) -> Vec<u8> {
         }
     }
 
-    let and_stride = ((w + 31) / 32) * 4;
+    let and_stride = w.div_ceil(32) * 4;
     let pixel_bytes = w * h * 4;
     let mask_bytes = and_stride * h;
     let mut dib = Vec::with_capacity(40 + pixel_bytes + mask_bytes);
@@ -287,7 +287,11 @@ fn push_dir_header(buf: &mut Vec<u8>, id_entries: u16) {
 
 fn push_dir_entry(buf: &mut Vec<u8>, id: u32, offset: u32, is_subdir: bool) {
     buf.extend_from_slice(&id.to_le_bytes());
-    let val = if is_subdir { offset | 0x8000_0000 } else { offset };
+    let val = if is_subdir {
+        offset | 0x8000_0000
+    } else {
+        offset
+    };
     buf.extend_from_slice(&val.to_le_bytes());
 }
 
@@ -348,7 +352,12 @@ fn build_coff_rsrc_obj(dibs: &[(u32, Vec<u8>)], target_arch: &str) -> Vec<u8> {
     debug_assert_eq!(rsrc.len() as u32, off_l2_icons);
     push_dir_header(&mut rsrc, n as u16);
     for i in 0..n {
-        push_dir_entry(&mut rsrc, (i + 1) as u32, off_l3_base + (i as u32) * l3_dir_sz, true);
+        push_dir_entry(
+            &mut rsrc,
+            (i + 1) as u32,
+            off_l3_base + (i as u32) * l3_dir_sz,
+            true,
+        );
     }
 
     // Level 2: RT_GROUP_ICON entry (ID 1)
@@ -360,7 +369,12 @@ fn build_coff_rsrc_obj(dibs: &[(u32, Vec<u8>)], target_arch: &str) -> Vec<u8> {
     debug_assert_eq!(rsrc.len() as u32, off_l3_base);
     for i in 0..=n {
         push_dir_header(&mut rsrc, 1);
-        push_dir_entry(&mut rsrc, 0x0409, off_data_entries + (i as u32) * data_entry_sz, false);
+        push_dir_entry(
+            &mut rsrc,
+            0x0409,
+            off_data_entries + (i as u32) * data_entry_sz,
+            false,
+        );
     }
 
     // IMAGE_RESOURCE_DATA_ENTRY table (each OffsetToData needs an ADDR32NB relocation to `.rsrc`)

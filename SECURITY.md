@@ -4,13 +4,13 @@
 
 If you discover a security vulnerability in GlassShell, please **do not** open a public GitHub issue with exploit details.
 
-Instead, report it privately via GitHub Security Advisories on `https://github.com/leqsiii/GlassShell/security/advisories/new` (or contact the repository maintainer `@leqsiii`).
+Instead, report it privately via GitHub Security Advisories at `https://github.com/leqsiii/GlassShell/security/advisories/new` (or contact the repository maintainer `@leqsiii`).
 
 ## Security Design Principles
 
-- **HTTPS-only Updates**: The in-app updater uses Windows `WinHTTP` with `WINHTTP_FLAG_SECURE` and restricts official downloads to `api.github.com`, `github.com`, `objects.githubusercontent.com`, and `release-assets.githubusercontent.com`.
-- **Integrity Verification**: Downloaded portable release ZIPs are checked against file size and `SHA256SUMS.txt` using Windows `BCrypt` SHA-256 before extraction.
-- **Unsigned Binary Transparency**: Current official portable releases are **unsigned** (no Authenticode code-signing certificate). Note that while SHA-256 protects against corrupted or truncated transfers, an unsigned checksum hosted alongside the release does not independently establish publisher identity until Authenticode signing is configured.
-- **Archive Safety**: Internal ZIP backup reader rejects path traversal (`..`, drive letters, rooted paths) and verifies CRC-32 on every entry.
-- **Diagnostic Privacy**: Logs and exported diagnostic ZIPs automatically redact Windows user profile names (`C:\Users\<USER>\`) and common token prefixes.
-- **Zero Telemetry**: GlassShell collects no analytics, crash uploads, or background tracking.
+- **HTTPS-Only Updates & Host Allowlist**: The in-app updater uses Windows `WinHTTP` with `WINHTTP_FLAG_SECURE` and restricts official release metadata and asset downloads to `api.github.com`, `github.com`, `objects.githubusercontent.com`, and `release-assets.githubusercontent.com` (re-validating hosts across redirects).
+- **Cryptographic Release Verification (`SHA-256` + `ECDSA P-256`)**: Official releases include `SHA256SUMS.txt`, `release-manifest.toml`, and a detached **ECDSA P-256** signature (`release-manifest.sig`). GlassShell embeds the official release signing public key (`RELEASE_SIGNING_PUBLIC_KEY_B64`) and verifies both the archive `SHA-256` digest and the manifest's `ECDSA P-256` signature via native Windows CNG (`BCrypt`) before extracting or staging any update.
+- **Unsigned Binary (Authenticode) Transparency**: Official `v1.0.0` `glass_shell.exe` binaries are currently **not** signed with a paid Microsoft Authenticode code-signing certificate, so Windows SmartScreen may display an *"Unknown publisher"* warning on first launch. While `ECDSA P-256` + `SHA-256` verifies integrity and release authenticity for in-app updates, initial downloads from GitHub Releases can also be verified manually against `SHA256SUMS.txt` and `release-manifest.sig` using `./scripts/sign-manifest.ps1 -Verify`.
+- **Archive & Filesystem Safety**: Internal ZIP backup and update extractors enforce entry-count and decompressed-byte bounds, verify CRC-32 checksums, reject path traversal (`..`, drive letters, rooted paths, NUL bytes, reserved device names), and never follow NTFS symlinks or junctions during cleanup or sizing.
+- **Diagnostic Privacy & Redaction**: Rolling logs (`Data/Logs/glass_shell.log`) and exported diagnostics ZIPs automatically redact Windows user profile names (`C:\Users\<USER>\`) and common credential/token prefixes before writing to disk.
+- **Zero Telemetry & Zero DLL Injection**: GlassShell collects no analytics, crash uploads, or background tracking, runs without Administrator privileges, and never injects DLLs into `explorer.exe` or other Windows processes.

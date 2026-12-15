@@ -84,8 +84,18 @@ unsafe fn draw_dock_squircle_shell(
 
     // Subtle top inner glass highlight sheen
     if let Ok(sheen_b) = surface.get_or_create_vertical_gradient(
-        D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.11 },
-        D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.0 },
+        D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.11,
+        },
+        D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.0,
+        },
         body.top + 0.8,
         body.top + bh * 0.46,
     ) {
@@ -117,8 +127,18 @@ unsafe fn draw_dock_squircle_shell(
         radiusY: (r - 0.45).max(2.0),
     };
     if let Ok(rim_gb) = surface.get_or_create_vertical_gradient(
-        D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: rim_top_alpha },
-        D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: rim_top_alpha * 0.24 },
+        D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: rim_top_alpha,
+        },
+        D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: rim_top_alpha * 0.24,
+        },
         rim_rect.top,
         rim_rect.bottom,
     ) {
@@ -153,8 +173,18 @@ pub fn draw_start_squircle_r(
         let (body, _) = draw_dock_squircle_shell(
             surface,
             rect,
-            D2D1_COLOR_F { r: 0.17, g: 0.20, b: 0.27, a: 0.96 },
-            D2D1_COLOR_F { r: 0.09, g: 0.11, b: 0.16, a: 0.98 },
+            D2D1_COLOR_F {
+                r: 0.17,
+                g: 0.20,
+                b: 0.27,
+                a: 0.96,
+            },
+            D2D1_COLOR_F {
+                r: 0.09,
+                g: 0.11,
+                b: 0.16,
+                a: 0.98,
+            },
             0.26,
         )?;
         let bw = body.right - body.left;
@@ -172,23 +202,63 @@ pub fn draw_start_squircle_r(
         let panes = [
             (
                 (x0, y0),
-                D2D1_COLOR_F { r: 0.36, g: 0.78, b: 1.00, a: 1.0 },
-                D2D1_COLOR_F { r: 0.22, g: 0.68, b: 0.99, a: 1.0 },
+                D2D1_COLOR_F {
+                    r: 0.36,
+                    g: 0.78,
+                    b: 1.00,
+                    a: 1.0,
+                },
+                D2D1_COLOR_F {
+                    r: 0.22,
+                    g: 0.68,
+                    b: 0.99,
+                    a: 1.0,
+                },
             ),
             (
                 (x0 + tile_w + gap, y0),
-                D2D1_COLOR_F { r: 0.22, g: 0.68, b: 0.99, a: 1.0 },
-                D2D1_COLOR_F { r: 0.12, g: 0.58, b: 0.96, a: 1.0 },
+                D2D1_COLOR_F {
+                    r: 0.22,
+                    g: 0.68,
+                    b: 0.99,
+                    a: 1.0,
+                },
+                D2D1_COLOR_F {
+                    r: 0.12,
+                    g: 0.58,
+                    b: 0.96,
+                    a: 1.0,
+                },
             ),
             (
                 (x0, y0 + tile_h + gap),
-                D2D1_COLOR_F { r: 0.16, g: 0.62, b: 0.97, a: 1.0 },
-                D2D1_COLOR_F { r: 0.07, g: 0.52, b: 0.93, a: 1.0 },
+                D2D1_COLOR_F {
+                    r: 0.16,
+                    g: 0.62,
+                    b: 0.97,
+                    a: 1.0,
+                },
+                D2D1_COLOR_F {
+                    r: 0.07,
+                    g: 0.52,
+                    b: 0.93,
+                    a: 1.0,
+                },
             ),
             (
                 (x0 + tile_w + gap, y0 + tile_h + gap),
-                D2D1_COLOR_F { r: 0.08, g: 0.54, b: 0.94, a: 1.0 },
-                D2D1_COLOR_F { r: 0.02, g: 0.43, b: 0.88, a: 1.0 },
+                D2D1_COLOR_F {
+                    r: 0.08,
+                    g: 0.54,
+                    b: 0.94,
+                    a: 1.0,
+                },
+                D2D1_COLOR_F {
+                    r: 0.02,
+                    g: 0.43,
+                    b: 0.88,
+                    a: 1.0,
+                },
             ),
         ];
 
@@ -204,7 +274,8 @@ pub fn draw_start_squircle_r(
                 radiusX: tile_r,
                 radiusY: tile_r,
             };
-            if let Ok(gb) = surface.get_or_create_vertical_gradient(c_top, c_bot, pr.top, pr.bottom) {
+            if let Ok(gb) = surface.get_or_create_vertical_gradient(c_top, c_bot, pr.top, pr.bottom)
+            {
                 ctx.FillRoundedRectangle(&prr, &gb);
             } else {
                 let b = surface.get_or_create_brush(c_top)?;
@@ -233,8 +304,18 @@ pub fn draw_launchpad_squircle_r(
         let (body, _) = draw_dock_squircle_shell(
             surface,
             rect,
-            D2D1_COLOR_F { r: 0.19, g: 0.20, b: 0.26, a: 0.96 },
-            D2D1_COLOR_F { r: 0.10, g: 0.11, b: 0.15, a: 0.98 },
+            D2D1_COLOR_F {
+                r: 0.19,
+                g: 0.20,
+                b: 0.26,
+                a: 0.96,
+            },
+            D2D1_COLOR_F {
+                r: 0.10,
+                g: 0.11,
+                b: 0.15,
+                a: 0.98,
+            },
             0.26,
         )?;
         let bw = body.right - body.left;
@@ -248,15 +329,60 @@ pub fn draw_launchpad_squircle_r(
         let tile_r = (tile * 0.30).max(1.2);
 
         let palette = [
-            D2D1_COLOR_F { r: 0.22, g: 0.68, b: 1.00, a: 1.0 }, // sky blue
-            D2D1_COLOR_F { r: 0.26, g: 0.85, b: 0.48, a: 1.0 }, // emerald
-            D2D1_COLOR_F { r: 1.00, g: 0.38, b: 0.40, a: 1.0 }, // coral red
-            D2D1_COLOR_F { r: 1.00, g: 0.64, b: 0.16, a: 1.0 }, // amber
-            D2D1_COLOR_F { r: 0.66, g: 0.44, b: 0.98, a: 1.0 }, // violet
-            D2D1_COLOR_F { r: 0.20, g: 0.80, b: 0.86, a: 1.0 }, // teal
-            D2D1_COLOR_F { r: 0.98, g: 0.80, b: 0.24, a: 1.0 }, // gold
-            D2D1_COLOR_F { r: 0.96, g: 0.42, b: 0.72, a: 1.0 }, // rose
-            D2D1_COLOR_F { r: 0.52, g: 0.64, b: 0.98, a: 1.0 }, // indigo
+            D2D1_COLOR_F {
+                r: 0.22,
+                g: 0.68,
+                b: 1.00,
+                a: 1.0,
+            }, // sky blue
+            D2D1_COLOR_F {
+                r: 0.26,
+                g: 0.85,
+                b: 0.48,
+                a: 1.0,
+            }, // emerald
+            D2D1_COLOR_F {
+                r: 1.00,
+                g: 0.38,
+                b: 0.40,
+                a: 1.0,
+            }, // coral red
+            D2D1_COLOR_F {
+                r: 1.00,
+                g: 0.64,
+                b: 0.16,
+                a: 1.0,
+            }, // amber
+            D2D1_COLOR_F {
+                r: 0.66,
+                g: 0.44,
+                b: 0.98,
+                a: 1.0,
+            }, // violet
+            D2D1_COLOR_F {
+                r: 0.20,
+                g: 0.80,
+                b: 0.86,
+                a: 1.0,
+            }, // teal
+            D2D1_COLOR_F {
+                r: 0.98,
+                g: 0.80,
+                b: 0.24,
+                a: 1.0,
+            }, // gold
+            D2D1_COLOR_F {
+                r: 0.96,
+                g: 0.42,
+                b: 0.72,
+                a: 1.0,
+            }, // rose
+            D2D1_COLOR_F {
+                r: 0.52,
+                g: 0.64,
+                b: 0.98,
+                a: 1.0,
+            }, // indigo
         ];
 
         for row in 0..3 {
@@ -294,8 +420,18 @@ pub fn draw_search_squircle_r(
         let (body, _) = draw_dock_squircle_shell(
             surface,
             rect,
-            D2D1_COLOR_F { r: 0.22, g: 0.56, b: 0.98, a: 0.97 },
-            D2D1_COLOR_F { r: 0.10, g: 0.36, b: 0.84, a: 0.98 },
+            D2D1_COLOR_F {
+                r: 0.22,
+                g: 0.56,
+                b: 0.98,
+                a: 0.97,
+            },
+            D2D1_COLOR_F {
+                r: 0.10,
+                g: 0.36,
+                b: 0.84,
+                a: 0.98,
+            },
             0.34,
         )?;
         let bw = body.right - body.left;
@@ -339,8 +475,18 @@ pub fn draw_calendar_squircle_r(
         let (body, _) = draw_dock_squircle_shell(
             surface,
             rect,
-            D2D1_COLOR_F { r: 0.18, g: 0.19, b: 0.24, a: 0.96 },
-            D2D1_COLOR_F { r: 0.10, g: 0.11, b: 0.15, a: 0.98 },
+            D2D1_COLOR_F {
+                r: 0.18,
+                g: 0.19,
+                b: 0.24,
+                a: 0.96,
+            },
+            D2D1_COLOR_F {
+                r: 0.10,
+                g: 0.11,
+                b: 0.15,
+                a: 0.98,
+            },
             0.26,
         )?;
         let bh = body.bottom - body.top;
@@ -406,7 +552,16 @@ pub fn draw_speech_tooltip_themed(
     tokens: &crate::theme::DesignTokens,
     alpha: f32,
 ) -> Result<()> {
-    crate::components::draw_tooltip_bubble(surface, center_x, arrow_tip_y, text, true, tokens, alpha, false);
+    crate::components::draw_tooltip_bubble(
+        surface,
+        center_x,
+        arrow_tip_y,
+        text,
+        true,
+        tokens,
+        alpha,
+        false,
+    );
     Ok(())
 }
 
@@ -432,7 +587,8 @@ fn round_stroke(surface: &GfxSurface) -> &ID2D1StrokeStyle {
 }
 
 fn pack_arc_key(dx: f32, dy: f32, rx: f32, ry: f32, cw: bool) -> u64 {
-    let q = |v: f32| -> u64 { ((v * 10.0).round().clamp(-16_000.0, 16_000.0) as i16 as u16) as u64 };
+    let q =
+        |v: f32| -> u64 { ((v * 10.0).round().clamp(-16_000.0, 16_000.0) as i16 as u16) as u64 };
     let mut k = GEOM_NS_ARC;
     k ^= q(dx);
     k ^= q(dy) << 12;
@@ -561,7 +717,10 @@ unsafe fn draw_arc(
         sink.BeginFigure(D2D_POINT_2F { x: 0.0, y: 0.0 }, D2D1_FIGURE_BEGIN_HOLLOW);
         sink.AddArc(&D2D1_ARC_SEGMENT {
             point: D2D_POINT_2F { x: dx, y: dy },
-            size: D2D_SIZE_F { width: rx, height: ry },
+            size: D2D_SIZE_F {
+                width: rx,
+                height: ry,
+            },
             rotationAngle: 0.0,
             sweepDirection: if cw {
                 D2D1_SWEEP_DIRECTION_CLOCKWISE
@@ -665,15 +824,24 @@ pub fn draw_vec_wifi_strength(
             },
             &brush,
         );
-        for (idx, rad) in [size * 0.21, size * 0.38, size * 0.55].into_iter().enumerate() {
+        for (idx, rad) in [size * 0.21, size * 0.38, size * 0.55]
+            .into_iter()
+            .enumerate()
+        {
             let dx = rad * 0.72;
             let dy = rad * 0.69;
             let b = if idx < lit_bars { &brush } else { &dim_brush };
             draw_arc(
                 surface,
                 b,
-                D2D_POINT_2F { x: cx - dx, y: base_y - dy },
-                D2D_POINT_2F { x: cx + dx, y: base_y - dy },
+                D2D_POINT_2F {
+                    x: cx - dx,
+                    y: base_y - dy,
+                },
+                D2D_POINT_2F {
+                    x: cx + dx,
+                    y: base_y - dy,
+                },
                 rad,
                 rad,
                 true,
@@ -721,7 +889,10 @@ pub fn draw_vec_bluetooth(
                 let h = 0.40;
                 let w = 0.24;
                 sink.BeginFigure(
-                    D2D_POINT_2F { x: -w * 0.85, y: -h * 0.42 },
+                    D2D_POINT_2F {
+                        x: -w * 0.85,
+                        y: -h * 0.42,
+                    },
                     D2D1_FIGURE_BEGIN_HOLLOW,
                 );
                 sink.AddLines(&[
@@ -729,7 +900,10 @@ pub fn draw_vec_bluetooth(
                     D2D_POINT_2F { x: 0.0, y: h },
                     D2D_POINT_2F { x: 0.0, y: -h },
                     D2D_POINT_2F { x: w, y: -h * 0.45 },
-                    D2D_POINT_2F { x: -w * 0.85, y: h * 0.42 },
+                    D2D_POINT_2F {
+                        x: -w * 0.85,
+                        y: h * 0.42,
+                    },
                 ]);
                 sink.EndFigure(D2D1_FIGURE_END_OPEN);
                 Ok(())
@@ -754,15 +928,24 @@ pub fn draw_vec_hotspot(
         let stroke = (size * 0.105).clamp(1.15, 2.1);
         ctx.FillEllipse(
             &D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: cx, y: cy + size * 0.04 },
+                point: D2D_POINT_2F {
+                    x: cx,
+                    y: cy + size * 0.04,
+                },
                 radiusX: size * 0.09,
                 radiusY: size * 0.09,
             },
             &brush,
         );
         ctx.DrawLine(
-            D2D_POINT_2F { x: cx, y: cy + size * 0.10 },
-            D2D_POINT_2F { x: cx, y: cy + size * 0.36 },
+            D2D_POINT_2F {
+                x: cx,
+                y: cy + size * 0.10,
+            },
+            D2D_POINT_2F {
+                x: cx,
+                y: cy + size * 0.36,
+            },
             &brush,
             stroke,
             Some(st),
@@ -773,8 +956,14 @@ pub fn draw_vec_hotspot(
             draw_arc(
                 surface,
                 &brush,
-                D2D_POINT_2F { x: cx - dx, y: cy + size * 0.04 - dy },
-                D2D_POINT_2F { x: cx - dx, y: cy + size * 0.04 + dy },
+                D2D_POINT_2F {
+                    x: cx - dx,
+                    y: cy + size * 0.04 - dy,
+                },
+                D2D_POINT_2F {
+                    x: cx - dx,
+                    y: cy + size * 0.04 + dy,
+                },
                 r,
                 r,
                 false,
@@ -784,8 +973,14 @@ pub fn draw_vec_hotspot(
             draw_arc(
                 surface,
                 &brush,
-                D2D_POINT_2F { x: cx + dx, y: cy + size * 0.04 - dy },
-                D2D_POINT_2F { x: cx + dx, y: cy + size * 0.04 + dy },
+                D2D_POINT_2F {
+                    x: cx + dx,
+                    y: cy + size * 0.04 - dy,
+                },
+                D2D_POINT_2F {
+                    x: cx + dx,
+                    y: cy + size * 0.04 + dy,
+                },
                 r,
                 r,
                 true,
@@ -809,19 +1004,31 @@ pub fn draw_vec_moon(
         let brush = surface.get_or_create_brush(color)?;
         draw_unit_path_fill(surface, GEOM_KEY_MOON, cx, cy, size, &brush, |sink| {
             let r = 0.36;
-            let top = D2D_POINT_2F { x: r * 0.15, y: -r * 0.96 };
-            let bot = D2D_POINT_2F { x: r * 0.58, y: r * 0.78 };
+            let top = D2D_POINT_2F {
+                x: r * 0.15,
+                y: -r * 0.96,
+            };
+            let bot = D2D_POINT_2F {
+                x: r * 0.58,
+                y: r * 0.78,
+            };
             sink.BeginFigure(top, D2D1_FIGURE_BEGIN_FILLED);
             sink.AddArc(&D2D1_ARC_SEGMENT {
                 point: bot,
-                size: D2D_SIZE_F { width: r, height: r },
+                size: D2D_SIZE_F {
+                    width: r,
+                    height: r,
+                },
                 rotationAngle: 0.0,
                 sweepDirection: D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
                 arcSize: D2D1_ARC_SIZE_LARGE,
             });
             sink.AddArc(&D2D1_ARC_SEGMENT {
                 point: top,
-                size: D2D_SIZE_F { width: r * 0.78, height: r * 0.78 },
+                size: D2D_SIZE_F {
+                    width: r * 0.78,
+                    height: r * 0.78,
+                },
                 rotationAngle: 0.0,
                 sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
                 arcSize: D2D1_ARC_SIZE_SMALL,
@@ -862,7 +1069,10 @@ pub fn draw_vec_theme(
             sink.BeginFigure(D2D_POINT_2F { x: 0.0, y: -ur }, D2D1_FIGURE_BEGIN_FILLED);
             sink.AddArc(&D2D1_ARC_SEGMENT {
                 point: D2D_POINT_2F { x: 0.0, y: ur },
-                size: D2D_SIZE_F { width: ur, height: ur },
+                size: D2D_SIZE_F {
+                    width: ur,
+                    height: ur,
+                },
                 rotationAngle: 0.0,
                 sweepDirection: D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
                 arcSize: D2D1_ARC_SIZE_SMALL,
@@ -936,33 +1146,53 @@ pub fn draw_vec_speaker(
         let brush = surface.get_or_create_brush(color)?;
         let st = round_stroke(surface);
         let stroke = (size * 0.105).clamp(1.2, 2.1);
-        draw_unit_path_fill(surface, GEOM_KEY_SPEAKER_BODY, cx, cy, size, &brush, |sink| {
-            let x0 = -0.34;
-            let x1 = -0.14;
-            let x2 = 0.06;
-            sink.BeginFigure(D2D_POINT_2F { x: x0, y: -0.13 }, D2D1_FIGURE_BEGIN_FILLED);
-            sink.AddLines(&[
-                D2D_POINT_2F { x: x1, y: -0.13 },
-                D2D_POINT_2F { x: x2, y: -0.31 },
-                D2D_POINT_2F { x: x2, y: 0.31 },
-                D2D_POINT_2F { x: x1, y: 0.13 },
-                D2D_POINT_2F { x: x0, y: 0.13 },
-            ]);
-            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-            Ok(())
-        })?;
+        draw_unit_path_fill(
+            surface,
+            GEOM_KEY_SPEAKER_BODY,
+            cx,
+            cy,
+            size,
+            &brush,
+            |sink| {
+                let x0 = -0.34;
+                let x1 = -0.14;
+                let x2 = 0.06;
+                sink.BeginFigure(D2D_POINT_2F { x: x0, y: -0.13 }, D2D1_FIGURE_BEGIN_FILLED);
+                sink.AddLines(&[
+                    D2D_POINT_2F { x: x1, y: -0.13 },
+                    D2D_POINT_2F { x: x2, y: -0.31 },
+                    D2D_POINT_2F { x: x2, y: 0.31 },
+                    D2D_POINT_2F { x: x1, y: 0.13 },
+                    D2D_POINT_2F { x: x0, y: 0.13 },
+                ]);
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                Ok(())
+            },
+        )?;
 
         if muted {
             ctx.DrawLine(
-                D2D_POINT_2F { x: cx + size * 0.16, y: cy - size * 0.14 },
-                D2D_POINT_2F { x: cx + size * 0.38, y: cy + size * 0.14 },
+                D2D_POINT_2F {
+                    x: cx + size * 0.16,
+                    y: cy - size * 0.14,
+                },
+                D2D_POINT_2F {
+                    x: cx + size * 0.38,
+                    y: cy + size * 0.14,
+                },
                 &brush,
                 stroke,
                 Some(st),
             );
             ctx.DrawLine(
-                D2D_POINT_2F { x: cx + size * 0.38, y: cy - size * 0.14 },
-                D2D_POINT_2F { x: cx + size * 0.16, y: cy + size * 0.14 },
+                D2D_POINT_2F {
+                    x: cx + size * 0.38,
+                    y: cy - size * 0.14,
+                },
+                D2D_POINT_2F {
+                    x: cx + size * 0.16,
+                    y: cy + size * 0.14,
+                },
                 &brush,
                 stroke,
                 Some(st),
@@ -980,7 +1210,7 @@ pub fn draw_vec_speaker(
                     r,
                     true,
                     stroke,
-                    &st,
+                    st,
                 )?;
             }
         }
@@ -1001,30 +1231,52 @@ pub fn draw_vec_leaf(
         let brush = surface.get_or_create_brush(color)?;
         let st = round_stroke(surface);
         let stroke = (size * 0.11).clamp(1.2, 2.0);
-        draw_unit_path_stroke(surface, GEOM_KEY_LEAF, cx, cy, size, &brush, stroke, st, |sink| {
-            let tip = D2D_POINT_2F { x: 0.33, y: -0.33 };
-            let stem = D2D_POINT_2F { x: -0.24, y: 0.24 };
-            sink.BeginFigure(stem, D2D1_FIGURE_BEGIN_HOLLOW);
-            sink.AddArc(&D2D1_ARC_SEGMENT {
-                point: tip,
-                size: D2D_SIZE_F { width: 0.44, height: 0.44 },
-                rotationAngle: 0.0,
-                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                arcSize: D2D1_ARC_SIZE_SMALL,
-            });
-            sink.AddArc(&D2D1_ARC_SEGMENT {
-                point: stem,
-                size: D2D_SIZE_F { width: 0.44, height: 0.44 },
-                rotationAngle: 0.0,
-                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                arcSize: D2D1_ARC_SIZE_SMALL,
-            });
-            sink.EndFigure(D2D1_FIGURE_END_OPEN);
-            Ok(())
-        })?;
+        draw_unit_path_stroke(
+            surface,
+            GEOM_KEY_LEAF,
+            cx,
+            cy,
+            size,
+            &brush,
+            stroke,
+            st,
+            |sink| {
+                let tip = D2D_POINT_2F { x: 0.33, y: -0.33 };
+                let stem = D2D_POINT_2F { x: -0.24, y: 0.24 };
+                sink.BeginFigure(stem, D2D1_FIGURE_BEGIN_HOLLOW);
+                sink.AddArc(&D2D1_ARC_SEGMENT {
+                    point: tip,
+                    size: D2D_SIZE_F {
+                        width: 0.44,
+                        height: 0.44,
+                    },
+                    rotationAngle: 0.0,
+                    sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                    arcSize: D2D1_ARC_SIZE_SMALL,
+                });
+                sink.AddArc(&D2D1_ARC_SEGMENT {
+                    point: stem,
+                    size: D2D_SIZE_F {
+                        width: 0.44,
+                        height: 0.44,
+                    },
+                    rotationAngle: 0.0,
+                    sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                    arcSize: D2D1_ARC_SIZE_SMALL,
+                });
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                Ok(())
+            },
+        )?;
         ctx.DrawLine(
-            D2D_POINT_2F { x: cx - size * 0.34, y: cy + size * 0.34 },
-            D2D_POINT_2F { x: cx + size * 0.16, y: cy - size * 0.16 },
+            D2D_POINT_2F {
+                x: cx - size * 0.34,
+                y: cy + size * 0.34,
+            },
+            D2D_POINT_2F {
+                x: cx + size * 0.16,
+                y: cy - size * 0.16,
+            },
             &brush,
             stroke,
             Some(st),
@@ -1050,8 +1302,14 @@ pub fn draw_vec_balance(
         let top_y = cy - size * 0.24;
         let bot_y = cy + size * 0.30;
         ctx.DrawLine(
-            D2D_POINT_2F { x: cx - w, y: top_y },
-            D2D_POINT_2F { x: cx + w, y: top_y },
+            D2D_POINT_2F {
+                x: cx - w,
+                y: top_y,
+            },
+            D2D_POINT_2F {
+                x: cx + w,
+                y: top_y,
+            },
             &brush,
             stroke,
             Some(st),
@@ -1064,8 +1322,14 @@ pub fn draw_vec_balance(
             Some(st),
         );
         ctx.DrawLine(
-            D2D_POINT_2F { x: cx - size * 0.18, y: bot_y },
-            D2D_POINT_2F { x: cx + size * 0.18, y: bot_y },
+            D2D_POINT_2F {
+                x: cx - size * 0.18,
+                y: bot_y,
+            },
+            D2D_POINT_2F {
+                x: cx + size * 0.18,
+                y: bot_y,
+            },
             &brush,
             stroke,
             Some(st),
@@ -1073,14 +1337,23 @@ pub fn draw_vec_balance(
         for sx in [cx - w, cx + w] {
             ctx.DrawLine(
                 D2D_POINT_2F { x: sx, y: top_y },
-                D2D_POINT_2F { x: sx, y: cy + size * 0.10 },
+                D2D_POINT_2F {
+                    x: sx,
+                    y: cy + size * 0.10,
+                },
                 &brush,
                 stroke * 0.85,
                 Some(st),
             );
             ctx.DrawLine(
-                D2D_POINT_2F { x: sx - size * 0.11, y: cy + size * 0.10 },
-                D2D_POINT_2F { x: sx + size * 0.11, y: cy + size * 0.10 },
+                D2D_POINT_2F {
+                    x: sx - size * 0.11,
+                    y: cy + size * 0.10,
+                },
+                D2D_POINT_2F {
+                    x: sx + size * 0.11,
+                    y: cy + size * 0.10,
+                },
                 &brush,
                 stroke,
                 Some(st),
@@ -1103,13 +1376,28 @@ pub fn draw_vec_bolt(
         draw_unit_path_fill(surface, GEOM_KEY_BOLT, cx, cy, size, &brush, |sink| {
             let h = 0.42;
             let w = 0.28;
-            sink.BeginFigure(D2D_POINT_2F { x: w * 0.22, y: -h }, D2D1_FIGURE_BEGIN_FILLED);
+            sink.BeginFigure(
+                D2D_POINT_2F { x: w * 0.22, y: -h },
+                D2D1_FIGURE_BEGIN_FILLED,
+            );
             sink.AddLines(&[
-                D2D_POINT_2F { x: -w * 0.95, y: h * 0.08 },
-                D2D_POINT_2F { x: -w * 0.05, y: h * 0.08 },
+                D2D_POINT_2F {
+                    x: -w * 0.95,
+                    y: h * 0.08,
+                },
+                D2D_POINT_2F {
+                    x: -w * 0.05,
+                    y: h * 0.08,
+                },
                 D2D_POINT_2F { x: -w * 0.28, y: h },
-                D2D_POINT_2F { x: w * 0.95, y: -h * 0.08 },
-                D2D_POINT_2F { x: w * 0.05, y: -h * 0.08 },
+                D2D_POINT_2F {
+                    x: w * 0.95,
+                    y: -h * 0.08,
+                },
+                D2D_POINT_2F {
+                    x: w * 0.05,
+                    y: -h * 0.08,
+                },
             ]);
             sink.EndFigure(D2D1_FIGURE_END_CLOSED);
             Ok(())
@@ -1153,18 +1441,30 @@ pub fn draw_vec_coffee(
         draw_arc(
             surface,
             &brush,
-            D2D_POINT_2F { x: cup_r, y: cup_t + size * 0.06 },
-            D2D_POINT_2F { x: cup_r, y: cup_b - size * 0.10 },
+            D2D_POINT_2F {
+                x: cup_r,
+                y: cup_t + size * 0.06,
+            },
+            D2D_POINT_2F {
+                x: cup_r,
+                y: cup_b - size * 0.10,
+            },
             size * 0.14,
             size * 0.12,
             true,
             stroke,
-            &st,
+            st,
         )?;
         for sx in [cx - size * 0.14, cx + size * 0.02] {
             ctx.DrawLine(
-                D2D_POINT_2F { x: sx, y: cup_t - size * 0.10 },
-                D2D_POINT_2F { x: sx, y: cup_t - size * 0.24 },
+                D2D_POINT_2F {
+                    x: sx,
+                    y: cup_t - size * 0.10,
+                },
+                D2D_POINT_2F {
+                    x: sx,
+                    y: cup_t - size * 0.24,
+                },
                 &brush,
                 stroke * 0.85,
                 Some(st),
@@ -1209,13 +1509,19 @@ pub fn draw_vec_lock(
         draw_arc(
             surface,
             &brush,
-            D2D_POINT_2F { x: cx - sh_r, y: body_t },
-            D2D_POINT_2F { x: cx + sh_r, y: body_t },
+            D2D_POINT_2F {
+                x: cx - sh_r,
+                y: body_t,
+            },
+            D2D_POINT_2F {
+                x: cx + sh_r,
+                y: body_t,
+            },
             sh_r,
             sh_r * 1.25,
             true,
             stroke,
-            &st,
+            st,
         )?;
     }
     Ok(())
@@ -1258,25 +1564,43 @@ pub fn draw_vec_mic(
         draw_arc(
             surface,
             &brush,
-            D2D_POINT_2F { x: cx - cradle_r, y: cradle_y },
-            D2D_POINT_2F { x: cx + cradle_r, y: cradle_y },
+            D2D_POINT_2F {
+                x: cx - cradle_r,
+                y: cradle_y,
+            },
+            D2D_POINT_2F {
+                x: cx + cradle_r,
+                y: cradle_y,
+            },
             cradle_r,
             cradle_r * 0.95,
             false,
             stroke,
-            &st,
+            st,
         )?;
 
         ctx.DrawLine(
-            D2D_POINT_2F { x: cx, y: cradle_y + cradle_r * 0.95 },
-            D2D_POINT_2F { x: cx, y: cy + size * 0.37 },
+            D2D_POINT_2F {
+                x: cx,
+                y: cradle_y + cradle_r * 0.95,
+            },
+            D2D_POINT_2F {
+                x: cx,
+                y: cy + size * 0.37,
+            },
             &brush,
             stroke,
             Some(st),
         );
         ctx.DrawLine(
-            D2D_POINT_2F { x: cx - size * 0.16, y: cy + size * 0.37 },
-            D2D_POINT_2F { x: cx + size * 0.16, y: cy + size * 0.37 },
+            D2D_POINT_2F {
+                x: cx - size * 0.16,
+                y: cy + size * 0.37,
+            },
+            D2D_POINT_2F {
+                x: cx + size * 0.16,
+                y: cy + size * 0.37,
+            },
             &brush,
             stroke,
             Some(st),
@@ -1284,8 +1608,14 @@ pub fn draw_vec_mic(
 
         if muted {
             ctx.DrawLine(
-                D2D_POINT_2F { x: cx - size * 0.34, y: cy - size * 0.34 },
-                D2D_POINT_2F { x: cx + size * 0.34, y: cy + size * 0.34 },
+                D2D_POINT_2F {
+                    x: cx - size * 0.34,
+                    y: cy - size * 0.34,
+                },
+                D2D_POINT_2F {
+                    x: cx + size * 0.34,
+                    y: cy + size * 0.34,
+                },
                 &brush,
                 stroke * 1.1,
                 Some(st),
@@ -1312,8 +1642,14 @@ pub fn draw_vec_bluetooth_ex(
             let st = round_stroke(surface);
             let stroke = (size * 0.11).clamp(1.15, 2.1);
             ctx.DrawLine(
-                D2D_POINT_2F { x: cx - size * 0.32, y: cy - size * 0.32 },
-                D2D_POINT_2F { x: cx + size * 0.32, y: cy + size * 0.32 },
+                D2D_POINT_2F {
+                    x: cx - size * 0.32,
+                    y: cy - size * 0.32,
+                },
+                D2D_POINT_2F {
+                    x: cx + size * 0.32,
+                    y: cy + size * 0.32,
+                },
                 &brush,
                 stroke,
                 Some(st),
@@ -1339,8 +1675,14 @@ pub fn draw_vec_plug(
         // Vertical prongs on left
         for dy in [-size * 0.18, size * 0.18] {
             ctx.DrawLine(
-                D2D_POINT_2F { x: cx - size * 0.36, y: cy + dy },
-                D2D_POINT_2F { x: cx - size * 0.10, y: cy + dy },
+                D2D_POINT_2F {
+                    x: cx - size * 0.36,
+                    y: cy + dy,
+                },
+                D2D_POINT_2F {
+                    x: cx - size * 0.10,
+                    y: cy + dy,
+                },
                 &brush,
                 stroke,
                 Some(st),
@@ -1362,8 +1704,14 @@ pub fn draw_vec_plug(
         );
         // Cord tail
         ctx.DrawLine(
-            D2D_POINT_2F { x: cx + size * 0.18, y: cy },
-            D2D_POINT_2F { x: cx + size * 0.40, y: cy },
+            D2D_POINT_2F {
+                x: cx + size * 0.18,
+                y: cy,
+            },
+            D2D_POINT_2F {
+                x: cx + size * 0.40,
+                y: cy,
+            },
             &brush,
             stroke,
             Some(st),
@@ -1403,15 +1751,27 @@ pub fn draw_vec_display(
             Some(st),
         );
         ctx.DrawLine(
-            D2D_POINT_2F { x: cx, y: cy + hh - size * 0.06 },
-            D2D_POINT_2F { x: cx, y: cy + size * 0.38 },
+            D2D_POINT_2F {
+                x: cx,
+                y: cy + hh - size * 0.06,
+            },
+            D2D_POINT_2F {
+                x: cx,
+                y: cy + size * 0.38,
+            },
             &brush,
             stroke,
             Some(st),
         );
         ctx.DrawLine(
-            D2D_POINT_2F { x: cx - size * 0.22, y: cy + size * 0.38 },
-            D2D_POINT_2F { x: cx + size * 0.22, y: cy + size * 0.38 },
+            D2D_POINT_2F {
+                x: cx - size * 0.22,
+                y: cy + size * 0.38,
+            },
+            D2D_POINT_2F {
+                x: cx + size * 0.22,
+                y: cy + size * 0.38,
+            },
             &brush,
             stroke,
             Some(st),
@@ -1454,7 +1814,10 @@ pub fn draw_vec_control_center(
         );
         ctx.FillEllipse(
             &D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: cx + pw - ph * 1.15, y: top_y },
+                point: D2D_POINT_2F {
+                    x: cx + pw - ph * 1.15,
+                    y: top_y,
+                },
                 radiusX: ph * 0.65,
                 radiusY: ph * 0.65,
             },
@@ -1479,7 +1842,10 @@ pub fn draw_vec_control_center(
         );
         ctx.FillEllipse(
             &D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: cx - pw + ph * 1.15, y: bot_y },
+                point: D2D_POINT_2F {
+                    x: cx - pw + ph * 1.15,
+                    y: bot_y,
+                },
                 radiusX: ph * 0.65,
                 radiusY: ph * 0.65,
             },
@@ -1561,12 +1927,22 @@ pub fn draw_vec_projection_mode(
                 let w = size * 0.34;
                 let h = size * 0.25;
                 let l_rect = D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F { left: cx - w * 1.15, top: cy - h, right: cx - size * 0.03, bottom: cy + h },
+                    rect: D2D_RECT_F {
+                        left: cx - w * 1.15,
+                        top: cy - h,
+                        right: cx - size * 0.03,
+                        bottom: cy + h,
+                    },
                     radiusX: 1.5,
                     radiusY: 1.5,
                 };
                 let r_rect = D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F { left: cx + size * 0.03, top: cy - h, right: cx + w * 1.15, bottom: cy + h },
+                    rect: D2D_RECT_F {
+                        left: cx + size * 0.03,
+                        top: cy - h,
+                        right: cx + w * 1.15,
+                        bottom: cy + h,
+                    },
                     radiusX: 1.5,
                     radiusY: 1.5,
                 };
@@ -1584,7 +1960,12 @@ pub fn draw_vec_projection_mode(
                 let hh = size * 0.25;
                 ctx.DrawRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F { left: cx - hw, top: cy - hh, right: cx + hw, bottom: cy + hh },
+                        rect: D2D_RECT_F {
+                            left: cx - hw,
+                            top: cy - hh,
+                            right: cx + hw,
+                            bottom: cy + hh,
+                        },
                         radiusX: 2.0,
                         radiusY: 2.0,
                     },
@@ -1612,7 +1993,12 @@ pub fn draw_vec_projection_mode(
                 let hh = size * 0.24;
                 ctx.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F { left: cx - hw, top: cy - hh, right: cx - size * 0.03, bottom: cy + hh },
+                        rect: D2D_RECT_F {
+                            left: cx - hw,
+                            top: cy - hh,
+                            right: cx - size * 0.03,
+                            bottom: cy + hh,
+                        },
                         radiusX: 1.5,
                         radiusY: 1.5,
                     },
@@ -1620,7 +2006,12 @@ pub fn draw_vec_projection_mode(
                 );
                 ctx.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F { left: cx + size * 0.03, top: cy - hh, right: cx + hw, bottom: cy + hh },
+                        rect: D2D_RECT_F {
+                            left: cx + size * 0.03,
+                            top: cy - hh,
+                            right: cx + hw,
+                            bottom: cy + hh,
+                        },
                         radiusX: 1.5,
                         radiusY: 1.5,
                     },
@@ -1648,7 +2039,10 @@ pub fn draw_vec_refresh(
         let stroke = (size * 0.11).clamp(1.15, 2.0);
         let r = size * 0.34;
         let a1 = angle_rad + std::f32::consts::PI * 1.45;
-        let p1 = D2D_POINT_2F { x: cx + r * a1.cos(), y: cy + r * a1.sin() };
+        let p1 = D2D_POINT_2F {
+            x: cx + r * a1.cos(),
+            y: cy + r * a1.sin(),
+        };
         draw_unit_path_stroke_rotated(
             surface,
             GEOM_KEY_REFRESH_ARC,
@@ -1664,8 +2058,14 @@ pub fn draw_vec_refresh(
                 let ua1 = std::f32::consts::PI * 1.45;
                 sink.BeginFigure(D2D_POINT_2F { x: ur, y: 0.0 }, D2D1_FIGURE_BEGIN_HOLLOW);
                 sink.AddArc(&D2D1_ARC_SEGMENT {
-                    point: D2D_POINT_2F { x: ur * ua1.cos(), y: ur * ua1.sin() },
-                    size: D2D_SIZE_F { width: ur, height: ur },
+                    point: D2D_POINT_2F {
+                        x: ur * ua1.cos(),
+                        y: ur * ua1.sin(),
+                    },
+                    size: D2D_SIZE_F {
+                        width: ur,
+                        height: ur,
+                    },
                     rotationAngle: 0.0,
                     sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
                     arcSize: D2D1_ARC_SIZE_LARGE,
@@ -1676,7 +2076,11 @@ pub fn draw_vec_refresh(
         )?;
         // Tiny arrowhead dot at leading edge p1
         ctx.FillEllipse(
-            &D2D1_ELLIPSE { point: p1, radiusX: stroke * 0.9, radiusY: stroke * 0.9 },
+            &D2D1_ELLIPSE {
+                point: p1,
+                radiusX: stroke * 0.9,
+                radiusY: stroke * 0.9,
+            },
             &brush,
         );
     }
@@ -1701,29 +2105,50 @@ pub fn draw_vec_music_note(
         let top_y = cy - size * 0.30;
         let bot_y = cy + size * 0.22;
         ctx.DrawLine(
-            D2D_POINT_2F { x: x_l + size * 0.04, y: top_y },
-            D2D_POINT_2F { x: x_r + size * 0.04, y: top_y - size * 0.06 },
+            D2D_POINT_2F {
+                x: x_l + size * 0.04,
+                y: top_y,
+            },
+            D2D_POINT_2F {
+                x: x_r + size * 0.04,
+                y: top_y - size * 0.06,
+            },
             &brush,
             stroke * 1.4,
             Some(st),
         );
         ctx.DrawLine(
-            D2D_POINT_2F { x: x_l + size * 0.04, y: top_y },
-            D2D_POINT_2F { x: x_l + size * 0.04, y: bot_y },
+            D2D_POINT_2F {
+                x: x_l + size * 0.04,
+                y: top_y,
+            },
+            D2D_POINT_2F {
+                x: x_l + size * 0.04,
+                y: bot_y,
+            },
             &brush,
             stroke,
             Some(st),
         );
         ctx.DrawLine(
-            D2D_POINT_2F { x: x_r + size * 0.04, y: top_y - size * 0.06 },
-            D2D_POINT_2F { x: x_r + size * 0.04, y: bot_y - size * 0.05 },
+            D2D_POINT_2F {
+                x: x_r + size * 0.04,
+                y: top_y - size * 0.06,
+            },
+            D2D_POINT_2F {
+                x: x_r + size * 0.04,
+                y: bot_y - size * 0.05,
+            },
             &brush,
             stroke,
             Some(st),
         );
         ctx.FillEllipse(
             &D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: x_l - size * 0.03, y: bot_y + size * 0.03 },
+                point: D2D_POINT_2F {
+                    x: x_l - size * 0.03,
+                    y: bot_y + size * 0.03,
+                },
                 radiusX: size * 0.10,
                 radiusY: size * 0.075,
             },
@@ -1731,7 +2156,10 @@ pub fn draw_vec_music_note(
         );
         ctx.FillEllipse(
             &D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: x_r - size * 0.03, y: bot_y - size * 0.02 },
+                point: D2D_POINT_2F {
+                    x: x_r - size * 0.03,
+                    y: bot_y - size * 0.02,
+                },
                 radiusX: size * 0.10,
                 radiusY: size * 0.075,
             },
@@ -1768,8 +2196,14 @@ pub fn draw_vec_sun(
             let ang = (i as f32) * std::f32::consts::FRAC_PI_4;
             let (s, c) = ang.sin_cos();
             ctx.DrawLine(
-                D2D_POINT_2F { x: cx + r0 * c, y: cy + r0 * s },
-                D2D_POINT_2F { x: cx + r1 * c, y: cy + r1 * s },
+                D2D_POINT_2F {
+                    x: cx + r0 * c,
+                    y: cy + r0 * s,
+                },
+                D2D_POINT_2F {
+                    x: cx + r1 * c,
+                    y: cy + r1 * s,
+                },
                 &brush,
                 stroke,
                 Some(st),
@@ -1809,8 +2243,14 @@ pub fn draw_vec_output_device(
             Some(st),
         );
         ctx.DrawLine(
-            D2D_POINT_2F { x: cx - size * 0.24, y: cy + size * 0.28 },
-            D2D_POINT_2F { x: cx - size * 0.04, y: cy + size * 0.28 },
+            D2D_POINT_2F {
+                x: cx - size * 0.24,
+                y: cy + size * 0.28,
+            },
+            D2D_POINT_2F {
+                x: cx - size * 0.04,
+                y: cy + size * 0.28,
+            },
             &brush,
             stroke,
             Some(st),
@@ -1867,9 +2307,15 @@ pub fn draw_vec_spinner_ring(
         );
         let a0 = angle_rad;
         let a1 = angle_rad + std::f32::consts::PI * 0.85;
-        let p0 = D2D_POINT_2F { x: cx + r * a0.cos(), y: cy + r * a0.sin() };
-        let p1 = D2D_POINT_2F { x: cx + r * a1.cos(), y: cy + r * a1.sin() };
-        draw_arc(surface, &arc_b, p0, p1, r, r, true, stroke, &st)?;
+        let p0 = D2D_POINT_2F {
+            x: cx + r * a0.cos(),
+            y: cy + r * a0.sin(),
+        };
+        let p1 = D2D_POINT_2F {
+            x: cx + r * a1.cos(),
+            y: cy + r * a1.sin(),
+        };
+        draw_arc(surface, &arc_b, p0, p1, r, r, true, stroke, st)?;
     }
     Ok(())
 }
@@ -1899,15 +2345,45 @@ pub fn draw_vec_laptop(
             radiusX: 5.5,
             radiusY: 5.5,
         };
-        let bezel_b = surface.get_or_create_brush(D2D1_COLOR_F { r: 0.05, g: 0.05, b: 0.06, a: 1.0 })?;
-        let chassis_b = surface.get_or_create_brush(if dark_mode {
-            D2D1_COLOR_F { r: 0.44, g: 0.46, b: 0.50, a: 0.95 }
-        } else {
-            D2D1_COLOR_F { r: 0.55, g: 0.57, b: 0.62, a: 0.95 }
+        let bezel_b = surface.get_or_create_brush(D2D1_COLOR_F {
+            r: 0.05,
+            g: 0.05,
+            b: 0.06,
+            a: 1.0,
         })?;
-        let screen_b = surface.get_or_create_brush(D2D1_COLOR_F { r: 0.08, g: 0.09, b: 0.11, a: 1.0 })?;
-        let base_b = surface.get_or_create_brush(D2D1_COLOR_F { r: 0.72, g: 0.74, b: 0.78, a: 0.98 })?;
-        let base_edge_b = surface.get_or_create_brush(D2D1_COLOR_F { r: 0.40, g: 0.42, b: 0.46, a: 0.95 })?;
+        let chassis_b = surface.get_or_create_brush(if dark_mode {
+            D2D1_COLOR_F {
+                r: 0.44,
+                g: 0.46,
+                b: 0.50,
+                a: 0.95,
+            }
+        } else {
+            D2D1_COLOR_F {
+                r: 0.55,
+                g: 0.57,
+                b: 0.62,
+                a: 0.95,
+            }
+        })?;
+        let screen_b = surface.get_or_create_brush(D2D1_COLOR_F {
+            r: 0.08,
+            g: 0.09,
+            b: 0.11,
+            a: 1.0,
+        })?;
+        let base_b = surface.get_or_create_brush(D2D1_COLOR_F {
+            r: 0.72,
+            g: 0.74,
+            b: 0.78,
+            a: 0.98,
+        })?;
+        let base_edge_b = surface.get_or_create_brush(D2D1_COLOR_F {
+            r: 0.40,
+            g: 0.42,
+            b: 0.46,
+            a: 0.95,
+        })?;
 
         ctx.FillRoundedRectangle(&lid_r, &bezel_b);
         ctx.DrawRoundedRectangle(&lid_r, &chassis_b, 1.3, None);
@@ -1976,12 +2452,32 @@ pub fn draw_vec_desktop(
         let scr_l = cx - scr_w * 0.5;
         let scr_t = cy - height * 0.5;
         let chassis_b = surface.get_or_create_brush(if dark_mode {
-            D2D1_COLOR_F { r: 0.55, g: 0.57, b: 0.62, a: 0.95 }
+            D2D1_COLOR_F {
+                r: 0.55,
+                g: 0.57,
+                b: 0.62,
+                a: 0.95,
+            }
         } else {
-            D2D1_COLOR_F { r: 0.48, g: 0.50, b: 0.56, a: 0.95 }
+            D2D1_COLOR_F {
+                r: 0.48,
+                g: 0.50,
+                b: 0.56,
+                a: 0.95,
+            }
         })?;
-        let bezel_b = surface.get_or_create_brush(D2D1_COLOR_F { r: 0.06, g: 0.07, b: 0.09, a: 1.0 })?;
-        let stand_b = surface.get_or_create_brush(D2D1_COLOR_F { r: 0.66, g: 0.68, b: 0.72, a: 0.95 })?;
+        let bezel_b = surface.get_or_create_brush(D2D1_COLOR_F {
+            r: 0.06,
+            g: 0.07,
+            b: 0.09,
+            a: 1.0,
+        })?;
+        let stand_b = surface.get_or_create_brush(D2D1_COLOR_F {
+            r: 0.66,
+            g: 0.68,
+            b: 0.72,
+            a: 0.95,
+        })?;
         let rr = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
                 left: scr_l,
@@ -2042,7 +2538,10 @@ fn draw_chevron_dir(
         let dx = size * 0.16 * dir;
         let dy = size * 0.28;
         ctx.DrawLine(
-            D2D_POINT_2F { x: cx - dx, y: cy - dy },
+            D2D_POINT_2F {
+                x: cx - dx,
+                y: cy - dy,
+            },
             D2D_POINT_2F { x: cx + dx, y: cy },
             &brush,
             stroke,
@@ -2050,7 +2549,10 @@ fn draw_chevron_dir(
         );
         ctx.DrawLine(
             D2D_POINT_2F { x: cx + dx, y: cy },
-            D2D_POINT_2F { x: cx - dx, y: cy + dy },
+            D2D_POINT_2F {
+                x: cx - dx,
+                y: cy + dy,
+            },
             &brush,
             stroke,
             Some(st),
@@ -2093,21 +2595,54 @@ pub fn draw_vec_airplane(
             let s = 0.44;
             sink.BeginFigure(D2D_POINT_2F { x: 0.0, y: -s }, D2D1_FIGURE_BEGIN_FILLED);
             sink.AddLines(&[
-                D2D_POINT_2F { x: s * 0.16, y: -s * 0.30 },
+                D2D_POINT_2F {
+                    x: s * 0.16,
+                    y: -s * 0.30,
+                },
                 D2D_POINT_2F { x: s, y: s * 0.08 },
                 D2D_POINT_2F { x: s, y: s * 0.28 },
-                D2D_POINT_2F { x: s * 0.16, y: s * 0.12 },
-                D2D_POINT_2F { x: s * 0.14, y: s * 0.62 },
-                D2D_POINT_2F { x: s * 0.42, y: s * 0.84 },
-                D2D_POINT_2F { x: s * 0.42, y: s * 0.98 },
-                D2D_POINT_2F { x: 0.0, y: s * 0.84 },
-                D2D_POINT_2F { x: -s * 0.42, y: s * 0.98 },
-                D2D_POINT_2F { x: -s * 0.42, y: s * 0.84 },
-                D2D_POINT_2F { x: -s * 0.14, y: s * 0.62 },
-                D2D_POINT_2F { x: -s * 0.16, y: s * 0.12 },
+                D2D_POINT_2F {
+                    x: s * 0.16,
+                    y: s * 0.12,
+                },
+                D2D_POINT_2F {
+                    x: s * 0.14,
+                    y: s * 0.62,
+                },
+                D2D_POINT_2F {
+                    x: s * 0.42,
+                    y: s * 0.84,
+                },
+                D2D_POINT_2F {
+                    x: s * 0.42,
+                    y: s * 0.98,
+                },
+                D2D_POINT_2F {
+                    x: 0.0,
+                    y: s * 0.84,
+                },
+                D2D_POINT_2F {
+                    x: -s * 0.42,
+                    y: s * 0.98,
+                },
+                D2D_POINT_2F {
+                    x: -s * 0.42,
+                    y: s * 0.84,
+                },
+                D2D_POINT_2F {
+                    x: -s * 0.14,
+                    y: s * 0.62,
+                },
+                D2D_POINT_2F {
+                    x: -s * 0.16,
+                    y: s * 0.12,
+                },
                 D2D_POINT_2F { x: -s, y: s * 0.28 },
                 D2D_POINT_2F { x: -s, y: s * 0.08 },
-                D2D_POINT_2F { x: -s * 0.16, y: -s * 0.30 },
+                D2D_POINT_2F {
+                    x: -s * 0.16,
+                    y: -s * 0.30,
+                },
             ]);
             sink.EndFigure(D2D1_FIGURE_END_CLOSED);
             Ok(())
@@ -2133,7 +2668,10 @@ pub fn draw_vec_accessibility(
 
         ctx.FillEllipse(
             &D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: cx, y: cy - s * 0.72 },
+                point: D2D_POINT_2F {
+                    x: cx,
+                    y: cy - s * 0.72,
+                },
                 radiusX: s * 0.18,
                 radiusY: s * 0.18,
             },
@@ -2141,31 +2679,55 @@ pub fn draw_vec_accessibility(
         );
         // Outstretched arms
         ctx.DrawLine(
-            D2D_POINT_2F { x: cx - s * 0.82, y: cy - s * 0.25 },
-            D2D_POINT_2F { x: cx + s * 0.82, y: cy - s * 0.25 },
+            D2D_POINT_2F {
+                x: cx - s * 0.82,
+                y: cy - s * 0.25,
+            },
+            D2D_POINT_2F {
+                x: cx + s * 0.82,
+                y: cy - s * 0.25,
+            },
             &brush,
             stroke,
             Some(st),
         );
         // Torso
         ctx.DrawLine(
-            D2D_POINT_2F { x: cx, y: cy - s * 0.30 },
-            D2D_POINT_2F { x: cx, y: cy + s * 0.28 },
+            D2D_POINT_2F {
+                x: cx,
+                y: cy - s * 0.30,
+            },
+            D2D_POINT_2F {
+                x: cx,
+                y: cy + s * 0.28,
+            },
             &brush,
             stroke,
             Some(st),
         );
         // Left & right legs
         ctx.DrawLine(
-            D2D_POINT_2F { x: cx, y: cy + s * 0.28 },
-            D2D_POINT_2F { x: cx - s * 0.44, y: cy + s * 0.92 },
+            D2D_POINT_2F {
+                x: cx,
+                y: cy + s * 0.28,
+            },
+            D2D_POINT_2F {
+                x: cx - s * 0.44,
+                y: cy + s * 0.92,
+            },
             &brush,
             stroke,
             Some(st),
         );
         ctx.DrawLine(
-            D2D_POINT_2F { x: cx, y: cy + s * 0.28 },
-            D2D_POINT_2F { x: cx + s * 0.44, y: cy + s * 0.92 },
+            D2D_POINT_2F {
+                x: cx,
+                y: cy + s * 0.28,
+            },
+            D2D_POINT_2F {
+                x: cx + s * 0.44,
+                y: cy + s * 0.92,
+            },
             &brush,
             stroke,
             Some(st),
@@ -2207,7 +2769,10 @@ pub fn draw_vec_camera_sparkles(
         // Inner portrait head + shoulders
         ctx.DrawEllipse(
             &D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: cx - s * 0.12, y: cy - s * 0.10 },
+                point: D2D_POINT_2F {
+                    x: cx - s * 0.12,
+                    y: cy - s * 0.10,
+                },
                 radiusX: s * 0.22,
                 radiusY: s * 0.22,
             },
@@ -2216,8 +2781,14 @@ pub fn draw_vec_camera_sparkles(
             Some(st),
         );
         ctx.DrawLine(
-            D2D_POINT_2F { x: cx - s * 0.46, y: cy + s * 0.48 },
-            D2D_POINT_2F { x: cx + s * 0.22, y: cy + s * 0.48 },
+            D2D_POINT_2F {
+                x: cx - s * 0.46,
+                y: cy + s * 0.48,
+            },
+            D2D_POINT_2F {
+                x: cx + s * 0.22,
+                y: cy + s * 0.48,
+            },
             &brush,
             stroke,
             Some(st),
@@ -2258,7 +2829,11 @@ pub fn draw_vec_mixer_sliders(
         let st = round_stroke(surface);
         let stroke = (size * 0.095).clamp(1.2, 1.8);
         let s = size * 0.42;
-        for (dy, kx) in [(-s * 0.52, -s * 0.22), (0.0, s * 0.35), (s * 0.52, -s * 0.10)] {
+        for (dy, kx) in [
+            (-s * 0.52, -s * 0.22),
+            (0.0, s * 0.35),
+            (s * 0.52, -s * 0.10),
+        ] {
             let y = cy + dy;
             ctx.DrawLine(
                 D2D_POINT_2F { x: cx - s, y },
@@ -2504,11 +3079,26 @@ pub fn draw_vec_battery_status(
             &brush,
         );
         let fill_color = if saver {
-            D2D1_COLOR_F { r: 0.24, g: 0.80, b: 0.48, a: color.a }
+            D2D1_COLOR_F {
+                r: 0.24,
+                g: 0.80,
+                b: 0.48,
+                a: color.a,
+            }
         } else if charging {
-            D2D1_COLOR_F { r: 0.30, g: 0.82, b: 0.48, a: color.a }
+            D2D1_COLOR_F {
+                r: 0.30,
+                g: 0.82,
+                b: 0.48,
+                a: color.a,
+            }
         } else if pct <= 20 {
-            D2D1_COLOR_F { r: 0.96, g: 0.35, b: 0.32, a: color.a }
+            D2D1_COLOR_F {
+                r: 0.96,
+                g: 0.35,
+                b: 0.32,
+                a: color.a,
+            }
         } else {
             color
         };
@@ -2570,8 +3160,14 @@ pub fn draw_vec_ethernet(
         for dx in [-0.18f32, 0.0, 0.18] {
             let px = cx + size * dx;
             ctx.DrawLine(
-                D2D_POINT_2F { x: px, y: box_top + stroke * 1.1 },
-                D2D_POINT_2F { x: px, y: box_top + size * 0.16 },
+                D2D_POINT_2F {
+                    x: px,
+                    y: box_top + stroke * 1.1,
+                },
+                D2D_POINT_2F {
+                    x: px,
+                    y: box_top + size * 0.16,
+                },
                 &brush,
                 stroke * 0.9,
                 Some(st),
@@ -2587,8 +3183,14 @@ pub fn draw_vec_ethernet(
             Some(st),
         );
         ctx.DrawLine(
-            D2D_POINT_2F { x: cx - hw * 0.85, y: stem_bot },
-            D2D_POINT_2F { x: cx + hw * 0.85, y: stem_bot },
+            D2D_POINT_2F {
+                x: cx - hw * 0.85,
+                y: stem_bot,
+            },
+            D2D_POINT_2F {
+                x: cx + hw * 0.85,
+                y: stem_bot,
+            },
             &brush,
             stroke,
             Some(st),
@@ -2611,27 +3213,52 @@ pub fn draw_vec_power(
         let st = round_stroke(surface);
         let stroke = (size * 0.11).clamp(1.4, 3.0);
         let r = size * 0.36;
-        draw_unit_path_stroke(surface, GEOM_KEY_POWER_ARC, cx, cy, size, &brush, stroke, st, |sink| {
-            let ur = 0.36_f32;
-            let start_ang = -50.0_f32.to_radians();
-            let end_ang = 230.0_f32.to_radians();
-            sink.BeginFigure(
-                D2D_POINT_2F { x: ur * start_ang.cos(), y: ur * start_ang.sin() },
-                D2D1_FIGURE_BEGIN_HOLLOW,
-            );
-            sink.AddArc(&D2D1_ARC_SEGMENT {
-                point: D2D_POINT_2F { x: ur * end_ang.cos(), y: ur * end_ang.sin() },
-                size: D2D_SIZE_F { width: ur, height: ur },
-                rotationAngle: 0.0,
-                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
-                arcSize: D2D1_ARC_SIZE_LARGE,
-            });
-            sink.EndFigure(D2D1_FIGURE_END_OPEN);
-            Ok(())
-        })?;
+        draw_unit_path_stroke(
+            surface,
+            GEOM_KEY_POWER_ARC,
+            cx,
+            cy,
+            size,
+            &brush,
+            stroke,
+            st,
+            |sink| {
+                let ur = 0.36_f32;
+                let start_ang = -50.0_f32.to_radians();
+                let end_ang = 230.0_f32.to_radians();
+                sink.BeginFigure(
+                    D2D_POINT_2F {
+                        x: ur * start_ang.cos(),
+                        y: ur * start_ang.sin(),
+                    },
+                    D2D1_FIGURE_BEGIN_HOLLOW,
+                );
+                sink.AddArc(&D2D1_ARC_SEGMENT {
+                    point: D2D_POINT_2F {
+                        x: ur * end_ang.cos(),
+                        y: ur * end_ang.sin(),
+                    },
+                    size: D2D_SIZE_F {
+                        width: ur,
+                        height: ur,
+                    },
+                    rotationAngle: 0.0,
+                    sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                    arcSize: D2D1_ARC_SIZE_LARGE,
+                });
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                Ok(())
+            },
+        )?;
         ctx.DrawLine(
-            D2D_POINT_2F { x: cx, y: cy - r * 1.15 },
-            D2D_POINT_2F { x: cx, y: cy - r * 0.08 },
+            D2D_POINT_2F {
+                x: cx,
+                y: cy - r * 1.15,
+            },
+            D2D_POINT_2F {
+                x: cx,
+                y: cy - r * 0.08,
+            },
             &brush,
             stroke,
             Some(st),
@@ -2677,11 +3304,20 @@ pub fn draw_vec_sign_out(
                 let h = 0.38;
                 let left = -0.36;
                 let door_right = 0.04;
-                sink.BeginFigure(D2D_POINT_2F { x: door_right, y: -h }, D2D1_FIGURE_BEGIN_HOLLOW);
+                sink.BeginFigure(
+                    D2D_POINT_2F {
+                        x: door_right,
+                        y: -h,
+                    },
+                    D2D1_FIGURE_BEGIN_HOLLOW,
+                );
                 sink.AddLines(&[
                     D2D_POINT_2F { x: left, y: -h },
                     D2D_POINT_2F { x: left, y: h },
-                    D2D_POINT_2F { x: door_right, y: h },
+                    D2D_POINT_2F {
+                        x: door_right,
+                        y: h,
+                    },
                 ]);
                 sink.EndFigure(D2D1_FIGURE_END_OPEN);
                 Ok(())
@@ -2693,21 +3329,30 @@ pub fn draw_vec_sign_out(
         let arrow_start = cx - size * 0.08;
         let ah = size * 0.16;
         ctx.DrawLine(
-            D2D_POINT_2F { x: arrow_start, y: cy },
+            D2D_POINT_2F {
+                x: arrow_start,
+                y: cy,
+            },
             D2D_POINT_2F { x: tip_x, y: cy },
             &brush,
             stroke,
             Some(st),
         );
         ctx.DrawLine(
-            D2D_POINT_2F { x: tip_x - ah, y: cy - ah },
+            D2D_POINT_2F {
+                x: tip_x - ah,
+                y: cy - ah,
+            },
             D2D_POINT_2F { x: tip_x, y: cy },
             &brush,
             stroke,
             Some(st),
         );
         ctx.DrawLine(
-            D2D_POINT_2F { x: tip_x - ah, y: cy + ah },
+            D2D_POINT_2F {
+                x: tip_x - ah,
+                y: cy + ah,
+            },
             D2D_POINT_2F { x: tip_x, y: cy },
             &brush,
             stroke,
@@ -2729,15 +3374,25 @@ pub fn draw_vec_check(
         let brush = surface.get_or_create_brush(color)?;
         let st = round_stroke(surface);
         let stroke = (size * 0.14).clamp(1.3, 2.4);
-        draw_unit_path_stroke(surface, GEOM_KEY_CHECK, cx, cy, size, &brush, stroke, st, |sink| {
-            sink.BeginFigure(D2D_POINT_2F { x: -0.34, y: 0.02 }, D2D1_FIGURE_BEGIN_HOLLOW);
-            sink.AddLines(&[
-                D2D_POINT_2F { x: -0.08, y: 0.28 },
-                D2D_POINT_2F { x: 0.36, y: -0.24 },
-            ]);
-            sink.EndFigure(D2D1_FIGURE_END_OPEN);
-            Ok(())
-        })?;
+        draw_unit_path_stroke(
+            surface,
+            GEOM_KEY_CHECK,
+            cx,
+            cy,
+            size,
+            &brush,
+            stroke,
+            st,
+            |sink| {
+                sink.BeginFigure(D2D_POINT_2F { x: -0.34, y: 0.02 }, D2D1_FIGURE_BEGIN_HOLLOW);
+                sink.AddLines(&[
+                    D2D_POINT_2F { x: -0.08, y: 0.28 },
+                    D2D_POINT_2F { x: 0.36, y: -0.24 },
+                ]);
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                Ok(())
+            },
+        )?;
     }
     Ok(())
 }

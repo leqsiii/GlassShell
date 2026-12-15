@@ -131,7 +131,12 @@ pub fn show_hud_toast_themed(message: &str, theme: &ThemeConfig) {
             };
 
             let measured_w = surface
-                .create_font_ex(tokens.typography.body, FontWeight::Medium, TextAlign::Center, false)
+                .create_font_ex(
+                    tokens.typography.body,
+                    FontWeight::Medium,
+                    TextAlign::Center,
+                    false,
+                )
                 .map(|f| surface.measure_text_width(message, &f))
                 .unwrap_or_else(|_| message.chars().count() as f32 * 8.0);
             let w_dip = (measured_w + 40.0).clamp(130.0, 420.0);

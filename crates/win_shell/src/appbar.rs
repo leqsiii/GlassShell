@@ -136,13 +136,14 @@ fn capture_monitor_work_area_for_rect(target_rect: RECT) {
         monitor_rect: rect_to_array(mi.rcMonitor),
         work_area: rect_to_array(mi.rcWork),
     };
-    let updated: Option<Vec<MonitorWorkAreaSnapshot>> = snapshot_store().lock().ok().and_then(|mut g| {
-        if record_snapshot_into(&mut g, snap) {
-            Some(g.clone())
-        } else {
-            None
-        }
-    });
+    let updated: Option<Vec<MonitorWorkAreaSnapshot>> =
+        snapshot_store().lock().ok().and_then(|mut g| {
+            if record_snapshot_into(&mut g, snap) {
+                Some(g.clone())
+            } else {
+                None
+            }
+        });
     if let Some(all) = updated {
         crate::watchdog::update_recovery_monitor_work_areas(&all);
     }
@@ -474,10 +475,7 @@ mod tests {
         );
 
         // Primary resolution changed & right monitor disconnected -> only left secondary restored
-        let changed_topology = vec![
-            ([0, 0, 1920, 1080], true),
-            ([-1920, 0, 0, 1080], false),
-        ];
+        let changed_topology = vec![([0, 0, 1920, 1080], true), ([-1920, 0, 0, 1080], false)];
         let (rects2, primary_ok2) =
             resolve_restorable_monitor_work_areas(&saved, &changed_topology);
         assert!(!primary_ok2);

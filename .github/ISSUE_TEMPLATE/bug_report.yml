@@ -1,12 +1,18 @@
 name: Bug Report
-description: Report a defect or crash in GlassShell
+description: Report a bug, visual glitch, or crash in GlassShell
 title: "[Bug]: "
 labels: ["bug"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve **GlassShell**!
+        Tip: You can export a **redacted Diagnostics ZIP** (personal paths and tokens automatically stripped) from **Settings → Updates & About → Export Diagnostics (.zip)** or via **Spotlight → Export Diagnostics**.
   - type: input
     id: version
     attributes:
       label: GlassShell Version
+      description: Version and storage mode (e.g. Portable or AppData).
       placeholder: "e.g. 1.0.0 (Portable)"
     validations:
       required: true
@@ -14,24 +20,48 @@ body:
     id: os
     attributes:
       label: Windows Version & Build
-      placeholder: "e.g. Windows 11 24H2 (26100)"
+      description: Windows 10 (1809+) or Windows 11 edition, release, and build number.
+      placeholder: "e.g. Windows 11 24H2 (Build 26100)"
     validations:
       required: true
+  - type: input
+    id: displays
+    attributes:
+      label: Monitors, Resolution & DPI Scaling
+      description: Number of displays, resolutions, refresh rates, and Windows DPI scale factors.
+      placeholder: "e.g. 2 monitors: 2560x1600 @ 150% (240 Hz) + 1920x1080 @ 100% (60 Hz)"
+    validations:
+      required: false
   - type: textarea
     id: steps
     attributes:
       label: Steps to Reproduce
-      placeholder: "1. Extract Portable ZIP...\n2. ..."
+      placeholder: |
+        1. Extract Portable ZIP and launch glass_shell.exe
+        2. Open ...
+        3. Observe ...
     validations:
       required: true
   - type: textarea
     id: expected
     attributes:
       label: Expected vs Actual Behavior
+      placeholder: Describe what you expected to happen and what actually happened.
     validations:
       required: true
   - type: textarea
     id: diagnostics
     attributes:
-      label: Redacted Diagnostics (Optional)
-      description: "You can export a redacted ZIP from Settings -> Notifications & Privacy -> Export Redacted Diagnostics."
+      label: Redacted Diagnostics ZIP / Screenshots (Optional)
+      description: "Drag and drop the exported `GlassShell-diagnostics.zip` (and optional screenshots) directly into this box. Usernames and common tokens are redacted automatically."
+    validations:
+      required: false
+  - type: checkboxes
+    id: diagnostics_check
+    attributes:
+      label: Diagnostics Checklist
+      options:
+        - label: I have attached a redacted Diagnostics ZIP (or confirmed it is not needed for this issue).
+          required: false
+        - label: I verified this issue is not already reported in open Issues.
+          required: true

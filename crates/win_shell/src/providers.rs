@@ -350,7 +350,10 @@ pub struct MockWifiProvider {
 
 impl WifiProvider for MockWifiProvider {
     fn cached_networks(&self) -> Vec<WifiNetwork> {
-        self.state.lock().map(|g| g.networks.clone()).unwrap_or_default()
+        self.state
+            .lock()
+            .map(|g| g.networks.clone())
+            .unwrap_or_default()
     }
 
     fn scan_and_list(&self) -> Vec<WifiNetwork> {
@@ -453,7 +456,10 @@ pub struct MockBluetoothProvider {
 
 impl BluetoothProvider for MockBluetoothProvider {
     fn cached_devices(&self) -> Vec<BtDeviceInfo> {
-        self.state.lock().map(|g| g.devices.clone()).unwrap_or_default()
+        self.state
+            .lock()
+            .map(|g| g.devices.clone())
+            .unwrap_or_default()
     }
 
     fn list_devices(&self, inquiry: bool) -> Vec<BtDeviceInfo> {
@@ -534,11 +540,17 @@ impl AudioProvider for MockAudioProvider {
     }
 
     fn output_devices(&self) -> Vec<AudioOutputDevice> {
-        self.state.lock().map(|g| g.outputs.clone()).unwrap_or_default()
+        self.state
+            .lock()
+            .map(|g| g.outputs.clone())
+            .unwrap_or_default()
     }
 
     fn input_devices(&self) -> Vec<AudioOutputDevice> {
-        self.state.lock().map(|g| g.inputs.clone()).unwrap_or_default()
+        self.state
+            .lock()
+            .map(|g| g.inputs.clone())
+            .unwrap_or_default()
     }
 
     fn set_default_output(&self, id: &str) -> bool {
@@ -568,7 +580,10 @@ impl AudioProvider for MockAudioProvider {
     }
 
     fn app_sessions(&self) -> Vec<AppAudioSession> {
-        self.state.lock().map(|g| g.apps.clone()).unwrap_or_default()
+        self.state
+            .lock()
+            .map(|g| g.apps.clone())
+            .unwrap_or_default()
     }
 
     fn set_app_volume(&self, app_key: &str, level: f32) {
@@ -617,7 +632,10 @@ pub struct MockPowerProvider {
 
 impl PowerProvider for MockPowerProvider {
     fn list_plans(&self) -> Vec<PowerPlanEntry> {
-        self.state.lock().map(|g| g.plans.clone()).unwrap_or_default()
+        self.state
+            .lock()
+            .map(|g| g.plans.clone())
+            .unwrap_or_default()
     }
 
     fn set_active_plan(&self, guid: &str) -> bool {
@@ -634,7 +652,10 @@ impl PowerProvider for MockPowerProvider {
     }
 
     fn active_mode(&self) -> PowerMode {
-        self.state.lock().map(|g| g.mode).unwrap_or(PowerMode::Balanced)
+        self.state
+            .lock()
+            .map(|g| g.mode)
+            .unwrap_or(PowerMode::Balanced)
     }
 
     fn set_mode(&self, mode: PowerMode) -> bool {
@@ -646,7 +667,10 @@ impl PowerProvider for MockPowerProvider {
     }
 
     fn is_hibernate_supported(&self) -> bool {
-        self.state.lock().map(|g| g.hibernate_supported).unwrap_or(false)
+        self.state
+            .lock()
+            .map(|g| g.hibernate_supported)
+            .unwrap_or(false)
     }
 
     fn is_keep_awake(&self) -> bool {
@@ -672,7 +696,11 @@ impl MicrophoneActivityProvider for MockMicProviderAdapter {
 
 impl MicrophoneProvider for MockMicProviderAdapter {
     fn active_apps(&self) -> Vec<String> {
-        self.usage.apps.iter().map(|a| a.display_name.clone()).collect()
+        self.usage
+            .apps
+            .iter()
+            .map(|a| a.display_name.clone())
+            .collect()
     }
 
     fn is_in_use(&self) -> bool {
@@ -741,7 +769,10 @@ pub struct MockNotificationProvider {
 
 impl NotificationProvider for MockNotificationProvider {
     fn is_listener_available(&self) -> bool {
-        self.state.lock().map(|g| g.listener_available).unwrap_or(false)
+        self.state
+            .lock()
+            .map(|g| g.listener_available)
+            .unwrap_or(false)
     }
 
     fn open_notification_center(&self) {
@@ -800,10 +831,15 @@ mod tests {
             .connect_with_password("Office", "correct_password_1", "WPA3")
             .is_ok());
         let nets = wifi.scan_and_list();
-        assert!(nets.iter().any(|n| n.ssid == "Office" && n.connected && n.saved));
+        assert!(nets
+            .iter()
+            .any(|n| n.ssid == "Office" && n.connected && n.saved));
         assert!(nets.iter().any(|n| n.ssid == "Home5G" && !n.connected));
         assert!(wifi.forget("Office"));
-        assert!(!wifi.cached_networks().iter().any(|n| n.ssid == "Office" && (n.saved || n.connected)));
+        assert!(!wifi
+            .cached_networks()
+            .iter()
+            .any(|n| n.ssid == "Office" && (n.saved || n.connected)));
         assert!(wifi.disconnect());
         assert!(!wifi.cached_networks().iter().any(|n| n.connected));
     }
@@ -837,10 +873,7 @@ mod tests {
         assert_eq!(cached[0].battery_pct, Some(85));
         assert_eq!(cached[1].battery_pct, None);
         assert!(bt.set_connected(0xAA_BB_CC_DD_EE_02, true));
-        assert_eq!(
-            bt.list_devices(true)[1].state,
-            BtConnectionState::Connected
-        );
+        assert_eq!(bt.list_devices(true)[1].state, BtConnectionState::Connected);
         assert!(bt.set_connected(0xAA_BB_CC_DD_EE_01, false));
         assert_eq!(bt.cached_devices()[0].state, BtConnectionState::Paired);
     }
@@ -852,10 +885,22 @@ mod tests {
                 master_vol: 0.4,
                 muted: false,
                 outputs: vec![
-                    AudioOutputDevice { id: "out-1".into(), name: "Speakers".into(), is_default: true },
-                    AudioOutputDevice { id: "out-2".into(), name: "Headphones".into(), is_default: false },
+                    AudioOutputDevice {
+                        id: "out-1".into(),
+                        name: "Speakers".into(),
+                        is_default: true,
+                    },
+                    AudioOutputDevice {
+                        id: "out-2".into(),
+                        name: "Headphones".into(),
+                        is_default: false,
+                    },
                 ],
-                inputs: vec![AudioOutputDevice { id: "in-1".into(), name: "USB Mic".into(), is_default: true }],
+                inputs: vec![AudioOutputDevice {
+                    id: "in-1".into(),
+                    name: "USB Mic".into(),
+                    is_default: true,
+                }],
                 apps: vec![AppAudioSession {
                     key: "spotify.exe".into(),
                     name: "Spotify".into(),
@@ -874,7 +919,14 @@ mod tests {
         audio.set_muted(true);
         assert!(audio.is_muted());
         assert!(audio.set_default_output("out-2"));
-        assert!(audio.output_devices().iter().find(|d| d.id == "out-2").unwrap().is_default);
+        assert!(
+            audio
+                .output_devices()
+                .iter()
+                .find(|d| d.id == "out-2")
+                .unwrap()
+                .is_default
+        );
         audio.set_app_volume("spotify.exe", -0.5);
         audio.set_app_mute("spotify.exe", true);
         let app = &audio.app_sessions()[0];
@@ -909,8 +961,16 @@ mod tests {
         let power = MockPowerProvider {
             state: Mutex::new(MockPowerState {
                 plans: vec![
-                    PowerPlanEntry { guid: "bal".into(), name: "Balanced".into(), is_active: true },
-                    PowerPlanEntry { guid: "perf".into(), name: "High performance".into(), is_active: false },
+                    PowerPlanEntry {
+                        guid: "bal".into(),
+                        name: "Balanced".into(),
+                        is_active: true,
+                    },
+                    PowerPlanEntry {
+                        guid: "perf".into(),
+                        name: "High performance".into(),
+                        is_active: false,
+                    },
                 ],
                 mode: PowerMode::Balanced,
                 hibernate_supported: false,
@@ -918,7 +978,14 @@ mod tests {
             }),
         };
         assert!(power.set_active_plan("perf"));
-        assert!(power.list_plans().iter().find(|p| p.guid == "perf").unwrap().is_active);
+        assert!(
+            power
+                .list_plans()
+                .iter()
+                .find(|p| p.guid == "perf")
+                .unwrap()
+                .is_active
+        );
         assert!(!power.is_hibernate_supported());
         power.set_keep_awake(true);
         assert!(power.is_keep_awake());
@@ -926,7 +993,10 @@ mod tests {
         let mic = MockMicProviderAdapter {
             usage: MicrophoneUsageState {
                 active: true,
-                apps: vec![ActiveMicApp { display_name: "Discord".into(), is_packaged: false }],
+                apps: vec![ActiveMicApp {
+                    display_name: "Discord".into(),
+                    is_packaged: false,
+                }],
                 unknown_active: false,
             },
         };

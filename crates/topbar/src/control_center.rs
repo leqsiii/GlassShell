@@ -58,9 +58,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowTextW, ShowWindow, TranslateMessage, WaitMessage, HMENU, HTCLIENT, HWND_TOPMOST,
     IDC_ARROW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOW, WA_INACTIVE,
     WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONUP,
-    WM_SETCURSOR, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONUP, WM_SETCURSOR,
+    WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WM_APP_CC_ASYNC_READY: u32 = WM_APP + 88;
@@ -294,7 +293,8 @@ pub fn clear_control_center_caches() {
 }
 
 fn collect_cc_snapshot_fast() -> CcAsyncSnapshot {
-    let (wifi_has_adapter, wifi_on, wifi_connected, ethernet_connected) = get_cached_network_state();
+    let (wifi_has_adapter, wifi_on, wifi_connected, ethernet_connected) =
+        get_cached_network_state();
     let (bt_available, bt_on) = query_bluetooth_radio_state();
     let bt_connected_name = get_cached_bt_devices()
         .unwrap_or_default()
@@ -445,7 +445,10 @@ fn build_tiles_for_page(
     width: f32,
     gy: f32,
     page: usize,
-) -> (D2D_RECT_F, Vec<(CcHitTarget, Option<CcHitTarget>, D2D_RECT_F, D2D_RECT_F)>) {
+) -> (
+    D2D_RECT_F,
+    Vec<(CcHitTarget, Option<CcHitTarget>, D2D_RECT_F, D2D_RECT_F)>,
+) {
     let cols = 3usize;
     let rows = 2usize;
     let grid_w = width - OUTER_PAD * 2.0 - PAGER_W - 4.0;
@@ -507,7 +510,11 @@ fn subview_rows_for(
                 CcHitTarget::A11yAllSettings,
             ];
             for (idx, t) in row_targets.into_iter().enumerate() {
-                let h = if idx + 1 == row_targets.len() { 30.0 } else { 32.0 };
+                let h = if idx + 1 == row_targets.len() {
+                    30.0
+                } else {
+                    32.0
+                };
                 rows.push((
                     t,
                     D2D_RECT_F {
@@ -1064,7 +1071,11 @@ impl ControlCenterState {
         for p in 0..2 {
             for (primary, _) in page_tile_defs(p) {
                 if let Some(idx) = Self::tile_anim_index(primary) {
-                    self.tile_active_anim[idx] = if self.tile_is_active(primary) { 1.0 } else { 0.0 };
+                    self.tile_active_anim[idx] = if self.tile_is_active(primary) {
+                        1.0
+                    } else {
+                        0.0
+                    };
                 }
             }
         }
@@ -1079,7 +1090,8 @@ impl ControlCenterState {
                 .and_then(|(w, h, data)| self.surface.create_icon_bitmap(*w, *h, data).ok());
             self.media_art_bitmaps.push(bmp);
         }
-        if !self.snap.media_sessions.is_empty() && self.media_idx >= self.snap.media_sessions.len() {
+        if !self.snap.media_sessions.is_empty() && self.media_idx >= self.snap.media_sessions.len()
+        {
             self.media_idx = 0;
         }
     }
@@ -1103,7 +1115,9 @@ impl ControlCenterState {
             self.target_y_px = ny;
             self.w_px = nw;
             self.h_px = nh;
-            let _ = self.surface.resize(self.w_px.max(1) as u32, self.h_px.max(1) as u32, self.dpi);
+            let _ = self
+                .surface
+                .resize(self.w_px.max(1) as u32, self.h_px.max(1) as u32, self.dpi);
             let t = self.open_spring.value.clamp(0.0, 1.0);
             let slide_offset = ((1.0 - t) * -14.0 * self.dpi / 96.0).round() as i32;
             let cur_y = self.target_y_px + slide_offset;
@@ -1396,7 +1410,7 @@ impl ControlCenterState {
     fn effective_tokens(&self) -> DesignTokens {
         let raw = self.theme_morph.clamp(0.0, 1.0);
         if raw >= 0.999 {
-            return self.tokens.clone();
+            return self.tokens;
         }
         // Smooth ease-out cubic morph between previous and target theme tokens
         let f = 1.0 - (1.0 - raw).powi(3);
@@ -1408,7 +1422,7 @@ impl ControlCenterState {
         };
         let p = &self.prev_tokens;
         let t = &self.tokens;
-        let mut out = t.clone();
+        let mut out = *t;
         out.surface_elevated = lc(p.surface_elevated, t.surface_elevated);
         out.surface_glass = lc(p.surface_glass, t.surface_glass);
         out.surface_idle = lc(p.surface_idle, t.surface_idle);
@@ -1816,7 +1830,11 @@ impl ControlCenterState {
         for p in 0..2 {
             for (primary, _) in page_tile_defs(p) {
                 if let Some(idx) = Self::tile_anim_index(primary) {
-                    let tgt = if self.tile_is_active(primary) { 1.0 } else { 0.0 };
+                    let tgt = if self.tile_is_active(primary) {
+                        1.0
+                    } else {
+                        0.0
+                    };
                     let cur = self.tile_active_anim[idx];
                     let (next, mv) = motion.approach(cur, tgt, dt, motion.fast_ms);
                     self.tile_active_anim[idx] = next;
@@ -1831,7 +1849,11 @@ impl ControlCenterState {
             BrightnessState::Supported(v) => v,
             _ => 0.5,
         };
-        let v_tgt = if self.snap.muted { 0.0 } else { self.snap.volume };
+        let v_tgt = if self.snap.muted {
+            0.0
+        } else {
+            self.snap.volume
+        };
         let mut slider_still = false;
         if self.drag_target != CcDragTarget::Brightness {
             let (next_b, b_mv) = motion.approach(self.bright_disp, b_tgt, dt, motion.fast_ms);
@@ -1875,8 +1897,14 @@ impl ControlCenterState {
 
         let target_h_dip = self.compute_layout().total_height;
         let cur_h_dip = self.height_spring.value.max(120.0);
-        if (cur_h_dip - self.height).abs() > 0.4 || (!height_still && (target_h_dip - self.height).abs() > 0.4) {
-            self.apply_height_dip(if height_still { cur_h_dip } else { target_h_dip });
+        if (cur_h_dip - self.height).abs() > 0.4
+            || (!height_still && (target_h_dip - self.height).abs() > 0.4)
+        {
+            self.apply_height_dip(if height_still {
+                cur_h_dip
+            } else {
+                target_h_dip
+            });
         }
 
         let slide_offset = ((1.0 - t) * -14.0 * self.dpi / 96.0).round() as i32;
@@ -1954,7 +1982,8 @@ impl ControlCenterState {
             let bot_c = color_with_alpha(t.surface_glass, a);
             let card_c = color_with_alpha(t.card, a);
             let tile_idle_c = color_with_alpha(t.surface_idle, a);
-            let tile_hover_c = color_with_alpha(t.surface_hover, if t.dark { 1.35 * a } else { 1.25 * a });
+            let tile_hover_c =
+                color_with_alpha(t.surface_hover, if t.dark { 1.35 * a } else { 1.25 * a });
             let border_c = color_with_alpha(t.border, a);
             let rim_c = color_with_alpha(t.rim, a);
             let sep_c = color_with_alpha(t.separator, a);
@@ -1963,9 +1992,19 @@ impl ControlCenterState {
             let accent_c = color_with_alpha(t.accent, a);
             let accent_luma = 0.299 * t.accent.r + 0.587 * t.accent.g + 0.114 * t.accent.b;
             let on_accent_c = if accent_luma <= 0.68 {
-                D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.98 * a }
+                D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.98 * a,
+                }
             } else {
-                D2D1_COLOR_F { r: 0.08, g: 0.08, b: 0.10, a: 0.96 * a }
+                D2D1_COLOR_F {
+                    r: 0.08,
+                    g: 0.08,
+                    b: 0.10,
+                    a: 0.96 * a,
+                }
             };
             let lerp_c = |c0: D2D1_COLOR_F, c1: D2D1_COLOR_F, f: f32| D2D1_COLOR_F {
                 r: c0.r + (c1.r - c0.r) * f,
@@ -1991,21 +2030,36 @@ impl ControlCenterState {
                 };
                 if let Ok(tb) = self.surface.get_or_create_brush(track_c) {
                     ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT { rect: sw_r, radiusX: sw_h * 0.5, radiusY: sw_h * 0.5 },
+                        &D2D1_ROUNDED_RECT {
+                            rect: sw_r,
+                            radiusX: sw_h * 0.5,
+                            radiusY: sw_h * 0.5,
+                        },
                         &tb,
                     );
                 }
                 if !on {
-                    if let Ok(sw_bb) = self.surface.get_or_create_brush(color_with_alpha(t.border, alpha_f)) {
+                    if let Ok(sw_bb) = self
+                        .surface
+                        .get_or_create_brush(color_with_alpha(t.border, alpha_f))
+                    {
                         ctx.DrawRoundedRectangle(
-                            &D2D1_ROUNDED_RECT { rect: sw_r, radiusX: sw_h * 0.5, radiusY: sw_h * 0.5 },
+                            &D2D1_ROUNDED_RECT {
+                                rect: sw_r,
+                                radiusX: sw_h * 0.5,
+                                radiusY: sw_h * 0.5,
+                            },
                             &sw_bb,
                             0.8,
                             None,
                         );
                     }
                 }
-                let knob_cx = if on { sw_r.right - 9.0 } else { sw_r.left + 9.0 };
+                let knob_cx = if on {
+                    sw_r.right - 9.0
+                } else {
+                    sw_r.left + 9.0
+                };
                 let knob_c = if on {
                     on_accent_c
                 } else {
@@ -2014,7 +2068,10 @@ impl ControlCenterState {
                 if let Ok(kb) = self.surface.get_or_create_brush(knob_c) {
                     ctx.FillEllipse(
                         &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F { x: knob_cx, y: sw_cy },
+                            point: D2D_POINT_2F {
+                                x: knob_cx,
+                                y: sw_cy,
+                            },
                             radiusX: 6.2,
                             radiusY: 6.2,
                         },
@@ -2023,12 +2080,25 @@ impl ControlCenterState {
                 }
             };
             let footer_c = if t.dark {
-                D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.22 * a }
+                D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.22 * a,
+                }
             } else {
-                D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.05 * a }
+                D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.05 * a,
+                }
             };
 
-            let Ok(bg_b) = self.surface.get_or_create_vertical_gradient(top_c, bot_c, 0.0, self.height) else {
+            let Ok(bg_b) =
+                self.surface
+                    .get_or_create_vertical_gradient(top_c, bot_c, 0.0, self.height)
+            else {
                 return;
             };
             let _ = card_c;
@@ -2052,15 +2122,33 @@ impl ControlCenterState {
                 }
             };
             let _ = (&tile_idle_c, &muted_c);
-            let Ok(tile_hover_b) = self.surface.get_or_create_brush(tile_hover_c) else { return; };
-            let Ok(pressed_b) = self.surface.get_or_create_brush(pressed_c) else { return; };
-            let Ok(pill_bg_b) = self.surface.get_or_create_brush(pill_bg_c) else { return; };
-            let Ok(pill_border_b) = self.surface.get_or_create_brush(pill_border_c) else { return; };
-            let Ok(border_b) = self.surface.get_or_create_brush(border_c) else { return; };
-            let Ok(sep_b) = self.surface.get_or_create_brush(sep_c) else { return; };
-            let Ok(text_b) = self.surface.get_or_create_brush(text_c) else { return; };
-            let Ok(text_sec_b) = self.surface.get_or_create_brush(text_sec_c) else { return; };
-            let Ok(accent_b) = self.surface.get_or_create_brush(accent_c) else { return; };
+            let Ok(tile_hover_b) = self.surface.get_or_create_brush(tile_hover_c) else {
+                return;
+            };
+            let Ok(pressed_b) = self.surface.get_or_create_brush(pressed_c) else {
+                return;
+            };
+            let Ok(pill_bg_b) = self.surface.get_or_create_brush(pill_bg_c) else {
+                return;
+            };
+            let Ok(pill_border_b) = self.surface.get_or_create_brush(pill_border_c) else {
+                return;
+            };
+            let Ok(border_b) = self.surface.get_or_create_brush(border_c) else {
+                return;
+            };
+            let Ok(sep_b) = self.surface.get_or_create_brush(sep_c) else {
+                return;
+            };
+            let Ok(text_b) = self.surface.get_or_create_brush(text_c) else {
+                return;
+            };
+            let Ok(text_sec_b) = self.surface.get_or_create_brush(text_sec_c) else {
+                return;
+            };
+            let Ok(accent_b) = self.surface.get_or_create_brush(accent_c) else {
+                return;
+            };
             let _ = footer_c;
 
             let txt_scale = t.typography.secondary / 12.5;
@@ -2076,11 +2164,36 @@ impl ControlCenterState {
                     .unwrap_or(true);
                 if need {
                     let (Ok(title), Ok(sub), Ok(sub_trailing), Ok(label), Ok(badge)) = (
-                        self.surface.create_font_ex(12.5 * txt_scale, FontWeight::SemiBold, TextAlign::Leading, rtl),
-                        self.surface.create_font_ex(11.0 * txt_scale, FontWeight::Regular, TextAlign::Leading, rtl),
-                        self.surface.create_font_ex(11.0 * txt_scale, FontWeight::Medium, TextAlign::Trailing, rtl),
-                        self.surface.create_font_ex(11.0 * txt_scale, FontWeight::Medium, TextAlign::Center, rtl),
-                        self.surface.create_font_ex(10.5 * txt_scale, FontWeight::SemiBold, TextAlign::Center, rtl),
+                        self.surface.create_font_ex(
+                            12.5 * txt_scale,
+                            FontWeight::SemiBold,
+                            TextAlign::Leading,
+                            rtl,
+                        ),
+                        self.surface.create_font_ex(
+                            11.0 * txt_scale,
+                            FontWeight::Regular,
+                            TextAlign::Leading,
+                            rtl,
+                        ),
+                        self.surface.create_font_ex(
+                            11.0 * txt_scale,
+                            FontWeight::Medium,
+                            TextAlign::Trailing,
+                            rtl,
+                        ),
+                        self.surface.create_font_ex(
+                            11.0 * txt_scale,
+                            FontWeight::Medium,
+                            TextAlign::Center,
+                            rtl,
+                        ),
+                        self.surface.create_font_ex(
+                            10.5 * txt_scale,
+                            FontWeight::SemiBold,
+                            TextAlign::Center,
+                            rtl,
+                        ),
                     ) else {
                         return;
                     };
@@ -2095,7 +2208,9 @@ impl ControlCenterState {
                         badge,
                     });
                 }
-                let Some(ref cf) = *slot else { return; };
+                let Some(ref cf) = *slot else {
+                    return;
+                };
                 (
                     cf.title.clone(),
                     cf.sub.clone(),
@@ -2118,23 +2233,32 @@ impl ControlCenterState {
             ctx.FillRoundedRectangle(&full_rr, &bg_b);
 
             // 1. Optional Now Playing Media Liquid-Glass Card at top
-            if let (Some(mr), Some(session)) =
-                (layout.media_rect, self.snap.media_sessions.get(self.media_idx))
-            {
+            if let (Some(mr), Some(session)) = (
+                layout.media_rect,
+                self.snap.media_sessions.get(self.media_idx),
+            ) {
                 draw_liquid_glass_card(&self.surface, mr, t.radius_card, t, false, false, a);
 
                 // Source app header + badge
                 let app_name = session.info.pretty_source_app();
                 let is_spotify = app_name.eq_ignore_ascii_case("Spotify");
                 let app_dot_c = if is_spotify {
-                    D2D1_COLOR_F { r: 0.12, g: 0.84, b: 0.38, a }
+                    D2D1_COLOR_F {
+                        r: 0.12,
+                        g: 0.84,
+                        b: 0.38,
+                        a,
+                    }
                 } else {
                     accent_c
                 };
                 if let Ok(dot_b) = self.surface.get_or_create_brush(app_dot_c) {
                     ctx.FillEllipse(
                         &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F { x: mr.left + 16.5, y: mr.top + 17.0 },
+                            point: D2D_POINT_2F {
+                                x: mr.left + 16.5,
+                                y: mr.top + 17.0,
+                            },
                             radiusX: 5.8,
                             radiusY: 5.8,
                         },
@@ -2146,7 +2270,12 @@ impl ControlCenterState {
                     mr.left + 16.5,
                     mr.top + 17.0,
                     7.8,
-                    D2D1_COLOR_F { r: 0.04, g: 0.06, b: 0.08, a },
+                    D2D1_COLOR_F {
+                        r: 0.04,
+                        g: 0.06,
+                        b: 0.08,
+                        a,
+                    },
                 );
                 let aw: Vec<u16> = app_name.encode_utf16().collect();
                 ctx.DrawText(
@@ -2165,9 +2294,14 @@ impl ControlCenterState {
 
                 if let Some(raw_pr) = layout.media_pill_rect {
                     let hovered = self.hovered_target == Some(CcHitTarget::MediaSourcePill);
-                    let pressed = self.pressed_target == Some(CcHitTarget::MediaSourcePill) && hovered;
+                    let pressed =
+                        self.pressed_target == Some(CcHitTarget::MediaSourcePill) && hovered;
                     let pr = scale_rect(raw_pr, pressed);
-                    let pr_rr = D2D1_ROUNDED_RECT { rect: pr, radiusX: 6.0, radiusY: 6.0 };
+                    let pr_rr = D2D1_ROUNDED_RECT {
+                        rect: pr,
+                        radiusX: 6.0,
+                        radiusY: 6.0,
+                    };
                     ctx.FillRoundedRectangle(
                         &pr_rr,
                         if pressed {
@@ -2197,7 +2331,11 @@ impl ControlCenterState {
                         session.info.title.as_str()
                     };
                     let has_artist = !session.info.artist.trim().is_empty();
-                    let title_bot = if has_artist { info_r.top + 21.0 } else { info_r.top + 38.0 };
+                    let title_bot = if has_artist {
+                        info_r.top + 21.0
+                    } else {
+                        info_r.top + 38.0
+                    };
                     self.surface.draw_text_wrapped_ellipsis(
                         title_str,
                         &font_title,
@@ -2228,10 +2366,16 @@ impl ControlCenterState {
                 }
 
                 if let Some(art_r) = layout.media_art_rect {
-                    let art_rr = D2D1_ROUNDED_RECT { rect: art_r, radiusX: 8.5, radiusY: 8.5 };
+                    let art_rr = D2D1_ROUNDED_RECT {
+                        rect: art_r,
+                        radiusX: 8.5,
+                        radiusY: 8.5,
+                    };
                     if let Some(Some(bmp)) = self.media_art_bitmaps.get(self.media_idx) {
-                        if let Ok(clip_geom) =
-                            self.surface.d2d_factory.CreateRoundedRectangleGeometry(&art_rr)
+                        if let Ok(clip_geom) = self
+                            .surface
+                            .d2d_factory
+                            .CreateRoundedRectangleGeometry(&art_rr)
                         {
                             let mut lp = D2D1_LAYER_PARAMETERS1 {
                                 contentBounds: art_r,
@@ -2294,7 +2438,11 @@ impl ControlCenterState {
                         let pressed = self.pressed_target == Some(ht) && hov;
                         let br = scale_rect(raw_br, pressed);
                         let rad = if is_primary { 10.0 } else { 8.0 };
-                        let br_rr = D2D1_ROUNDED_RECT { rect: br, radiusX: rad, radiusY: rad };
+                        let br_rr = D2D1_ROUNDED_RECT {
+                            rect: br,
+                            radiusX: rad,
+                            radiusY: rad,
+                        };
                         if pressed {
                             ctx.FillRoundedRectangle(&br_rr, &pressed_b);
                         } else if hov {
@@ -2303,7 +2451,13 @@ impl ControlCenterState {
                             ctx.FillRoundedRectangle(&br_rr, &pill_bg_b);
                         }
                         if is_primary || hov || pressed {
-                            draw_specular_rim(&self.surface, br, rad, t, if is_primary { a } else { a * 0.75 });
+                            draw_specular_rim(
+                                &self.surface,
+                                br,
+                                rad,
+                                t,
+                                if is_primary { a } else { a * 0.75 },
+                            );
                         }
                         draw_transport_glyph(
                             &self.surface,
@@ -2318,7 +2472,15 @@ impl ControlCenterState {
             }
 
             // 2. Quick Settings Liquid-Glass Card (animated page slide & Main <-> Subview slide)
-            draw_liquid_glass_card(&self.surface, layout.body_card_rect, t.radius_card, t, false, false, a);
+            draw_liquid_glass_card(
+                &self.surface,
+                layout.body_card_rect,
+                t.radius_card,
+                t,
+                false,
+                false,
+                a,
+            );
             let body_clip = D2D_RECT_F {
                 left: layout.body_card_rect.left + 1.0,
                 top: layout.body_card_rect.top + 1.0,
@@ -2365,25 +2527,29 @@ impl ControlCenterState {
                         b: (accent_c.b + (1.0 - accent_c.b) * 0.18).min(1.0),
                         a: accent_c.a,
                     };
-                    let idle_top_c = color_with_alpha(
-                        t.card_top,
-                        if t.dark { 0.72 * a } else { 0.88 * a },
-                    );
+                    let idle_top_c =
+                        color_with_alpha(t.card_top, if t.dark { 0.72 * a } else { 0.88 * a });
                     for p_idx in 0..2_usize {
                         let dy = (p_idx as f32 - page_t) * page_span;
                         if dy.abs() >= page_span * 1.05 {
                             continue;
                         }
-                        let page_fade = (1.0 - (p_idx as f32 - page_t).abs() * 0.65).clamp(0.0, 1.0) * main_alpha;
+                        let page_fade = (1.0 - (p_idx as f32 - page_t).abs() * 0.65)
+                            .clamp(0.0, 1.0)
+                            * main_alpha;
                         ctx.SetTransform(&Matrix3x2::translation(slide_x, dy));
                         let (_, page_tiles) = build_tiles_for_page(self.width, gy, p_idx);
                         for (primary, secondary, raw_btn_r, lbl_r) in page_tiles {
                             let hov_left = self.hovered_target == Some(primary);
-                            let hov_right = secondary.map(|s| self.hovered_target == Some(s)).unwrap_or(false);
+                            let hov_right = secondary
+                                .map(|s| self.hovered_target == Some(s))
+                                .unwrap_or(false);
                             let is_hovered = hov_left || hov_right;
                             let pressed_this = is_hovered
                                 && (self.pressed_target == Some(primary)
-                                    || secondary.map(|s| self.pressed_target == Some(s)).unwrap_or(false));
+                                    || secondary
+                                        .map(|s| self.pressed_target == Some(s))
+                                        .unwrap_or(false));
                             let btn_r = scale_rect(raw_btn_r, pressed_this);
 
                             let anim_f = Self::tile_anim_index(primary)
@@ -2398,8 +2564,14 @@ impl ControlCenterState {
 
                             let top_fill = lerp_c(idle_top_c, accent_top_c, anim_f);
                             let bot_fill = lerp_c(tile_idle_c, accent_c, anim_f);
-                            let draw_top = D2D1_COLOR_F { a: top_fill.a * page_fade, ..top_fill };
-                            let draw_bot = D2D1_COLOR_F { a: bot_fill.a * page_fade, ..bot_fill };
+                            let draw_top = D2D1_COLOR_F {
+                                a: top_fill.a * page_fade,
+                                ..top_fill
+                            };
+                            let draw_bot = D2D1_COLOR_F {
+                                a: bot_fill.a * page_fade,
+                                ..bot_fill
+                            };
                             if let Ok(gb) = self.surface.get_or_create_vertical_gradient(
                                 draw_top,
                                 draw_bot,
@@ -2420,7 +2592,12 @@ impl ControlCenterState {
                                         a: (if t.dark { 0.16 } else { 0.09 }) * a * page_fade,
                                     }
                                 } else if anim_f > 0.5 {
-                                    D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.14 * a * page_fade }
+                                    D2D1_COLOR_F {
+                                        r: 1.0,
+                                        g: 1.0,
+                                        b: 1.0,
+                                        a: 0.14 * a * page_fade,
+                                    }
                                 } else {
                                     D2D1_COLOR_F {
                                         r: tile_hover_c.r,
@@ -2433,17 +2610,25 @@ impl ControlCenterState {
                                     if secondary.is_some() {
                                         let mid = btn_r.left + (btn_r.right - btn_r.left) * 0.54;
                                         let sub_r = if hov_left {
-                                            D2D_RECT_F { right: mid, ..btn_r }
+                                            D2D_RECT_F {
+                                                right: mid,
+                                                ..btn_r
+                                            }
                                         } else {
                                             D2D_RECT_F { left: mid, ..btn_r }
                                         };
-                                        if let Ok(clip_geom) =
-                                            self.surface.d2d_factory.CreateRoundedRectangleGeometry(&tile_rr)
+                                        if let Ok(clip_geom) = self
+                                            .surface
+                                            .d2d_factory
+                                            .CreateRoundedRectangleGeometry(&tile_rr)
                                         {
                                             let mut lp = D2D1_LAYER_PARAMETERS1 {
                                                 contentBounds: btn_r,
-                                                geometricMask: std::mem::ManuallyDrop::new(Some(clip_geom.into())),
-                                                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                                geometricMask: std::mem::ManuallyDrop::new(Some(
+                                                    clip_geom.into(),
+                                                )),
+                                                maskAntialiasMode:
+                                                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                                                 maskTransform: Matrix3x2::identity(),
                                                 opacity: 1.0,
                                                 opacityBrush: std::mem::ManuallyDrop::new(None),
@@ -2468,8 +2653,14 @@ impl ControlCenterState {
                             );
 
                             let fg_c = lerp_c(
-                                D2D1_COLOR_F { a: text_c.a * page_fade, ..text_c },
-                                D2D1_COLOR_F { a: on_accent_c.a * page_fade, ..on_accent_c },
+                                D2D1_COLOR_F {
+                                    a: text_c.a * page_fade,
+                                    ..text_c
+                                },
+                                D2D1_COLOR_F {
+                                    a: on_accent_c.a * page_fade,
+                                    ..on_accent_c
+                                },
                                 anim_f,
                             );
                             let has_split = secondary.is_some();
@@ -2483,7 +2674,10 @@ impl ControlCenterState {
                             if has_split {
                                 let div_x = btn_r.left + (btn_r.right - btn_r.left) * 0.54;
                                 let div_c = lerp_c(
-                                    D2D1_COLOR_F { a: sep_c.a * page_fade, ..sep_c },
+                                    D2D1_COLOR_F {
+                                        a: sep_c.a * page_fade,
+                                        ..sep_c
+                                    },
                                     D2D1_COLOR_F {
                                         r: on_accent_c.r,
                                         g: on_accent_c.g,
@@ -2494,54 +2688,129 @@ impl ControlCenterState {
                                 );
                                 if let Ok(db) = self.surface.get_or_create_brush(div_c) {
                                     ctx.DrawLine(
-                                        D2D_POINT_2F { x: div_x, y: btn_r.top + 9.0 },
-                                        D2D_POINT_2F { x: div_x, y: btn_r.bottom - 9.0 },
+                                        D2D_POINT_2F {
+                                            x: div_x,
+                                            y: btn_r.top + 9.0,
+                                        },
+                                        D2D_POINT_2F {
+                                            x: div_x,
+                                            y: btn_r.bottom - 9.0,
+                                        },
                                         &db,
                                         1.0,
                                         None,
                                     );
                                 }
                                 let chev_cx = btn_r.left + (btn_r.right - btn_r.left) * 0.77;
-                                let _ = draw_vec_chevron_right(&self.surface, chev_cx, icon_cy, 10.5, fg_c);
-                            } else if matches!(primary, CcHitTarget::StudioEffects | CcHitTarget::Accessibility | CcHitTarget::Projection) {
+                                let _ = draw_vec_chevron_right(
+                                    &self.surface,
+                                    chev_cx,
+                                    icon_cy,
+                                    10.5,
+                                    fg_c,
+                                );
+                            } else if matches!(
+                                primary,
+                                CcHitTarget::StudioEffects
+                                    | CcHitTarget::Accessibility
+                                    | CcHitTarget::Projection
+                            ) {
                                 let chev_cx = btn_r.right - 13.0;
-                                let _ = draw_vec_chevron_right(&self.surface, chev_cx, icon_cy, 9.5, fg_c);
+                                let _ = draw_vec_chevron_right(
+                                    &self.surface,
+                                    chev_cx,
+                                    icon_cy,
+                                    9.5,
+                                    fg_c,
+                                );
                             }
 
                             match primary {
                                 CcHitTarget::WifiToggle => {
                                     if !self.snap.wifi_has_adapter && self.snap.ethernet_connected {
-                                        let _ = draw_vec_ethernet(&self.surface, icon_cx, icon_cy, 15.0, fg_c);
+                                        let _ = draw_vec_ethernet(
+                                            &self.surface,
+                                            icon_cx,
+                                            icon_cy,
+                                            15.0,
+                                            fg_c,
+                                        );
                                     } else {
-                                        let _ = draw_vec_wifi(&self.surface, icon_cx, icon_cy, 15.0, fg_c);
+                                        let _ = draw_vec_wifi(
+                                            &self.surface,
+                                            icon_cx,
+                                            icon_cy,
+                                            15.0,
+                                            fg_c,
+                                        );
                                     }
                                 }
                                 CcHitTarget::BtToggle => {
-                                    let _ = draw_vec_bluetooth(&self.surface, icon_cx, icon_cy, 15.0, fg_c);
+                                    let _ = draw_vec_bluetooth(
+                                        &self.surface,
+                                        icon_cx,
+                                        icon_cy,
+                                        15.0,
+                                        fg_c,
+                                    );
                                 }
                                 CcHitTarget::StudioEffects => {
-                                    let _ = draw_vec_camera_sparkles(&self.surface, icon_cx - 6.0, icon_cy, 15.0, fg_c);
+                                    let _ = draw_vec_camera_sparkles(
+                                        &self.surface,
+                                        icon_cx - 6.0,
+                                        icon_cy,
+                                        15.0,
+                                        fg_c,
+                                    );
                                 }
                                 CcHitTarget::Airplane => {
-                                    let _ = draw_vec_airplane(&self.surface, icon_cx, icon_cy, 15.5, fg_c);
+                                    let _ = draw_vec_airplane(
+                                        &self.surface,
+                                        icon_cx,
+                                        icon_cy,
+                                        15.5,
+                                        fg_c,
+                                    );
                                 }
                                 CcHitTarget::Accessibility => {
-                                    let _ = draw_vec_accessibility(&self.surface, icon_cx - 6.0, icon_cy, 15.5, fg_c);
+                                    let _ = draw_vec_accessibility(
+                                        &self.surface,
+                                        icon_cx - 6.0,
+                                        icon_cy,
+                                        15.5,
+                                        fg_c,
+                                    );
                                 }
                                 CcHitTarget::EnergySaver => {
-                                    let _ = draw_vec_leaf(&self.surface, icon_cx, icon_cy, 15.0, fg_c);
+                                    let _ =
+                                        draw_vec_leaf(&self.surface, icon_cx, icon_cy, 15.0, fg_c);
                                 }
                                 CcHitTarget::NightLight => {
-                                    let _ = draw_vec_sun(&self.surface, icon_cx, icon_cy, 15.0, fg_c);
+                                    let _ =
+                                        draw_vec_sun(&self.surface, icon_cx, icon_cy, 15.0, fg_c);
                                 }
                                 CcHitTarget::FocusDnd => {
-                                    let _ = draw_vec_moon(&self.surface, icon_cx, icon_cy, 14.5, fg_c);
+                                    let _ =
+                                        draw_vec_moon(&self.surface, icon_cx, icon_cy, 14.5, fg_c);
                                 }
                                 CcHitTarget::Hotspot => {
-                                    let _ = draw_vec_hotspot(&self.surface, icon_cx, icon_cy, 15.0, fg_c);
+                                    let _ = draw_vec_hotspot(
+                                        &self.surface,
+                                        icon_cx,
+                                        icon_cy,
+                                        15.0,
+                                        fg_c,
+                                    );
                                 }
                                 CcHitTarget::Projection => {
-                                    let _ = draw_vec_projection_mode(&self.surface, icon_cx - 6.0, icon_cy, 15.0, fg_c, 1);
+                                    let _ = draw_vec_projection_mode(
+                                        &self.surface,
+                                        icon_cx - 6.0,
+                                        icon_cy,
+                                        15.0,
+                                        fg_c,
+                                        1,
+                                    );
                                 }
                                 CcHitTarget::ThemeToggle => {
                                     // Smooth spin + pulse animation when switching dark/light theme!
@@ -2549,7 +2818,8 @@ impl ControlCenterState {
                                     if spin > 0.001 {
                                         let ease = 1.0 - (1.0 - spin).powi(2);
                                         let angle_deg = (1.0 - ease) * 180.0;
-                                        let pulse = 1.0 + (spin * std::f32::consts::PI).sin() * 0.16;
+                                        let pulse =
+                                            1.0 + (spin * std::f32::consts::PI).sin() * 0.16;
                                         let mut cur_xf = Matrix3x2::identity();
                                         ctx.GetTransform(&mut cur_xf);
                                         let scale_xf = Matrix3x2 {
@@ -2565,14 +2835,32 @@ impl ControlCenterState {
                                             * Matrix3x2::rotation(angle_deg, 0.0, 0.0)
                                             * Matrix3x2::translation(icon_cx, icon_cy);
                                         ctx.SetTransform(&(local * cur_xf));
-                                        let _ = draw_vec_theme(&self.surface, icon_cx, icon_cy, 15.0, fg_c);
+                                        let _ = draw_vec_theme(
+                                            &self.surface,
+                                            icon_cx,
+                                            icon_cy,
+                                            15.0,
+                                            fg_c,
+                                        );
                                         ctx.SetTransform(&cur_xf);
                                     } else {
-                                        let _ = draw_vec_theme(&self.surface, icon_cx, icon_cy, 15.0, fg_c);
+                                        let _ = draw_vec_theme(
+                                            &self.surface,
+                                            icon_cx,
+                                            icon_cy,
+                                            15.0,
+                                            fg_c,
+                                        );
                                     }
                                 }
                                 CcHitTarget::Awake => {
-                                    let _ = draw_vec_coffee(&self.surface, icon_cx, icon_cy, 15.0, fg_c);
+                                    let _ = draw_vec_coffee(
+                                        &self.surface,
+                                        icon_cx,
+                                        icon_cy,
+                                        15.0,
+                                        fg_c,
+                                    );
                                 }
                                 _ => {}
                             }
@@ -2605,9 +2893,13 @@ impl ControlCenterState {
                                         "Bluetooth".into()
                                     }
                                 }
-                                CcHitTarget::StudioEffects => self.lang.t("cc.studio_effects").into(),
+                                CcHitTarget::StudioEffects => {
+                                    self.lang.t("cc.studio_effects").into()
+                                }
                                 CcHitTarget::Airplane => self.lang.t("cc.airplane_mode").into(),
-                                CcHitTarget::Accessibility => self.lang.t("cc.accessibility").into(),
+                                CcHitTarget::Accessibility => {
+                                    self.lang.t("cc.accessibility").into()
+                                }
                                 CcHitTarget::EnergySaver => self.lang.t("cc.energy_saver").into(),
                                 CcHitTarget::NightLight => self.lang.t("cc.night_light").into(),
                                 CcHitTarget::FocusDnd => self.lang.t("cc.focus_dnd").into(),
@@ -2624,9 +2916,13 @@ impl ControlCenterState {
                                 _ => String::new(),
                             };
                             let cw: Vec<u16> = caption.encode_utf16().collect();
-                            let cap_hi = (anim_f.max(if is_hovered { 0.85 } else { 0.0 })).clamp(0.0, 1.0);
+                            let cap_hi =
+                                (anim_f.max(if is_hovered { 0.85 } else { 0.0 })).clamp(0.0, 1.0);
                             let base_cap = lerp_c(text_sec_c, text_c, cap_hi);
-                            let cap_c = D2D1_COLOR_F { a: base_cap.a * page_fade, ..base_cap };
+                            let cap_c = D2D1_COLOR_F {
+                                a: base_cap.a * page_fade,
+                                ..base_cap
+                            };
                             if let Ok(cb) = self.surface.get_or_create_brush(cap_c) {
                                 ctx.DrawText(
                                     &cw,
@@ -2652,8 +2948,14 @@ impl ControlCenterState {
                     let half_w = 2.2;
                     let half_h = 2.2 + focus * 2.6;
                     let dot_c = lerp_c(
-                        D2D1_COLOR_F { a: muted_c.a * 0.75 * main_alpha, ..muted_c },
-                        D2D1_COLOR_F { a: accent_c.a * main_alpha, ..accent_c },
+                        D2D1_COLOR_F {
+                            a: muted_c.a * 0.75 * main_alpha,
+                            ..muted_c
+                        },
+                        D2D1_COLOR_F {
+                            a: accent_c.a * main_alpha,
+                            ..accent_c
+                        },
                         focus,
                     );
                     if let Ok(db) = self.surface.get_or_create_brush(dot_c) {
@@ -2675,15 +2977,67 @@ impl ControlCenterState {
                 if let Some(ar) = ml.pager_arrow {
                     let acx = (ar.left + ar.right) * 0.5;
                     let acy = (ar.top + ar.bottom) * 0.5;
-                    let mut dir_col = if self.hovered_target == Some(CcHitTarget::PageToggle) { text_c } else { muted_c };
+                    let mut dir_col = if self.hovered_target == Some(CcHitTarget::PageToggle) {
+                        text_c
+                    } else {
+                        muted_c
+                    };
                     dir_col.a *= main_alpha;
                     if let Ok(b) = self.surface.get_or_create_brush(dir_col) {
                         if self.page == 0 {
-                            ctx.DrawLine(D2D_POINT_2F { x: acx - 3.0, y: acy - 1.5 }, D2D_POINT_2F { x: acx, y: acy + 2.0 }, &b, 1.3, None);
-                            ctx.DrawLine(D2D_POINT_2F { x: acx, y: acy + 2.0 }, D2D_POINT_2F { x: acx + 3.0, y: acy - 1.5 }, &b, 1.3, None);
+                            ctx.DrawLine(
+                                D2D_POINT_2F {
+                                    x: acx - 3.0,
+                                    y: acy - 1.5,
+                                },
+                                D2D_POINT_2F {
+                                    x: acx,
+                                    y: acy + 2.0,
+                                },
+                                &b,
+                                1.3,
+                                None,
+                            );
+                            ctx.DrawLine(
+                                D2D_POINT_2F {
+                                    x: acx,
+                                    y: acy + 2.0,
+                                },
+                                D2D_POINT_2F {
+                                    x: acx + 3.0,
+                                    y: acy - 1.5,
+                                },
+                                &b,
+                                1.3,
+                                None,
+                            );
                         } else {
-                            ctx.DrawLine(D2D_POINT_2F { x: acx - 3.0, y: acy + 1.5 }, D2D_POINT_2F { x: acx, y: acy - 2.0 }, &b, 1.3, None);
-                            ctx.DrawLine(D2D_POINT_2F { x: acx, y: acy - 2.0 }, D2D_POINT_2F { x: acx + 3.0, y: acy + 1.5 }, &b, 1.3, None);
+                            ctx.DrawLine(
+                                D2D_POINT_2F {
+                                    x: acx - 3.0,
+                                    y: acy + 1.5,
+                                },
+                                D2D_POINT_2F {
+                                    x: acx,
+                                    y: acy - 2.0,
+                                },
+                                &b,
+                                1.3,
+                                None,
+                            );
+                            ctx.DrawLine(
+                                D2D_POINT_2F {
+                                    x: acx,
+                                    y: acy - 2.0,
+                                },
+                                D2D_POINT_2F {
+                                    x: acx + 3.0,
+                                    y: acy + 1.5,
+                                },
+                                &b,
+                                1.3,
+                                None,
+                            );
                         }
                     }
                 }
@@ -2701,7 +3055,8 @@ impl ControlCenterState {
                     CcView::Accessibility | CcView::StudioEffects | CcView::NightLight
                 )
             {
-                let (back_r, rows, _) = subview_rows_for(self.width, layout.panel_top, active_subview);
+                let (back_r, rows, _) =
+                    subview_rows_for(self.width, layout.panel_top, active_subview);
                 let sub_slide_x = (1.0 - view_t) * (self.width * 0.35);
                 ctx.SetTransform(&Matrix3x2::translation(sub_slide_x, 0.0));
 
@@ -2712,18 +3067,34 @@ impl ControlCenterState {
                 };
                 let back_hov = self.hovered_target == Some(back_ht);
                 let back_col = if back_hov {
-                    D2D1_COLOR_F { a: tile_hover_c.a * sub_alpha, ..tile_hover_c }
+                    D2D1_COLOR_F {
+                        a: tile_hover_c.a * sub_alpha,
+                        ..tile_hover_c
+                    }
                 } else {
-                    D2D1_COLOR_F { a: tile_idle_c.a * sub_alpha, ..tile_idle_c }
+                    D2D1_COLOR_F {
+                        a: tile_idle_c.a * sub_alpha,
+                        ..tile_idle_c
+                    }
                 };
                 if let Ok(bb) = self.surface.get_or_create_brush(back_col) {
                     ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT { rect: back_r, radiusX: 7.0, radiusY: 7.0 },
+                        &D2D1_ROUNDED_RECT {
+                            rect: back_r,
+                            radiusX: 7.0,
+                            radiusY: 7.0,
+                        },
                         &bb,
                     );
                 }
-                let sub_text_c = D2D1_COLOR_F { a: text_c.a * sub_alpha, ..text_c };
-                let sub_muted_c = D2D1_COLOR_F { a: muted_c.a * sub_alpha, ..muted_c };
+                let sub_text_c = D2D1_COLOR_F {
+                    a: text_c.a * sub_alpha,
+                    ..text_c
+                };
+                let sub_muted_c = D2D1_COLOR_F {
+                    a: muted_c.a * sub_alpha,
+                    ..muted_c
+                };
                 let _ = draw_vec_chevron_left(
                     &self.surface,
                     (back_r.left + back_r.right) * 0.5,
@@ -2768,7 +3139,11 @@ impl ControlCenterState {
                                     right: rr.right + 26.0,
                                     bottom: rr.bottom,
                                 };
-                                draw_pill_switch(sw_rr, self.snap.night_light_enabled, a * sub_alpha);
+                                draw_pill_switch(
+                                    sw_rr,
+                                    self.snap.night_light_enabled,
+                                    a * sub_alpha,
+                                );
                             }
                             CcHitTarget::NlStrengthSlider => {
                                 let pct = (self.nl_strength_disp * 100.0).round() as u32;
@@ -2829,27 +3204,47 @@ impl ControlCenterState {
                             | CcHitTarget::NlPresetBalanced
                             | CcHitTarget::NlPresetWarm => {
                                 let (preset_val, lbl) = match ht {
-                                    CcHitTarget::NlPresetSubtle => (0.30_f32, self.lang.t("cc.nl_soft")),
-                                    CcHitTarget::NlPresetBalanced => (0.55_f32, self.lang.t("cc.nl_balanced")),
+                                    CcHitTarget::NlPresetSubtle => {
+                                        (0.30_f32, self.lang.t("cc.nl_soft"))
+                                    }
+                                    CcHitTarget::NlPresetBalanced => {
+                                        (0.55_f32, self.lang.t("cc.nl_balanced"))
+                                    }
                                     _ => (0.85_f32, self.lang.t("cc.nl_warm")),
                                 };
                                 let selected = self.snap.night_light_enabled
                                     && (self.snap.night_light_strength - preset_val).abs() < 0.08;
                                 let pill_col = if selected {
-                                    D2D1_COLOR_F { a: accent_c.a * sub_alpha, ..accent_c }
+                                    D2D1_COLOR_F {
+                                        a: accent_c.a * sub_alpha,
+                                        ..accent_c
+                                    }
                                 } else if hov {
-                                    D2D1_COLOR_F { a: tile_hover_c.a * sub_alpha, ..tile_hover_c }
+                                    D2D1_COLOR_F {
+                                        a: tile_hover_c.a * sub_alpha,
+                                        ..tile_hover_c
+                                    }
                                 } else {
-                                    D2D1_COLOR_F { a: tile_idle_c.a * sub_alpha, ..tile_idle_c }
+                                    D2D1_COLOR_F {
+                                        a: tile_idle_c.a * sub_alpha,
+                                        ..tile_idle_c
+                                    }
                                 };
                                 if let Ok(pb) = self.surface.get_or_create_brush(pill_col) {
                                     ctx.FillRoundedRectangle(
-                                        &D2D1_ROUNDED_RECT { rect: rr, radiusX: 7.0, radiusY: 7.0 },
+                                        &D2D1_ROUNDED_RECT {
+                                            rect: rr,
+                                            radiusX: 7.0,
+                                            radiusY: 7.0,
+                                        },
                                         &pb,
                                     );
                                 }
                                 let txt_col = if selected {
-                                    D2D1_COLOR_F { a: on_accent_c.a * sub_alpha, ..on_accent_c }
+                                    D2D1_COLOR_F {
+                                        a: on_accent_c.a * sub_alpha,
+                                        ..on_accent_c
+                                    }
                                 } else {
                                     sub_text_c
                                 };
@@ -2867,10 +3262,17 @@ impl ControlCenterState {
                             }
                             CcHitTarget::NlOpenWindowsSettings => {
                                 if hov {
-                                    let row_col = D2D1_COLOR_F { a: tile_hover_c.a * sub_alpha, ..tile_hover_c };
+                                    let row_col = D2D1_COLOR_F {
+                                        a: tile_hover_c.a * sub_alpha,
+                                        ..tile_hover_c
+                                    };
                                     if let Ok(rb) = self.surface.get_or_create_brush(row_col) {
                                         ctx.FillRoundedRectangle(
-                                            &D2D1_ROUNDED_RECT { rect: rr, radiusX: 7.0, radiusY: 7.0 },
+                                            &D2D1_ROUNDED_RECT {
+                                                rect: rr,
+                                                radiusX: 7.0,
+                                                radiusY: 7.0,
+                                            },
                                             &rb,
                                         );
                                     }
@@ -2904,68 +3306,79 @@ impl ControlCenterState {
                         }
                     }
                 } else {
-                for &(ht, rr) in &rows {
-                    let hov = self.hovered_target == Some(ht);
-                    let row_col = if hov {
-                        D2D1_COLOR_F { a: tile_hover_c.a * sub_alpha, ..tile_hover_c }
-                    } else {
-                        D2D1_COLOR_F { a: tile_idle_c.a * sub_alpha, ..tile_idle_c }
-                    };
-                    if let Ok(rb) = self.surface.get_or_create_brush(row_col) {
-                        ctx.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT { rect: rr, radiusX: 7.0, radiusY: 7.0 },
-                            &rb,
+                    for &(ht, rr) in &rows {
+                        let hov = self.hovered_target == Some(ht);
+                        let row_col = if hov {
+                            D2D1_COLOR_F {
+                                a: tile_hover_c.a * sub_alpha,
+                                ..tile_hover_c
+                            }
+                        } else {
+                            D2D1_COLOR_F {
+                                a: tile_idle_c.a * sub_alpha,
+                                ..tile_idle_c
+                            }
+                        };
+                        if let Ok(rb) = self.surface.get_or_create_brush(row_col) {
+                            ctx.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: rr,
+                                    radiusX: 7.0,
+                                    radiusY: 7.0,
+                                },
+                                &rb,
+                            );
+                        }
+                        let label = match ht {
+                            CcHitTarget::A11yMagnifier => self.lang.t("cc.a11y_magnifier"),
+                            CcHitTarget::A11yColorFilters => self.lang.t("cc.a11y_color_filters"),
+                            CcHitTarget::A11yCaptions => self.lang.t("cc.a11y_captions"),
+                            CcHitTarget::A11yHighContrast => self.lang.t("cc.a11y_high_contrast"),
+                            CcHitTarget::A11yNarrator => self.lang.t("cc.a11y_narrator"),
+                            CcHitTarget::A11yOsk => self.lang.t("cc.a11y_osk"),
+                            CcHitTarget::A11yAllSettings => self.lang.t("cc.a11y_all_settings"),
+                            CcHitTarget::StudioMicMute => self.lang.t("cc.studio_mic_active"),
+                            CcHitTarget::StudioOpenCamera => self.lang.t("cc.studio_open_camera"),
+                            _ => self.lang.t("cc.studio_settings"),
+                        };
+                        let toggle_state = match ht {
+                            CcHitTarget::A11yMagnifier => Some(self.snap.a11y_magnifier),
+                            CcHitTarget::A11yColorFilters => Some(self.snap.color_filters_enabled),
+                            CcHitTarget::A11yCaptions => Some(self.snap.a11y_captions),
+                            CcHitTarget::A11yHighContrast => Some(self.snap.a11y_high_contrast),
+                            CcHitTarget::A11yNarrator => Some(self.snap.a11y_narrator),
+                            CcHitTarget::A11yOsk => Some(self.snap.a11y_osk),
+                            CcHitTarget::StudioMicMute => Some(!self.snap.mic_muted),
+                            _ => None,
+                        };
+                        let lw: Vec<u16> = label.encode_utf16().collect();
+                        if let Ok(tb) = self.surface.get_or_create_brush(sub_text_c) {
+                            ctx.DrawText(
+                                &lw,
+                                &font_sub,
+                                &D2D_RECT_F {
+                                    left: rr.left + 12.0,
+                                    top: rr.top,
+                                    right: rr.right
+                                        - if toggle_state.is_some() { 68.0 } else { 28.0 },
+                                    bottom: rr.bottom,
+                                },
+                                &tb,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                        }
+                        if let Some(on) = toggle_state {
+                            draw_pill_switch(rr, on, a * sub_alpha);
+                        }
+                        let _ = draw_vec_chevron_right(
+                            &self.surface,
+                            rr.right - 14.0,
+                            (rr.top + rr.bottom) * 0.5,
+                            9.5,
+                            sub_muted_c,
                         );
                     }
-                    let label = match ht {
-                        CcHitTarget::A11yMagnifier => self.lang.t("cc.a11y_magnifier"),
-                        CcHitTarget::A11yColorFilters => self.lang.t("cc.a11y_color_filters"),
-                        CcHitTarget::A11yCaptions => self.lang.t("cc.a11y_captions"),
-                        CcHitTarget::A11yHighContrast => self.lang.t("cc.a11y_high_contrast"),
-                        CcHitTarget::A11yNarrator => self.lang.t("cc.a11y_narrator"),
-                        CcHitTarget::A11yOsk => self.lang.t("cc.a11y_osk"),
-                        CcHitTarget::A11yAllSettings => self.lang.t("cc.a11y_all_settings"),
-                        CcHitTarget::StudioMicMute => self.lang.t("cc.studio_mic_active"),
-                        CcHitTarget::StudioOpenCamera => self.lang.t("cc.studio_open_camera"),
-                        _ => self.lang.t("cc.studio_settings"),
-                    };
-                    let toggle_state = match ht {
-                        CcHitTarget::A11yMagnifier => Some(self.snap.a11y_magnifier),
-                        CcHitTarget::A11yColorFilters => Some(self.snap.color_filters_enabled),
-                        CcHitTarget::A11yCaptions => Some(self.snap.a11y_captions),
-                        CcHitTarget::A11yHighContrast => Some(self.snap.a11y_high_contrast),
-                        CcHitTarget::A11yNarrator => Some(self.snap.a11y_narrator),
-                        CcHitTarget::A11yOsk => Some(self.snap.a11y_osk),
-                        CcHitTarget::StudioMicMute => Some(!self.snap.mic_muted),
-                        _ => None,
-                    };
-                    let lw: Vec<u16> = label.encode_utf16().collect();
-                    if let Ok(tb) = self.surface.get_or_create_brush(sub_text_c) {
-                        ctx.DrawText(
-                            &lw,
-                            &font_sub,
-                            &D2D_RECT_F {
-                                left: rr.left + 12.0,
-                                top: rr.top,
-                                right: rr.right - if toggle_state.is_some() { 68.0 } else { 28.0 },
-                                bottom: rr.bottom,
-                            },
-                            &tb,
-                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                            DWRITE_MEASURING_MODE_NATURAL,
-                        );
-                    }
-                    if let Some(on) = toggle_state {
-                        draw_pill_switch(rr, on, a * sub_alpha);
-                    }
-                    let _ = draw_vec_chevron_right(
-                        &self.surface,
-                        rr.right - 14.0,
-                        (rr.top + rr.bottom) * 0.5,
-                        9.5,
-                        sub_muted_c,
-                    );
-                }
                 }
                 ctx.SetTransform(&Matrix3x2::identity());
             }
@@ -2973,7 +3386,15 @@ impl ControlCenterState {
             ctx.PopAxisAlignedClip();
 
             // 3. Brightness & Volume Sliders Liquid-Glass Card
-            draw_liquid_glass_card(&self.surface, layout.sliders_card_rect, t.radius_card, t, false, false, a);
+            draw_liquid_glass_card(
+                &self.surface,
+                layout.sliders_card_rect,
+                t.radius_card,
+                t,
+                false,
+                false,
+                a,
+            );
 
             // Brightness row (high-contrast WCAG AA disabled state when DDC is unavailable)
             let b_sr = layout.bright_slider_rect;
@@ -3004,7 +3425,11 @@ impl ControlCenterState {
                 };
                 if let Ok(mb_b) = self.surface.get_or_create_brush(mb_c) {
                     ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT { rect: mute_r, radiusX: 7.5, radiusY: 7.5 },
+                        &D2D1_ROUNDED_RECT {
+                            rect: mute_r,
+                            radiusX: 7.5,
+                            radiusY: 7.5,
+                        },
                         &mb_b,
                     );
                 }
@@ -3014,7 +3439,11 @@ impl ControlCenterState {
                 (mute_r.left + mute_r.right) * 0.5,
                 (mute_r.top + mute_r.bottom) * 0.5,
                 15.0,
-                if self.snap.muted { color_with_alpha(t.danger, a) } else { text_c },
+                if self.snap.muted {
+                    color_with_alpha(t.danger, a)
+                } else {
+                    text_c
+                },
                 self.snap.muted,
             );
             let vol_disp = self.vol_disp;
@@ -3023,7 +3452,11 @@ impl ControlCenterState {
             let mix_hov = self.hovered_target == Some(CcHitTarget::VolumeMixer);
             let mix_press = self.pressed_target == Some(CcHitTarget::VolumeMixer) && mix_hov;
             let mix_r = scale_rect(layout.vol_mixer_rect, mix_press);
-            let mix_rr = D2D1_ROUNDED_RECT { rect: mix_r, radiusX: 8.0, radiusY: 8.0 };
+            let mix_rr = D2D1_ROUNDED_RECT {
+                rect: mix_r,
+                radiusX: 8.0,
+                radiusY: 8.0,
+            };
             ctx.FillRoundedRectangle(
                 &mix_rr,
                 if mix_press {
@@ -3058,7 +3491,11 @@ impl ControlCenterState {
                 let bat_press = self.pressed_target == Some(CcHitTarget::BatteryPill) && bat_hov;
                 let br = scale_rect(raw_br, bat_press);
                 let br_rad = (br.bottom - br.top) * 0.5;
-                let br_rr = D2D1_ROUNDED_RECT { rect: br, radiusX: br_rad, radiusY: br_rad };
+                let br_rr = D2D1_ROUNDED_RECT {
+                    rect: br,
+                    radiusX: br_rad,
+                    radiusY: br_rad,
+                };
                 ctx.FillRoundedRectangle(
                     &br_rr,
                     if bat_press {
@@ -3085,7 +3522,12 @@ impl ControlCenterState {
                 ctx.DrawText(
                     &pw,
                     &font_badge,
-                    &D2D_RECT_F { left: br.left + 34.0, top: br.top, right: br.right - 4.0, bottom: br.bottom },
+                    &D2D_RECT_F {
+                        left: br.left + 34.0,
+                        top: br.top,
+                        right: br.right - 4.0,
+                        bottom: br.bottom,
+                    },
                     &text_b,
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
                     DWRITE_MEASURING_MODE_NATURAL,
@@ -3097,7 +3539,11 @@ impl ControlCenterState {
             let pr = scale_rect(layout.power_btn_rect, pwr_press);
             let pr_rad = (pr.bottom - pr.top) * 0.5;
             ctx.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT { rect: pr, radiusX: pr_rad, radiusY: pr_rad },
+                &D2D1_ROUNDED_RECT {
+                    rect: pr,
+                    radiusX: pr_rad,
+                    radiusY: pr_rad,
+                },
                 if pwr_press {
                     &pressed_b
                 } else if pwr_hov {
@@ -3120,7 +3566,11 @@ impl ControlCenterState {
             let sr = scale_rect(layout.settings_btn_rect, set_press);
             let sr_rad = (sr.bottom - sr.top) * 0.5;
             ctx.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT { rect: sr, radiusX: sr_rad, radiusY: sr_rad },
+                &D2D1_ROUNDED_RECT {
+                    rect: sr,
+                    radiusX: sr_rad,
+                    radiusY: sr_rad,
+                },
                 if set_press {
                     &pressed_b
                 } else if set_hov {
@@ -3144,7 +3594,11 @@ impl ControlCenterState {
                     let rects = self.focusable_rects();
                     if let Some((_, kr)) = rects.get(idx) {
                         ctx.DrawRoundedRectangle(
-                            &D2D1_ROUNDED_RECT { rect: *kr, radiusX: 8.5, radiusY: 8.5 },
+                            &D2D1_ROUNDED_RECT {
+                                rect: *kr,
+                                radiusX: 8.5,
+                                radiusY: 8.5,
+                            },
                             &accent_b,
                             1.8,
                             None,
@@ -3183,12 +3637,7 @@ unsafe extern "system" fn cc_wnd_proc(
     .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
-unsafe fn cc_wnd_proc_inner(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+unsafe fn cc_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_APP_CC_ASYNC_READY => {
             let fresh = CC_PENDING_SNAP.lock().ok().and_then(|mut g| g.take());
@@ -3329,7 +3778,10 @@ unsafe fn cc_wnd_proc_inner(
                         let y = y_px as f32 * 96.0 / st.dpi;
                         match st.hit_test(x, y) {
                             Some(CcHitTarget::BrightSlider)
-                                if matches!(st.snap.brightness_state, BrightnessState::Supported(_)) =>
+                                if matches!(
+                                    st.snap.brightness_state,
+                                    BrightnessState::Supported(_)
+                                ) =>
                             {
                                 st.drag_target = CcDragTarget::Brightness;
                                 let _ = SetCapture(hwnd);
@@ -3427,7 +3879,8 @@ unsafe fn cc_wnd_proc_inner(
                                 .find(|(t, _)| *t == CcHitTarget::NlStrengthSlider)
                             {
                                 if rect_contains(nl_r, x, y) {
-                                    let next = (st.snap.night_light_strength + dir * 0.05).clamp(0.0, 1.0);
+                                    let next =
+                                        (st.snap.night_light_strength + dir * 0.05).clamp(0.0, 1.0);
                                     st.apply_night_light_strength(next, true);
                                     return;
                                 }
@@ -3512,9 +3965,7 @@ unsafe fn cc_wnd_proc_inner(
                                 st.kb_mode = true;
                                 st.render();
                             }
-                        } else if vk == VK_UP.0
-                            || vk == VK_LEFT.0
-                            || (vk == VK_TAB.0 && shift_held)
+                        } else if vk == VK_UP.0 || vk == VK_LEFT.0 || (vk == VK_TAB.0 && shift_held)
                         {
                             let rects = st.focusable_rects();
                             if !rects.is_empty() {
@@ -3595,7 +4046,14 @@ pub fn show_control_center_ex(
     lang: UiLang,
     theme: &ThemeConfig,
 ) -> ControlCenterOutcome {
-    show_control_center_live(anchor_right_px, bar_bottom_px, initial_page, lang, theme, None)
+    show_control_center_live(
+        anchor_right_px,
+        bar_bottom_px,
+        initial_page,
+        lang,
+        theme,
+        None,
+    )
 }
 
 /// Shows the Control Center anchored below the TopBar with an optional live theme-change callback
@@ -3707,7 +4165,7 @@ pub fn show_control_center_live(
         };
         let init_vol = if cached.muted { 0.0 } else { cached.volume };
         let init_nl_strength = cached.night_light_strength;
-        let prev_tokens = tokens.clone();
+        let prev_tokens = tokens;
         let initial_dark_mode = theme.dark_mode;
         let mut st = ControlCenterState {
             hwnd,
@@ -3784,7 +4242,9 @@ pub fn show_control_center_live(
         st.target_y_px = init_y;
         st.w_px = init_w;
         st.h_px = init_h;
-        let _ = st.surface.resize(st.w_px.max(1) as u32, st.h_px.max(1) as u32, dpi);
+        let _ = st
+            .surface
+            .resize(st.w_px.max(1) as u32, st.h_px.max(1) as u32, dpi);
         let slide_y0 = if motion_enabled {
             (-14.0 * dpi / 96.0).round() as i32
         } else {
@@ -3812,7 +4272,17 @@ pub fn show_control_center_live(
         CC_STATE.with(|c| {
             if let Some(ref st_ref) = *c.borrow() {
                 if let Some(ref bd) = st_ref.backdrop {
-                    bd.sync_pair_rounded(hwnd, HWND_TOPMOST, init_x, init_y + slide_y0, init_w, init_h, rad_px, SWP_SHOWWINDOW, true);
+                    bd.sync_pair_rounded(
+                        hwnd,
+                        HWND_TOPMOST,
+                        init_x,
+                        init_y + slide_y0,
+                        init_w,
+                        init_h,
+                        rad_px,
+                        SWP_SHOWWINDOW,
+                        true,
+                    );
                 } else {
                     let _ = SetWindowPos(
                         hwnd,
@@ -3855,6 +4325,15 @@ pub fn show_control_center_live(
                     }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                    let closed_now = CC_STATE.with(|c| {
+                        c.try_borrow()
+                            .ok()
+                            .and_then(|g| g.as_ref().map(|s| s.closed))
+                            .unwrap_or(true)
+                    });
+                    if closed_now {
+                        break;
+                    }
                 }
                 if quit_received {
                     break;
@@ -3883,6 +4362,15 @@ pub fn show_control_center_live(
                     }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                    let closed_now = CC_STATE.with(|c| {
+                        c.try_borrow()
+                            .ok()
+                            .and_then(|g| g.as_ref().map(|s| s.closed))
+                            .unwrap_or(true)
+                    });
+                    if closed_now {
+                        break;
+                    }
                 }
                 if quit_received {
                     break;
@@ -3897,8 +4385,8 @@ pub fn show_control_center_live(
                     m.thumbnail = None;
                 }
                 let awake_changed = (s.snap.awake != s.initial_awake).then_some(s.snap.awake);
-                let theme_changed = (s.theme_cfg.dark_mode != s.initial_dark_mode)
-                    .then_some(s.theme_cfg.dark_mode);
+                let theme_changed =
+                    (s.theme_cfg.dark_mode != s.initial_dark_mode).then_some(s.theme_cfg.dark_mode);
                 let last_page = s.page;
                 let action = s.action;
                 if let Ok(mut cache) = CC_CACHED_SNAP.lock() {

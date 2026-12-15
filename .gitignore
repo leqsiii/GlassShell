@@ -5,10 +5,16 @@
 *.pdb
 *.exe
 *.dll
+*.zip
+SHA256SUMS.txt
+release-manifest.toml
+release-manifest.sig
 
 # Portable Runtime Data & Updates (never commit user data or logs)
 /Data/
+Data/
 /Updates/
+Updates/
 portable.mode
 *.log
 *.log.*
@@ -26,6 +32,10 @@ portable.mode
 *.snk
 *.key
 *.pem
+*private*key*
+release-signing*
+*.secret
+*.secrets
 
 # IDE / OS
 .vscode/

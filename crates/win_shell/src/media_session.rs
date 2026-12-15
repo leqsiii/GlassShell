@@ -1,6 +1,8 @@
 use crate::com_guard::ComApartmentGuard;
 use crate::system_ops::{media_next, media_play_pause, media_prev};
-use crate::windows_tracker::{enumerate_app_windows, list_hidden_tray_windows, restore_window_from_tray};
+use crate::windows_tracker::{
+    enumerate_app_windows, list_hidden_tray_windows, restore_window_from_tray,
+};
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -225,8 +227,16 @@ fn resolve_media_fallback_window<'a>(
     let is_browser_stem = |stem: &str| {
         matches!(
             stem,
-            "msedge" | "chrome" | "firefox" | "brave" | "opera" | "vivaldi" | "arc" | "zen"
-                | "yandex" | "browser"
+            "msedge"
+                | "chrome"
+                | "firefox"
+                | "brave"
+                | "opera"
+                | "vivaldi"
+                | "arc"
+                | "zen"
+                | "yandex"
+                | "browser"
         )
     };
     const MEDIA_HINTS: &[&str] = &[
@@ -355,9 +365,21 @@ fn extract_session_info(
         .unwrap_or(MediaRepeatMode::None);
 
     let props = session.TryGetMediaPropertiesAsync().ok()?.get().ok()?;
-    let mut title = props.Title().ok().map(|s| s.to_string()).unwrap_or_default();
-    let artist = props.Artist().ok().map(|s| s.to_string()).unwrap_or_default();
-    let album = props.AlbumTitle().ok().map(|s| s.to_string()).unwrap_or_default();
+    let mut title = props
+        .Title()
+        .ok()
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    let artist = props
+        .Artist()
+        .ok()
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    let album = props
+        .AlbumTitle()
+        .ok()
+        .map(|s| s.to_string())
+        .unwrap_or_default();
     let source_app = session
         .SourceAppUserModelId()
         .ok()
@@ -600,8 +622,10 @@ pub fn query_all_media_sessions_with_artwork() -> Vec<MediaSessionItem> {
         }
 
         out.sort_by(|a, b| {
-            let a_cur = !cur_source.is_empty() && a.info.source_app.eq_ignore_ascii_case(&cur_source);
-            let b_cur = !cur_source.is_empty() && b.info.source_app.eq_ignore_ascii_case(&cur_source);
+            let a_cur =
+                !cur_source.is_empty() && a.info.source_app.eq_ignore_ascii_case(&cur_source);
+            let b_cur =
+                !cur_source.is_empty() && b.info.source_app.eq_ignore_ascii_case(&cur_source);
             rank_media_session_priority(a.info.is_playing, a_cur)
                 .cmp(&rank_media_session_priority(b.info.is_playing, b_cur))
         });
@@ -689,31 +713,35 @@ pub fn seek_media_session(source_app: &str, position_secs: u32) {
         let mut com_inited = false;
         let mut com_guard: Option<ComApartmentGuard> = None;
         let mut cached_mgr: Option<GlobalSystemMediaTransportControlsSessionManager> = None;
-        glass_core::LatestValueWorker::spawn("glass-media-seek", move |(target, pos): (String, u32)| {
-            if !com_inited {
-                com_inited = true;
-                com_guard = ComApartmentGuard::init_mta().ok();
-            }
-            if com_guard.is_none() {
-                return;
-            }
-            if cached_mgr.is_none() {
-                cached_mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
-                    .ok()
-                    .and_then(|op| op.get().ok());
-            }
-            if let Some(ref mgr) = cached_mgr {
-                if !execute_seek_with_manager(mgr, &target, pos) {
-                    // Refresh manager once on failure (e.g., media service restart).
+        glass_core::LatestValueWorker::spawn(
+            "glass-media-seek",
+            move |(target, pos): (String, u32)| {
+                if !com_inited {
+                    com_inited = true;
+                    com_guard = ComApartmentGuard::init_mta().ok();
+                }
+                if com_guard.is_none() {
+                    return;
+                }
+                if cached_mgr.is_none() {
                     cached_mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
                         .ok()
                         .and_then(|op| op.get().ok());
-                    if let Some(ref fresh_mgr) = cached_mgr {
-                        let _ = execute_seek_with_manager(fresh_mgr, &target, pos);
+                }
+                if let Some(ref mgr) = cached_mgr {
+                    if !execute_seek_with_manager(mgr, &target, pos) {
+                        // Refresh manager once on failure (e.g., media service restart).
+                        cached_mgr =
+                            GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+                                .ok()
+                                .and_then(|op| op.get().ok());
+                        if let Some(ref fresh_mgr) = cached_mgr {
+                            let _ = execute_seek_with_manager(fresh_mgr, &target, pos);
+                        }
                     }
                 }
-            }
-        })
+            },
+        )
     });
     worker.submit((source_app.to_string(), position_secs));
 }
@@ -883,7 +911,11 @@ pub fn score_media_window_match(
                 score += 90;
             } else {
                 let mut matched_words = 0i32;
-                for word in tt_l.split_whitespace().filter(|w| w.chars().count() >= 3).take(6) {
+                for word in tt_l
+                    .split_whitespace()
+                    .filter(|w| w.chars().count() >= 3)
+                    .take(6)
+                {
                     if wt_l.contains(word) {
                         matched_words += 1;
                     }
@@ -943,7 +975,10 @@ pub fn focus_media_source_window(source_app: &str, track_title: &str) -> bool {
 
 /// Returns `true` when track metadata or playback state changed (ignoring live `position_secs` ticks
 /// so TopBar does not redraw every second while a track is playing).
-pub fn track_metadata_changed(prev: &Option<MediaTrackInfo>, next: &Option<MediaTrackInfo>) -> bool {
+pub fn track_metadata_changed(
+    prev: &Option<MediaTrackInfo>,
+    next: &Option<MediaTrackInfo>,
+) -> bool {
     match (prev, next) {
         (None, None) => false,
         (Some(a), Some(b)) => {
@@ -1064,10 +1099,12 @@ impl MediaSessionService {
                             .CurrentSessionChanged(&TypedEventHandler::<
                                 GlobalSystemMediaTransportControlsSessionManager,
                                 CurrentSessionChangedEventArgs,
-                            >::new(move |_, _| {
-                                signal_media_wake(&w_cur);
-                                Ok(())
-                            }))
+                            >::new(
+                                move |_, _| {
+                                    signal_media_wake(&w_cur);
+                                    Ok(())
+                                },
+                            ))
                             .ok();
                         let w_sess = Arc::clone(&wake_bg);
                         let sess_tok = mgr
@@ -1104,7 +1141,9 @@ impl MediaSessionService {
                                 .unwrap_or_default();
                             let need_resub = match (&tracked, desired_id.is_empty()) {
                                 (None, true) => false,
-                                (Some(sub), false) => !sub.source_id.eq_ignore_ascii_case(&desired_id),
+                                (Some(sub), false) => {
+                                    !sub.source_id.eq_ignore_ascii_case(&desired_id)
+                                }
                                 _ => true,
                             };
                             if need_resub {
@@ -1140,14 +1179,17 @@ impl MediaSessionService {
                                         }
                                     }
                                     if let Some((sess, sid)) = found {
-                                        tracked = Some(subscribe_session_events(sess, sid, &wake_bg));
+                                        tracked =
+                                            Some(subscribe_session_events(sess, sid, &wake_bg));
                                     }
                                 }
                             }
 
                             if track_metadata_changed(&last, &next) {
                                 let track_changed = match (&last, &next) {
-                                    (Some(a), Some(b)) => a.title != b.title || a.artist != b.artist,
+                                    (Some(a), Some(b)) => {
+                                        a.title != b.title || a.artist != b.artist
+                                    }
                                     (None, Some(_)) => true,
                                     _ => false,
                                 };
@@ -1183,11 +1225,7 @@ impl MediaSessionService {
                                 continue;
                             }
                             if fully_event_driven {
-                                drop(
-                                    wake_bg
-                                        .1
-                                        .wait_while(guard, |st| !st.stopped && !st.dirty),
-                                );
+                                drop(wake_bg.1.wait_while(guard, |st| !st.stopped && !st.dirty));
                             } else {
                                 drop(wake_bg.1.wait_timeout_while(
                                     guard,
@@ -1295,8 +1333,12 @@ mod tests {
     #[test]
     fn prefers_playing_session_over_paused_current_session() {
         assert!(rank_media_session_priority(true, true) < rank_media_session_priority(true, false));
-        assert!(rank_media_session_priority(true, false) < rank_media_session_priority(false, true));
-        assert!(rank_media_session_priority(false, true) < rank_media_session_priority(false, false));
+        assert!(
+            rank_media_session_priority(true, false) < rank_media_session_priority(false, true)
+        );
+        assert!(
+            rank_media_session_priority(false, true) < rank_media_session_priority(false, false)
+        );
     }
 
     #[test]

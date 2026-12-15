@@ -145,10 +145,9 @@ pub fn parse_recovery_state(text: &str) -> CrashRecoveryState {
                     continue;
                 };
                 let class_name = class_s.trim();
-                if let (Ok(hwnd), Ok(pid)) = (
-                    hwnd_s.trim().parse::<isize>(),
-                    pid_s.trim().parse::<u32>(),
-                ) {
+                if let (Ok(hwnd), Ok(pid)) =
+                    (hwnd_s.trim().parse::<isize>(), pid_s.trim().parse::<u32>())
+                {
                     if hwnd != 0 && pid != 0 && !class_name.is_empty() {
                         let entry = HiddenWindowRecovery {
                             hwnd,
@@ -215,11 +214,7 @@ fn perform_crash_recovery_for_pid(target_pid: u32) {
         unsafe {
             for win in &rec.hidden_windows {
                 let hwnd = HWND(win.hwnd as *mut _);
-                if crate::windows_tracker::matches_window_identity(
-                    hwnd,
-                    win.pid,
-                    &win.class_name,
-                ) {
+                if crate::windows_tracker::matches_window_identity(hwnd, win.pid, &win.class_name) {
                     let _ = ShowWindow(hwnd, SW_SHOW);
                     if IsIconic(hwnd).as_bool() {
                         let _ = ShowWindow(hwnd, SW_RESTORE);

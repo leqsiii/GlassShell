@@ -2,14 +2,14 @@ use std::cell::{Cell, RefCell};
 use windows::core::{s, w};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
-    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_BORDER_COLOR,
-    DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
-    DWM_SYSTEMBACKDROP_TYPE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DWMSBT_MAINWINDOW, DWMSBT_NONE,
-    DWMSBT_TRANSIENTWINDOW,
+    DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMSBT_NONE,
+    DWMSBT_TRANSIENTWINDOW, DWMWA_BORDER_COLOR, DWMWA_SYSTEMBACKDROP_TYPE,
+    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
+    DWM_SYSTEMBACKDROP_TYPE,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateRoundRectRgn, DeleteObject, EndPaint, FillRect, GetStockObject,
-    SetWindowRgn, BLACK_BRUSH, HBRUSH, HRGN, PAINTSTRUCT,
+    BeginPaint, CreateRoundRectRgn, DeleteObject, EndPaint, FillRect, GetStockObject, SetWindowRgn,
+    BLACK_BRUSH, HBRUSH, HRGN, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::Controls::MARGINS;
@@ -128,13 +128,25 @@ pub unsafe fn defer_window_pos_pair(
     second: (HWND, HWND, i32, i32, i32, i32, SET_WINDOW_POS_FLAGS),
 ) {
     let ok = BeginDeferWindowPos(2)
-        .and_then(|hdwp| DeferWindowPos(hdwp, first.0, first.1, first.2, first.3, first.4, first.5, first.6))
-        .and_then(|hdwp| DeferWindowPos(hdwp, second.0, second.1, second.2, second.3, second.4, second.5, second.6))
+        .and_then(|hdwp| {
+            DeferWindowPos(
+                hdwp, first.0, first.1, first.2, first.3, first.4, first.5, first.6,
+            )
+        })
+        .and_then(|hdwp| {
+            DeferWindowPos(
+                hdwp, second.0, second.1, second.2, second.3, second.4, second.5, second.6,
+            )
+        })
         .and_then(|hdwp| EndDeferWindowPos(hdwp))
         .is_ok();
     if !ok {
-        let _ = SetWindowPos(first.0, first.1, first.2, first.3, first.4, first.5, first.6);
-        let _ = SetWindowPos(second.0, second.1, second.2, second.3, second.4, second.5, second.6);
+        let _ = SetWindowPos(
+            first.0, first.1, first.2, first.3, first.4, first.5, first.6,
+        );
+        let _ = SetWindowPos(
+            second.0, second.1, second.2, second.3, second.4, second.5, second.6,
+        );
     }
 }
 
@@ -148,7 +160,10 @@ fn try_set_composition_accent(
         let func = *SET_WCA_FN.get_or_init(|| {
             let user32 = GetModuleHandleW(w!("user32.dll")).ok()?;
             let proc = GetProcAddress(user32, s!("SetWindowCompositionAttribute"))?;
-            Some(std::mem::transmute::<_, SetWindowCompositionAttributeFn>(proc))
+            Some(std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                SetWindowCompositionAttributeFn,
+            >(proc))
         });
         let Some(func) = func else {
             return false;
@@ -175,12 +190,7 @@ pub fn apply_acrylic_backdrop(hwnd: HWND, style: BackdropStyle, dark_mode: bool)
 
 /// Applies true always-active Acrylic/Blur backdrop (even on `WS_EX_NOACTIVATE` windows where
 /// Windows 11 `DWMWA_SYSTEMBACKDROP_TYPE` otherwise falls back to opaque solid grey).
-pub fn apply_backdrop_ex(
-    hwnd: HWND,
-    style: BackdropStyle,
-    dark_mode: bool,
-    rounded_corners: bool,
-) {
+pub fn apply_backdrop_ex(hwnd: HWND, style: BackdropStyle, dark_mode: bool, rounded_corners: bool) {
     unsafe {
         let margins = MARGINS {
             cxLeftWidth: -1,
@@ -243,7 +253,11 @@ pub fn apply_backdrop_ex(
             BackdropStyle::None => (ACCENT_DISABLED, 0, 0),
             BackdropStyle::BlurBehind | BackdropStyle::Mica => (ACCENT_ENABLE_BLURBEHIND, 0, 0),
             BackdropStyle::Acrylic => {
-                let tint = if dark_mode { 0x01_14_10_0C } else { 0x01_F8_F5_F2 };
+                let tint = if dark_mode {
+                    0x01_14_10_0C
+                } else {
+                    0x01_F8_F5_F2
+                };
                 (ACCENT_ENABLE_ACRYLICBLURBEHIND, 2, tint)
             }
         };
@@ -484,15 +498,7 @@ impl GlassBackdropWindow {
         (bx, by, bw, bh)
     }
 
-    pub fn sync_rounded(
-        &self,
-        content_hwnd: HWND,
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
-        radius_px: i32,
-    ) {
+    pub fn sync_rounded(&self, content_hwnd: HWND, x: i32, y: i32, w: i32, h: i32, radius_px: i32) {
         if !self.blur_enabled.get() {
             self.hide();
             return;
@@ -537,7 +543,15 @@ impl GlassBackdropWindow {
         unsafe {
             defer_window_pos_pair(
                 (content_hwnd, insert_after, x, y, w, h, content_flags),
-                (self.hwnd, content_hwnd, bx, by, bw, bh, SWP_NOACTIVATE | SWP_SHOWWINDOW),
+                (
+                    self.hwnd,
+                    content_hwnd,
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                ),
             );
         }
     }

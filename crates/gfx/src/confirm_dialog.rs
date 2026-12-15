@@ -74,8 +74,12 @@ enum ConfirmBtn {
 const DIALOG_WIDTH_DIP: f32 = 328.0;
 
 pub fn compute_confirm_dialog_height(title: &str, message: &str) -> f32 {
-    let title_lines = ((title.chars().count() as f32) / 26.0).ceil().clamp(1.0, 2.0);
-    let msg_lines = ((message.chars().count() as f32) / 36.0).ceil().clamp(1.0, 3.0);
+    let title_lines = ((title.chars().count() as f32) / 26.0)
+        .ceil()
+        .clamp(1.0, 2.0);
+    let msg_lines = ((message.chars().count() as f32) / 36.0)
+        .ceil()
+        .clamp(1.0, 3.0);
     (168.0 + title_lines * 20.0 + msg_lines * 17.0).clamp(226.0, 264.0)
 }
 
@@ -123,7 +127,11 @@ thread_local! {
 static CONFIRM_OPEN: AtomicBool = AtomicBool::new(false);
 
 /// Computes `(cancel_rect, confirm_rect)` in DIPs, mirroring horizontally for RTL layouts.
-pub fn compute_confirm_button_rects(width_dip: f32, height_dip: f32, rtl: bool) -> (D2D_RECT_F, D2D_RECT_F) {
+pub fn compute_confirm_button_rects(
+    width_dip: f32,
+    height_dip: f32,
+    rtl: bool,
+) -> (D2D_RECT_F, D2D_RECT_F) {
     let pad_x = 20.0_f32;
     let gap = 10.0_f32;
     let btn_h = 34.0_f32;
@@ -200,8 +208,16 @@ impl ConfirmDialogState {
             return;
         }
 
-        let c_tgt = if self.hovered_btn == Some(ConfirmBtn::Cancel) { 1.0 } else { 0.0 };
-        let o_tgt = if self.hovered_btn == Some(ConfirmBtn::Confirm) { 1.0 } else { 0.0 };
+        let c_tgt = if self.hovered_btn == Some(ConfirmBtn::Cancel) {
+            1.0
+        } else {
+            0.0
+        };
+        let o_tgt = if self.hovered_btn == Some(ConfirmBtn::Confirm) {
+            1.0
+        } else {
+            0.0
+        };
         let (next_c, c_moving) = self.tokens.motion.approach(
             self.cancel_hover_anim,
             c_tgt,
@@ -230,10 +246,7 @@ impl ConfirmDialogState {
 
         let slide_y = ((1.0 - t) * -10.0 * self.dpi / 96.0).round() as i32;
         let shake_x = if self.shake_t > 0.0 {
-            ((self.shake_t * std::f32::consts::PI * 6.0).sin()
-                * 5.0
-                * self.shake_t
-                * self.dpi
+            ((self.shake_t * std::f32::consts::PI * 6.0).sin() * 5.0 * self.shake_t * self.dpi
                 / 96.0)
                 .round() as i32
         } else {
@@ -307,7 +320,10 @@ impl ConfirmDialogState {
         let max_w = (rect.right - rect.left).max(1.0);
         let max_h = (rect.bottom - rect.top).max(1.0);
         unsafe {
-            if let Ok(layout) = self.surface.dwrite_factory.CreateTextLayout(&wide, font, max_w, max_h)
+            if let Ok(layout) = self
+                .surface
+                .dwrite_factory
+                .CreateTextLayout(&wide, font, max_w, max_h)
             {
                 let _ = layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                 let _ = layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
@@ -324,7 +340,10 @@ impl ConfirmDialogState {
                     let _ = layout.SetTrimming(&trimming, Some(&sign));
                 }
                 self.surface.d2d_ctx.DrawTextLayout(
-                    D2D_POINT_2F { x: rect.left, y: rect.top },
+                    D2D_POINT_2F {
+                        x: rect.left,
+                        y: rect.top,
+                    },
                     &layout,
                     brush,
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -375,12 +394,10 @@ impl ConfirmDialogState {
             let text_c = color_with_alpha(t.text, 0.98);
             let muted_c = t.muted;
 
-            let Ok(bg_b) = self.surface.get_or_create_vertical_gradient(
-                top_c,
-                bot_c,
-                0.0,
-                self.height_dip,
-            ) else {
+            let Ok(bg_b) =
+                self.surface
+                    .get_or_create_vertical_gradient(top_c, bot_c, 0.0, self.height_dip)
+            else {
                 drop(_opacity_layer);
                 ctx.SetTransform(&Matrix3x2::identity());
                 return;
@@ -479,8 +496,18 @@ impl ConfirmDialogState {
             };
             let (badge_top, badge_bot, icon_col) = if self.danger {
                 (
-                    D2D1_COLOR_F { r: 0.96, g: 0.30, b: 0.32, a: 0.24 },
-                    D2D1_COLOR_F { r: 0.86, g: 0.16, b: 0.20, a: 0.34 },
+                    D2D1_COLOR_F {
+                        r: 0.96,
+                        g: 0.30,
+                        b: 0.32,
+                        a: 0.24,
+                    },
+                    D2D1_COLOR_F {
+                        r: 0.86,
+                        g: 0.16,
+                        b: 0.20,
+                        a: 0.34,
+                    },
                     t.danger,
                 )
             } else {
@@ -488,8 +515,18 @@ impl ConfirmDialogState {
                     ConfirmDialogIcon::Restart
                     | ConfirmDialogIcon::SignOut
                     | ConfirmDialogIcon::AppRestart => (
-                        D2D1_COLOR_F { r: 0.96, g: 0.66, b: 0.18, a: 0.22 },
-                        D2D1_COLOR_F { r: 0.88, g: 0.52, b: 0.10, a: 0.30 },
+                        D2D1_COLOR_F {
+                            r: 0.96,
+                            g: 0.66,
+                            b: 0.18,
+                            a: 0.22,
+                        },
+                        D2D1_COLOR_F {
+                            r: 0.88,
+                            g: 0.52,
+                            b: 0.10,
+                            a: 0.30,
+                        },
                         t.warning,
                     ),
                     _ => (
@@ -552,7 +589,9 @@ impl ConfirmDialogState {
                 },
                 &text_base,
             );
-            let title_est_lines = ((self.title.chars().count() as f32) / 26.0).ceil().clamp(1.0, 2.0);
+            let title_est_lines = ((self.title.chars().count() as f32) / 26.0)
+                .ceil()
+                .clamp(1.0, 2.0);
             let msg_top = title_top + title_est_lines * 21.0 + 4.0;
             self.draw_centered_wrapped_text(
                 &self.message,
@@ -568,7 +607,8 @@ impl ConfirmDialogState {
 
             // Unified Cancel & Confirm buttons using DesignTokens & WCAG contrast
             let cancel_state = ControlState {
-                hovered: self.hovered_btn == Some(ConfirmBtn::Cancel) || self.cancel_hover_anim > 0.3,
+                hovered: self.hovered_btn == Some(ConfirmBtn::Cancel)
+                    || self.cancel_hover_anim > 0.3,
                 pressed: self.pressed_btn == Some(ConfirmBtn::Cancel),
                 focused: self.kb_nav && self.focused_btn == ConfirmBtn::Cancel,
                 disabled: false,
@@ -585,7 +625,8 @@ impl ConfirmDialogState {
             );
 
             let confirm_state = ControlState {
-                hovered: self.hovered_btn == Some(ConfirmBtn::Confirm) || self.confirm_hover_anim > 0.3,
+                hovered: self.hovered_btn == Some(ConfirmBtn::Confirm)
+                    || self.confirm_hover_anim > 0.3,
                 pressed: self.pressed_btn == Some(ConfirmBtn::Confirm),
                 focused: self.kb_nav && self.focused_btn == ConfirmBtn::Confirm,
                 disabled: false,
@@ -609,7 +650,10 @@ impl ConfirmDialogState {
             ctx.DrawRoundedRectangle(&full_rr, &border_b, 1.0, None);
             ctx.DrawLine(
                 D2D_POINT_2F { x: radius, y: 1.6 },
-                D2D_POINT_2F { x: self.width_dip - radius, y: 1.6 },
+                D2D_POINT_2F {
+                    x: self.width_dip - radius,
+                    y: 1.6,
+                },
                 &rim_b,
                 1.0,
                 None,
@@ -634,12 +678,7 @@ unsafe extern "system" fn confirm_wnd_proc(
     .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
-unsafe fn confirm_wnd_proc_inner(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+unsafe fn confirm_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_MOUSEMOVE => {
             let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
@@ -1101,12 +1140,8 @@ pub fn show_macos_confirm_dialog(opts: &ConfirmDialogOptions<'_>) -> bool {
             }
         }
 
-        let confirmed = CONFIRM_DLG.with(|c| {
-            c.borrow_mut()
-                .take()
-                .map(|s| s.confirmed)
-                .unwrap_or(false)
-        });
+        let confirmed =
+            CONFIRM_DLG.with(|c| c.borrow_mut().take().map(|s| s.confirmed).unwrap_or(false));
         drop(_modal_guard);
         let _ = DestroyWindow(hwnd);
         crate::surface::trim_gpu_memory();

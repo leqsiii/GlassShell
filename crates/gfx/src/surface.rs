@@ -272,7 +272,10 @@ impl SurfaceGradientCache {
 fn resolve_font_family(factory: &IDWriteFactory, candidates: &[&str]) -> String {
     unsafe {
         let mut collection: Option<IDWriteFontCollection> = None;
-        if factory.GetSystemFontCollection(&mut collection, false).is_ok() {
+        if factory
+            .GetSystemFontCollection(&mut collection, false)
+            .is_ok()
+        {
             if let Some(coll) = collection {
                 for &name in candidates {
                     if name.is_empty() {
@@ -708,7 +711,10 @@ impl GfxSurface {
     }
 
     /// Returns a cached DirectWrite ellipsis trimming sign for `font` (zero per-frame COM allocation).
-    pub fn get_or_create_trimming_sign(&self, font: &IDWriteTextFormat) -> Option<IDWriteInlineObject> {
+    pub fn get_or_create_trimming_sign(
+        &self,
+        font: &IDWriteTextFormat,
+    ) -> Option<IDWriteInlineObject> {
         let key = font.as_raw() as usize;
         if let Ok(mut cache) = self.shared.trimming_cache.try_borrow_mut() {
             if let Some(existing) = cache.get(&key) {
@@ -728,9 +734,7 @@ impl GfxSurface {
     pub fn push_opacity_layer(&self, opacity: f32, bounds: D2D_RECT_F) -> OpacityLayerGuard {
         let clamped = opacity.clamp(0.0, 1.0);
         if clamped >= 0.999 {
-            return OpacityLayerGuard {
-                d2d_ctx: None,
-            };
+            return OpacityLayerGuard { d2d_ctx: None };
         }
         let params = D2D1_LAYER_PARAMETERS1 {
             contentBounds: bounds,
@@ -908,7 +912,13 @@ impl GfxSurface {
             let pq = (p.clamp(0.0, 1.0) * 100.0).round() as u8;
             (BrushKey::from_color(c), pq)
         });
-        let key = GradientKey(BrushKey::from_color(top), BrushKey::from_color(bot), mid_key, s_q, e_q);
+        let key = GradientKey(
+            BrushKey::from_color(top),
+            BrushKey::from_color(bot),
+            mid_key,
+            s_q,
+            e_q,
+        );
         {
             let mut cache = self
                 .gradient_cache
@@ -923,9 +933,18 @@ impl GfxSurface {
         let brush = unsafe {
             let stop_col = if let Some((mc, mp)) = mid {
                 let stops = [
-                    D2D1_GRADIENT_STOP { position: 0.0, color: top },
-                    D2D1_GRADIENT_STOP { position: mp.clamp(0.0, 1.0), color: mc },
-                    D2D1_GRADIENT_STOP { position: 1.0, color: bot },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.0,
+                        color: top,
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: mp.clamp(0.0, 1.0),
+                        color: mc,
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.0,
+                        color: bot,
+                    },
                 ];
                 ID2D1RenderTarget::CreateGradientStopCollection(
                     &self.d2d_ctx,
@@ -935,8 +954,14 @@ impl GfxSurface {
                 )?
             } else {
                 let stops = [
-                    D2D1_GRADIENT_STOP { position: 0.0, color: top },
-                    D2D1_GRADIENT_STOP { position: 1.0, color: bot },
+                    D2D1_GRADIENT_STOP {
+                        position: 0.0,
+                        color: top,
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.0,
+                        color: bot,
+                    },
                 ];
                 ID2D1RenderTarget::CreateGradientStopCollection(
                     &self.d2d_ctx,
@@ -978,10 +1003,7 @@ impl GfxSurface {
     }
 
     pub fn brush_cache_len(&self) -> usize {
-        self.brush_cache
-            .try_borrow()
-            .map(|c| c.len())
-            .unwrap_or(0)
+        self.brush_cache.try_borrow().map(|c| c.len()).unwrap_or(0)
     }
 
     pub fn gradient_cache_len(&self) -> usize {
@@ -1005,7 +1027,10 @@ impl GfxSurface {
         bold: bool,
         centered: bool,
     ) -> Result<IDWriteTextFormat> {
-        let family = resolve_font_family(factory, &["Segoe UI Variable Text", "Segoe UI", "Arial", ""]);
+        let family = resolve_font_family(
+            factory,
+            &["Segoe UI Variable Text", "Segoe UI", "Arial", ""],
+        );
         Self::make_font_with_family(
             factory,
             &family,
@@ -1083,9 +1108,7 @@ impl GfxSurface {
         rtl: bool,
         mono: bool,
     ) -> Result<IDWriteTextFormat> {
-        let size_key = (size.max(6.0) * 10.0)
-            .round()
-            .clamp(60.0, u16::MAX as f32) as u16;
+        let size_key = (size.max(6.0) * 10.0).round().clamp(60.0, u16::MAX as f32) as u16;
         let kind: u8 = if mono { 1 } else { 0 };
         let key = (size_key, weight as u8, align as u8, rtl, kind);
         if let Ok(mut cache) = self.shared.font_cache.try_borrow_mut() {
@@ -1163,9 +1186,9 @@ impl GfxSurface {
         let max_h = (rect.bottom - rect.top).max(1.0);
         unsafe {
             if let Some(ref typo) = self.shared.tabular_typography {
-                if let Ok(layout) =
-                    self.dwrite_factory
-                        .CreateTextLayout(&wide, &font, max_w, max_h)
+                if let Ok(layout) = self
+                    .dwrite_factory
+                    .CreateTextLayout(&wide, &font, max_w, max_h)
                 {
                     let _ = layout.SetTypography(
                         typo,
@@ -1251,7 +1274,10 @@ impl GfxSurface {
         }
         let wide: Vec<u16> = text.encode_utf16().collect();
         unsafe {
-            if let Ok(layout) = self.dwrite_factory.CreateTextLayout(&wide, font, 2400.0, 128.0) {
+            if let Ok(layout) = self
+                .dwrite_factory
+                .CreateTextLayout(&wide, font, 2400.0, 128.0)
+            {
                 let mut metrics =
                     windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS::default();
                 if layout.GetMetrics(&mut metrics).is_ok() {
@@ -1278,7 +1304,10 @@ impl GfxSurface {
         let max_w = (rect.right - rect.left).max(1.0);
         let max_h = (rect.bottom - rect.top).max(1.0);
         unsafe {
-            if let Ok(layout) = self.dwrite_factory.CreateTextLayout(&wide, font, max_w, max_h) {
+            if let Ok(layout) = self
+                .dwrite_factory
+                .CreateTextLayout(&wide, font, max_w, max_h)
+            {
                 let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
                 let _ = layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
                 if let Some(sign) = self.get_or_create_trimming_sign(font) {
@@ -1407,9 +1436,10 @@ impl GfxSurface {
                 }
                 return Err(e);
             }
-            let pres = self
-                .swap_chain
-                .Present(sync_interval, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0));
+            let pres = self.swap_chain.Present(
+                sync_interval,
+                windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0),
+            );
             if pres.is_err() {
                 if is_device_loss_hr(pres.0) {
                     self.needs_recovery.set(true);
@@ -1650,7 +1680,12 @@ pub(crate) mod tests {
         assert!(!text_fam.is_empty() || !disp_fam.is_empty() || true);
 
         // Brush cache: reuse & bounded cap at 64.
-        let red = D2D1_COLOR_F { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+        let red = D2D1_COLOR_F {
+            r: 1.0,
+            g: 0.0,
+            b: 0.0,
+            a: 1.0,
+        };
         let b1 = surf.get_or_create_brush(red).unwrap();
         let b2 = surf.get_or_create_brush(red).unwrap();
         assert_eq!(b1.as_raw(), b2.as_raw());
@@ -1667,14 +1702,39 @@ pub(crate) mod tests {
 
         // Gradient brush cache: reuse, bounded cap at 32, and clean reset.
         let g1 = surf
-            .get_or_create_vertical_gradient(red, D2D1_COLOR_F { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }, 0.0, 64.0)
+            .get_or_create_vertical_gradient(
+                red,
+                D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 1.0,
+                    a: 1.0,
+                },
+                0.0,
+                64.0,
+            )
             .unwrap();
         let g2 = surf
-            .get_or_create_vertical_gradient(red, D2D1_COLOR_F { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }, 0.0, 64.0)
+            .get_or_create_vertical_gradient(
+                red,
+                D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 1.0,
+                    a: 1.0,
+                },
+                0.0,
+                64.0,
+            )
             .unwrap();
         assert_eq!(g1.as_raw(), g2.as_raw());
         for i in 0..38 {
-            let top_i = D2D1_COLOR_F { r: (i as f32) / 38.0, g: 0.2, b: 0.4, a: 1.0 };
+            let top_i = D2D1_COLOR_F {
+                r: (i as f32) / 38.0,
+                g: 0.2,
+                b: 0.4,
+                a: 1.0,
+            };
             let _ = surf
                 .get_or_create_vertical_gradient(top_i, red, 0.0, 64.0 + i as f32)
                 .unwrap();
@@ -1797,14 +1857,12 @@ pub(crate) mod tests {
             .expect("WARP GfxSurface should initialize");
         let gen_before = surf.generation();
         assert!(!surf.is_device_lost());
-        assert_eq!(surf.recover_if_device_lost(hwnd).unwrap(), false);
+        assert!(!surf.recover_if_device_lost(hwnd).unwrap());
 
         // Simulate D2DERR_RECREATE_TARGET (GetDeviceRemovedReason() is still S_OK).
-        assert_eq!(
-            surf.recover_after_error(hwnd, HRESULT_D2DERR_RECREATE_TARGET)
-                .unwrap(),
-            true
-        );
+        assert!(surf
+            .recover_after_error(hwnd, HRESULT_D2DERR_RECREATE_TARGET)
+            .unwrap());
         assert!(surf.generation() > gen_before);
         assert!(!surf.is_device_lost());
 
@@ -1849,7 +1907,12 @@ pub(crate) mod tests {
         assert_eq!(surf.path_cache_len(), 1);
 
         // Draw vector icons twice; second pass must add 0 new brushes and 0 new paths.
-        let white = D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+        let white = D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+        };
         let frame1 = surf.begin_frame_guard();
         let _ = crate::icons_vec::draw_vec_bluetooth(&surf, 16.0, 16.0, 16.0, white);
         let _ = crate::icons_vec::draw_vec_wifi_strength(&surf, 32.0, 16.0, 16.0, white, 80);
@@ -1890,8 +1953,18 @@ pub(crate) mod tests {
             right: 64.0,
             bottom: 64.0,
         };
-        let base_bg = D2D1_COLOR_F { r: 0.12, g: 0.14, b: 0.18, a: 0.92 };
-        let base_fg = D2D1_COLOR_F { r: 0.96, g: 0.97, b: 1.0, a: 0.98 };
+        let base_bg = D2D1_COLOR_F {
+            r: 0.12,
+            g: 0.14,
+            b: 0.18,
+            a: 0.92,
+        };
+        let base_fg = D2D1_COLOR_F {
+            r: 0.96,
+            g: 0.97,
+            b: 1.0,
+            a: 0.98,
+        };
         let mut brushes_after_first = 0usize;
 
         for step in 1..=25 {

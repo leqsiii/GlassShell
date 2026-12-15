@@ -49,7 +49,11 @@ pub fn translate(lang: UiLang, key: &str) -> Option<&'static str> {
 
 pub fn catalog_keys() -> Vec<&'static str> {
     let mut keys: Vec<&'static str> = CATALOG.iter().map(|&(k, _)| k).collect();
-    keys.extend(crate::i18n_catalog_extra::EXTRA_CATALOG.iter().map(|&(k, _)| k));
+    keys.extend(
+        crate::i18n_catalog_extra::EXTRA_CATALOG
+            .iter()
+            .map(|&(k, _)| k),
+    );
     keys
 }
 
@@ -2042,12 +2046,17 @@ mod tests {
     fn all_catalog_keys_are_unique_and_non_empty_for_all_25_languages() {
         let mut seen = std::collections::HashSet::new();
         let keys = catalog_keys();
-        assert!(keys.len() >= 580, "Expected full 25-language catalog coverage, got {} keys", keys.len());
+        assert!(
+            keys.len() >= 580,
+            "Expected full 25-language catalog coverage, got {} keys",
+            keys.len()
+        );
         for key in &keys {
             assert!(seen.insert(*key), "Duplicate catalog key found: {key}");
             for &lang in UiLang::ALL {
-                let val = translate(lang, key)
-                    .unwrap_or_else(|| panic!("Missing translation for key '{key}' lang {:?}", lang));
+                let val = translate(lang, key).unwrap_or_else(|| {
+                    panic!("Missing translation for key '{key}' lang {:?}", lang)
+                });
                 assert!(
                     !val.trim().is_empty(),
                     "Empty translation for key '{key}' lang {:?}",
@@ -2059,13 +2068,37 @@ mod tests {
 
     #[test]
     fn spot_checks_non_english_translations_across_key_scripts() {
-        assert_eq!(translate(UiLang::Ja, "perf.gpu_title"), Some("ハードウェア GPU アクセラレーション (Direct3D 11)"));
-        assert_eq!(translate(UiLang::ZhCn, "tb.enable_adaptive"), Some("开启自适应顶部栏颜色"));
-        assert_eq!(translate(UiLang::ZhTw, "tb.enable_adaptive"), Some("啟用自適應頂部欄顏色"));
-        assert_eq!(translate(UiLang::Ar, "dock.task_manager"), Some("إدارة المهام"));
-        assert_eq!(translate(UiLang::De, "dock.file_explorer"), Some("Explorer"));
-        assert_eq!(translate(UiLang::Uk, "tb.empty_trash"), Some("Очистити кошик"));
-        assert_eq!(translate(UiLang::PtBr, "menu.new_tab"), Some("Nova Guia  (Ctrl+T)"));
-        assert_eq!(translate(UiLang::Pt, "menu.new_tab"), Some("Novo Separador  (Ctrl+T)"));
+        assert_eq!(
+            translate(UiLang::Ja, "perf.gpu_title"),
+            Some("ハードウェア GPU アクセラレーション (Direct3D 11)")
+        );
+        assert_eq!(
+            translate(UiLang::ZhCn, "tb.enable_adaptive"),
+            Some("开启自适应顶部栏颜色")
+        );
+        assert_eq!(
+            translate(UiLang::ZhTw, "tb.enable_adaptive"),
+            Some("啟用自適應頂部欄顏色")
+        );
+        assert_eq!(
+            translate(UiLang::Ar, "dock.task_manager"),
+            Some("إدارة المهام")
+        );
+        assert_eq!(
+            translate(UiLang::De, "dock.file_explorer"),
+            Some("Explorer")
+        );
+        assert_eq!(
+            translate(UiLang::Uk, "tb.empty_trash"),
+            Some("Очистити кошик")
+        );
+        assert_eq!(
+            translate(UiLang::PtBr, "menu.new_tab"),
+            Some("Nova Guia  (Ctrl+T)")
+        );
+        assert_eq!(
+            translate(UiLang::Pt, "menu.new_tab"),
+            Some("Novo Separador  (Ctrl+T)")
+        );
     }
 }

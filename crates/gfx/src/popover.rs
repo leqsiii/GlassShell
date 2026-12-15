@@ -109,7 +109,8 @@ pub fn force_foreground_window(hwnd: HWND) {
         } else {
             0
         };
-        let attached = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+        let attached =
+            fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
         let _ = BringWindowToTop(hwnd);
         let _ = SetForegroundWindow(hwnd);
         let _ = SetFocus(hwnd);
@@ -348,7 +349,13 @@ impl PopoverState {
             .and_then(|cur| items.iter().position(|&idx| idx == cur))
         {
             Some(pos) => (pos as i32 + delta).rem_euclid(items.len() as i32) as usize,
-            None => if delta >= 0 { 0 } else { items.len() - 1 },
+            None => {
+                if delta >= 0 {
+                    0
+                } else {
+                    items.len() - 1
+                }
+            }
         };
         self.focused_idx = Some(items[next_pos]);
         self.kb_nav = true;
@@ -359,7 +366,11 @@ impl PopoverState {
         if items.is_empty() {
             return;
         }
-        self.focused_idx = Some(if to_end { items[items.len() - 1] } else { items[0] });
+        self.focused_idx = Some(if to_end {
+            items[items.len() - 1]
+        } else {
+            items[0]
+        });
         self.kb_nav = true;
     }
 
@@ -427,7 +438,15 @@ impl PopoverState {
                     let (bx, by, bw, bh) = self.backdrop_rect_px(new_y_px);
                     unsafe {
                         defer_window_pos_pair(
-                            (self.hwnd, HWND_TOPMOST, self.x_px, new_y_px, self.w_px, self.h_px, SWP_NOACTIVATE),
+                            (
+                                self.hwnd,
+                                HWND_TOPMOST,
+                                self.x_px,
+                                new_y_px,
+                                self.w_px,
+                                self.h_px,
+                                SWP_NOACTIVATE,
+                            ),
                             (bd.hwnd, self.hwnd, bx, by, bw, bh, SWP_NOACTIVATE),
                         );
                     }
@@ -501,7 +520,8 @@ impl PopoverState {
                     a: if t.dark { 0.32 } else { 0.14 },
                 };
                 let hover_color = color_with_alpha(t.accent, if t.dark { 0.86 } else { 0.92 });
-                let pressed_color = color_with_alpha(t.accent_active, if t.dark { 0.94 } else { 0.96 });
+                let pressed_color =
+                    color_with_alpha(t.accent_active, if t.dark { 0.94 } else { 0.96 });
                 let sep_color = t.divider;
                 let text_color = t.text;
                 let hover_text_color = t.accent_text;
@@ -581,7 +601,8 @@ impl PopoverState {
                     ctx.SetTransform(&Matrix3x2::identity());
                     return;
                 };
-                let Ok(hover_text_brush) = self.surface.get_or_create_brush(hover_text_color) else {
+                let Ok(hover_text_brush) = self.surface.get_or_create_brush(hover_text_color)
+                else {
                     ctx.SetTransform(&Matrix3x2::identity());
                     return;
                 };
@@ -615,65 +636,101 @@ impl PopoverState {
                     ctx.FillRoundedRectangle(&rounded, &arrow_brush);
                 }
                 let _ = outer_hairline;
-                draw_specular_rim(
-                    &self.surface,
-                    body,
-                    pop_rad,
-                    t,
-                    0.72,
-                );
+                draw_specular_rim(&self.surface, body, pop_rad, t, 0.72);
 
                 // Pointer arrow (▼ for dock, ▲ for topbar) — cached path geometry translated to (ax, edge_y)
                 match self.anchor {
                     PopoverAnchor::AboveDock => {
-                        if let Ok(geom) = self.surface.get_or_create_path_geometry(0x504F_0001, |sink| {
-                            sink.BeginFigure(D2D_POINT_2F { x: -7.5, y: -1.5 }, D2D1_FIGURE_BEGIN_FILLED);
-                            sink.AddLine(D2D_POINT_2F { x: 0.0, y: ARROW_H - 0.5 });
-                            sink.AddLine(D2D_POINT_2F { x: 7.5, y: -1.5 });
-                            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                            Ok(())
-                        }) {
+                        if let Ok(geom) =
+                            self.surface
+                                .get_or_create_path_geometry(0x504F_0001, |sink| {
+                                    sink.BeginFigure(
+                                        D2D_POINT_2F { x: -7.5, y: -1.5 },
+                                        D2D1_FIGURE_BEGIN_FILLED,
+                                    );
+                                    sink.AddLine(D2D_POINT_2F {
+                                        x: 0.0,
+                                        y: ARROW_H - 0.5,
+                                    });
+                                    sink.AddLine(D2D_POINT_2F { x: 7.5, y: -1.5 });
+                                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                                    Ok(())
+                                })
+                        {
                             ctx.SetTransform(&(Matrix3x2::translation(ax, bottom) * origin_xf));
                             ctx.FillGeometry(&geom, &arrow_brush, None);
                             ctx.SetTransform(&origin_xf);
                         }
                         ctx.DrawLine(
-                            D2D_POINT_2F { x: ax - 7.5, y: bottom },
-                            D2D_POINT_2F { x: ax, y: bottom + ARROW_H - 0.5 },
+                            D2D_POINT_2F {
+                                x: ax - 7.5,
+                                y: bottom,
+                            },
+                            D2D_POINT_2F {
+                                x: ax,
+                                y: bottom + ARROW_H - 0.5,
+                            },
                             &outer_hairline,
                             0.9,
                             None,
                         );
                         ctx.DrawLine(
-                            D2D_POINT_2F { x: ax, y: bottom + ARROW_H - 0.5 },
-                            D2D_POINT_2F { x: ax + 7.5, y: bottom },
+                            D2D_POINT_2F {
+                                x: ax,
+                                y: bottom + ARROW_H - 0.5,
+                            },
+                            D2D_POINT_2F {
+                                x: ax + 7.5,
+                                y: bottom,
+                            },
                             &outer_hairline,
                             0.9,
                             None,
                         );
                     }
                     PopoverAnchor::BelowTopBar => {
-                        if let Ok(geom) = self.surface.get_or_create_path_geometry(0x504F_0002, |sink| {
-                            sink.BeginFigure(D2D_POINT_2F { x: -7.5, y: 1.5 }, D2D1_FIGURE_BEGIN_FILLED);
-                            sink.AddLine(D2D_POINT_2F { x: 0.0, y: -ARROW_H + 0.5 });
-                            sink.AddLine(D2D_POINT_2F { x: 7.5, y: 1.5 });
-                            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                            Ok(())
-                        }) {
+                        if let Ok(geom) =
+                            self.surface
+                                .get_or_create_path_geometry(0x504F_0002, |sink| {
+                                    sink.BeginFigure(
+                                        D2D_POINT_2F { x: -7.5, y: 1.5 },
+                                        D2D1_FIGURE_BEGIN_FILLED,
+                                    );
+                                    sink.AddLine(D2D_POINT_2F {
+                                        x: 0.0,
+                                        y: -ARROW_H + 0.5,
+                                    });
+                                    sink.AddLine(D2D_POINT_2F { x: 7.5, y: 1.5 });
+                                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                                    Ok(())
+                                })
+                        {
                             ctx.SetTransform(&(Matrix3x2::translation(ax, top) * origin_xf));
                             ctx.FillGeometry(&geom, &arrow_brush, None);
                             ctx.SetTransform(&origin_xf);
                         }
                         ctx.DrawLine(
-                            D2D_POINT_2F { x: ax - 7.5, y: top },
-                            D2D_POINT_2F { x: ax, y: top - ARROW_H + 0.5 },
+                            D2D_POINT_2F {
+                                x: ax - 7.5,
+                                y: top,
+                            },
+                            D2D_POINT_2F {
+                                x: ax,
+                                y: top - ARROW_H + 0.5,
+                            },
                             &outer_hairline,
                             0.9,
                             None,
                         );
                         ctx.DrawLine(
-                            D2D_POINT_2F { x: ax, y: top - ARROW_H + 0.5 },
-                            D2D_POINT_2F { x: ax + 7.5, y: top },
+                            D2D_POINT_2F {
+                                x: ax,
+                                y: top - ARROW_H + 0.5,
+                            },
+                            D2D_POINT_2F {
+                                x: ax + 7.5,
+                                y: top,
+                            },
                             &outer_hairline,
                             0.9,
                             None,
@@ -689,7 +746,10 @@ impl PopoverState {
                             let ly = y + SEP_H * 0.5;
                             ctx.DrawLine(
                                 D2D_POINT_2F { x: 14.0, y: ly },
-                                D2D_POINT_2F { x: self.width_dip - 14.0, y: ly },
+                                D2D_POINT_2F {
+                                    x: self.width_dip - 14.0,
+                                    y: ly,
+                                },
                                 &sep_brush,
                                 0.85,
                                 None,
@@ -697,8 +757,10 @@ impl PopoverState {
                             y += SEP_H;
                         }
                         PopoverEntry::Item { label, danger, .. } => {
-                            let is_hovered = self.hovered_idx == Some(i) || (self.kb_nav && self.focused_idx == Some(i));
-                            let is_pressed = self.pressed_idx == Some(i) && self.hovered_idx == Some(i);
+                            let is_hovered = self.hovered_idx == Some(i)
+                                || (self.kb_nav && self.focused_idx == Some(i));
+                            let is_pressed =
+                                self.pressed_idx == Some(i) && self.hovered_idx == Some(i);
                             let press_inset = if is_pressed { 1.4 } else { 0.0 };
                             let row_rect = D2D_RECT_F {
                                 left: 7.0 + press_inset,
@@ -712,10 +774,20 @@ impl PopoverState {
                                 radiusY: t.radii.control,
                             };
                             if is_pressed {
-                                ctx.FillRoundedRectangle(&row_rr, if *danger { &danger_brush } else { &pressed_brush });
+                                ctx.FillRoundedRectangle(
+                                    &row_rr,
+                                    if *danger {
+                                        &danger_brush
+                                    } else {
+                                        &pressed_brush
+                                    },
+                                );
                             } else if is_hovered {
                                 if *danger {
-                                    if let Ok(dh) = self.surface.get_or_create_brush(color_with_alpha(t.danger, 0.88)) {
+                                    if let Ok(dh) = self
+                                        .surface
+                                        .get_or_create_brush(color_with_alpha(t.danger, 0.88))
+                                    {
                                         ctx.FillRoundedRectangle(&row_rr, &dh);
                                     }
                                 } else {
@@ -739,11 +811,7 @@ impl PopoverState {
                             };
                             let wide: Vec<u16> = label.encode_utf16().collect();
                             let brush = if is_pressed || is_hovered {
-                                if *danger {
-                                    &hover_text_brush
-                                } else {
-                                    &hover_text_brush
-                                }
+                                &hover_text_brush
                             } else if *danger {
                                 &danger_brush
                             } else {
@@ -780,12 +848,7 @@ unsafe extern "system" fn popover_wnd_proc(
     .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
-unsafe fn popover_wnd_proc_inner(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+unsafe fn popover_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_SETCURSOR => {
             if (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
@@ -1105,13 +1168,20 @@ pub fn show_glass_popover_themed_rtl(
             return None;
         };
         let measured_max_w = surface
-            .create_font_ex(tokens.typography.body, FontWeight::Regular, TextAlign::Leading, rtl)
+            .create_font_ex(
+                tokens.typography.body,
+                FontWeight::Regular,
+                TextAlign::Leading,
+                rtl,
+            )
             .ok()
             .map(|f| {
                 entries
                     .iter()
                     .filter_map(|e| match e {
-                        PopoverEntry::Item { label, .. } => Some(surface.measure_text_width(label, &f)),
+                        PopoverEntry::Item { label, .. } => {
+                            Some(surface.measure_text_width(label, &f))
+                        }
                         PopoverEntry::Separator => None,
                     })
                     .fold(0.0_f32, f32::max)
@@ -1221,17 +1291,51 @@ pub fn show_glass_popover_themed_rtl(
             if let Some(ref st_ref) = *c.borrow() {
                 if let Some(ref bd) = st_ref.backdrop {
                     if bd.is_blur_enabled() {
-                        bd.sync_rounded(temp_hwnd, init_bd.0, init_bd.1, init_bd.2, init_bd.3, rad_px);
+                        bd.sync_rounded(
+                            temp_hwnd, init_bd.0, init_bd.1, init_bd.2, init_bd.3, rad_px,
+                        );
                         defer_window_pos_pair(
-                            (temp_hwnd, HWND_TOPMOST, x_px, y_px + slide_y0, w_px, h_px, SWP_SHOWWINDOW),
-                            (bd.hwnd, temp_hwnd, init_bd.0, init_bd.1, init_bd.2, init_bd.3, SWP_NOACTIVATE | SWP_SHOWWINDOW),
+                            (
+                                temp_hwnd,
+                                HWND_TOPMOST,
+                                x_px,
+                                y_px + slide_y0,
+                                w_px,
+                                h_px,
+                                SWP_SHOWWINDOW,
+                            ),
+                            (
+                                bd.hwnd,
+                                temp_hwnd,
+                                init_bd.0,
+                                init_bd.1,
+                                init_bd.2,
+                                init_bd.3,
+                                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                            ),
                         );
                     } else {
                         bd.hide();
-                        let _ = SetWindowPos(temp_hwnd, HWND_TOPMOST, x_px, y_px + slide_y0, w_px, h_px, SWP_SHOWWINDOW);
+                        let _ = SetWindowPos(
+                            temp_hwnd,
+                            HWND_TOPMOST,
+                            x_px,
+                            y_px + slide_y0,
+                            w_px,
+                            h_px,
+                            SWP_SHOWWINDOW,
+                        );
                     }
                 } else {
-                    let _ = SetWindowPos(temp_hwnd, HWND_TOPMOST, x_px, y_px + slide_y0, w_px, h_px, SWP_SHOWWINDOW);
+                    let _ = SetWindowPos(
+                        temp_hwnd,
+                        HWND_TOPMOST,
+                        x_px,
+                        y_px + slide_y0,
+                        w_px,
+                        h_px,
+                        SWP_SHOWWINDOW,
+                    );
                 }
             }
         });
@@ -1264,6 +1368,15 @@ pub fn show_glass_popover_themed_rtl(
                     }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                    let closed_now = POPOVER.with(|c| {
+                        c.try_borrow()
+                            .ok()
+                            .and_then(|g| g.as_ref().map(|s| s.closed))
+                            .unwrap_or(true)
+                    });
+                    if closed_now {
+                        break;
+                    }
                 }
                 if quit_received {
                     break;
@@ -1292,6 +1405,15 @@ pub fn show_glass_popover_themed_rtl(
                     }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                    let closed_now = POPOVER.with(|c| {
+                        c.try_borrow()
+                            .ok()
+                            .and_then(|g| g.as_ref().map(|s| s.closed))
+                            .unwrap_or(true)
+                    });
+                    if closed_now {
+                        break;
+                    }
                 }
                 if quit_received {
                     break;

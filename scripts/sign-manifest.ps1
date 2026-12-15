@@ -52,8 +52,10 @@ if ($Sign) {
         $PrivateKeyBase64.Trim()
     } elseif (-not [string]::IsNullOrWhiteSpace($env:RELEASE_SIGNING_PRIVATE_KEY_B64)) {
         $env:RELEASE_SIGNING_PRIVATE_KEY_B64.Trim()
+    } elseif (-not [string]::IsNullOrWhiteSpace($env:RELEASE_SIGNING_PRIVATE_KEY)) {
+        $env:RELEASE_SIGNING_PRIVATE_KEY.Trim()
     } else {
-        throw "Private key missing: pass -PrivateKeyBase64 or set RELEASE_SIGNING_PRIVATE_KEY_B64"
+        throw "Private key missing: pass -PrivateKeyBase64 or set RELEASE_SIGNING_PRIVATE_KEY / RELEASE_SIGNING_PRIVATE_KEY_B64"
     }
     if (-not (Test-Path $ManifestPath)) {
         throw "Manifest not found: $ManifestPath"
@@ -80,12 +82,22 @@ if ($Sign) {
 if ($Verify) {
     if (-not (Test-Path $ManifestPath)) { throw "Manifest not found: $ManifestPath" }
     if (-not (Test-Path $SignaturePath)) { throw "Signature not found: $SignaturePath" }
-    if ([string]::IsNullOrWhiteSpace($PublicKeyBase64)) {
-        throw "PublicKeyBase64 is required for -Verify"
+    $pubB64 = $PublicKeyBase64.Trim()
+    if ([string]::IsNullOrWhiteSpace($pubB64)) {
+        $metaPath = Join-Path (Resolve-Path (Join-Path $PSScriptRoot "..")) "crates\core\src\meta.rs"
+        if (Test-Path $metaPath) {
+            $metaRaw = Get-Content $metaPath -Raw
+            if ($metaRaw -match 'RELEASE_SIGNING_PUBLIC_KEY_B64\s*:\s*&str\s*=\s*"([^"]+)"') {
+                $pubB64 = $Matches[1].Trim()
+            }
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($pubB64)) {
+        throw "PublicKeyBase64 is required for -Verify (or embed RELEASE_SIGNING_PUBLIC_KEY_B64 in crates/core/src/meta.rs)"
     }
     $manifestBytes = [IO.File]::ReadAllBytes((Resolve-Path $ManifestPath))
     $sigBytes = [Convert]::FromBase64String((Get-Content $SignaturePath -Raw).Trim())
-    $pubBytes = [Convert]::FromBase64String($PublicKeyBase64.Trim())
+    $pubBytes = [Convert]::FromBase64String($pubB64)
     $cngKey = [System.Security.Cryptography.CngKey]::Import(
         $pubBytes,
         [System.Security.Cryptography.CngKeyBlobFormat]::EccPublicBlob

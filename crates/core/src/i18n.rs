@@ -231,7 +231,10 @@ mod tests {
         assert_eq!(UiLang::from_config_or_os_full("auto", 0x0804), UiLang::ZhCn);
         assert_eq!(UiLang::from_config_or_os_full("auto", 0x0404), UiLang::ZhTw);
         assert_eq!(UiLang::from_config_or_os_full("auto", 0x0416), UiLang::PtBr);
-        assert_eq!(UiLang::Ru.tr("Settings", "Настройки", "Налаштування"), "Настройки");
+        assert_eq!(
+            UiLang::Ru.tr("Settings", "Настройки", "Налаштування"),
+            "Настройки"
+        );
     }
 
     #[test]
@@ -277,7 +280,10 @@ mod tests {
                 );
             }
         }
-        assert_eq!(UiLang::Fr.t("nonexistent.fallback.key"), "nonexistent.fallback.key");
+        assert_eq!(
+            UiLang::Fr.t("nonexistent.fallback.key"),
+            "nonexistent.fallback.key"
+        );
     }
 
     #[test]
@@ -310,9 +316,13 @@ mod tests {
                     let key = &rest[..end];
                     if !key.is_empty()
                         && key.contains('.')
-                        && key
-                            .bytes()
-                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.' || b == b'-')
+                        && key.bytes().all(|b| {
+                            b.is_ascii_lowercase()
+                                || b.is_ascii_digit()
+                                || b == b'_'
+                                || b == b'.'
+                                || b == b'-'
+                        })
                     {
                         out.insert(key.to_string());
                     }

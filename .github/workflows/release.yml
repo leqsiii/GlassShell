@@ -3,7 +3,7 @@ name: Release
 on:
   push:
     tags:
-      - "v*"
+      - "v*.*.*"
   workflow_dispatch:
     inputs:
       tag:
@@ -19,7 +19,7 @@ env:
 
 jobs:
   release:
-    name: Build & Publish Portable Windows x64 Release
+    name: Build, Sign & Publish Portable Windows x64 Release
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -53,6 +53,9 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
+      - name: Cache Cargo registry & build
+        uses: Swatinem/rust-cache@v2
+
       - name: Run full workspace test suite
         run: cargo test --workspace
 
@@ -79,14 +82,25 @@ jobs:
         run: |
           ./scripts/build-portable.ps1 -TargetExe "target\x86_64-pc-windows-msvc\release\glass_shell.exe"
 
-      - name: Optional ECDSA P-256 release-manifest signing (only if secret exists)
-        if: env.HAS_MANIFEST_KEY == 'true'
+      - name: Sign & verify release-manifest.toml (ECDSA P-256)
         env:
-          HAS_MANIFEST_KEY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY_B64 != '' }}
-          RELEASE_SIGNING_PRIVATE_KEY_B64: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY_B64 }}
+          KEY_PRIMARY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY }}
+          KEY_LEGACY: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY_B64 }}
         shell: pwsh
         run: |
-          ./scripts/sign-manifest.ps1 -Sign -ManifestPath "dist\release-manifest.toml" -SignaturePath "dist\release-manifest.sig"
+          $priv = if (-not [string]::IsNullOrWhiteSpace($env:KEY_PRIMARY)) {
+            $env:KEY_PRIMARY.Trim()
+          } elseif (-not [string]::IsNullOrWhiteSpace($env:KEY_LEGACY)) {
+            $env:KEY_LEGACY.Trim()
+          } else {
+            ""
+          }
+          if (-not [string]::IsNullOrWhiteSpace($priv)) {
+            ./scripts/sign-manifest.ps1 -Sign -ManifestPath "dist\release-manifest.toml" -SignaturePath "dist\release-manifest.sig" -PrivateKeyBase64 $priv
+            ./scripts/sign-manifest.ps1 -Verify -ManifestPath "dist\release-manifest.toml" -SignaturePath "dist\release-manifest.sig"
+          } else {
+            Write-Warning "RELEASE_SIGNING_PRIVATE_KEY secret not configured; publishing without release-manifest.sig"
+          }
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@c06109457593c98744e348573222d0b695b21495 # v2.2.1
@@ -95,6 +109,7 @@ jobs:
           name: GlassShell ${{ steps.meta.outputs.tag }} (Portable Windows x64)
           prerelease: ${{ steps.meta.outputs.prerelease }}
           generate_release_notes: true
+          fail_on_unmatched_files: false
           files: |
             dist/GlassShell-v${{ steps.meta.outputs.version }}-Windows-x64-Portable.zip
             dist/SHA256SUMS.txt

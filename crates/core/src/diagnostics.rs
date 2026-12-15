@@ -37,7 +37,8 @@ pub fn export_diagnostics_zip(
     cfg_toml = redact_sensitive_text(&cfg_toml);
 
     let manifest = collect_system_footprint(autostart_enabled, None);
-    let manifest_toml = redact_sensitive_text(&toml::to_string_pretty(&manifest).unwrap_or_default());
+    let manifest_toml =
+        redact_sensitive_text(&toml::to_string_pretty(&manifest).unwrap_or_default());
 
     let sys_info = redact_sensitive_text(system_specs_summary);
     let logs = read_recent_logs(256 * 1024);

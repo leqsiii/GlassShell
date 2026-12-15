@@ -102,10 +102,7 @@ mod tests {
     fn classify_coinit_hr_handles_ok_false_changed_mode_and_error() {
         assert_eq!(classify_coinit_hr(S_OK), Ok(true));
         assert_eq!(classify_coinit_hr(S_FALSE), Ok(true));
-        assert_eq!(
-            classify_coinit_hr(HRESULT(0x80010106u32 as i32)),
-            Ok(false)
-        );
+        assert_eq!(classify_coinit_hr(HRESULT(0x80010106u32 as i32)), Ok(false));
         assert_eq!(classify_coinit_hr(E_FAIL), Err(E_FAIL));
     }
 

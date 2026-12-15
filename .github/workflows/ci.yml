@@ -15,7 +15,7 @@ env:
 
 jobs:
   verify:
-    name: Build, Test & Portable Smoke Check (Windows x64)
+    name: Format, Clippy, Test & Portable Smoke Check (Windows x64)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -25,28 +25,31 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
+          components: rustfmt, clippy
 
       - name: Cache Cargo registry & build
         uses: Swatinem/rust-cache@v2
 
       - name: Check formatting
         run: cargo fmt --all -- --check
-        continue-on-error: true
 
       - name: Check all targets
         run: cargo check --workspace --all-targets
 
+      - name: Run Clippy lints
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
       - name: Run full workspace test suite
         run: cargo test --workspace
 
-      - name: Secret & personal path scan
+      - name: Secret & private key scan
         shell: pwsh
         run: |
           $hits = Get-ChildItem -Path crates, scripts, docs -Recurse -File |
-            Select-String -Pattern 'ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|BEGIN (RSA |EC )?PRIVATE KEY'
+            Select-String -Pattern 'ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|BEGIN (RSA |EC )?PRIVATE KEY|RUNTMgAAAA'
           if ($hits) {
             $hits | Format-Table -AutoSize
-            throw "Potential secret detected in source files!"
+            throw "Potential secret or private key detected in source files!"
           }
 
       - name: Build release portable package & run smoke test
@@ -54,6 +57,7 @@ jobs:
         run: |
           ./scripts/build-portable.ps1
           if (-not (Test-Path "dist\release-manifest.toml")) { throw "release-manifest.toml missing!" }
+          if (-not (Test-Path "dist\SHA256SUMS.txt")) { throw "SHA256SUMS.txt missing!" }
           $testDir = Join-Path $env:RUNNER_TEMP "GlassShell CI Portable"
           Expand-Archive -Path "dist\GlassShell-v*-Windows-x64-Portable.zip" -DestinationPath $testDir -Force
           $exe = Join-Path $testDir "glass_shell.exe"

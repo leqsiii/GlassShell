@@ -312,9 +312,7 @@ impl SettingsDraftManager {
 
         let on_lbl = lang.t("common.on");
         let off_lbl = lang.t("common.off");
-        let fmt_bool = |v: bool| -> String {
-            if v { on_lbl } else { off_lbl }.to_string()
-        };
+        let fmt_bool = |v: bool| -> String { if v { on_lbl } else { off_lbl }.to_string() };
 
         let push_bool = |items: &mut Vec<DraftChangeItem>,
                          tab: SettingsTab,
@@ -570,7 +568,8 @@ impl SettingsDraftManager {
 
         // TopBar & Modules
         if self.committed.topbar_modules != draft.topbar_modules {
-            let changed_mods = count_changed_modules(&self.committed.topbar_modules, &draft.topbar_modules);
+            let changed_mods =
+                count_changed_modules(&self.committed.topbar_modules, &draft.topbar_modules);
             items.push(DraftChangeItem {
                 tab: SettingsTab::TopBar,
                 setting_id: "topbar.modules",
@@ -1034,7 +1033,10 @@ impl SettingsDraftManager {
         if count == 0 {
             self.review_open = false;
             self.close_confirm_open = false;
-            if !matches!(self.apply_state, ApplyBarState::Applying | ApplyBarState::Applied) {
+            if !matches!(
+                self.apply_state,
+                ApplyBarState::Applying | ApplyBarState::Applied
+            ) {
                 self.apply_state = ApplyBarState::UpToDate;
             }
             return 0;
@@ -1252,7 +1254,8 @@ mod tests {
 
         // Mutate draft across multiple domains (including restart-required GPU accel & OS power mode)
         draft.config.dock.icon_size = 64.0;
-        draft.config.performance.hardware_acceleration = !draft.config.performance.hardware_acceleration;
+        draft.config.performance.hardware_acceleration =
+            !draft.config.performance.hardware_acceleration;
         draft.system.autostart_enabled = true;
         draft.system.power_mode = PowerMode::PowerSaver;
         draft.topbar_modules.modules[0].mode = ModuleVisibility::Hidden;
@@ -1263,7 +1266,9 @@ mod tests {
 
         let items = mgr.diff_items(&draft, UiLang::En);
         assert_eq!(items.len(), 5);
-        assert!(items.iter().any(|i| i.setting_id == "perf.gpu" && i.requires_restart));
+        assert!(items
+            .iter()
+            .any(|i| i.setting_id == "perf.gpu" && i.requires_restart));
 
         // Discard restores committed snapshot cleanly
         draft = mgr.discard();
@@ -1274,7 +1279,9 @@ mod tests {
         draft.config.backup.max_backups = 20;
         assert_eq!(mgr.sync_dirty_state(&draft, UiLang::En), 1);
 
-        let payload = mgr.begin_apply(&draft).expect("should enter Applying state");
+        let payload = mgr
+            .begin_apply(&draft)
+            .expect("should enter Applying state");
         assert_eq!(mgr.apply_state, ApplyBarState::Applying);
         assert!(payload.diff.backup);
         assert!(!payload.diff.affects_dock());
@@ -1294,7 +1301,9 @@ mod tests {
         assert!(mgr.is_dirty(&draft));
 
         // Retry succeeds
-        let payload2 = mgr.begin_apply(&draft).expect("retry from Failed should work");
+        let payload2 = mgr
+            .begin_apply(&draft)
+            .expect("retry from Failed should work");
         let ok = ApplyWorkerResult {
             applied_snapshot: payload2.target.clone(),
             diff: payload2.diff,
@@ -1344,7 +1353,11 @@ mod tests {
             self.record("topbar", tag.into())
         }
         fn set_autostart(&mut self, enabled: bool) -> Result<(), String> {
-            let tag = if !enabled { "rb:autostart" } else { "apply:autostart" };
+            let tag = if !enabled {
+                "rb:autostart"
+            } else {
+                "apply:autostart"
+            };
             self.record("autostart", format!("{tag}({enabled})"))
         }
         fn set_power_mode(&mut self, mode: PowerMode) -> Result<(), String> {
@@ -1356,7 +1369,11 @@ mod tests {
             self.record("power_mode", tag.into())
         }
         fn set_screen_timeout_dc(&mut self, min: u32) -> Result<(), String> {
-            let tag = if min == 5 { "rb:screen" } else { "apply:screen" };
+            let tag = if min == 5 {
+                "rb:screen"
+            } else {
+                "apply:screen"
+            };
             self.record("screen_timeout", format!("{tag}({min})"))
         }
         fn set_sleep_timeout_dc(&mut self, min: u32) -> Result<(), String> {
@@ -1378,9 +1395,16 @@ mod tests {
         let payload = mgr.begin_apply(&draft).expect("dirty draft");
         let mut backend = MockApplyBackend::default();
         let res = execute_apply_transaction(&payload, &mut backend);
-        assert!(backend.calls.is_empty(), "invalid draft must not call backend");
+        assert!(
+            backend.calls.is_empty(),
+            "invalid draft must not call backend"
+        );
         assert_eq!(res.applied_snapshot, committed);
-        assert!(res.error.as_deref().unwrap_or("").starts_with("validation:"));
+        assert!(res
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("validation:"));
     }
 
     #[test]
@@ -1405,8 +1429,14 @@ mod tests {
             .as_deref()
             .unwrap_or("")
             .contains("power mode: simulated failure in power_mode (rolled back)"));
-        assert!(backend.calls.iter().any(|c| c.starts_with("autostart:rb:autostart")));
-        assert!(backend.calls.iter().any(|c| c.starts_with("config:rb:config")));
+        assert!(backend
+            .calls
+            .iter()
+            .any(|c| c.starts_with("autostart:rb:autostart")));
+        assert!(backend
+            .calls
+            .iter()
+            .any(|c| c.starts_with("config:rb:config")));
     }
 
     #[test]

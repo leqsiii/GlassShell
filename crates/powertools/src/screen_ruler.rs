@@ -50,22 +50,78 @@ impl RulerState {
         let ts = tokens.text_scale.clamp(0.8, 1.4);
         let frame = self.surface.begin_frame_guard();
         unsafe {
-            let Ok(dim_b) = self.surface.get_or_create_brush(D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.14 }) else { return; };
-            let Ok(accent_b) = self.surface.get_or_create_brush(color_with_alpha(tokens.accent, 0.92)) else { return; };
-            let Ok(fill_b) = self.surface.get_or_create_brush(color_with_alpha(tokens.accent, 0.16)) else { return; };
-            let Ok(pill_b) = self.surface.get_or_create_brush(color_with_alpha(tokens.popover_bg, 0.94)) else { return; };
-            let Ok(rim_b) = self.surface.get_or_create_brush(tokens.border) else { return; };
-            let Ok(txt_b) = self.surface.get_or_create_brush(tokens.text) else { return; };
-            let Ok(font) = self.surface.create_font_ex(12.5 * ts, FontWeight::Medium, TextAlign::Center, self.rtl) else { return; };
+            let Ok(dim_b) = self.surface.get_or_create_brush(D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.14,
+            }) else {
+                return;
+            };
+            let Ok(accent_b) = self
+                .surface
+                .get_or_create_brush(color_with_alpha(tokens.accent, 0.92))
+            else {
+                return;
+            };
+            let Ok(fill_b) = self
+                .surface
+                .get_or_create_brush(color_with_alpha(tokens.accent, 0.16))
+            else {
+                return;
+            };
+            let Ok(pill_b) = self
+                .surface
+                .get_or_create_brush(color_with_alpha(tokens.popover_bg, 0.94))
+            else {
+                return;
+            };
+            let Ok(rim_b) = self.surface.get_or_create_brush(tokens.border) else {
+                return;
+            };
+            let Ok(txt_b) = self.surface.get_or_create_brush(tokens.text) else {
+                return;
+            };
+            let Ok(font) = self.surface.create_font_ex(
+                12.5 * ts,
+                FontWeight::Medium,
+                TextAlign::Center,
+                self.rtl,
+            ) else {
+                return;
+            };
 
             ctx.FillRectangle(
-                &D2D_RECT_F { left: 0.0, top: 0.0, right: self.sw_dip, bottom: self.sh_dip },
+                &D2D_RECT_F {
+                    left: 0.0,
+                    top: 0.0,
+                    right: self.sw_dip,
+                    bottom: self.sh_dip,
+                },
                 &dim_b,
             );
 
             // Live crosshair lines
-            ctx.DrawLine(D2D_POINT_2F { x: 0.0, y: my }, D2D_POINT_2F { x: self.sw_dip, y: my }, &accent_b, 1.0, None);
-            ctx.DrawLine(D2D_POINT_2F { x: mx, y: 0.0 }, D2D_POINT_2F { x: mx, y: self.sh_dip }, &accent_b, 1.0, None);
+            ctx.DrawLine(
+                D2D_POINT_2F { x: 0.0, y: my },
+                D2D_POINT_2F {
+                    x: self.sw_dip,
+                    y: my,
+                },
+                &accent_b,
+                1.0,
+                None,
+            );
+            ctx.DrawLine(
+                D2D_POINT_2F { x: mx, y: 0.0 },
+                D2D_POINT_2F {
+                    x: mx,
+                    y: self.sh_dip,
+                },
+                &accent_b,
+                1.0,
+                None,
+            );
 
             let label = if let Some(start) = self.drag_start_px {
                 let sx = (start.x - self.origin_x) as f32 * 96.0 / self.dpi;
@@ -94,8 +150,17 @@ impl RulerState {
             let ph = 30.0;
             let px = (mx + 14.0).min(self.sw_dip - pw - 10.0).max(10.0);
             let py = (my + 14.0).min(self.sh_dip - ph - 10.0).max(10.0);
-            let prect = D2D_RECT_F { left: px, top: py, right: px + pw, bottom: py + ph };
-            let prr = D2D1_ROUNDED_RECT { rect: prect, radiusX: tokens.radius_button, radiusY: tokens.radius_button };
+            let prect = D2D_RECT_F {
+                left: px,
+                top: py,
+                right: px + pw,
+                bottom: py + ph,
+            };
+            let prr = D2D1_ROUNDED_RECT {
+                rect: prect,
+                radiusX: tokens.radius_button,
+                radiusY: tokens.radius_button,
+            };
             ctx.FillRoundedRectangle(&prr, &pill_b);
             ctx.DrawRoundedRectangle(&prr, &rim_b, 1.0, None);
 
@@ -125,12 +190,7 @@ unsafe extern "system" fn ruler_wnd_proc(
     .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
-unsafe fn ruler_wnd_proc_inner(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+unsafe fn ruler_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_LBUTTONDOWN => {
             RULER.with(|c| {
@@ -269,7 +329,15 @@ pub fn show_screen_ruler_themed(theme: &ThemeConfig, lang: UiLang) {
             return;
         };
 
-        let _ = SetWindowPos(hwnd, HWND_TOPMOST, ox, oy, sw, sh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            ox,
+            oy,
+            sw,
+            sh,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
         let Ok(surface) = GfxSurface::new(hwnd, sw as u32, sh as u32, dpi) else {
             let _ = DestroyWindow(hwnd);
             glass_gfx::trim_gpu_memory();

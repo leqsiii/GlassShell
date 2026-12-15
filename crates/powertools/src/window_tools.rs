@@ -24,7 +24,7 @@ const CF_UNICODETEXT_ID: u32 = 13;
 /// stopping at the first NUL code unit and ignoring any trailing odd byte.
 pub fn decode_bounded_utf16_bytes(bytes: &[u8]) -> String {
     let mut units = Vec::with_capacity((bytes.len() / 2).min(4096));
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         let ch = u16::from_ne_bytes([pair[0], pair[1]]);
         if ch == 0 {
             break;
@@ -238,7 +238,12 @@ impl SnapZone {
             }
             Self::LeftThird => (wl + gap, wt + gap, ww / 3 - gap * 2, wh - gap * 2),
             Self::CenterThird => (wl + ww / 3 + gap, wt + gap, ww / 3 - gap * 2, wh - gap * 2),
-            Self::RightThird => (wl + (ww * 2) / 3 + gap, wt + gap, ww / 3 - gap * 2, wh - gap * 2),
+            Self::RightThird => (
+                wl + (ww * 2) / 3 + gap,
+                wt + gap,
+                ww / 3 - gap * 2,
+                wh - gap * 2,
+            ),
         }
     }
 

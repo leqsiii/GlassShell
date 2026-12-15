@@ -173,9 +173,8 @@ fn capture_original_shell_state(tray_hwnd: HWND) {
             let screen_h = GetSystemMetrics(SM_CYSCREEN);
             let taskbar_was_visible = IsWindowVisible(tray_hwnd).as_bool();
             let empty_rgn = has_empty_window_rgn(tray_hwnd);
-            let captured_work =
-                should_capture_original_work_area(taskbar_was_visible, empty_rgn)
-                    .then_some(work_area);
+            let captured_work = should_capture_original_work_area(taskbar_was_visible, empty_rgn)
+                .then_some(work_area);
             *guard = Some(OriginalShellState {
                 work_area: captured_work,
                 screen_w,
@@ -220,15 +219,43 @@ pub fn is_valid_work_area(rect: RECT, screen_w: i32, screen_h: i32) -> bool {
 /// Checks whether a UTF-16 class name slice matches Explorer's primary or secondary taskbar.
 pub fn is_explorer_taskbar_class_name(name: &[u16]) -> bool {
     const PRIMARY: &[u16] = &[
-        b'S' as u16, b'h' as u16, b'e' as u16, b'l' as u16, b'l' as u16, b'_' as u16,
-        b'T' as u16, b'r' as u16, b'a' as u16, b'y' as u16, b'W' as u16, b'n' as u16,
+        b'S' as u16,
+        b'h' as u16,
+        b'e' as u16,
+        b'l' as u16,
+        b'l' as u16,
+        b'_' as u16,
+        b'T' as u16,
+        b'r' as u16,
+        b'a' as u16,
+        b'y' as u16,
+        b'W' as u16,
+        b'n' as u16,
         b'd' as u16,
     ];
     const SECONDARY: &[u16] = &[
-        b'S' as u16, b'h' as u16, b'e' as u16, b'l' as u16, b'l' as u16, b'_' as u16,
-        b'S' as u16, b'e' as u16, b'c' as u16, b'o' as u16, b'n' as u16, b'd' as u16,
-        b'a' as u16, b'r' as u16, b'y' as u16, b'T' as u16, b'r' as u16, b'a' as u16,
-        b'y' as u16, b'W' as u16, b'n' as u16, b'd' as u16,
+        b'S' as u16,
+        b'h' as u16,
+        b'e' as u16,
+        b'l' as u16,
+        b'l' as u16,
+        b'_' as u16,
+        b'S' as u16,
+        b'e' as u16,
+        b'c' as u16,
+        b'o' as u16,
+        b'n' as u16,
+        b'd' as u16,
+        b'a' as u16,
+        b'r' as u16,
+        b'y' as u16,
+        b'T' as u16,
+        b'r' as u16,
+        b'a' as u16,
+        b'y' as u16,
+        b'W' as u16,
+        b'n' as u16,
+        b'd' as u16,
     ];
     name == PRIMARY || name == SECONDARY
 }
@@ -435,8 +462,8 @@ pub fn force_restore_taskbar() {
     TASKBAR_HIDDEN.store(false, Ordering::SeqCst);
     CACHED_PRIMARY_TRAY_HWND.store(0, Ordering::Relaxed);
     reset_enforce_throttle();
-    let was_visible = lock_recover_try(shell_state_store())
-        .and_then(|g| g.map(|s| s.taskbar_was_visible));
+    let was_visible =
+        lock_recover_try(shell_state_store()).and_then(|g| g.map(|s| s.taskbar_was_visible));
     let plan = compute_taskbar_restore_plan(was_visible);
     for_each_real_explorer_taskbar_hwnd(|hwnd| {
         if !is_real_explorer_taskbar_hwnd(hwnd) {
@@ -561,12 +588,7 @@ pub fn reset_primary_work_area() {
 pub fn open_start_menu() {
     unsafe {
         if let Some(hwnd) = find_real_explorer_tray_hwnd() {
-            let _ = PostMessageW(
-                hwnd,
-                WM_SYSCOMMAND,
-                WPARAM(SC_TASKLIST as usize),
-                LPARAM(0),
-            );
+            let _ = PostMessageW(hwnd, WM_SYSCOMMAND, WPARAM(SC_TASKLIST as usize), LPARAM(0));
         }
     }
 }
@@ -591,17 +613,32 @@ mod tests {
     #[test]
     fn validates_work_area_bounds_safely() {
         assert!(is_valid_work_area(
-            RECT { left: 0, top: 0, right: 1920, bottom: 1032 },
+            RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1032
+            },
             1920,
             1080
         ));
         assert!(!is_valid_work_area(
-            RECT { left: -10, top: 0, right: 1920, bottom: 1080 },
+            RECT {
+                left: -10,
+                top: 0,
+                right: 1920,
+                bottom: 1080
+            },
             1920,
             1080
         ));
         assert!(!is_valid_work_area(
-            RECT { left: 0, top: 0, right: 100, bottom: 50 },
+            RECT {
+                left: 0,
+                top: 0,
+                right: 100,
+                bottom: 50
+            },
             1920,
             1080
         ));

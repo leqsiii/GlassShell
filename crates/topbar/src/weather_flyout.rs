@@ -17,8 +17,7 @@ use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
-    D2D1_ROUNDED_RECT,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -82,8 +81,14 @@ pub fn draw_weather_glyph(
                 if kind == WeatherIconKind::Fog {
                     if let Ok(b) = surface.get_or_create_brush(color_with_alpha(color, 0.7)) {
                         ctx.DrawLine(
-                            D2D_POINT_2F { x: cx - sz * 0.32, y: cy + sz * 0.34 },
-                            D2D_POINT_2F { x: cx + sz * 0.32, y: cy + sz * 0.34 },
+                            D2D_POINT_2F {
+                                x: cx - sz * 0.32,
+                                y: cy + sz * 0.34,
+                            },
+                            D2D_POINT_2F {
+                                x: cx + sz * 0.32,
+                                y: cy + sz * 0.34,
+                            },
                             &b,
                             1.2,
                             None,
@@ -97,8 +102,14 @@ pub fn draw_weather_glyph(
                     for dx in [-0.22_f32, 0.0, 0.22] {
                         let rx = cx + dx * sz;
                         ctx.DrawLine(
-                            D2D_POINT_2F { x: rx, y: cy + sz * 0.18 },
-                            D2D_POINT_2F { x: rx - sz * 0.06, y: cy + sz * 0.38 },
+                            D2D_POINT_2F {
+                                x: rx,
+                                y: cy + sz * 0.18,
+                            },
+                            D2D_POINT_2F {
+                                x: rx - sz * 0.06,
+                                y: cy + sz * 0.38,
+                            },
                             &b,
                             1.35,
                             None,
@@ -112,7 +123,10 @@ pub fn draw_weather_glyph(
                     for dx in [-0.22_f32, 0.0, 0.22] {
                         ctx.FillEllipse(
                             &D2D1_ELLIPSE {
-                                point: D2D_POINT_2F { x: cx + dx * sz, y: cy + sz * 0.30 },
+                                point: D2D_POINT_2F {
+                                    x: cx + dx * sz,
+                                    y: cy + sz * 0.30,
+                                },
                                 radiusX: (sz * 0.07).max(1.2),
                                 radiusY: (sz * 0.07).max(1.2),
                             },
@@ -131,15 +145,27 @@ pub fn draw_weather_glyph(
                 };
                 if let Ok(b) = surface.get_or_create_brush(bolt_c) {
                     ctx.DrawLine(
-                        D2D_POINT_2F { x: cx + sz * 0.04, y: cy + sz * 0.10 },
-                        D2D_POINT_2F { x: cx - sz * 0.08, y: cy + sz * 0.26 },
+                        D2D_POINT_2F {
+                            x: cx + sz * 0.04,
+                            y: cy + sz * 0.10,
+                        },
+                        D2D_POINT_2F {
+                            x: cx - sz * 0.08,
+                            y: cy + sz * 0.26,
+                        },
                         &b,
                         1.5,
                         None,
                     );
                     ctx.DrawLine(
-                        D2D_POINT_2F { x: cx - sz * 0.08, y: cy + sz * 0.26 },
-                        D2D_POINT_2F { x: cx + sz * 0.06, y: cy + sz * 0.42 },
+                        D2D_POINT_2F {
+                            x: cx - sz * 0.08,
+                            y: cy + sz * 0.26,
+                        },
+                        D2D_POINT_2F {
+                            x: cx + sz * 0.06,
+                            y: cy + sz * 0.42,
+                        },
                         &b,
                         1.5,
                         None,
@@ -159,7 +185,10 @@ fn draw_cloud_shape(surface: &GfxSurface, cx: f32, cy: f32, sz: f32, color: D2D1
         let r_main = sz * 0.26;
         ctx.FillEllipse(
             &D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: cx - sz * 0.16, y: cy + sz * 0.05 },
+                point: D2D_POINT_2F {
+                    x: cx - sz * 0.16,
+                    y: cy + sz * 0.05,
+                },
                 radiusX: sz * 0.20,
                 radiusY: sz * 0.18,
             },
@@ -167,7 +196,10 @@ fn draw_cloud_shape(surface: &GfxSurface, cx: f32, cy: f32, sz: f32, color: D2D1
         );
         ctx.FillEllipse(
             &D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: cx + sz * 0.02, y: cy - sz * 0.04 },
+                point: D2D_POINT_2F {
+                    x: cx + sz * 0.02,
+                    y: cy - sz * 0.04,
+                },
                 radiusX: r_main,
                 radiusY: r_main * 0.92,
             },
@@ -175,7 +207,10 @@ fn draw_cloud_shape(surface: &GfxSurface, cx: f32, cy: f32, sz: f32, color: D2D1
         );
         ctx.FillEllipse(
             &D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: cx + sz * 0.22, y: cy + sz * 0.07 },
+                point: D2D_POINT_2F {
+                    x: cx + sz * 0.22,
+                    y: cy + sz * 0.07,
+                },
                 radiusX: sz * 0.17,
                 radiusY: sz * 0.15,
             },
@@ -302,7 +337,9 @@ impl WeatherFlyoutState {
         self.y_px = ny;
         self.w_px = nw;
         self.h_px = nh;
-        let _ = self.surface.resize(self.w_px.max(1) as u32, self.h_px.max(1) as u32, self.dpi);
+        let _ = self
+            .surface
+            .resize(self.w_px.max(1) as u32, self.h_px.max(1) as u32, self.dpi);
         let rad_px = (self.tokens.radius_window * self.dpi / 96.0).round() as i32;
         if let Some(ref bd) = self.backdrop {
             bd.sync_pair_rounded(
@@ -412,35 +449,80 @@ impl WeatherFlyoutState {
 
     fn unit_btn_rect(&self) -> D2D_RECT_F {
         if self.lang.is_rtl() {
-            D2D_RECT_F { left: 72.0, top: 12.0, right: 106.0, bottom: 36.0 }
+            D2D_RECT_F {
+                left: 72.0,
+                top: 12.0,
+                right: 106.0,
+                bottom: 36.0,
+            }
         } else {
-            D2D_RECT_F { left: self.w_dip - 106.0, top: 12.0, right: self.w_dip - 72.0, bottom: 36.0 }
+            D2D_RECT_F {
+                left: self.w_dip - 106.0,
+                top: 12.0,
+                right: self.w_dip - 72.0,
+                bottom: 36.0,
+            }
         }
     }
     fn refresh_btn_rect(&self) -> D2D_RECT_F {
         if self.lang.is_rtl() {
-            D2D_RECT_F { left: 42.0, top: 12.0, right: 68.0, bottom: 36.0 }
+            D2D_RECT_F {
+                left: 42.0,
+                top: 12.0,
+                right: 68.0,
+                bottom: 36.0,
+            }
         } else {
-            D2D_RECT_F { left: self.w_dip - 68.0, top: 12.0, right: self.w_dip - 42.0, bottom: 36.0 }
+            D2D_RECT_F {
+                left: self.w_dip - 68.0,
+                top: 12.0,
+                right: self.w_dip - 42.0,
+                bottom: 36.0,
+            }
         }
     }
     fn search_toggle_rect(&self) -> D2D_RECT_F {
         if self.lang.is_rtl() {
-            D2D_RECT_F { left: 12.0, top: 12.0, right: 38.0, bottom: 36.0 }
+            D2D_RECT_F {
+                left: 12.0,
+                top: 12.0,
+                right: 38.0,
+                bottom: 36.0,
+            }
         } else {
-            D2D_RECT_F { left: self.w_dip - 38.0, top: 12.0, right: self.w_dip - 12.0, bottom: 36.0 }
+            D2D_RECT_F {
+                left: self.w_dip - 38.0,
+                top: 12.0,
+                right: self.w_dip - 12.0,
+                bottom: 36.0,
+            }
         }
     }
     fn search_go_rect(&self) -> D2D_RECT_F {
         if self.lang.is_rtl() {
-            D2D_RECT_F { left: 14.0, top: 52.0, right: 78.0, bottom: 84.0 }
+            D2D_RECT_F {
+                left: 14.0,
+                top: 52.0,
+                right: 78.0,
+                bottom: 84.0,
+            }
         } else {
-            D2D_RECT_F { left: self.w_dip - 78.0, top: 52.0, right: self.w_dip - 14.0, bottom: 84.0 }
+            D2D_RECT_F {
+                left: self.w_dip - 78.0,
+                top: 52.0,
+                right: self.w_dip - 14.0,
+                bottom: 84.0,
+            }
         }
     }
     fn result_row_rect(&self, idx: usize) -> D2D_RECT_F {
         let top = 96.0 + idx as f32 * 38.0;
-        D2D_RECT_F { left: 12.0, top, right: self.w_dip - 12.0, bottom: top + 34.0 }
+        D2D_RECT_F {
+            left: 12.0,
+            top,
+            right: self.w_dip - 12.0,
+            bottom: top + 34.0,
+        }
     }
 
     fn hit_test(&self, x: f32, y: f32) -> Option<WfHit> {
@@ -507,25 +589,81 @@ impl WeatherFlyoutState {
             let muted_c = color_with_alpha(t.muted, 0.90 * a);
             let accent_c = color_with_alpha(t.accent, a);
 
-            let Ok(bg_b) = self.surface.get_or_create_vertical_gradient(top_c, bot_c, 0.0, self.h_dip) else {
+            let Ok(bg_b) = self
+                .surface
+                .get_or_create_vertical_gradient(top_c, bot_c, 0.0, self.h_dip)
+            else {
                 let _ = frame.finish_immediate(&self.surface);
                 return;
             };
-            let Ok(card_b) = self.surface.get_or_create_brush(card_c) else { return; };
-            let Ok(idle_b) = self.surface.get_or_create_brush(idle_c) else { return; };
-            let Ok(hov_b) = self.surface.get_or_create_brush(hov_c) else { return; };
-            let Ok(text_b) = self.surface.get_or_create_brush(text_c) else { return; };
-            let Ok(muted_b) = self.surface.get_or_create_brush(muted_c) else { return; };
-            let Ok(accent_b) = self.surface.get_or_create_brush(accent_c) else { return; };
+            let Ok(card_b) = self.surface.get_or_create_brush(card_c) else {
+                return;
+            };
+            let Ok(idle_b) = self.surface.get_or_create_brush(idle_c) else {
+                return;
+            };
+            let Ok(hov_b) = self.surface.get_or_create_brush(hov_c) else {
+                return;
+            };
+            let Ok(text_b) = self.surface.get_or_create_brush(text_c) else {
+                return;
+            };
+            let Ok(muted_b) = self.surface.get_or_create_brush(muted_c) else {
+                return;
+            };
+            let Ok(accent_b) = self.surface.get_or_create_brush(accent_c) else {
+                return;
+            };
 
-            let Ok(f_title) = self.surface.create_font_ex(13.0 * ts, FontWeight::SemiBold, TextAlign::Leading, rtl) else { return; };
-            let Ok(f_temp) = self.surface.create_font_ex(34.0 * ts, FontWeight::Bold, TextAlign::Leading, rtl) else { return; };
-            let Ok(f_reg) = self.surface.create_font_ex(12.0 * ts, FontWeight::Medium, TextAlign::Leading, rtl) else { return; };
-            let Ok(f_sm) = self.surface.create_font_ex(10.8 * ts, FontWeight::Regular, TextAlign::Leading, rtl) else { return; };
-            let Ok(f_ctr) = self.surface.create_font_ex(11.0 * ts, FontWeight::SemiBold, TextAlign::Center, rtl) else { return; };
-            let Ok(f_sm_ctr) = self.surface.create_font_ex(10.2 * ts, FontWeight::Regular, TextAlign::Center, rtl) else { return; };
+            let Ok(f_title) = self.surface.create_font_ex(
+                13.0 * ts,
+                FontWeight::SemiBold,
+                TextAlign::Leading,
+                rtl,
+            ) else {
+                return;
+            };
+            let Ok(f_temp) =
+                self.surface
+                    .create_font_ex(34.0 * ts, FontWeight::Bold, TextAlign::Leading, rtl)
+            else {
+                return;
+            };
+            let Ok(f_reg) =
+                self.surface
+                    .create_font_ex(12.0 * ts, FontWeight::Medium, TextAlign::Leading, rtl)
+            else {
+                return;
+            };
+            let Ok(f_sm) = self.surface.create_font_ex(
+                10.8 * ts,
+                FontWeight::Regular,
+                TextAlign::Leading,
+                rtl,
+            ) else {
+                return;
+            };
+            let Ok(f_ctr) = self.surface.create_font_ex(
+                11.0 * ts,
+                FontWeight::SemiBold,
+                TextAlign::Center,
+                rtl,
+            ) else {
+                return;
+            };
+            let Ok(f_sm_ctr) =
+                self.surface
+                    .create_font_ex(10.2 * ts, FontWeight::Regular, TextAlign::Center, rtl)
+            else {
+                return;
+            };
 
-            let outer_rect = D2D_RECT_F { left: 0.5, top: 0.5, right: self.w_dip - 0.5, bottom: self.h_dip - 0.5 };
+            let outer_rect = D2D_RECT_F {
+                left: 0.5,
+                top: 0.5,
+                right: self.w_dip - 0.5,
+                bottom: self.h_dip - 0.5,
+            };
             let outer_rr = D2D1_ROUNDED_RECT {
                 rect: outer_rect,
                 radiusX: t.radius_window,
@@ -542,9 +680,19 @@ impl WeatherFlyoutState {
             };
             let hw: Vec<u16> = hdr_title.encode_utf16().collect();
             let hdr_rect = if rtl {
-                D2D_RECT_F { left: 112.0, top: 13.0, right: self.w_dip - 14.0, bottom: 35.0 }
+                D2D_RECT_F {
+                    left: 112.0,
+                    top: 13.0,
+                    right: self.w_dip - 14.0,
+                    bottom: 35.0,
+                }
             } else {
-                D2D_RECT_F { left: 14.0, top: 13.0, right: self.w_dip - 112.0, bottom: 35.0 }
+                D2D_RECT_F {
+                    left: 14.0,
+                    top: 13.0,
+                    right: self.w_dip - 112.0,
+                    bottom: 35.0,
+                }
             };
             ctx.DrawText(
                 &hw,
@@ -558,47 +706,135 @@ impl WeatherFlyoutState {
             // °C / °F pill
             let ur = self.unit_btn_rect();
             ctx.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT { rect: ur, radiusX: 6.0, radiusY: 6.0 },
-                if self.hovered == Some(WfHit::UnitToggle) { &hov_b } else { &idle_b },
+                &D2D1_ROUNDED_RECT {
+                    rect: ur,
+                    radiusX: 6.0,
+                    radiusY: 6.0,
+                },
+                if self.hovered == Some(WfHit::UnitToggle) {
+                    &hov_b
+                } else {
+                    &idle_b
+                },
             );
-            let unit_txt = if self.cfg.use_fahrenheit { "°F" } else { "°C" };
+            let unit_txt = if self.cfg.use_fahrenheit {
+                "°F"
+            } else {
+                "°C"
+            };
             let uw: Vec<u16> = unit_txt.encode_utf16().collect();
-            ctx.DrawText(&uw, &f_ctr, &ur, &text_b, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+            ctx.DrawText(
+                &uw,
+                &f_ctr,
+                &ur,
+                &text_b,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
 
             // Refresh button
             let rr = self.refresh_btn_rect();
             ctx.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT { rect: rr, radiusX: 6.0, radiusY: 6.0 },
-                if self.hovered == Some(WfHit::Refresh) { &hov_b } else { &idle_b },
+                &D2D1_ROUNDED_RECT {
+                    rect: rr,
+                    radiusX: 6.0,
+                    radiusY: 6.0,
+                },
+                if self.hovered == Some(WfHit::Refresh) {
+                    &hov_b
+                } else {
+                    &idle_b
+                },
             );
             if self.loading {
-                let _ = draw_vec_spinner_ring(&self.surface, (rr.left + rr.right) * 0.5, (rr.top + rr.bottom) * 0.5, 13.0, accent_c, self.spin_angle);
+                let _ = draw_vec_spinner_ring(
+                    &self.surface,
+                    (rr.left + rr.right) * 0.5,
+                    (rr.top + rr.bottom) * 0.5,
+                    13.0,
+                    accent_c,
+                    self.spin_angle,
+                );
             } else {
-                let _ = draw_vec_refresh(&self.surface, (rr.left + rr.right) * 0.5, (rr.top + rr.bottom) * 0.5, 12.5, text_c, 0.0);
+                let _ = draw_vec_refresh(
+                    &self.surface,
+                    (rr.left + rr.right) * 0.5,
+                    (rr.top + rr.bottom) * 0.5,
+                    12.5,
+                    text_c,
+                    0.0,
+                );
             }
 
             // Search / Change city button
             let sr = self.search_toggle_rect();
             ctx.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT { rect: sr, radiusX: 6.0, radiusY: 6.0 },
-                if self.search_mode { &accent_b } else if self.hovered == Some(WfHit::ToggleSearch) { &hov_b } else { &idle_b },
+                &D2D1_ROUNDED_RECT {
+                    rect: sr,
+                    radiusX: 6.0,
+                    radiusY: 6.0,
+                },
+                if self.search_mode {
+                    &accent_b
+                } else if self.hovered == Some(WfHit::ToggleSearch) {
+                    &hov_b
+                } else {
+                    &idle_b
+                },
             );
             let search_ic_col = if self.search_mode {
-                D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.98 * a }
+                D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.98 * a,
+                }
             } else {
                 text_c
             };
-            let _ = draw_vec_search(&self.surface, (sr.left + sr.right) * 0.5, (sr.top + sr.bottom) * 0.5, 12.5, search_ic_col);
+            let _ = draw_vec_search(
+                &self.surface,
+                (sr.left + sr.right) * 0.5,
+                (sr.top + sr.bottom) * 0.5,
+                12.5,
+                search_ic_col,
+            );
 
             if self.search_mode {
                 // Inline city / town / village search bar
                 let box_r = if rtl {
-                    D2D_RECT_F { left: 84.0, top: 52.0, right: self.w_dip - 14.0, bottom: 84.0 }
+                    D2D_RECT_F {
+                        left: 84.0,
+                        top: 52.0,
+                        right: self.w_dip - 14.0,
+                        bottom: 84.0,
+                    }
                 } else {
-                    D2D_RECT_F { left: 14.0, top: 52.0, right: self.w_dip - 84.0, bottom: 84.0 }
+                    D2D_RECT_F {
+                        left: 14.0,
+                        top: 52.0,
+                        right: self.w_dip - 84.0,
+                        bottom: 84.0,
+                    }
                 };
-                ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: box_r, radiusX: 8.0, radiusY: 8.0 }, &idle_b);
-                ctx.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: box_r, radiusX: 8.0, radiusY: 8.0 }, &accent_b, 1.0, None);
+                ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: box_r,
+                        radiusX: 8.0,
+                        radiusY: 8.0,
+                    },
+                    &idle_b,
+                );
+                ctx.DrawRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: box_r,
+                        radiusX: 8.0,
+                        radiusY: 8.0,
+                    },
+                    &accent_b,
+                    1.0,
+                    None,
+                );
 
                 let placeholder = self.lang.t("weather.search_placeholder");
                 let shown = if self.query.is_empty() {
@@ -610,8 +846,17 @@ impl WeatherFlyoutState {
                 ctx.DrawText(
                     &qw,
                     &f_reg,
-                    &D2D_RECT_F { left: box_r.left + 10.0, top: box_r.top + 6.0, right: box_r.right - 8.0, bottom: box_r.bottom - 4.0 },
-                    if self.query.is_empty() { &muted_b } else { &text_b },
+                    &D2D_RECT_F {
+                        left: box_r.left + 10.0,
+                        top: box_r.top + 6.0,
+                        right: box_r.right - 8.0,
+                        bottom: box_r.bottom - 4.0,
+                    },
+                    if self.query.is_empty() {
+                        &muted_b
+                    } else {
+                        &text_b
+                    },
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
                     DWRITE_MEASURING_MODE_NATURAL,
                 );
@@ -619,13 +864,29 @@ impl WeatherFlyoutState {
                 // Search submit button
                 let go_r = self.search_go_rect();
                 ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT { rect: go_r, radiusX: 8.0, radiusY: 8.0 },
+                    &D2D1_ROUNDED_RECT {
+                        rect: go_r,
+                        radiusX: 8.0,
+                        radiusY: 8.0,
+                    },
                     &accent_b,
                 );
                 let go_lbl = self.lang.t("weather.find");
                 let gw: Vec<u16> = go_lbl.encode_utf16().collect();
-                if let Ok(wb) = self.surface.get_or_create_brush(D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.98 * a }) {
-                    ctx.DrawText(&gw, &f_ctr, &go_r, &wb, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+                if let Ok(wb) = self.surface.get_or_create_brush(D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.98 * a,
+                }) {
+                    ctx.DrawText(
+                        &gw,
+                        &f_ctr,
+                        &go_r,
+                        &wb,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
                 }
 
                 if self.searching {
@@ -634,7 +895,12 @@ impl WeatherFlyoutState {
                     ctx.DrawText(
                         &mw,
                         &f_sm,
-                        &D2D_RECT_F { left: 16.0, top: 100.0, right: self.w_dip - 16.0, bottom: 130.0 },
+                        &D2D_RECT_F {
+                            left: 16.0,
+                            top: 100.0,
+                            right: self.w_dip - 16.0,
+                            bottom: 130.0,
+                        },
                         &muted_b,
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
                         DWRITE_MEASURING_MODE_NATURAL,
@@ -644,7 +910,12 @@ impl WeatherFlyoutState {
                     ctx.DrawText(
                         &ew,
                         &f_sm,
-                        &D2D_RECT_F { left: 16.0, top: 100.0, right: self.w_dip - 16.0, bottom: 132.0 },
+                        &D2D_RECT_F {
+                            left: 16.0,
+                            top: 100.0,
+                            right: self.w_dip - 16.0,
+                            bottom: 132.0,
+                        },
                         &muted_b,
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
                         DWRITE_MEASURING_MODE_NATURAL,
@@ -655,7 +926,12 @@ impl WeatherFlyoutState {
                     ctx.DrawText(
                         &hw,
                         &f_sm,
-                        &D2D_RECT_F { left: 16.0, top: 100.0, right: self.w_dip - 16.0, bottom: 132.0 },
+                        &D2D_RECT_F {
+                            left: 16.0,
+                            top: 100.0,
+                            right: self.w_dip - 16.0,
+                            bottom: 132.0,
+                        },
                         &muted_b,
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
                         DWRITE_MEASURING_MODE_NATURAL,
@@ -663,13 +939,29 @@ impl WeatherFlyoutState {
                 } else {
                     for (i, loc) in self.results.iter().take(5).enumerate() {
                         let r = self.result_row_rect(i);
-                        let bg = if self.hovered == Some(WfHit::ResultRow(i)) { &hov_b } else { &idle_b };
-                        ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: 7.0, radiusY: 7.0 }, bg);
+                        let bg = if self.hovered == Some(WfHit::ResultRow(i)) {
+                            &hov_b
+                        } else {
+                            &idle_b
+                        };
+                        ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: r,
+                                radiusX: 7.0,
+                                radiusY: 7.0,
+                            },
+                            bg,
+                        );
                         let nw: Vec<u16> = loc.name.encode_utf16().collect();
                         ctx.DrawText(
                             &nw,
                             &f_reg,
-                            &D2D_RECT_F { left: r.left + 10.0, top: r.top + 2.0, right: r.right - 10.0, bottom: r.top + 19.0 },
+                            &D2D_RECT_F {
+                                left: r.left + 10.0,
+                                top: r.top + 2.0,
+                                right: r.right - 10.0,
+                                bottom: r.top + 19.0,
+                            },
                             &text_b,
                             D2D1_DRAW_TEXT_OPTIONS_CLIP,
                             DWRITE_MEASURING_MODE_NATURAL,
@@ -680,7 +972,12 @@ impl WeatherFlyoutState {
                             ctx.DrawText(
                                 &sw,
                                 &f_sm,
-                                &D2D_RECT_F { left: r.left + 10.0, top: r.top + 18.0, right: r.right - 10.0, bottom: r.bottom - 1.0 },
+                                &D2D_RECT_F {
+                                    left: r.left + 10.0,
+                                    top: r.top + 18.0,
+                                    right: r.right - 10.0,
+                                    bottom: r.bottom - 1.0,
+                                },
                                 &muted_b,
                                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
                                 DWRITE_MEASURING_MODE_NATURAL,
@@ -690,17 +987,39 @@ impl WeatherFlyoutState {
                 }
             } else if let Some(ref snap) = self.snap {
                 // Hero current weather card
-                let hero_r = D2D_RECT_F { left: 12.0, top: 48.0, right: self.w_dip - 12.0, bottom: 158.0 };
-                ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: hero_r, radiusX: 11.0, radiusY: 11.0 }, &card_b);
+                let hero_r = D2D_RECT_F {
+                    left: 12.0,
+                    top: 48.0,
+                    right: self.w_dip - 12.0,
+                    bottom: 158.0,
+                };
+                ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: hero_r,
+                        radiusX: 11.0,
+                        radiusY: 11.0,
+                    },
+                    &card_b,
+                );
                 draw_specular_rim(&self.surface, hero_r, 11.0, t, 0.55 * a);
 
                 let unit_sym = if snap.use_fahrenheit { "°F" } else { "°C" };
                 let temp_str = format!("{}{}", snap.temp.round() as i32, unit_sym);
                 let tw: Vec<u16> = temp_str.encode_utf16().collect();
                 let temp_rect = if rtl {
-                    D2D_RECT_F { left: hero_r.left + 84.0, top: hero_r.top + 10.0, right: hero_r.right - 14.0, bottom: hero_r.top + 56.0 }
+                    D2D_RECT_F {
+                        left: hero_r.left + 84.0,
+                        top: hero_r.top + 10.0,
+                        right: hero_r.right - 14.0,
+                        bottom: hero_r.top + 56.0,
+                    }
                 } else {
-                    D2D_RECT_F { left: hero_r.left + 14.0, top: hero_r.top + 10.0, right: hero_r.right - 84.0, bottom: hero_r.top + 56.0 }
+                    D2D_RECT_F {
+                        left: hero_r.left + 14.0,
+                        top: hero_r.top + 10.0,
+                        right: hero_r.right - 84.0,
+                        bottom: hero_r.top + 56.0,
+                    }
                 };
                 ctx.DrawText(
                     &tw,
@@ -711,7 +1030,11 @@ impl WeatherFlyoutState {
                     DWRITE_MEASURING_MODE_NATURAL,
                 );
 
-                let glyph_cx = if rtl { hero_r.left + 44.0 } else { hero_r.right - 44.0 };
+                let glyph_cx = if rtl {
+                    hero_r.left + 44.0
+                } else {
+                    hero_r.right - 44.0
+                };
                 draw_weather_glyph(
                     &self.surface,
                     snap.icon_kind(),
@@ -732,7 +1055,12 @@ impl WeatherFlyoutState {
                 ctx.DrawText(
                     &cw,
                     &f_reg,
-                    &D2D_RECT_F { left: hero_r.left + 14.0, top: hero_r.top + 56.0, right: hero_r.right - 14.0, bottom: hero_r.top + 76.0 },
+                    &D2D_RECT_F {
+                        left: hero_r.left + 14.0,
+                        top: hero_r.top + 56.0,
+                        right: hero_r.right - 14.0,
+                        bottom: hero_r.top + 76.0,
+                    },
                     &text_b,
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
                     DWRITE_MEASURING_MODE_NATURAL,
@@ -752,7 +1080,12 @@ impl WeatherFlyoutState {
                 ctx.DrawText(
                     &mw,
                     &f_sm,
-                    &D2D_RECT_F { left: hero_r.left + 14.0, top: hero_r.top + 80.0, right: hero_r.right - 14.0, bottom: hero_r.bottom - 8.0 },
+                    &D2D_RECT_F {
+                        left: hero_r.left + 14.0,
+                        top: hero_r.top + 80.0,
+                        right: hero_r.right - 14.0,
+                        bottom: hero_r.bottom - 8.0,
+                    },
                     &muted_b,
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
                     DWRITE_MEASURING_MODE_NATURAL,
@@ -768,14 +1101,31 @@ impl WeatherFlyoutState {
                     for (i, day) in snap.daily.iter().take(days).enumerate() {
                         let visual_i = if rtl { days - 1 - i } else { i };
                         let x = 12.0 + visual_i as f32 * (col_w + gap);
-                        let dr = D2D_RECT_F { left: x, top: strip_top, right: x + col_w, bottom: strip_top + strip_h };
-                        ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: dr, radiusX: 9.0, radiusY: 9.0 }, &idle_b);
+                        let dr = D2D_RECT_F {
+                            left: x,
+                            top: strip_top,
+                            right: x + col_w,
+                            bottom: strip_top + strip_h,
+                        };
+                        ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: dr,
+                                radiusX: 9.0,
+                                radiusY: 9.0,
+                            },
+                            &idle_b,
+                        );
                         let dlbl = short_day_label(&day.date, i, self.lang);
                         let dw: Vec<u16> = dlbl.encode_utf16().collect();
                         ctx.DrawText(
                             &dw,
                             &f_sm_ctr,
-                            &D2D_RECT_F { left: dr.left + 2.0, top: dr.top + 6.0, right: dr.right - 2.0, bottom: dr.top + 22.0 },
+                            &D2D_RECT_F {
+                                left: dr.left + 2.0,
+                                top: dr.top + 6.0,
+                                right: dr.right - 2.0,
+                                bottom: dr.top + 22.0,
+                            },
                             &muted_b,
                             D2D1_DRAW_TEXT_OPTIONS_CLIP,
                             DWRITE_MEASURING_MODE_NATURAL,
@@ -789,12 +1139,21 @@ impl WeatherFlyoutState {
                             text_c,
                             accent_c,
                         );
-                        let hi_lo = format!("{}° / {}°", day.temp_max.round() as i32, day.temp_min.round() as i32);
+                        let hi_lo = format!(
+                            "{}° / {}°",
+                            day.temp_max.round() as i32,
+                            day.temp_min.round() as i32
+                        );
                         let hw: Vec<u16> = hi_lo.encode_utf16().collect();
                         ctx.DrawText(
                             &hw,
                             &f_sm_ctr,
-                            &D2D_RECT_F { left: dr.left + 2.0, top: dr.bottom - 24.0, right: dr.right - 2.0, bottom: dr.bottom - 5.0 },
+                            &D2D_RECT_F {
+                                left: dr.left + 2.0,
+                                top: dr.bottom - 24.0,
+                                right: dr.right - 2.0,
+                                bottom: dr.bottom - 5.0,
+                            },
                             &text_b,
                             D2D1_DRAW_TEXT_OPTIONS_CLIP,
                             DWRITE_MEASURING_MODE_NATURAL,
@@ -808,7 +1167,12 @@ impl WeatherFlyoutState {
                 ctx.DrawText(
                     &aw,
                     &f_sm_ctr,
-                    &D2D_RECT_F { left: 12.0, top: self.h_dip - 22.0, right: self.w_dip - 12.0, bottom: self.h_dip - 4.0 },
+                    &D2D_RECT_F {
+                        left: 12.0,
+                        top: self.h_dip - 22.0,
+                        right: self.w_dip - 12.0,
+                        bottom: self.h_dip - 4.0,
+                    },
                     &muted_b,
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
                     DWRITE_MEASURING_MODE_NATURAL,
@@ -825,7 +1189,12 @@ impl WeatherFlyoutState {
                 ctx.DrawText(
                     &sw,
                     &f_reg,
-                    &D2D_RECT_F { left: 16.0, top: 72.0, right: self.w_dip - 16.0, bottom: 130.0 },
+                    &D2D_RECT_F {
+                        left: 16.0,
+                        top: 72.0,
+                        right: self.w_dip - 16.0,
+                        bottom: 130.0,
+                    },
                     &muted_b,
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
                     DWRITE_MEASURING_MODE_NATURAL,
@@ -848,12 +1217,7 @@ unsafe extern "system" fn wf_wnd_proc(
     .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
-unsafe fn wf_wnd_proc_inner(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+unsafe fn wf_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_APP_WEATHER_DATA => {
             let res = PENDING_FORECAST.lock().ok().and_then(|mut g| g.take());
@@ -1263,9 +1627,20 @@ pub fn show_weather_flyout(
         WF_ST.with(|c| {
             if let Some(ref st_ref) = *c.borrow() {
                 if let Some(ref bd) = st_ref.backdrop {
-                    bd.sync_pair_rounded(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, rad_px, SWP_SHOWWINDOW, true);
+                    bd.sync_pair_rounded(
+                        hwnd,
+                        HWND_TOPMOST,
+                        x_px,
+                        y_px,
+                        w_px,
+                        h_px,
+                        rad_px,
+                        SWP_SHOWWINDOW,
+                        true,
+                    );
                 } else {
-                    let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
+                    let _ =
+                        SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
                 }
             }
         });
@@ -1293,6 +1668,15 @@ pub fn show_weather_flyout(
                     }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                    let closed_now = WF_ST.with(|c| {
+                        c.try_borrow()
+                            .ok()
+                            .and_then(|g| g.as_ref().map(|s| s.closed))
+                            .unwrap_or(true)
+                    });
+                    if closed_now {
+                        break;
+                    }
                 }
                 if quit_received {
                     break;
@@ -1321,6 +1705,15 @@ pub fn show_weather_flyout(
                     }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                    let closed_now = WF_ST.with(|c| {
+                        c.try_borrow()
+                            .ok()
+                            .and_then(|g| g.as_ref().map(|s| s.closed))
+                            .unwrap_or(true)
+                    });
+                    if closed_now {
+                        break;
+                    }
                 }
                 if quit_received {
                     break;
@@ -1351,7 +1744,10 @@ mod tests {
         assert_eq!(short_day_label("2026-12-15", 1, UiLang::En), "15.12");
         assert_eq!(short_day_label("2026", 2, UiLang::En), "2026");
         // Multi-byte UTF-8 string whose byte length >= 10 with non-char-boundary indices 5/7/8/10
-        assert_eq!(short_day_label("Дата: пятница", 1, UiLang::Ru), "Дата: пятница");
+        assert_eq!(
+            short_day_label("Дата: пятница", 1, UiLang::Ru),
+            "Дата: пятница"
+        );
         assert_eq!(short_day_label("2026-аб-вг", 2, UiLang::Ru), "2026-аб-вг");
     }
 }

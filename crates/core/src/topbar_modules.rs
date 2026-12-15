@@ -25,6 +25,7 @@ impl TopBarZone {
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "left" => Some(Self::Left),
@@ -83,6 +84,7 @@ impl ModuleVisibility {
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "show" | "always" => Some(Self::Show),
@@ -167,6 +169,7 @@ impl TopBarModuleId {
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "logo" => Some(Self::Logo),
@@ -506,7 +509,11 @@ impl TopBarModulesConfig {
     pub fn sync_clock_centered(&mut self, clock_centered: bool) {
         let cur = self.zone_of(TopBarModuleId::Clock);
         if clock_centered && cur != TopBarZone::Center {
-            self.move_module_before_or_end(TopBarModuleId::Clock.as_str(), TopBarZone::Center, None);
+            self.move_module_before_or_end(
+                TopBarModuleId::Clock.as_str(),
+                TopBarZone::Center,
+                None,
+            );
         } else if !clock_centered && cur == TopBarZone::Center {
             self.move_module_before_or_end(TopBarModuleId::Clock.as_str(), TopBarZone::Right, None);
         }
@@ -664,7 +671,10 @@ mod tests {
         let (cfg, migrated) = TopBarModulesConfig::parse_and_migrate(raw).unwrap();
         assert!(migrated);
         assert_eq!(cfg.schema_version, TOPBAR_MODULES_SCHEMA_VERSION);
-        assert_eq!(cfg.mode_of(TopBarModuleId::Bluetooth), ModuleVisibility::Show);
+        assert_eq!(
+            cfg.mode_of(TopBarModuleId::Bluetooth),
+            ModuleVisibility::Show
+        );
         assert!(cfg.is_visible(TopBarModuleId::Bluetooth, false));
         assert!(!cfg.is_visible(TopBarModuleId::Wifi, true));
 
@@ -674,7 +684,11 @@ mod tests {
             .find(|m| m.id == "custom_plugin_weather")
             .unwrap();
         assert_eq!(
-            unknown.prefs.as_ref().and_then(|p| p.get("unit")).and_then(|u| u.as_str()),
+            unknown
+                .prefs
+                .as_ref()
+                .and_then(|p| p.get("unit"))
+                .and_then(|u| u.as_str()),
             Some("C")
         );
 
@@ -687,29 +701,25 @@ mod tests {
     #[test]
     fn move_module_reorders_cleanly_and_updates_right_side_list() {
         let mut cfg = TopBarModulesConfig::default_minimal();
-        let wifi_pos = cfg
-            .modules
-            .iter()
-            .position(|m| m.id == "wifi")
-            .unwrap();
-        let clock_pos = cfg
-            .modules
-            .iter()
-            .position(|m| m.id == "clock")
-            .unwrap();
+        let wifi_pos = cfg.modules.iter().position(|m| m.id == "wifi").unwrap();
+        let clock_pos = cfg.modules.iter().position(|m| m.id == "clock").unwrap();
         cfg.move_module(clock_pos, wifi_pos);
         let right = cfg.right_side_ordered();
-        let r_clock = right.iter().position(|m| *m == TopBarModuleId::Clock).unwrap();
-        let r_wifi = right.iter().position(|m| *m == TopBarModuleId::Wifi).unwrap();
+        let r_clock = right
+            .iter()
+            .position(|m| *m == TopBarModuleId::Clock)
+            .unwrap();
+        let r_wifi = right
+            .iter()
+            .position(|m| *m == TopBarModuleId::Wifi)
+            .unwrap();
         assert!(r_clock < r_wifi);
     }
 
     #[test]
     fn corrupt_json_recovers_with_backup_and_default() {
-        let dir = std::env::temp_dir().join(format!(
-            "glass_topbar_mod_test_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("glass_topbar_mod_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("topbar_modules.json");
@@ -735,7 +745,10 @@ mod tests {
         cfg.move_module_before_or_end(TopBarModuleId::Clock.as_str(), TopBarZone::Center, None);
         assert_eq!(cfg.zone_of(TopBarModuleId::Clock), TopBarZone::Center);
         assert!(cfg.is_clock_centered());
-        assert_eq!(cfg.zone_ordered(TopBarZone::Center), vec![TopBarModuleId::Clock]);
+        assert_eq!(
+            cfg.zone_ordered(TopBarZone::Center),
+            vec![TopBarModuleId::Clock]
+        );
         assert!(!cfg.right_side_ordered().contains(&TopBarModuleId::Clock));
 
         // Move Wifi to Left zone before ActiveApp

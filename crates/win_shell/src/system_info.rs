@@ -52,9 +52,7 @@ use windows::Win32::NetworkManagement::WiFi::{
 use windows::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, STGM_READ};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyboardLayout, GetKeyboardLayoutList, HKL,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, GetKeyboardLayoutList, HKL};
 use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindow, GetWindowRect,
@@ -363,9 +361,8 @@ pub(crate) fn read_ipv4_from_sockaddr_bytes(bytes: &[u8]) -> Option<std::net::Ip
 }
 
 fn query_network_adapters_iphlp() -> AdapterInfoSummary {
-    const _: () = assert!(
-        std::mem::align_of::<u64>() >= std::mem::align_of::<IP_ADAPTER_ADDRESSES_LH>()
-    );
+    const _: () =
+        assert!(std::mem::align_of::<u64>() >= std::mem::align_of::<IP_ADAPTER_ADDRESSES_LH>());
     let mut summary = AdapterInfoSummary::default();
     let mut fallback_eth: Option<(String, String, u64)> = None;
     unsafe {
@@ -380,10 +377,7 @@ fn query_network_adapters_iphlp() -> AdapterInfoSummary {
             &mut buf_len,
         );
         if rc == ERROR_BUFFER_OVERFLOW.0 && buf_len > 0 && buf_len < 4 * 1024 * 1024 {
-            buf.resize(
-                (buf_len as usize).div_ceil(std::mem::size_of::<u64>()),
-                0,
-            );
+            buf.resize((buf_len as usize).div_ceil(std::mem::size_of::<u64>()), 0);
             rc = GetAdaptersAddresses(
                 AF_INET.0 as u32,
                 GAA_FLAG_INCLUDE_PREFIX,
@@ -497,9 +491,7 @@ pub fn parse_saved_wifi_profiles(output: &str) -> std::collections::HashSet<Stri
             let l = lhs.trim().to_lowercase();
             let v = rhs.trim();
             if !v.is_empty()
-                && (l.contains("profile")
-                    || l.contains("профил")
-                    || l.contains("профіл"))
+                && (l.contains("profile") || l.contains("профил") || l.contains("профіл"))
             {
                 profiles.insert(v.to_string());
             }
@@ -563,9 +555,7 @@ pub fn parse_visible_wifi_networks(
                 entry.secured = cur_secured;
                 entry.security_type = sec_lbl.to_string();
             }
-        } else if !cur_ssid.is_empty()
-            && (key == "signal" || key == "сигнал")
-        {
+        } else if !cur_ssid.is_empty() && (key == "signal" || key == "сигнал") {
             let digits: String = val.chars().filter(|c| c.is_ascii_digit()).collect();
             if let Ok(pct) = digits.parse::<u8>() {
                 let pct = pct.min(100);
@@ -662,7 +652,11 @@ fn set_winrt_radio_state(kind: RadioKind, enabled: bool) -> bool {
         let Ok(count) = radios.Size() else {
             return false;
         };
-        let target_state = if enabled { RadioState::On } else { RadioState::Off };
+        let target_state = if enabled {
+            RadioState::On
+        } else {
+            RadioState::Off
+        };
         let mut any_ok = false;
         for i in 0..count {
             if let Ok(radio) = radios.GetAt(i) {
@@ -831,16 +825,19 @@ pub fn get_wifi_status() -> WifiStatus {
                                 None,
                             ) == ERROR_SUCCESS.0
                                 && !conn_ptr.is_null()
-                                && conn_sz as usize >= std::mem::size_of::<WLAN_CONNECTION_ATTRIBUTES>()
+                                && conn_sz as usize
+                                    >= std::mem::size_of::<WLAN_CONNECTION_ATTRIBUTES>()
                             {
                                 let attr = &*(conn_ptr as *const WLAN_CONNECTION_ATTRIBUTES);
                                 let assoc = &attr.wlanAssociationAttributes;
                                 let ssid_len = (assoc.dot11Ssid.uSSIDLength as usize)
                                     .min(assoc.dot11Ssid.ucSSID.len());
                                 if ssid_len > 0 {
-                                    let s = String::from_utf8_lossy(&assoc.dot11Ssid.ucSSID[..ssid_len])
-                                        .trim()
-                                        .to_string();
+                                    let s = String::from_utf8_lossy(
+                                        &assoc.dot11Ssid.ucSSID[..ssid_len],
+                                    )
+                                    .trim()
+                                    .to_string();
                                     if !s.is_empty() {
                                         status.ssid = s;
                                     }
@@ -905,7 +902,8 @@ pub fn get_wifi_status() -> WifiStatus {
                                 }
                                 let is_conn = (net.dwFlags & WLAN_AVAILABLE_NETWORK_CONNECTED) != 0
                                     || (!status.ssid.is_empty() && ssid == status.ssid);
-                                let is_saved = (net.dwFlags & WLAN_AVAILABLE_NETWORK_HAS_PROFILE) != 0
+                                let is_saved = (net.dwFlags & WLAN_AVAILABLE_NETWORK_HAS_PROFILE)
+                                    != 0
                                     || saved_set.contains(&ssid);
                                 let sig = net.wlanSignalQuality.min(100) as u8;
                                 let secured = net.bSecurityEnabled.as_bool()
@@ -1075,8 +1073,7 @@ pub fn connect_wifi_network(ssid: &str, saved: bool) -> bool {
                         dot11BssType: dot11_BSS_type_infrastructure,
                         dwFlags: 0,
                     };
-                    if WlanConnect(handle, &iface.InterfaceGuid, &params, None) == ERROR_SUCCESS.0
-                    {
+                    if WlanConnect(handle, &iface.InterfaceGuid, &params, None) == ERROR_SUCCESS.0 {
                         native_ok = true;
                     }
                 }
@@ -1203,7 +1200,11 @@ pub fn build_wpa_profile_xml(ssid: &str, passphrase: &str, security_hint: &str) 
 </WLANProfile>"
         );
     }
-    let auth = if hint_up.contains("WPA3") { "WPA3SAE" } else { "WPA2PSK" };
+    let auth = if hint_up.contains("WPA3") {
+        "WPA3SAE"
+    } else {
+        "WPA2PSK"
+    };
     format!(
         "<?xml version=\"1.0\"?>\
 <WLANProfile xmlns=\"http://www.microsoft.com/networking/WLAN/profile/v1\">\
@@ -1295,7 +1296,11 @@ pub fn connect_wifi_with_password(
 
         if set_err != ERROR_SUCCESS.0 {
             let _ = WlanCloseHandle(handle, None);
-            return Err(WifiConnectError::Failed(if reason != 0 { reason } else { set_err }));
+            return Err(WifiConnectError::Failed(if reason != 0 {
+                reason
+            } else {
+                set_err
+            }));
         }
 
         let prof_w: Vec<u16> = ssid.encode_utf16().chain(std::iter::once(0)).collect();
@@ -1360,8 +1365,12 @@ pub fn forget_wifi_network(ssid: &str) -> bool {
                 );
                 let prof_w: Vec<u16> = ssid.encode_utf16().chain(std::iter::once(0)).collect();
                 for iface in ifaces {
-                    if WlanDeleteProfile(handle, &iface.InterfaceGuid, PCWSTR(prof_w.as_ptr()), None)
-                        == ERROR_SUCCESS.0
+                    if WlanDeleteProfile(
+                        handle,
+                        &iface.InterfaceGuid,
+                        PCWSTR(prof_w.as_ptr()),
+                        None,
+                    ) == ERROR_SUCCESS.0
                     {
                         native_ok = true;
                     }
@@ -1538,7 +1547,11 @@ pub fn set_all_radios_enabled(enabled: bool) -> bool {
         let Ok(count) = radios.Size() else {
             return false;
         };
-        let target_state = if enabled { RadioState::On } else { RadioState::Off };
+        let target_state = if enabled {
+            RadioState::On
+        } else {
+            RadioState::Off
+        };
         let mut any_ok = false;
         for i in 0..count {
             if let Ok(radio) = radios.GetAt(i) {
@@ -1740,7 +1753,8 @@ unsafe fn resolve_top_color_target(fg: HWND, topbar_h_px: i32) -> Option<(HWND, 
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        if !GetMonitorInfoW(monitor, &mut mi).as_bool() || (mi.dwFlags & MONITORINFOF_PRIMARY) == 0 {
+        if !GetMonitorInfoW(monitor, &mut mi).as_bool() || (mi.dwFlags & MONITORINFOF_PRIMARY) == 0
+        {
             return None;
         }
         let mon_w = (mi.rcMonitor.right - mi.rcMonitor.left).max(1);
@@ -1790,8 +1804,7 @@ pub fn sample_window_top_color(topbar_h_px: i32) -> Option<(u8, u8, u8)> {
             return None;
         }
 
-        let Some((target, rect, mon_left, mon_right)) =
-            resolve_top_color_target(fg, topbar_h_px)
+        let Some((target, rect, mon_left, mon_right)) = resolve_top_color_target(fg, topbar_h_px)
         else {
             clear_top_color_cache();
             return None;
@@ -1864,8 +1877,8 @@ pub fn sample_window_top_color(topbar_h_px: i32) -> Option<(u8, u8, u8)> {
                 .into_iter()
                 .enumerate()
             {
-                let idx = ((strip_w as f32 * frac) as usize)
-                    .min((strip_w as usize).saturating_sub(1));
+                let idx =
+                    ((strip_w as f32 * frac) as usize).min((strip_w as usize).saturating_sub(1));
                 let off = idx * 4;
                 bs[k] = slice[off];
                 gs[k] = slice[off + 1];
@@ -1919,7 +1932,8 @@ mod tests {
 
     #[test]
     fn parses_wifi_networks_and_saved_profiles() {
-        let profiles_out = "    All User Profile     : HomeWiFi\n    Все профили пользователей : Office_5G\n";
+        let profiles_out =
+            "    All User Profile     : HomeWiFi\n    Все профили пользователей : Office_5G\n";
         let profiles = parse_saved_wifi_profiles(profiles_out);
         assert!(profiles.contains("HomeWiFi"));
         assert!(profiles.contains("Office_5G"));
@@ -1968,7 +1982,8 @@ SSID 2 : CafeFree
         assert!(eth_conn);
 
         // Laptop with Wi-Fi on and connected + Ethernet
-        let (has_wifi2, wifi_on2, wifi_conn2, eth_conn2) = decode_cached_network_flags(1 | 2 | 4 | 8);
+        let (has_wifi2, wifi_on2, wifi_conn2, eth_conn2) =
+            decode_cached_network_flags(1 | 2 | 4 | 8);
         assert!(has_wifi2 && wifi_on2 && wifi_conn2 && eth_conn2);
     }
 

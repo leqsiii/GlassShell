@@ -3,7 +3,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
@@ -386,7 +386,8 @@ pub fn is_any_window_maximized_or_overlapping_dock(
             if w.is_minimized || w.hwnd == 0 {
                 continue;
             }
-            if is_window_maximized_or_overlapping_primary_dock(HWND(w.hwnd as *mut _), dock_top_px) {
+            if is_window_maximized_or_overlapping_primary_dock(HWND(w.hwnd as *mut _), dock_top_px)
+            {
                 return true;
             }
         }
@@ -418,7 +419,9 @@ unsafe fn bounds_check_enum_proc_inner(hwnd: HWND, lparam: LPARAM) -> BOOL {
     }
     if !IsIconic(hwnd).as_bool() {
         ctx.any_non_minimized = true;
-        if !ctx.has_overlap && is_window_maximized_or_overlapping_primary_dock(hwnd, ctx.dock_top_px) {
+        if !ctx.has_overlap
+            && is_window_maximized_or_overlapping_primary_dock(hwnd, ctx.dock_top_px)
+        {
             ctx.has_overlap = true;
         }
         if ctx.any_non_minimized && ctx.has_overlap {
@@ -762,10 +765,8 @@ unsafe fn force_min_enum_proc_inner(hwnd: HWND, lparam: LPARAM) -> BOOL {
         return BOOL(1);
     }
     let mut r = RECT::default();
-    if GetWindowRect(hwnd, &mut r).is_ok() {
-        if (r.right - r.left) < 40 || (r.bottom - r.top) < 30 {
-            return BOOL(1);
-        }
+    if GetWindowRect(hwnd, &mut r).is_ok() && ((r.right - r.left) < 40 || (r.bottom - r.top) < 30) {
+        return BOOL(1);
     }
     ctx.targets.push(hwnd.0 as isize);
     BOOL(1)
@@ -874,11 +875,7 @@ pub(crate) fn is_matching_window_identity(
         && !is_shell_system_class(actual_class)
 }
 
-pub(crate) fn matches_window_identity(
-    hwnd: HWND,
-    expected_pid: u32,
-    expected_class: &str,
-) -> bool {
+pub(crate) fn matches_window_identity(hwnd: HWND, expected_pid: u32, expected_class: &str) -> bool {
     if hwnd.0.is_null() {
         return false;
     }
@@ -1087,9 +1084,7 @@ mod tests {
 
     #[test]
     fn classifies_quns_fullscreen_states_accurately() {
-        use windows::Win32::UI::Shell::{
-            QUNS_ACCEPTS_NOTIFICATIONS, QUNS_BUSY, QUNS_NOT_PRESENT,
-        };
+        use windows::Win32::UI::Shell::{QUNS_ACCEPTS_NOTIFICATIONS, QUNS_BUSY, QUNS_NOT_PRESENT};
         assert!(is_quns_fullscreen_state(QUNS_RUNNING_D3D_FULL_SCREEN));
         assert!(is_quns_fullscreen_state(QUNS_PRESENTATION_MODE));
         assert!(!is_quns_fullscreen_state(QUNS_ACCEPTS_NOTIFICATIONS));
@@ -1119,7 +1114,12 @@ mod tests {
             "Chrome_WidgetWin_1"
         ));
         // Zero PID, empty class, or system/shell class must never match
-        assert!(!is_matching_window_identity(0, "Chrome_WidgetWin_1", 0, "Chrome_WidgetWin_1"));
+        assert!(!is_matching_window_identity(
+            0,
+            "Chrome_WidgetWin_1",
+            0,
+            "Chrome_WidgetWin_1"
+        ));
         assert!(!is_matching_window_identity(4242, "", 4242, ""));
         assert!(!is_matching_window_identity(
             1200,
@@ -1127,6 +1127,8 @@ mod tests {
             1200,
             "Shell_TrayWnd"
         ));
-        assert!(!is_matching_window_identity(1200, "Progman", 1200, "Progman"));
+        assert!(!is_matching_window_identity(
+            1200, "Progman", 1200, "Progman"
+        ));
     }
 }

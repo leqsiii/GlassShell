@@ -54,7 +54,10 @@ pub struct ReleaseManifest {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateCheckResult {
-    UpToDate { current: String, latest: Option<String> },
+    UpToDate {
+        current: String,
+        latest: Option<String>,
+    },
     UpdateAvailable(ReleaseInfo),
     Skipped(ReleaseInfo),
     Disabled,
@@ -99,8 +102,7 @@ pub fn validate_asset_filename(name: &str) -> Result<&str, String> {
         || name.ends_with(' ')
         || name.contains('\0')
         || name.chars().any(|c| {
-            c.is_control()
-                || matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
+            c.is_control() || matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
         })
         || crate::zip_store::is_windows_reserved_device_name(name)
     {
@@ -298,8 +300,16 @@ pub fn parse_sha256sums(contents: &str, asset_name: &str) -> Option<String> {
         if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
             continue;
         }
-        let rest = parts.next().unwrap_or("").trim_start_matches('*').trim_start_matches("./");
-        let file_only = rest.rsplit(['/', '\\']).next().unwrap_or(rest).to_ascii_lowercase();
+        let rest = parts
+            .next()
+            .unwrap_or("")
+            .trim_start_matches('*')
+            .trim_start_matches("./");
+        let file_only = rest
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(rest)
+            .to_ascii_lowercase();
         if file_only == target {
             return Some(hash.to_ascii_lowercase());
         }
@@ -370,17 +380,16 @@ pub fn verify_manifest_for_asset(
         ));
     }
     if entry.sha256.len() != 64 || !entry.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(format!("Invalid SHA-256 digest in manifest for {asset_name}"));
+        return Err(format!(
+            "Invalid SHA-256 digest in manifest for {asset_name}"
+        ));
     }
     Ok(entry.sha256.to_ascii_lowercase())
 }
 
 pub fn decode_base64_strict(input: &str) -> Result<Vec<u8>, String> {
-    let cleaned: Vec<u8> = input
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
-    if cleaned.is_empty() || cleaned.len() % 4 != 0 {
+    let cleaned: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if cleaned.is_empty() || !cleaned.len().is_multiple_of(4) {
         return Err("Invalid Base64 length".to_string());
     }
     let decode_char = |c: u8| -> Result<Option<u8>, String> {
@@ -396,9 +405,9 @@ pub fn decode_base64_strict(input: &str) -> Result<Vec<u8>, String> {
     };
 
     let mut out = Vec::with_capacity((cleaned.len() / 4) * 3);
-    let chunks = cleaned.chunks_exact(4);
+    let (chunks, _) = cleaned.as_chunks::<4>();
     let total_chunks = chunks.len();
-    for (idx, ch) in chunks.enumerate() {
+    for (idx, ch) in chunks.iter().enumerate() {
         let a = decode_char(ch[0])?.ok_or("Unexpected '=' padding in Base64")?;
         let b = decode_char(ch[1])?.ok_or("Unexpected '=' padding in Base64")?;
         let c = decode_char(ch[2])?;
@@ -526,7 +535,10 @@ mod tests {
     fn parses_sha256sums_correctly() {
         let txt = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  GlassShell-v1.1.0-Windows-x64-Portable.zip\n";
         let found = parse_sha256sums(txt, "GlassShell-v1.1.0-Windows-x64-Portable.zip").unwrap();
-        assert!(constant_time_hex_eq(&found, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"));
+        assert!(constant_time_hex_eq(
+            &found,
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        ));
     }
 
     #[test]
@@ -554,7 +566,10 @@ sha256 = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF"
             1400000,
         )
         .unwrap();
-        assert_eq!(hash, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+        assert_eq!(
+            hash,
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        );
 
         // Reject wrong version, wrong size, wrong arch
         assert!(verify_manifest_for_asset(

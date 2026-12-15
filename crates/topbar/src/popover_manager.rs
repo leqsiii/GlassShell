@@ -122,6 +122,11 @@ impl PopoverManager {
         self.pending_switch.take()
     }
 
+    pub fn clear_pending_switch(&mut self) {
+        self.hover_candidate = None;
+        self.pending_switch = None;
+    }
+
     /// Returns `true` if the active popover must close due to fullscreen or disappearing module.
     pub fn should_dismiss_for_state(&self, fullscreen: bool, visible_ids: &[PopoverId]) -> bool {
         let Some(active) = self.active else {
@@ -178,5 +183,26 @@ mod tests {
         assert!(!mgr.should_dismiss_for_state(false, &[PopoverId::Wifi, PopoverId::Microphone]));
         assert!(mgr.should_dismiss_for_state(true, &[PopoverId::Wifi, PopoverId::Microphone]));
         assert!(mgr.should_dismiss_for_state(false, &[PopoverId::Wifi]));
+    }
+
+    #[test]
+    fn rapid_hover_replaces_candidate_and_clear_cancels_pending_switch() {
+        let mut mgr = PopoverManager::new();
+        let t0 = Instant::now();
+        mgr.begin_open(PopoverId::PresetMenu(1));
+
+        // Sweeping quickly across tabs replaces the candidate without firing prematurely
+        assert!(mgr.on_topbar_hover(Some((PopoverId::PresetMenu(2), 200)), t0));
+        let t1 = t0 + Duration::from_millis(30);
+        assert!(mgr.on_topbar_hover(Some((PopoverId::PresetMenu(3), 260)), t1));
+        assert_eq!(mgr.poll_hover_intent(t0 + Duration::from_millis(95)), None);
+        assert_eq!(
+            mgr.poll_hover_intent(t1 + Duration::from_millis(HOVER_INTENT_MS + 5)),
+            Some((PopoverId::PresetMenu(3), 260))
+        );
+
+        // Explicit click cancels any queued hover-switch so they never race
+        mgr.clear_pending_switch();
+        assert_eq!(mgr.take_pending_switch(), None);
     }
 }

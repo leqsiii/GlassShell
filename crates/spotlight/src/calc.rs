@@ -7,7 +7,10 @@ pub fn eval_math_expression(input: &str) -> Option<f64> {
         return None;
     }
     // Must contain at least one operator or parentheses so plain numbers don't trigger calc
-    if !trimmed.chars().any(|c| matches!(c, '+' | '-' | '*' | '/' | '(' | ')')) {
+    if !trimmed
+        .chars()
+        .any(|c| matches!(c, '+' | '-' | '*' | '/' | '(' | ')'))
+    {
         return None;
     }
 

@@ -13,11 +13,6 @@ use windows::Graphics::Effects::{
     IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectSource_Impl, IGraphicsEffect_Impl,
 };
 use windows::System::DispatcherQueueController;
-use windows::UI::Composition::Desktop::DesktopWindowTarget;
-use windows::UI::Composition::{
-    CompositionEffectSourceParameter, CompositionRoundedRectangleGeometry, Compositor,
-    SpriteVisual,
-};
 use windows::Win32::Foundation::{BOOL, E_FAIL, E_INVALIDARG, HWND};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_BORDER_MODE_HARD;
 use windows::Win32::Graphics::Direct2D::{
@@ -31,18 +26,17 @@ use windows::Win32::System::WinRT::{
     CreateDispatcherQueueController, DispatcherQueueOptions, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT,
 };
 use windows::Win32::UI::Controls::MARGINS;
+use windows::UI::Composition::Desktop::DesktopWindowTarget;
+use windows::UI::Composition::{
+    CompositionEffectSourceParameter, CompositionRoundedRectangleGeometry, Compositor, SpriteVisual,
+};
 
 const GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT: u32 = 1;
 
 #[interface("2FC57384-A068-44D7-A331-30982FCF7177")]
 unsafe trait IGraphicsEffectD2D1Interop: IUnknown {
     fn GetEffectId(&self, id: *mut GUID) -> HRESULT;
-    fn GetNamedPropertyMapping(
-        &self,
-        name: PCWSTR,
-        index: *mut u32,
-        mapping: *mut u32,
-    ) -> HRESULT;
+    fn GetNamedPropertyMapping(&self, name: PCWSTR, index: *mut u32, mapping: *mut u32) -> HRESULT;
     fn GetPropertyCount(&self, count: *mut u32) -> HRESULT;
     fn GetProperty(&self, index: u32, value: *mut *mut c_void) -> HRESULT;
     fn GetSource(&self, index: u32, source: *mut *mut c_void) -> HRESULT;

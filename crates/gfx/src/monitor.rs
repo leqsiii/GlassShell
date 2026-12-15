@@ -70,7 +70,9 @@ fn bounds_from_hmonitor(hmon: HMONITOR) -> Option<MonitorBounds> {
 
 fn primary_fallback_bounds() -> MonitorBounds {
     let origin = POINT { x: 0, y: 0 };
-    if let Some(b) = bounds_from_hmonitor(unsafe { MonitorFromPoint(origin, MONITOR_DEFAULTTONEAREST) }) {
+    if let Some(b) =
+        bounds_from_hmonitor(unsafe { MonitorFromPoint(origin, MONITOR_DEFAULTTONEAREST) })
+    {
         return b;
     }
     let w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(320);
@@ -200,7 +202,11 @@ pub fn clamp_popup_rect_in_work_area(
         PopupAlignY::AboveAnchor => anchor_y - ch,
         PopupAlignY::CenterInWorkArea => work_rect.top + (work_h - ch) / 2,
         PopupAlignY::UpperFraction(frac) => {
-            let f = if frac.is_finite() { frac.clamp(0.0, 1.0) } else { 0.35 };
+            let f = if frac.is_finite() {
+                frac.clamp(0.0, 1.0)
+            } else {
+                0.35
+            };
             work_rect.top + ((work_h - ch).max(0) as f32 * f).round() as i32
         }
     };
@@ -222,8 +228,8 @@ mod tests {
             bottom: 1080,
         };
         let margin = 10; // ~8 DIP at 125% DPI
-        let w = 425;     // 340 DIP * 1.25
-        let h = 500;     // 400 DIP * 1.25
+        let w = 425; // 340 DIP * 1.25
+        let h = 500; // 400 DIP * 1.25
 
         // Click near right edge of left monitor (x = -40)
         let (x, y, cw, ch) = clamp_popup_rect_in_work_area(
@@ -239,7 +245,11 @@ mod tests {
         assert_eq!(cw, w);
         assert_eq!(ch, h);
         assert!(x >= left_work.left + margin, "x={x} out of left bound");
-        assert!(x + cw <= left_work.right - margin, "right={} out of right bound", x + cw);
+        assert!(
+            x + cw <= left_work.right - margin,
+            "right={} out of right bound",
+            x + cw
+        );
         assert!(y >= left_work.top + margin);
         assert!(y + ch <= left_work.bottom - margin);
 

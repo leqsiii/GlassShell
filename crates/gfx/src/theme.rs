@@ -214,6 +214,18 @@ pub struct DesignTokens {
     pub card_top: D2D1_COLOR_F,
     pub pill_glass_bg: D2D1_COLOR_F,
     pub pill_glass_border: D2D1_COLOR_F,
+    // macOS Sequoia / Raycast Inset Grouped Lists & glass control tokens
+    pub sidebar_backdrop: D2D1_COLOR_F,
+    pub inset_group_bg: D2D1_COLOR_F,
+    pub inset_group_top: D2D1_COLOR_F,
+    pub hairline_divider: D2D1_COLOR_F,
+    pub seg_track_bg: D2D1_COLOR_F,
+    pub seg_pill_bg: D2D1_COLOR_F,
+    pub seg_pill_top: D2D1_COLOR_F,
+    pub danger_glass_bg: D2D1_COLOR_F,
+    pub danger_glass_hover: D2D1_COLOR_F,
+    pub danger_glass_border: D2D1_COLOR_F,
+    pub danger_text: D2D1_COLOR_F,
     // Legacy flat layout fields (preserved for backward compatibility)
     pub radius_window: f32,
     pub radius_card: f32,
@@ -338,7 +350,7 @@ impl DesignTokens {
             md: 8.0,
             lg: 10.0,
             control: 8.0,
-            card: 10.0,
+            card: 12.0,
             popover: 14.0,
             window: 14.0,
             pill: 999.0,
@@ -422,6 +434,27 @@ impl DesignTokens {
                     b: 1.0,
                     a: (0.22 * border_scale).clamp(0.08, 0.48),
                 },
+                sidebar_backdrop: D2D1_COLOR_F {
+                    r: 0.062,
+                    g: 0.072,
+                    b: 0.094,
+                    a: (bg_alpha + 0.03).clamp(0.76, 0.99),
+                },
+                inset_group_bg: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.048 },
+                inset_group_top: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.078 },
+                hairline_divider: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: (0.085 * border_scale).clamp(0.03, 0.24),
+                },
+                seg_track_bg: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.28 },
+                seg_pill_bg: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.145 },
+                seg_pill_top: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.22 },
+                danger_glass_bg: D2D1_COLOR_F { r: 0.94, g: 0.25, b: 0.28, a: 0.14 },
+                danger_glass_hover: D2D1_COLOR_F { r: 0.94, g: 0.25, b: 0.28, a: 0.26 },
+                danger_glass_border: D2D1_COLOR_F { r: 0.98, g: 0.36, b: 0.38, a: 0.34 },
+                danger_text: D2D1_COLOR_F { r: 1.0, g: 0.48, b: 0.49, a: 1.0 },
                 radius_window: 14.0,
                 radius_card: 10.0,
                 radius_button: 8.5,
@@ -505,6 +538,27 @@ impl DesignTokens {
                     b: 0.14,
                     a: (0.17 * border_scale).clamp(0.06, 0.38),
                 },
+                sidebar_backdrop: D2D1_COLOR_F {
+                    r: 0.875,
+                    g: 0.892,
+                    b: 0.928,
+                    a: (bg_alpha + 0.02).clamp(0.76, 0.99),
+                },
+                inset_group_bg: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.62 },
+                inset_group_top: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.82 },
+                hairline_divider: D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: (0.075 * border_scale).clamp(0.03, 0.22),
+                },
+                seg_track_bg: D2D1_COLOR_F { r: 0.06, g: 0.08, b: 0.14, a: 0.075 },
+                seg_pill_bg: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.88 },
+                seg_pill_top: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.98 },
+                danger_glass_bg: D2D1_COLOR_F { r: 0.86, g: 0.18, b: 0.21, a: 0.10 },
+                danger_glass_hover: D2D1_COLOR_F { r: 0.86, g: 0.18, b: 0.21, a: 0.20 },
+                danger_glass_border: D2D1_COLOR_F { r: 0.86, g: 0.18, b: 0.21, a: 0.28 },
+                danger_text: D2D1_COLOR_F { r: 0.64, g: 0.08, b: 0.11, a: 1.0 },
                 radius_window: 14.0,
                 radius_card: 10.0,
                 radius_button: 8.5,
@@ -1049,6 +1103,33 @@ mod tests {
                 assert!(
                     ratio >= 4.5,
                     "pill slider (dark={dark}, enabled={enabled}) failed WCAG AA: {ratio:.2}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn danger_glass_button_text_meets_wcag_aa_in_both_themes() {
+        let blend_over = |fg: D2D1_COLOR_F, bg: D2D1_COLOR_F| -> D2D1_COLOR_F {
+            let a = fg.a.clamp(0.0, 1.0);
+            D2D1_COLOR_F {
+                r: fg.r * a + bg.r * (1.0 - a),
+                g: fg.g * a + bg.g * (1.0 - a),
+                b: fg.b * a + bg.b * (1.0 - a),
+                a: 1.0,
+            }
+        };
+        for dark in [true, false] {
+            let mut cfg = ThemeConfig::default();
+            cfg.dark_mode = dark;
+            let tokens = DesignTokens::from_theme(&cfg);
+            let base = D2D1_COLOR_F { a: 1.0, ..tokens.bg_primary };
+            for btn_bg in [tokens.danger_glass_bg, tokens.danger_glass_hover] {
+                let comp_bg = blend_over(btn_bg, base);
+                let ratio = contrast_ratio(comp_bg, tokens.danger_text);
+                assert!(
+                    ratio >= 4.5,
+                    "danger glass button (dark={dark}) failed WCAG AA: {ratio:.2}"
                 );
             }
         }

@@ -2,14 +2,15 @@ use glass_core::backup::{BackupCategory, LocalBackupEntry};
 use glass_core::footprint::InstallationManifest;
 use glass_core::updater::{ReleaseInfo, UpdateCheckResult, UpdateHistoryEntry};
 use glass_core::{
-    AppConfig, DockMonitorMode, LogLevel, ModuleVisibility, PerformanceProfile, ThemeMode,
+    AppConfig, DockMonitorMode, LogLevel, ModuleVisibility, PerformanceProfile, Spring, ThemeMode,
     TopBarModulesConfig, TopBarMonitorMode, UiDensity, UiLang, UpdateChannel,
 };
-use glass_gfx::{FontWeight, GfxSurface, GlassBackdropWindow, TextAlign};
+use glass_gfx::{FontWeight, GfxSurface, GlassBackdropWindow, MotionTokens, TextAlign};
 use glass_win_shell::{BatteryDetails, HardwareProfile, PowerMode, StagedUpdate};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::Instant;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
@@ -496,7 +497,13 @@ pub struct SettingsState {
     pub hwnd: HWND,
     pub backdrop: Option<GlassBackdropWindow>,
     pub surface: GfxSurface,
-    pub font_cache: RefCell<(u64, HashMap<(u16, u8, u8, bool), IDWriteTextFormat>)>,
+    pub font_cache: RefCell<(u64, HashMap<(u16, u8, u8, bool, bool), IDWriteTextFormat>)>,
+    pub sidebar_pill_y: Spring,
+    pub sidebar_pill_initialized: bool,
+    pub footer_actions_spring: Spring,
+    pub seg_springs: RefCell<HashMap<&'static str, Spring>>,
+    pub toggle_springs: RefCell<HashMap<&'static str, Spring>>,
+    pub last_anim_tick: Option<Instant>,
     pub config: AppConfig,
     pub autostart_enabled: bool,
     pub battery: BatteryDetails,
@@ -554,10 +561,32 @@ impl SettingsState {
         align: TextAlign,
         rtl: bool,
     ) -> Option<IDWriteTextFormat> {
+        self.cached_font_inner(size, weight, align, rtl, false)
+    }
+
+    /// Returns a cached monospace `IDWriteTextFormat` (Cascadia Mono -> Consolas -> Courier New).
+    pub fn cached_mono_font(
+        &self,
+        size: f32,
+        weight: FontWeight,
+        align: TextAlign,
+        rtl: bool,
+    ) -> Option<IDWriteTextFormat> {
+        self.cached_font_inner(size, weight, align, rtl, true)
+    }
+
+    fn cached_font_inner(
+        &self,
+        size: f32,
+        weight: FontWeight,
+        align: TextAlign,
+        rtl: bool,
+        mono: bool,
+    ) -> Option<IDWriteTextFormat> {
         let size_q = (size.max(6.0) * 10.0)
             .round()
             .clamp(60.0, u16::MAX as f32) as u16;
-        let key = (size_q, weight as u8, align as u8, rtl);
+        let key = (size_q, weight as u8, align as u8, rtl, mono);
         let gen = self.surface.generation();
         if let Ok(mut cache) = self.font_cache.try_borrow_mut() {
             if cache.0 != gen {
@@ -567,13 +596,137 @@ impl SettingsState {
             if let Some(existing) = cache.1.get(&key) {
                 return Some(existing.clone());
             }
-            let fmt = self.surface.create_font_ex(size, weight, align, rtl).ok()?;
-            if cache.1.len() < 48 {
+            let fmt = if mono {
+                self.surface.create_mono_font(size, weight, align, rtl).ok()?
+            } else {
+                self.surface.create_font_ex(size, weight, align, rtl).ok()?
+            };
+            if cache.1.len() < 64 {
                 cache.1.insert(key, fmt.clone());
             }
             return Some(fmt);
         }
-        self.surface.create_font_ex(size, weight, align, rtl).ok()
+        if mono {
+            self.surface.create_mono_font(size, weight, align, rtl).ok()
+        } else {
+            self.surface.create_font_ex(size, weight, align, rtl).ok()
+        }
+    }
+
+    pub fn motion_tokens(&self) -> MotionTokens {
+        MotionTokens::from_config(&self.config.animations, self.hardware.os_reduced_motion)
+    }
+
+    /// Synchronizes a segmented-control pill spring keyed by `id` and returns the current
+    /// interpolated segment position (`0.0..(count - 1)`). Initializes settled on first sight.
+    pub fn sync_seg_spring(&self, id: &'static str, selected: usize) -> f32 {
+        let target = selected as f32;
+        let motion = self.motion_tokens();
+        let Ok(mut map) = self.seg_springs.try_borrow_mut() else {
+            return target;
+        };
+        if let Some(sp) = map.get_mut(id) {
+            sp.config = motion.toggle_spring;
+            if !motion.enabled {
+                sp.snap(target);
+            } else {
+                sp.set_target(target);
+            }
+            sp.value
+        } else {
+            map.insert(id, Spring::new(target, motion.toggle_spring));
+            target
+        }
+    }
+
+    /// Synchronizes a toggle knob spring keyed by `id` and returns the current progress (`0.0..=1.0`).
+    /// Initializes settled on first sight so switching tabs never causes phantom flips.
+    pub fn sync_toggle_spring(&self, id: &'static str, on: bool) -> f32 {
+        let target = if on { 1.0 } else { 0.0 };
+        let motion = self.motion_tokens();
+        let Ok(mut map) = self.toggle_springs.try_borrow_mut() else {
+            return target;
+        };
+        if let Some(sp) = map.get_mut(id) {
+            sp.config = motion.toggle_spring;
+            if !motion.enabled {
+                sp.snap(target);
+            } else {
+                sp.set_target(target);
+            }
+            sp.value.clamp(0.0, 1.0)
+        } else {
+            map.insert(id, Spring::new(target, motion.toggle_spring));
+            target
+        }
+    }
+
+    /// Returns `true` if any Settings Center spring animation is actively moving.
+    pub fn has_active_animations(&self) -> bool {
+        if !self.motion_tokens().enabled {
+            return false;
+        }
+        if self.sidebar_pill_initialized && !self.sidebar_pill_y.is_settled() {
+            return true;
+        }
+        if !self.footer_actions_spring.is_settled() {
+            return true;
+        }
+        if let Ok(map) = self.seg_springs.try_borrow() {
+            if map.values().any(|s| !s.is_settled()) {
+                return true;
+            }
+        }
+        if let Ok(map) = self.toggle_springs.try_borrow() {
+            if map.values().any(|s| !s.is_settled()) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Steps all active Settings Center springs by `dt` seconds. Returns `true` if any spring
+    /// moved or remains active. Snaps immediately when animations / Reduced Motion disable motion.
+    pub fn step_animations(&mut self, dt: f32) -> bool {
+        let motion = self.motion_tokens();
+        let mut active = false;
+        if self.sidebar_pill_initialized {
+            self.sidebar_pill_y.config = motion.layout_spring;
+            if motion.step_spring(&mut self.sidebar_pill_y, dt) {
+                active = true;
+            }
+        }
+        self.footer_actions_spring.config = motion.snappy_spring;
+        if motion.step_spring(&mut self.footer_actions_spring, dt) {
+            active = true;
+        }
+        if let Ok(mut map) = self.seg_springs.try_borrow_mut() {
+            for sp in map.values_mut() {
+                sp.config = motion.toggle_spring;
+                if motion.step_spring(sp, dt) {
+                    active = true;
+                }
+            }
+        }
+        if let Ok(mut map) = self.toggle_springs.try_borrow_mut() {
+            for sp in map.values_mut() {
+                sp.config = motion.toggle_spring;
+                if motion.step_spring(sp, dt) {
+                    active = true;
+                }
+            }
+        }
+        active
+    }
+
+    /// Clears per-tab control springs when navigating between tabs so controls start settled.
+    pub fn reset_tab_control_springs(&self) {
+        if let Ok(mut map) = self.seg_springs.try_borrow_mut() {
+            map.clear();
+        }
+        if let Ok(mut map) = self.toggle_springs.try_borrow_mut() {
+            map.clear();
+        }
     }
 }
 

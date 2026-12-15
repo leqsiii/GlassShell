@@ -2,7 +2,9 @@
 
 use crate::icons_vec::{draw_vec_chevron_right, draw_vec_search, draw_vec_spinner_ring};
 use crate::surface::{FontWeight, GfxSurface, TextAlign};
-use crate::theme::{adjust_brightness, color_with_alpha, contrasting_text_on, DesignTokens};
+use crate::theme::{
+    color_with_alpha, contrasting_text_on, draw_specular_rim, DesignTokens,
+};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D_POINT_2F, D2D_RECT_F,
 };
@@ -178,6 +180,234 @@ pub fn draw_section_header(
         rtl,
         rect,
         color_with_alpha(tokens.text_secondary, alpha),
+    );
+}
+
+/// Draws a macOS Sequoia / Raycast Inset Grouped List container (`draw_liquid_glass_card`
+/// layered glass volume, soft offset shadow, and 1.0 DIP top-lit specular border).
+pub fn draw_inset_group(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    tokens: &DesignTokens,
+    alpha: f32,
+) {
+    let a = alpha.clamp(0.0, 1.0);
+    if a <= 0.004 || rect.bottom <= rect.top || rect.right <= rect.left {
+        return;
+    }
+    let radius = tokens.radii.card;
+    let rr = D2D1_ROUNDED_RECT {
+        rect,
+        radiusX: radius,
+        radiusY: radius,
+    };
+    let ctx = &surface.d2d_ctx;
+    unsafe {
+        // 1. Soft offset ambient elevation shadow (never zero-offset halo)
+        let sh_alpha = tokens.effects.shadow_opacity * (if tokens.dark { 0.48 } else { 0.32 }) * a;
+        if sh_alpha > 0.004 {
+            if let Ok(sh_b) = surface.get_or_create_brush(D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: sh_alpha,
+            }) {
+                ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: rect.left - 0.4,
+                            top: rect.top + 1.2,
+                            right: rect.right + 0.4,
+                            bottom: rect.bottom + 2.4,
+                        },
+                        radiusX: radius + 0.4,
+                        radiusY: radius + 0.4,
+                    },
+                    &sh_b,
+                );
+            }
+        }
+
+        // 2. Layered vertical glass volume
+        let top_c = color_with_alpha(tokens.inset_group_top, a);
+        let bot_c = color_with_alpha(tokens.inset_group_bg, a);
+        if let Ok(grad_b) =
+            surface.get_or_create_vertical_gradient(top_c, bot_c, rect.top, rect.bottom)
+        {
+            ctx.FillRoundedRectangle(&rr, &grad_b);
+        } else if let Ok(fill_b) = surface.get_or_create_brush(bot_c) {
+            ctx.FillRoundedRectangle(&rr, &fill_b);
+        }
+    }
+
+    // 3. 1.0 DIP top-lit vertical specular rim
+    draw_specular_rim(surface, rect, radius, tokens, a);
+}
+
+/// Draws an indented translucent hairline divider inside an Inset Grouped List container.
+pub fn draw_inset_row_divider(
+    surface: &GfxSurface,
+    left: f32,
+    right: f32,
+    y: f32,
+    tokens: &DesignTokens,
+    alpha: f32,
+) {
+    let a = alpha.clamp(0.0, 1.0);
+    if a <= 0.004 || right <= left {
+        return;
+    }
+    if let Ok(div_b) = surface.get_or_create_brush(color_with_alpha(tokens.hairline_divider, a)) {
+        unsafe {
+            surface.d2d_ctx.DrawLine(
+                D2D_POINT_2F { x: left, y },
+                D2D_POINT_2F { x: right, y },
+                &div_b,
+                0.85,
+                None,
+            );
+        }
+    }
+}
+
+/// Draws a floating translucent glass pill with soft offset elevation shadow and top specular rim
+/// (used for active sidebar tabs and spring-animated segmented control indicators).
+pub fn draw_floating_glass_pill(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    radius: f32,
+    tokens: &DesignTokens,
+    accent_tint: bool,
+    alpha: f32,
+) {
+    let a = alpha.clamp(0.0, 1.0);
+    if a <= 0.004 || rect.bottom <= rect.top || rect.right <= rect.left {
+        return;
+    }
+    let ctx = &surface.d2d_ctx;
+    let rr = D2D1_ROUNDED_RECT {
+        rect,
+        radiusX: radius,
+        radiusY: radius,
+    };
+    unsafe {
+        // Subtle offset elevation shadow
+        let sh_alpha = (if tokens.dark { 0.24 } else { 0.11 }) * a;
+        if let Ok(sh_b) = surface.get_or_create_brush(D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: sh_alpha,
+        }) {
+            ctx.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: rect.left,
+                        top: rect.top + 0.9,
+                        right: rect.right,
+                        bottom: rect.bottom + 1.6,
+                    },
+                    radiusX: radius,
+                    radiusY: radius,
+                },
+                &sh_b,
+            );
+        }
+
+        // Layered glass fill
+        let top_c = color_with_alpha(tokens.seg_pill_top, a);
+        let bot_c = color_with_alpha(tokens.seg_pill_bg, a);
+        if let Ok(grad) =
+            surface.get_or_create_vertical_gradient(top_c, bot_c, rect.top, rect.bottom)
+        {
+            ctx.FillRoundedRectangle(&rr, &grad);
+        } else if let Ok(fb) = surface.get_or_create_brush(bot_c) {
+            ctx.FillRoundedRectangle(&rr, &fb);
+        }
+
+        if accent_tint {
+            let tint = color_with_alpha(tokens.accent, (if tokens.dark { 0.16 } else { 0.11 }) * a);
+            if let Ok(tb) = surface.get_or_create_brush(tint) {
+                ctx.FillRoundedRectangle(&rr, &tb);
+            }
+        }
+    }
+    draw_specular_rim(surface, rect, radius, tokens, a);
+}
+
+/// Draws a compact semantic mini-tag pill (used for System Footprint ownership/status badges).
+pub fn draw_mini_badge(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    label: &str,
+    tone: StatusTone,
+    tokens: &DesignTokens,
+    alpha: f32,
+    rtl: bool,
+) {
+    let a = alpha.clamp(0.0, 1.0);
+    if a <= 0.004 || label.is_empty() {
+        return;
+    }
+    let (bg_c, bd_c, fg_c) = match tone {
+        StatusTone::Neutral => (
+            tokens.pill_glass_bg,
+            tokens.pill_glass_border,
+            tokens.text_secondary,
+        ),
+        StatusTone::Accent => (
+            color_with_alpha(tokens.accent, if tokens.dark { 0.18 } else { 0.12 }),
+            color_with_alpha(tokens.accent, if tokens.dark { 0.34 } else { 0.26 }),
+            if tokens.dark { tokens.text } else { tokens.accent },
+        ),
+        StatusTone::Success => (
+            color_with_alpha(tokens.success, if tokens.dark { 0.18 } else { 0.12 }),
+            color_with_alpha(tokens.success, if tokens.dark { 0.36 } else { 0.28 }),
+            if tokens.dark {
+                D2D1_COLOR_F { r: 0.45, g: 0.92, b: 0.64, a: 1.0 }
+            } else {
+                D2D1_COLOR_F { r: 0.06, g: 0.48, b: 0.25, a: 1.0 }
+            },
+        ),
+        StatusTone::Warning => (
+            color_with_alpha(tokens.warning, if tokens.dark { 0.18 } else { 0.14 }),
+            color_with_alpha(tokens.warning, if tokens.dark { 0.36 } else { 0.30 }),
+            if tokens.dark {
+                D2D1_COLOR_F { r: 0.99, g: 0.78, b: 0.34, a: 1.0 }
+            } else {
+                D2D1_COLOR_F { r: 0.62, g: 0.36, b: 0.02, a: 1.0 }
+            },
+        ),
+        StatusTone::Danger => (
+            tokens.danger_glass_bg,
+            tokens.danger_glass_border,
+            tokens.danger_text,
+        ),
+    };
+    let h = (rect.bottom - rect.top).max(1.0);
+    let r = (h * 0.5).min(6.0);
+    let rr = D2D1_ROUNDED_RECT {
+        rect,
+        radiusX: r,
+        radiusY: r,
+    };
+    unsafe {
+        if let Ok(bb) = surface.get_or_create_brush(color_with_alpha(bg_c, a)) {
+            surface.d2d_ctx.FillRoundedRectangle(&rr, &bb);
+        }
+        if let Ok(bd) = surface.get_or_create_brush(color_with_alpha(bd_c, a)) {
+            surface.d2d_ctx.DrawRoundedRectangle(&rr, &bd, 0.75, None);
+        }
+    }
+    draw_single_line(
+        surface,
+        label,
+        tokens.typography.badge,
+        FontWeight::SemiBold,
+        TextAlign::Center,
+        rtl,
+        rect,
+        color_with_alpha(fg_c, a),
     );
 }
 
@@ -452,7 +682,7 @@ pub fn draw_toggle(
     }
 }
 
-/// Draws a horizontal slider with active accent track, circular thumb, and right-aligned value badge (`Slider`).
+/// Draws a horizontal slider with active accent track, glass pill thumb, and optional right-aligned value badge (`Slider`).
 /// Returns `(track_left, track_right)` in DIP for pointer hit-testing.
 pub fn draw_slider(
     surface: &GfxSurface,
@@ -469,6 +699,22 @@ pub fn draw_slider(
     let badge_w = if value_label.is_some() { 54.0 } else { 0.0 };
     let gap = if value_label.is_some() { tokens.space.sm } else { 0.0 };
 
+    let thumb_half_w = if state.pressed {
+        11.5
+    } else if state.hovered {
+        11.0
+    } else {
+        10.5
+    };
+    let thumb_half_h = if state.pressed {
+        7.0
+    } else if state.hovered {
+        6.6
+    } else {
+        6.2
+    };
+    let end_inset = 11.5_f32;
+
     let (track_left, track_right, badge_rect) = if rtl {
         let br = D2D_RECT_F {
             left: rect.left,
@@ -476,8 +722,12 @@ pub fn draw_slider(
             right: (rect.left + badge_w).min(rect.right),
             bottom: (rect.top + rect.bottom) * 0.5 + 11.0,
         };
-        let tl = (br.right + gap).min(rect.right - 20.0);
-        (tl, rect.right - 7.0, br)
+        let tl = if value_label.is_some() {
+            (br.right + gap + end_inset).min(rect.right - 20.0)
+        } else {
+            (rect.left + end_inset).min(rect.right - end_inset)
+        };
+        (tl, (rect.right - end_inset).max(tl + 1.0), br)
     } else {
         let br = D2D_RECT_F {
             left: (rect.right - badge_w).max(rect.left),
@@ -485,96 +735,155 @@ pub fn draw_slider(
             right: rect.right,
             bottom: (rect.top + rect.bottom) * 0.5 + 11.0,
         };
-        let tr = (br.left - gap).max(rect.left + 20.0);
-        (rect.left + 7.0, tr, br)
+        let tr = if value_label.is_some() {
+            (br.left - gap - end_inset).max(rect.left + 20.0)
+        } else {
+            (rect.right - end_inset).max(rect.left + end_inset + 1.0)
+        };
+        ((rect.left + end_inset).min(tr - 1.0), tr, br)
     };
 
     let cy = (rect.top + rect.bottom) * 0.5;
-    let track_h = 4.5_f32;
+    let track_h = 5.0_f32;
     let track_r = track_h * 0.5;
-    let track_rect = D2D_RECT_F {
-        left: track_left,
+    let full_track_rect = D2D_RECT_F {
+        left: (track_left - end_inset + 2.0).max(rect.left),
         top: cy - track_r,
-        right: track_right.max(track_left + 1.0),
+        right: (track_right + end_inset - 2.0).min(if value_label.is_some() && !rtl {
+            badge_rect.left - gap
+        } else {
+            rect.right
+        }),
         bottom: cy + track_r,
     };
-    let span = (track_rect.right - track_rect.left).max(1.0);
+    let span = (track_right - track_left).max(1.0);
     let knob_x = if rtl {
-        track_rect.right - span * v
+        track_right - span * v
     } else {
-        track_rect.left + span * v
+        track_left + span * v
     };
     let active_rect = if rtl {
         D2D_RECT_F {
-            left: knob_x,
-            ..track_rect
+            left: knob_x.min(full_track_rect.right),
+            ..full_track_rect
         }
     } else {
         D2D_RECT_F {
-            right: knob_x,
-            ..track_rect
+            right: knob_x.max(full_track_rect.left),
+            ..full_track_rect
         }
     };
 
     unsafe {
-        if let Ok(tb) = surface.get_or_create_brush(color_with_alpha(tokens.surface_idle, a)) {
+        // Recessed glass track
+        let track_c = if tokens.dark {
+            tokens.seg_track_bg
+        } else {
+            tokens.surface_idle
+        };
+        if let Ok(tb) = surface.get_or_create_brush(color_with_alpha(track_c, a)) {
             surface.d2d_ctx.FillRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
-                    rect: track_rect,
+                    rect: full_track_rect,
                     radiusX: track_r,
                     radiusY: track_r,
                 },
                 &tb,
             );
         }
-        let fill_c = if state.hovered && !state.disabled {
+        if let Ok(tbd) = surface.get_or_create_brush(color_with_alpha(tokens.hairline_divider, a)) {
+            surface.d2d_ctx.DrawRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: full_track_rect,
+                    radiusX: track_r,
+                    radiusY: track_r,
+                },
+                &tbd,
+                0.7,
+                None,
+            );
+        }
+
+        // Accent active fill
+        let fill_c = if (state.hovered || state.pressed) && !state.disabled {
             tokens.accent_hover
         } else {
             tokens.accent
         };
-        if let Ok(fb) = surface.get_or_create_brush(color_with_alpha(fill_c, a)) {
+        if active_rect.right > active_rect.left + 0.5 {
+            if let Ok(fb) = surface.get_or_create_brush(color_with_alpha(fill_c, a)) {
+                surface.d2d_ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: active_rect,
+                        radiusX: track_r,
+                        radiusY: track_r,
+                    },
+                    &fb,
+                );
+            }
+        }
+
+        // Glass pill thumb (macOS Sequoia capsule knob)
+        let knob_rect = D2D_RECT_F {
+            left: knob_x - thumb_half_w,
+            top: cy - thumb_half_h,
+            right: knob_x + thumb_half_w,
+            bottom: cy + thumb_half_h,
+        };
+        let knob_r = thumb_half_h;
+        // Soft offset shadow under pill thumb
+        if let Ok(sh_b) = surface.get_or_create_brush(D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: (if tokens.dark { 0.34 } else { 0.18 }) * a,
+        }) {
             surface.d2d_ctx.FillRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
-                    rect: active_rect,
-                    radiusX: track_r,
-                    radiusY: track_r,
+                    rect: D2D_RECT_F {
+                        left: knob_rect.left,
+                        top: knob_rect.top + 1.1,
+                        right: knob_rect.right,
+                        bottom: knob_rect.bottom + 1.8,
+                    },
+                    radiusX: knob_r,
+                    radiusY: knob_r,
                 },
-                &fb,
+                &sh_b,
             );
         }
-        let knob_r = if state.pressed {
-            8.0
-        } else if state.hovered {
-            7.5
-        } else {
-            6.8
+        // Top-lit glass pill fill
+        let thumb_top = D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.99 * a };
+        let thumb_bot = D2D1_COLOR_F {
+            r: if tokens.dark { 0.88 } else { 0.94 },
+            g: if tokens.dark { 0.90 } else { 0.95 },
+            b: if tokens.dark { 0.95 } else { 0.98 },
+            a: 0.96 * a,
         };
-        if let Ok(kb) = surface.get_or_create_brush(D2D1_COLOR_F {
-            r: 0.99,
-            g: 0.99,
-            b: 1.0,
-            a,
-        }) {
-            surface.d2d_ctx.FillEllipse(
-                &D2D1_ELLIPSE {
-                    point: D2D_POINT_2F { x: knob_x, y: cy },
-                    radiusX: knob_r,
-                    radiusY: knob_r,
-                },
-                &kb,
-            );
+        let knob_rr = D2D1_ROUNDED_RECT {
+            rect: knob_rect,
+            radiusX: knob_r,
+            radiusY: knob_r,
+        };
+        if let Ok(grad) = surface.get_or_create_vertical_gradient(
+            thumb_top,
+            thumb_bot,
+            knob_rect.top,
+            knob_rect.bottom,
+        ) {
+            surface.d2d_ctx.FillRoundedRectangle(&knob_rr, &grad);
+        } else if let Ok(kb) = surface.get_or_create_brush(thumb_top) {
+            surface.d2d_ctx.FillRoundedRectangle(&knob_rr, &kb);
         }
-        if let Ok(rb) = surface.get_or_create_brush(color_with_alpha(tokens.border, a)) {
-            surface.d2d_ctx.DrawEllipse(
-                &D2D1_ELLIPSE {
-                    point: D2D_POINT_2F { x: knob_x, y: cy },
-                    radiusX: knob_r,
-                    radiusY: knob_r,
-                },
-                &rb,
-                0.9,
-                None,
-            );
+        let rim_c = if state.pressed {
+            color_with_alpha(tokens.accent, 0.72 * a)
+        } else if tokens.dark {
+            D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.45 * a }
+        } else {
+            D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.16 * a }
+        };
+        if let Ok(rb) = surface.get_or_create_brush(rim_c) {
+            surface.d2d_ctx.DrawRoundedRectangle(&knob_rr, &rb, 0.9, None);
         }
     }
 
@@ -592,8 +901,7 @@ pub fn draw_slider(
                 surface.d2d_ctx.DrawRoundedRectangle(&badge_rr, &bd, 0.8, None);
             }
         }
-        draw_single_line(
-            surface,
+        surface.draw_tabular_line(
             lbl,
             tokens.typography.numeric,
             FontWeight::Medium,
@@ -607,7 +915,7 @@ pub fn draw_slider(
     if state.focused && !state.disabled {
         draw_focus_ring(surface, rect, tokens.radii.control, tokens, a);
     }
-    (track_rect.left, track_rect.right)
+    (track_left, track_right)
 }
 
 /// Draws a compact dropdown selector button (`Dropdown`).
@@ -697,28 +1005,133 @@ pub fn draw_segmented_control(
     alpha: f32,
     rtl: bool,
 ) -> Vec<D2D_RECT_F> {
+    draw_segmented_control_animated(
+        surface,
+        rect,
+        labels,
+        selected_idx,
+        if selected_idx < labels.len() {
+            Some(selected_idx as f32)
+        } else {
+            None
+        },
+        hovered_idx,
+        disabled,
+        tokens,
+        alpha,
+        rtl,
+    )
+}
+
+/// Draws a macOS Sequoia / Raycast segmented control with a recessed inner track (`3.0` DIP inset)
+/// and a spring-animated floating translucent glass pill at `pill_pos` (`0.0..(n-1) as f32`).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_segmented_control_animated(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    labels: &[&str],
+    selected_idx: usize,
+    pill_pos: Option<f32>,
+    hovered_idx: Option<usize>,
+    disabled: bool,
+    tokens: &DesignTokens,
+    alpha: f32,
+    rtl: bool,
+) -> Vec<D2D_RECT_F> {
     if labels.is_empty() {
         return Vec::new();
     }
     let a = alpha.clamp(0.0, 1.0) * if disabled { 0.55 } else { 1.0 };
     let n = labels.len();
     let total_w = (rect.right - rect.left).max(n as f32 * 24.0);
-    let pad = 3.0;
+    let pad = 3.0_f32;
     let inner_w = (total_w - pad * 2.0).max(1.0);
     let seg_w = inner_w / n as f32;
+    let track_r = tokens.radii.control + 1.0;
+    let pill_r = (track_r - 2.5).max(5.0);
 
     let track_rr = D2D1_ROUNDED_RECT {
         rect,
-        radiusX: tokens.radii.control,
-        radiusY: tokens.radii.control,
+        radiusX: track_r,
+        radiusY: track_r,
     };
     unsafe {
-        if let Ok(tb) = surface.get_or_create_brush(color_with_alpha(tokens.card, a)) {
+        if let Ok(tb) = surface.get_or_create_brush(color_with_alpha(tokens.seg_track_bg, a)) {
             surface.d2d_ctx.FillRoundedRectangle(&track_rr, &tb);
         }
-        if let Ok(bd) = surface.get_or_create_brush(color_with_alpha(tokens.border, a)) {
+        if let Ok(bd) = surface.get_or_create_brush(color_with_alpha(tokens.hairline_divider, a)) {
             surface.d2d_ctx.DrawRoundedRectangle(&track_rr, &bd, 0.85, None);
         }
+    }
+
+    // Subtle vertical hairlines between inactive non-adjacent segments
+    if n > 2 {
+        let active_vis = pill_pos.map(|p| {
+            let clamped = p.clamp(0.0, (n - 1) as f32);
+            if rtl { (n - 1) as f32 - clamped } else { clamped }
+        });
+        if let Ok(div_b) =
+            surface.get_or_create_brush(color_with_alpha(tokens.hairline_divider, 0.9 * a))
+        {
+            for sep in 1..n {
+                let near_pill = active_vis
+                    .map(|av| (sep as f32 - (av + 0.5)).abs() < 0.78)
+                    .unwrap_or(false);
+                if !near_pill {
+                    let sx = rect.left + pad + sep as f32 * seg_w;
+                    unsafe {
+                        surface.d2d_ctx.DrawLine(
+                            D2D_POINT_2F { x: sx, y: rect.top + 7.5 },
+                            D2D_POINT_2F { x: sx, y: rect.bottom - 7.5 },
+                            &div_b,
+                            0.75,
+                            None,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // Hover highlight on inactive hovered segment
+    if let Some(h_idx) = hovered_idx.filter(|&i| i < n && i != selected_idx && !disabled) {
+        let vis_h = if rtl { n - 1 - h_idx } else { h_idx };
+        let hr = D2D_RECT_F {
+            left: rect.left + pad + vis_h as f32 * seg_w,
+            top: rect.top + pad,
+            right: rect.left + pad + (vis_h + 1) as f32 * seg_w,
+            bottom: rect.bottom - pad,
+        };
+        if let Ok(hb) = surface.get_or_create_brush(color_with_alpha(tokens.surface_hover, 0.85 * a))
+        {
+            unsafe {
+                surface.d2d_ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: hr,
+                        radiusX: pill_r,
+                        radiusY: pill_r,
+                    },
+                    &hb,
+                );
+            }
+        }
+    }
+
+    // Floating spring-animated glass pill
+    if let Some(raw_pos) = pill_pos {
+        let clamped = raw_pos.clamp(0.0, (n - 1) as f32);
+        let visual_pos = if rtl {
+            (n - 1) as f32 - clamped
+        } else {
+            clamped
+        };
+        let pill_rect = D2D_RECT_F {
+            left: rect.left + pad + visual_pos * seg_w,
+            top: rect.top + pad,
+            right: rect.left + pad + (visual_pos + 1.0) * seg_w,
+            bottom: rect.bottom - pad,
+        };
+        draw_floating_glass_pill(surface, pill_rect, pill_r, tokens, true, a);
     }
 
     let mut out = Vec::with_capacity(n);
@@ -733,30 +1146,14 @@ pub fn draw_segmented_control(
         out.push(seg_r);
         let is_sel = idx == selected_idx;
         let is_hov = hovered_idx == Some(idx) && !disabled;
-        let seg_rr = D2D1_ROUNDED_RECT {
-            rect: seg_r,
-            radiusX: (tokens.radii.control - 2.0).max(4.0),
-            radiusY: (tokens.radii.control - 2.0).max(4.0),
-        };
-        if is_sel {
-            if let Ok(ab) = surface.get_or_create_brush(color_with_alpha(tokens.accent, a)) {
-                unsafe {
-                    surface.d2d_ctx.FillRoundedRectangle(&seg_rr, &ab);
-                }
-            }
-        } else if is_hov {
-            if let Ok(hb) = surface.get_or_create_brush(color_with_alpha(tokens.surface_hover, a)) {
-                unsafe {
-                    surface.d2d_ctx.FillRoundedRectangle(&seg_rr, &hb);
-                }
-            }
-        }
-        let fg = if is_sel {
-            tokens.accent_text
-        } else if disabled {
+        let fg = if disabled {
             tokens.disabled_text
-        } else {
+        } else if is_sel {
             tokens.text
+        } else if is_hov {
+            tokens.text
+        } else {
+            tokens.text_secondary
         };
         draw_single_line(
             surface,
@@ -1002,18 +1399,25 @@ pub fn draw_button(
             let base = if state.disabled {
                 tokens.disabled_bg
             } else if state.pressed {
-                adjust_brightness(tokens.danger, -0.08)
+                color_with_alpha(tokens.danger_glass_hover, 1.25)
             } else if state.hovered {
-                adjust_brightness(tokens.danger, 0.07)
+                tokens.danger_glass_hover
             } else {
-                tokens.danger
+                tokens.danger_glass_bg
+            };
+            let border = if state.disabled {
+                tokens.border
+            } else if state.hovered || state.pressed {
+                color_with_alpha(tokens.danger_glass_border, 1.4)
+            } else {
+                tokens.danger_glass_border
             };
             let text_c = if state.disabled {
                 tokens.disabled_text
             } else {
-                contrasting_text_on(base)
+                tokens.danger_text
             };
-            (base, None, text_c)
+            (base, Some(border), text_c)
         }
     };
 
@@ -1605,25 +2009,76 @@ pub fn draw_apply_changes_bar(
     alpha: f32,
     rtl: bool,
 ) -> ApplyBarRects {
+    let show_actions = matches!(state, ApplyBarState::Dirty { .. } | ApplyBarState::Failed);
+    draw_apply_changes_bar_animated(
+        surface,
+        rect,
+        state,
+        labels,
+        discard_state,
+        apply_state,
+        if show_actions { 1.0 } else { 0.0 },
+        tokens,
+        alpha,
+        rtl,
+    )
+}
+
+/// Draws the sticky frosted glass Apply / Discard footer bar with smooth spring-driven
+/// reveal (`action_progress` in `0.0..=1.0`, rendered via a zero-allocation `OpacityLayerGuard`).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_apply_changes_bar_animated(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    state: ApplyBarState,
+    labels: ApplyBarLabels<'_>,
+    discard_state: ControlState,
+    apply_state: ControlState,
+    action_progress: f32,
+    tokens: &DesignTokens,
+    alpha: f32,
+    rtl: bool,
+) -> ApplyBarRects {
     let a = alpha.clamp(0.0, 1.0);
+    let act_t = action_progress.clamp(0.0, 1.0);
     let rr = D2D1_ROUNDED_RECT {
         rect,
         radiusX: tokens.radii.card,
         radiusY: tokens.radii.card,
     };
     unsafe {
+        // Soft offset shadow lifting the floating sticky bar
+        let sh_a = (if tokens.dark { 0.28 } else { 0.12 }) * a;
+        if let Ok(sh_b) = surface.get_or_create_brush(D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: sh_a,
+        }) {
+            surface.d2d_ctx.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: rect.left,
+                        top: rect.top + 1.5,
+                        right: rect.right,
+                        bottom: rect.bottom + 3.0,
+                    },
+                    radiusX: tokens.radii.card,
+                    radiusY: tokens.radii.card,
+                },
+                &sh_b,
+            );
+        }
         if let Ok(bg) = surface.get_or_create_brush(color_with_alpha(tokens.surface_elevated, a)) {
             surface.d2d_ctx.FillRoundedRectangle(&rr, &bg);
         }
-        if let Ok(bd) = surface.get_or_create_brush(color_with_alpha(tokens.border, a)) {
-            surface.d2d_ctx.DrawRoundedRectangle(&rr, &bd, 1.0, None);
-        }
     }
+    draw_specular_rim(surface, rect, tokens.radii.card, tokens, a);
 
     let pad = tokens.space.md;
     let btn_h = (rect.bottom - rect.top - 14.0).clamp(28.0, tokens.metrics.button_height + 2.0);
     let btn_y = (rect.top + rect.bottom - btn_h) * 0.5;
-    let apply_w = 128.0_f32;
+    let apply_w = 132.0_f32;
     let discard_w = 96.0_f32;
     let gap = tokens.space.sm;
 
@@ -1641,7 +2096,11 @@ pub fn draw_apply_changes_bar(
             bottom: btn_y + btn_h,
         };
         let sr = D2D_RECT_F {
-            left: (dr.right + pad).min(rect.right - pad),
+            left: if act_t > 0.02 {
+                (dr.right + pad).min(rect.right - pad)
+            } else {
+                rect.left + pad
+            },
             top: rect.top,
             right: rect.right - pad,
             bottom: rect.bottom,
@@ -1663,24 +2122,39 @@ pub fn draw_apply_changes_bar(
         let sr = D2D_RECT_F {
             left: rect.left + pad,
             top: rect.top,
-            right: (dr.left - pad).max(rect.left + pad),
+            right: if act_t > 0.02 {
+                (dr.left - pad).max(rect.left + pad)
+            } else {
+                rect.right - pad
+            },
             bottom: rect.bottom,
         };
         (dr, ar, sr)
     };
 
     let tone = match state {
-        ApplyBarState::UpToDate => StatusTone::Neutral,
+        ApplyBarState::UpToDate => StatusTone::Success,
         ApplyBarState::Dirty { .. } => StatusTone::Accent,
         ApplyBarState::Applying => StatusTone::Accent,
         ApplyBarState::Applied => StatusTone::Success,
         ApplyBarState::Failed => StatusTone::Danger,
     };
-    let dot_r = 3.5;
+    let dot_r = 3.8;
     let cy = (status_r.top + status_r.bottom) * 0.5;
-    let dot_x = if rtl { status_r.right - 6.0 } else { status_r.left + 6.0 };
-    if let Ok(db) = surface.get_or_create_brush(color_with_alpha(tone.color(tokens), a)) {
-        unsafe {
+    let dot_x = if rtl { status_r.right - 7.0 } else { status_r.left + 7.0 };
+    let dot_col = tone.color(tokens);
+    unsafe {
+        if let Ok(glow_b) = surface.get_or_create_brush(color_with_alpha(dot_col, 0.24 * a)) {
+            surface.d2d_ctx.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: dot_x, y: cy },
+                    radiusX: dot_r + 2.6,
+                    radiusY: dot_r + 2.6,
+                },
+                &glow_b,
+            );
+        }
+        if let Ok(db) = surface.get_or_create_brush(color_with_alpha(dot_col, a)) {
             surface.d2d_ctx.FillEllipse(
                 &D2D1_ELLIPSE {
                     point: D2D_POINT_2F { x: dot_x, y: cy },
@@ -1692,44 +2166,66 @@ pub fn draw_apply_changes_bar(
         }
     }
     let text_sr = if rtl {
-        D2D_RECT_F { right: status_r.right - 16.0, ..status_r }
+        D2D_RECT_F { right: status_r.right - 18.0, ..status_r }
     } else {
-        D2D_RECT_F { left: status_r.left + 16.0, ..status_r }
+        D2D_RECT_F { left: status_r.left + 18.0, ..status_r }
     };
     draw_single_line(
         surface,
         labels.status,
         tokens.typography.secondary,
-        FontWeight::Medium,
+        if matches!(state, ApplyBarState::Dirty { .. } | ApplyBarState::Failed) {
+            FontWeight::SemiBold
+        } else {
+            FontWeight::Medium
+        },
         TextAlign::Leading,
         rtl,
         text_sr,
         color_with_alpha(tokens.text, a),
     );
 
-    let can_act = matches!(state, ApplyBarState::Dirty { .. } | ApplyBarState::Failed);
-    let eff_discard = if can_act { discard_state } else { ControlState::disabled() };
-    let eff_apply = if can_act { apply_state } else { ControlState::disabled() };
-    draw_button(
-        surface,
-        discard_r,
-        labels.discard,
-        ButtonVariant::Secondary,
-        eff_discard,
-        tokens,
-        a,
-        rtl,
-    );
-    draw_button(
-        surface,
-        apply_r,
-        labels.apply,
-        ButtonVariant::Primary,
-        eff_apply,
-        tokens,
-        a,
-        rtl,
-    );
+    if act_t > 0.02 {
+        let slide_y = (1.0 - act_t) * 4.5;
+        let anim_discard_r = D2D_RECT_F {
+            top: discard_r.top + slide_y,
+            bottom: discard_r.bottom + slide_y,
+            ..discard_r
+        };
+        let anim_apply_r = D2D_RECT_F {
+            top: apply_r.top + slide_y,
+            bottom: apply_r.bottom + slide_y,
+            ..apply_r
+        };
+        let can_act = matches!(state, ApplyBarState::Dirty { .. } | ApplyBarState::Failed);
+        let eff_discard = if can_act { discard_state } else { ControlState::disabled() };
+        let eff_apply = if can_act { apply_state } else { ControlState::disabled() };
+        let _layer = if act_t < 0.995 {
+            Some(surface.push_opacity_layer(act_t, rect))
+        } else {
+            None
+        };
+        draw_button(
+            surface,
+            anim_discard_r,
+            labels.discard,
+            ButtonVariant::Secondary,
+            eff_discard,
+            tokens,
+            a,
+            rtl,
+        );
+        draw_button(
+            surface,
+            anim_apply_r,
+            labels.apply,
+            ButtonVariant::Primary,
+            eff_apply,
+            tokens,
+            a,
+            rtl,
+        );
+    }
 
     ApplyBarRects {
         discard: discard_r,

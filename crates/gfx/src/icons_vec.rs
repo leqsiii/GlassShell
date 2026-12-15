@@ -2337,6 +2337,129 @@ pub fn draw_vec_gear(
 }
 
 /// Horizontal battery status glyph starting at left `x`, vertically centered at `cy`.
+/// Compact, scalable monochrome battery glyph optically centered at `(cx, cy)` inside a
+/// strict `size × size` DIP slot (used in navigation sidebars so it never overflows into labels).
+pub fn draw_vec_battery_glyph(
+    surface: &GfxSurface,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    color: D2D1_COLOR_F,
+) -> Result<()> {
+    unsafe {
+        let ctx = &surface.d2d_ctx;
+        let brush = surface.get_or_create_brush(color)?;
+        let st = round_stroke(surface);
+        let stroke = (size * 0.095).clamp(1.15, 1.8);
+        let nub_w = (size * 0.11).clamp(1.2, 2.0);
+        let nub_gap = (size * 0.07).clamp(0.8, 1.4);
+        let body_w = (size - nub_w - nub_gap).max(size * 0.72);
+        let body_h = (size * 0.56).max(6.5);
+        let total_w = body_w + nub_gap + nub_w;
+        let left = cx - total_w * 0.5;
+        let top = cy - body_h * 0.5;
+        ctx.DrawRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left,
+                    top,
+                    right: left + body_w,
+                    bottom: top + body_h,
+                },
+                radiusX: (size * 0.14).clamp(1.5, 2.6),
+                radiusY: (size * 0.14).clamp(1.5, 2.6),
+            },
+            &brush,
+            stroke,
+            Some(st),
+        );
+        // Terminal nub
+        let nub_h = (body_h * 0.42).max(2.6);
+        ctx.FillRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: left + body_w + nub_gap,
+                    top: cy - nub_h * 0.5,
+                    right: left + body_w + nub_gap + nub_w,
+                    bottom: cy + nub_h * 0.5,
+                },
+                radiusX: 0.75,
+                radiusY: 0.75,
+            },
+            &brush,
+        );
+        // Inner charge fill (~72%)
+        let pad = (stroke * 1.35).max(1.8);
+        let inner_w = ((body_w - pad * 2.0) * 0.72).max(1.5);
+        let inner_h = (body_h - pad * 2.0).max(2.0);
+        ctx.FillRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: left + pad,
+                    top: top + pad,
+                    right: left + pad + inner_w,
+                    bottom: top + pad + inner_h,
+                },
+                radiusX: 0.9,
+                radiusY: 0.9,
+            },
+            &brush,
+        );
+    }
+    Ok(())
+}
+
+/// Crisp monochrome Dock sidebar glyph optically centered at `(cx, cy)` inside `size × size`.
+pub fn draw_vec_dock_glyph(
+    surface: &GfxSurface,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    color: D2D1_COLOR_F,
+) -> Result<()> {
+    unsafe {
+        let ctx = &surface.d2d_ctx;
+        let brush = surface.get_or_create_brush(color)?;
+        let st = round_stroke(surface);
+        let stroke = (size * 0.095).clamp(1.15, 1.8);
+        let hw = size * 0.44;
+        let hh = size * 0.36;
+        ctx.DrawRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: cx - hw,
+                    top: cy - hh,
+                    right: cx + hw,
+                    bottom: cy + hh,
+                },
+                radiusX: size * 0.16,
+                radiusY: size * 0.16,
+            },
+            &brush,
+            stroke,
+            Some(st),
+        );
+        // Bottom dock shelf bar inside screen frame
+        let shelf_w = hw * 1.28;
+        let shelf_h = (size * 0.16).max(2.0);
+        let shelf_y = cy + hh - stroke - shelf_h - 0.8;
+        ctx.FillRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: cx - shelf_w * 0.5,
+                    top: shelf_y,
+                    right: cx + shelf_w * 0.5,
+                    bottom: shelf_y + shelf_h,
+                },
+                radiusX: shelf_h * 0.5,
+                radiusY: shelf_h * 0.5,
+            },
+            &brush,
+        );
+    }
+    Ok(())
+}
+
 pub fn draw_vec_battery_status(
     surface: &GfxSurface,
     x: f32,

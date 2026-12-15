@@ -32,13 +32,14 @@ use windows::Win32::Graphics::DirectComposition::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteInlineObject,
-    IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
-    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_MEDIUM,
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    IDWriteTextFormat, IDWriteTypography, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE,
+    DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL,
+    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
     DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT,
     DWRITE_READING_DIRECTION_RIGHT_TO_LEFT, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TRIMMING,
-    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_RANGE,
+    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
     DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dwm::DwmFlush;
@@ -51,7 +52,7 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::System::Threading::GetCurrentThreadId;
 
-const MAX_SHARED_FONT_CACHE: usize = 64;
+const MAX_SHARED_FONT_CACHE: usize = 96;
 const MAX_SHARED_PATH_CACHE: usize = 128;
 const MAX_SURFACE_BRUSH_CACHE: usize = 64;
 const MAX_SURFACE_GRADIENT_CACHE: usize = 32;
@@ -304,8 +305,10 @@ struct SharedGfxContext {
     round_stroke_style: ID2D1StrokeStyle,
     text_family: String,
     display_family: String,
+    mono_family: String,
+    tabular_typography: Option<IDWriteTypography>,
     tooltip_font: IDWriteTextFormat,
-    font_cache: RefCell<BoundedLru<(u16, u8, u8, bool), IDWriteTextFormat>>,
+    font_cache: RefCell<BoundedLru<(u16, u8, u8, bool, u8), IDWriteTextFormat>>,
     trimming_cache: RefCell<BoundedLru<usize, IDWriteInlineObject>>,
     path_cache: RefCell<BoundedLru<u64, ID2D1PathGeometry>>,
     is_warp: bool,
@@ -385,6 +388,16 @@ fn create_shared_gfx_context(hardware_acceleration: bool) -> Result<SharedGfxCon
                 "",
             ],
         );
+        let mono_family = resolve_font_family(
+            &dwrite_factory,
+            &["Cascadia Mono", "Consolas", "Courier New", ""],
+        );
+        let tabular_typography = dwrite_factory.CreateTypography().ok().inspect(|t| {
+            let _ = t.AddFontFeature(DWRITE_FONT_FEATURE {
+                nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+                parameter: 1,
+            });
+        });
 
         let tooltip_font = GfxSurface::make_font_with_family(
             &dwrite_factory,
@@ -407,6 +420,8 @@ fn create_shared_gfx_context(hardware_acceleration: bool) -> Result<SharedGfxCon
             round_stroke_style,
             text_family,
             display_family,
+            mono_family,
+            tabular_typography,
             tooltip_font,
             font_cache: RefCell::new(BoundedLru::new(MAX_SHARED_FONT_CACHE)),
             trimming_cache: RefCell::new(BoundedLru::new(MAX_SHARED_FONT_CACHE)),
@@ -1060,25 +1075,31 @@ impl GfxSurface {
 
     /// Returns a cached DirectWrite text format (LRU-evicted, 0 COM allocations on repeated frames),
     /// configured with single-line character ellipsis trimming and optional RTL direction.
-    fn get_or_create_cached_font(
+    fn get_or_create_cached_font_kind(
         &self,
         size: f32,
         weight: FontWeight,
         align: TextAlign,
         rtl: bool,
+        mono: bool,
     ) -> Result<IDWriteTextFormat> {
         let size_key = (size.max(6.0) * 10.0)
             .round()
             .clamp(60.0, u16::MAX as f32) as u16;
-        let key = (size_key, weight as u8, align as u8, rtl);
+        let kind: u8 = if mono { 1 } else { 0 };
+        let key = (size_key, weight as u8, align as u8, rtl, kind);
         if let Ok(mut cache) = self.shared.font_cache.try_borrow_mut() {
             if let Some(existing) = cache.get(&key) {
                 return Ok(existing.clone());
             }
         }
-        let family = match weight {
-            FontWeight::Bold => &self.shared.display_family,
-            _ => &self.shared.text_family,
+        let family = if mono {
+            &self.shared.mono_family
+        } else {
+            match weight {
+                FontWeight::Bold => &self.shared.display_family,
+                _ => &self.shared.text_family,
+            }
         };
         let fmt = Self::make_font_with_family(
             &self.dwrite_factory,
@@ -1101,11 +1122,84 @@ impl GfxSurface {
         align: TextAlign,
         rtl: bool,
     ) -> Result<IDWriteTextFormat> {
-        self.get_or_create_cached_font(size, weight, align, rtl)
+        self.get_or_create_cached_font_kind(size, weight, align, rtl, false)
+    }
+
+    /// Returns a cached monospace DirectWrite text format (`Cascadia Mono` -> `Consolas`)
+    /// from the shared LRU font cache (zero per-frame allocations).
+    pub fn create_mono_font(
+        &self,
+        size: f32,
+        weight: FontWeight,
+        align: TextAlign,
+        rtl: bool,
+    ) -> Result<IDWriteTextFormat> {
+        self.get_or_create_cached_font_kind(size, weight, align, rtl, true)
+    }
+
+    /// Draws a single line of text using OpenType tabular numerals (`tnum`) via the shared
+    /// cached `IDWriteTypography` so numeric readouts never jitter horizontally when scrubbed.
+    pub fn draw_tabular_line(
+        &self,
+        text: &str,
+        size: f32,
+        weight: FontWeight,
+        align: TextAlign,
+        rtl: bool,
+        rect: D2D_RECT_F,
+        color: D2D1_COLOR_F,
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        let Ok(font) = self.create_font_ex(size, weight, align, rtl) else {
+            return;
+        };
+        let Ok(brush) = self.get_or_create_brush(color) else {
+            return;
+        };
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let max_w = (rect.right - rect.left).max(1.0);
+        let max_h = (rect.bottom - rect.top).max(1.0);
+        unsafe {
+            if let Some(ref typo) = self.shared.tabular_typography {
+                if let Ok(layout) =
+                    self.dwrite_factory
+                        .CreateTextLayout(&wide, &font, max_w, max_h)
+                {
+                    let _ = layout.SetTypography(
+                        typo,
+                        DWRITE_TEXT_RANGE {
+                            startPosition: 0,
+                            length: wide.len() as u32,
+                        },
+                    );
+                    let base: ID2D1Brush = brush.into();
+                    self.d2d_ctx.DrawTextLayout(
+                        D2D_POINT_2F {
+                            x: rect.left,
+                            y: rect.top,
+                        },
+                        &layout,
+                        &base,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    );
+                    return;
+                }
+            }
+            self.d2d_ctx.DrawText(
+                &wide,
+                &font,
+                &rect,
+                &brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
     }
 
     pub fn create_font(&self, size: f32, bold: bool, centered: bool) -> Result<IDWriteTextFormat> {
-        self.get_or_create_cached_font(
+        self.get_or_create_cached_font_kind(
             size,
             if bold {
                 FontWeight::SemiBold
@@ -1118,11 +1212,12 @@ impl GfxSurface {
                 TextAlign::Leading
             },
             false,
+            false,
         )
     }
 
     pub fn create_bold_font(&self, size: f32, centered: bool) -> Result<IDWriteTextFormat> {
-        self.get_or_create_cached_font(
+        self.get_or_create_cached_font_kind(
             size,
             FontWeight::Bold,
             if centered {
@@ -1131,11 +1226,12 @@ impl GfxSurface {
                 TextAlign::Leading
             },
             false,
+            false,
         )
     }
 
     pub fn create_medium_font(&self, size: f32, centered: bool) -> Result<IDWriteTextFormat> {
-        self.get_or_create_cached_font(
+        self.get_or_create_cached_font_kind(
             size,
             FontWeight::Medium,
             if centered {
@@ -1143,6 +1239,7 @@ impl GfxSurface {
             } else {
                 TextAlign::Leading
             },
+            false,
             false,
         )
     }
@@ -1584,11 +1681,11 @@ pub(crate) mod tests {
         }
         assert_eq!(surf.gradient_cache_len(), MAX_SURFACE_GRADIENT_CACHE);
 
-        // Font cache: LRU bounded at 64 without clearing hot entries.
+        // Font cache: LRU bounded at MAX_SHARED_FONT_CACHE without clearing hot entries.
         let hot_font = surf
             .create_font_ex(13.0, FontWeight::Medium, TextAlign::Leading, true)
             .unwrap();
-        for i in 0..70 {
+        for i in 0..(MAX_SHARED_FONT_CACHE + 6) {
             let sz = 10.0 + i as f32 * 0.25;
             let _ = surf
                 .create_font_ex(sz, FontWeight::Regular, TextAlign::Leading, false)

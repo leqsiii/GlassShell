@@ -30,7 +30,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         tab: SettingsTab::General,
         title_key: "common.language",
         fallback_title: None,
-        desc_key: "tab.general_desc",
+        desc_key: "set.language_desc",
         keywords: "language locale lang localization мова язык 言語 語言 언어 عربي",
     },
     SearchEntry {

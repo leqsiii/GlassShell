@@ -30,17 +30,18 @@ use glass_core::meta::{APP_NAME, APP_VERSION, GITHUB_RELEASES_URL};
 use glass_core::paths;
 use glass_core::updater::{load_update_history, UpdateCheckResult};
 use glass_core::{
-    AppConfig, ConfigChangeSet, LogLevel, ModuleVisibility, TopBarModuleId, TopBarModulesConfig,
-    UiLang,
+    AppConfig, ConfigChangeSet, LogLevel, ModuleVisibility, Spring, SpringConfig, TopBarModuleId,
+    TopBarModulesConfig, UiLang,
 };
 use glass_gfx::{
-    color_with_alpha, dpi_from_wm_dpichanged, draw_apply_changes_bar, draw_button, draw_focus_ring,
-    draw_search_field, draw_vec_balance, draw_vec_battery_status, draw_vec_bolt,
-    draw_vec_control_center, draw_vec_desktop, draw_vec_display, draw_vec_gear, draw_vec_lock,
+    color_with_alpha, dpi_from_wm_dpichanged, draw_apply_changes_bar_animated, draw_button,
+    draw_floating_glass_pill, draw_focus_ring, draw_inset_row_divider, draw_search_field,
+    draw_specular_rim, draw_vec_balance, draw_vec_battery_glyph, draw_vec_bolt,
+    draw_vec_control_center, draw_vec_display, draw_vec_dock_glyph, draw_vec_gear, draw_vec_lock,
     draw_vec_mirror, draw_vec_mixer_sliders, draw_vec_refresh, draw_vec_sun, draw_vec_theme,
-    force_foreground_window, monitor_from_cursor, ActiveModalGuard, ApplyBarLabels, ApplyBarState,
-    ButtonVariant, ControlState, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow,
-    TextAlign,
+    force_foreground_window, monitor_from_cursor, wait_for_vblank_or_fallback, ActiveModalGuard,
+    ApplyBarLabels, ApplyBarState, ButtonVariant, ControlState, DesignTokens, FontWeight,
+    GfxSurface, GlassBackdropWindow, TextAlign,
 };
 use glass_win_shell::{
     check_for_updates_sync, detect_hardware_capabilities, detect_os_lang,
@@ -56,6 +57,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::time::Instant;
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
@@ -73,12 +75,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetWindowRect,
-    LoadCursorW, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW, SendMessageW,
-    SetWindowPos, ShowWindow, TranslateMessage, HMENU, HTCAPTION, HWND_TOPMOST, IDC_ARROW, IDYES,
-    MB_ICONWARNING, MB_YESNO, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOW, WM_APP,
-    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_WINDOWPOSCHANGED, WNDCLASSEXW,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOPMOST, WS_POPUP,
+    LoadCursorW, MessageBoxW, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SendMessageW, SetWindowPos, ShowWindow, TranslateMessage, HMENU, HTCAPTION, HWND_TOPMOST,
+    IDC_ARROW, IDYES, MB_ICONWARNING, MB_YESNO, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_SHOW, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
+    WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCLBUTTONDOWN, WM_QUIT, WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WM_APP_UPD_CHECK_DONE: u32 = WM_APP + 210;
@@ -175,14 +178,13 @@ fn draw_sidebar_tab_icon(
     cy: f32,
     size: f32,
     color: D2D1_COLOR_F,
-    dark: bool,
 ) {
     match tab {
         SettingsTab::General => {
             let _ = draw_vec_gear(surface, cx, cy, size, color);
         }
         SettingsTab::Dock => {
-            let _ = draw_vec_desktop(surface, cx, cy, size, size * 0.78, dark);
+            let _ = draw_vec_dock_glyph(surface, cx, cy, size, color);
         }
         SettingsTab::Previews => {
             let _ = draw_vec_mirror(surface, cx, cy, size, color);
@@ -200,7 +202,7 @@ fn draw_sidebar_tab_icon(
             let _ = draw_vec_balance(surface, cx, cy, size, color);
         }
         SettingsTab::Battery => {
-            let _ = draw_vec_battery_status(surface, cx - size * 0.55, cy, 85, false, false, color);
+            let _ = draw_vec_battery_glyph(surface, cx, cy, size, color);
         }
         SettingsTab::PowerTools => {
             let _ = draw_vec_mixer_sliders(surface, cx, cy, size, color);
@@ -545,7 +547,7 @@ impl SettingsState {
             let Ok(bg_b) = self.surface.get_or_create_brush(tokens.bg_primary) else {
                 return None;
             };
-            let Ok(side_b) = self.surface.get_or_create_brush(tokens.bg_secondary) else {
+            let Ok(side_b) = self.surface.get_or_create_brush(tokens.sidebar_backdrop) else {
                 return None;
             };
             let Ok(border_b) = self.surface.get_or_create_brush(tokens.border) else {
@@ -554,16 +556,7 @@ impl SettingsState {
             let Ok(div_b) = self.surface.get_or_create_brush(tokens.divider) else {
                 return None;
             };
-            let Ok(accent_b) = self.surface.get_or_create_brush(tokens.accent) else {
-                return None;
-            };
-            let Ok(accent_soft_b) = self.surface.get_or_create_brush(tokens.accent_soft) else {
-                return None;
-            };
             let Ok(hover_b) = self.surface.get_or_create_brush(tokens.surface_hover) else {
-                return None;
-            };
-            let Ok(danger_b) = self.surface.get_or_create_brush(tokens.danger) else {
                 return None;
             };
 
@@ -579,7 +572,7 @@ impl SettingsState {
             };
             ctx.FillRoundedRectangle(&outer, &bg_b);
 
-            // Sidebar panel + clipped rounded side
+            // Denser translucent sidebar panel flush with the vertical separator (no inner corner notch)
             ctx.FillRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
@@ -593,6 +586,22 @@ impl SettingsState {
                 },
                 &side_b,
             );
+            let seam_r = if rtl {
+                D2D_RECT_F {
+                    left: sep_x,
+                    top: 2.0,
+                    right: (sep_x + tokens.radii.window).min(side_x1),
+                    bottom: self.h - 2.0,
+                }
+            } else {
+                D2D_RECT_F {
+                    left: (sep_x - tokens.radii.window).max(side_x0),
+                    top: 2.0,
+                    right: sep_x,
+                    bottom: self.h - 2.0,
+                }
+            };
+            ctx.FillRectangle(&seam_r, &side_b);
             ctx.DrawLine(
                 D2D_POINT_2F { x: sep_x, y: 2.0 },
                 D2D_POINT_2F { x: sep_x, y: self.h - 2.0 },
@@ -601,15 +610,16 @@ impl SettingsState {
                 None,
             );
             ctx.DrawRoundedRectangle(&outer, &border_b, 1.0, None);
+            draw_specular_rim(&self.surface, outer.rect, tokens.radii.window, &tokens, 0.72);
 
-            // Top bar of sidebar: close dot + app identity + version pill
+            // Sidebar header: macOS close dot (soft × on hover only) + brand + aligned version badge
             let close_cx = if rtl { side_x1 - 20.0 } else { side_x0 + 20.0 };
-            let close_cy = 22.0;
+            let close_cy = 23.0;
             let close_r = D2D_RECT_F {
-                left: close_cx - 8.0,
-                top: close_cy - 8.0,
-                right: close_cx + 8.0,
-                bottom: close_cy + 8.0,
+                left: close_cx - 8.5,
+                top: close_cy - 8.5,
+                right: close_cx + 8.5,
+                bottom: close_cy + 8.5,
             };
             let close_hov = self
                 .hover_pos
@@ -620,24 +630,42 @@ impl SettingsState {
                         && hy <= close_r.bottom
                 })
                 .unwrap_or(false);
-            ctx.FillEllipse(
-                &D2D1_ELLIPSE {
-                    point: D2D_POINT_2F { x: close_cx, y: close_cy },
-                    radiusX: 6.5,
-                    radiusY: 6.5,
-                },
-                &danger_b,
-            );
+            let dot_fill = if close_hov {
+                D2D1_COLOR_F { r: 0.99, g: 0.39, b: 0.36, a: 1.0 }
+            } else {
+                D2D1_COLOR_F { r: 0.95, g: 0.35, b: 0.32, a: 0.96 }
+            };
+            let dot_ellipse = D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: close_cx, y: close_cy },
+                radiusX: 6.2,
+                radiusY: 6.2,
+            };
+            if let Ok(dot_b) = self.surface.get_or_create_brush(dot_fill) {
+                ctx.FillEllipse(&dot_ellipse, &dot_b);
+            }
+            if let Ok(rim_b) = self.surface.get_or_create_brush(D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: if tokens.dark { 0.24 } else { 0.14 },
+            }) {
+                ctx.DrawEllipse(&dot_ellipse, &rim_b, 0.65, None);
+            }
             if close_hov {
                 draw_line(
                     &self.surface,
                     "×",
                     10.5,
-                    FontWeight::Bold,
+                    FontWeight::SemiBold,
                     TextAlign::Center,
                     false,
-                    close_r,
-                    D2D1_COLOR_F { r: 0.25, g: 0.04, b: 0.04, a: 0.9 },
+                    D2D_RECT_F {
+                        left: close_r.left,
+                        top: close_r.top - 0.5,
+                        right: close_r.right,
+                        bottom: close_r.bottom - 0.5,
+                    },
+                    D2D1_COLOR_F { r: 0.24, g: 0.03, b: 0.03, a: 0.88 },
                 );
             }
             self.controls.push(HitControl {
@@ -646,24 +674,64 @@ impl SettingsState {
                 focusable: false,
             });
 
-            let title_r = if rtl {
+            let ver_text = format!("v{APP_VERSION}");
+            let ver_w = 48.0_f32;
+            let ver_h = 19.0_f32;
+            let ver_r = if rtl {
                 D2D_RECT_F {
-                    left: side_x0 + 14.0,
-                    top: 12.0,
-                    right: close_r.left - 8.0,
-                    bottom: 34.0,
+                    left: side_x0 + 12.0,
+                    top: close_cy - ver_h * 0.5,
+                    right: side_x0 + 12.0 + ver_w,
+                    bottom: close_cy + ver_h * 0.5,
                 }
             } else {
                 D2D_RECT_F {
-                    left: close_r.right + 10.0,
-                    top: 12.0,
-                    right: side_x1 - 14.0,
-                    bottom: 34.0,
+                    left: side_x1 - 12.0 - ver_w,
+                    top: close_cy - ver_h * 0.5,
+                    right: side_x1 - 12.0,
+                    bottom: close_cy + ver_h * 0.5,
+                }
+            };
+            let ver_rr = D2D1_ROUNDED_RECT {
+                rect: ver_r,
+                radiusX: ver_h * 0.5,
+                radiusY: ver_h * 0.5,
+            };
+            if let Ok(vb) = self.surface.get_or_create_brush(tokens.pill_glass_bg) {
+                ctx.FillRoundedRectangle(&ver_rr, &vb);
+            }
+            if let Ok(vbb) = self.surface.get_or_create_brush(tokens.pill_glass_border) {
+                ctx.DrawRoundedRectangle(&ver_rr, &vbb, 0.8, None);
+            }
+            draw_line(
+                &self.surface,
+                &ver_text,
+                tokens.typography.badge,
+                FontWeight::SemiBold,
+                TextAlign::Center,
+                false,
+                ver_r,
+                tokens.text_secondary,
+            );
+
+            let title_r = if rtl {
+                D2D_RECT_F {
+                    left: ver_r.right + 6.0,
+                    top: close_cy - 11.0,
+                    right: close_r.left - 8.0,
+                    bottom: close_cy + 11.0,
+                }
+            } else {
+                D2D_RECT_F {
+                    left: close_r.right + 9.0,
+                    top: close_cy - 11.0,
+                    right: ver_r.left - 6.0,
+                    bottom: close_cy + 11.0,
                 }
             };
             draw_line(
                 &self.surface,
-                &format!("{APP_NAME}  v{APP_VERSION}"),
+                APP_NAME,
                 tokens.typography.section_heading,
                 FontWeight::Bold,
                 TextAlign::Leading,
@@ -731,7 +799,7 @@ impl SettingsState {
                 None,
             );
 
-            // Scrollable grouped sidebar categories
+            // Scrollable grouped sidebar categories with spring-animated floating glass active pill
             let side_clip = D2D_RECT_F {
                 left: side_x0 + 2.0,
                 top: side_list_top,
@@ -740,12 +808,61 @@ impl SettingsState {
             };
             ctx.PushAxisAlignedClip(&side_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
-            let mut sy = side_list_top - self.sidebar_scroll_y + 2.0;
+            let row_h = (31.0 * tokens.density_scale).clamp(28.0, 36.0);
+            let searching = !self.search_query.trim().is_empty();
+            let motion = self.motion_tokens();
+
+            // Precompute target content-space Y for the active tab so the floating glass pill
+            // glides smoothly behind the icons and labels.
+            let mut active_rel_y = 0.0_f32;
+            {
+                let mut rel_y = 0.0_f32;
+                for (g_idx, &group) in SidebarGroup::ALL.iter().enumerate() {
+                    if g_idx > 0 {
+                        rel_y += 7.0;
+                    }
+                    rel_y += 20.0;
+                    for &tab in group.tabs() {
+                        if tab == self.tab {
+                            active_rel_y = rel_y;
+                        }
+                        rel_y += row_h + 2.0;
+                    }
+                }
+            }
+            if !self.sidebar_pill_initialized || !motion.enabled {
+                self.sidebar_pill_y.snap(active_rel_y);
+                self.sidebar_pill_initialized = true;
+            } else {
+                self.sidebar_pill_y.set_target(active_rel_y);
+            }
+
+            let side_origin_y = side_list_top - self.sidebar_scroll_y + 2.0;
+            if !searching {
+                let pill_top = side_origin_y + self.sidebar_pill_y.value;
+                let pill_r = D2D_RECT_F {
+                    left: side_x0 + 10.0,
+                    top: pill_top,
+                    right: side_x1 - 10.0,
+                    bottom: pill_top + row_h,
+                };
+                if pill_r.bottom >= side_list_top - 4.0 && pill_r.top <= side_list_bottom + 4.0 {
+                    draw_floating_glass_pill(
+                        &self.surface,
+                        pill_r,
+                        tokens.radii.control,
+                        &tokens,
+                        true,
+                        1.0,
+                    );
+                }
+            }
+
+            let mut sy = side_origin_y;
             let side_start_y = sy;
-            let row_h = (30.0 * tokens.density_scale).clamp(27.0, 35.0);
             for (g_idx, &group) in SidebarGroup::ALL.iter().enumerate() {
                 if g_idx > 0 {
-                    sy += 6.0;
+                    sy += 7.0;
                 }
                 let hdr_r = D2D_RECT_F {
                     left: side_x0 + 16.0,
@@ -775,7 +892,7 @@ impl SettingsState {
                         bottom: sy + row_h,
                     };
                     if r.bottom >= side_list_top && r.top <= side_list_bottom {
-                        let active = self.tab == tab && self.search_query.trim().is_empty();
+                        let active = self.tab == tab && !searching;
                         let hov = !active
                             && self
                                 .hover_pos
@@ -786,34 +903,18 @@ impl SettingsState {
                                         && hy <= r.bottom.min(side_list_bottom)
                                 })
                                 .unwrap_or(false);
-                        let rr = D2D1_ROUNDED_RECT {
-                            rect: r,
-                            radiusX: tokens.radii.control,
-                            radiusY: tokens.radii.control,
-                        };
-                        if active {
-                            ctx.FillRoundedRectangle(&rr, &accent_soft_b);
-                            let bar_x0 = if rtl { r.right - 5.5 } else { r.left + 2.5 };
-                            let bar_r = D2D_RECT_F {
-                                left: bar_x0,
-                                top: r.top + 6.0,
-                                right: bar_x0 + 3.0,
-                                bottom: r.bottom - 6.0,
+                        if hov {
+                            let rr = D2D1_ROUNDED_RECT {
+                                rect: r,
+                                radiusX: tokens.radii.control,
+                                radiusY: tokens.radii.control,
                             };
-                            ctx.FillRoundedRectangle(
-                                &D2D1_ROUNDED_RECT {
-                                    rect: bar_r,
-                                    radiusX: 1.5,
-                                    radiusY: 1.5,
-                                },
-                                &accent_b,
-                            );
-                        } else if hov {
                             ctx.FillRoundedRectangle(&rr, &hover_b);
                         }
 
+                        // Strict 20x20 DIP optical icon slot centered horizontally at +20 DIP
                         let icon_col = if active { tokens.accent } else { tokens.text_secondary };
-                        let icon_cx = if rtl { r.right - 19.0 } else { r.left + 19.0 };
+                        let icon_cx = if rtl { r.right - 20.0 } else { r.left + 20.0 };
                         let icon_cy = (r.top + r.bottom) * 0.5;
                         draw_sidebar_tab_icon(
                             &self.surface,
@@ -822,19 +923,18 @@ impl SettingsState {
                             icon_cy,
                             13.5,
                             icon_col,
-                            tokens.dark,
                         );
 
                         let lbl_r = if rtl {
                             D2D_RECT_F {
                                 left: r.left + 8.0,
                                 top: r.top,
-                                right: r.right - 34.0,
+                                right: r.right - 38.0,
                                 bottom: r.bottom,
                             }
                         } else {
                             D2D_RECT_F {
-                                left: r.left + 34.0,
+                                left: r.left + 38.0,
                                 top: r.top,
                                 right: r.right - 8.0,
                                 bottom: r.bottom,
@@ -879,7 +979,6 @@ impl SettingsState {
             self.sidebar_scroll_y = self.sidebar_scroll_y.clamp(0.0, self.sidebar_max_scroll);
 
             // Right content header: page title + short description
-            let searching = !self.search_query.trim().is_empty();
             let page_title = if searching {
                 lang.t("settings.search_results")
             } else {
@@ -928,13 +1027,15 @@ impl SettingsState {
                 None,
             );
 
-            // Scrollable right content viewport
-            let view_bottom = self.h - CONTENT_BOTTOM_PAD;
+            // Scrollable right content viewport (extends softly under sticky footer fade)
+            let clip_left = if rtl { 4.0 } else { SIDE_W + 4.0 };
+            let clip_right = if rtl { side_x0 - 4.0 } else { self.w - 4.0 };
+            let footer_top = self.h - FOOTER_H;
             let clip_rect = D2D_RECT_F {
-                left: if rtl { 4.0 } else { SIDE_W + 4.0 },
+                left: clip_left,
                 top: CONTENT_TOP,
-                right: if rtl { side_x0 - 4.0 } else { self.w - 4.0 },
-                bottom: view_bottom,
+                right: clip_right,
+                bottom: (footer_top + 14.0).min(self.h - 4.0),
             };
             ctx.PushAxisAlignedClip(&clip_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
@@ -961,6 +1062,52 @@ impl SettingsState {
             self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll);
 
             ctx.PopAxisAlignedClip();
+
+            // Soft top scroll dissolve when scrolled down
+            if self.scroll_y > 1.0 {
+                let top_fade = D2D_RECT_F {
+                    left: clip_left,
+                    top: CONTENT_TOP,
+                    right: clip_right,
+                    bottom: CONTENT_TOP + 16.0,
+                };
+                if let Ok(fg) = self.surface.get_or_create_vertical_gradient(
+                    color_with_alpha(tokens.bg_primary, 0.92),
+                    color_with_alpha(tokens.bg_primary, 0.0),
+                    top_fade.top,
+                    top_fade.bottom,
+                ) {
+                    ctx.FillRectangle(&top_fade, &fg);
+                }
+            }
+
+            // Soft bottom fade gradient so settings melt smoothly underneath the sticky footer
+            let bot_fade_top = (footer_top - 26.0).max(CONTENT_TOP);
+            let bot_fade_mid = footer_top + 10.0;
+            let bot_fade = D2D_RECT_F {
+                left: clip_left,
+                top: bot_fade_top,
+                right: clip_right,
+                bottom: bot_fade_mid,
+            };
+            if let Ok(bfg) = self.surface.get_or_create_vertical_gradient(
+                color_with_alpha(tokens.bg_primary, 0.0),
+                color_with_alpha(tokens.bg_primary, 0.96),
+                bot_fade.top,
+                bot_fade.bottom,
+            ) {
+                ctx.FillRectangle(&bot_fade, &bfg);
+            }
+            if bot_fade_mid < self.h - 4.0 {
+                let footer_back = D2D_RECT_F {
+                    left: clip_left,
+                    top: bot_fade_mid,
+                    right: clip_right,
+                    bottom: self.h - 4.0,
+                };
+                ctx.FillRectangle(&footer_back, &bg_b);
+            }
+
             self.controls.extend(controls);
             self.sliders.extend(sliders);
             self.module_row_rects = module_row_rects;
@@ -1012,7 +1159,6 @@ impl SettingsState {
             // Sticky bottom ApplyChangesBar + Review drawer + Unsaved Close modal
             let snap_footer = self.current_snapshot();
             let draft_diff = self.draft_mgr.compute_change_set(&snap_footer);
-            let footer_top = self.h - FOOTER_H;
             let bar_r = D2D_RECT_F {
                 left: cx0,
                 top: footer_top + 6.0,
@@ -1053,20 +1199,63 @@ impl SettingsState {
                     .unwrap_or_else(|| lang.t("set.apply_failed").to_string()),
             };
 
-            let discard_r_est = if rtl {
-                bar_r.left + tokens.space.md + 128.0 + tokens.space.sm
-            } else {
-                bar_r.right - tokens.space.md - 128.0 - tokens.space.sm - 96.0
-            };
-            let _ = discard_r_est;
-
             let can_act = matches!(
                 self.draft_mgr.apply_state,
                 ApplyBarState::Dirty { .. } | ApplyBarState::Failed
             );
+            let show_actions = can_act || self.draft_mgr.apply_state == ApplyBarState::Applying;
+            let action_target = if show_actions { 1.0 } else { 0.0 };
+            if !motion.enabled {
+                self.footer_actions_spring.snap(action_target);
+            } else {
+                self.footer_actions_spring.set_target(action_target);
+            }
+
+            // Compute exact Discard / Apply rects for pixel-accurate hover states
+            let f_pad = tokens.space.md;
+            let f_btn_h = (bar_r.bottom - bar_r.top - 14.0).clamp(28.0, tokens.metrics.button_height + 2.0);
+            let f_btn_y = (bar_r.top + bar_r.bottom - f_btn_h) * 0.5;
+            let f_apply_w = 132.0_f32;
+            let f_discard_w = 96.0_f32;
+            let f_gap = tokens.space.sm;
+            let (est_discard, est_apply) = if rtl {
+                let ar = D2D_RECT_F {
+                    left: bar_r.left + f_pad,
+                    top: f_btn_y,
+                    right: bar_r.left + f_pad + f_apply_w,
+                    bottom: f_btn_y + f_btn_h,
+                };
+                let dr = D2D_RECT_F {
+                    left: ar.right + f_gap,
+                    top: f_btn_y,
+                    right: ar.right + f_gap + f_discard_w,
+                    bottom: f_btn_y + f_btn_h,
+                };
+                (dr, ar)
+            } else {
+                let ar = D2D_RECT_F {
+                    left: (bar_r.right - f_pad - f_apply_w).max(bar_r.left + f_pad),
+                    top: f_btn_y,
+                    right: bar_r.right - f_pad,
+                    bottom: f_btn_y + f_btn_h,
+                };
+                let dr = D2D_RECT_F {
+                    left: (ar.left - f_gap - f_discard_w).max(bar_r.left + f_pad),
+                    top: f_btn_y,
+                    right: (ar.left - f_gap).max(bar_r.left + f_pad),
+                    bottom: f_btn_y + f_btn_h,
+                };
+                (dr, ar)
+            };
+            let pt_in = |r: D2D_RECT_F| {
+                self.hover_pos
+                    .map(|(hx, hy)| hx >= r.left && hx <= r.right && hy >= r.top && hy <= r.bottom)
+                    .unwrap_or(false)
+            };
+
             let discard_ctrl_idx = self.controls.len();
             let apply_ctrl_idx = discard_ctrl_idx + 1;
-            let bar_rects = draw_apply_changes_bar(
+            let bar_rects = draw_apply_changes_bar_animated(
                 &self.surface,
                 bar_r,
                 self.draft_mgr.apply_state,
@@ -1076,51 +1265,36 @@ impl SettingsState {
                     apply: lang.t("set.apply_changes"),
                 },
                 ControlState {
-                    hovered: can_act
-                        && self
-                            .hover_pos
-                            .map(|(hx, hy)| {
-                                hx >= (if rtl { bar_r.left + 148.0 } else { bar_r.right - 256.0 })
-                                    && hx <= (if rtl { bar_r.left + 260.0 } else { bar_r.right - 140.0 })
-                                    && hy >= bar_r.top
-                                    && hy <= bar_r.bottom
-                            })
-                            .unwrap_or(false),
+                    hovered: can_act && pt_in(est_discard),
                     focused: can_act
                         && matches!(focused_target, Some(FocusTarget::Control(fi)) if fi == discard_ctrl_idx),
                     disabled: !can_act,
                     ..ControlState::normal()
                 },
                 ControlState {
-                    hovered: can_act
-                        && self
-                            .hover_pos
-                            .map(|(hx, hy)| {
-                                hx >= (if rtl { bar_r.left } else { bar_r.right - 150.0 })
-                                    && hx <= (if rtl { bar_r.left + 150.0 } else { bar_r.right })
-                                    && hy >= bar_r.top
-                                    && hy <= bar_r.bottom
-                            })
-                            .unwrap_or(false),
+                    hovered: can_act && pt_in(est_apply),
                     focused: can_act
                         && matches!(focused_target, Some(FocusTarget::Control(fi)) if fi == apply_ctrl_idx),
                     disabled: !can_act,
                     ..ControlState::normal()
                 },
+                self.footer_actions_spring.value,
                 &tokens,
                 1.0,
                 rtl,
             );
-            self.controls.push(HitControl {
-                rect: bar_rects.discard,
-                action: ControlAction::DiscardChanges,
-                focusable: can_act,
-            });
-            self.controls.push(HitControl {
-                rect: bar_rects.apply,
-                action: ControlAction::ApplyChanges,
-                focusable: can_act,
-            });
+            if can_act {
+                self.controls.push(HitControl {
+                    rect: bar_rects.discard,
+                    action: ControlAction::DiscardChanges,
+                    focusable: true,
+                });
+                self.controls.push(HitControl {
+                    rect: bar_rects.apply,
+                    action: ControlAction::ApplyChanges,
+                    focusable: true,
+                });
+            }
 
             if can_act {
                 let review_hit = if rtl {
@@ -1172,7 +1346,7 @@ impl SettingsState {
                 if let Ok(pop_b) = self.surface.get_or_create_brush(tokens.popover_bg) {
                     ctx.FillRoundedRectangle(&dr_rr, &pop_b);
                 }
-                ctx.DrawRoundedRectangle(&dr_rr, &border_b, 1.0, None);
+                draw_specular_rim(&self.surface, drawer_r, tokens.radii.card, &tokens, 1.0);
 
                 let close_dr_r = if rtl {
                     D2D_RECT_F {
@@ -1251,7 +1425,7 @@ impl SettingsState {
                 );
 
                 let mut ry = drawer_r.top + 44.0;
-                for item in items.iter().take(5) {
+                for (row_idx, item) in items.iter().take(5).enumerate() {
                     let row_r = D2D_RECT_F {
                         left: drawer_r.left + 10.0,
                         top: ry,
@@ -1260,6 +1434,16 @@ impl SettingsState {
                     };
                     if row_r.bottom > drawer_r.bottom - 4.0 {
                         break;
+                    }
+                    if row_idx > 0 {
+                        draw_inset_row_divider(
+                            &self.surface,
+                            drawer_r.left + 18.0,
+                            drawer_r.right - 18.0,
+                            ry - 1.0,
+                            &tokens,
+                            1.0,
+                        );
                     }
                     let row_hov = self
                         .hover_pos
@@ -1353,7 +1537,7 @@ impl SettingsState {
                 if let Ok(pop_b) = self.surface.get_or_create_brush(tokens.popover_bg) {
                     ctx.FillRoundedRectangle(&card_rr, &pop_b);
                 }
-                ctx.DrawRoundedRectangle(&card_rr, &border_b, 1.2, None);
+                draw_specular_rim(&self.surface, card_r, tokens.radii.card, &tokens, 1.0);
 
                 draw_line(
                     &self.surface,
@@ -1493,6 +1677,7 @@ impl SettingsState {
                 self.pending_scroll_to_setting = None;
                 self.lang_dropdown_open = false;
                 self.focus_idx = None;
+                self.reset_tab_control_springs();
                 if t == SettingsTab::Battery {
                     self.refresh_battery_preserve_draft();
                 } else if t == SettingsTab::FootprintCleanup {
@@ -1514,6 +1699,7 @@ impl SettingsState {
                 self.pending_scroll_to_setting = Some(setting_id);
                 self.lang_dropdown_open = false;
                 self.focus_idx = None;
+                self.reset_tab_control_springs();
                 if t == SettingsTab::Battery {
                     self.refresh_battery_preserve_draft();
                 } else if t == SettingsTab::FootprintCleanup {
@@ -2447,10 +2633,12 @@ unsafe fn settings_wnd_proc_inner(
                             st.module_row_rects
                                 .iter()
                                 .find(|(_, r)| {
-                                    xd >= r.left
-                                        && xd < r.right - 250.0
-                                        && yd >= r.top
-                                        && yd <= r.bottom
+                                    let x_ok = if rtl {
+                                        xd > r.left + 250.0 && xd <= r.right
+                                    } else {
+                                        xd >= r.left && xd < r.right - 250.0
+                                    };
+                                    x_ok && yd >= r.top && yd <= r.bottom
                                 })
                                 .map(|(idx, _)| *idx)
                         } else {
@@ -3313,6 +3501,12 @@ where
             backdrop,
             surface,
             font_cache: RefCell::new((0, HashMap::new())),
+            sidebar_pill_y: Spring::new(0.0, SpringConfig::MACOS_SLIDE),
+            sidebar_pill_initialized: false,
+            footer_actions_spring: Spring::new(0.0, SpringConfig::NORMALIZED_SNAPPY),
+            seg_springs: RefCell::new(HashMap::new()),
+            toggle_springs: RefCell::new(HashMap::new()),
+            last_anim_tick: None,
             config: initial.clone(),
             autostart_enabled,
             battery,
@@ -3367,26 +3561,68 @@ where
         force_foreground_window(hwnd);
 
         let mut msg = MSG::default();
-        loop {
-            let closed = SET_ST.with(|c| {
+        'modal: loop {
+            let (closed, animating) = SET_ST.with(|c| {
                 c.try_borrow()
                     .ok()
-                    .and_then(|g| g.as_ref().map(|s| s.closed))
-                    .unwrap_or(true)
+                    .and_then(|g| g.as_ref().map(|s| (s.closed, s.has_active_animations())))
+                    .unwrap_or((true, false))
             });
             if closed {
                 break;
             }
-            let ret = GetMessageW(&mut msg, HWND::default(), 0, 0);
-            if ret.0 == 0 {
-                PostQuitMessage(msg.wParam.0 as i32);
-                break;
+            if animating {
+                while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
+                    if msg.message == WM_QUIT {
+                        PostQuitMessage(msg.wParam.0 as i32);
+                        break 'modal;
+                    }
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                let still_open = SET_ST.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            if st.closed {
+                                return false;
+                            }
+                            let now = Instant::now();
+                            let dt = st
+                                .last_anim_tick
+                                .map(|prev| now.duration_since(prev).as_secs_f32())
+                                .unwrap_or(1.0 / 60.0)
+                                .clamp(0.0005, 0.05);
+                            st.last_anim_tick = Some(now);
+                            st.step_animations(dt);
+                            st.render();
+                            return true;
+                        }
+                    }
+                    false
+                });
+                if !still_open {
+                    break;
+                }
+                wait_for_vblank_or_fallback();
+            } else {
+                SET_ST.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            st.last_anim_tick = None;
+                        }
+                    }
+                });
+                let ret = GetMessageW(&mut msg, HWND::default(), 0, 0);
+                if ret.0 == 0 {
+                    PostQuitMessage(msg.wParam.0 as i32);
+                    break;
+                }
+                if ret.0 < 0 {
+                    break;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
             }
-            if ret.0 < 0 {
-                break;
-            }
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
         }
 
         let outcome = SET_ST.with(|c| {
@@ -3504,6 +3740,12 @@ mod tests {
             backdrop: None,
             surface: surf,
             font_cache: RefCell::new((0, HashMap::new())),
+            sidebar_pill_y: Spring::new(0.0, SpringConfig::MACOS_SLIDE),
+            sidebar_pill_initialized: false,
+            footer_actions_spring: Spring::new(0.0, SpringConfig::NORMALIZED_SNAPPY),
+            seg_springs: RefCell::new(HashMap::new()),
+            toggle_springs: RefCell::new(HashMap::new()),
+            last_anim_tick: None,
             config: AppConfig::default(),
             autostart_enabled: false,
             battery: bat_init,
@@ -3524,7 +3766,34 @@ mod tests {
                 app_version: APP_VERSION.into(),
                 storage_mode: "Portable".into(),
                 updated_unix_secs: 0,
-                entries: Vec::new(),
+                entries: vec![
+                    glass_core::footprint::FootprintEntry {
+                        name: "Configuration".into(),
+                        location: "%GLASSSHELL_DIR%\\Data\\config.toml".into(),
+                        kind: glass_core::footprint::FootprintKind::ConfigFile,
+                        purpose: "Portable shell configuration".into(),
+                        required: true,
+                        optional: false,
+                        user_enabled: true,
+                        removable: false,
+                        ownership: glass_core::footprint::OwnershipStatus::ConfirmedOwned,
+                        size_bytes: 4096,
+                        exists: true,
+                    },
+                    glass_core::footprint::FootprintEntry {
+                        name: "Autostart".into(),
+                        location: "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\\GlassShell".into(),
+                        kind: glass_core::footprint::FootprintKind::RegistryValue,
+                        purpose: "Optional login integration".into(),
+                        required: false,
+                        optional: true,
+                        user_enabled: false,
+                        removable: true,
+                        ownership: glass_core::footprint::OwnershipStatus::DetectedLegacy,
+                        size_bytes: 0,
+                        exists: false,
+                    },
+                ],
             },
             local_backups: Vec::new(),
             update_history: Vec::new(),
@@ -3626,6 +3895,37 @@ mod tests {
                 st.render();
             }
         }
+
+        // Verify sidebar, segmented, toggle, and footer springs converge to idle (0% CPU)
+        st.config.animations.enabled = true;
+        st.config.animations.reduced_motion = false;
+        st.tab = SettingsTab::General;
+        st.render();
+        st.tab = SettingsTab::Appearance;
+        st.render();
+        let _ = st.sync_seg_spring("app.theme_mode", 0);
+        let _ = st.sync_seg_spring("app.theme_mode", 2);
+        let _ = st.sync_toggle_spring("app.blur", false);
+        let _ = st.sync_toggle_spring("app.blur", true);
+        st.draft_mgr.apply_state = ApplyBarState::Dirty { count: 1 };
+        st.render();
+        assert!(st.has_active_animations());
+        for _ in 0..180 {
+            if !st.step_animations(1.0 / 60.0) {
+                break;
+            }
+        }
+        assert!(
+            !st.has_active_animations(),
+            "settings springs must settle cleanly to preserve 0% idle CPU"
+        );
+        assert!(st.surface.brush_cache_len() <= 64);
+
+        // Verify Reduced Motion snaps immediately in 0 frames
+        st.config.animations.reduced_motion = true;
+        st.tab = SettingsTab::UpdatesAbout;
+        st.render();
+        assert!(!st.has_active_animations());
 
         drop(st);
         glass_gfx::shutdown_shared_gfx();

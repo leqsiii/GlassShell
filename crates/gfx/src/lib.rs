@@ -15,12 +15,13 @@ pub use backdrop::{
     is_windows_11_or_newer, paint_transparent_backdrop, BackdropStyle, GlassBackdropWindow,
 };
 pub use components::{
-    draw_apply_changes_bar, draw_button, draw_device_list_item, draw_dropdown, draw_empty_state,
-    draw_focus_ring, draw_icon_button, draw_loading_state, draw_progress_indicator,
-    draw_search_field, draw_section_header, draw_segmented_control, draw_settings_card,
-    draw_settings_row, draw_settings_section, draw_slider, draw_status_indicator, draw_toast_pill,
-    draw_toggle, draw_tooltip_bubble, ApplyBarLabels, ApplyBarRects, ApplyBarState,
-    ButtonVariant, ControlState, StatusTone,
+    draw_apply_changes_bar, draw_apply_changes_bar_animated, draw_button, draw_device_list_item,
+    draw_dropdown, draw_empty_state, draw_floating_glass_pill, draw_focus_ring, draw_icon_button,
+    draw_inset_group, draw_inset_row_divider, draw_loading_state, draw_mini_badge,
+    draw_progress_indicator, draw_search_field, draw_section_header, draw_segmented_control,
+    draw_segmented_control_animated, draw_settings_card, draw_settings_row, draw_settings_section,
+    draw_slider, draw_status_indicator, draw_toast_pill, draw_toggle, draw_tooltip_bubble,
+    ApplyBarLabels, ApplyBarRects, ApplyBarState, ButtonVariant, ControlState, StatusTone,
 };
 pub use composition_blur::{shutdown_composition_blur, RoundedBlurBackdrop};
 pub use confirm_dialog::{
@@ -31,10 +32,11 @@ pub use icons_vec::{
     draw_calendar_squircle, draw_calendar_squircle_r, draw_launchpad_squircle,
     draw_launchpad_squircle_r, draw_search_squircle_r, draw_speech_tooltip,
     draw_speech_tooltip_themed, draw_start_squircle, draw_start_squircle_r,
-    draw_vec_accessibility, draw_vec_airplane, draw_vec_balance, draw_vec_battery_status,
-    draw_vec_bluetooth, draw_vec_bluetooth_ex, draw_vec_bolt, draw_vec_camera_sparkles,
-    draw_vec_check, draw_vec_chevron_left, draw_vec_chevron_right, draw_vec_coffee,
-    draw_vec_control_center, draw_vec_desktop, draw_vec_display, draw_vec_ethernet,
+    draw_vec_accessibility, draw_vec_airplane, draw_vec_balance, draw_vec_battery_glyph,
+    draw_vec_battery_status, draw_vec_bluetooth, draw_vec_bluetooth_ex, draw_vec_bolt,
+    draw_vec_camera_sparkles, draw_vec_check, draw_vec_chevron_left, draw_vec_chevron_right,
+    draw_vec_coffee, draw_vec_control_center, draw_vec_desktop, draw_vec_display,
+    draw_vec_dock_glyph, draw_vec_ethernet,
     draw_vec_gear, draw_vec_glass_emblem, draw_vec_hotspot, draw_vec_laptop, draw_vec_leaf,
     draw_vec_lock, draw_vec_mic, draw_vec_mirror, draw_vec_mixer_sliders, draw_vec_moon,
     draw_vec_music_note, draw_vec_output_device, draw_vec_plug, draw_vec_power,

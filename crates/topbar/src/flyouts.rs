@@ -2,14 +2,14 @@ use crate::tray_tooltip::{hide_tray_tooltip, show_tray_tooltip};
 use glass_core::{Spring, ThemeConfig, UiLang};
 use glass_gfx::{
     clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged,
-    draw_glass_compact_slider, draw_glass_pill_slider, draw_vec_balance, draw_vec_battery_status,
-    draw_vec_bluetooth_ex, draw_vec_bolt, draw_vec_check, draw_vec_chevron_left,
-    draw_vec_chevron_right, draw_vec_coffee, draw_vec_display, draw_vec_ethernet, draw_vec_gear,
-    draw_vec_leaf, draw_vec_lock, draw_vec_mic, draw_vec_music_note, draw_vec_output_device,
-    draw_vec_projection_mode, draw_vec_refresh, draw_vec_speaker, draw_vec_spinner_ring,
-    draw_vec_sun, draw_vec_theme, draw_vec_wifi_strength, force_foreground_window,
-    monitor_from_point, ActiveModalGuard, DesignTokens, FontWeight, GfxSurface,
-    GlassBackdropWindow, IconBitmap, PopupAlignX, PopupAlignY, TextAlign,
+    draw_glass_compact_slider, draw_glass_pill_slider, draw_specular_rim, draw_vec_balance,
+    draw_vec_battery_status, draw_vec_bluetooth_ex, draw_vec_bolt, draw_vec_check,
+    draw_vec_chevron_left, draw_vec_chevron_right, draw_vec_coffee, draw_vec_display,
+    draw_vec_ethernet, draw_vec_gear, draw_vec_leaf, draw_vec_lock, draw_vec_mic,
+    draw_vec_music_note, draw_vec_output_device, draw_vec_projection_mode, draw_vec_refresh,
+    draw_vec_speaker, draw_vec_spinner_ring, draw_vec_sun, draw_vec_theme, draw_vec_wifi_strength,
+    force_foreground_window, monitor_from_point, ActiveModalGuard, DesignTokens, FontWeight,
+    GfxSurface, GlassBackdropWindow, IconBitmap, PopupAlignX, PopupAlignY, TextAlign,
 };
 use glass_powertools::{get_ddc_brightness, set_ddc_brightness};
 use glass_win_shell::{
@@ -66,14 +66,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, IDC_ARROW, KillTimer,
-    LoadCursorW, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, SetTimer,
-    SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, WaitMessage, CS_DBLCLKS, HMENU,
-    HWND_TOPMOST, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOW,
-    WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
-    WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-    WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, HTCLIENT, IDC_ARROW,
+    IDC_IBEAM, KillTimer, LoadCursorW, PeekMessageW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SetCursor, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow,
+    TranslateMessage, WaitMessage, CS_DBLCLKS, HMENU, HWND_TOPMOST, MSG, PM_REMOVE,
+    SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP,
+    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_QUIT, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const TIMER_MEDIA_LIVE_ID: usize = 81;
@@ -1750,13 +1751,13 @@ impl FlyoutState {
                 radiusY: tokens.radius_popover,
             };
             ctx.FillRoundedRectangle(&outer, &bg_b);
-            ctx.DrawRoundedRectangle(&outer, &border_b, 1.0, None);
-            ctx.DrawLine(
-                D2D_POINT_2F { x: 14.0, y: 1.2 },
-                D2D_POINT_2F { x: self.width - 14.0, y: 1.2 },
-                &rim_b,
-                0.8,
-                None,
+            let _ = (&border_b, &rim_b, &inv_b);
+            draw_specular_rim(
+                &self.surface,
+                D2D_RECT_F { left: 0.0, top: 0.0, right: self.width, bottom: self.height },
+                tokens.radius_popover,
+                tokens,
+                a,
             );
 
             let draw_text = |s: &str, f: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat, r: D2D_RECT_F, b: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush| {
@@ -2182,12 +2183,25 @@ impl FlyoutState {
                                 &accent_b,
                             );
                         }
-                        let badge = D2D_RECT_F { left: 30.0, top: y + 5.0, right: 54.0, bottom: y + 23.0 };
-                        ctx.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT { rect: badge, radiusX: 4.0, radiusY: 4.0 },
-                            &text_b,
-                        );
-                        draw_text(&entry.code, &font_badge, badge, &inv_b);
+                        let badge = D2D_RECT_F { left: 29.0, top: y + 5.0, right: 55.0, bottom: y + 23.0 };
+                        let badge_rr = D2D1_ROUNDED_RECT { rect: badge, radiusX: 4.5, radiusY: 4.5 };
+                        let kbd_fill_c = if entry.is_active {
+                            color_with_alpha(tokens.accent_soft, a)
+                        } else {
+                            color_with_alpha(tokens.pill_glass_bg, a)
+                        };
+                        let kbd_rim_c = if entry.is_active {
+                            color_with_alpha(tokens.accent, 0.55 * a)
+                        } else {
+                            color_with_alpha(tokens.pill_glass_border, a)
+                        };
+                        if let Ok(kb_fb) = self.surface.get_or_create_brush(kbd_fill_c) {
+                            ctx.FillRoundedRectangle(&badge_rr, &kb_fb);
+                        }
+                        if let Ok(kb_rb) = self.surface.get_or_create_brush(kbd_rim_c) {
+                            ctx.DrawRoundedRectangle(&badge_rr, &kb_rb, 0.85, None);
+                        }
+                        draw_text(&entry.code, &font_badge, badge, &text_b);
                         draw_text(
                             &entry.name,
                             &font_reg,
@@ -2319,25 +2333,27 @@ impl FlyoutState {
                     ];
                     let (c1, c2) = PALETTES[(hash as usize) % PALETTES.len()];
 
-                    let glow_stops = [
-                        D2D1_GRADIENT_STOP { position: 0.0, color: D2D1_COLOR_F { r: c1[0], g: c1[1], b: c1[2], a: if dark { 0.24 * a } else { 0.13 * a } } },
-                        D2D1_GRADIENT_STOP { position: 1.0, color: D2D1_COLOR_F { r: c2[0], g: c2[1], b: c2[2], a: 0.0 } },
-                    ];
-                    if let Ok(sc) = ID2D1RenderTarget::CreateGradientStopCollection(ctx, &glow_stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) {
-                        let gp = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                            startPoint: D2D_POINT_2F { x: 0.0, y: 0.0 },
-                            endPoint: D2D_POINT_2F { x: 0.0, y: 126.0 + top_off },
-                        };
-                        if let Ok(gb) = ctx.CreateLinearGradientBrush(&gp, None, &sc) {
-                            ctx.FillRoundedRectangle(
-                                &D2D1_ROUNDED_RECT {
-                                    rect: D2D_RECT_F { left: 2.0, top: 2.0, right: self.width - 2.0, bottom: 124.0 + top_off },
-                                    radiusX: tokens.radius_popover - 1.0,
-                                    radiusY: tokens.radius_popover - 1.0,
-                                },
-                                &gb,
-                            );
-                        }
+                    let glow_top = D2D1_COLOR_F {
+                        r: c1[0],
+                        g: c1[1],
+                        b: c1[2],
+                        a: if dark { 0.24 * a } else { 0.13 * a },
+                    };
+                    let glow_bot = D2D1_COLOR_F { r: c2[0], g: c2[1], b: c2[2], a: 0.0 };
+                    if let Ok(gb) = self.surface.get_or_create_vertical_gradient(
+                        glow_top,
+                        glow_bot,
+                        0.0,
+                        126.0 + top_off,
+                    ) {
+                        ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F { left: 2.0, top: 2.0, right: self.width - 2.0, bottom: 124.0 + top_off },
+                                radiusX: tokens.radius_popover - 1.0,
+                                radiusY: tokens.radius_popover - 1.0,
+                            },
+                            &gb,
+                        );
                     }
 
                     // Multi-source switcher chips
@@ -2975,11 +2991,7 @@ impl FlyoutState {
                 } => {
                     let wl = compute_wifi_layout_ex(status, password_target.is_some(), error_msg.is_some());
                     let title_lbl = if !status.has_wifi_adapter && status.ethernet_connected {
-                        match self.lang {
-                            UiLang::Uk => "Мережа",
-                            UiLang::Ru => "Сеть",
-                            _ => "Network",
-                        }
+                        self.lang.t("cc.network")
                     } else {
                         "Wi-Fi"
                     };
@@ -3043,11 +3055,7 @@ impl FlyoutState {
                         } else {
                             self.lang.t("wifi.ethernet")
                         };
-                        let conn_badge = match self.lang {
-                            UiLang::Uk => "Підключено",
-                            UiLang::Ru => "Подключено",
-                            _ => "Connected",
-                        };
+                        let conn_badge = self.lang.t("wifi.connected");
                         let badge_w = self.surface.measure_text_width(conn_badge, &font_badge) + 12.0;
                         draw_text(
                             eth_title,
@@ -3772,21 +3780,24 @@ impl FlyoutState {
                             right: self.width - 16.0,
                             bottom: 68.0,
                         };
-                        ctx.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT { rect: unavail_r, radiusX: 12.0, radiusY: 12.0 },
-                            &idle_b,
-                        );
+                        let unavail_rr = D2D1_ROUNDED_RECT { rect: unavail_r, radiusX: 12.0, radiusY: 12.0 };
+                        ctx.FillRoundedRectangle(&unavail_rr, &idle_b);
+                        if let Ok(rb) = self.surface.get_or_create_brush(color_with_alpha(tokens.pill_glass_border, a)) {
+                            ctx.DrawRoundedRectangle(&unavail_rr, &rb, 0.85, None);
+                        }
                         let msg = if *ddc_loading {
                             self.lang.t("common.loading")
                         } else {
                             self.lang.t("cc.brightness_unavailable")
                         };
-                        draw_text(
-                            msg,
-                            &font_sm,
-                            D2D_RECT_F { left: 26.0, top: 47.0, right: self.width - 24.0, bottom: 66.0 },
-                            &sub_b,
-                        );
+                        if let Ok(sec_b) = self.surface.get_or_create_brush(color_with_alpha(tokens.text_secondary, a)) {
+                            draw_text(
+                                msg,
+                                &font_sm,
+                                D2D_RECT_F { left: 26.0, top: 47.0, right: self.width - 24.0, bottom: 66.0 },
+                                &sec_b,
+                            );
+                        }
                     }
                     draw_sep(78.0);
 
@@ -5705,6 +5716,43 @@ unsafe fn flyout_wnd_proc_inner(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_SETCURSOR => {
+            if (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
+                let mut use_ibeam = false;
+                FLYOUT.with(|c| {
+                    if let Ok(guard) = c.try_borrow() {
+                        if let Some(st) = guard.as_ref() {
+                            if let FlyoutKind::Wifi {
+                                ref status,
+                                ref password_target,
+                                ref error_msg,
+                                ..
+                            } = st.kind
+                            {
+                                if password_target.is_some() {
+                                    let mut pt = POINT::default();
+                                    if windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt).is_ok() {
+                                        let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+                                        let x = pt.x as f32 * 96.0 / st.dpi;
+                                        let y = pt.y as f32 * 96.0 / st.dpi;
+                                        let wl = compute_wifi_layout_ex(status, true, error_msg.is_some());
+                                        if let Some(py) = wl.pwd_box_y {
+                                            if x >= 18.0 && x <= st.width - 48.0 && y >= py + 24.0 && y <= py + 58.0 {
+                                                use_ibeam = true;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+                let cur = LoadCursorW(None, if use_ibeam { IDC_IBEAM } else { IDC_ARROW }).unwrap_or_default();
+                let _ = SetCursor(cur);
+                return LRESULT(1);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_LBUTTONDOWN => {
             let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
             let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;

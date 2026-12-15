@@ -63,7 +63,8 @@ pub use surface::{
 };
 pub use theme::{
     adjust_brightness, color_from_rgba, color_with_alpha, contrast_ratio, contrasting_text_on,
-    draw_glass_compact_slider, draw_glass_pill_slider, draw_glass_warmth_slider,
+    draw_glass_compact_slider, draw_glass_pill_slider, draw_glass_pill_slider_state,
+    draw_glass_warmth_slider, draw_liquid_glass_card, draw_specular_rim, pill_slider_palette,
     relative_luminance, resolve_dark_mode, AccentPreset, DesignTokens, EffectTokens,
     MetricsTokens, RadiiTokens, SpacingTokens, TypographyTokens, ACCENT_PRESETS,
 };

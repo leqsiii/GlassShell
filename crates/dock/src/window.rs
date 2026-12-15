@@ -37,15 +37,15 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos,
     GetWindow, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, RegisterWindowMessageW, SetLayeredWindowAttributes, SetTimer, SetWindowPos,
-    ShowWindow, CW_USEDEFAULT, GW_HWNDNEXT, HMENU, HWND_TOPMOST, IDC_ARROW, IDI_APPLICATION,
-    LWA_ALPHA, MSGFLT_ALLOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WINDOWPOS, WM_APP, WM_CANCELMODE,
+    RegisterClassExW, RegisterWindowMessageW, SetCursor, SetLayeredWindowAttributes, SetTimer,
+    SetWindowPos, ShowWindow, CW_USEDEFAULT, GW_HWNDNEXT, HMENU, HTCLIENT, HWND_TOPMOST, IDC_ARROW,
+    IDI_APPLICATION, LWA_ALPHA, MSGFLT_ALLOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WINDOWPOS, WM_APP, WM_CANCELMODE,
     WM_CAPTURECHANGED, WM_COPYDATA, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES,
     WM_ENDSESSION, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE,
-    WM_PAINT, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER,
-    WM_USER, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WM_PAINT, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_SETTINGCHANGE, WM_TIMER, WM_USER, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WNDCLASSEXW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 
@@ -228,6 +228,8 @@ struct DockHostState {
     drag_state: DockDragState,
     drag_hover_item_idx: Option<usize>,
     drag_hover_activated_idx: Option<usize>,
+    press_origin_item_idx: Option<usize>,
+    press_captured: bool,
     reorder_candidate_pinned_idx: Option<usize>,
     reorder_press_x_dip: f32,
     reorder_press_y_dip: f32,
@@ -2485,6 +2487,13 @@ unsafe fn dock_wnd_proc_inner(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_SETCURSOR => {
+            if (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
+                let _ = SetCursor(LoadCursorW(None, IDC_ARROW).unwrap_or_default());
+                return LRESULT(1);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_LBUTTONDOWN => {
             let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
             let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
@@ -2493,6 +2502,13 @@ unsafe fn dock_wnd_proc_inner(
                     if let Some(host) = guard.as_mut() {
                         let x_dip = px_to_dip(x_px, host.dpi);
                         let y_dip = px_to_dip(y_px, host.dpi);
+                        let hit_icon = host.model.hit_test_icon(x_dip, y_dip);
+                        host.press_origin_item_idx = hit_icon;
+                        if host.model.pressed_index != hit_icon {
+                            host.model.pressed_index = hit_icon;
+                            host.mark_animating();
+                        }
+                        let mut should_capture = hit_icon.is_some();
                         if let Some(item_idx) = host.model.hit_test_context_item(x_dip, y_dip) {
                             if let Some(pi) = host.model.pinned_index_for_item(item_idx) {
                                 host.reorder_candidate_pinned_idx = Some(pi);
@@ -2500,8 +2516,12 @@ unsafe fn dock_wnd_proc_inner(
                                 host.reorder_press_y_dip = y_dip;
                                 host.reorder_dragging = false;
                                 host.reorder_moved = false;
-                                let _ = SetCapture(hwnd);
+                                should_capture = true;
                             }
+                        }
+                        host.press_captured = should_capture;
+                        if should_capture {
+                            let _ = SetCapture(hwnd);
                         }
                     }
                 }
@@ -2523,6 +2543,8 @@ unsafe fn dock_wnd_proc_inner(
                             {
                                 host.reorder_dragging = true;
                                 host.drag_active = true;
+                                host.model.pressed_index = None;
+                                host.press_origin_item_idx = None;
                                 host.cancel_pending_preview();
                                 if let Some(ref p) = host.preview {
                                     p.hide();
@@ -2542,6 +2564,14 @@ unsafe fn dock_wnd_proc_inner(
                                 }
                                 host.mark_animating();
                                 return;
+                            }
+                        }
+                        if let Some(orig) = host.press_origin_item_idx {
+                            let next_pressed =
+                                (host.model.hit_test_icon(x_dip, y_dip) == Some(orig)).then_some(orig);
+                            if host.model.pressed_index != next_pressed {
+                                host.model.pressed_index = next_pressed;
+                                host.mark_animating();
                             }
                         }
                         if host.is_point_in_active_dock_dip(x_dip, y_dip) {
@@ -2605,6 +2635,7 @@ unsafe fn dock_wnd_proc_inner(
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(host) = guard.as_mut() {
                         host.tracking_mouse = false;
+                        host.model.pressed_index = None;
                         host.sync_watchdog_timer();
                         host.model.set_mouse_position(None);
                         host.cancel_pending_preview();
@@ -2713,6 +2744,10 @@ unsafe fn dock_wnd_proc_inner(
             HOST.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(host) = guard.as_mut() {
+                        let had_pressed = host.model.pressed_index.take().is_some();
+                        let press_origin = host.press_origin_item_idx.take();
+                        let was_captured = host.press_captured;
+                        host.press_captured = false;
                         if host.reorder_dragging {
                             host.cancel_reorder_drag(true);
                             if (host.model.config.dock.auto_hide
@@ -2724,13 +2759,21 @@ unsafe fn dock_wnd_proc_inner(
                             }
                             return;
                         }
-                        if host.reorder_candidate_pinned_idx.take().is_some() {
+                        if host.reorder_candidate_pinned_idx.take().is_some() || was_captured {
                             host.reorder_moved = false;
                             let _ = ReleaseCapture();
                         }
                         let x_dip = px_to_dip(x_px, host.dpi);
                         let y_dip = px_to_dip(y_px, host.dpi);
-                        host.handle_left_click(x_dip, y_dip);
+                        let canceled = press_origin
+                            .map(|orig| host.model.hit_test_icon(x_dip, y_dip) != Some(orig))
+                            .unwrap_or(false);
+                        if had_pressed {
+                            host.mark_animating();
+                        }
+                        if !canceled {
+                            host.handle_left_click(x_dip, y_dip);
+                        }
                         if (host.model.config.dock.auto_hide
                             || host.model.config.dock.auto_hide_maximized)
                             && !host.menu_open
@@ -2747,6 +2790,11 @@ unsafe fn dock_wnd_proc_inner(
             HOST.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(host) = guard.as_mut() {
+                        host.press_captured = false;
+                        host.press_origin_item_idx = None;
+                        if host.model.pressed_index.take().is_some() {
+                            host.mark_animating();
+                        }
                         if host.reorder_dragging || host.reorder_candidate_pinned_idx.is_some() {
                             host.cancel_reorder_drag(true);
                         }
@@ -3156,6 +3204,8 @@ impl DockController {
                 drag_state: DockDragState::default(),
                 drag_hover_item_idx: None,
                 drag_hover_activated_idx: None,
+                press_origin_item_idx: None,
+                press_captured: false,
                 reorder_candidate_pinned_idx: None,
                 reorder_press_x_dip: 0.0,
                 reorder_press_y_dip: 0.0,

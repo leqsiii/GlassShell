@@ -2,10 +2,10 @@ use glass_core::{
     BoundedLruCache, MemoryBudget, PerformanceConfig, Spring, ThemeConfig, UiLang,
 };
 use glass_gfx::{
-    apply_backdrop_ex, color_with_alpha, dpi_from_wm_dpichanged, draw_vec_search,
-    force_foreground_window, monitor_from_cursor, show_glass_popover_themed_rtl, ActiveModalGuard,
-    BackdropStyle, DesignTokens, FontWeight, GfxSurface, IconBitmap, PopoverAnchor, PopoverEntry,
-    TextAlign,
+    apply_backdrop_ex, color_with_alpha, dpi_from_wm_dpichanged, draw_specular_rim,
+    draw_vec_search, force_foreground_window, monitor_from_cursor, show_glass_popover_themed_rtl,
+    ActiveModalGuard, BackdropStyle, DesignTokens, FontWeight, GfxSurface, IconBitmap,
+    PopoverAnchor, PopoverEntry, TextAlign,
 };
 use glass_win_shell::{
     extract_icon_for_app, get_cached_installed_apps_with_rev, is_apps_scan_in_progress,
@@ -32,13 +32,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, IsWindow, LoadCursorW, PeekMessageW,
-    PostMessageW, PostQuitMessage, RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage,
-    WaitMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED,
-    WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONUP, WNDCLASSEXW,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, IsWindow, LoadCursorW,
+    PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor, SetWindowPos,
+    ShowWindow, TranslateMessage, WaitMessage, HMENU, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_IBEAM,
+    MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WA_INACTIVE,
+    WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_QUIT,
+    WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WM_APP_LP_ICON_READY: u32 = WM_APP + 77;
@@ -166,6 +167,10 @@ struct LaunchpadState {
     loader_alive: Arc<AtomicBool>,
     page: usize,
     hovered: Option<usize>,
+    pressed_slot: Option<usize>,
+    search_focused: bool,
+    search_hovered: bool,
+    clear_hovered: bool,
     // High-Hz normalized macOS Launchpad springs + gesture swipe state
     open_spring: Spring,
     page_spring: Spring,
@@ -328,11 +333,26 @@ impl LaunchpadState {
     }
 
     fn search_rect(&self) -> D2D_RECT_F {
-        let sw = 280.0;
-        let sh = 32.0;
+        let sw = 316.0;
+        let sh = 36.0;
         let sx = (self.w_dip - sw) * 0.5;
-        let sy = 40.0;
+        let sy = 38.0;
         D2D_RECT_F { left: sx, top: sy, right: sx + sw, bottom: sy + sh }
+    }
+
+    fn search_clear_rect(&self) -> Option<D2D_RECT_F> {
+        if self.query.is_empty() {
+            return None;
+        }
+        let sr = self.search_rect();
+        let cy = (sr.top + sr.bottom) * 0.5;
+        let right = sr.right - 9.0;
+        Some(D2D_RECT_F {
+            left: right - 20.0,
+            top: cy - 10.0,
+            right,
+            bottom: cy + 10.0,
+        })
     }
 
     fn grid_metrics(&self) -> (f32, f32, f32, f32) {
@@ -559,7 +579,7 @@ impl LaunchpadState {
             let _ = self.pull_ready_icons_from_cache();
         }
         let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0005, 0.025);
+        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0005, 0.05);
         self.last_frame = now;
 
         let motion = self.tokens.motion;
@@ -571,8 +591,12 @@ impl LaunchpadState {
             still = true;
         }
         for (i, sp) in self.hover_springs.iter_mut().enumerate() {
-            let target = if self.hovered == Some(i) && !self.closing && !(self.drag_active && self.drag_moved) {
-                1.13
+            let target = if self.closing || (self.drag_active && self.drag_moved) {
+                1.0
+            } else if self.pressed_slot == Some(i) && self.hovered == Some(i) {
+                0.93
+            } else if self.hovered == Some(i) {
+                1.065
             } else {
                 1.0
             };
@@ -614,25 +638,74 @@ impl LaunchpadState {
         let frame = self.surface.begin_frame_guard();
         unsafe {
             let bg_c = if tokens.dark {
-                D2D1_COLOR_F { r: 0.04, g: 0.05, b: 0.08, a: 0.66 * open_t }
+                D2D1_COLOR_F { r: 0.04, g: 0.05, b: 0.08, a: 0.68 * open_t }
             } else {
-                color_with_alpha(tokens.surface_glass, 0.78 * open_t)
+                color_with_alpha(tokens.surface_glass, 0.80 * open_t)
             };
-            let search_c = color_with_alpha(tokens.surface_idle, open_t);
-            let border_c = color_with_alpha(tokens.border, open_t);
-            let text_c = color_with_alpha(tokens.text, 0.96 * open_t);
-            let sub_c = color_with_alpha(tokens.muted, 0.78 * open_t);
-            let dot_active_c = text_c;
-            let dot_idle_c = color_with_alpha(tokens.muted, 0.36 * open_t);
+            let search_top_c = if tokens.dark {
+                D2D1_COLOR_F {
+                    r: 0.20,
+                    g: 0.22,
+                    b: 0.29,
+                    a: (if self.search_focused { 0.78 } else if self.search_hovered { 0.70 } else { 0.62 }) * open_t,
+                }
+            } else {
+                D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: (if self.search_focused { 0.92 } else if self.search_hovered { 0.86 } else { 0.80 }) * open_t,
+                }
+            };
+            let search_bot_c = if tokens.dark {
+                D2D1_COLOR_F {
+                    r: 0.13,
+                    g: 0.15,
+                    b: 0.21,
+                    a: (if self.search_focused { 0.74 } else if self.search_hovered { 0.66 } else { 0.58 }) * open_t,
+                }
+            } else {
+                D2D1_COLOR_F {
+                    r: 0.95,
+                    g: 0.96,
+                    b: 0.99,
+                    a: (if self.search_focused { 0.88 } else if self.search_hovered { 0.82 } else { 0.76 }) * open_t,
+                }
+            };
+            let text_c = color_with_alpha(tokens.text, 0.97 * open_t);
+            // High-contrast WCAG AA secondary foreground for placeholder & search icon
+            let sub_c = color_with_alpha(
+                tokens.text_secondary,
+                (if self.search_focused { 0.90 } else { 0.82 }) * open_t,
+            );
+            let accent_c = color_with_alpha(tokens.accent, 0.88 * open_t);
+            let accent_halo_c = color_with_alpha(tokens.accent, 0.22 * open_t);
 
             let draw_ok = (|| -> Option<()> {
                 let bg_b = self.surface.get_or_create_brush(bg_c).ok()?;
-                let search_b = self.surface.get_or_create_brush(search_c).ok()?;
-                let border_b = self.surface.get_or_create_brush(border_c).ok()?;
+                let search_fallback_b = self.surface.get_or_create_brush(search_bot_c).ok()?;
                 let text_b = self.surface.get_or_create_brush(text_c).ok()?;
                 let sub_b = self.surface.get_or_create_brush(sub_c).ok()?;
-                let dot_active_b = self.surface.get_or_create_brush(dot_active_c).ok()?;
-                let dot_idle_b = self.surface.get_or_create_brush(dot_idle_c).ok()?;
+                let accent_b = self.surface.get_or_create_brush(accent_c).ok()?;
+                let accent_halo_b = self.surface.get_or_create_brush(accent_halo_c).ok()?;
+                let shadow_b = self
+                    .surface
+                    .get_or_create_brush(D2D1_COLOR_F {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: (if tokens.dark { 0.26 } else { 0.10 }) * open_t,
+                    })
+                    .ok()?;
+                let label_shadow_b = self
+                    .surface
+                    .get_or_create_brush(D2D1_COLOR_F {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: (if tokens.dark { 0.44 } else { 0.0 }) * open_t,
+                    })
+                    .ok()?;
                 let pin_b = self
                     .surface
                     .get_or_create_brush(color_with_alpha(tokens.accent, 0.95 * open_t))
@@ -641,13 +714,14 @@ impl LaunchpadState {
                     .surface
                     .get_or_create_brush(color_with_alpha(tokens.warning, 0.98 * open_t))
                     .ok()?;
-                let fallback_b = self
-                    .surface
-                    .get_or_create_brush(color_with_alpha(tokens.accent, 0.85 * open_t))
-                    .ok()?;
                 let white_b = self
                     .surface
-                    .get_or_create_brush(color_with_alpha(tokens.text_inverse, 0.96 * open_t))
+                    .get_or_create_brush(D2D1_COLOR_F {
+                        r: 0.98,
+                        g: 0.99,
+                        b: 1.0,
+                        a: 0.96 * open_t,
+                    })
                     .ok()?;
 
                 let ts_q = (ts * 100.0).round() as u16;
@@ -661,15 +735,15 @@ impl LaunchpadState {
                     if need {
                         let search = self
                             .surface
-                            .create_font_ex(14.5 * ts, FontWeight::Regular, TextAlign::Center, rtl)
+                            .create_font_ex(14.0 * ts, FontWeight::Medium, TextAlign::Center, rtl)
                             .ok()?;
                         let label = self
                             .surface
-                            .create_font_ex(12.0 * ts, FontWeight::Regular, TextAlign::Center, rtl)
+                            .create_font_ex(12.0 * ts, FontWeight::Medium, TextAlign::Center, rtl)
                             .ok()?;
                         let initial = self
                             .surface
-                            .create_font_ex(22.0 * ts, FontWeight::Bold, TextAlign::Center, rtl)
+                            .create_font_ex(21.0 * ts, FontWeight::Bold, TextAlign::Center, rtl)
                             .ok()?;
                         *slot = Some(CachedLaunchpadFonts {
                             gfx_gen,
@@ -689,31 +763,79 @@ impl LaunchpadState {
                     &bg_b,
                 );
 
-                // Centered macOS Launchpad search bar
+                // Centered elevated macOS Launchpad search capsule with crisp focus ring & specular rim
                 let srect = self.search_rect();
-                let srr = D2D1_ROUNDED_RECT { rect: srect, radiusX: 9.0, radiusY: 9.0 };
-                ctx.FillRoundedRectangle(&srr, &search_b);
-                ctx.DrawRoundedRectangle(&srr, &border_b, 0.9, None);
+                let srad = 11.0_f32;
+                ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: srect.left + 0.5,
+                            top: srect.top + 2.0,
+                            right: srect.right - 0.5,
+                            bottom: srect.bottom + 2.5,
+                        },
+                        radiusX: srad,
+                        radiusY: srad,
+                    },
+                    &shadow_b,
+                );
+                if self.search_focused || !self.query.is_empty() {
+                    ctx.DrawRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: srect.left - 1.2,
+                                top: srect.top - 1.2,
+                                right: srect.right + 1.2,
+                                bottom: srect.bottom + 1.2,
+                            },
+                            radiusX: srad + 1.2,
+                            radiusY: srad + 1.2,
+                        },
+                        &accent_halo_b,
+                        2.4,
+                        None,
+                    );
+                }
+                let srr = D2D1_ROUNDED_RECT { rect: srect, radiusX: srad, radiusY: srad };
+                if let Ok(sgb) = self.surface.get_or_create_vertical_gradient(
+                    search_top_c,
+                    search_bot_c,
+                    srect.top,
+                    srect.bottom,
+                ) {
+                    ctx.FillRoundedRectangle(&srr, &sgb);
+                } else {
+                    ctx.FillRoundedRectangle(&srr, &search_fallback_b);
+                }
+                draw_specular_rim(&self.surface, srect, srad, tokens, open_t);
+                if self.search_focused || !self.query.is_empty() {
+                    ctx.DrawRoundedRectangle(&srr, &accent_b, 1.2, None);
+                }
 
                 let placeholder = self.lang.t("dock.search");
-                let icon_col = if self.query.is_empty() { sub_c } else { text_c };
+                let icon_col = if !self.query.is_empty() || self.search_focused {
+                    text_c
+                } else {
+                    sub_c
+                };
+                let scy = (srect.top + srect.bottom) * 0.5;
                 let _ = draw_vec_search(
                     &self.surface,
-                    srect.left + 17.0,
-                    (srect.top + srect.bottom) * 0.5,
+                    srect.left + 19.0,
+                    scy,
                     14.5,
                     icon_col,
                 );
                 let label_str = if self.query.is_empty() {
-                    placeholder.to_string()
+                    placeholder
                 } else {
-                    format!("{}|", self.query)
+                    self.query.as_str()
                 };
                 let lw: Vec<u16> = label_str.encode_utf16().collect();
                 let text_rect = D2D_RECT_F {
-                    left: srect.left + 28.0,
+                    left: srect.left + 34.0,
                     top: srect.top,
-                    right: srect.right - 12.0,
+                    right: srect.right - 34.0,
                     bottom: srect.bottom,
                 };
                 ctx.DrawText(
@@ -721,9 +843,72 @@ impl LaunchpadState {
                     &font_search,
                     &text_rect,
                     if self.query.is_empty() { &sub_b } else { &text_b },
-                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                    windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP,
                     windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
                 );
+
+                // Clean accent caret when focused
+                if self.search_focused {
+                    let measured_q = if self.query.is_empty() {
+                        0.0
+                    } else {
+                        self.surface.measure_text_width(&self.query, &font_search)
+                    };
+                    let text_mid = (text_rect.left + text_rect.right) * 0.5;
+                    let caret_x = if self.query.is_empty() {
+                        let ph_w = self.surface.measure_text_width(placeholder, &font_search);
+                        (text_mid - ph_w * 0.5 - 2.0).max(text_rect.left + 2.0)
+                    } else {
+                        (text_mid + measured_q * 0.5 + 2.0).min(text_rect.right - 2.0)
+                    };
+                    ctx.DrawLine(
+                        D2D_POINT_2F { x: caret_x, y: scy - 7.5 },
+                        D2D_POINT_2F { x: caret_x, y: scy + 7.5 },
+                        &accent_b,
+                        1.6,
+                        None,
+                    );
+                }
+
+                // Tactile clear `×` button when query is non-empty
+                if let Some(cr) = self.search_clear_rect() {
+                    let ccx = (cr.left + cr.right) * 0.5;
+                    let ccy = (cr.top + cr.bottom) * 0.5;
+                    let clear_bg = color_with_alpha(
+                        if self.clear_hovered {
+                            tokens.surface_hover
+                        } else {
+                            tokens.pill_glass_bg
+                        },
+                        open_t,
+                    );
+                    if let Ok(cb) = self.surface.get_or_create_brush(clear_bg) {
+                        ctx.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: ccx, y: ccy },
+                                radiusX: 8.5,
+                                radiusY: 8.5,
+                            },
+                            &cb,
+                        );
+                    }
+                    let d = 2.8;
+                    let xb = if self.clear_hovered { &text_b } else { &sub_b };
+                    ctx.DrawLine(
+                        D2D_POINT_2F { x: ccx - d, y: ccy - d },
+                        D2D_POINT_2F { x: ccx + d, y: ccy + d },
+                        xb,
+                        1.4,
+                        None,
+                    );
+                    ctx.DrawLine(
+                        D2D_POINT_2F { x: ccx + d, y: ccy - d },
+                        D2D_POINT_2F { x: ccx - d, y: ccy + d },
+                        xb,
+                        1.4,
+                        None,
+                    );
+                }
 
                 if self.filtered.is_empty() {
                     let show_loading =
@@ -801,31 +986,40 @@ impl LaunchpadState {
                         let cell_top = cy_screen + (raw_top - cy_screen) * zoom;
 
                         let hover_scale = if p == self.page {
-                            self.hover_springs[slot].value.clamp(0.95, 1.25)
+                            self.hover_springs[slot].value.clamp(0.88, 1.20)
                         } else {
                             1.0
                         };
-                        let hover_t = ((hover_scale - 1.0) / 0.13).clamp(0.0, 1.0);
+                        let hover_t = if hover_scale >= 1.0 {
+                            ((hover_scale - 1.0) / 0.065).clamp(0.0, 1.0)
+                        } else {
+                            0.45
+                        };
                         let icon_sz = base_icon_sz * zoom * hover_scale;
-                        let lift_y = -4.0 * hover_t;
+                        let lift_y = if hover_scale >= 1.0 { -2.5 * hover_t } else { 0.8 };
 
                         if hover_t > 0.04 && p == self.page {
-                            let hc = color_with_alpha(tokens.surface_hover, open_t * hover_t);
+                            let hov_rect = D2D_RECT_F {
+                                left: cx - 54.0 * zoom,
+                                top: cell_top + 2.0,
+                                right: cx + 54.0 * zoom,
+                                bottom: cell_top + base_icon_sz * zoom + 44.0,
+                            };
+                            let hc = color_with_alpha(
+                                tokens.pill_glass_bg,
+                                (if tokens.dark { 0.72 } else { 0.85 }) * open_t * hover_t,
+                            );
                             if let Ok(hb) = self.surface.get_or_create_brush(hc) {
                                 ctx.FillRoundedRectangle(
                                     &D2D1_ROUNDED_RECT {
-                                        rect: D2D_RECT_F {
-                                            left: cx - 58.0 * zoom,
-                                            top: cell_top + 2.0,
-                                            right: cx + 58.0 * zoom,
-                                            bottom: cell_top + base_icon_sz * zoom + 46.0,
-                                        },
-                                        radiusX: 14.0,
-                                        radiusY: 14.0,
+                                        rect: hov_rect,
+                                        radiusX: 16.0,
+                                        radiusY: 16.0,
                                     },
                                     &hb,
                                 );
                             }
+                            draw_specular_rim(&self.surface, hov_rect, 16.0, tokens, 0.55 * open_t * hover_t);
                         }
 
                         let app = &self.apps[app_idx];
@@ -853,16 +1047,83 @@ impl LaunchpadState {
                                 None,
                             );
                         } else {
+                            // Optically weighted jewel-toned macOS squircle fallback tile
+                            let inset = (icon_sz * 0.085).round().max(2.0);
+                            let tile_r = D2D_RECT_F {
+                                left: dest.left + inset,
+                                top: dest.top + inset,
+                                right: dest.right - inset,
+                                bottom: dest.bottom - inset,
+                            };
+                            let tile_rad = ((tile_r.right - tile_r.left) * 0.24).max(8.0);
+                            let mut h_val: u32 = 2166136261;
+                            for b in app.name.as_bytes() {
+                                h_val = h_val.wrapping_mul(16777619) ^ (*b as u32);
+                            }
+                            const FALLBACK_PALETTES: [([f32; 3], [f32; 3]); 6] = [
+                                ([0.22, 0.58, 0.98], [0.10, 0.36, 0.84]),
+                                ([0.58, 0.38, 0.96], [0.36, 0.20, 0.78]),
+                                ([0.16, 0.76, 0.68], [0.08, 0.50, 0.56]),
+                                ([0.96, 0.44, 0.36], [0.78, 0.22, 0.28]),
+                                ([0.26, 0.78, 0.46], [0.12, 0.54, 0.30]),
+                                ([0.38, 0.48, 0.94], [0.22, 0.28, 0.72]),
+                            ];
+                            let (c_top, c_bot) =
+                                FALLBACK_PALETTES[(h_val as usize) % FALLBACK_PALETTES.len()];
+                            let top_f = D2D1_COLOR_F {
+                                r: c_top[0],
+                                g: c_top[1],
+                                b: c_top[2],
+                                a: 0.95 * page_alpha,
+                            };
+                            let bot_f = D2D1_COLOR_F {
+                                r: c_bot[0],
+                                g: c_bot[1],
+                                b: c_bot[2],
+                                a: 0.97 * page_alpha,
+                            };
                             ctx.FillRoundedRectangle(
-                                &D2D1_ROUNDED_RECT { rect: dest, radiusX: 15.0, radiusY: 15.0 },
-                                &fallback_b,
+                                &D2D1_ROUNDED_RECT {
+                                    rect: D2D_RECT_F {
+                                        left: tile_r.left + 0.5,
+                                        top: tile_r.top + 1.8,
+                                        right: tile_r.right - 0.5,
+                                        bottom: tile_r.bottom + 2.2,
+                                    },
+                                    radiusX: tile_rad,
+                                    radiusY: tile_rad,
+                                },
+                                &shadow_b,
                             );
-                            let init: String = app.name.chars().take(1).collect::<String>().to_uppercase();
+                            let tile_rr = D2D1_ROUNDED_RECT {
+                                rect: tile_r,
+                                radiusX: tile_rad,
+                                radiusY: tile_rad,
+                            };
+                            if let Ok(fgb) = self.surface.get_or_create_vertical_gradient(
+                                top_f,
+                                bot_f,
+                                tile_r.top,
+                                tile_r.bottom,
+                            ) {
+                                ctx.FillRoundedRectangle(&tile_rr, &fgb);
+                            } else if let Ok(fb) = self.surface.get_or_create_brush(bot_f) {
+                                ctx.FillRoundedRectangle(&tile_rr, &fb);
+                            }
+                            draw_specular_rim(&self.surface, tile_r, tile_rad, tokens, page_alpha);
+                            let init: String = app
+                                .name
+                                .chars()
+                                .find(|c| c.is_alphanumeric())
+                                .or_else(|| app.name.chars().next())
+                                .into_iter()
+                                .collect::<String>()
+                                .to_uppercase();
                             let iw: Vec<u16> = init.encode_utf16().collect();
                             ctx.DrawText(
                                 &iw,
                                 &font_initial,
-                                &dest,
+                                &tile_r,
                                 &white_b,
                                 D2D1_DRAW_TEXT_OPTIONS_NONE,
                                 windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
@@ -901,15 +1162,31 @@ impl LaunchpadState {
                         };
                         let nw: Vec<u16> = short_name.encode_utf16().collect();
                         let label_top = cell_top + 10.0 + base_icon_sz * zoom + 6.0;
+                        let lbl_rect = D2D_RECT_F {
+                            left: cx - cw * 0.46,
+                            top: label_top,
+                            right: cx + cw * 0.46,
+                            bottom: label_top + 28.0,
+                        };
+                        if tokens.dark {
+                            ctx.DrawText(
+                                &nw,
+                                &font_label,
+                                &D2D_RECT_F {
+                                    left: lbl_rect.left,
+                                    top: lbl_rect.top + 0.9,
+                                    right: lbl_rect.right,
+                                    bottom: lbl_rect.bottom + 0.9,
+                                },
+                                &label_shadow_b,
+                                D2D1_DRAW_TEXT_OPTIONS_NONE,
+                                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                        }
                         ctx.DrawText(
                             &nw,
                             &font_label,
-                            &D2D_RECT_F {
-                                left: cx - cw * 0.46,
-                                top: label_top,
-                                right: cx + cw * 0.46,
-                                bottom: label_top + 28.0,
-                            },
+                            &lbl_rect,
                             &text_b,
                             D2D1_DRAW_TEXT_OPTIONS_NONE,
                             windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
@@ -917,22 +1194,58 @@ impl LaunchpadState {
                     }
                 }
 
-                // Pagination dots at the bottom
-                let dy = self.dots_y();
-                let spacing = 18.0_f32;
-                let total_w = (pages.saturating_sub(1)) as f32 * spacing;
-                let start_x = self.w_dip * 0.5 - total_w * 0.5;
-                for p in 0..pages {
-                    let cx = start_x + p as f32 * spacing;
-                    let active = p == self.page;
-                    ctx.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F { x: cx, y: dy },
-                            radiusX: if active { 4.2 } else { 3.2 },
-                            radiusY: if active { 4.2 } else { 3.2 },
-                        },
-                        if active { &dot_active_b } else { &dot_idle_b },
-                    );
+                // Soft frosted pagination capsule + spring-interpolated pill dots at the bottom
+                if pages > 1 {
+                    let dy = self.dots_y();
+                    let spacing = 18.0_f32;
+                    let total_w = (pages.saturating_sub(1)) as f32 * spacing;
+                    let start_x = self.w_dip * 0.5 - total_w * 0.5;
+                    let pill_pad_x = 13.0_f32;
+                    let pill_h = 20.0_f32;
+                    let pager_pill = D2D_RECT_F {
+                        left: start_x - pill_pad_x,
+                        top: dy - pill_h * 0.5,
+                        right: start_x + total_w + pill_pad_x,
+                        bottom: dy + pill_h * 0.5,
+                    };
+                    if let Ok(pb) = self.surface.get_or_create_brush(color_with_alpha(
+                        tokens.pill_glass_bg,
+                        (if tokens.dark { 0.80 } else { 0.88 }) * open_t,
+                    )) {
+                        ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: pager_pill,
+                                radiusX: pill_h * 0.5,
+                                radiusY: pill_h * 0.5,
+                            },
+                            &pb,
+                        );
+                    }
+                    draw_specular_rim(&self.surface, pager_pill, pill_h * 0.5, tokens, 0.70 * open_t);
+
+                    for p in 0..pages {
+                        let cx = start_x + p as f32 * spacing;
+                        let focus = (1.0 - (p as f32 - page_pos).abs()).clamp(0.0, 1.0);
+                        let half_w = 2.9 + focus * 3.1;
+                        let half_h = 2.9;
+                        let dot_alpha = (0.34 + focus * 0.58) * open_t;
+                        let dot_c = color_with_alpha(tokens.text, dot_alpha);
+                        if let Ok(db) = self.surface.get_or_create_brush(dot_c) {
+                            ctx.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: D2D_RECT_F {
+                                        left: cx - half_w,
+                                        top: dy - half_h,
+                                        right: cx + half_w,
+                                        bottom: dy + half_h,
+                                    },
+                                    radiusX: half_h,
+                                    radiusY: half_h,
+                                },
+                                &db,
+                            );
+                        }
+                    }
                 }
                 Some(())
             })();
@@ -1209,12 +1522,67 @@ unsafe fn lp_wnd_proc_inner(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_NCHITTEST => LRESULT(HTCLIENT as isize),
+        WM_SETCURSOR => {
+            if (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
+                let mut use_ibeam = false;
+                LP.with(|c| {
+                    if let Ok(guard) = c.try_borrow() {
+                        if let Some(st) = guard.as_ref() {
+                            let mut pt = windows::Win32::Foundation::POINT::default();
+                            if GetCursorPos(&mut pt).is_ok() {
+                                let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+                                let xd = pt.x as f32 * 96.0 / st.dpi;
+                                let yd = pt.y as f32 * 96.0 / st.dpi;
+                                let sr = st.search_rect();
+                                let in_clear = st
+                                    .search_clear_rect()
+                                    .map(|cr| xd >= cr.left && xd <= cr.right && yd >= cr.top && yd <= cr.bottom)
+                                    .unwrap_or(false);
+                                if !in_clear && xd >= sr.left && xd <= sr.right && yd >= sr.top && yd <= sr.bottom {
+                                    use_ibeam = true;
+                                }
+                            }
+                        }
+                    }
+                });
+                let cur = LoadCursorW(None, if use_ibeam { IDC_IBEAM } else { IDC_ARROW }).unwrap_or_default();
+                let _ = SetCursor(cur);
+                return LRESULT(1);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             LP.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         let xd = x as f32 * 96.0 / st.dpi;
+                        let yd = y as f32 * 96.0 / st.dpi;
+                        let sr = st.search_rect();
+                        if xd >= sr.left - 4.0
+                            && xd <= sr.right + 4.0
+                            && yd >= sr.top - 4.0
+                            && yd <= sr.bottom + 4.0
+                        {
+                            let clicked_clear = st
+                                .search_clear_rect()
+                                .map(|cr| xd >= cr.left && xd <= cr.right && yd >= cr.top && yd <= cr.bottom)
+                                .unwrap_or(false);
+                            st.search_focused = true;
+                            if clicked_clear {
+                                st.query.clear();
+                                st.clear_hovered = false;
+                                st.refilter();
+                            }
+                            st.render();
+                            return;
+                        }
+                        if st.search_focused {
+                            st.search_focused = false;
+                        }
+                        st.pressed_slot = st.hit_test_grid(xd, yd);
                         st.drag_active = true;
                         st.drag_moved = false;
                         st.drag_start_x_dip = xd;
@@ -1222,6 +1590,7 @@ unsafe fn lp_wnd_proc_inner(
                         st.drag_base_page = st.page_spring.value;
                         st.drag_vel_pages = 0.0;
                         st.drag_last_t = Instant::now();
+                        st.mark_animating();
                         let _ = SetCapture(hwnd);
                     }
                 }
@@ -1251,6 +1620,7 @@ unsafe fn lp_wnd_proc_inner(
                             if dx.abs() > 8.0 {
                                 st.drag_moved = true;
                                 st.hovered = None;
+                                st.pressed_slot = None;
                                 let stride = (st.w_dip * 0.84).max(320.0);
                                 let max_p = st.page_count().saturating_sub(1) as f32;
                                 let raw_p = st.drag_base_page - dx / stride;
@@ -1269,12 +1639,20 @@ unsafe fn lp_wnd_proc_inner(
                                 st.drag_last_t = now;
                                 st.page_spring.snap(clamped);
                                 st.mark_animating();
+                                return;
                             }
-                            return;
                         }
+                        let sr = st.search_rect();
+                        let next_sh = xd >= sr.left && xd <= sr.right && yd >= sr.top && yd <= sr.bottom;
+                        let next_ch = st
+                            .search_clear_rect()
+                            .map(|cr| xd >= cr.left && xd <= cr.right && yd >= cr.top && yd <= cr.bottom)
+                            .unwrap_or(false);
                         let next = st.hit_test_grid(xd, yd);
-                        if next != st.hovered {
+                        if next != st.hovered || next_sh != st.search_hovered || next_ch != st.clear_hovered {
                             st.hovered = next;
+                            st.search_hovered = next_sh;
+                            st.clear_hovered = next_ch;
                             st.mark_animating();
                         }
                     }
@@ -1287,8 +1665,15 @@ unsafe fn lp_wnd_proc_inner(
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         st.tracking_mouse = false;
-                        if st.hovered.is_some() {
+                        if st.hovered.is_some()
+                            || st.pressed_slot.is_some()
+                            || st.search_hovered
+                            || st.clear_hovered
+                        {
                             st.hovered = None;
+                            st.pressed_slot = None;
+                            st.search_hovered = false;
+                            st.clear_hovered = false;
                             st.mark_animating();
                         }
                     }
@@ -1355,6 +1740,9 @@ unsafe fn lp_wnd_proc_inner(
             LP.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
+                        if st.pressed_slot.take().is_some() {
+                            st.mark_animating();
+                        }
                         if st.drag_active {
                             st.drag_active = false;
                             if st.drag_moved {
@@ -1381,7 +1769,12 @@ unsafe fn lp_wnd_proc_inner(
             LP.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
+                        let prev_pressed = st.pressed_slot.take();
+                        if prev_pressed.is_some() {
+                            st.mark_animating();
+                        }
                         let was_dragged = st.drag_active && st.drag_moved;
+                        let was_drag_active = st.drag_active;
                         st.drag_active = false;
                         st.drag_moved = false;
                         if was_dragged {
@@ -1406,14 +1799,24 @@ unsafe fn lp_wnd_proc_inner(
                         {
                             return;
                         }
+                        if !was_drag_active {
+                            return;
+                        }
                         if let Some(p) = st.hit_test_dot(xd, yd) {
                             st.set_page(p);
                             return;
                         }
                         if let Some(slot) = st.hit_test_grid(xd, yd) {
+                            // Cancel-on-drag-off: only launch if released on the originally pressed slot
+                            if prev_pressed != Some(slot) {
+                                return;
+                            }
                             if let Some(&app_idx) = st.page_slice().get(slot) {
                                 launch_app(&st.apps[app_idx].launch_path, "");
                             }
+                        } else if prev_pressed.is_some() {
+                            // Dragged off an app icon onto background without crossing swipe threshold -> cancel cleanly
+                            return;
                         }
                         st.request_close();
                     }
@@ -1433,6 +1836,7 @@ unsafe fn lp_wnd_proc_inner(
                     LP.with(|c| {
                         if let Ok(mut guard) = c.try_borrow_mut() {
                             if let Some(st) = guard.as_mut() {
+                                st.search_focused = true;
                                 st.query.push(ch);
                                 st.refilter();
                             }
@@ -1448,8 +1852,14 @@ unsafe fn lp_wnd_proc_inner(
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         if vk == VK_ESCAPE.0 {
-                            st.request_close();
+                            if !st.query.is_empty() {
+                                st.query.clear();
+                                st.refilter();
+                            } else {
+                                st.request_close();
+                            }
                         } else if vk == VK_BACK.0 {
+                            st.search_focused = true;
                             st.query.pop();
                             st.refilter();
                         } else if vk == VK_RETURN.0 {
@@ -1710,6 +2120,10 @@ pub fn show_launchpad_themed(
             loader_alive: Arc::clone(&loader_alive),
             page: 0,
             hovered: None,
+            pressed_slot: None,
+            search_focused: true,
+            search_hovered: false,
+            clear_hovered: false,
             open_spring,
             page_spring,
             hover_springs,

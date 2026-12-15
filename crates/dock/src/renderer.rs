@@ -2,7 +2,8 @@ use crate::model::{DockItemKind, DockLayoutMetrics, DockModel};
 use glass_core::{BoundedLruCache, MemoryBudget, PerformanceConfig};
 use glass_gfx::{
     color_with_alpha, draw_calendar_squircle_r, draw_launchpad_squircle_r, draw_search_squircle_r,
-    draw_speech_tooltip_themed, draw_start_squircle_r, DesignTokens, GfxSurface, IconBitmap,
+    draw_specular_rim, draw_speech_tooltip_themed, draw_start_squircle_r, DesignTokens, GfxSurface,
+    IconBitmap,
 };
 use glass_win_shell::{ComApartmentGuard, LocalDateTime, WindowSnapshot};
 use std::collections::{HashMap, HashSet};
@@ -399,20 +400,48 @@ impl DockRenderer {
                 ctx.FillRoundedRectangle(&rounded_pill, &fill_brush);
             }
 
-            // Clean 1px frosted border from DesignTokens
+            // Inner top liquid-glass convex sheen + 1.0 DIP vertical-gradient specular rim
+            let sheen_bot = pill_rect.top + metrics.pill_height * 0.42;
+            if let Ok(sheen_b) = surface.get_or_create_vertical_gradient(
+                D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: if theme.dark_mode { 0.065 } else { 0.14 },
+                },
+                D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.0 },
+                pill_rect.top + 1.0,
+                sheen_bot,
+            ) {
+                ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: pill_rect.left + 1.5,
+                            top: pill_rect.top + 1.0,
+                            right: pill_rect.right - 1.5,
+                            bottom: sheen_bot,
+                        },
+                        radiusX: (radius - 1.0).max(2.0),
+                        radiusY: (radius - 1.0).max(2.0),
+                    },
+                    &sheen_b,
+                );
+            }
             let rim_brush = surface.get_or_create_brush(tokens.border)?;
-            ctx.DrawRoundedRectangle(&rounded_pill, &rim_brush, 1.0, None);
+            draw_specular_rim(surface, pill_rect, radius, &tokens, 1.0);
 
             // 2. Separators, Icons & Running Dots
             let sep_brush = surface.get_or_create_brush(tokens.divider)?;
 
             let dot_brush_running = surface.get_or_create_brush(color_with_alpha(
                 tokens.text,
-                if theme.dark_mode { 0.62 } else { 0.55 },
+                if theme.dark_mode { 0.54 } else { 0.48 },
             ))?;
 
             let dot_brush_active =
-                surface.get_or_create_brush(color_with_alpha(tokens.accent, 0.96))?;
+                surface.get_or_create_brush(color_with_alpha(tokens.accent, 0.98))?;
+            let dot_brush_active_halo =
+                surface.get_or_create_brush(color_with_alpha(tokens.accent, 0.24))?;
 
             let fallback_bg_brush =
                 surface.get_or_create_brush(color_with_alpha(tokens.surface_elevated, 0.92))?;
@@ -433,28 +462,52 @@ impl DockRenderer {
                     if Some(i) == drag_item_idx {
                         continue;
                     }
-                    let top = metrics.pill_top + 13.0;
-                    let bottom = metrics.pill_top + metrics.pill_height - 13.0;
-                    ctx.DrawLine(
-                        D2D_POINT_2F { x: item.layout_cx, y: top },
-                        D2D_POINT_2F { x: item.layout_cx, y: bottom },
-                        &sep_brush,
-                        1.0,
-                        None,
-                    );
+                    let top = metrics.pill_top + 11.0;
+                    let bottom = metrics.pill_top + metrics.pill_height - 11.0;
+                    let sep_zero = D2D1_COLOR_F { a: 0.0, ..tokens.divider };
+                    let sep_mid = D2D1_COLOR_F {
+                        a: (tokens.divider.a * 1.25).min(0.32),
+                        ..tokens.divider
+                    };
+                    if let Ok(sep_gb) = surface.get_or_create_vertical_gradient3(
+                        sep_zero,
+                        0.5,
+                        sep_mid,
+                        sep_zero,
+                        top,
+                        bottom,
+                    ) {
+                        ctx.DrawLine(
+                            D2D_POINT_2F { x: item.layout_cx, y: top },
+                            D2D_POINT_2F { x: item.layout_cx, y: bottom },
+                            &sep_gb,
+                            1.0,
+                            None,
+                        );
+                    } else {
+                        ctx.DrawLine(
+                            D2D_POINT_2F { x: item.layout_cx, y: top },
+                            D2D_POINT_2F { x: item.layout_cx, y: bottom },
+                            &sep_brush,
+                            1.0,
+                            None,
+                        );
+                    }
                     continue;
                 }
 
-                let sz = item.layout_size;
+                let is_pressed = model.pressed_index == Some(i) && tokens.motion.enabled;
+                let sz = item.layout_size * if is_pressed { 0.93 } else { 1.0 };
                 let icon_r = (base_inner_r * (sz / model.config.dock.icon_size.max(1.0)))
                     .clamp(4.0, (sz * 0.36).max(4.0));
+                let center_y = item.layout_bottom - item.layout_size * 0.5;
                 let left = item.layout_cx - sz * 0.5;
-                let top = item.layout_bottom - sz;
+                let top = center_y - sz * 0.5;
                 let dest = D2D_RECT_F {
                     left,
                     top,
                     right: left + sz,
-                    bottom: item.layout_bottom,
+                    bottom: top + sz,
                 };
 
                 if Some(i) == drag_item_idx {
@@ -615,27 +668,53 @@ impl DockRenderer {
                     }
                 }
 
-                // Minimal macOS-style circular dot beneath running apps
+                // Refined macOS running/active indicators: delicate frosted dot for background apps,
+                // luminous accent capsule with soft ambient halo for the active foreground app.
                 if model.config.dock.show_running_indicators
                     && item.is_running()
                     && !matches!(item.kind, DockItemKind::MinimizedWindow { .. })
                 {
                     let dot_y = metrics.pill_top + metrics.pill_height - 4.2;
-                    ctx.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F {
-                                x: item.layout_cx,
-                                y: dot_y,
+                    if item.is_active() {
+                        ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F {
+                                    left: item.layout_cx - 5.2,
+                                    top: dot_y - 3.0,
+                                    right: item.layout_cx + 5.2,
+                                    bottom: dot_y + 3.0,
+                                },
+                                radiusX: 3.0,
+                                radiusY: 3.0,
                             },
-                            radiusX: 2.1,
-                            radiusY: 2.1,
-                        },
-                        if item.is_active() {
-                            &dot_brush_active
-                        } else {
-                            &dot_brush_running
-                        },
-                    );
+                            &dot_brush_active_halo,
+                        );
+                        ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F {
+                                    left: item.layout_cx - 3.8,
+                                    top: dot_y - 1.8,
+                                    right: item.layout_cx + 3.8,
+                                    bottom: dot_y + 1.8,
+                                },
+                                radiusX: 1.8,
+                                radiusY: 1.8,
+                            },
+                            &dot_brush_active,
+                        );
+                    } else {
+                        ctx.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F {
+                                    x: item.layout_cx,
+                                    y: dot_y,
+                                },
+                                radiusX: 1.85,
+                                radiusY: 1.85,
+                            },
+                            &dot_brush_running,
+                        );
+                    }
                 }
             }
 

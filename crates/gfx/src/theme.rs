@@ -209,6 +209,11 @@ pub struct DesignTokens {
     pub disabled_bg: D2D1_COLOR_F,
     pub disabled_text: D2D1_COLOR_F,
     pub shadow_color: D2D1_COLOR_F,
+    pub specular_top: D2D1_COLOR_F,
+    pub specular_bottom: D2D1_COLOR_F,
+    pub card_top: D2D1_COLOR_F,
+    pub pill_glass_bg: D2D1_COLOR_F,
+    pub pill_glass_border: D2D1_COLOR_F,
     // Legacy flat layout fields (preserved for backward compatibility)
     pub radius_window: f32,
     pub radius_card: f32,
@@ -395,8 +400,28 @@ impl DesignTokens {
                 focus_ring,
                 control_pressed: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.16 },
                 disabled_bg: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.04 },
-                disabled_text: D2D1_COLOR_F { r: 0.56, g: 0.60, b: 0.67, a: 0.55 },
+                disabled_text: D2D1_COLOR_F { r: 0.62, g: 0.66, b: 0.74, a: 0.68 },
                 shadow_color: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: effects.shadow_opacity },
+                specular_top: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: (0.26 * border_scale).clamp(0.08, 0.58),
+                },
+                specular_bottom: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: (0.06 * border_scale).clamp(0.02, 0.24),
+                },
+                card_top: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.088 },
+                pill_glass_bg: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.105 },
+                pill_glass_border: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: (0.22 * border_scale).clamp(0.08, 0.48),
+                },
                 radius_window: 14.0,
                 radius_card: 10.0,
                 radius_button: 8.5,
@@ -458,8 +483,28 @@ impl DesignTokens {
                 focus_ring,
                 control_pressed: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.13 },
                 disabled_bg: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.03 },
-                disabled_text: D2D1_COLOR_F { r: 0.36, g: 0.39, b: 0.45, a: 0.50 },
+                disabled_text: D2D1_COLOR_F { r: 0.32, g: 0.35, b: 0.42, a: 0.66 },
                 shadow_color: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: effects.shadow_opacity },
+                specular_top: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: (0.72 * border_scale).clamp(0.24, 0.94),
+                },
+                specular_bottom: D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: (0.11 * border_scale).clamp(0.04, 0.34),
+                },
+                card_top: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.56 },
+                pill_glass_bg: D2D1_COLOR_F { r: 0.06, g: 0.08, b: 0.14, a: 0.075 },
+                pill_glass_border: D2D1_COLOR_F {
+                    r: 0.06,
+                    g: 0.08,
+                    b: 0.14,
+                    a: (0.17 * border_scale).clamp(0.06, 0.38),
+                },
                 radius_window: 14.0,
                 radius_card: 10.0,
                 radius_button: 8.5,
@@ -482,11 +527,165 @@ impl DesignTokens {
     }
 }
 
+/// Draws a 1.0 DIP rounded-rectangle specular border catching overhead light via a cached
+/// vertical gradient (`tokens.specular_top` -> `tokens.specular_bottom`).
+pub fn draw_specular_rim(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    radius: f32,
+    tokens: &DesignTokens,
+    alpha: f32,
+) {
+    let a = alpha.clamp(0.0, 1.0);
+    if a <= 0.004 {
+        return;
+    }
+    let rr = D2D1_ROUNDED_RECT {
+        rect,
+        radiusX: radius,
+        radiusY: radius,
+    };
+    let top_c = color_with_alpha(tokens.specular_top, a);
+    let bot_c = color_with_alpha(tokens.specular_bottom, a);
+    unsafe {
+        if let Ok(grad) = surface.get_or_create_vertical_gradient(top_c, bot_c, rect.top, rect.bottom) {
+            surface.d2d_ctx.DrawRoundedRectangle(&rr, &grad, 1.0, None);
+        } else if let Ok(solid) = surface.get_or_create_brush(color_with_alpha(tokens.border, a)) {
+            surface.d2d_ctx.DrawRoundedRectangle(&rr, &solid, 1.0, None);
+        }
+    }
+}
+
+/// Draws a multi-layered macOS-style liquid-glass card with soft offset ambient shadow,
+/// top-lit translucent gradient volume, and a 1.0 DIP vertical specular border.
+pub fn draw_liquid_glass_card(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    radius: f32,
+    tokens: &DesignTokens,
+    hovered: bool,
+    pressed: bool,
+    alpha: f32,
+) {
+    let a = alpha.clamp(0.0, 1.0);
+    if a <= 0.004 {
+        return;
+    }
+    let ctx = &surface.d2d_ctx;
+    let rr = D2D1_ROUNDED_RECT {
+        rect,
+        radiusX: radius,
+        radiusY: radius,
+    };
+    unsafe {
+        // 1. Soft offset ambient elevation shadow (never zero-offset halo)
+        let sh_alpha = tokens.effects.shadow_opacity * (if tokens.dark { 0.52 } else { 0.42 }) * a;
+        if sh_alpha > 0.005 {
+            if let Ok(sh_b) = surface.get_or_create_brush(D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: sh_alpha,
+            }) {
+                ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: rect.left - 0.5,
+                            top: rect.top + 1.2,
+                            right: rect.right + 0.5,
+                            bottom: rect.bottom + 2.2,
+                        },
+                        radiusX: radius + 0.5,
+                        radiusY: radius + 0.5,
+                    },
+                    &sh_b,
+                );
+            }
+        }
+
+        // 2. Layered vertical glass fill
+        let (top_base, bot_base) = if pressed {
+            (tokens.control_pressed, tokens.card_hover)
+        } else if hovered {
+            (
+                D2D1_COLOR_F {
+                    a: (tokens.card_top.a * 1.22).min(0.85),
+                    ..tokens.card_top
+                },
+                tokens.card_hover,
+            )
+        } else {
+            (tokens.card_top, tokens.card)
+        };
+        let top_c = color_with_alpha(top_base, a);
+        let bot_c = color_with_alpha(bot_base, a);
+        if let Ok(grad_b) = surface.get_or_create_vertical_gradient(top_c, bot_c, rect.top, rect.bottom) {
+            ctx.FillRoundedRectangle(&rr, &grad_b);
+        } else if let Ok(fill_b) = surface.get_or_create_brush(bot_c) {
+            ctx.FillRoundedRectangle(&rr, &fill_b);
+        }
+    }
+
+    // 3. 1.0 DIP vertical-gradient specular border
+    draw_specular_rim(surface, rect, radius, tokens, a);
+}
+
+/// Computes `(track_color, fill_color, num_color, ring_color)` for [`draw_glass_pill_slider_state`],
+/// maintaining WCAG AA contrast (`>= 4.5:1`) on the numeric label even when `enabled` is `false`.
+pub fn pill_slider_palette(
+    tokens: &DesignTokens,
+    enabled: bool,
+    alpha: f32,
+) -> (D2D1_COLOR_F, D2D1_COLOR_F, D2D1_COLOR_F, D2D1_COLOR_F) {
+    let a = alpha.clamp(0.0, 1.0);
+    if enabled {
+        let track_c = color_with_alpha(tokens.surface_idle, a);
+        let fill_c = if tokens.dark {
+            D2D1_COLOR_F { r: 0.97, g: 0.98, b: 1.0, a: 0.96 * a }
+        } else {
+            D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.98 * a }
+        };
+        let num_c = D2D1_COLOR_F { r: 0.14, g: 0.16, b: 0.22, a: 0.96 * a };
+        let ring_c = D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: if tokens.dark { 0.18 * a } else { 0.22 * a },
+        };
+        (track_c, fill_c, num_c, ring_c)
+    } else if tokens.dark {
+        let track_c = color_with_alpha(tokens.surface_idle, 0.72 * a);
+        let fill_c = D2D1_COLOR_F { r: 0.25, g: 0.28, b: 0.36, a: 0.86 * a };
+        let num_c = D2D1_COLOR_F { r: 0.91, g: 0.94, b: 0.99, a: 0.92 * a };
+        let ring_c = D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.14 * a };
+        (track_c, fill_c, num_c, ring_c)
+    } else {
+        let track_c = color_with_alpha(tokens.surface_idle, 0.78 * a);
+        let fill_c = D2D1_COLOR_F { r: 0.80, g: 0.83, b: 0.88, a: 0.88 * a };
+        let num_c = D2D1_COLOR_F { r: 0.13, g: 0.15, b: 0.21, a: 0.90 * a };
+        let ring_c = D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.15 * a };
+        (track_c, fill_c, num_c, ring_c)
+    }
+}
+
 /// Draws a full-height Apple-style frosted pill slider with numeric percentage label inside the thumb track.
 pub fn draw_glass_pill_slider(
     surface: &GfxSurface,
     rect: D2D_RECT_F,
     value: f32,
+    tokens: &DesignTokens,
+    alpha: f32,
+) {
+    draw_glass_pill_slider_state(surface, rect, value, true, tokens, alpha);
+}
+
+/// Draws a full-height Apple-style frosted pill slider with explicit `enabled` state so disabled
+/// sliders (e.g. non-DDC external monitor brightness) preserve crisp WCAG AA label contrast.
+pub fn draw_glass_pill_slider_state(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    value: f32,
+    enabled: bool,
     tokens: &DesignTokens,
     alpha: f32,
 ) {
@@ -497,19 +696,7 @@ pub fn draw_glass_pill_slider(
     let h = (rect.bottom - rect.top).max(1.0);
     let r = h * 0.5;
     unsafe {
-        let track_c = color_with_alpha(tokens.surface_idle, a);
-        let fill_c = if tokens.dark {
-            D2D1_COLOR_F { r: 0.97, g: 0.98, b: 1.0, a: 0.96 * a }
-        } else {
-            D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.98 * a }
-        };
-        let num_c = D2D1_COLOR_F { r: 0.16, g: 0.18, b: 0.24, a: 0.96 * a };
-        let ring_c = D2D1_COLOR_F {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
-            a: if tokens.dark { 0.18 * a } else { 0.24 * a },
-        };
+        let (track_c, fill_c, num_c, ring_c) = pill_slider_palette(tokens, enabled, a);
 
         let Ok(track_b) = surface.get_or_create_brush(track_c) else { return; };
         let Ok(fill_b) = surface.get_or_create_brush(fill_c) else { return; };
@@ -521,7 +708,7 @@ pub fn draw_glass_pill_slider(
             &D2D1_ROUNDED_RECT { rect, radiusX: r, radiusY: r },
             &track_b,
         );
-        if !tokens.dark {
+        if !tokens.dark || !enabled {
             ctx.DrawRoundedRectangle(
                 &D2D1_ROUNDED_RECT { rect, radiusX: r, radiusY: r },
                 &ring_b,
@@ -530,7 +717,7 @@ pub fn draw_glass_pill_slider(
             );
         }
 
-        let min_fill = h.max(26.0).min(w);
+        let min_fill = h.max(28.0).min(w);
         let fill_w = (min_fill + (w - min_fill) * v).clamp(min_fill, w);
         let fill_rect = D2D_RECT_F {
             left: rect.left,
@@ -543,16 +730,25 @@ pub fn draw_glass_pill_slider(
             &fill_b,
         );
 
-        ctx.DrawEllipse(
-            &D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: fill_rect.right - r, y: rect.top + r },
-                radiusX: (r - 0.5).max(0.5),
-                radiusY: (r - 0.5).max(0.5),
-            },
-            &ring_b,
-            1.0,
-            None,
-        );
+        if enabled {
+            ctx.DrawEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: fill_rect.right - r, y: rect.top + r },
+                    radiusX: (r - 0.5).max(0.5),
+                    radiusY: (r - 0.5).max(0.5),
+                },
+                &ring_b,
+                1.0,
+                None,
+            );
+        } else {
+            ctx.DrawRoundedRectangle(
+                &D2D1_ROUNDED_RECT { rect: fill_rect, radiusX: r, radiusY: r },
+                &ring_b,
+                0.85,
+                None,
+            );
+        }
 
         let pct = format!("{}", (v * 100.0).round() as i32);
         let pw: Vec<u16> = pct.encode_utf16().collect();
@@ -560,9 +756,9 @@ pub fn draw_glass_pill_slider(
             &pw,
             &font_num,
             &D2D_RECT_F {
-                left: rect.left + 9.0,
+                left: rect.left + 10.0,
                 top: rect.top,
-                right: (rect.left + 44.0).min(rect.right),
+                right: (rect.left + 46.0).min(rect.right),
                 bottom: rect.bottom,
             },
             &num_b,
@@ -826,5 +1022,35 @@ mod tests {
         let solid = DesignTokens::from_theme(&no_blur);
         assert!(solid.surface_glass.a >= 0.95);
         assert_eq!(solid.effects.blur_sigma, 0.0);
+        assert!(high.specular_top.a > high.specular_bottom.a);
+    }
+
+    #[test]
+    fn pill_slider_label_meets_wcag_aa_when_enabled_and_disabled_in_both_themes() {
+        let blend_over = |fg: D2D1_COLOR_F, bg: D2D1_COLOR_F| -> D2D1_COLOR_F {
+            let a = fg.a.clamp(0.0, 1.0);
+            D2D1_COLOR_F {
+                r: fg.r * a + bg.r * (1.0 - a),
+                g: fg.g * a + bg.g * (1.0 - a),
+                b: fg.b * a + bg.b * (1.0 - a),
+                a: 1.0,
+            }
+        };
+        for dark in [true, false] {
+            let mut cfg = ThemeConfig::default();
+            cfg.dark_mode = dark;
+            let tokens = DesignTokens::from_theme(&cfg);
+            let base = D2D1_COLOR_F { a: 1.0, ..tokens.surface_glass };
+            for enabled in [true, false] {
+                let (_, fill, num, _) = pill_slider_palette(&tokens, enabled, 1.0);
+                let comp_fill = blend_over(fill, base);
+                let comp_num = blend_over(num, comp_fill);
+                let ratio = contrast_ratio(comp_fill, comp_num);
+                assert!(
+                    ratio >= 4.5,
+                    "pill slider (dark={dark}, enabled={enabled}) failed WCAG AA: {ratio:.2}"
+                );
+            }
+        }
     }
 }

@@ -54,7 +54,7 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 const MAX_SHARED_FONT_CACHE: usize = 64;
 const MAX_SHARED_PATH_CACHE: usize = 128;
 const MAX_SURFACE_BRUSH_CACHE: usize = 64;
-const MAX_SURFACE_GRADIENT_CACHE: usize = 16;
+const MAX_SURFACE_GRADIENT_CACHE: usize = 32;
 
 const HRESULT_D2DERR_RECREATE_TARGET: i32 = 0x8899_000Cu32 as i32;
 const HRESULT_DXGI_ERROR_DEVICE_REMOVED: i32 = 0x887A_0005u32 as i32;
@@ -1568,7 +1568,7 @@ pub(crate) mod tests {
         }
         assert_eq!(surf.brush_cache_len(), MAX_SURFACE_BRUSH_CACHE);
 
-        // Gradient brush cache: reuse, bounded cap at 16, and clean reset.
+        // Gradient brush cache: reuse, bounded cap at 32, and clean reset.
         let g1 = surf
             .get_or_create_vertical_gradient(red, D2D1_COLOR_F { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }, 0.0, 64.0)
             .unwrap();
@@ -1576,8 +1576,8 @@ pub(crate) mod tests {
             .get_or_create_vertical_gradient(red, D2D1_COLOR_F { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }, 0.0, 64.0)
             .unwrap();
         assert_eq!(g1.as_raw(), g2.as_raw());
-        for i in 0..22 {
-            let top_i = D2D1_COLOR_F { r: (i as f32) / 22.0, g: 0.2, b: 0.4, a: 1.0 };
+        for i in 0..38 {
+            let top_i = D2D1_COLOR_F { r: (i as f32) / 38.0, g: 0.2, b: 0.4, a: 1.0 };
             let _ = surf
                 .get_or_create_vertical_gradient(top_i, red, 0.0, 64.0 + i as f32)
                 .unwrap();

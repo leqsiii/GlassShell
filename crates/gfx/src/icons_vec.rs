@@ -24,169 +24,246 @@ const GEOM_KEY_SIGN_OUT_DOOR: u64 = 0x4943_000A;
 const GEOM_KEY_CHECK: u64 = 0x4943_000B;
 const GEOM_NS_ARC: u64 = 0x4152_0000_0000_0000;
 
-/// Draws a macOS dark squircle with the Windows 11 4-pane blue Start logo inside (matches user screenshot).
-pub fn draw_start_squircle(surface: &GfxSurface, rect: D2D_RECT_F) -> Result<()> {
-    let w = rect.right - rect.left;
-    draw_start_squircle_r(surface, rect, w * 0.22)
+/// Helper that renders an optically balanced macOS squircle shell inside `rect` with an ~8.5%
+/// transparent margin (matching the optical mass of native `.exe` icons), soft elevation shadow,
+/// layered vertical gradient fill, top glass sheen, and 1.0 DIP vertical-gradient specular rim.
+unsafe fn draw_dock_squircle_shell(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    top_c: D2D1_COLOR_F,
+    bot_c: D2D1_COLOR_F,
+    rim_top_alpha: f32,
+) -> Result<(D2D_RECT_F, f32)> {
+    let ctx = &surface.d2d_ctx;
+    let w = (rect.right - rect.left).max(4.0);
+    let h = (rect.bottom - rect.top).max(4.0);
+    let inset = (w.min(h) * 0.085).round().max(1.5);
+    let body = D2D_RECT_F {
+        left: rect.left + inset,
+        top: rect.top + inset,
+        right: rect.right - inset,
+        bottom: rect.bottom - inset,
+    };
+    let bw = (body.right - body.left).max(4.0);
+    let bh = (body.bottom - body.top).max(4.0);
+    let r = (bw.min(bh) * 0.24).max(4.0);
+
+    // Soft ambient under-shadow matching native Windows/macOS app icon alpha shadows
+    if let Ok(sh_b) = surface.get_or_create_brush(D2D1_COLOR_F {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        a: 0.22,
+    }) {
+        ctx.FillRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: body.left + 0.3,
+                    top: body.top + 1.4,
+                    right: body.right - 0.3,
+                    bottom: body.bottom + 1.6,
+                },
+                radiusX: r,
+                radiusY: r,
+            },
+            &sh_b,
+        );
+    }
+
+    let rr = D2D1_ROUNDED_RECT {
+        rect: body,
+        radiusX: r,
+        radiusY: r,
+    };
+    if let Ok(gb) = surface.get_or_create_vertical_gradient(top_c, bot_c, body.top, body.bottom) {
+        ctx.FillRoundedRectangle(&rr, &gb);
+    } else {
+        let fb = surface.get_or_create_brush(bot_c)?;
+        ctx.FillRoundedRectangle(&rr, &fb);
+    }
+
+    // Subtle top inner glass highlight sheen
+    if let Ok(sheen_b) = surface.get_or_create_vertical_gradient(
+        D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.11 },
+        D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.0 },
+        body.top + 0.8,
+        body.top + bh * 0.46,
+    ) {
+        ctx.FillRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: body.left + 1.0,
+                    top: body.top + 0.8,
+                    right: body.right - 1.0,
+                    bottom: body.top + bh * 0.46,
+                },
+                radiusX: (r - 0.8).max(2.0),
+                radiusY: (r - 0.8).max(2.0),
+            },
+            &sheen_b,
+        );
+    }
+
+    // 1.0 DIP vertical-gradient specular rim (soft top catchlight, whisper-thin bottom edge)
+    let rim_rect = D2D_RECT_F {
+        left: body.left + 0.45,
+        top: body.top + 0.45,
+        right: body.right - 0.45,
+        bottom: body.bottom - 0.45,
+    };
+    let rim_rr = D2D1_ROUNDED_RECT {
+        rect: rim_rect,
+        radiusX: (r - 0.45).max(2.0),
+        radiusY: (r - 0.45).max(2.0),
+    };
+    if let Ok(rim_gb) = surface.get_or_create_vertical_gradient(
+        D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: rim_top_alpha },
+        D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: rim_top_alpha * 0.24 },
+        rim_rect.top,
+        rim_rect.bottom,
+    ) {
+        ctx.DrawRoundedRectangle(&rim_rr, &rim_gb, 0.9, None);
+    } else if let Ok(rim_b) = surface.get_or_create_brush(D2D1_COLOR_F {
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+        a: rim_top_alpha * 0.55,
+    }) {
+        ctx.DrawRoundedRectangle(&rim_rr, &rim_b, 0.9, None);
+    }
+
+    Ok((body, r))
 }
 
-/// Draws the Start squircle using an explicit corner radius (e.g. concentric with the Dock pill).
+/// Draws a macOS squircle with the Windows 11 4-pane blue Start emblem, optically weighted to match neighboring app icons.
+pub fn draw_start_squircle(surface: &GfxSurface, rect: D2D_RECT_F) -> Result<()> {
+    let w = rect.right - rect.left;
+    draw_start_squircle_r(surface, rect, w * 0.24)
+}
+
+/// Draws the Start squircle with unified optical weight and liquid-glass depth.
 pub fn draw_start_squircle_r(
     surface: &GfxSurface,
     rect: D2D_RECT_F,
-    corner_radius: f32,
+    _corner_radius: f32,
 ) -> Result<()> {
     let ctx = &surface.d2d_ctx;
-    let w = rect.right - rect.left;
-    let h = rect.bottom - rect.top;
-    let r = corner_radius;
 
     unsafe {
-        // Dark macOS squircle background
-        let bg = surface.get_or_create_brush(D2D1_COLOR_F {
-            r: 0.13,
-            g: 0.14,
-            b: 0.16,
-            a: 0.98,
-        })?;
-        let rim = surface.get_or_create_brush(D2D1_COLOR_F {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 0.14,
-        })?;
-        let rr = D2D1_ROUNDED_RECT {
+        let (body, _) = draw_dock_squircle_shell(
+            surface,
             rect,
-            radiusX: r,
-            radiusY: r,
-        };
-        ctx.FillRoundedRectangle(&rr, &bg);
-        ctx.DrawRoundedRectangle(&rr, &rim, 0.9, None);
+            D2D1_COLOR_F { r: 0.17, g: 0.20, b: 0.27, a: 0.96 },
+            D2D1_COLOR_F { r: 0.09, g: 0.11, b: 0.16, a: 0.98 },
+            0.26,
+        )?;
+        let bw = body.right - body.left;
+        let bh = body.bottom - body.top;
 
-        // Windows 11 4-pane sky-blue logo
-        let pad = w * 0.22;
-        let gap = (w * 0.045).max(1.5);
-        let tile_w = (w - pad * 2.0 - gap) * 0.5;
-        let tile_h = (h - pad * 2.0 - gap) * 0.5;
-        let x0 = rect.left + pad;
-        let y0 = rect.top + pad;
+        // Luminous Windows 11 4-pane sky-blue emblem centered inside the squircle
+        let pad = bw * 0.215;
+        let gap = (bw * 0.052).max(1.5);
+        let tile_w = (bw - pad * 2.0 - gap) * 0.5;
+        let tile_h = (bh - pad * 2.0 - gap) * 0.5;
+        let tile_r = (tile_w * 0.22).clamp(1.6, 3.4);
+        let x0 = body.left + pad;
+        let y0 = body.top + pad;
 
-        let colors = [
-            D2D1_COLOR_F { r: 0.28, g: 0.72, b: 1.00, a: 1.0 }, // top-left
-            D2D1_COLOR_F { r: 0.14, g: 0.62, b: 0.98, a: 1.0 }, // top-right
-            D2D1_COLOR_F { r: 0.10, g: 0.56, b: 0.95, a: 1.0 }, // bottom-left
-            D2D1_COLOR_F { r: 0.02, g: 0.48, b: 0.90, a: 1.0 }, // bottom-right
+        let panes = [
+            (
+                (x0, y0),
+                D2D1_COLOR_F { r: 0.36, g: 0.78, b: 1.00, a: 1.0 },
+                D2D1_COLOR_F { r: 0.22, g: 0.68, b: 0.99, a: 1.0 },
+            ),
+            (
+                (x0 + tile_w + gap, y0),
+                D2D1_COLOR_F { r: 0.22, g: 0.68, b: 0.99, a: 1.0 },
+                D2D1_COLOR_F { r: 0.12, g: 0.58, b: 0.96, a: 1.0 },
+            ),
+            (
+                (x0, y0 + tile_h + gap),
+                D2D1_COLOR_F { r: 0.16, g: 0.62, b: 0.97, a: 1.0 },
+                D2D1_COLOR_F { r: 0.07, g: 0.52, b: 0.93, a: 1.0 },
+            ),
+            (
+                (x0 + tile_w + gap, y0 + tile_h + gap),
+                D2D1_COLOR_F { r: 0.08, g: 0.54, b: 0.94, a: 1.0 },
+                D2D1_COLOR_F { r: 0.02, g: 0.43, b: 0.88, a: 1.0 },
+            ),
         ];
 
-        let coords = [
-            (x0, y0),
-            (x0 + tile_w + gap, y0),
-            (x0, y0 + tile_h + gap),
-            (x0 + tile_w + gap, y0 + tile_h + gap),
-        ];
-
-        for (i, (tx, ty)) in coords.iter().enumerate() {
-            let b = surface.get_or_create_brush(colors[i])?;
-            ctx.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left: *tx,
-                        top: *ty,
-                        right: tx + tile_w,
-                        bottom: ty + tile_h,
-                    },
-                    radiusX: 1.8,
-                    radiusY: 1.8,
-                },
-                &b,
-            );
+        for ((tx, ty), c_top, c_bot) in panes {
+            let pr = D2D_RECT_F {
+                left: tx,
+                top: ty,
+                right: tx + tile_w,
+                bottom: ty + tile_h,
+            };
+            let prr = D2D1_ROUNDED_RECT {
+                rect: pr,
+                radiusX: tile_r,
+                radiusY: tile_r,
+            };
+            if let Ok(gb) = surface.get_or_create_vertical_gradient(c_top, c_bot, pr.top, pr.bottom) {
+                ctx.FillRoundedRectangle(&prr, &gb);
+            } else {
+                let b = surface.get_or_create_brush(c_top)?;
+                ctx.FillRoundedRectangle(&prr, &b);
+            }
         }
     }
     Ok(())
 }
 
-/// Draws a macOS-style Launchpad squircle (dark rounded tile with mini search bar + 3x2 colorful app icons).
+/// Draws a macOS-style Launchpad squircle (frosted graphite squircle + 3×3 jewel-toned mini app tiles).
 pub fn draw_launchpad_squircle(surface: &GfxSurface, rect: D2D_RECT_F) -> Result<()> {
     let w = rect.right - rect.left;
-    draw_launchpad_squircle_r(surface, rect, w * 0.22)
+    draw_launchpad_squircle_r(surface, rect, w * 0.24)
 }
 
-/// Draws the Launchpad squircle using an explicit corner radius.
+/// Draws the Launchpad squircle with unified optical weight and clean 3×3 macOS app grid motif.
 pub fn draw_launchpad_squircle_r(
     surface: &GfxSurface,
     rect: D2D_RECT_F,
-    corner_radius: f32,
+    _corner_radius: f32,
 ) -> Result<()> {
     let ctx = &surface.d2d_ctx;
-    let w = rect.right - rect.left;
-    let h = rect.bottom - rect.top;
-    let r = corner_radius;
 
     unsafe {
-        let bg = surface.get_or_create_brush(D2D1_COLOR_F {
-            r: 0.11,
-            g: 0.11,
-            b: 0.13,
-            a: 0.98,
-        })?;
-        let rim = surface.get_or_create_brush(D2D1_COLOR_F {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 0.15,
-        })?;
-        let rr = D2D1_ROUNDED_RECT {
+        let (body, _) = draw_dock_squircle_shell(
+            surface,
             rect,
-            radiusX: r,
-            radiusY: r,
-        };
-        ctx.FillRoundedRectangle(&rr, &bg);
-        ctx.DrawRoundedRectangle(&rr, &rim, 0.9, None);
+            D2D1_COLOR_F { r: 0.19, g: 0.20, b: 0.26, a: 0.96 },
+            D2D1_COLOR_F { r: 0.10, g: 0.11, b: 0.15, a: 0.98 },
+            0.26,
+        )?;
+        let bw = body.right - body.left;
+        let bh = body.bottom - body.top;
 
-        // Mini search pill at top
-        let pad_x = w * 0.16;
-        let bar_y = rect.top + h * 0.17;
-        let bar_h = h * 0.14;
-        let bar_bg = surface.get_or_create_brush(D2D1_COLOR_F {
-            r: 0.28,
-            g: 0.29,
-            b: 0.33,
-            a: 0.95,
-        })?;
-        ctx.FillRoundedRectangle(
-            &D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: rect.left + pad_x,
-                    top: bar_y,
-                    right: rect.right - pad_x,
-                    bottom: bar_y + bar_h,
-                },
-                radiusX: bar_h * 0.5,
-                radiusY: bar_h * 0.5,
-            },
-            &bar_bg,
-        );
-
-        // 3x2 colorful app grid
-        let grid_top = bar_y + bar_h + h * 0.10;
-        let grid_w = w - pad_x * 2.0;
-        let gap = w * 0.06;
-        let tile = (grid_w - gap * 2.0) / 3.0;
+        let pad_x = bw * 0.185;
+        let pad_y = bh * 0.185;
+        let grid_w = bw - pad_x * 2.0;
+        let gap = (bw * 0.062).max(1.3);
+        let tile = ((grid_w - gap * 2.0) / 3.0).max(2.0);
+        let tile_r = (tile * 0.30).max(1.2);
 
         let palette = [
-            D2D1_COLOR_F { r: 0.18, g: 0.65, b: 1.00, a: 1.0 }, // blue
-            D2D1_COLOR_F { r: 0.28, g: 0.84, b: 0.42, a: 1.0 }, // green
-            D2D1_COLOR_F { r: 0.98, g: 0.32, b: 0.36, a: 1.0 }, // red
-            D2D1_COLOR_F { r: 1.00, g: 0.62, b: 0.12, a: 1.0 }, // orange
-            D2D1_COLOR_F { r: 0.68, g: 0.40, b: 0.96, a: 1.0 }, // purple
-            D2D1_COLOR_F { r: 0.98, g: 0.78, b: 0.22, a: 1.0 }, // yellow
+            D2D1_COLOR_F { r: 0.22, g: 0.68, b: 1.00, a: 1.0 }, // sky blue
+            D2D1_COLOR_F { r: 0.26, g: 0.85, b: 0.48, a: 1.0 }, // emerald
+            D2D1_COLOR_F { r: 1.00, g: 0.38, b: 0.40, a: 1.0 }, // coral red
+            D2D1_COLOR_F { r: 1.00, g: 0.64, b: 0.16, a: 1.0 }, // amber
+            D2D1_COLOR_F { r: 0.66, g: 0.44, b: 0.98, a: 1.0 }, // violet
+            D2D1_COLOR_F { r: 0.20, g: 0.80, b: 0.86, a: 1.0 }, // teal
+            D2D1_COLOR_F { r: 0.98, g: 0.80, b: 0.24, a: 1.0 }, // gold
+            D2D1_COLOR_F { r: 0.96, g: 0.42, b: 0.72, a: 1.0 }, // rose
+            D2D1_COLOR_F { r: 0.52, g: 0.64, b: 0.98, a: 1.0 }, // indigo
         ];
 
-        for row in 0..2 {
+        for row in 0..3 {
             for col in 0..3 {
                 let idx = row * 3 + col;
-                let tx = rect.left + pad_x + col as f32 * (tile + gap);
-                let ty = grid_top + row as f32 * (tile + gap);
+                let tx = body.left + pad_x + col as f32 * (tile + gap);
+                let ty = body.top + pad_y + row as f32 * (tile + gap);
                 let b = surface.get_or_create_brush(palette[idx])?;
                 ctx.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
@@ -196,8 +273,8 @@ pub fn draw_launchpad_squircle_r(
                             right: tx + tile,
                             bottom: ty + tile,
                         },
-                        radiusX: tile * 0.26,
-                        radiusY: tile * 0.26,
+                        radiusX: tile_r,
+                        radiusY: tile_r,
                     },
                     &b,
                 );
@@ -207,69 +284,32 @@ pub fn draw_launchpad_squircle_r(
     Ok(())
 }
 
-/// Draws a sleek Spotlight Search squircle (frosted deep-blue glass tile + crisp magnifying glass).
+/// Draws a sleek Spotlight Search squircle (frosted sapphire glass tile + crisp magnifying glass).
 pub fn draw_search_squircle_r(
     surface: &GfxSurface,
     rect: D2D_RECT_F,
-    corner_radius: f32,
+    _corner_radius: f32,
 ) -> Result<()> {
-    let ctx = &surface.d2d_ctx;
-    let w = rect.right - rect.left;
-    let h = rect.bottom - rect.top;
-    let cx = (rect.left + rect.right) * 0.5;
-    let cy = (rect.top + rect.bottom) * 0.5;
-    let r = corner_radius;
-
     unsafe {
-        // Deep sapphire frosted tile
-        let bg = surface.get_or_create_brush(D2D1_COLOR_F {
-            r: 0.13,
-            g: 0.42,
-            b: 0.88,
-            a: 0.98,
-        })?;
-        let sheen = surface.get_or_create_brush(D2D1_COLOR_F {
-            r: 0.42,
-            g: 0.78,
-            b: 1.00,
-            a: 0.24,
-        })?;
-        let rim = surface.get_or_create_brush(D2D1_COLOR_F {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 0.24,
-        })?;
-        let rr = D2D1_ROUNDED_RECT {
+        let (body, _) = draw_dock_squircle_shell(
+            surface,
             rect,
-            radiusX: r,
-            radiusY: r,
-        };
-        ctx.FillRoundedRectangle(&rr, &bg);
-        // Subtle top glass sheen band
-        ctx.FillRoundedRectangle(
-            &D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: rect.left + w * 0.08,
-                    top: rect.top + h * 0.07,
-                    right: rect.right - w * 0.08,
-                    bottom: rect.top + h * 0.46,
-                },
-                radiusX: (r * 0.75).max(3.0),
-                radiusY: (r * 0.75).max(3.0),
-            },
-            &sheen,
-        );
-        ctx.DrawRoundedRectangle(&rr, &rim, 0.9, None);
+            D2D1_COLOR_F { r: 0.22, g: 0.56, b: 0.98, a: 0.97 },
+            D2D1_COLOR_F { r: 0.10, g: 0.36, b: 0.84, a: 0.98 },
+            0.34,
+        )?;
+        let bw = body.right - body.left;
+        let bh = body.bottom - body.top;
+        let cx = (body.left + body.right) * 0.5;
+        let cy = (body.top + body.bottom) * 0.5;
 
-        // Crisp white magnifying glass
         let white = D2D1_COLOR_F {
             r: 1.0,
             g: 1.0,
             b: 1.0,
-            a: 0.96,
+            a: 0.97,
         };
-        draw_vec_search(surface, cx, cy, (w.min(h) * 0.48).max(12.0), white)?;
+        draw_vec_search(surface, cx, cy, (bw.min(bh) * 0.50).max(11.0), white)?;
     }
     Ok(())
 }
@@ -282,55 +322,42 @@ pub fn draw_calendar_squircle(
     day: u16,
 ) -> Result<()> {
     let w = rect.right - rect.left;
-    draw_calendar_squircle_r(surface, rect, month_short, day, w * 0.22)
+    draw_calendar_squircle_r(surface, rect, month_short, day, w * 0.24)
 }
 
-/// Draws the live Calendar squircle using an explicit corner radius.
+/// Draws the live Calendar squircle with unified optical weight and specular rim.
 pub fn draw_calendar_squircle_r(
     surface: &GfxSurface,
     rect: D2D_RECT_F,
     month_short: &str,
     day: u16,
-    corner_radius: f32,
+    _corner_radius: f32,
 ) -> Result<()> {
     let ctx = &surface.d2d_ctx;
-    let h = rect.bottom - rect.top;
-    let r = corner_radius;
 
     unsafe {
-        let bg = surface.get_or_create_brush(D2D1_COLOR_F {
-            r: 0.12,
-            g: 0.12,
-            b: 0.14,
-            a: 0.98,
-        })?;
-        let rim = surface.get_or_create_brush(D2D1_COLOR_F {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 0.15,
-        })?;
-        let rr = D2D1_ROUNDED_RECT {
+        let (body, _) = draw_dock_squircle_shell(
+            surface,
             rect,
-            radiusX: r,
-            radiusY: r,
-        };
-        ctx.FillRoundedRectangle(&rr, &bg);
-        ctx.DrawRoundedRectangle(&rr, &rim, 0.9, None);
+            D2D1_COLOR_F { r: 0.18, g: 0.19, b: 0.24, a: 0.96 },
+            D2D1_COLOR_F { r: 0.10, g: 0.11, b: 0.15, a: 0.98 },
+            0.26,
+        )?;
+        let bh = body.bottom - body.top;
 
         // Month in macOS red
-        let month_font = surface.create_bold_font((h * 0.20).clamp(8.5, 16.0), true)?;
+        let month_font = surface.create_bold_font((bh * 0.21).clamp(8.0, 15.0), true)?;
         let red_brush = surface.get_or_create_brush(D2D1_COLOR_F {
             r: 1.0,
-            g: 0.30,
-            b: 0.28,
+            g: 0.33,
+            b: 0.31,
             a: 1.0,
         })?;
         let month_rect = D2D_RECT_F {
-            left: rect.left,
-            top: rect.top + h * 0.10,
-            right: rect.right,
-            bottom: rect.top + h * 0.38,
+            left: body.left,
+            top: body.top + bh * 0.11,
+            right: body.right,
+            bottom: body.top + bh * 0.39,
         };
         let mw: Vec<u16> = month_short.encode_utf16().collect();
         ctx.DrawText(
@@ -343,7 +370,7 @@ pub fn draw_calendar_squircle_r(
         );
 
         // Day number in bold crisp white
-        let day_font = surface.create_medium_font((h * 0.48).clamp(16.0, 38.0), true)?;
+        let day_font = surface.create_medium_font((bh * 0.48).clamp(14.0, 36.0), true)?;
         let white_brush = surface.get_or_create_brush(D2D1_COLOR_F {
             r: 0.97,
             g: 0.98,
@@ -351,10 +378,10 @@ pub fn draw_calendar_squircle_r(
             a: 1.0,
         })?;
         let day_rect = D2D_RECT_F {
-            left: rect.left,
-            top: rect.top + h * 0.32,
-            right: rect.right,
-            bottom: rect.bottom - h * 0.08,
+            left: body.left,
+            top: body.top + bh * 0.33,
+            right: body.right,
+            bottom: body.bottom - bh * 0.08,
         };
         let ds = day.to_string();
         let dw: Vec<u16> = ds.encode_utf16().collect();

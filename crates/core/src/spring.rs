@@ -8,12 +8,12 @@ pub struct SpringConfig {
 }
 
 impl SpringConfig {
-    /// Snappy, silky macOS dock icon magnification (zero overshoot).
+    /// Snappy, silky macOS dock icon magnification (zero overshoot, sub-pixel tail).
     pub const MACOS_MAGNIFY: Self = Self {
-        stiffness: 420.0,
-        damping: 40.0,
+        stiffness: 430.0,
+        damping: 41.0,
         mass: 1.0,
-        epsilon: 0.05,
+        epsilon: 0.015,
     };
 
     /// Playful macOS launch bounce.
@@ -27,9 +27,9 @@ impl SpringConfig {
     /// Smooth hide/show slide for dock and tooltips.
     pub const MACOS_SLIDE: Self = Self {
         stiffness: 290.0,
-        damping: 32.5,
+        damping: 33.4,
         mass: 1.0,
-        epsilon: 0.05,
+        epsilon: 0.02,
     };
 
     /// Returns a critically-damped slide spring scaled by user speed multiplier (`0.4..=2.5`).
@@ -54,26 +54,26 @@ impl SpringConfig {
         epsilon: 0.002,
     };
 
-    /// High-refresh normalized [0..1] open & page transition spring.
+    /// High-refresh normalized [0..1] open & page transition spring (critically damped ~185ms).
     pub const NORMALIZED_SMOOTH: Self = Self {
-        stiffness: 240.0,
-        damping: 30.5,
+        stiffness: 280.0,
+        damping: 33.5,
         mass: 1.0,
         epsilon: 0.0008,
     };
 
     /// Crisp high-refresh normalized [0..1] popup & hover scale spring.
     pub const NORMALIZED_SNAPPY: Self = Self {
-        stiffness: 320.0,
-        damping: 35.0,
+        stiffness: 340.0,
+        damping: 36.8,
         mass: 1.0,
         epsilon: 0.0008,
     };
 
-    /// Fast, silky normalized [0..1] dismiss spring (~100ms, never blocks clicks).
+    /// Fast, silky normalized [0..1] dismiss spring (~95ms, asymmetric exit, never blocks clicks).
     pub const NORMALIZED_CLOSE: Self = Self {
-        stiffness: 480.0,
-        damping: 43.0,
+        stiffness: 500.0,
+        damping: 44.7,
         mass: 1.0,
         epsilon: 0.001,
     };

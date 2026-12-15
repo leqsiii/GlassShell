@@ -61,7 +61,30 @@ jobs:
           $testDir = Join-Path $env:RUNNER_TEMP "GlassShell CI Portable"
           Expand-Archive -Path "dist\GlassShell-v*-Windows-x64-Portable.zip" -DestinationPath $testDir -Force
           $exe = Join-Path $testDir "glass_shell.exe"
-          & $exe --version
-          & $exe --check-portable
-          if ($LASTEXITCODE -ne 0) { throw "Portable smoke check failed!" }
-          Remove-Item -Recurse -Force $testDir
+          try {
+            $verProc = Start-Process -FilePath $exe -ArgumentList "--version" -NoNewWindow -Wait -PassThru
+            if ($verProc.ExitCode -ne 0) { throw "Portable --version check failed with exit code $($verProc.ExitCode)!" }
+            $chkProc = Start-Process -FilePath $exe -ArgumentList "--check-portable" -NoNewWindow -Wait -PassThru
+            if ($chkProc.ExitCode -ne 0) { throw "Portable --check-portable failed with exit code $($chkProc.ExitCode)!" }
+            if (-not (Test-Path (Join-Path $testDir "Data\Config\config.toml"))) {
+              throw "Expected portable Data\Config\config.toml was not created!"
+            }
+          } finally {
+            $cleaned = $false
+            for ($attempt = 1; $attempt -le 6; $attempt++) {
+              try {
+                if (Test-Path $testDir) {
+                  Remove-Item -LiteralPath $testDir -Recurse -Force -ErrorAction Stop
+                }
+                $cleaned = $true
+                break
+              } catch {
+                if ($attempt -lt 6) {
+                  Start-Sleep -Milliseconds 500
+                }
+              }
+            }
+            if (-not $cleaned) {
+              Write-Warning "Could not fully remove temporary smoke-test directory '$testDir' (likely held briefly by Windows Defender); continuing since RUNNER_TEMP is ephemeral."
+            }
+          }

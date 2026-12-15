@@ -71,16 +71,46 @@ jobs:
         shell: pwsh
         run: |
           $certPath = Join-Path $env:RUNNER_TEMP "codesign.pfx"
-          [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:SIGN_CERT_PFX))
-          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
-          if (-not $signtool) { throw "signtool.exe not found" }
-          & $signtool.FullName sign /f $certPath /p $env:SIGN_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "target\x86_64-pc-windows-msvc\release\glass_shell.exe"
-          Remove-Item -Force $certPath
+          try {
+            [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:SIGN_CERT_PFX))
+            $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+            if (-not $signtool) { throw "signtool.exe not found" }
+            & $signtool.FullName sign /f $certPath /p $env:SIGN_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "target\x86_64-pc-windows-msvc\release\glass_shell.exe"
+          } finally {
+            Remove-Item -LiteralPath $certPath -Force -ErrorAction SilentlyContinue
+          }
 
       - name: Assemble Portable ZIP, release-manifest.toml & SHA256SUMS.txt
         shell: pwsh
         run: |
           ./scripts/build-portable.ps1 -TargetExe "target\x86_64-pc-windows-msvc\release\glass_shell.exe"
+          $testDir = Join-Path $env:RUNNER_TEMP "GlassShell Release Smoke"
+          Expand-Archive -Path "dist\GlassShell-v*-Windows-x64-Portable.zip" -DestinationPath $testDir -Force
+          $exe = Join-Path $testDir "glass_shell.exe"
+          try {
+            $verProc = Start-Process -FilePath $exe -ArgumentList "--version" -NoNewWindow -Wait -PassThru
+            if ($verProc.ExitCode -ne 0) { throw "Portable --version check failed with exit code $($verProc.ExitCode)!" }
+            $chkProc = Start-Process -FilePath $exe -ArgumentList "--check-portable" -NoNewWindow -Wait -PassThru
+            if ($chkProc.ExitCode -ne 0) { throw "Portable --check-portable failed with exit code $($chkProc.ExitCode)!" }
+          } finally {
+            $cleaned = $false
+            for ($attempt = 1; $attempt -le 6; $attempt++) {
+              try {
+                if (Test-Path $testDir) {
+                  Remove-Item -LiteralPath $testDir -Recurse -Force -ErrorAction Stop
+                }
+                $cleaned = $true
+                break
+              } catch {
+                if ($attempt -lt 6) {
+                  Start-Sleep -Milliseconds 500
+                }
+              }
+            }
+            if (-not $cleaned) {
+              Write-Warning "Could not fully remove temporary smoke-test directory '$testDir' (likely held briefly by Windows Defender); continuing since RUNNER_TEMP is ephemeral."
+            }
+          }
 
       - name: Sign & verify release-manifest.toml (ECDSA P-256)
         env:

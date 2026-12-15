@@ -15,7 +15,7 @@ use glass_win_shell::{
     activate_keyboard_layout, connect_wifi_network, connect_wifi_with_password,
     control_media_session_async, disconnect_wifi_network, extract_icon_from_path,
     focus_media_source_window, forget_wifi_network, generate_and_open_battery_report,
-    get_battery_details, get_battery_health_percent, get_cached_bt_devices,
+    get_battery_details, get_battery_health_percent_blocking, get_cached_bt_devices,
     get_cached_network_state, get_current_display_info, get_display_topology,
     get_master_mic_volume, get_master_volume, get_primary_hdr_state, get_wifi_status,
     is_energy_saver_effective, is_night_light_enabled, is_user_notification_listener_available,
@@ -57,7 +57,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
     D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
 };
-use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -324,10 +324,23 @@ enum DragTarget {
     MediaSeek,
 }
 
+struct CachedFlyoutFonts {
+    gfx_gen: u64,
+    ts_q: u16,
+    rtl: bool,
+    hdr: IDWriteTextFormat,
+    reg: IDWriteTextFormat,
+    sm: IDWriteTextFormat,
+    ctr: IDWriteTextFormat,
+    ctr_bold: IDWriteTextFormat,
+    badge: IDWriteTextFormat,
+}
+
 struct FlyoutState {
     hwnd: HWND,
     backdrop: Option<GlassBackdropWindow>,
     surface: GfxSurface,
+    cached_fonts: RefCell<Option<CachedFlyoutFonts>>,
     kind: FlyoutKind,
     lang: UiLang,
     tokens: DesignTokens,
@@ -1407,12 +1420,49 @@ impl FlyoutState {
 
             let rtl = self.lang.is_rtl();
             let ts = tokens.text_scale.clamp(0.8, 1.4);
-            let Ok(font_hdr) = self.surface.create_font_ex(14.0 * ts, FontWeight::Bold, TextAlign::Leading, rtl) else { return; };
-            let Ok(font_reg) = self.surface.create_font_ex(12.8 * ts, FontWeight::Medium, TextAlign::Leading, rtl) else { return; };
-            let Ok(font_sm) = self.surface.create_font_ex(11.6 * ts, FontWeight::Regular, TextAlign::Leading, rtl) else { return; };
-            let Ok(font_ctr) = self.surface.create_font_ex(13.0 * ts, FontWeight::Medium, TextAlign::Center, rtl) else { return; };
-            let Ok(font_ctr_bold) = self.surface.create_font_ex(13.0 * ts, FontWeight::Bold, TextAlign::Center, rtl) else { return; };
-            let Ok(font_badge) = self.surface.create_font_ex(10.0 * ts, FontWeight::Bold, TextAlign::Center, rtl) else { return; };
+            let ts_q = (ts * 100.0).round() as u16;
+            let gfx_gen = self.surface.generation();
+            let (font_hdr, font_reg, font_sm, font_ctr, font_ctr_bold, font_badge) = {
+                let Ok(mut slot) = self.cached_fonts.try_borrow_mut() else {
+                    return;
+                };
+                let need = slot
+                    .as_ref()
+                    .map(|f| f.gfx_gen != gfx_gen || f.ts_q != ts_q || f.rtl != rtl)
+                    .unwrap_or(true);
+                if need {
+                    let (Ok(hdr), Ok(reg), Ok(sm), Ok(ctr), Ok(ctr_bold), Ok(badge)) = (
+                        self.surface.create_font_ex(14.0 * ts, FontWeight::Bold, TextAlign::Leading, rtl),
+                        self.surface.create_font_ex(12.8 * ts, FontWeight::Medium, TextAlign::Leading, rtl),
+                        self.surface.create_font_ex(11.6 * ts, FontWeight::Regular, TextAlign::Leading, rtl),
+                        self.surface.create_font_ex(13.0 * ts, FontWeight::Medium, TextAlign::Center, rtl),
+                        self.surface.create_font_ex(13.0 * ts, FontWeight::Bold, TextAlign::Center, rtl),
+                        self.surface.create_font_ex(10.0 * ts, FontWeight::Bold, TextAlign::Center, rtl),
+                    ) else {
+                        return;
+                    };
+                    *slot = Some(CachedFlyoutFonts {
+                        gfx_gen,
+                        ts_q,
+                        rtl,
+                        hdr,
+                        reg,
+                        sm,
+                        ctr,
+                        ctr_bold,
+                        badge,
+                    });
+                }
+                let Some(ref cf) = *slot else { return; };
+                (
+                    cf.hdr.clone(),
+                    cf.reg.clone(),
+                    cf.sm.clone(),
+                    cf.ctr.clone(),
+                    cf.ctr_bold.clone(),
+                    cf.badge.clone(),
+                )
+            };
 
             let outer = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F { left: 0.5, top: 0.5, right: self.width - 0.5, bottom: self.height - 0.5 },
@@ -5026,7 +5076,7 @@ impl FlyoutState {
                                 let _ = set_active_power_plan(&guid);
                                 let fresh_details = get_battery_details();
                                 let fresh_plans = list_power_plans();
-                                let hp = cached_hp.or_else(get_battery_health_percent);
+                                let hp = cached_hp.or_else(get_battery_health_percent_blocking);
                                 let es = fresh_details.battery_saver
                                     || fresh_details.power_mode == PowerMode::PowerSaver
                                     || is_energy_saver_effective();
@@ -5069,7 +5119,7 @@ impl FlyoutState {
                         let _ = toggle_energy_saver(next_es);
                         let fresh_details = get_battery_details();
                         let fresh_plans = list_power_plans();
-                        let hp = cached_hp.or_else(get_battery_health_percent);
+                        let hp = cached_hp.or_else(get_battery_health_percent_blocking);
                         let es = fresh_details.battery_saver
                             || fresh_details.power_mode == PowerMode::PowerSaver
                             || is_energy_saver_effective();
@@ -5312,7 +5362,7 @@ fn spawn_battery_refresh(hwnd: HWND) {
     std::thread::spawn(move || {
         let details = get_battery_details();
         let plans = list_power_plans();
-        let health_pct = get_battery_health_percent();
+        let health_pct = get_battery_health_percent_blocking();
         let energy_saver = details.battery_saver
             || details.power_mode == PowerMode::PowerSaver
             || is_energy_saver_effective();
@@ -6991,6 +7041,7 @@ fn show_flyout_window_ex(
             hwnd,
             backdrop,
             surface,
+            cached_fonts: RefCell::new(None),
             kind,
             lang,
             tokens,
@@ -7124,7 +7175,7 @@ fn show_flyout_window_ex(
                     false
                 });
                 if still_anim {
-                    let _ = DwmFlush();
+                    glass_gfx::wait_for_vblank_or_fallback();
                 }
             } else {
                 let _ = WaitMessage();

@@ -150,8 +150,10 @@ unsafe fn ruler_wnd_proc_inner(
                     if let Some(st) = guard.as_mut() {
                         let mut pt = POINT::default();
                         let _ = GetCursorPos(&mut pt);
-                        st.cursor_px = pt;
-                        st.render();
+                        if pt.x != st.cursor_px.x || pt.y != st.cursor_px.y {
+                            st.cursor_px = pt;
+                            st.render();
+                        }
                     }
                 }
             });
@@ -161,8 +163,9 @@ unsafe fn ruler_wnd_proc_inner(
             RULER.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
-                        st.drag_start_px = None;
-                        st.render();
+                        if st.drag_start_px.take().is_some() {
+                            st.render();
+                        }
                     }
                 }
             });

@@ -22,7 +22,6 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TRIMMING,
     DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_WRAP,
 };
-use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -272,7 +271,7 @@ impl ConfirmDialogState {
                 let _ = layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                 let _ = layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
                 let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-                if let Ok(sign) = self.surface.dwrite_factory.CreateEllipsisTrimmingSign(font) {
+                if let Some(sign) = self.surface.get_or_create_trimming_sign(font) {
                     let trimming = DWRITE_TRIMMING {
                         granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
                         delimiter: 0,
@@ -315,12 +314,22 @@ impl ConfirmDialogState {
             };
             ctx.SetTransform(&xform);
 
-            let top_c = color_with_alpha(t.surface_elevated, a);
-            let bot_c = color_with_alpha(t.surface_glass, a);
-            let border_c = color_with_alpha(t.border, a);
-            let rim_c = color_with_alpha(t.rim, a);
-            let text_c = color_with_alpha(t.text, 0.98 * a);
-            let muted_c = color_with_alpha(t.muted, a);
+            let _opacity_layer = self.surface.push_opacity_layer(
+                a,
+                D2D_RECT_F {
+                    left: -8.0,
+                    top: -8.0,
+                    right: self.width_dip + 8.0,
+                    bottom: self.height_dip + 8.0,
+                },
+            );
+
+            let top_c = t.surface_elevated;
+            let bot_c = t.surface_glass;
+            let border_c = t.border;
+            let rim_c = t.rim;
+            let text_c = color_with_alpha(t.text, 0.98);
+            let muted_c = t.muted;
 
             let Ok(bg_b) = self.surface.get_or_create_vertical_gradient(
                 top_c,
@@ -328,32 +337,39 @@ impl ConfirmDialogState {
                 0.0,
                 self.height_dip,
             ) else {
+                drop(_opacity_layer);
                 ctx.SetTransform(&Matrix3x2::identity());
                 return;
             };
 
             let Ok(border_b) = self.surface.get_or_create_brush(border_c) else {
+                drop(_opacity_layer);
                 ctx.SetTransform(&Matrix3x2::identity());
                 return;
             };
             let Ok(rim_b) = self.surface.get_or_create_brush(rim_c) else {
+                drop(_opacity_layer);
                 ctx.SetTransform(&Matrix3x2::identity());
                 return;
             };
             let Ok(text_b) = self.surface.get_or_create_brush(text_c) else {
+                drop(_opacity_layer);
                 ctx.SetTransform(&Matrix3x2::identity());
                 return;
             };
             let Ok(muted_b) = self.surface.get_or_create_brush(muted_c) else {
+                drop(_opacity_layer);
                 ctx.SetTransform(&Matrix3x2::identity());
                 return;
             };
 
             let Ok(font_title) = self.surface.create_bold_font(t.typography.section_heading + 1.5, true) else {
+                drop(_opacity_layer);
                 ctx.SetTransform(&Matrix3x2::identity());
                 return;
             };
             let Ok(font_msg) = self.surface.create_font(t.typography.secondary + 0.5, false, true) else {
+                drop(_opacity_layer);
                 ctx.SetTransform(&Matrix3x2::identity());
                 return;
             };
@@ -375,7 +391,7 @@ impl ConfirmDialogState {
                 r: 0.0,
                 g: 0.0,
                 b: 0.0,
-                a: t.effects.shadow_opacity * a,
+                a: t.effects.shadow_opacity,
             }) {
                 ctx.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
@@ -409,23 +425,23 @@ impl ConfirmDialogState {
             };
             let (badge_top, badge_bot, icon_col) = if self.danger {
                 (
-                    D2D1_COLOR_F { r: 0.96, g: 0.30, b: 0.32, a: 0.24 * a },
-                    D2D1_COLOR_F { r: 0.86, g: 0.16, b: 0.20, a: 0.34 * a },
-                    color_with_alpha(t.danger, a),
+                    D2D1_COLOR_F { r: 0.96, g: 0.30, b: 0.32, a: 0.24 },
+                    D2D1_COLOR_F { r: 0.86, g: 0.16, b: 0.20, a: 0.34 },
+                    t.danger,
                 )
             } else {
                 match self.icon {
                     ConfirmDialogIcon::Restart
                     | ConfirmDialogIcon::SignOut
                     | ConfirmDialogIcon::AppRestart => (
-                        D2D1_COLOR_F { r: 0.96, g: 0.66, b: 0.18, a: 0.22 * a },
-                        D2D1_COLOR_F { r: 0.88, g: 0.52, b: 0.10, a: 0.30 * a },
-                        color_with_alpha(t.warning, a),
+                        D2D1_COLOR_F { r: 0.96, g: 0.66, b: 0.18, a: 0.22 },
+                        D2D1_COLOR_F { r: 0.88, g: 0.52, b: 0.10, a: 0.30 },
+                        t.warning,
                     ),
                     _ => (
-                        color_with_alpha(t.accent, 0.22 * a),
-                        color_with_alpha(t.accent, 0.32 * a),
-                        color_with_alpha(t.accent, a),
+                        color_with_alpha(t.accent, 0.22),
+                        color_with_alpha(t.accent, 0.32),
+                        t.accent,
                     ),
                 }
             };
@@ -510,7 +526,7 @@ impl ConfirmDialogState {
                 ButtonVariant::Secondary,
                 cancel_state,
                 t,
-                a,
+                1.0,
                 false,
             );
 
@@ -531,7 +547,7 @@ impl ConfirmDialogState {
                 },
                 confirm_state,
                 t,
-                a,
+                1.0,
                 false,
             );
 
@@ -545,6 +561,7 @@ impl ConfirmDialogState {
                 None,
             );
 
+            drop(_opacity_layer);
             ctx.SetTransform(&Matrix3x2::identity());
         }
         let _ = frame.finish_immediate(&self.surface);
@@ -917,7 +934,7 @@ pub fn show_macos_confirm_dialog(opts: &ConfirmDialogOptions<'_>) -> bool {
                     false
                 });
                 if still_anim {
-                    let _ = DwmFlush();
+                    crate::wait_for_vblank_or_fallback();
                 }
             } else {
                 let _ = WaitMessage();

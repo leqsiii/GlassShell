@@ -11,17 +11,17 @@ use std::cell::RefCell;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows::core::w;
+use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_GRADIENT_STOP,
     D2D_POINT_2F, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1Brush, ID2D1DeviceContext, ID2D1Factory1, ID2D1RenderTarget,
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
-    D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_ROUNDED_RECT,
+    ID2D1Brush, ID2D1DeviceContext, ID2D1RenderTarget, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LAYER_OPTIONS1_NONE,
+    D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -69,7 +69,7 @@ struct MediaBanner {
     artwork: Option<IconBitmap>,
     anim: Spring,
     eq_phase: f32,
-    timer_mode: Option<bool>,
+    timer_interval_ms: Option<u32>,
     shown_at: Instant,
     dismiss_at: Instant,
     last_frame: Instant,
@@ -80,25 +80,57 @@ thread_local! {
     static BANNER: RefCell<Option<MediaBanner>> = const { RefCell::new(None) };
 }
 
-fn fill_triangle(
-    factory: &ID2D1Factory1,
+/// Pure timer scheduler for the Media Banner:
+/// - Hidden -> `None` (kill timer, 0 wakeups)
+/// - Open/close spring animating -> `Some(16)` (smooth 60Hz slide)
+/// - Visible, settled, playing, motion enabled -> `Some(33)` (30fps equalizer)
+/// - Paused + hovered -> `None` (0 wakeups)
+/// - Paused + not hovered -> single one-shot dismiss timer `Some(rem_ms)`
+pub(crate) fn compute_banner_timer_ms(
+    visible: bool,
+    hiding: bool,
+    anim_settled: bool,
+    is_playing: bool,
+    motion_enabled: bool,
+    hovered: bool,
+    rem_ms: u32,
+) -> Option<u32> {
+    if !visible {
+        return None;
+    }
+    if hiding || !anim_settled {
+        return Some(16);
+    }
+    if is_playing && motion_enabled {
+        return Some(33);
+    }
+    if hovered {
+        return None;
+    }
+    Some(rem_ms.clamp(50, 10_000))
+}
+
+fn fill_triangle_cached(
+    surface: &GfxSurface,
     ctx: &ID2D1DeviceContext,
-    p0: D2D_POINT_2F,
-    p1: D2D_POINT_2F,
-    p2: D2D_POINT_2F,
+    key: u64,
+    origin: D2D_POINT_2F,
+    pts: [D2D_POINT_2F; 3],
     brush: &ID2D1Brush,
 ) {
     unsafe {
-        if let Ok(geo) = factory.CreatePathGeometry() {
-            if let Ok(sink) = geo.Open() {
-                sink.BeginFigure(p0, D2D1_FIGURE_BEGIN_FILLED);
-                sink.AddLine(p1);
-                sink.AddLine(p2);
-                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                if sink.Close().is_ok() {
-                    ctx.FillGeometry(&geo, brush, None);
-                }
-            }
+        if let Ok(geo) = surface.get_or_create_path_geometry(key, |sink| {
+            sink.BeginFigure(pts[0], D2D1_FIGURE_BEGIN_FILLED);
+            sink.AddLine(pts[1]);
+            sink.AddLine(pts[2]);
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            Ok(())
+        }) {
+            let mut prev = Matrix3x2::identity();
+            ctx.GetTransform(&mut prev);
+            ctx.SetTransform(&(Matrix3x2::translation(origin.x, origin.y) * prev));
+            ctx.FillGeometry(&geo, brush, None);
+            ctx.SetTransform(&prev);
         }
     }
 }
@@ -146,40 +178,37 @@ impl MediaBanner {
     }
 
     fn sync_timer(&mut self) {
-        if !self.visible {
-            if self.timer_mode.take().is_some() {
-                unsafe {
-                    let _ = KillTimer(self.hwnd, TIMER_BANNER_ANIM_ID);
+        let rem_ms = self
+            .dismiss_at
+            .saturating_duration_since(Instant::now())
+            .as_millis()
+            .clamp(50, 10_000) as u32;
+        let desired = compute_banner_timer_ms(
+            self.visible,
+            self.hiding,
+            self.anim.is_settled(),
+            self.track.is_playing,
+            self.tokens.motion.enabled,
+            self.hovered,
+            rem_ms,
+        );
+        match desired {
+            None => {
+                if self.timer_interval_ms.take().is_some() {
+                    unsafe {
+                        let _ = KillTimer(self.hwnd, TIMER_BANNER_ANIM_ID);
+                    }
                 }
             }
-            return;
-        }
-        let need_fast = self.hiding
-            || !self.anim.is_settled()
-            || (self.track.is_playing && self.tokens.motion.enabled);
-        if need_fast {
-            if self.timer_mode != Some(true) {
-                unsafe {
-                    let _ = SetTimer(self.hwnd, TIMER_BANNER_ANIM_ID, 12, None);
-                }
-                self.timer_mode = Some(true);
-            }
-        } else if self.hovered {
-            if self.timer_mode.take().is_some() {
-                unsafe {
-                    let _ = KillTimer(self.hwnd, TIMER_BANNER_ANIM_ID);
+            Some(ms) => {
+                let is_oneshot_dismiss = ms >= 50;
+                if is_oneshot_dismiss || self.timer_interval_ms != Some(ms) {
+                    unsafe {
+                        let _ = SetTimer(self.hwnd, TIMER_BANNER_ANIM_ID, ms, None);
+                    }
+                    self.timer_interval_ms = Some(ms);
                 }
             }
-        } else {
-            let rem_ms = self
-                .dismiss_at
-                .saturating_duration_since(Instant::now())
-                .as_millis()
-                .clamp(50, 10_000) as u32;
-            unsafe {
-                let _ = SetTimer(self.hwnd, TIMER_BANNER_ANIM_ID, rem_ms, None);
-            }
-            self.timer_mode = Some(false);
         }
     }
 
@@ -188,7 +217,7 @@ impl MediaBanner {
             let _ = KillTimer(self.hwnd, TIMER_BANNER_ANIM_ID);
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
-        self.timer_mode = None;
+        self.timer_interval_ms = None;
         self.last_win_y_px = i32::MIN;
         if let Some(ref bd) = self.backdrop {
             bd.hide();
@@ -548,12 +577,16 @@ impl MediaBanner {
                 },
                 &text_b,
             );
-            fill_triangle(
-                &surface.d2d_factory,
+            fill_triangle_cached(
+                surface,
                 ctx,
-                D2D_POINT_2F { x: px - 2.6, y: cy },
-                D2D_POINT_2F { x: px + 3.6, y: cy - 3.8 },
-                D2D_POINT_2F { x: px + 3.6, y: cy + 3.8 },
+                0x4D42_0001,
+                D2D_POINT_2F { x: px, y: cy },
+                [
+                    D2D_POINT_2F { x: -2.6, y: 0.0 },
+                    D2D_POINT_2F { x: 3.6, y: -3.8 },
+                    D2D_POINT_2F { x: 3.6, y: 3.8 },
+                ],
                 &text_brush_base,
             );
 
@@ -583,12 +616,16 @@ impl MediaBanner {
                     &text_b,
                 );
             } else {
-                fill_triangle(
-                    &surface.d2d_factory,
+                fill_triangle_cached(
+                    surface,
                     ctx,
-                    D2D_POINT_2F { x: cx - 3.0, y: cy - 4.8 },
-                    D2D_POINT_2F { x: cx - 3.0, y: cy + 4.8 },
-                    D2D_POINT_2F { x: cx + 4.8, y: cy },
+                    0x4D42_0002,
+                    D2D_POINT_2F { x: cx, y: cy },
+                    [
+                        D2D_POINT_2F { x: -3.0, y: -4.8 },
+                        D2D_POINT_2F { x: -3.0, y: 4.8 },
+                        D2D_POINT_2F { x: 4.8, y: 0.0 },
+                    ],
                     &text_brush_base,
                 );
             }
@@ -601,12 +638,16 @@ impl MediaBanner {
                     &hover_b,
                 );
             }
-            fill_triangle(
-                &surface.d2d_factory,
+            fill_triangle_cached(
+                surface,
                 ctx,
-                D2D_POINT_2F { x: nx - 3.6, y: cy - 3.8 },
-                D2D_POINT_2F { x: nx - 3.6, y: cy + 3.8 },
-                D2D_POINT_2F { x: nx + 2.6, y: cy },
+                0x4D42_0003,
+                D2D_POINT_2F { x: nx, y: cy },
+                [
+                    D2D_POINT_2F { x: -3.6, y: -3.8 },
+                    D2D_POINT_2F { x: -3.6, y: 3.8 },
+                    D2D_POINT_2F { x: 2.6, y: 0.0 },
+                ],
                 &text_brush_base,
             );
             ctx.FillRoundedRectangle(
@@ -873,7 +914,7 @@ fn ensure_banner_window(dark_mode: bool) -> bool {
                 artwork: None,
                 anim: Spring::new(0.0, SpringConfig::NORMALIZED_SMOOTH),
                 eq_phase: 0.0,
-                timer_mode: None,
+                timer_interval_ms: None,
                 shown_at: now,
                 dismiss_at: now,
                 last_frame: now,
@@ -985,12 +1026,20 @@ pub fn show_media_banner_themed(track: MediaTrackInfo, top_y_px: i32, theme: &Th
     }
 }
 
-/// Keeps playback icon state synced if the banner is already visible for the same track.
+/// Keeps playback icon state synced if the banner is already visible for the same track,
+/// and stops the equalizer timer immediately when playback pauses or stops.
 pub fn update_media_banner_state(track: &MediaTrackInfo) {
     BANNER.with(|cell| {
         if let Ok(mut guard) = cell.try_borrow_mut() {
             if let Some(b) = guard.as_mut() {
-                if b.visible && b.track.title == track.title && b.track.is_playing != track.is_playing {
+                if !b.visible {
+                    return;
+                }
+                if !track.has_track() && b.track.is_playing {
+                    b.track.is_playing = false;
+                    b.sync_timer();
+                    b.render();
+                } else if b.track.title == track.title && b.track.is_playing != track.is_playing {
                     b.track.is_playing = track.is_playing;
                     b.sync_timer();
                     b.render();
@@ -1025,4 +1074,19 @@ pub fn destroy_media_banner() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn banner_timer_disarms_when_hidden_or_paused_hovered() {
+        assert_eq!(compute_banner_timer_ms(false, false, true, true, true, false, 2000), None);
+        assert_eq!(compute_banner_timer_ms(true, false, false, false, true, false, 2000), Some(16));
+        assert_eq!(compute_banner_timer_ms(true, true, true, false, true, false, 2000), Some(16));
+        assert_eq!(compute_banner_timer_ms(true, false, true, true, true, false, 2000), Some(33));
+        assert_eq!(compute_banner_timer_ms(true, false, true, false, true, true, 2000), None);
+        assert_eq!(compute_banner_timer_ms(true, false, true, false, true, false, 1800), Some(1800));
+    }
 }

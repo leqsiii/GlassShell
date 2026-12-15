@@ -3,12 +3,16 @@ use crate::system_ops::{media_next, media_play_pause, media_prev};
 use crate::windows_tracker::{enumerate_app_windows, list_hidden_tray_windows, restore_window_from_tray};
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
+use windows::Foundation::{EventRegistrationToken, TypedEventHandler};
 use windows::Media::Control::{
-    GlobalSystemMediaTransportControlsSession, GlobalSystemMediaTransportControlsSessionManager,
-    GlobalSystemMediaTransportControlsSessionPlaybackStatus,
+    CurrentSessionChangedEventArgs, GlobalSystemMediaTransportControlsSession,
+    GlobalSystemMediaTransportControlsSessionManager,
+    GlobalSystemMediaTransportControlsSessionPlaybackStatus, MediaPropertiesChangedEventArgs,
+    PlaybackInfoChangedEventArgs, SessionsChangedEventArgs,
 };
 use windows::Media::MediaPlaybackAutoRepeatMode;
 use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
@@ -639,50 +643,79 @@ pub fn query_primary_media_with_artwork() -> Option<MediaSessionItem> {
     .flatten()
 }
 
-/// Seeks a specific SMTC media session to `position_secs` (non-blocking background thread
-/// so interactive timeline scrubbing stays 144Hz/240Hz butter-smooth!).
-pub fn seek_media_session(source_app: &str, position_secs: u32) {
-    let target = source_app.to_string();
+static MEDIA_SEEK_WORKER: OnceLock<glass_core::LatestValueWorker<(String, u32)>> = OnceLock::new();
+static MEDIA_CMD_TX: OnceLock<Mutex<Sender<(String, MediaControlCmd)>>> = OnceLock::new();
+
+fn execute_seek_with_manager(
+    mgr: &GlobalSystemMediaTransportControlsSessionManager,
+    target: &str,
+    position_secs: u32,
+) -> bool {
     let ticks_100ns = (position_secs as i64) * 10_000_000;
-    thread::spawn(move || {
-        let Ok(_com) = ComApartmentGuard::init_mta() else {
-            return;
-        };
-        {
-            if let Some(mgr) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
-                .ok()
-                .and_then(|op| op.get().ok())
-            {
-                let mut chosen = None;
-                if !target.is_empty() {
-                    if let Ok(sessions) = mgr.GetSessions() {
-                        let count = sessions.Size().unwrap_or(0).min(24);
-                        for i in 0..count {
-                            if let Ok(sess) = sessions.GetAt(i) {
-                                let sid = sess
-                                    .SourceAppUserModelId()
-                                    .ok()
-                                    .map(|s| s.to_string())
-                                    .unwrap_or_default();
-                                if sid.eq_ignore_ascii_case(&target) {
-                                    chosen = Some(sess);
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-                if chosen.is_none() {
-                    chosen = mgr.GetCurrentSession().ok();
-                }
-                if let Some(sess) = chosen {
-                    if let Ok(op) = sess.TryChangePlaybackPositionAsync(ticks_100ns) {
-                        let _ = op.get();
+    let mut chosen = None;
+    if !target.is_empty() {
+        if let Ok(sessions) = mgr.GetSessions() {
+            let count = sessions.Size().unwrap_or(0).min(24);
+            for i in 0..count {
+                if let Ok(sess) = sessions.GetAt(i) {
+                    let sid = sess
+                        .SourceAppUserModelId()
+                        .ok()
+                        .map(|s| s.to_string())
+                        .unwrap_or_default();
+                    if sid.eq_ignore_ascii_case(target) {
+                        chosen = Some(sess);
+                        break;
                     }
                 }
             }
         }
+    }
+    if chosen.is_none() {
+        chosen = mgr.GetCurrentSession().ok();
+    }
+    if let Some(sess) = chosen {
+        if let Ok(op) = sess.TryChangePlaybackPositionAsync(ticks_100ns) {
+            return op.get().is_ok();
+        }
+    }
+    false
+}
+
+/// Seeks a specific SMTC media session to `position_secs` via a single coalescing
+/// latest-value background worker (zero per-drag OS thread spawns).
+pub fn seek_media_session(source_app: &str, position_secs: u32) {
+    let worker = MEDIA_SEEK_WORKER.get_or_init(|| {
+        let mut com_inited = false;
+        let mut com_guard: Option<ComApartmentGuard> = None;
+        let mut cached_mgr: Option<GlobalSystemMediaTransportControlsSessionManager> = None;
+        glass_core::LatestValueWorker::spawn("glass-media-seek", move |(target, pos): (String, u32)| {
+            if !com_inited {
+                com_inited = true;
+                com_guard = ComApartmentGuard::init_mta().ok();
+            }
+            if com_guard.is_none() {
+                return;
+            }
+            if cached_mgr.is_none() {
+                cached_mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+                    .ok()
+                    .and_then(|op| op.get().ok());
+            }
+            if let Some(ref mgr) = cached_mgr {
+                if !execute_seek_with_manager(mgr, &target, pos) {
+                    // Refresh manager once on failure (e.g., media service restart).
+                    cached_mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+                        .ok()
+                        .and_then(|op| op.get().ok());
+                    if let Some(ref fresh_mgr) = cached_mgr {
+                        let _ = execute_seek_with_manager(fresh_mgr, &target, pos);
+                    }
+                }
+            }
+        })
     });
+    worker.submit((source_app.to_string(), position_secs));
 }
 
 /// Sends a media transport command (`TogglePlayPause`, `Next`, `Previous`, `ToggleShuffle`, `CycleRepeat`)
@@ -781,12 +814,23 @@ pub fn control_media_session(source_app: &str, cmd: MediaControlCmd) {
     }
 }
 
-/// Non-blocking fire-and-forget media transport command dispatched on a background thread.
+/// Non-blocking fire-and-forget media transport command dispatched on a single persistent worker.
 pub fn control_media_session_async(source_app: &str, cmd: MediaControlCmd) {
-    let target = source_app.to_string();
-    thread::spawn(move || {
-        control_media_session(&target, cmd);
+    let tx_lock = MEDIA_CMD_TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<(String, MediaControlCmd)>();
+        let _ = thread::Builder::new()
+            .name("glass-media-cmd".into())
+            .spawn(move || {
+                let _com = ComApartmentGuard::init_mta().ok();
+                while let Ok((target, c)) = rx.recv() {
+                    control_media_session(&target, c);
+                }
+            });
+        Mutex::new(tx)
     });
+    if let Ok(tx) = tx_lock.lock() {
+        let _ = tx.send((source_app.to_string(), cmd));
+    }
 }
 
 /// Computes match score between an SMTC `(source_app, track_title)` and a candidate window `(exe_path, title)`.
@@ -897,91 +941,280 @@ pub fn focus_media_source_window(source_app: &str, track_title: &str) -> bool {
     false
 }
 
-/// Event-posting background worker monitoring Windows System Media Transport Controls (SMTC).
-/// Sleeps on a kernel `Condvar` (zero 100ms spin-checks, instant `Drop` wake-up) and posts
-/// `notify_msg` ONLY when the active track or playback state changes.
+/// Returns `true` when track metadata or playback state changed (ignoring live `position_secs` ticks
+/// so TopBar does not redraw every second while a track is playing).
+pub fn track_metadata_changed(prev: &Option<MediaTrackInfo>, next: &Option<MediaTrackInfo>) -> bool {
+    match (prev, next) {
+        (None, None) => false,
+        (Some(a), Some(b)) => {
+            a.title != b.title
+                || a.artist != b.artist
+                || a.album != b.album
+                || a.is_playing != b.is_playing
+                || a.source_app != b.source_app
+                || a.duration_secs != b.duration_secs
+                || a.shuffle_supported != b.shuffle_supported
+                || a.is_shuffle != b.is_shuffle
+                || a.repeat_supported != b.repeat_supported
+                || a.repeat_mode != b.repeat_mode
+        }
+        _ => true,
+    }
+}
+
+struct MediaWakeState {
+    stopped: bool,
+    dirty: bool,
+}
+
+fn signal_media_wake(pair: &Arc<(Mutex<MediaWakeState>, Condvar)>) {
+    if let Ok(mut st) = pair.0.lock() {
+        st.dirty = true;
+        pair.1.notify_one();
+    }
+}
+
+struct TrackedSessionSub {
+    source_id: String,
+    session: GlobalSystemMediaTransportControlsSession,
+    props_token: Option<EventRegistrationToken>,
+    playback_token: Option<EventRegistrationToken>,
+}
+
+impl TrackedSessionSub {
+    fn unsubscribe(self) {
+        if let Some(tok) = self.props_token {
+            let _ = self.session.RemoveMediaPropertiesChanged(tok);
+        }
+        if let Some(tok) = self.playback_token {
+            let _ = self.session.RemovePlaybackInfoChanged(tok);
+        }
+    }
+}
+
+fn subscribe_session_events(
+    session: GlobalSystemMediaTransportControlsSession,
+    source_id: String,
+    wake_pair: &Arc<(Mutex<MediaWakeState>, Condvar)>,
+) -> TrackedSessionSub {
+    let w1 = Arc::clone(wake_pair);
+    let props_token = session
+        .MediaPropertiesChanged(&TypedEventHandler::<
+            GlobalSystemMediaTransportControlsSession,
+            MediaPropertiesChangedEventArgs,
+        >::new(move |_, _| {
+            signal_media_wake(&w1);
+            Ok(())
+        }))
+        .ok();
+    let w2 = Arc::clone(wake_pair);
+    let playback_token = session
+        .PlaybackInfoChanged(&TypedEventHandler::<
+            GlobalSystemMediaTransportControlsSession,
+            PlaybackInfoChangedEventArgs,
+        >::new(move |_, _| {
+            signal_media_wake(&w2);
+            Ok(())
+        }))
+        .ok();
+    TrackedSessionSub {
+        source_id,
+        session,
+        props_token,
+        playback_token,
+    }
+}
+
+/// Event-driven background worker monitoring Windows System Media Transport Controls (SMTC).
+/// Uses WinRT `CurrentSessionChanged` / `SessionsChanged` / `MediaPropertiesChanged` /
+/// `PlaybackInfoChanged` push events so idle & playing CPU usage is 0% (zero 900ms polling).
 pub struct MediaSessionService {
     current: Arc<Mutex<Option<MediaTrackInfo>>>,
-    stop_pair: Arc<(Mutex<bool>, Condvar)>,
+    wake_pair: Arc<(Mutex<MediaWakeState>, Condvar)>,
     handle: Option<thread::JoinHandle<()>>,
 }
 
 impl MediaSessionService {
     pub fn start(notify_hwnd: isize, notify_msg: u32) -> Self {
         let current = Arc::new(Mutex::new(None));
-        let stop_pair = Arc::new((Mutex::new(false), Condvar::new()));
+        let wake_pair = Arc::new((
+            Mutex::new(MediaWakeState {
+                stopped: false,
+                dirty: true,
+            }),
+            Condvar::new(),
+        ));
         let cur_bg = Arc::clone(&current);
-        let stop_bg = Arc::clone(&stop_pair);
+        let wake_bg = Arc::clone(&wake_pair);
 
-        let handle = thread::spawn(move || {
-            let Ok(_com) = ComApartmentGuard::init_mta() else {
-                return;
-            };
-            {
-                let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
-                    .ok()
-                    .and_then(|op| op.get().ok());
+        let handle = thread::Builder::new()
+            .name("glass-smtc-monitor".into())
+            .spawn(move || {
+                let Ok(_com) = ComApartmentGuard::init_mta() else {
+                    return;
+                };
+                {
+                    let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+                        .ok()
+                        .and_then(|op| op.get().ok());
 
-                if let Some(mgr) = manager {
-                    let mut last: Option<MediaTrackInfo> = None;
-                    loop {
-                        {
-                            let Ok(stopped) = stop_bg.0.lock() else {
-                                break;
-                            };
-                            if *stopped {
-                                break;
+                    if let Some(mgr) = manager {
+                        let w_cur = Arc::clone(&wake_bg);
+                        let cur_tok = mgr
+                            .CurrentSessionChanged(&TypedEventHandler::<
+                                GlobalSystemMediaTransportControlsSessionManager,
+                                CurrentSessionChangedEventArgs,
+                            >::new(move |_, _| {
+                                signal_media_wake(&w_cur);
+                                Ok(())
+                            }))
+                            .ok();
+                        let w_sess = Arc::clone(&wake_bg);
+                        let sess_tok = mgr
+                            .SessionsChanged(&TypedEventHandler::<
+                                GlobalSystemMediaTransportControlsSessionManager,
+                                SessionsChangedEventArgs,
+                            >::new(move |_, _| {
+                                signal_media_wake(&w_sess);
+                                Ok(())
+                            }))
+                            .ok();
+                        let mgr_events_ok = cur_tok.is_some() && sess_tok.is_some();
+
+                        let mut tracked: Option<TrackedSessionSub> = None;
+                        let mut last: Option<MediaTrackInfo> = None;
+
+                        loop {
+                            {
+                                let Ok(mut st) = wake_bg.0.lock() else {
+                                    break;
+                                };
+                                if st.stopped {
+                                    break;
+                                }
+                                st.dirty = false;
                             }
-                        }
 
-                        let next = query_smtc_current(&mgr);
-                        if next != last {
-                            let track_changed = match (&last, &next) {
-                                (Some(a), Some(b)) => a.title != b.title || a.artist != b.artist,
-                                (None, Some(_)) => true,
-                                _ => false,
+                            let next = query_smtc_current(&mgr);
+
+                            // Keep session-level push event subscriptions attached to the active session.
+                            let desired_id = next
+                                .as_ref()
+                                .map(|t| t.source_app.clone())
+                                .unwrap_or_default();
+                            let need_resub = match (&tracked, desired_id.is_empty()) {
+                                (None, true) => false,
+                                (Some(sub), false) => !sub.source_id.eq_ignore_ascii_case(&desired_id),
+                                _ => true,
                             };
-                            last = next.clone();
-                            if let Ok(mut guard) = cur_bg.lock() {
-                                *guard = next;
-                            }
-                            if notify_hwnd != 0 {
-                                unsafe {
-                                    let _ = PostMessageW(
-                                        HWND(notify_hwnd as *mut _),
-                                        notify_msg,
-                                        WPARAM(if track_changed { 1 } else { 0 }),
-                                        LPARAM(0),
-                                    );
+                            if need_resub {
+                                if let Some(old) = tracked.take() {
+                                    old.unsubscribe();
+                                }
+                                if !desired_id.is_empty() {
+                                    let mut found = None;
+                                    if let Ok(sessions) = mgr.GetSessions() {
+                                        let count = sessions.Size().unwrap_or(0).min(24);
+                                        for i in 0..count {
+                                            if let Ok(s) = sessions.GetAt(i) {
+                                                let sid = s
+                                                    .SourceAppUserModelId()
+                                                    .ok()
+                                                    .map(|v| v.to_string())
+                                                    .unwrap_or_default();
+                                                if sid.eq_ignore_ascii_case(&desired_id) {
+                                                    found = Some((s, sid));
+                                                    break;
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if found.is_none() {
+                                        if let Ok(cs) = mgr.GetCurrentSession() {
+                                            let sid = cs
+                                                .SourceAppUserModelId()
+                                                .ok()
+                                                .map(|v| v.to_string())
+                                                .unwrap_or_default();
+                                            found = Some((cs, sid));
+                                        }
+                                    }
+                                    if let Some((sess, sid)) = found {
+                                        tracked = Some(subscribe_session_events(sess, sid, &wake_bg));
+                                    }
                                 }
                             }
+
+                            if track_metadata_changed(&last, &next) {
+                                let track_changed = match (&last, &next) {
+                                    (Some(a), Some(b)) => a.title != b.title || a.artist != b.artist,
+                                    (None, Some(_)) => true,
+                                    _ => false,
+                                };
+                                last = next.clone();
+                                if let Ok(mut guard) = cur_bg.lock() {
+                                    *guard = next;
+                                }
+                                if notify_hwnd != 0 {
+                                    unsafe {
+                                        let _ = PostMessageW(
+                                            HWND(notify_hwnd as *mut _),
+                                            notify_msg,
+                                            WPARAM(if track_changed { 1 } else { 0 }),
+                                            LPARAM(0),
+                                        );
+                                    }
+                                }
+                            }
+
+                            let session_events_ok = tracked
+                                .as_ref()
+                                .map(|s| s.props_token.is_some() && s.playback_token.is_some())
+                                .unwrap_or(true);
+                            let fully_event_driven = mgr_events_ok && session_events_ok;
+
+                            let Ok(guard) = wake_bg.0.lock() else {
+                                break;
+                            };
+                            if guard.stopped {
+                                break;
+                            }
+                            if guard.dirty {
+                                continue;
+                            }
+                            if fully_event_driven {
+                                drop(
+                                    wake_bg
+                                        .1
+                                        .wait_while(guard, |st| !st.stopped && !st.dirty),
+                                );
+                            } else {
+                                drop(wake_bg.1.wait_timeout_while(
+                                    guard,
+                                    Duration::from_millis(3000),
+                                    |st| !st.stopped && !st.dirty,
+                                ));
+                            }
                         }
 
-                        let wait_ms = match &last {
-                            Some(t) if t.is_playing => 900,
-                            Some(_) => 2000,
-                            None => 3000,
-                        };
-                        let Ok(guard) = stop_bg.0.lock() else {
-                            break;
-                        };
-                        if *guard {
-                            break;
+                        if let Some(old) = tracked.take() {
+                            old.unsubscribe();
                         }
-                        let _ = stop_bg.1.wait_timeout_while(
-                            guard,
-                            Duration::from_millis(wait_ms),
-                            |stopped| !*stopped,
-                        );
+                        if let Some(tok) = cur_tok {
+                            let _ = mgr.RemoveCurrentSessionChanged(tok);
+                        }
+                        if let Some(tok) = sess_tok {
+                            let _ = mgr.RemoveSessionsChanged(tok);
+                        }
                     }
                 }
-            }
-        });
+            })
+            .ok();
 
         Self {
             current,
-            stop_pair,
-            handle: Some(handle),
+            wake_pair,
+            handle,
         }
     }
 
@@ -992,9 +1225,9 @@ impl MediaSessionService {
 
 impl Drop for MediaSessionService {
     fn drop(&mut self) {
-        if let Ok(mut g) = self.stop_pair.0.lock() {
-            *g = true;
-            self.stop_pair.1.notify_all();
+        if let Ok(mut g) = self.wake_pair.0.lock() {
+            g.stopped = true;
+            self.wake_pair.1.notify_all();
         }
         if let Some(h) = self.handle.take() {
             let _ = h.join();
@@ -1076,5 +1309,32 @@ mod tests {
 
         set_media_memory_limits(128, 4);
         assert_eq!(media_memory_limits(), (128, 4));
+    }
+
+    #[test]
+    fn track_metadata_changed_ignores_position_ticks_only() {
+        let base = MediaTrackInfo {
+            title: "Song A".into(),
+            artist: "Artist A".into(),
+            album: "Album A".into(),
+            is_playing: true,
+            source_app: "Spotify.exe".into(),
+            position_secs: 10,
+            duration_secs: 200,
+            ..Default::default()
+        };
+        let ticked = MediaTrackInfo {
+            position_secs: 11,
+            ..base.clone()
+        };
+        assert!(!track_metadata_changed(&Some(base.clone()), &Some(ticked)));
+
+        let paused = MediaTrackInfo {
+            is_playing: false,
+            ..base.clone()
+        };
+        assert!(track_metadata_changed(&Some(base.clone()), &Some(paused)));
+        assert!(track_metadata_changed(&Some(base), &None));
+        assert!(!track_metadata_changed(&None, &None));
     }
 }

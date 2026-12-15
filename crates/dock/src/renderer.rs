@@ -4,18 +4,116 @@ use glass_gfx::{
     color_with_alpha, draw_calendar_squircle_r, draw_launchpad_squircle_r, draw_search_squircle_r,
     draw_speech_tooltip_themed, draw_start_squircle_r, DesignTokens, GfxSurface, IconBitmap,
 };
-use glass_win_shell::{LocalDateTime, WindowSnapshot};
-use std::collections::HashMap;
+use glass_win_shell::{ComApartmentGuard, LocalDateTime, WindowSnapshot};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Duration;
 use windows::core::Result;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ELLIPSE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_ROUNDED_RECT,
 };
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+
+enum DockIconJobKind {
+    RecycleBin,
+    Hwnd(isize, String),
+    Path(String),
+}
+
+struct DockIconJob {
+    key: String,
+    kind: DockIconJobKind,
+    px: u32,
+}
+
+struct DockIconResult {
+    key: String,
+    from_hwnd: bool,
+    raw: Option<(u32, u32, Vec<u8>)>,
+}
+
+struct DockIconWorker {
+    tx: Sender<DockIconJob>,
+    ready: Arc<Mutex<Vec<DockIconResult>>>,
+    alive: Arc<AtomicBool>,
+}
+
+impl DockIconWorker {
+    fn start(notify_hwnd: isize, notify_msg: u32) -> Self {
+        let (tx, rx) = mpsc::channel::<DockIconJob>();
+        let ready = Arc::new(Mutex::new(Vec::<DockIconResult>::new()));
+        let alive = Arc::new(AtomicBool::new(true));
+        let ready_bg = Arc::clone(&ready);
+        let alive_bg = Arc::clone(&alive);
+
+        let _ = thread::Builder::new()
+            .name("glass-dock-icons".into())
+            .spawn(move || {
+                // Initialize STA COM once for IShellItemImageFactory / SHGetFileInfoW.
+                let _com = ComApartmentGuard::init_sta().ok();
+                while let Ok(job) = rx.recv() {
+                    if !alive_bg.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let (from_hwnd, raw) = match job.kind {
+                        DockIconJobKind::RecycleBin => {
+                            (false, glass_win_shell::extract_recycle_bin_icon(job.px))
+                        }
+                        DockIconJobKind::Hwnd(hwnd, exe) => (
+                            true,
+                            glass_win_shell::extract_icon_from_hwnd(hwnd, &exe, job.px),
+                        ),
+                        DockIconJobKind::Path(path) => {
+                            (false, glass_win_shell::extract_icon_from_path(&path, job.px))
+                        }
+                    };
+                    if !alive_bg.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let should_post = if let Ok(mut q) = ready_bg.lock() {
+                        let was_empty = q.is_empty();
+                        q.push(DockIconResult {
+                            key: job.key,
+                            from_hwnd,
+                            raw,
+                        });
+                        was_empty
+                    } else {
+                        false
+                    };
+                    if should_post && notify_hwnd != 0 && notify_msg != 0 {
+                        unsafe {
+                            let _ = PostMessageW(
+                                HWND(notify_hwnd as *mut _),
+                                notify_msg,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                }
+            });
+
+        Self { tx, ready, alive }
+    }
+}
+
+impl Drop for DockIconWorker {
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::Release);
+    }
+}
 
 pub struct DockRenderer {
     icon_cache: BoundedLruCache<String, Option<IconBitmap>>,
     failed_icon_retries: HashMap<String, u8>,
+    in_flight_icons: HashSet<String>,
+    icon_worker: Option<DockIconWorker>,
     minimized_thumbs: HashMap<isize, IconBitmap>,
     icon_extract_px: u32,
     last_budget: MemoryBudget,
@@ -31,10 +129,20 @@ impl DockRenderer {
                 Some(Duration::from_secs(budget.cache_ttl_secs)),
             ),
             failed_icon_retries: HashMap::new(),
+            in_flight_icons: HashSet::new(),
+            icon_worker: None,
             minimized_thumbs: HashMap::new(),
             icon_extract_px: budget.icon_extract_px,
             last_budget: budget,
         }
+    }
+
+    /// Clears GPU-bound `ID2D1Bitmap1` caches after Direct2D device-lost recovery so
+    /// icons re-upload cleanly onto the new `ID2D1DeviceContext`.
+    pub fn clear_gpu_bitmaps(&mut self) {
+        self.icon_cache.clear();
+        self.minimized_thumbs.clear();
+        self.in_flight_icons.clear();
     }
 
     pub fn update_memory_budget(&mut self, budget: MemoryBudget) {
@@ -87,51 +195,105 @@ impl DockRenderer {
             .retain(|k, _| active_min_hwnds.contains(k));
     }
 
-    pub fn ensure_icons_loaded(&mut self, surface: &GfxSurface, model: &DockModel) {
+    /// Uploads any background-decoded icons to GPU memory. Returns `true` if at least one icon changed.
+    pub fn drain_ready_icons(&mut self, surface: &GfxSurface) -> bool {
+        let Some(ref worker) = self.icon_worker else {
+            return false;
+        };
+        let batch: Vec<DockIconResult> = worker
+            .ready
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default();
+        if batch.is_empty() {
+            return false;
+        }
+        let mut any_uploaded = false;
+        for res in batch {
+            self.in_flight_icons.remove(&res.key);
+            let bmp = res
+                .raw
+                .and_then(|(w, h, data)| surface.create_icon_bitmap(w, h, &data).ok());
+            if let Some(ref b) = bmp {
+                self.failed_icon_retries.remove(&res.key);
+                let byte_est = (b.width as usize)
+                    .saturating_mul(b.height as usize)
+                    .saturating_mul(4)
+                    .max(64);
+                self.icon_cache.insert(res.key, bmp, byte_est);
+                any_uploaded = true;
+            } else if res.from_hwnd {
+                let retries = self.failed_icon_retries.entry(res.key.clone()).or_insert(0);
+                *retries = retries.saturating_add(1);
+                if *retries >= 3 {
+                    self.icon_cache.insert(res.key, None, 64);
+                }
+            } else {
+                self.icon_cache.insert(res.key, None, 64);
+            }
+        }
+        any_uploaded
+    }
+
+    pub fn ensure_icons_loaded(
+        &mut self,
+        surface: &GfxSurface,
+        model: &DockModel,
+        notify_hwnd: HWND,
+        notify_msg: u32,
+    ) {
         let budget = model.config.performance.memory_budget();
         self.update_memory_budget(budget);
+        self.drain_ready_icons(surface);
         let extract_px = self.icon_extract_px;
 
         for item in &model.items {
             if item.is_separator() || item.icon_key.is_empty() {
                 continue;
             }
+            if self.in_flight_icons.contains(&item.icon_key) {
+                continue;
+            }
             if let Some(cached) = self.icon_cache.get(&item.icon_key) {
                 if cached.is_some() {
                     continue;
                 }
-                let retries = self.failed_icon_retries.get(&item.icon_key).copied().unwrap_or(0);
+                let retries = self
+                    .failed_icon_retries
+                    .get(&item.icon_key)
+                    .copied()
+                    .unwrap_or(0);
                 if item.primary_hwnd().is_none() || retries >= 3 {
                     continue;
                 }
             }
 
-            let raw = if item.icon_key == "sys:recycle_bin" {
-                glass_win_shell::extract_recycle_bin_icon(extract_px)
+            let kind = if item.icon_key == "sys:recycle_bin" {
+                DockIconJobKind::RecycleBin
             } else if let Some(hwnd) = item.primary_hwnd() {
                 let exe = item
                     .windows
                     .first()
-                    .map(|w| w.exe_path.as_str())
-                    .unwrap_or(&item.icon_key);
-                glass_win_shell::extract_icon_from_hwnd(hwnd, exe, extract_px)
+                    .map(|w| w.exe_path.clone())
+                    .unwrap_or_else(|| item.icon_key.clone());
+                DockIconJobKind::Hwnd(hwnd, exe)
             } else {
-                glass_win_shell::extract_icon_from_path(&item.icon_key, extract_px)
+                DockIconJobKind::Path(item.icon_key.clone())
             };
 
-            let bmp = raw.and_then(|(w, h, data)| surface.create_icon_bitmap(w, h, &data).ok());
-            if let Some(ref b) = bmp {
-                self.failed_icon_retries.remove(&item.icon_key);
-                let byte_est = (b.width as usize).saturating_mul(b.height as usize).saturating_mul(4).max(64);
-                self.icon_cache.insert(item.icon_key.clone(), bmp, byte_est);
-            } else if item.primary_hwnd().is_some() {
-                let retries = self.failed_icon_retries.entry(item.icon_key.clone()).or_insert(0);
-                *retries = retries.saturating_add(1);
-                if *retries >= 3 {
-                    self.icon_cache.insert(item.icon_key.clone(), None, 64);
-                }
-            } else {
-                self.icon_cache.insert(item.icon_key.clone(), None, 64);
+            let worker = self
+                .icon_worker
+                .get_or_insert_with(|| DockIconWorker::start(notify_hwnd.0 as isize, notify_msg));
+            if worker
+                .tx
+                .send(DockIconJob {
+                    key: item.icon_key.clone(),
+                    kind,
+                    px: extract_px,
+                })
+                .is_ok()
+            {
+                self.in_flight_icons.insert(item.icon_key.clone());
             }
         }
     }
@@ -141,8 +303,10 @@ impl DockRenderer {
         surface: &GfxSurface,
         model: &DockModel,
         metrics: &DockLayoutMetrics,
+        notify_hwnd: HWND,
+        notify_msg: u32,
     ) -> Result<()> {
-        self.ensure_icons_loaded(surface, model);
+        self.ensure_icons_loaded(surface, model, notify_hwnd, notify_msg);
 
         let ctx = &surface.d2d_ctx;
         let theme = &model.config.theme;

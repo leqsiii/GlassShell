@@ -30,7 +30,7 @@ use glass_win_shell::{
 };
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::w;
 use windows::Foundation::Numerics::Matrix3x2;
@@ -43,8 +43,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
     D2D1_ROUNDED_RECT,
 };
-use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
-use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::DirectWrite::{IDWriteTextFormat, DWRITE_MEASURING_MODE_NATURAL};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -258,6 +257,26 @@ impl Default for CcAsyncSnapshot {
 
 static CC_CACHED_SNAP: Mutex<Option<CcAsyncSnapshot>> = Mutex::new(None);
 static CC_PENDING_SNAP: Mutex<Option<CcAsyncSnapshot>> = Mutex::new(None);
+static NIGHT_LIGHT_WORKER: OnceLock<glass_core::LatestValueWorker<(f32, bool)>> = OnceLock::new();
+
+fn submit_night_light_strength(clamped: f32, auto_enable: bool) {
+    let worker = NIGHT_LIGHT_WORKER.get_or_init(|| {
+        glass_core::LatestValueWorker::spawn("glass-nightlight-worker", |(strength, enable)| {
+            let _ = set_night_light_strength_live(strength, enable);
+        })
+    });
+    worker.submit((clamped, auto_enable));
+}
+
+struct CachedCcFonts {
+    gfx_gen: u64,
+    ts_q: u16,
+    rtl: bool,
+    title: IDWriteTextFormat,
+    sub: IDWriteTextFormat,
+    label: IDWriteTextFormat,
+    badge: IDWriteTextFormat,
+}
 
 /// Releases cached Control Center snapshots on shutdown.
 pub fn clear_control_center_caches() {
@@ -918,6 +937,7 @@ struct ControlCenterState {
     hwnd: HWND,
     backdrop: Option<GlassBackdropWindow>,
     surface: GfxSurface,
+    cached_fonts: RefCell<Option<CachedCcFonts>>,
     lang: UiLang,
     theme_cfg: ThemeConfig,
     tokens: DesignTokens,
@@ -1294,7 +1314,7 @@ impl ControlCenterState {
         self.apply_night_light_strength(v, force_write);
     }
 
-    fn apply_night_light_strength(&mut self, v: f32, force_write: bool) {
+    fn apply_night_light_strength(&mut self, v: f32, _force_write: bool) {
         let clamped = v.clamp(0.0, 1.0);
         let auto_enable = clamped > 0.01;
         if auto_enable && !self.snap.night_light_enabled {
@@ -1303,12 +1323,8 @@ impl ControlCenterState {
         self.snap.night_light_strength = clamped;
         self.snap.night_light_kelvin = night_light_strength_to_kelvin(clamped);
         self.nl_strength_disp = clamped;
-        if force_write || self.last_nl_write.elapsed() >= Duration::from_millis(35) {
-            self.last_nl_write = Instant::now();
-            std::thread::spawn(move || {
-                let _ = set_night_light_strength_live(clamped, auto_enable);
-            });
-        }
+        self.last_nl_write = Instant::now();
+        submit_night_light_strength(clamped, auto_enable);
         self.mark_animating();
         self.render();
     }
@@ -1962,10 +1978,38 @@ impl ControlCenterState {
             let Ok(footer_b) = self.surface.get_or_create_brush(footer_c) else { return; };
 
             let txt_scale = t.typography.secondary / 12.5;
-            let Ok(font_title) = self.surface.create_font_ex(12.5 * txt_scale, FontWeight::SemiBold, TextAlign::Leading, rtl) else { return; };
-            let Ok(font_sub) = self.surface.create_font_ex(11.0 * txt_scale, FontWeight::Regular, TextAlign::Leading, rtl) else { return; };
-            let Ok(font_label) = self.surface.create_font_ex(11.0 * txt_scale, FontWeight::Medium, TextAlign::Center, rtl) else { return; };
-            let Ok(font_badge) = self.surface.create_font_ex(10.5 * txt_scale, FontWeight::SemiBold, TextAlign::Center, rtl) else { return; };
+            let ts_q = (txt_scale * 100.0).round() as u16;
+            let gfx_gen = self.surface.generation();
+            let (font_title, font_sub, font_label, font_badge) = {
+                let Ok(mut slot) = self.cached_fonts.try_borrow_mut() else {
+                    return;
+                };
+                let need = slot
+                    .as_ref()
+                    .map(|f| f.gfx_gen != gfx_gen || f.ts_q != ts_q || f.rtl != rtl)
+                    .unwrap_or(true);
+                if need {
+                    let (Ok(title), Ok(sub), Ok(label), Ok(badge)) = (
+                        self.surface.create_font_ex(12.5 * txt_scale, FontWeight::SemiBold, TextAlign::Leading, rtl),
+                        self.surface.create_font_ex(11.0 * txt_scale, FontWeight::Regular, TextAlign::Leading, rtl),
+                        self.surface.create_font_ex(11.0 * txt_scale, FontWeight::Medium, TextAlign::Center, rtl),
+                        self.surface.create_font_ex(10.5 * txt_scale, FontWeight::SemiBold, TextAlign::Center, rtl),
+                    ) else {
+                        return;
+                    };
+                    *slot = Some(CachedCcFonts {
+                        gfx_gen,
+                        ts_q,
+                        rtl,
+                        title,
+                        sub,
+                        label,
+                        badge,
+                    });
+                }
+                let Some(ref cf) = *slot else { return; };
+                (cf.title.clone(), cf.sub.clone(), cf.label.clone(), cf.badge.clone())
+            };
 
             let full_rr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
@@ -3448,6 +3492,7 @@ pub fn show_control_center_live(
             hwnd,
             backdrop,
             surface,
+            cached_fonts: RefCell::new(None),
             lang,
             theme_cfg: theme.clone(),
             tokens,
@@ -3588,7 +3633,7 @@ pub fn show_control_center_live(
                     false
                 });
                 if still_anim {
-                    let _ = DwmFlush();
+                    glass_gfx::wait_for_vblank_or_fallback();
                 }
             } else {
                 let _ = WaitMessage();

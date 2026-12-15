@@ -2,22 +2,27 @@ use crate::audio_mixer::pretty_app_audio_name;
 use crate::com_guard::ComApartmentGuard;
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 use windows::core::{Interface, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_ITEMS, HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_NO_MORE_ITEMS, HANDLE, HWND, LPARAM, WAIT_OBJECT_0, WPARAM,
+};
 use windows::Win32::Media::Audio::{
     eCapture, eCommunications, eConsole, AudioSessionStateActive, IAudioSessionControl2,
     IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ,
+    RegCloseKey, RegEnumKeyExW, RegNotifyChangeKeyValue, RegOpenKeyExW, RegQueryValueExW, HKEY,
+    HKEY_CURRENT_USER, KEY_NOTIFY, KEY_READ, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME,
     REG_QWORD, REG_VALUE_TYPE,
 };
 use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    CreateEventW, OpenProcess, QueryFullProcessImageNameW, SetEvent, WaitForMultipleObjects,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -284,63 +289,75 @@ fn query_pid_exe_stem(pid: u32) -> Option<String> {
     None
 }
 
+/// Non-intrusive read-only Core Audio capture-session inspection using a caller-owned
+/// `IMMDeviceEnumerator` (zero per-tick COM / enumerator recreation).
+/// Returns `Ok((active_capture_app_names, had_unidentified_active_capture))` or `Err(())`
+/// if the enumerator should be recreated (e.g. after audio service restart).
+fn query_wasapi_active_capture_apps_with(
+    enumerator: &IMMDeviceEnumerator,
+) -> Result<(Vec<String>, bool), ()> {
+    let mut names = Vec::new();
+    let mut unknown = false;
+    let my_pid = std::process::id();
+    let mut any_endpoint_ok = false;
+
+    unsafe {
+        for role in [eCommunications, eConsole] {
+            let Ok(dev) = enumerator.GetDefaultAudioEndpoint(eCapture, role) else {
+                continue;
+            };
+            any_endpoint_ok = true;
+            let Ok(mgr): Result<IAudioSessionManager2, _> = dev.Activate(CLSCTX_ALL, None) else {
+                continue;
+            };
+            let Ok(en) = mgr.GetSessionEnumerator() else {
+                continue;
+            };
+            let Ok(count) = en.GetCount() else {
+                continue;
+            };
+            for i in 0..count {
+                let Ok(ctrl) = en.GetSession(i) else {
+                    continue;
+                };
+                if ctrl.GetState().ok() != Some(AudioSessionStateActive) {
+                    continue;
+                }
+                let Ok(ctrl2): Result<IAudioSessionControl2, _> = ctrl.cast() else {
+                    unknown = true;
+                    continue;
+                };
+                let pid = ctrl2.GetProcessId().unwrap_or(0);
+                if pid == my_pid {
+                    continue;
+                }
+                if let Some(stem) = query_pid_exe_stem(pid) {
+                    names.push(stem);
+                } else {
+                    unknown = true;
+                }
+            }
+        }
+    }
+
+    if !any_endpoint_ok && names.is_empty() {
+        return Ok((names, unknown));
+    }
+    Ok((names, unknown))
+}
+
 /// Non-intrusive read-only Core Audio capture-session inspection (zero audio recording).
 /// Returns `(active_capture_app_names, had_unidentified_active_capture)`.
 fn query_wasapi_active_capture_apps() -> (Vec<String>, bool) {
     let Ok(_com) = ComApartmentGuard::init_mta() else {
         return (Vec::new(), false);
     };
-    let mut names = Vec::new();
-    let mut unknown = false;
-    let my_pid = std::process::id();
-
-    'com_scope: {
-        unsafe {
-            let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
-                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
-            else {
-                break 'com_scope;
-            };
-            for role in [eCommunications, eConsole] {
-                let Ok(dev) = enumerator.GetDefaultAudioEndpoint(eCapture, role) else {
-                    continue;
-                };
-                let Ok(mgr): Result<IAudioSessionManager2, _> = dev.Activate(CLSCTX_ALL, None)
-                else {
-                    continue;
-                };
-                let Ok(en) = mgr.GetSessionEnumerator() else {
-                    continue;
-                };
-                let Ok(count) = en.GetCount() else {
-                    continue;
-                };
-                for i in 0..count {
-                    let Ok(ctrl) = en.GetSession(i) else {
-                        continue;
-                    };
-                    if ctrl.GetState().ok() != Some(AudioSessionStateActive) {
-                        continue;
-                    }
-                    let Ok(ctrl2): Result<IAudioSessionControl2, _> = ctrl.cast() else {
-                        unknown = true;
-                        continue;
-                    };
-                    let pid = ctrl2.GetProcessId().unwrap_or(0);
-                    if pid == my_pid {
-                        continue;
-                    }
-                    if let Some(stem) = query_pid_exe_stem(pid) {
-                        names.push(stem);
-                    } else {
-                        unknown = true;
-                    }
-                }
-            }
-        }
-    }
-
-    (names, unknown)
+    let enumerator: Result<IMMDeviceEnumerator, _> =
+        unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) };
+    let Ok(enumerator) = enumerator else {
+        return (Vec::new(), false);
+    };
+    query_wasapi_active_capture_apps_with(&enumerator).unwrap_or_default()
 }
 
 pub fn merge_mic_sources(
@@ -397,36 +414,144 @@ pub fn query_microphone_usage_now() -> MicrophoneUsageState {
     merge_mic_sources(reg_entries, wasapi_apps, wasapi_unknown, now_ft)
 }
 
-/// Non-blocking, Condvar-paced Windows Microphone activity watcher.
+/// Pure backoff policy for the microphone monitor wait timeout.
+/// When idle and registry change notifications (`RegNotifyChangeKeyValue`) are armed,
+/// backs off to 30s (ConsentStore apps wake in <1ms via the registry event).
+pub const fn compute_mic_poll_timeout_ms(mic_active: bool, reg_watch_armed: bool) -> u32 {
+    if mic_active {
+        2_500
+    } else if reg_watch_armed {
+        30_000
+    } else {
+        5_000
+    }
+}
+
+fn query_microphone_usage_with_enumerator(
+    enumerator: &mut Option<IMMDeviceEnumerator>,
+) -> MicrophoneUsageState {
+    let now_ft = now_windows_filetime();
+    let mut reg_entries = Vec::new();
+    for entry in scan_consent_subkey(CONSENT_MIC_KEY, true, now_ft) {
+        reg_entries.push((entry.app, entry.start_ft));
+    }
+    for entry in scan_consent_subkey(CONSENT_MIC_NONPACKAGED_KEY, false, now_ft) {
+        reg_entries.push((entry.app, entry.start_ft));
+    }
+    if enumerator.is_none() {
+        *enumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok() };
+    }
+    let (wasapi_apps, wasapi_unknown) = if let Some(ref en) = enumerator {
+        match query_wasapi_active_capture_apps_with(en) {
+            Ok(res) => res,
+            Err(()) => {
+                *enumerator = None;
+                (Vec::new(), false)
+            }
+        }
+    } else {
+        (Vec::new(), false)
+    };
+    merge_mic_sources(reg_entries, wasapi_apps, wasapi_unknown, now_ft)
+}
+
+struct OwnedRegKey(HKEY);
+impl Drop for OwnedRegKey {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = RegCloseKey(self.0);
+            }
+        }
+    }
+}
+
+struct OwnedEventHandle(HANDLE);
+// SAFETY: Win32 event HANDLEs are kernel objects safe to signal (`SetEvent`) and wait on across threads.
+unsafe impl Send for OwnedEventHandle {}
+unsafe impl Sync for OwnedEventHandle {}
+
+impl OwnedEventHandle {
+    fn create(manual_reset: bool) -> Option<Self> {
+        // SAFETY: Creating an unnamed Win32 event with default security attributes.
+        unsafe { CreateEventW(None, manual_reset, false, PCWSTR::null()).ok().map(Self) }
+    }
+
+    fn signal(&self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = SetEvent(self.0);
+            }
+        }
+    }
+
+    fn raw(&self) -> HANDLE {
+        self.0
+    }
+}
+
+impl Drop for OwnedEventHandle {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+/// Event-driven Windows Microphone activity watcher.
+/// Initializes COM + `IMMDeviceEnumerator` ONCE per worker lifetime and uses
+/// `RegNotifyChangeKeyValue` on the ConsentStore subtree for near-zero idle wakeups.
 pub struct MicrophoneActivityService {
     current: Arc<Mutex<MicrophoneUsageState>>,
-    stop_pair: Arc<(Mutex<bool>, Condvar)>,
+    stop_flag: Arc<AtomicBool>,
+    stop_event: Option<Arc<OwnedEventHandle>>,
     handle: Option<thread::JoinHandle<()>>,
 }
 
 impl MicrophoneActivityService {
     pub fn start(notify_hwnd: isize, notify_msg: u32) -> Self {
         let current = Arc::new(Mutex::new(MicrophoneUsageState::default()));
-        let stop_pair = Arc::new((Mutex::new(false), Condvar::new()));
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let stop_event = OwnedEventHandle::create(true).map(Arc::new);
         let cur_bg = Arc::clone(&current);
-        let stop_bg = Arc::clone(&stop_pair);
+        let stop_bg = Arc::clone(&stop_flag);
+        let stop_ev_bg = stop_event.clone();
 
         let handle = thread::Builder::new()
             .name("glass-mic-monitor".into())
             .spawn(move || {
-                let provider = WindowsMicrophoneProvider;
-                let mut last = MicrophoneUsageState::default();
-                loop {
-                    {
-                        let Ok(guard) = stop_bg.0.lock() else {
-                            break;
-                        };
-                        if *guard {
-                            break;
-                        }
-                    }
+                // Initialize COM MTA and IMMDeviceEnumerator ONCE for the worker's lifetime.
+                let _com = ComApartmentGuard::init_mta().ok();
+                let mut enumerator: Option<IMMDeviceEnumerator> =
+                    unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok() };
 
-                    let next = provider.query_usage();
+                let reg_key = {
+                    let path_w = to_wide_null(CONSENT_MIC_KEY);
+                    let mut hkey = HKEY::default();
+                    let ok = unsafe {
+                        RegOpenKeyExW(
+                            HKEY_CURRENT_USER,
+                            PCWSTR(path_w.as_ptr()),
+                            0,
+                            KEY_READ | KEY_NOTIFY,
+                            &mut hkey,
+                        )
+                        .0 == 0
+                    };
+                    if ok {
+                        Some(OwnedRegKey(hkey))
+                    } else {
+                        None
+                    }
+                };
+                let reg_event = OwnedEventHandle::create(false);
+                let mut reg_armed = false;
+
+                let mut last = MicrophoneUsageState::default();
+                while !stop_bg.load(Ordering::Acquire) {
+                    let next = query_microphone_usage_with_enumerator(&mut enumerator);
                     if next != last {
                         last = next.clone();
                         if let Ok(mut g) = cur_bg.lock() {
@@ -444,20 +569,57 @@ impl MicrophoneActivityService {
                         }
                     }
 
-                    let Ok(guard) = stop_bg.0.lock() else {
-                        break;
-                    };
-                    if *guard {
+                    if stop_bg.load(Ordering::Acquire) {
                         break;
                     }
-                    let _ = stop_bg.1.wait_timeout(guard, Duration::from_millis(2500));
+
+                    if !reg_armed {
+                        if let (Some(ref rk), Some(ref re)) = (&reg_key, &reg_event) {
+                            let err = unsafe {
+                                RegNotifyChangeKeyValue(
+                                    rk.0,
+                                    true,
+                                    REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET,
+                                    re.raw(),
+                                    true,
+                                )
+                            };
+                            reg_armed = err.0 == 0;
+                        }
+                    }
+
+                    let timeout_ms = compute_mic_poll_timeout_ms(last.active, reg_armed);
+                    if let Some(ref se) = stop_ev_bg {
+                        let wait_res = if reg_armed {
+                            if let Some(ref re) = reg_event {
+                                let handles = [se.raw(), re.raw()];
+                                unsafe { WaitForMultipleObjects(&handles, false, timeout_ms) }
+                            } else {
+                                let handles = [se.raw()];
+                                unsafe { WaitForMultipleObjects(&handles, false, timeout_ms) }
+                            }
+                        } else {
+                            let handles = [se.raw()];
+                            unsafe { WaitForMultipleObjects(&handles, false, timeout_ms) }
+                        };
+                        if wait_res == WAIT_OBJECT_0 {
+                            break;
+                        }
+                        if wait_res.0 == WAIT_OBJECT_0.0 + 1 {
+                            reg_armed = false;
+                        }
+                    } else {
+                        thread::sleep(std::time::Duration::from_millis(timeout_ms as u64));
+                    }
                 }
+                drop(enumerator);
             })
             .ok();
 
         Self {
             current,
-            stop_pair,
+            stop_flag,
+            stop_event,
             handle,
         }
     }
@@ -472,9 +634,9 @@ impl MicrophoneActivityService {
 
 impl Drop for MicrophoneActivityService {
     fn drop(&mut self) {
-        if let Ok(mut stopped) = self.stop_pair.0.lock() {
-            *stopped = true;
-            self.stop_pair.1.notify_all();
+        self.stop_flag.store(true, Ordering::Release);
+        if let Some(ref ev) = self.stop_event {
+            ev.signal();
         }
         if let Some(h) = self.handle.take() {
             let _ = h.join();
@@ -537,5 +699,13 @@ mod tests {
             state: merged.clone(),
         };
         assert_eq!(mock.query_usage().primary_app_names(), "Discord, OBS");
+    }
+
+    #[test]
+    fn mic_poll_timeout_backs_off_when_idle_and_reg_watch_armed() {
+        assert_eq!(compute_mic_poll_timeout_ms(true, true), 2_500);
+        assert_eq!(compute_mic_poll_timeout_ms(true, false), 2_500);
+        assert_eq!(compute_mic_poll_timeout_ms(false, true), 30_000);
+        assert_eq!(compute_mic_poll_timeout_ms(false, false), 5_000);
     }
 }

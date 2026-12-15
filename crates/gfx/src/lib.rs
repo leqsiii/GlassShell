@@ -50,9 +50,10 @@ pub use popover::{
     PopoverEntry,
 };
 pub use surface::{
-    set_default_hardware_acceleration, shared_gfx_active_ref_count, shutdown_shared_gfx,
-    trim_gpu_memory, validate_icon_bitmap_buffer, FontWeight, FrameGuard, GfxSurface, IconBitmap,
-    TextAlign,
+    is_device_loss_hr, set_default_hardware_acceleration, shared_gfx_active_ref_count,
+    should_recover_surface, shutdown_shared_gfx, trim_gpu_memory, validate_icon_bitmap_buffer,
+    wait_for_vblank_or_fallback, BrushOpacityGuard, DwmFramePacer, FontWeight, FrameGuard,
+    GfxSurface, IconBitmap, OpacityLayerGuard, TextAlign,
 };
 pub use theme::{
     adjust_brightness, color_from_rgba, color_with_alpha, contrast_ratio, contrasting_text_on,

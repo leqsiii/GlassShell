@@ -12,8 +12,8 @@ use crate::draft::{
     SettingsSnapshot, SystemDraft,
 };
 use crate::model::{
-    ControlAction, FocusTarget, HitControl, SettingsState, SidebarGroup, SliderKind,
-    UpdateUiStatus,
+    ControlAction, FocusTarget, HitControl, HoverTarget, SettingsState, SidebarGroup, SliderKind,
+    SliderTrack, UpdateUiStatus,
 };
 use crate::search::search_settings;
 use crate::tabs::{
@@ -51,6 +51,7 @@ use glass_win_shell::{
     CleanupOptions, StagedUpdate,
 };
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -63,11 +64,12 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, VK_BACK, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE,
-    VK_F, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_S, VK_SHIFT,
-    VK_SPACE, VK_TAB, VK_UP, VK_Z,
+    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK,
+    VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_F, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR,
+    VK_RETURN, VK_RIGHT, VK_S, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_Z,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
@@ -460,9 +462,24 @@ impl SettingsState {
         let t = if rtl { 1.0 - raw_t } else { raw_t };
         let (min, max) = kind.range();
         let val = min + (max - min) * t;
+        let old_val = kind.read(&self.config, &self.battery);
         kind.write(&mut self.config, &mut self.battery, val);
-        self.on_draft_mutated();
-        self.render();
+        let new_val = kind.read(&self.config, &self.battery);
+        if (new_val - old_val).abs() > f32::EPSILON {
+            self.on_draft_mutated();
+            self.render();
+        }
+    }
+
+    fn hit_test_hover(&self, x: f32, y: f32) -> HoverTarget {
+        hit_test_hover_rects(
+            x,
+            y,
+            self.scrollbar_rect,
+            &self.controls,
+            &self.sliders,
+            &self.module_row_rects,
+        )
     }
 
     fn rebuild_focus_targets(&mut self) {
@@ -2486,6 +2503,16 @@ unsafe fn settings_wnd_proc_inner(
             SET_ST.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
+                        if !st.tracking_mouse {
+                            let mut tme = TRACKMOUSEEVENT {
+                                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: hwnd,
+                                dwHoverTime: 0,
+                            };
+                            let _ = TrackMouseEvent(&mut tme);
+                            st.tracking_mouse = true;
+                        }
                         let xd = x as f32 * 96.0 / st.dpi;
                         let yd = y as f32 * 96.0 / st.dpi;
                         let rtl = detect_os_lang(&st.config.general.language).is_rtl();
@@ -2497,17 +2524,41 @@ unsafe fn settings_wnd_proc_inner(
                                 .unwrap_or(36.0);
                             let track_span = (visible_h - thumb_h).max(1.0);
                             let dy = yd - start_y;
-                            st.scroll_y = (start_scroll + dy * (st.max_scroll / track_span))
+                            let next_scroll = (start_scroll + dy * (st.max_scroll / track_span))
                                 .clamp(0.0, st.max_scroll);
-                            st.render();
+                            if (next_scroll - st.scroll_y).abs() > 0.05 {
+                                st.scroll_y = next_scroll;
+                                st.render();
+                            }
                         } else if let Some((kind, left, right)) = st.dragging_slider {
                             st.update_slider_from_x(kind, left, right, xd, rtl);
-                        } else if let Some((from_idx, _)) = st.dragging_module {
-                            st.dragging_module = Some((from_idx, yd));
+                        } else if let Some((from_idx, prev_yd)) = st.dragging_module {
                             st.hover_pos = Some((xd, yd));
-                            st.render();
+                            if (yd - prev_yd).abs() >= 1.0 {
+                                st.dragging_module = Some((from_idx, yd));
+                                st.render();
+                            }
                         } else {
                             st.hover_pos = Some((xd, yd));
+                            let next_hover = st.hit_test_hover(xd, yd);
+                            if next_hover != st.hovered_target {
+                                st.hovered_target = next_hover;
+                                st.render();
+                            }
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            SET_ST.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        st.tracking_mouse = false;
+                        st.hover_pos = None;
+                        if st.hovered_target != HoverTarget::None {
+                            st.hovered_target = HoverTarget::None;
                             st.render();
                         }
                     }
@@ -3223,6 +3274,7 @@ where
             hwnd,
             backdrop,
             surface,
+            font_cache: RefCell::new((0, HashMap::new())),
             config: initial.clone(),
             autostart_enabled,
             battery,
@@ -3252,6 +3304,8 @@ where
             scrollbar_rect: None,
             dragging_scrollbar: None,
             hover_pos: None,
+            hovered_target: HoverTarget::None,
+            tracking_mouse: false,
             controls: Vec::new(),
             sliders: Vec::new(),
             focus_targets: Vec::new(),
@@ -3411,6 +3465,7 @@ mod tests {
             hwnd,
             backdrop: None,
             surface: surf,
+            font_cache: RefCell::new((0, HashMap::new())),
             config: AppConfig::default(),
             autostart_enabled: false,
             battery: bat_init,
@@ -3455,6 +3510,8 @@ mod tests {
             scrollbar_rect: None,
             dragging_scrollbar: None,
             hover_pos: None,
+            hovered_target: HoverTarget::None,
+            tracking_mouse: false,
             controls: Vec::new(),
             sliders: Vec::new(),
             focus_targets: Vec::new(),
@@ -3573,4 +3630,93 @@ mod tests {
 
         *slot.borrow_mut() = None;
     }
+
+    #[test]
+    fn hit_test_hover_detects_target_changes_only_when_crossing_controls() {
+        let controls = vec![
+            HitControl {
+                rect: D2D_RECT_F { left: 10.0, top: 10.0, right: 110.0, bottom: 40.0 },
+                action: ControlAction::ToggleBlur,
+                focusable: true,
+            },
+            HitControl {
+                rect: D2D_RECT_F { left: 10.0, top: 50.0, right: 110.0, bottom: 80.0 },
+                action: ControlAction::ToggleTopBar,
+                focusable: true,
+            },
+        ];
+        let sliders = vec![SliderTrack {
+            hit_rect: D2D_RECT_F { left: 200.0, top: 10.0, right: 320.0, bottom: 36.0 },
+            track_left: 200.0,
+            track_right: 320.0,
+            kind: SliderKind::GlassOpacity,
+        }];
+        let scrollbar = Some(D2D_RECT_F { left: 890.0, top: 60.0, right: 904.0, bottom: 200.0 });
+        let module_rows = vec![(0usize, D2D_RECT_F { left: 10.0, top: 100.0, right: 200.0, bottom: 132.0 })];
+
+        assert_eq!(
+            hit_test_hover_rects(5.0, 5.0, scrollbar, &controls, &sliders, &module_rows),
+            HoverTarget::None
+        );
+        assert_eq!(
+            hit_test_hover_rects(6.0, 5.0, scrollbar, &controls, &sliders, &module_rows),
+            HoverTarget::None
+        );
+        assert_eq!(
+            hit_test_hover_rects(20.0, 20.0, scrollbar, &controls, &sliders, &module_rows),
+            HoverTarget::Control(0)
+        );
+        assert_eq!(
+            hit_test_hover_rects(80.0, 25.0, scrollbar, &controls, &sliders, &module_rows),
+            HoverTarget::Control(0)
+        );
+        assert_eq!(
+            hit_test_hover_rects(30.0, 60.0, scrollbar, &controls, &sliders, &module_rows),
+            HoverTarget::Control(1)
+        );
+        assert_eq!(
+            hit_test_hover_rects(250.0, 20.0, scrollbar, &controls, &sliders, &module_rows),
+            HoverTarget::Slider(0)
+        );
+        assert_eq!(
+            hit_test_hover_rects(895.0, 100.0, scrollbar, &controls, &sliders, &module_rows),
+            HoverTarget::Scrollbar
+        );
+        assert_eq!(
+            hit_test_hover_rects(50.0, 115.0, scrollbar, &controls, &sliders, &module_rows),
+            HoverTarget::ModuleRow(0)
+        );
+    }
+}
+
+pub(crate) fn hit_test_hover_rects(
+    x: f32,
+    y: f32,
+    scrollbar_rect: Option<D2D_RECT_F>,
+    controls: &[HitControl],
+    sliders: &[SliderTrack],
+    module_row_rects: &[(usize, D2D_RECT_F)],
+) -> HoverTarget {
+    let contains = |r: D2D_RECT_F| x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+    if let Some(sr) = scrollbar_rect {
+        if contains(sr) {
+            return HoverTarget::Scrollbar;
+        }
+    }
+    for (idx, c) in controls.iter().enumerate().rev() {
+        if contains(c.rect) {
+            return HoverTarget::Control(idx);
+        }
+    }
+    for (idx, s) in sliders.iter().enumerate().rev() {
+        if contains(s.hit_rect) {
+            return HoverTarget::Slider(idx);
+        }
+    }
+    for &(mod_idx, r) in module_row_rects.iter().rev() {
+        if contains(r) {
+            return HoverTarget::ModuleRow(mod_idx);
+        }
+    }
+    HoverTarget::None
 }

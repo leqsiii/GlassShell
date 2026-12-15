@@ -667,17 +667,26 @@ pub struct BatteryHardwareInfo {
     pub cycle_count: Option<u32>,
 }
 
-static BATTERY_HW_CACHE: OnceLock<Mutex<Option<BatteryHardwareInfo>>> = OnceLock::new();
+#[derive(Debug, Clone, Copy)]
+enum BatteryHwProbeState {
+    Unprobed,
+    Probing,
+    Ready(BatteryHardwareInfo),
+}
 
-/// Reads battery hardware health %, design/full capacities (mWh), and charge cycle count from WMI (`root\wmi`).
-/// Cached in RAM after first lookup because static battery health metrics rarely change during a session.
-pub fn get_battery_hardware_info() -> BatteryHardwareInfo {
-    let store = BATTERY_HW_CACHE.get_or_init(|| Mutex::new(None));
-    if let Ok(g) = store.lock() {
-        if let Some(cached) = *g {
-            return cached;
-        }
-    }
+static BATTERY_HW_STATE: OnceLock<(Mutex<BatteryHwProbeState>, std::sync::Condvar)> =
+    OnceLock::new();
+
+fn battery_hw_store() -> &'static (Mutex<BatteryHwProbeState>, std::sync::Condvar) {
+    BATTERY_HW_STATE.get_or_init(|| {
+        (
+            Mutex::new(BatteryHwProbeState::Unprobed),
+            std::sync::Condvar::new(),
+        )
+    })
+}
+
+fn query_battery_hardware_info_wmi_sync() -> BatteryHardwareInfo {
     let script = "$f=(Get-CimInstance -Namespace root\\wmi -ClassName BatteryFullChargedCapacity -EA SilentlyContinue | Measure-Object -Property FullChargedCapacity -Sum).Sum; \
                   $d=(Get-CimInstance -Namespace root\\wmi -ClassName BatteryStaticData -EA SilentlyContinue | Measure-Object -Property DesignedCapacity -Sum).Sum; \
                   $c=(Get-CimInstance -Namespace root\\wmi -ClassName BatteryCycleCount -EA SilentlyContinue | Measure-Object -Property CycleCount -Maximum).Maximum; \
@@ -693,7 +702,10 @@ pub fn get_battery_hardware_info() -> BatteryHardwareInfo {
         if parts.len() >= 2 {
             let full = parts[0].trim().parse::<u32>().ok().filter(|&v| v > 0);
             let design = parts[1].trim().parse::<u32>().ok().filter(|&v| v > 0);
-            let cycles = parts.get(2).and_then(|p| p.trim().parse::<u32>().ok()).filter(|&v| v > 0);
+            let cycles = parts
+                .get(2)
+                .and_then(|p| p.trim().parse::<u32>().ok())
+                .filter(|&v| v > 0);
             info.full_capacity_mwh = full;
             info.design_capacity_mwh = design;
             info.cycle_count = cycles;
@@ -703,15 +715,77 @@ pub fn get_battery_hardware_info() -> BatteryHardwareInfo {
             }
         }
     }
-    if let Ok(mut g) = store.lock() {
-        *g = Some(info);
-    }
     info
 }
 
-/// Reads battery wear health % (`FullChargedCapacity / DesignedCapacity * 100`) from WMI (`root\wmi`).
+fn start_battery_hw_probe_if_needed() {
+    let store = battery_hw_store();
+    let should_spawn = {
+        let Ok(mut g) = store.0.lock() else {
+            return;
+        };
+        if matches!(*g, BatteryHwProbeState::Unprobed) {
+            *g = BatteryHwProbeState::Probing;
+            true
+        } else {
+            false
+        }
+    };
+    if should_spawn {
+        let _ = std::thread::Builder::new()
+            .name("glass-battery-wmi".into())
+            .spawn(|| {
+                let info = query_battery_hardware_info_wmi_sync();
+                let store = battery_hw_store();
+                if let Ok(mut g) = store.0.lock() {
+                    *g = BatteryHwProbeState::Ready(info);
+                    store.1.notify_all();
+                }
+            });
+    }
+}
+
+/// Non-blocking battery hardware health reader (never runs `powershell.exe` on the caller/UI thread).
+/// Triggers a single background WMI probe on first call and returns cached data once ready.
+pub fn get_battery_hardware_info() -> BatteryHardwareInfo {
+    let store = battery_hw_store();
+    if let Ok(g) = store.0.lock() {
+        if let BatteryHwProbeState::Ready(cached) = *g {
+            return cached;
+        }
+    }
+    start_battery_hw_probe_if_needed();
+    BatteryHardwareInfo::default()
+}
+
+/// Background-thread variant that awaits the single-flight WMI battery probe without spawning
+/// duplicate `powershell.exe` processes. Never call from the UI thread.
+pub fn get_battery_hardware_info_blocking() -> BatteryHardwareInfo {
+    start_battery_hw_probe_if_needed();
+    let store = battery_hw_store();
+    let Ok(guard) = store.0.lock() else {
+        return BatteryHardwareInfo::default();
+    };
+    let Ok(guard) = store
+        .1
+        .wait_while(guard, |st| !matches!(*st, BatteryHwProbeState::Ready(_)))
+    else {
+        return BatteryHardwareInfo::default();
+    };
+    match *guard {
+        BatteryHwProbeState::Ready(info) => info,
+        _ => BatteryHardwareInfo::default(),
+    }
+}
+
+/// Non-blocking battery wear health % (`FullChargedCapacity / DesignedCapacity * 100`).
 pub fn get_battery_health_percent() -> Option<u8> {
     get_battery_hardware_info().health_pct
+}
+
+/// Background-thread battery wear health % awaiting the single-flight WMI probe.
+pub fn get_battery_health_percent_blocking() -> Option<u8> {
+    get_battery_hardware_info_blocking().health_pct
 }
 
 /// Complete Windows Power User (Win+X) and System Control actions matching the macOS-style Start Menu popover.

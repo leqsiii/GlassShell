@@ -17,7 +17,6 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
-use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -870,7 +869,7 @@ pub fn show_power_menu(
                     false
                 });
                 if still {
-                    let _ = DwmFlush();
+                    glass_gfx::wait_for_vblank_or_fallback();
                 }
             } else {
                 let _ = WaitMessage();

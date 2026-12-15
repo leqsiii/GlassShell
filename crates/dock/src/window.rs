@@ -17,6 +17,7 @@ use glass_win_shell::{
     restore_and_focus_window, restore_taskbar, TaskbarGuard, WinXAction, WindowInfo,
 };
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM};
@@ -35,19 +36,21 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos,
     GetSystemMetrics, GetWindow, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, PostMessageW,
-    PostQuitMessage, RegisterClassExW, SetLayeredWindowAttributes, SetTimer, SetWindowPos,
-    ShowWindow, CW_USEDEFAULT, GW_HWNDNEXT, HMENU, HWND_TOPMOST, IDC_ARROW, IDI_APPLICATION,
-    LWA_ALPHA, MSGFLT_ALLOW, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WINDOWPOS, WM_APP,
-    WM_CANCELMODE, WM_CAPTURECHANGED, WM_COPYDATA, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_DROPFILES, WM_ENDSESSION, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP,
-    WM_MOUSEMOVE, WM_PAINT, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_USER,
-    WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetLayeredWindowAttributes,
+    SetTimer, SetWindowPos, ShowWindow, CW_USEDEFAULT, GW_HWNDNEXT, HMENU, HWND_TOPMOST,
+    IDC_ARROW, IDI_APPLICATION, LWA_ALPHA, MSGFLT_ALLOW, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE,
+    WINDOWPOS, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_COPYDATA, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_ENDSESSION, WM_ERASEBKGND, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_POWERBROADCAST, WM_QUERYENDSESSION,
+    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_USER, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 pub const WM_APP_WINDOWS_CHANGED: u32 = WM_APP + 1;
 const WM_APP_DEFERRED_DOCK_RCLICK: u32 = WM_APP + 2;
+const WM_APP_DOCK_ICON_READY: u32 = WM_APP + 205;
 const WM_TRAY_ICON: u32 = WM_USER + 100;
 const WM_COPYGLOBALDATA: u32 = 0x0049;
 const TIMER_AUTOHIDE_ID: usize = 88;
@@ -57,6 +60,23 @@ const TIMER_WATCHDOG_ID: usize = 91;
 const TIMER_BACKDROP_SETTLE_ID: usize = 93;
 const TIMER_DRAG_ACTIVATE_ID: usize = 94;
 const DRAG_HOVER_ACTIVATE_MS: u32 = 380;
+
+static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
+
+/// Adaptive watchdog policy: arms the 750ms timer ONLY while the pointer is hovering the Dock
+/// or the Dock is edge-revealed (to guard dropped `WM_MOUSELEAVE`), and disarms it completely at idle.
+pub(crate) const fn compute_dock_watchdog_interval_ms(
+    enabled: bool,
+    fullscreen_hidden: bool,
+    tracking_mouse: bool,
+    edge_revealed: bool,
+) -> Option<u32> {
+    if enabled && !fullscreen_hidden && (tracking_mouse || edge_revealed) {
+        Some(750)
+    } else {
+        None
+    }
+}
 
 fn compute_backdrop_pill_px(
     pill_rect_dip: (f32, f32, f32, f32),
@@ -162,6 +182,7 @@ struct DockHostState {
     backdrop_recreate_pending: bool,
     battery_saver_active: bool,
     reveal_timer_armed: bool,
+    watchdog_armed: bool,
     is_expanded: bool,
     needs_render: bool,
     animating: bool,
@@ -317,7 +338,22 @@ impl DockHostState {
             let canvas_w = px_to_dip(new_w_px, self.dpi);
             let canvas_h = px_to_dip(new_h_px, self.dpi);
             let (_, metrics) = self.model.update_and_layout(0.001, canvas_w, canvas_h);
-            let _ = self.renderer.draw(&self.surface, &self.model, &metrics);
+            if let Err(e) = self.renderer.draw(
+            &self.surface,
+            &self.model,
+            &metrics,
+            self.dock_hwnd,
+            WM_APP_DOCK_ICON_READY,
+        ) {
+            if self
+                .surface
+                .recover_after_error(self.dock_hwnd, e.code().0)
+                .unwrap_or(false)
+            {
+                self.renderer.clear_gpu_bitmaps();
+                self.needs_render = true;
+            }
+        }
 
             unsafe {
                 let _ = SetWindowPos(
@@ -1003,7 +1039,22 @@ impl DockHostState {
                     let canvas_w = px_to_dip(self.overlay_w_px, self.dpi);
                     let canvas_h = px_to_dip(self.overlay_h_px, self.dpi);
                     let (_, metrics) = self.model.update_and_layout(0.001, canvas_w, canvas_h);
-                    let _ = self.renderer.draw(&self.surface, &self.model, &metrics);
+                    if let Err(e) = self.renderer.draw(
+            &self.surface,
+            &self.model,
+            &metrics,
+            self.dock_hwnd,
+            WM_APP_DOCK_ICON_READY,
+        ) {
+            if self
+                .surface
+                .recover_after_error(self.dock_hwnd, e.code().0)
+                .unwrap_or(false)
+            {
+                self.renderer.clear_gpu_bitmaps();
+                self.needs_render = true;
+            }
+        }
                     unsafe {
                         let _ = SetWindowPos(
                             self.dock_hwnd,
@@ -1079,7 +1130,22 @@ impl DockHostState {
 
         let (still_animating, metrics) = self.model.update_and_layout(dt, canvas_w, canvas_h);
 
-        let _ = self.renderer.draw(&self.surface, &self.model, &metrics);
+        if let Err(e) = self.renderer.draw(
+            &self.surface,
+            &self.model,
+            &metrics,
+            self.dock_hwnd,
+            WM_APP_DOCK_ICON_READY,
+        ) {
+            if self
+                .surface
+                .recover_after_error(self.dock_hwnd, e.code().0)
+                .unwrap_or(false)
+            {
+                self.renderer.clear_gpu_bitmaps();
+                self.needs_render = true;
+            }
+        }
         self.sync_backdrop_window(
             metrics.pill_left,
             metrics.pill_top,
@@ -1246,12 +1312,37 @@ impl DockHostState {
         }
     }
 
-    /// Lightweight periodic watchdog (750ms) that prevents ANY display/DPI/auto-hide/fullscreen desync.
+    fn sync_watchdog_timer(&mut self) {
+        let desired = compute_dock_watchdog_interval_ms(
+            self.model.config.dock.enabled,
+            self.model.is_fullscreen_hidden,
+            self.tracking_mouse,
+            self.edge_revealed,
+        );
+        match (desired, self.watchdog_armed) {
+            (Some(ms), false) => {
+                unsafe {
+                    let _ = SetTimer(self.dock_hwnd, TIMER_WATCHDOG_ID, ms, None);
+                }
+                self.watchdog_armed = true;
+            }
+            (None, true) => {
+                unsafe {
+                    let _ = KillTimer(self.dock_hwnd, TIMER_WATCHDOG_ID);
+                }
+                self.watchdog_armed = false;
+            }
+            _ => {}
+        }
+    }
+
+    /// Adaptive hover/edge watchdog (only armed while hovering or edge-revealed; disarmed at idle).
     fn watchdog_tick(&mut self) {
         if self.taskbar_guard.is_hidden() {
             enforce_taskbar_hidden();
         }
         if !self.model.config.dock.enabled {
+            self.sync_watchdog_timer();
             return;
         }
         self.recompute_display_metrics(false);
@@ -1266,9 +1357,11 @@ impl DockHostState {
             self.model.config.dock.auto_hide_fullscreen && is_foreground_fullscreen();
         if fullscreen != self.model.is_fullscreen_hidden {
             self.refresh_windows_inner(false);
+            self.sync_watchdog_timer();
             return;
         }
         if self.model.is_fullscreen_hidden {
+            self.sync_watchdog_timer();
             return;
         }
 
@@ -1286,6 +1379,7 @@ impl DockHostState {
                 p.schedule_hide_if_left();
             }
             self.evaluate_auto_hide();
+            self.sync_watchdog_timer();
             self.mark_animating();
             return;
         }
@@ -1302,6 +1396,7 @@ impl DockHostState {
                 self.evaluate_auto_hide();
             }
         }
+        self.sync_watchdog_timer();
     }
 
     fn apply_config(&mut self, cfg: AppConfig) {
@@ -2011,7 +2106,23 @@ unsafe fn backdrop_wnd_proc_inner(
             paint_transparent_backdrop(hwnd);
             LRESULT(0)
         }
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        _ => {
+            let tc = TASKBAR_CREATED_MSG.load(Ordering::Relaxed);
+            if tc != 0 && msg == tc {
+                HOST.with(|cell| {
+                    if let Ok(mut guard) = cell.try_borrow_mut() {
+                        if let Some(host) = guard.as_mut() {
+                            if host.taskbar_guard.is_hidden() {
+                                enforce_taskbar_hidden();
+                            }
+                            add_tray_icon(host.dock_hwnd);
+                        }
+                    }
+                });
+                return LRESULT(0);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
     }
 }
 
@@ -2046,6 +2157,7 @@ unsafe fn edge_trigger_wnd_proc_inner(
                             host.reveal_timer_armed = false;
                             host.edge_revealed = true;
                             host.evaluate_auto_hide();
+                            host.sync_watchdog_timer();
                             let hide_ms = host.model.config.dock.auto_hide_delay_ms.clamp(50, 1500);
                             let _ = SetTimer(host.dock_hwnd, TIMER_AUTOHIDE_ID, hide_ms, None);
                         } else if !host.reveal_timer_armed {
@@ -2088,6 +2200,7 @@ unsafe fn edge_trigger_wnd_proc_inner(
                                 }
                                 host.edge_revealed = true;
                                 host.evaluate_auto_hide();
+                                host.sync_watchdog_timer();
                                 let hide_ms =
                                     host.model.config.dock.auto_hide_delay_ms.clamp(50, 1500);
                                 let _ = SetTimer(host.dock_hwnd, TIMER_AUTOHIDE_ID, hide_ms, None);
@@ -2098,7 +2211,23 @@ unsafe fn edge_trigger_wnd_proc_inner(
             }
             LRESULT(0)
         }
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        _ => {
+            let tc = TASKBAR_CREATED_MSG.load(Ordering::Relaxed);
+            if tc != 0 && msg == tc {
+                HOST.with(|cell| {
+                    if let Ok(mut guard) = cell.try_borrow_mut() {
+                        if let Some(host) = guard.as_mut() {
+                            if host.taskbar_guard.is_hidden() {
+                                enforce_taskbar_hidden();
+                            }
+                            add_tray_icon(host.dock_hwnd);
+                        }
+                    }
+                });
+                return LRESULT(0);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
     }
 }
 
@@ -2322,6 +2451,7 @@ unsafe fn dock_wnd_proc_inner(
                                 let _ = TrackMouseEvent(&mut tme);
                                 host.tracking_mouse = true;
                                 host.edge_revealed = true;
+                                host.sync_watchdog_timer();
                                 host.sync_overlay_bounds(true);
                                 host.evaluate_auto_hide();
                                 if (host.model.config.dock.auto_hide
@@ -2344,6 +2474,7 @@ unsafe fn dock_wnd_proc_inner(
                             }
                         } else if host.tracking_mouse {
                             host.tracking_mouse = false;
+                            host.sync_watchdog_timer();
                             host.model.set_mouse_position(None);
                             host.cancel_pending_preview();
                             if let Some(ref p) = host.preview {
@@ -2369,6 +2500,7 @@ unsafe fn dock_wnd_proc_inner(
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(host) = guard.as_mut() {
                         host.tracking_mouse = false;
+                        host.sync_watchdog_timer();
                         host.model.set_mouse_position(None);
                         host.cancel_pending_preview();
                         if let Some(ref p) = host.preview {
@@ -2399,6 +2531,7 @@ unsafe fn dock_wnd_proc_inner(
                                 let _ = KillTimer(hwnd, TIMER_AUTOHIDE_ID);
                                 host.tracking_mouse = false;
                                 host.edge_revealed = false;
+                                host.sync_watchdog_timer();
                                 host.model.set_mouse_position(None);
                                 host.cancel_pending_preview();
                                 host.evaluate_auto_hide();
@@ -2562,6 +2695,30 @@ unsafe fn dock_wnd_proc_inner(
             });
             LRESULT(0)
         }
+        WM_APP_DOCK_ICON_READY => {
+            HOST.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(host) = guard.as_mut() {
+                        if host.renderer.drain_ready_icons(&host.surface) {
+                            host.mark_animating();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_POWERBROADCAST => {
+            HOST.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(host) = guard.as_mut() {
+                        if host.refresh_battery_saver_state() {
+                            host.mark_animating();
+                        }
+                    }
+                }
+            });
+            LRESULT(1)
+        }
         WM_APP_WINDOWS_CHANGED => {
             HOST.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
@@ -2597,7 +2754,23 @@ unsafe fn dock_wnd_proc_inner(
             PostQuitMessage(0);
             LRESULT(0)
         }
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        _ => {
+            let tc = TASKBAR_CREATED_MSG.load(Ordering::Relaxed);
+            if tc != 0 && msg == tc {
+                HOST.with(|cell| {
+                    if let Ok(mut guard) = cell.try_borrow_mut() {
+                        if let Some(host) = guard.as_mut() {
+                            if host.taskbar_guard.is_hidden() {
+                                enforce_taskbar_hidden();
+                            }
+                            add_tray_icon(host.dock_hwnd);
+                        }
+                    }
+                });
+                return LRESULT(0);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
     }
 }
 
@@ -2869,6 +3042,7 @@ impl DockController {
                 backdrop_recreate_pending: false,
                 battery_saver_active,
                 reveal_timer_armed: false,
+                watchdog_armed: false,
                 is_expanded: false,
                 needs_render: true,
                 animating: false,
@@ -2912,8 +3086,13 @@ impl DockController {
             let _ = ChangeWindowMessageFilterEx(dock_hwnd, WM_COPYDATA, MSGFLT_ALLOW, None);
             let _ = ChangeWindowMessageFilterEx(dock_hwnd, WM_COPYGLOBALDATA, MSGFLT_ALLOW, None);
 
-            // Lightweight 750ms watchdog prevents stuck auto-hide or missed F11/fullscreen changes
-            let _ = SetTimer(dock_hwnd, TIMER_WATCHDOG_ID, 750, None);
+            // Register Explorer TaskbarCreated broadcast so taskbar hiding & tray icon recover
+            // event-driven without any permanent 750ms idle polling timer.
+            TASKBAR_CREATED_MSG.store(
+                RegisterWindowMessageW(w!("TaskbarCreated")),
+                Ordering::Relaxed,
+            );
+            state.sync_watchdog_timer();
 
             HOST.with(|c| *c.borrow_mut() = Some(state));
 
@@ -3032,5 +3211,14 @@ mod tests {
         let (x2, y2, w2, h2, r2) = compute_backdrop_pill_px((10.0, 20.0, 200.0, 60.0), 20.0, 144.0);
         assert_eq!((x2, y2, w2, h2), (15.5, 30.5, 299.0, 89.0));
         assert!((r2 - 29.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn dock_watchdog_interval_is_none_at_idle_and_750ms_while_hovering() {
+        assert_eq!(compute_dock_watchdog_interval_ms(true, false, false, false), None);
+        assert_eq!(compute_dock_watchdog_interval_ms(true, true, true, true), None);
+        assert_eq!(compute_dock_watchdog_interval_ms(false, false, true, false), None);
+        assert_eq!(compute_dock_watchdog_interval_ms(true, false, true, false), Some(750));
+        assert_eq!(compute_dock_watchdog_interval_ms(true, false, false, true), Some(750));
     }
 }

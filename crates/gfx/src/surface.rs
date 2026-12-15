@@ -1,21 +1,27 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::mem::ManuallyDrop;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 use windows::core::{Interface, Result, HSTRING};
+use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{BOOL, E_FAIL, E_INVALIDARG, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
     D2D_POINT_2F, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Bitmap1, ID2D1Brush, ID2D1Device, ID2D1DeviceContext, ID2D1Factory1,
-    ID2D1LinearGradientBrush, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    D2D1CreateFactory, ID2D1Bitmap1, ID2D1Brush, ID2D1Device, ID2D1DeviceContext, ID2D1Factory,
+    ID2D1Factory1, ID2D1GeometrySink, ID2D1LinearGradientBrush, ID2D1PathGeometry,
+    ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
     D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET,
-    D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
-    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_ROUND, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_GAMMA_2_2, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND, D2D1_STROKE_STYLE_PROPERTIES,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{
@@ -25,16 +31,17 @@ use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat,
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteInlineObject,
+    IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
+    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_MEDIUM,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
     DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT,
     DWRITE_READING_DIRECTION_RIGHT_TO_LEFT, DWRITE_TEXT_ALIGNMENT_CENTER,
     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TRIMMING,
     DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
     DWRITE_WORD_WRAPPING_WRAP,
 };
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
@@ -45,6 +52,7 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::System::Threading::GetCurrentThreadId;
 
 const MAX_SHARED_FONT_CACHE: usize = 64;
+const MAX_SHARED_PATH_CACHE: usize = 128;
 const MAX_SURFACE_BRUSH_CACHE: usize = 64;
 const MAX_SURFACE_GRADIENT_CACHE: usize = 16;
 
@@ -53,6 +61,59 @@ const HRESULT_DXGI_ERROR_DEVICE_REMOVED: i32 = 0x887A_0005u32 as i32;
 const HRESULT_DXGI_ERROR_DEVICE_RESET: i32 = 0x887A_0007u32 as i32;
 
 static DEFAULT_HW_ACCEL: AtomicBool = AtomicBool::new(true);
+static NEXT_GFX_GEN: AtomicU64 = AtomicU64::new(1);
+
+/// Tracks `DwmFlush()` health so animation loops fall back to a ~16 ms sleep
+/// instead of spinning at 100% CPU when DWM is unavailable (lock screen, RDP, headless).
+pub struct DwmFramePacer {
+    fast_ok_streak: u8,
+}
+
+impl Default for DwmFramePacer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DwmFramePacer {
+    pub const fn new() -> Self {
+        Self { fast_ok_streak: 0 }
+    }
+
+    /// Returns `true` when the caller should sleep ~16 ms after `DwmFlush()`.
+    pub fn should_sleep_fallback(&mut self, dwm_ok: bool, elapsed: Duration) -> bool {
+        if !dwm_ok {
+            self.fast_ok_streak = 0;
+            return true;
+        }
+        if elapsed < Duration::from_micros(250) {
+            self.fast_ok_streak = self.fast_ok_streak.saturating_add(1);
+            return self.fast_ok_streak >= 3;
+        }
+        self.fast_ok_streak = 0;
+        false
+    }
+}
+
+thread_local! {
+    static DWM_PACER: RefCell<DwmFramePacer> = const { RefCell::new(DwmFramePacer::new()) };
+}
+
+/// Waits for the next DWM VBlank composition frame, sleeping ~16 ms when DWM is
+/// unavailable or returns instantaneously in a broken-VSync session.
+pub fn wait_for_vblank_or_fallback() {
+    let start = Instant::now();
+    // SAFETY: `DwmFlush` takes no pointers and is safe to call on any thread.
+    let res = unsafe { DwmFlush() };
+    let need_sleep = DWM_PACER.with(|cell| {
+        cell.try_borrow_mut()
+            .map(|mut p| p.should_sleep_fallback(res.is_ok(), start.elapsed()))
+            .unwrap_or(res.is_err())
+    });
+    if need_sleep {
+        std::thread::sleep(Duration::from_millis(16));
+    }
+}
 
 /// Configures the process-wide hardware acceleration preference used by `GfxSurface::new`.
 pub fn set_default_hardware_acceleration(enabled: bool) {
@@ -232,6 +293,7 @@ fn resolve_font_family(factory: &IDWriteFactory, candidates: &[&str]) -> String 
 }
 
 struct SharedGfxContext {
+    generation: u64,
     d3d_device: ID3D11Device,
     dxgi_device: IDXGIDevice,
     dxgi_factory: IDXGIFactory2,
@@ -239,10 +301,13 @@ struct SharedGfxContext {
     d2d_factory: ID2D1Factory1,
     d2d_device: ID2D1Device,
     dwrite_factory: IDWriteFactory,
+    round_stroke_style: ID2D1StrokeStyle,
     text_family: String,
     display_family: String,
     tooltip_font: IDWriteTextFormat,
     font_cache: RefCell<BoundedLru<(u16, u8, u8, bool), IDWriteTextFormat>>,
+    trimming_cache: RefCell<BoundedLru<usize, IDWriteInlineObject>>,
+    path_cache: RefCell<BoundedLru<u64, ID2D1PathGeometry>>,
     is_warp: bool,
     requested_hw: bool,
 }
@@ -294,6 +359,18 @@ fn create_shared_gfx_context(hardware_acceleration: bool) -> Result<SharedGfxCon
             D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
         let d2d_device = d2d_factory.CreateDevice(&dxgi_device)?;
         let dwrite_factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+        let round_stroke_style = ID2D1Factory::CreateStrokeStyle(
+            &d2d_factory,
+            &D2D1_STROKE_STYLE_PROPERTIES {
+                startCap: D2D1_CAP_STYLE_ROUND,
+                endCap: D2D1_CAP_STYLE_ROUND,
+                dashCap: D2D1_CAP_STYLE_ROUND,
+                lineJoin: D2D1_LINE_JOIN_ROUND,
+                miterLimit: 4.0,
+                ..Default::default()
+            },
+            None,
+        )?;
 
         let text_family = resolve_font_family(
             &dwrite_factory,
@@ -319,6 +396,7 @@ fn create_shared_gfx_context(hardware_acceleration: bool) -> Result<SharedGfxCon
         )?;
 
         Ok(SharedGfxContext {
+            generation: NEXT_GFX_GEN.fetch_add(1, Ordering::Relaxed),
             d3d_device,
             dxgi_device,
             dxgi_factory,
@@ -326,10 +404,13 @@ fn create_shared_gfx_context(hardware_acceleration: bool) -> Result<SharedGfxCon
             d2d_factory,
             d2d_device,
             dwrite_factory,
+            round_stroke_style,
             text_family,
             display_family,
             tooltip_font,
             font_cache: RefCell::new(BoundedLru::new(MAX_SHARED_FONT_CACHE)),
+            trimming_cache: RefCell::new(BoundedLru::new(MAX_SHARED_FONT_CACHE)),
+            path_cache: RefCell::new(BoundedLru::new(MAX_SHARED_PATH_CACHE)),
             is_warp,
             requested_hw: hardware_acceleration,
         })
@@ -363,10 +444,25 @@ fn invalidate_shared_gfx_if_matching(target: &Rc<SharedGfxContext>) {
     });
 }
 
-fn is_device_loss_hr(hr: i32) -> bool {
+/// Returns `true` for Direct2D/DXGI HRESULTs that require rebuilding the target or device.
+pub const fn is_device_loss_hr(hr: i32) -> bool {
     hr == HRESULT_D2DERR_RECREATE_TARGET
         || hr == HRESULT_DXGI_ERROR_DEVICE_REMOVED
         || hr == HRESULT_DXGI_ERROR_DEVICE_RESET
+}
+
+/// Pure decision helper determining whether a `GfxSurface` must rebuild its GPU pipeline.
+pub const fn should_recover_surface(
+    d3d_device_removed: bool,
+    surface_needs_recovery: bool,
+    error_hr: Option<i32>,
+    shared_context_stale: bool,
+) -> bool {
+    let hr_loss = match error_hr {
+        Some(hr) => is_device_loss_hr(hr),
+        None => false,
+    };
+    d3d_device_removed || surface_needs_recovery || shared_context_stale || hr_loss
 }
 
 /// Hints DXGI/D3D11 to release temporary driver staging/scratch GPU allocations and commits pending DComp work.
@@ -423,9 +519,10 @@ pub struct GfxSurface {
     pub tooltip_font: IDWriteTextFormat,
     brush_cache: RefCell<SurfaceBrushCache>,
     gradient_cache: RefCell<SurfaceGradientCache>,
+    needs_recovery: Rc<Cell<bool>>,
     swap_chain: IDXGISwapChain1,
-    _dcomp_target: IDCompositionTarget,
-    _dcomp_visual: IDCompositionVisual,
+    _dcomp_target: Option<IDCompositionTarget>,
+    _dcomp_visual: Option<IDCompositionVisual>,
     width: u32,
     height: u32,
     dpi: f32,
@@ -441,8 +538,12 @@ impl Drop for GfxSurface {
         }
         unsafe {
             self.d2d_ctx.SetTarget(None);
-            let _ = self._dcomp_visual.SetContent(None);
-            let _ = self._dcomp_target.SetRoot(None);
+            if let Some(vis) = self._dcomp_visual.take() {
+                let _ = vis.SetContent(None);
+            }
+            if let Some(tgt) = self._dcomp_target.take() {
+                let _ = tgt.SetRoot(None);
+            }
             let _ = self.shared.dcomp_device.Commit();
         }
     }
@@ -480,10 +581,11 @@ impl GfxSurface {
             tooltip_font: shared.tooltip_font.clone(),
             brush_cache: RefCell::new(SurfaceBrushCache::new(MAX_SURFACE_BRUSH_CACHE)),
             gradient_cache: RefCell::new(SurfaceGradientCache::new(MAX_SURFACE_GRADIENT_CACHE)),
+            needs_recovery: Rc::new(Cell::new(false)),
             shared,
             swap_chain,
-            _dcomp_target,
-            _dcomp_visual,
+            _dcomp_target: Some(_dcomp_target),
+            _dcomp_visual: Some(_dcomp_visual),
             width,
             height,
             dpi,
@@ -549,18 +651,149 @@ impl GfxSurface {
         self.shared.is_warp
     }
 
+    /// Monotonic generation ID of the underlying `SharedGfxContext` (increments on device rebuild).
+    pub fn generation(&self) -> u64 {
+        self.shared.generation
+    }
+
+    /// Returns the shared round-cap/round-join `ID2D1StrokeStyle` (zero per-frame COM allocation).
+    pub fn round_stroke_style(&self) -> &ID2D1StrokeStyle {
+        &self.shared.round_stroke_style
+    }
+
+    /// Returns a cached device-independent `ID2D1PathGeometry` keyed by `key`, building it once on miss.
+    pub fn get_or_create_path_geometry<F>(&self, key: u64, build: F) -> Result<ID2D1PathGeometry>
+    where
+        F: FnOnce(&ID2D1GeometrySink) -> Result<()>,
+    {
+        if let Ok(mut cache) = self.shared.path_cache.try_borrow_mut() {
+            if let Some(existing) = cache.get(&key) {
+                return Ok(existing.clone());
+            }
+        }
+        let geom: ID2D1PathGeometry = unsafe {
+            let geom = self.d2d_factory.CreatePathGeometry()?;
+            let sink = geom.Open()?;
+            build(&sink)?;
+            sink.Close()?;
+            geom.into()
+        };
+        if let Ok(mut cache) = self.shared.path_cache.try_borrow_mut() {
+            cache.insert(key, geom.clone());
+        }
+        Ok(geom)
+    }
+
+    pub fn path_cache_len(&self) -> usize {
+        self.shared
+            .path_cache
+            .try_borrow()
+            .map(|c| c.len())
+            .unwrap_or(0)
+    }
+
+    /// Returns a cached DirectWrite ellipsis trimming sign for `font` (zero per-frame COM allocation).
+    pub fn get_or_create_trimming_sign(&self, font: &IDWriteTextFormat) -> Option<IDWriteInlineObject> {
+        let key = font.as_raw() as usize;
+        if let Ok(mut cache) = self.shared.trimming_cache.try_borrow_mut() {
+            if let Some(existing) = cache.get(&key) {
+                return Some(existing.clone());
+            }
+        }
+        let sign = unsafe { self.dwrite_factory.CreateEllipsisTrimmingSign(font).ok()? };
+        if let Ok(mut cache) = self.shared.trimming_cache.try_borrow_mut() {
+            cache.insert(key, sign.clone());
+        }
+        Some(sign)
+    }
+
+    /// Pushes a D2D opacity layer when `opacity < 0.999` so fade animations reuse base-color
+    /// cached brushes without thrashing the 64-entry `SurfaceBrushCache`.
+    /// When `opacity >= 0.999`, returns an inactive zero-cost guard.
+    pub fn push_opacity_layer(&self, opacity: f32, bounds: D2D_RECT_F) -> OpacityLayerGuard {
+        let clamped = opacity.clamp(0.0, 1.0);
+        if clamped >= 0.999 {
+            return OpacityLayerGuard {
+                d2d_ctx: None,
+            };
+        }
+        let params = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: bounds,
+            geometricMask: ManuallyDrop::new(None),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: clamped,
+            opacityBrush: ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+        };
+        // SAFETY: `params` contains no masks/brushes (`None`) and `OpacityLayerGuard::drop`
+        // guarantees a matching `PopLayer()` before `EndDraw()`.
+        unsafe {
+            self.d2d_ctx.PushLayer(&params, None);
+        }
+        OpacityLayerGuard {
+            d2d_ctx: Some(self.d2d_ctx.clone()),
+        }
+    }
+
+    /// Temporarily sets `ID2D1Brush::SetOpacity` on a cached brush and restores `1.0` on drop.
+    pub fn with_brush_opacity(brush: &ID2D1SolidColorBrush, opacity: f32) -> BrushOpacityGuard {
+        // SAFETY: Setting opacity on a live D2D brush is thread-confined to the UI thread;
+        // `BrushOpacityGuard::drop` always restores `1.0`.
+        unsafe {
+            brush.SetOpacity(opacity.clamp(0.0, 1.0));
+        }
+        BrushOpacityGuard {
+            brush: brush.clone(),
+        }
+    }
+
     /// Returns the resolved primary text and display font families (with Segoe UI / system fallback).
     pub fn resolved_font_families(&self) -> (&str, &str) {
         (&self.shared.text_family, &self.shared.display_family)
     }
 
-    /// Returns `true` if the underlying D3D11/DXGI device has been removed or reset.
+    fn is_shared_context_stale(&self) -> bool {
+        SHARED_GFX.with(|cell| {
+            cell.try_borrow()
+                .ok()
+                .map(|slot| match slot.as_ref() {
+                    Some(existing) => !Rc::ptr_eq(existing, &self.shared),
+                    None => true,
+                })
+                .unwrap_or(false)
+        })
+    }
+
+    /// Marks this surface as needing target/device recreation on the next `recover_if_device_lost` call.
+    pub fn mark_needs_recovery(&self) {
+        self.needs_recovery.set(true);
+    }
+
+    /// Returns `true` if the underlying D3D11/DXGI device was removed/reset, if a prior
+    /// `D2DERR_RECREATE_TARGET` / device-loss HRESULT was observed, or if `SHARED_GFX` was rebuilt.
     pub fn is_device_lost(&self) -> bool {
-        unsafe { self.shared.d3d_device.GetDeviceRemovedReason().is_err() }
+        let d3d_removed = unsafe { self.shared.d3d_device.GetDeviceRemovedReason().is_err() };
+        should_recover_surface(
+            d3d_removed,
+            self.needs_recovery.get(),
+            None,
+            self.is_shared_context_stale(),
+        )
+    }
+
+    /// Records a device-loss HRESULT (e.g. `D2DERR_RECREATE_TARGET`, `DXGI_ERROR_DEVICE_REMOVED`,
+    /// `DXGI_ERROR_DEVICE_RESET`) and immediately recovers the surface pipeline if needed.
+    pub fn recover_after_error(&mut self, hwnd: HWND, hr: i32) -> Result<bool> {
+        if is_device_loss_hr(hr) {
+            self.needs_recovery.set(true);
+        }
+        self.recover_if_device_lost(hwnd)
     }
 
     /// Releases cached brushes, detaches stale resources, and rebuilds the GPU pipeline if the
-    /// underlying graphics device was lost. Returns `Ok(true)` if recovery ran.
+    /// underlying graphics device or D2D target was lost (even when `GetDeviceRemovedReason` is `S_OK`).
+    /// Returns `Ok(true)` if recovery ran.
     pub fn recover_if_device_lost(&mut self, hwnd: HWND) -> Result<bool> {
         if !self.is_device_lost() {
             return Ok(false);
@@ -569,8 +802,12 @@ impl GfxSurface {
         self.clear_brush_cache();
         unsafe {
             self.d2d_ctx.SetTarget(None);
-            let _ = self._dcomp_visual.SetContent(None);
-            let _ = self._dcomp_target.SetRoot(None);
+            if let Some(vis) = self._dcomp_visual.take() {
+                let _ = vis.SetContent(None);
+            }
+            if let Some(tgt) = self._dcomp_target.take() {
+                let _ = tgt.SetRoot(None);
+            }
             let _ = self.shared.dcomp_device.Commit();
         }
         invalidate_shared_gfx_if_matching(&self.shared);
@@ -585,9 +822,10 @@ impl GfxSurface {
         self.tooltip_font = shared.tooltip_font.clone();
         self.shared = shared;
         self.swap_chain = swap_chain;
-        self._dcomp_target = dcomp_target;
-        self._dcomp_visual = dcomp_visual;
+        self._dcomp_target = Some(dcomp_target);
+        self._dcomp_visual = Some(dcomp_visual);
         self.bind_backbuffer()?;
+        self.needs_recovery.set(false);
         Ok(true)
     }
 
@@ -946,7 +1184,7 @@ impl GfxSurface {
             if let Ok(layout) = self.dwrite_factory.CreateTextLayout(&wide, font, max_w, max_h) {
                 let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
                 let _ = layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-                if let Ok(sign) = self.dwrite_factory.CreateEllipsisTrimmingSign(font) {
+                if let Some(sign) = self.get_or_create_trimming_sign(font) {
                     let trimming = DWRITE_TRIMMING {
                         granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
                         delimiter: 0,
@@ -1011,6 +1249,7 @@ impl GfxSurface {
             );
             if let Err(e) = res {
                 if is_device_loss_hr(e.code().0) {
+                    self.needs_recovery.set(true);
                     self.clear_brush_cache();
                     invalidate_shared_gfx_if_matching(&self.shared);
                 }
@@ -1045,6 +1284,7 @@ impl GfxSurface {
         FrameGuard {
             d2d_ctx: self.d2d_ctx.clone(),
             shared: Rc::clone(&self.shared),
+            needs_recovery: Rc::clone(&self.needs_recovery),
             finished: false,
         }
     }
@@ -1064,6 +1304,7 @@ impl GfxSurface {
         unsafe {
             if let Err(e) = self.d2d_ctx.EndDraw(None, None) {
                 if is_device_loss_hr(e.code().0) {
+                    self.needs_recovery.set(true);
                     self.clear_brush_cache();
                     invalidate_shared_gfx_if_matching(&self.shared);
                 }
@@ -1074,12 +1315,20 @@ impl GfxSurface {
                 .Present(sync_interval, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0));
             if pres.is_err() {
                 if is_device_loss_hr(pres.0) {
+                    self.needs_recovery.set(true);
                     self.clear_brush_cache();
                     invalidate_shared_gfx_if_matching(&self.shared);
                 }
                 return pres.ok();
             }
-            self.shared.dcomp_device.Commit()?;
+            if let Err(e) = self.shared.dcomp_device.Commit() {
+                if is_device_loss_hr(e.code().0) {
+                    self.needs_recovery.set(true);
+                    self.clear_brush_cache();
+                    invalidate_shared_gfx_if_matching(&self.shared);
+                }
+                return Err(e);
+            }
             Ok(())
         }
     }
@@ -1153,12 +1402,43 @@ pub fn validate_icon_bitmap_buffer(
     Ok(stride)
 }
 
+/// RAII guard returned by [`GfxSurface::push_opacity_layer`].
+/// Automatically calls `ID2D1DeviceContext::PopLayer` on drop when active.
+pub struct OpacityLayerGuard {
+    d2d_ctx: Option<ID2D1DeviceContext>,
+}
+
+impl Drop for OpacityLayerGuard {
+    fn drop(&mut self) {
+        if let Some(ctx) = self.d2d_ctx.take() {
+            unsafe {
+                ctx.PopLayer();
+            }
+        }
+    }
+}
+
+/// RAII guard returned by [`GfxSurface::with_brush_opacity`].
+/// Restores `ID2D1Brush::SetOpacity(1.0)` on drop so cached brushes never retain stale opacity.
+pub struct BrushOpacityGuard {
+    brush: ID2D1SolidColorBrush,
+}
+
+impl Drop for BrushOpacityGuard {
+    fn drop(&mut self) {
+        unsafe {
+            self.brush.SetOpacity(1.0);
+        }
+    }
+}
+
 /// RAII guard returned by [`GfxSurface::begin_frame_guard`].
 /// Guarantees `ID2D1DeviceContext::EndDraw` is always called even on early `return` or panic,
 /// without holding a lifetime borrow on `GfxSurface`.
 pub struct FrameGuard {
     d2d_ctx: ID2D1DeviceContext,
     shared: Rc<SharedGfxContext>,
+    needs_recovery: Rc<Cell<bool>>,
     finished: bool,
 }
 
@@ -1182,6 +1462,7 @@ impl Drop for FrameGuard {
             unsafe {
                 if let Err(e) = self.d2d_ctx.EndDraw(None, None) {
                     if is_device_loss_hr(e.code().0) {
+                        self.needs_recovery.set(true);
                         invalidate_shared_gfx_if_matching(&self.shared);
                     }
                 }
@@ -1368,5 +1649,179 @@ pub(crate) mod tests {
             validate_icon_bitmap_buffer(u32::MAX, 2, usize::MAX),
             Err(E_INVALIDARG)
         );
+    }
+
+    #[test]
+    fn dwm_frame_pacer_sleeps_on_error_and_instant_spin_streak() {
+        let mut pacer = DwmFramePacer::new();
+        // Error immediately triggers fallback sleep.
+        assert!(pacer.should_sleep_fallback(false, Duration::from_micros(50)));
+        // Normal 60Hz..360Hz VBlank waits never sleep extra.
+        assert!(!pacer.should_sleep_fallback(true, Duration::from_millis(4)));
+        assert!(!pacer.should_sleep_fallback(true, Duration::from_millis(16)));
+        // Single fast alignment return does not sleep.
+        assert!(!pacer.should_sleep_fallback(true, Duration::from_micros(100)));
+        assert!(!pacer.should_sleep_fallback(true, Duration::from_micros(100)));
+        // 3 consecutive sub-250us returns trigger fallback sleep to prevent 100% CPU spin.
+        assert!(pacer.should_sleep_fallback(true, Duration::from_micros(100)));
+        // Normal frame resets the streak.
+        assert!(!pacer.should_sleep_fallback(true, Duration::from_millis(8)));
+        assert!(!pacer.should_sleep_fallback(true, Duration::from_micros(100)));
+    }
+
+    #[test]
+    fn device_loss_recovery_triggers_on_recreate_target_without_device_removed() {
+        assert!(is_device_loss_hr(HRESULT_D2DERR_RECREATE_TARGET));
+        assert!(is_device_loss_hr(HRESULT_DXGI_ERROR_DEVICE_REMOVED));
+        assert!(is_device_loss_hr(HRESULT_DXGI_ERROR_DEVICE_RESET));
+        assert!(!is_device_loss_hr(0));
+
+        assert!(!should_recover_surface(false, false, None, false));
+        assert!(should_recover_surface(
+            false,
+            false,
+            Some(HRESULT_D2DERR_RECREATE_TARGET),
+            false
+        ));
+        assert!(should_recover_surface(
+            false,
+            false,
+            Some(HRESULT_DXGI_ERROR_DEVICE_RESET),
+            false
+        ));
+        assert!(should_recover_surface(false, true, None, false));
+        assert!(should_recover_surface(false, false, None, true));
+
+        // Live WARP GfxSurface recovery test: even when GetDeviceRemovedReason() is S_OK,
+        // D2DERR_RECREATE_TARGET MUST trigger a full pipeline rebuild and bump generation().
+        let _lock = TEST_GFX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let hwnd = create_headless_test_hwnd();
+        let mut surf = GfxSurface::new_with_options(hwnd, 64, 64, 96.0, false)
+            .expect("WARP GfxSurface should initialize");
+        let gen_before = surf.generation();
+        assert!(!surf.is_device_lost());
+        assert_eq!(surf.recover_if_device_lost(hwnd).unwrap(), false);
+
+        // Simulate D2DERR_RECREATE_TARGET (GetDeviceRemovedReason() is still S_OK).
+        assert_eq!(
+            surf.recover_after_error(hwnd, HRESULT_D2DERR_RECREATE_TARGET)
+                .unwrap(),
+            true
+        );
+        assert!(surf.generation() > gen_before);
+        assert!(!surf.is_device_lost());
+
+        drop(surf);
+        shutdown_shared_gfx();
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+
+    #[test]
+    fn path_geometry_and_round_stroke_cache_reuse_across_calls() {
+        let _lock = TEST_GFX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let hwnd = create_headless_test_hwnd();
+        let surf = GfxSurface::new_with_options(hwnd, 64, 64, 96.0, false)
+            .expect("WARP GfxSurface should initialize");
+
+        let s1 = surf.round_stroke_style().as_raw();
+        let s2 = surf.round_stroke_style().as_raw();
+        assert_eq!(s1, s2);
+
+        let g1 = surf
+            .get_or_create_path_geometry(0xCAFE_0001, |sink| {
+                unsafe {
+                    sink.BeginFigure(
+                        D2D_POINT_2F { x: 0.0, y: 0.0 },
+                        windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN_FILLED,
+                    );
+                    sink.AddLine(D2D_POINT_2F { x: 1.0, y: 0.0 });
+                    sink.AddLine(D2D_POINT_2F { x: 0.5, y: 1.0 });
+                    sink.EndFigure(
+                        windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_CLOSED,
+                    );
+                }
+                Ok(())
+            })
+            .unwrap();
+        let g2 = surf
+            .get_or_create_path_geometry(0xCAFE_0001, |_| unreachable!("must hit cache"))
+            .unwrap();
+        assert_eq!(g1.as_raw(), g2.as_raw());
+        assert_eq!(surf.path_cache_len(), 1);
+
+        // Draw vector icons twice; second pass must add 0 new brushes and 0 new paths.
+        let white = D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+        let frame1 = surf.begin_frame_guard();
+        let _ = crate::icons_vec::draw_vec_bluetooth(&surf, 16.0, 16.0, 16.0, white);
+        let _ = crate::icons_vec::draw_vec_wifi_strength(&surf, 32.0, 16.0, 16.0, white, 80);
+        let _ = crate::icons_vec::draw_vec_power(&surf, 48.0, 16.0, 16.0, white);
+        let _ = crate::icons_vec::draw_vec_check(&surf, 16.0, 40.0, 16.0, white);
+        let _ = frame1.finish_immediate(&surf);
+        let brushes_after_1 = surf.brush_cache_len();
+        let paths_after_1 = surf.path_cache_len();
+        assert!(brushes_after_1 > 0);
+        assert!(paths_after_1 > 1);
+
+        let frame2 = surf.begin_frame_guard();
+        let _ = crate::icons_vec::draw_vec_bluetooth(&surf, 20.0, 20.0, 16.0, white);
+        let _ = crate::icons_vec::draw_vec_wifi_strength(&surf, 36.0, 20.0, 16.0, white, 80);
+        let _ = crate::icons_vec::draw_vec_power(&surf, 50.0, 20.0, 16.0, white);
+        let _ = crate::icons_vec::draw_vec_check(&surf, 20.0, 44.0, 16.0, white);
+        let _ = frame2.finish_immediate(&surf);
+        assert_eq!(surf.brush_cache_len(), brushes_after_1);
+        assert_eq!(surf.path_cache_len(), paths_after_1);
+
+        drop(surf);
+        shutdown_shared_gfx();
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+
+    #[test]
+    fn opacity_layer_fade_does_not_thrash_brush_cache() {
+        let _lock = TEST_GFX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let hwnd = create_headless_test_hwnd();
+        let surf = GfxSurface::new_with_options(hwnd, 64, 64, 96.0, false)
+            .expect("WARP GfxSurface should initialize");
+
+        let bounds = D2D_RECT_F {
+            left: 0.0,
+            top: 0.0,
+            right: 64.0,
+            bottom: 64.0,
+        };
+        let base_bg = D2D1_COLOR_F { r: 0.12, g: 0.14, b: 0.18, a: 0.92 };
+        let base_fg = D2D1_COLOR_F { r: 0.96, g: 0.97, b: 1.0, a: 0.98 };
+        let mut brushes_after_first = 0usize;
+
+        for step in 1..=25 {
+            let a = (step as f32) / 25.0;
+            let frame = surf.begin_frame_guard();
+            {
+                let _layer = surf.push_opacity_layer(a, bounds);
+                let b1 = surf.get_or_create_brush(base_bg).unwrap();
+                let b2 = surf.get_or_create_brush(base_fg).unwrap();
+                unsafe {
+                    surf.d2d_ctx.FillRectangle(&bounds, &b1);
+                    surf.d2d_ctx.DrawRectangle(&bounds, &b2, 1.0, None);
+                }
+            }
+            let _ = frame.finish_immediate(&surf);
+            if step == 1 {
+                brushes_after_first = surf.brush_cache_len();
+                assert_eq!(brushes_after_first, 2);
+            } else {
+                assert_eq!(surf.brush_cache_len(), brushes_after_first);
+            }
+        }
+
+        drop(surf);
+        shutdown_shared_gfx();
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
     }
 }

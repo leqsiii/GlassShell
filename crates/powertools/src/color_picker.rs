@@ -151,6 +151,11 @@ unsafe extern "system" fn cp_wnd_proc(
     .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
+#[inline]
+pub(crate) fn should_redraw_cursor_move(prev: (i32, i32), next: (i32, i32)) -> bool {
+    prev != next
+}
+
 unsafe fn cp_wnd_proc_inner(
     hwnd: HWND,
     msg: u32,
@@ -164,9 +169,12 @@ unsafe fn cp_wnd_proc_inner(
                     if let Some(st) = guard.as_mut() {
                         let mut pt = POINT::default();
                         let _ = GetCursorPos(&mut pt);
-                        st.cursor_px = pt;
-                        st.rgb = sample_screen_rgb(pt);
-                        st.render();
+                        if should_redraw_cursor_move((st.cursor_px.x, st.cursor_px.y), (pt.x, pt.y))
+                        {
+                            st.cursor_px = pt;
+                            st.rgb = sample_screen_rgb(pt);
+                            st.render();
+                        }
                     }
                 }
             });
@@ -347,5 +355,17 @@ pub fn show_color_picker_themed(theme: &ThemeConfig, lang: UiLang) {
             let prefix = lang.t("pt.color_copied");
             show_hud_toast_themed(&format!("{prefix} {hex}"), theme);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_move_skips_redraw_when_coords_unchanged() {
+        assert!(!should_redraw_cursor_move((100, 200), (100, 200)));
+        assert!(should_redraw_cursor_move((100, 200), (101, 200)));
+        assert!(should_redraw_cursor_move((100, 200), (100, 201)));
     }
 }

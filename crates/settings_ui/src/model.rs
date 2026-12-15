@@ -5,11 +5,14 @@ use glass_core::{
     AppConfig, LogLevel, ModuleVisibility, PerformanceProfile, ThemeMode, TopBarModulesConfig,
     UiDensity, UiLang, UpdateChannel,
 };
-use glass_gfx::{GfxSurface, GlassBackdropWindow};
+use glass_gfx::{FontWeight, GfxSurface, GlassBackdropWindow, TextAlign};
 use glass_win_shell::{BatteryDetails, HardwareProfile, PowerMode, StagedUpdate};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsTab {
@@ -476,10 +479,21 @@ pub enum UpdateUiStatus {
     Error(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HoverTarget {
+    #[default]
+    None,
+    Control(usize),
+    Slider(usize),
+    Scrollbar,
+    ModuleRow(usize),
+}
+
 pub struct SettingsState {
     pub hwnd: HWND,
     pub backdrop: Option<GlassBackdropWindow>,
     pub surface: GfxSurface,
+    pub font_cache: RefCell<(u64, HashMap<(u16, u8, u8, bool), IDWriteTextFormat>)>,
     pub config: AppConfig,
     pub autostart_enabled: bool,
     pub battery: BatteryDetails,
@@ -509,6 +523,8 @@ pub struct SettingsState {
     pub scrollbar_rect: Option<D2D_RECT_F>,
     pub dragging_scrollbar: Option<(f32, f32)>,
     pub hover_pos: Option<(f32, f32)>,
+    pub hovered_target: HoverTarget,
+    pub tracking_mouse: bool,
     pub controls: Vec<HitControl>,
     pub sliders: Vec<SliderTrack>,
     pub focus_targets: Vec<FocusTarget>,
@@ -523,6 +539,39 @@ pub struct SettingsState {
     pub uninstall_requested: bool,
     pub staged_install: Option<StagedUpdate>,
     pub closed: bool,
+}
+
+impl SettingsState {
+    /// Returns a cached `IDWriteTextFormat` tied to this `SettingsState`, automatically
+    /// refreshing if the underlying `SharedGfxContext` generation changes.
+    pub fn cached_font(
+        &self,
+        size: f32,
+        weight: FontWeight,
+        align: TextAlign,
+        rtl: bool,
+    ) -> Option<IDWriteTextFormat> {
+        let size_q = (size.max(6.0) * 10.0)
+            .round()
+            .clamp(60.0, u16::MAX as f32) as u16;
+        let key = (size_q, weight as u8, align as u8, rtl);
+        let gen = self.surface.generation();
+        if let Ok(mut cache) = self.font_cache.try_borrow_mut() {
+            if cache.0 != gen {
+                cache.1.clear();
+                cache.0 = gen;
+            }
+            if let Some(existing) = cache.1.get(&key) {
+                return Some(existing.clone());
+            }
+            let fmt = self.surface.create_font_ex(size, weight, align, rtl).ok()?;
+            if cache.1.len() < 48 {
+                cache.1.insert(key, fmt.clone());
+            }
+            return Some(fmt);
+        }
+        self.surface.create_font_ex(size, weight, align, rtl).ok()
+    }
 }
 
 #[cfg(test)]

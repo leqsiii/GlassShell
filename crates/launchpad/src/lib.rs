@@ -23,7 +23,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
     D2D1_ROUNDED_RECT,
 };
-use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -129,9 +129,19 @@ struct LpHost {
     hwnd: HWND,
 }
 
+struct CachedLaunchpadFonts {
+    gfx_gen: u64,
+    ts_q: u16,
+    rtl: bool,
+    search: IDWriteTextFormat,
+    label: IDWriteTextFormat,
+    initial: IDWriteTextFormat,
+}
+
 struct LaunchpadState {
     hwnd: HWND,
     surface: GfxSurface,
+    cached_fonts: RefCell<Option<CachedLaunchpadFonts>>,
     lang: UiLang,
     theme: ThemeConfig,
     tokens: DesignTokens,
@@ -637,18 +647,39 @@ impl LaunchpadState {
                     .get_or_create_brush(color_with_alpha(tokens.text_inverse, 0.96 * open_t))
                     .ok()?;
 
-                let font_search = self
-                    .surface
-                    .create_font_ex(14.5 * ts, FontWeight::Regular, TextAlign::Center, rtl)
-                    .ok()?;
-                let font_label = self
-                    .surface
-                    .create_font_ex(12.0 * ts, FontWeight::Regular, TextAlign::Center, rtl)
-                    .ok()?;
-                let font_initial = self
-                    .surface
-                    .create_font_ex(22.0 * ts, FontWeight::Bold, TextAlign::Center, rtl)
-                    .ok()?;
+                let ts_q = (ts * 100.0).round() as u16;
+                let gfx_gen = self.surface.generation();
+                let (font_search, font_label, font_initial) = {
+                    let mut slot = self.cached_fonts.try_borrow_mut().ok()?;
+                    let need = slot
+                        .as_ref()
+                        .map(|f| f.gfx_gen != gfx_gen || f.ts_q != ts_q || f.rtl != rtl)
+                        .unwrap_or(true);
+                    if need {
+                        let search = self
+                            .surface
+                            .create_font_ex(14.5 * ts, FontWeight::Regular, TextAlign::Center, rtl)
+                            .ok()?;
+                        let label = self
+                            .surface
+                            .create_font_ex(12.0 * ts, FontWeight::Regular, TextAlign::Center, rtl)
+                            .ok()?;
+                        let initial = self
+                            .surface
+                            .create_font_ex(22.0 * ts, FontWeight::Bold, TextAlign::Center, rtl)
+                            .ok()?;
+                        *slot = Some(CachedLaunchpadFonts {
+                            gfx_gen,
+                            ts_q,
+                            rtl,
+                            search,
+                            label,
+                            initial,
+                        });
+                    }
+                    let cf = slot.as_ref()?;
+                    (cf.search.clone(), cf.label.clone(), cf.initial.clone())
+                };
 
                 ctx.FillRectangle(
                     &D2D_RECT_F { left: 0.0, top: 0.0, right: self.w_dip, bottom: self.h_dip },
@@ -1569,6 +1600,7 @@ pub fn show_launchpad_themed(
         let st = LaunchpadState {
             hwnd,
             surface,
+            cached_fonts: RefCell::new(None),
             lang,
             theme: theme.clone(),
             tokens,
@@ -1683,7 +1715,7 @@ pub fn show_launchpad_themed(
                     false
                 });
                 if still_anim {
-                    let _ = DwmFlush();
+                    glass_gfx::wait_for_vblank_or_fallback();
                 }
             } else {
                 let _ = WaitMessage();

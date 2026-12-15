@@ -19,7 +19,7 @@ use glass_gfx::{
     color_with_alpha, draw_button, draw_dropdown, draw_empty_state, draw_focus_ring,
     draw_progress_indicator, draw_section_header, draw_segmented_control, draw_settings_card,
     draw_settings_row, draw_slider, draw_status_indicator, draw_toggle, ButtonVariant,
-    ControlState, DesignTokens, FontWeight, GfxSurface, StatusTone, TextAlign, ACCENT_PRESETS,
+    ControlState, DesignTokens, FontWeight, StatusTone, TextAlign, ACCENT_PRESETS,
 };
 use glass_win_shell::{BatteryDetails, PowerMode};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
@@ -104,7 +104,7 @@ fn clip_ctrl_rect(r: D2D_RECT_F, view_bottom: f32) -> D2D_RECT_F {
 }
 
 fn draw_text_line(
-    surface: &GfxSurface,
+    st: &SettingsState,
     text: &str,
     size: f32,
     weight: FontWeight,
@@ -116,15 +116,15 @@ fn draw_text_line(
     if text.is_empty() {
         return;
     }
-    let Ok(font) = surface.create_font_ex(size, weight, align, rtl) else {
+    let Some(font) = st.cached_font(size, weight, align, rtl) else {
         return;
     };
-    let Ok(brush) = surface.get_or_create_brush(color) else {
+    let Ok(brush) = st.surface.get_or_create_brush(color) else {
         return;
     };
     let wide: Vec<u16> = text.encode_utf16().collect();
     unsafe {
-        surface.d2d_ctx.DrawText(
+        st.surface.d2d_ctx.DrawText(
             &wide,
             &font,
             &rect,
@@ -218,7 +218,7 @@ fn info_card(
         };
         let mid_y = (text_r.top + text_r.bottom) * 0.5;
         draw_text_line(
-            &p.st.surface,
+            p.st,
             title,
             p.tokens.typography.body,
             FontWeight::SemiBold,
@@ -231,7 +231,7 @@ fn info_card(
             p.tokens.text,
         );
         draw_text_line(
-            &p.st.surface,
+            p.st,
             subtitle,
             p.tokens.typography.secondary,
             FontWeight::Regular,
@@ -385,7 +385,7 @@ fn slider_row(
             bottom: *y + 38.0,
         };
         draw_text_line(
-            &p.st.surface,
+            p.st,
             title,
             p.tokens.typography.body,
             FontWeight::Medium,
@@ -398,7 +398,7 @@ fn slider_row(
             p.tokens.text,
         );
         draw_text_line(
-            &p.st.surface,
+            p.st,
             desc,
             p.tokens.typography.secondary,
             FontWeight::Regular,
@@ -759,7 +759,7 @@ fn render_search_results(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mu
 
             let mid_y = (text_r.top + text_r.bottom) * 0.5;
             draw_text_line(
-                &p.st.surface,
+                p.st,
                 &m.title,
                 p.tokens.typography.body,
                 FontWeight::SemiBold,
@@ -772,7 +772,7 @@ fn render_search_results(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mu
                 p.tokens.text,
             );
             draw_text_line(
-                &p.st.surface,
+                p.st,
                 &m.desc,
                 p.tokens.typography.secondary,
                 FontWeight::Regular,
@@ -1112,7 +1112,7 @@ fn render_topbar(
     if p.is_visible(preview_card) {
         draw_settings_card(&p.st.surface, preview_card, p.tokens, ControlState::normal(), 1.0);
         draw_text_line(
-            &p.st.surface,
+            p.st,
             p.lang.t("topbar.live_preview"),
             p.tokens.typography.secondary,
             FontWeight::SemiBold,
@@ -1205,7 +1205,7 @@ fn render_topbar(
                         if mode == ModuleVisibility::Show { &chip_acc_b } else { &chip_idle_b },
                     );
                     draw_text_line(
-                        &p.st.surface,
+                        p.st,
                         lbl,
                         p.tokens.typography.caption,
                         FontWeight::Medium,
@@ -1232,7 +1232,7 @@ fn render_topbar(
                         &chip_acc_b,
                     );
                     draw_text_line(
-                        &p.st.surface,
+                        p.st,
                         "12:00",
                         p.tokens.typography.caption,
                         FontWeight::Medium,
@@ -1280,7 +1280,7 @@ fn render_topbar(
                         );
                     }
                     draw_text_line(
-                        &p.st.surface,
+                        p.st,
                         lbl,
                         p.tokens.typography.caption,
                         FontWeight::Medium,
@@ -1308,7 +1308,7 @@ fn render_topbar(
     };
     if p.is_visible(hint_r) {
         draw_text_line(
-            &p.st.surface,
+            p.st,
             p.lang.t("topbar.drag_hint"),
             p.tokens.typography.caption,
             FontWeight::Regular,
@@ -1363,7 +1363,7 @@ fn render_topbar(
             }
 
             draw_text_line(
-                &p.st.surface,
+                p.st,
                 "⋮⋮",
                 p.tokens.typography.numeric,
                 FontWeight::Medium,
@@ -1381,7 +1381,7 @@ fn render_topbar(
                 .map(|id| p.lang.t(id.i18n_key()))
                 .unwrap_or(entry.id.as_str());
             draw_text_line(
-                &p.st.surface,
+                p.st,
                 title,
                 p.tokens.typography.body,
                 FontWeight::Medium,
@@ -1444,7 +1444,7 @@ fn render_topbar(
                     }
                 }
                 draw_text_line(
-                    &p.st.surface,
+                    p.st,
                     mlbl,
                     p.tokens.typography.caption,
                     if active { FontWeight::SemiBold } else { FontWeight::Medium },
@@ -1496,7 +1496,7 @@ fn render_topbar(
                     }
                 }
                 draw_text_line(
-                    &p.st.surface,
+                    p.st,
                     lbl,
                     p.tokens.typography.secondary,
                     FontWeight::Medium,

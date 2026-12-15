@@ -9,12 +9,14 @@ use glass_win_shell::{
     activate_or_toggle_window, copy_text_to_clipboard, enumerate_app_windows,
     extract_icon_for_app, extract_icon_from_hwnd, get_cached_installed_apps_with_rev,
     is_apps_scan_in_progress, is_installed_apps_cache_fresh, launch_app, request_apps_scan_notify,
-    InstalledApp, WindowInfo, WinXAction,
+    ComApartmentGuard, InstalledApp, WindowInfo, WinXAction,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Instant;
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -23,7 +25,7 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NONE,
     D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_ROUNDED_RECT,
 };
-use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -31,14 +33,89 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetSystemMetrics, IsWindow, LoadCursorW,
-    PeekMessageW, PostQuitMessage, RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage,
-    WaitMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CHAR,
-    WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WNDCLASSEXW,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, SetWindowPos, ShowWindow,
+    TranslateMessage, WaitMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG, PM_REMOVE, SM_CXSCREEN,
+    SM_CYSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE,
+    WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT,
+    WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WM_APP_SPOT_APPS_READY: u32 = WM_APP + 61;
+const WM_APP_SPOT_ICON_READY: u32 = WM_APP + 62;
+
+type SpotRawIcon = Option<(u32, u32, Vec<u8>)>;
+
+enum SpotIconJobKind {
+    App { launch_path: String, icon_path: Option<String> },
+    Window { hwnd: isize, exe_path: String },
+}
+
+struct SpotIconJob {
+    key: String,
+    kind: SpotIconJobKind,
+}
+
+struct SpotIconWorker {
+    tx: Sender<SpotIconJob>,
+    ready: Arc<Mutex<Vec<(String, SpotRawIcon)>>>,
+}
+
+impl SpotIconWorker {
+    fn start(notify_hwnd: isize, alive: Arc<AtomicBool>) -> Self {
+        let (tx, rx) = mpsc::channel::<SpotIconJob>();
+        let ready = Arc::new(Mutex::new(Vec::<(String, SpotRawIcon)>::new()));
+        let ready_bg = Arc::clone(&ready);
+        let _ = thread::Builder::new()
+            .name("glass-spot-icons".into())
+            .spawn(move || {
+                let _com = ComApartmentGuard::init_sta().ok();
+                while let Ok(job) = rx.recv() {
+                    if !alive.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let raw = match job.kind {
+                        SpotIconJobKind::App {
+                            launch_path,
+                            icon_path,
+                        } => extract_icon_for_app(&launch_path, icon_path.as_deref(), 24),
+                        SpotIconJobKind::Window { hwnd, exe_path } => {
+                            extract_icon_from_hwnd(hwnd, &exe_path, 24)
+                        }
+                    };
+                    if !alive.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let should_post = if let Ok(mut q) = ready_bg.lock() {
+                        let was_empty = q.is_empty();
+                        q.push((job.key, raw));
+                        was_empty
+                    } else {
+                        false
+                    };
+                    if should_post && notify_hwnd != 0 {
+                        unsafe {
+                            let _ = PostMessageW(
+                                HWND(notify_hwnd as *mut _),
+                                WM_APP_SPOT_ICON_READY,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                }
+            });
+        Self { tx, ready }
+    }
+}
+
+struct CachedSpotFonts {
+    gfx_gen: u64,
+    ts_q: u16,
+    rtl: bool,
+    input: IDWriteTextFormat,
+    row: IDWriteTextFormat,
+    tag: IDWriteTextFormat,
+}
 
 #[derive(Debug, Clone)]
 pub enum SpotlightOutcome {
@@ -73,7 +150,10 @@ struct SpotlightState {
     hwnd: HWND,
     backdrop: Option<GlassBackdropWindow>,
     surface: GfxSurface,
+    cached_fonts: RefCell<Option<CachedSpotFonts>>,
     icons: HashMap<String, Option<IconBitmap>>,
+    in_flight_icons: HashSet<String>,
+    icon_worker: Option<SpotIconWorker>,
     tokens: DesignTokens,
     lang: UiLang,
     dpi: f32,
@@ -179,7 +259,32 @@ fn fuzzy_app_score(name: &str, ql: &str) -> Option<i32> {
 }
 
 impl SpotlightState {
+    fn drain_ready_icons(&mut self) -> bool {
+        let Some(ref worker) = self.icon_worker else {
+            return false;
+        };
+        let batch: Vec<(String, SpotRawIcon)> = worker
+            .ready
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default();
+        if batch.is_empty() {
+            return false;
+        }
+        let mut any = false;
+        for (key, raw) in batch {
+            self.in_flight_icons.remove(&key);
+            let bmp = raw.and_then(|(w, h, px)| self.surface.create_icon_bitmap(w, h, &px).ok());
+            if bmp.is_some() {
+                any = true;
+            }
+            self.icons.insert(key, bmp);
+        }
+        any
+    }
+
     fn ensure_visible_icons(&mut self) {
+        self.drain_ready_icons();
         let max_icons = SPOT_ICON_MAX.load(Ordering::Relaxed);
         if self.icons.len() >= max_icons {
             let active: HashSet<String> = self
@@ -199,21 +304,46 @@ impl SpotlightState {
         for res in &self.results {
             match res {
                 SearchResult::App(app) => {
-                    if !self.icons.contains_key(&app.launch_path) {
-                        let bmp =
-                            extract_icon_for_app(&app.launch_path, app.icon_path.as_deref(), 24)
-                                .and_then(|(w, h, px)| {
-                                    self.surface.create_icon_bitmap(w, h, &px).ok()
-                                });
-                        self.icons.insert(app.launch_path.clone(), bmp);
+                    if !self.icons.contains_key(&app.launch_path)
+                        && !self.in_flight_icons.contains(&app.launch_path)
+                    {
+                        let worker = self.icon_worker.get_or_insert_with(|| {
+                            SpotIconWorker::start(self.hwnd.0 as isize, Arc::clone(&self.loader_alive))
+                        });
+                        if worker
+                            .tx
+                            .send(SpotIconJob {
+                                key: app.launch_path.clone(),
+                                kind: SpotIconJobKind::App {
+                                    launch_path: app.launch_path.clone(),
+                                    icon_path: app.icon_path.clone(),
+                                },
+                            })
+                            .is_ok()
+                        {
+                            self.in_flight_icons.insert(app.launch_path.clone());
+                        }
                     }
                 }
                 SearchResult::Window(win) => {
                     let key = format!("win:{}", win.exe_path);
-                    if !self.icons.contains_key(&key) {
-                        let bmp = extract_icon_from_hwnd(win.hwnd, &win.exe_path, 24)
-                            .and_then(|(w, h, px)| self.surface.create_icon_bitmap(w, h, &px).ok());
-                        self.icons.insert(key, bmp);
+                    if !self.icons.contains_key(&key) && !self.in_flight_icons.contains(&key) {
+                        let worker = self.icon_worker.get_or_insert_with(|| {
+                            SpotIconWorker::start(self.hwnd.0 as isize, Arc::clone(&self.loader_alive))
+                        });
+                        if worker
+                            .tx
+                            .send(SpotIconJob {
+                                key: key.clone(),
+                                kind: SpotIconJobKind::Window {
+                                    hwnd: win.hwnd,
+                                    exe_path: win.exe_path.clone(),
+                                },
+                            })
+                            .is_ok()
+                        {
+                            self.in_flight_icons.insert(key);
+                        }
                     }
                 }
                 _ => {}
@@ -499,9 +629,36 @@ impl SpotlightState {
             let Ok(white_sub_b) = self.surface.get_or_create_brush(inv_sub_c) else { return; };
             let Ok(badge_bg_b) = self.surface.get_or_create_brush(badge_c) else { return; };
 
-            let Ok(font_input) = self.surface.create_font_ex(19.0 * ts, FontWeight::Regular, TextAlign::Leading, rtl) else { return; };
-            let Ok(font_row) = self.surface.create_font_ex(13.5 * ts, FontWeight::Medium, TextAlign::Leading, rtl) else { return; };
-            let Ok(font_tag) = self.surface.create_font_ex(11.5 * ts, FontWeight::Regular, TextAlign::Leading, rtl) else { return; };
+            let ts_q = (ts * 100.0).round() as u16;
+            let gfx_gen = self.surface.generation();
+            let (font_input, font_row, font_tag) = {
+                let Ok(mut slot) = self.cached_fonts.try_borrow_mut() else {
+                    return;
+                };
+                let need = slot
+                    .as_ref()
+                    .map(|f| f.gfx_gen != gfx_gen || f.ts_q != ts_q || f.rtl != rtl)
+                    .unwrap_or(true);
+                if need {
+                    let (Ok(input), Ok(row), Ok(tag)) = (
+                        self.surface.create_font_ex(19.0 * ts, FontWeight::Regular, TextAlign::Leading, rtl),
+                        self.surface.create_font_ex(13.5 * ts, FontWeight::Medium, TextAlign::Leading, rtl),
+                        self.surface.create_font_ex(11.5 * ts, FontWeight::Regular, TextAlign::Leading, rtl),
+                    ) else {
+                        return;
+                    };
+                    *slot = Some(CachedSpotFonts {
+                        gfx_gen,
+                        ts_q,
+                        rtl,
+                        input,
+                        row,
+                        tag,
+                    });
+                }
+                let Some(ref cf) = *slot else { return; };
+                (cf.input.clone(), cf.row.clone(), cf.tag.clone())
+            };
 
             let card = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
@@ -756,6 +913,18 @@ unsafe fn spot_wnd_proc_inner(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_APP_SPOT_ICON_READY => {
+            SPOT.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        if st.drain_ready_icons() {
+                            st.render();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
         WM_APP_SPOT_APPS_READY => {
             let (rev, fresh) = get_cached_installed_apps_with_rev();
             SPOT.with(|cell| {
@@ -1048,7 +1217,10 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
             hwnd,
             backdrop,
             surface,
+            cached_fonts: RefCell::new(None),
             icons,
+            in_flight_icons: HashSet::new(),
+            icon_worker: None,
             tokens,
             lang,
             dpi,
@@ -1145,7 +1317,7 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
                     false
                 });
                 if still_anim {
-                    let _ = DwmFlush();
+                    glass_gfx::wait_for_vblank_or_fallback();
                 }
             } else {
                 let _ = WaitMessage();

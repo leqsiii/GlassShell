@@ -7,7 +7,7 @@ use glass_core::logging::{log_msg, set_log_level};
 use glass_core::meta::{APP_NAME, APP_VERSION};
 use glass_core::paths::{self, PathInitOptions};
 use glass_core::updater::UpdateCheckResult;
-use glass_core::{AppConfig, ConfigChangeSet, LogLevel, PinnedApp};
+use glass_core::{AppConfig, ConfigChangeSet, EventThrottle, LogLevel, PinnedApp};
 use glass_dock::{DockAction, DockController};
 use glass_launchpad::{show_launchpad_themed, LaunchpadOutcome};
 use glass_powertools::{show_hud_toast_themed, PowerToolsManager};
@@ -38,7 +38,6 @@ use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0,
     WPARAM,
 };
-use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::System::Threading::{
@@ -92,6 +91,7 @@ thread_local! {
 }
 
 static LAST_LOC_EVENT_MS: AtomicU64 = AtomicU64::new(0);
+static OBJ_LIFECYCLE_THROTTLE: EventThrottle = EventThrottle::new(100);
 static STARTUP_UPDATE_TOAST: Mutex<Option<String>> = Mutex::new(None);
 static MAIN_WAKE_HWND: AtomicIsize = AtomicIsize::new(0);
 static PENDING_BG_TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -172,6 +172,11 @@ unsafe fn win_event_callback_inner(
             enforce_taskbar_hidden_for_hwnd(hwnd);
             return;
         }
+        if matches!(event, EVENT_OBJECT_CREATE | EVENT_OBJECT_DESTROY)
+            && !OBJ_LIFECYCLE_THROTTLE.allow(now_millis())
+        {
+            return;
+        }
         if matches!(
             event,
             EVENT_OBJECT_SHOW
@@ -226,7 +231,7 @@ unsafe fn win_event_callback_inner(
             if event == EVENT_SYSTEM_MINIMIZESTART && !hwnd.0.is_null() {
                 q.push_back(ShellCommand::ExternalMinimizeStart(hwnd.0 as isize));
             }
-            if !matches!(q.back(), Some(ShellCommand::RefreshWindows)) {
+            if !q.iter().any(|c| matches!(c, ShellCommand::RefreshWindows)) {
                 q.push_back(ShellCommand::RefreshWindows);
             }
         }
@@ -1169,7 +1174,7 @@ fn main() {
                 let still_anim = dock.is_animating()
                     || topbar.as_ref().map(|tb| tb.is_animating()).unwrap_or(false);
                 if still_anim {
-                    let _ = DwmFlush();
+                    glass_gfx::wait_for_vblank_or_fallback();
                 }
             } else {
                 let ret = GetMessageW(&mut msg, HWND::default(), 0, 0);

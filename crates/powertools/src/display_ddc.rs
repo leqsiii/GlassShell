@@ -1,8 +1,8 @@
+use glass_win_shell::pwsh_51_exe;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::sync::atomic::{AtomicI32, AtomicU64, AtomicU8, Ordering};
-use std::sync::mpsc::{self, Sender};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::Instant;
 use windows::Win32::Devices::Display::{
@@ -27,9 +27,47 @@ static BRIGHTNESS_BACKEND: AtomicU8 = AtomicU8::new(0);
 /// Monotonic timestamp (ms since first check, 1-based; 0 = never refreshed / invalidated).
 static LAST_REFRESH_MS: AtomicU64 = AtomicU64::new(0);
 static START_INSTANT: OnceLock<Instant> = OnceLock::new();
-static DDC_TX: OnceLock<Mutex<Sender<DdcCmd>>> = OnceLock::new();
+static DDC_WORKER: OnceLock<(Mutex<BrightnessSlot>, Condvar)> = OnceLock::new();
 
 const REFRESH_INTERVAL_MS: u64 = 5000;
+
+#[derive(Debug, Default)]
+struct BrightnessSlot {
+    pending_level: Option<f32>,
+    refresh_requested: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum DdcCmd {
+    Refresh,
+    SetLevel(f32),
+}
+
+impl BrightnessSlot {
+    fn enqueue_level(&mut self, level: f32) {
+        self.pending_level = Some(level.clamp(0.0, 1.0));
+    }
+
+    fn enqueue_refresh(&mut self) {
+        self.refresh_requested = true;
+    }
+
+    fn has_work(&self) -> bool {
+        self.pending_level.is_some() || self.refresh_requested
+    }
+
+    /// Always prioritizes a pending `SetLevel` over `Refresh` so slider writes are never dropped.
+    fn take_next(&mut self) -> Option<DdcCmd> {
+        if let Some(level) = self.pending_level.take() {
+            return Some(DdcCmd::SetLevel(level));
+        }
+        if self.refresh_requested {
+            self.refresh_requested = false;
+            return Some(DdcCmd::Refresh);
+        }
+        None
+    }
+}
 
 fn now_millis() -> u64 {
     START_INSTANT
@@ -37,11 +75,6 @@ fn now_millis() -> u64 {
         .elapsed()
         .as_millis() as u64
         + 1
-}
-
-enum DdcCmd {
-    Refresh,
-    SetLevel(f32),
 }
 
 fn with_primary_physical_monitor<T>(
@@ -92,14 +125,9 @@ fn write_ddc_brightness(level: f32) -> bool {
     .unwrap_or(false)
 }
 
-fn powershell_exe() -> String {
-    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
-    format!(r"{root}\System32\WindowsPowerShell\v1.0\powershell.exe")
-}
-
 /// Laptop built-in panel fallback via Windows WMI (`WmiMonitorBrightness`).
 fn read_wmi_brightness() -> Option<f32> {
-    let out = Command::new(powershell_exe())
+    let out = Command::new(pwsh_51_exe())
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -119,7 +147,7 @@ fn write_wmi_brightness(level: f32) -> bool {
     let script = format!(
         "$m = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue | Select-Object -First 1; if ($m) {{ Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness -Arguments @{{ Timeout = [uint32]0; Brightness = [byte]{pct} }} | Out-Null }}"
     );
-    Command::new(powershell_exe())
+    Command::new(pwsh_51_exe())
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .creation_flags(CREATE_NO_WINDOW.0)
         .output()
@@ -165,19 +193,26 @@ fn write_hw_brightness(level: f32) -> bool {
     }
 }
 
-fn ensure_ddc_worker() -> &'static Mutex<Sender<DdcCmd>> {
-    DDC_TX.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<DdcCmd>();
+fn ensure_ddc_worker() -> &'static (Mutex<BrightnessSlot>, Condvar) {
+    DDC_WORKER.get_or_init(|| {
         let _ = thread::Builder::new()
             .name("glass-brightness-worker".into())
-            .spawn(move || {
-                while let Ok(mut cmd) = rx.recv() {
-                    // Coalesce burst slider drags so only the latest brightness hits DDC/WMI!
-                    while let Ok(newer) = rx.try_recv() {
-                        cmd = newer;
-                    }
+            .spawn(|| {
+                let Some(pair) = DDC_WORKER.get() else {
+                    return;
+                };
+                loop {
+                    let cmd = {
+                        let Ok(guard) = pair.0.lock() else {
+                            break;
+                        };
+                        let Ok(mut guard) = pair.1.wait_while(guard, |slot| !slot.has_work()) else {
+                            break;
+                        };
+                        guard.take_next()
+                    };
                     match cmd {
-                        DdcCmd::Refresh => {
+                        Some(DdcCmd::Refresh) => {
                             let res = read_hw_brightness();
                             LAST_REFRESH_MS.store(now_millis(), Ordering::Relaxed);
                             match res {
@@ -186,13 +221,14 @@ fn ensure_ddc_worker() -> &'static Mutex<Sender<DdcCmd>> {
                                 None => CACHED_BRIGHTNESS_PERMILLE.store(-2, Ordering::Relaxed),
                             }
                         }
-                        DdcCmd::SetLevel(v) => {
+                        Some(DdcCmd::SetLevel(v)) => {
                             let _ = write_hw_brightness(v);
                         }
+                        None => {}
                     }
                 }
             });
-        Mutex::new(tx)
+        (Mutex::new(BrightnessSlot::default()), Condvar::new())
     })
 }
 
@@ -204,8 +240,10 @@ fn maybe_enqueue_refresh() {
             .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
             .is_ok()
     {
-        if let Ok(tx) = ensure_ddc_worker().lock() {
-            let _ = tx.send(DdcCmd::Refresh);
+        let pair = ensure_ddc_worker();
+        if let Ok(mut slot) = pair.0.lock() {
+            slot.enqueue_refresh();
+            pair.1.notify_one();
         }
     }
 }
@@ -247,9 +285,34 @@ pub fn set_ddc_brightness(level: f32) -> bool {
     let clamped = level.clamp(0.0, 1.0);
     CACHED_BRIGHTNESS_PERMILLE.store((clamped * 1000.0).round() as i32, Ordering::Relaxed);
     LAST_REFRESH_MS.store(now_millis(), Ordering::Relaxed);
-    if let Ok(tx) = ensure_ddc_worker().lock() {
-        tx.send(DdcCmd::SetLevel(clamped)).is_ok()
+    let pair = ensure_ddc_worker();
+    if let Ok(mut slot) = pair.0.lock() {
+        slot.enqueue_level(clamped);
+        pair.1.notify_one();
+        true
     } else {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn brightness_slot_coalesces_levels_and_never_drops_level_on_refresh() {
+        let mut slot = BrightnessSlot::default();
+        assert!(!slot.has_work());
+
+        slot.enqueue_level(0.2);
+        slot.enqueue_level(0.5);
+        slot.enqueue_level(0.85);
+        slot.enqueue_refresh();
+        assert!(slot.has_work());
+
+        // Latest level MUST run first and MUST NOT be overwritten by refresh.
+        assert_eq!(slot.take_next(), Some(DdcCmd::SetLevel(0.85)));
+        assert_eq!(slot.take_next(), Some(DdcCmd::Refresh));
+        assert_eq!(slot.take_next(), None);
     }
 }

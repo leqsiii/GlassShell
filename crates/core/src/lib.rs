@@ -1,5 +1,6 @@
 pub mod backup;
 pub mod cache;
+pub mod coalesce;
 pub mod config;
 pub mod diagnostics;
 pub mod footprint;
@@ -17,6 +18,7 @@ pub mod updater;
 pub mod zip_store;
 
 pub use cache::BoundedLruCache;
+pub use coalesce::{should_allow_event, EventThrottle, LatestValueWorker};
 pub use config::{
     AnimationConfig, AppConfig, BackupConfig, BatteryConfig, ConfigChangeSet, DockConfig,
     GeneralConfig, LogLevel, MediaConfig, MemoryBudget, MigrationReport, NotificationConfig,

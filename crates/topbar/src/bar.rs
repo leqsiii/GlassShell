@@ -113,6 +113,29 @@ impl SecondaryZoneAction {
     }
 }
 
+struct CachedSecondaryFonts {
+    gfx_gen: u64,
+    scale_q: u16,
+    ts_q: u16,
+    rtl: bool,
+    bold: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    reg: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+}
+
+struct CachedBarFonts {
+    gfx_gen: u64,
+    scale_q: u16,
+    ts_q: u16,
+    rtl: bool,
+    bold: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    reg: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    menu_center: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    clock_center: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    badge: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    media: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+    media_btn: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+}
+
 struct SecondaryTopBar {
     hmonitor: isize,
     monitor_rect: RECT,
@@ -122,6 +145,7 @@ struct SecondaryTopBar {
     bar_hwnd: HWND,
     backdrop_hwnd: HWND,
     surface: GfxSurface,
+    cached_fonts: Option<CachedSecondaryFonts>,
     appbar_guard: Option<TopAppBarGuard>,
     is_fullscreen_hidden: bool,
     zones: Vec<(f32, f32, SecondaryZoneAction)>,
@@ -536,6 +560,7 @@ struct TopBarState {
     bar_hwnd: HWND,
     backdrop_hwnd: HWND,
     surface: GfxSurface,
+    cached_fonts: Option<CachedBarFonts>,
     secondary_bars: Vec<SecondaryTopBar>,
     config: AppConfig,
     modules_cfg: TopBarModulesConfig,
@@ -919,13 +944,58 @@ impl TopBarState {
             let Ok(accent_b) = self.surface.get_or_create_brush(accent_c) else { return; };
             let Ok(white_b) = self.surface.get_or_create_brush(white_c) else { return; };
 
-            let Ok(font_bold) = self.surface.create_font_ex(12.8 * s * ts, FontWeight::SemiBold, TextAlign::Leading, rtl) else { return; };
-            let Ok(font_reg) = self.surface.create_font_ex(12.4 * s * ts, FontWeight::Medium, TextAlign::Leading, rtl) else { return; };
-            let Ok(font_menu_center) = self.surface.create_font_ex(12.4 * s * ts, FontWeight::Medium, TextAlign::Center, rtl) else { return; };
-            let Ok(font_clock_center) = self.surface.create_font_ex(12.6 * s * ts, FontWeight::Medium, TextAlign::Center, rtl) else { return; };
-            let Ok(font_badge) = self.surface.create_font_ex(9.6 * s * ts, FontWeight::SemiBold, TextAlign::Center, rtl) else { return; };
-            let Ok(font_media) = self.surface.create_font_ex(11.6 * s * ts, FontWeight::Medium, TextAlign::Leading, rtl) else { return; };
-            let Ok(font_media_btn) = self.surface.create_font_ex(11.0 * s * ts, FontWeight::SemiBold, TextAlign::Center, false) else { return; };
+            let scale_q = (s * 100.0).round() as u16;
+            let ts_q = (ts * 100.0).round() as u16;
+            let gfx_gen = self.surface.generation();
+            let need_fonts = self
+                .cached_fonts
+                .as_ref()
+                .map(|f| {
+                    f.gfx_gen != gfx_gen || f.scale_q != scale_q || f.ts_q != ts_q || f.rtl != rtl
+                })
+                .unwrap_or(true);
+            if need_fonts {
+                let (
+                    Ok(bold),
+                    Ok(reg),
+                    Ok(menu_center),
+                    Ok(clock_center),
+                    Ok(badge),
+                    Ok(media),
+                    Ok(media_btn),
+                ) = (
+                    self.surface.create_font_ex(12.8 * s * ts, FontWeight::SemiBold, TextAlign::Leading, rtl),
+                    self.surface.create_font_ex(12.4 * s * ts, FontWeight::Medium, TextAlign::Leading, rtl),
+                    self.surface.create_font_ex(12.4 * s * ts, FontWeight::Medium, TextAlign::Center, rtl),
+                    self.surface.create_font_ex(12.6 * s * ts, FontWeight::Medium, TextAlign::Center, rtl),
+                    self.surface.create_font_ex(9.6 * s * ts, FontWeight::SemiBold, TextAlign::Center, rtl),
+                    self.surface.create_font_ex(11.6 * s * ts, FontWeight::Medium, TextAlign::Leading, rtl),
+                    self.surface.create_font_ex(11.0 * s * ts, FontWeight::SemiBold, TextAlign::Center, false),
+                ) else {
+                    return;
+                };
+                self.cached_fonts = Some(CachedBarFonts {
+                    gfx_gen,
+                    scale_q,
+                    ts_q,
+                    rtl,
+                    bold,
+                    reg,
+                    menu_center,
+                    clock_center,
+                    badge,
+                    media,
+                    media_btn,
+                });
+            }
+            let Some(ref cf) = self.cached_fonts else { return; };
+            let font_bold = cf.bold.clone();
+            let font_reg = cf.reg.clone();
+            let font_menu_center = cf.menu_center.clone();
+            let font_clock_center = cf.clock_center.clone();
+            let font_badge = cf.badge.clone();
+            let font_media = cf.media.clone();
+            let font_media_btn = cf.media_btn.clone();
 
             let bar_rect = D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h };
             let mut drew_glass_grad = false;
@@ -1835,7 +1905,16 @@ impl TopBarState {
             }
         }
 
-        let _ = frame.finish_immediate(&self.surface);
+        if let Err(e) = frame.finish_immediate(&self.surface) {
+            if self
+                .surface
+                .recover_after_error(self.bar_hwnd, e.code().0)
+                .unwrap_or(false)
+            {
+                self.tray_icon_cache.clear();
+                self.cached_fonts = None;
+            }
+        }
         self.render_secondary_bars();
     }
 
@@ -1955,23 +2034,13 @@ impl TopBarState {
         }
     }
 
-    fn render_secondary_bars(&mut self) {
+    /// Syncs fullscreen visibility on secondary monitors without redrawing them at idle.
+    /// Returns `true` if any secondary bar became visible and needs a repaint.
+    fn sync_secondary_bars_fullscreen(&mut self) -> bool {
         if self.secondary_bars.is_empty() || !self.config.topbar.enabled {
-            return;
+            return false;
         }
-        let tokens = DesignTokens::from_theme(&self.config.theme);
-        let bg_c = D2D1_COLOR_F {
-            r: self.cur_bg[0],
-            g: self.cur_bg[1],
-            b: self.cur_bg[2],
-            a: self.cur_bg[3],
-        };
-        let lb = self.cur_light_blend;
-        let text_c = blend_rgba([0.96, 0.97, 1.0, 0.96], [0.06, 0.06, 0.08, 0.96], lb);
-        let muted_c = blend_rgba([0.88, 0.90, 0.96, 0.88], [0.10, 0.10, 0.14, 0.88], lb);
-        let border_c = blend_rgba([1.0, 1.0, 1.0, 0.12], [0.0, 0.0, 0.0, 0.11], lb);
-        let accent_c = color_with_alpha(tokens.accent, 0.96);
-
+        let mut any_shown = false;
         for sb in &mut self.secondary_bars {
             let fs = self.config.general.auto_hide_fullscreen && is_monitor_fullscreen(sb.monitor_rect);
             if fs != sb.is_fullscreen_hidden {
@@ -1981,6 +2050,7 @@ impl TopBarState {
                         let _ = ShowWindow(sb.bar_hwnd, SW_HIDE);
                         let _ = ShowWindow(sb.backdrop_hwnd, SW_HIDE);
                     } else {
+                        any_shown = true;
                         let _ = SetWindowPos(
                             sb.bar_hwnd,
                             HWND_TOPMOST,
@@ -2002,6 +2072,42 @@ impl TopBarState {
                     }
                 }
             }
+        }
+        any_shown
+    }
+
+    fn render_secondary_bars(&mut self) {
+        self.render_secondary_bars_filtered(None);
+    }
+
+    fn render_secondary_bar_for_hwnd(&mut self, only_hwnd: HWND) {
+        self.render_secondary_bars_filtered(Some(only_hwnd));
+    }
+
+    fn render_secondary_bars_filtered(&mut self, only_hwnd: Option<HWND>) {
+        if self.secondary_bars.is_empty() || !self.config.topbar.enabled {
+            return;
+        }
+        let _ = self.sync_secondary_bars_fullscreen();
+        let tokens = DesignTokens::from_theme(&self.config.theme);
+        let bg_c = D2D1_COLOR_F {
+            r: self.cur_bg[0],
+            g: self.cur_bg[1],
+            b: self.cur_bg[2],
+            a: self.cur_bg[3],
+        };
+        let lb = self.cur_light_blend;
+        let text_c = blend_rgba([0.96, 0.97, 1.0, 0.96], [0.06, 0.06, 0.08, 0.96], lb);
+        let muted_c = blend_rgba([0.88, 0.90, 0.96, 0.88], [0.10, 0.10, 0.14, 0.88], lb);
+        let border_c = blend_rgba([1.0, 1.0, 1.0, 0.12], [0.0, 0.0, 0.0, 0.11], lb);
+        let accent_c = color_with_alpha(tokens.accent, 0.96);
+
+        for sb in &mut self.secondary_bars {
+            if let Some(target) = only_hwnd {
+                if sb.bar_hwnd != target {
+                    continue;
+                }
+            }
             if sb.is_fullscreen_hidden {
                 continue;
             }
@@ -2010,18 +2116,49 @@ impl TopBarState {
             let h = self.height_dip;
             let s = (h / 28.0).clamp(0.76, 1.75);
             sb.zones.clear();
+            let sb_rtl = self.lang.is_rtl();
+            let sb_ts = (tokens.typography.secondary / 12.5).clamp(0.88, 1.22);
+            let scale_q = (s * 100.0).round() as u16;
+            let ts_q = (sb_ts * 100.0).round() as u16;
+            let gfx_gen = sb.surface.generation();
+            let need_sb_fonts = sb
+                .cached_fonts
+                .as_ref()
+                .map(|f| {
+                    f.gfx_gen != gfx_gen
+                        || f.scale_q != scale_q
+                        || f.ts_q != ts_q
+                        || f.rtl != sb_rtl
+                })
+                .unwrap_or(true);
+            if need_sb_fonts {
+                let (Ok(bold), Ok(reg)) = (
+                    sb.surface.create_font_ex(12.6 * s * sb_ts, FontWeight::SemiBold, TextAlign::Leading, sb_rtl),
+                    sb.surface.create_font_ex(12.2 * s * sb_ts, FontWeight::Medium, TextAlign::Leading, sb_rtl),
+                ) else {
+                    continue;
+                };
+                sb.cached_fonts = Some(CachedSecondaryFonts {
+                    gfx_gen,
+                    scale_q,
+                    ts_q,
+                    rtl: sb_rtl,
+                    bold,
+                    reg,
+                });
+            }
+            let Some(ref cf) = sb.cached_fonts else { continue; };
+            let font_bold = cf.bold.clone();
+            let font_reg = cf.reg.clone();
+
             let frame = sb.surface.begin_frame_guard();
             unsafe {
                 let ctx = &sb.surface.d2d_ctx;
-                let sb_rtl = self.lang.is_rtl();
-                let sb_ts = (DesignTokens::from_theme(&self.config.theme).typography.secondary / 12.5).clamp(0.88, 1.22);
-                let (Ok(bg_b), Ok(text_b), Ok(muted_b), Ok(border_b), Ok(font_bold), Ok(font_reg)) = (
+                let (Ok(bg_b), Ok(text_b), Ok(muted_b), Ok(border_b)) = (
                     sb.surface.get_or_create_brush(bg_c),
                     sb.surface.get_or_create_brush(text_c),
                     sb.surface.get_or_create_brush(muted_c),
                     sb.surface.get_or_create_brush(border_c),
-                    sb.surface.create_font_ex(12.6 * s * sb_ts, FontWeight::SemiBold, TextAlign::Leading, sb_rtl),
-                    sb.surface.create_font_ex(12.2 * s * sb_ts, FontWeight::Medium, TextAlign::Leading, sb_rtl),
                 ) else {
                     let _ = frame.finish_immediate(&sb.surface);
                     continue;
@@ -2214,7 +2351,15 @@ impl TopBarState {
                 }
                 let _ = muted_b;
             }
-            let _ = frame.finish_immediate(&sb.surface);
+            if let Err(e) = frame.finish_immediate(&sb.surface) {
+                if sb
+                    .surface
+                    .recover_after_error(sb.bar_hwnd, e.code().0)
+                    .unwrap_or(false)
+                {
+                    sb.cached_fonts = None;
+                }
+            }
         }
     }
 
@@ -2298,7 +2443,7 @@ impl TopBarState {
             self.telemetry = next;
             self.update_palette_targets(false);
             self.render();
-        } else {
+        } else if self.sync_secondary_bars_fullscreen() {
             self.render_secondary_bars();
         }
         let visible_ids: Vec<PopoverId> = self
@@ -5223,7 +5368,7 @@ unsafe fn secondary_topbar_wnd_proc_inner(
             TOPBAR.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
-                        st.render_secondary_bars();
+                        st.render_secondary_bar_for_hwnd(hwnd);
                     }
                 }
             });
@@ -5380,6 +5525,7 @@ fn create_secondary_topbar(
             bar_hwnd,
             backdrop_hwnd,
             surface,
+            cached_fonts: None,
             appbar_guard,
             is_fullscreen_hidden: false,
             zones: Vec::new(),
@@ -5553,6 +5699,7 @@ impl TopBarController {
                 bar_hwnd,
                 backdrop_hwnd,
                 surface,
+                cached_fonts: None,
                 secondary_bars: Vec::new(),
                 config,
                 modules_cfg,

@@ -6,12 +6,12 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use windows::core::w;
+use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D_POINT_2F, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ROUNDED_RECT};
-use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -435,210 +435,225 @@ impl PopoverState {
         };
 
         let frame = self.surface.begin_frame_guard();
-        unsafe {
-            let t = &self.tokens;
-            let pop_rad = t.radii.popover;
-            let top_c = color_with_alpha(t.surface_elevated, a);
-            let bot_c = color_with_alpha(t.surface_glass, a);
-            let arrow_c = match self.anchor {
-                PopoverAnchor::AboveDock => bot_c,
-                PopoverAnchor::BelowTopBar => top_c,
-            };
-            let outer_hairline_c = D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.34 * a };
-            let border_color = color_with_alpha(t.border, a);
-            let hover_color = color_with_alpha(t.accent, if t.dark { 0.85 * a } else { 0.92 * a });
-            let sep_color = color_with_alpha(t.divider, a);
-            let text_color = color_with_alpha(t.text, a);
-            let hover_text_color = color_with_alpha(t.accent_text, a);
-            let danger_color = color_with_alpha(t.danger, a);
+        {
+            let _opacity_layer = self.surface.push_opacity_layer(
+                a,
+                D2D_RECT_F {
+                    left: -4.0,
+                    top: -4.0,
+                    right: self.width_dip + 4.0,
+                    bottom: self.height_dip + 4.0,
+                },
+            );
+            unsafe {
+                let t = &self.tokens;
+                let pop_rad = t.radii.popover;
+                let top_c = t.surface_elevated;
+                let bot_c = t.surface_glass;
+                let arrow_c = match self.anchor {
+                    PopoverAnchor::AboveDock => bot_c,
+                    PopoverAnchor::BelowTopBar => top_c,
+                };
+                let outer_hairline_c = D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.34 };
+                let border_color = t.border;
+                let hover_color = color_with_alpha(t.accent, if t.dark { 0.85 } else { 0.92 });
+                let sep_color = t.divider;
+                let text_color = t.text;
+                let hover_text_color = t.accent_text;
+                let danger_color = t.danger;
 
-            // Subtle outer shadow behind popover body
-            if let Ok(sh_b) = self.surface.get_or_create_brush(D2D1_COLOR_F {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.16 * a,
-            }) {
-                ctx.FillRoundedRectangle(
+                // Subtle outer shadow behind popover body
+                if let Ok(sh_b) = self.surface.get_or_create_brush(D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.16,
+                }) {
+                    ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: body.left - 1.5,
+                                top: body.top + 0.5,
+                                right: body.right + 1.5,
+                                bottom: body.bottom + 2.0,
+                            },
+                            radiusX: pop_rad,
+                            radiusY: pop_rad,
+                        },
+                        &sh_b,
+                    );
+                }
+
+                let Ok(arrow_brush) = self.surface.get_or_create_brush(arrow_c) else { return; };
+                let Ok(outer_hairline) = self.surface.get_or_create_brush(outer_hairline_c) else { return; };
+                let Ok(border_brush) = self.surface.get_or_create_brush(border_color) else { return; };
+                let Ok(hover_brush) = self.surface.get_or_create_brush(hover_color) else { return; };
+                let Ok(sep_brush) = self.surface.get_or_create_brush(sep_color) else { return; };
+                let Ok(text_brush) = self.surface.get_or_create_brush(text_color) else { return; };
+                let Ok(hover_text_brush) = self.surface.get_or_create_brush(hover_text_color) else { return; };
+                let Ok(danger_brush) = self.surface.get_or_create_brush(danger_color) else { return; };
+                let Ok(font) = self.surface.create_font(t.typography.body, false, false) else { return; };
+
+                let rounded = D2D1_ROUNDED_RECT {
+                    rect: body,
+                    radiusX: pop_rad,
+                    radiusY: pop_rad,
+                };
+                if let Ok(grad_brush) = self.surface.get_or_create_vertical_gradient(
+                    top_c,
+                    bot_c,
+                    body.top,
+                    body.bottom,
+                ) {
+                    ctx.FillRoundedRectangle(&rounded, &grad_brush);
+                } else {
+                    ctx.FillRoundedRectangle(&rounded, &arrow_brush);
+                }
+                ctx.DrawRoundedRectangle(&rounded, &outer_hairline, 1.0, None);
+                let inner_rad = (pop_rad - 1.5).max(6.0);
+                ctx.DrawRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: D2D_RECT_F {
-                            left: body.left - 1.5,
-                            top: body.top + 0.5,
-                            right: body.right + 1.5,
-                            bottom: body.bottom + 2.0,
+                            left: body.left + 1.0,
+                            top: body.top + 1.0,
+                            right: body.right - 1.0,
+                            bottom: body.bottom - 1.0,
                         },
-                        radiusX: pop_rad,
-                        radiusY: pop_rad,
+                        radiusX: inner_rad,
+                        radiusY: inner_rad,
                     },
-                    &sh_b,
+                    &border_brush,
+                    1.0,
+                    None,
                 );
-            }
 
-            let Ok(arrow_brush) = self.surface.get_or_create_brush(arrow_c) else { return; };
-            let Ok(outer_hairline) = self.surface.get_or_create_brush(outer_hairline_c) else { return; };
-            let Ok(border_brush) = self.surface.get_or_create_brush(border_color) else { return; };
-            let Ok(hover_brush) = self.surface.get_or_create_brush(hover_color) else { return; };
-            let Ok(sep_brush) = self.surface.get_or_create_brush(sep_color) else { return; };
-            let Ok(text_brush) = self.surface.get_or_create_brush(text_color) else { return; };
-            let Ok(hover_text_brush) = self.surface.get_or_create_brush(hover_text_color) else { return; };
-            let Ok(danger_brush) = self.surface.get_or_create_brush(danger_color) else { return; };
-            let Ok(font) = self.surface.create_font(t.typography.body, false, false) else { return; };
-
-            let rounded = D2D1_ROUNDED_RECT {
-                rect: body,
-                radiusX: pop_rad,
-                radiusY: pop_rad,
-            };
-            if let Ok(grad_brush) = self.surface.get_or_create_vertical_gradient(
-                top_c,
-                bot_c,
-                body.top,
-                body.bottom,
-            ) {
-                ctx.FillRoundedRectangle(&rounded, &grad_brush);
-            } else {
-                ctx.FillRoundedRectangle(&rounded, &arrow_brush);
-            }
-            ctx.DrawRoundedRectangle(&rounded, &outer_hairline, 1.0, None);
-            let inner_rad = (pop_rad - 1.5).max(6.0);
-            ctx.DrawRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left: body.left + 1.0,
-                        top: body.top + 1.0,
-                        right: body.right - 1.0,
-                        bottom: body.bottom - 1.0,
-                    },
-                    radiusX: inner_rad,
-                    radiusY: inner_rad,
-                },
-                &border_brush,
-                1.0,
-                None,
-            );
-
-            // Pointer arrow (▼ for dock, ▲ for topbar) — overlaps body border by 1.5 DIP to hide seam
-            let ax = self.arrow_x_dip.clamp(18.0, self.width_dip - 18.0);
-            if let Ok(geom) = self.surface.d2d_factory.CreatePathGeometry() {
-                if let Ok(sink) = geom.Open() {
-                    match self.anchor {
-                        PopoverAnchor::AboveDock => {
-                            sink.BeginFigure(
-                                D2D_POINT_2F { x: ax - 7.5, y: bottom - 1.5 },
-                                D2D1_FIGURE_BEGIN_FILLED,
-                            );
-                            sink.AddLine(D2D_POINT_2F { x: ax, y: bottom + ARROW_H - 0.5 });
-                            sink.AddLine(D2D_POINT_2F { x: ax + 7.5, y: bottom - 1.5 });
+                // Pointer arrow (▼ for dock, ▲ for topbar) — cached path geometry translated to (ax, edge_y)
+                let ax = self.arrow_x_dip.clamp(18.0, self.width_dip - 18.0);
+                match self.anchor {
+                    PopoverAnchor::AboveDock => {
+                        if let Ok(geom) = self.surface.get_or_create_path_geometry(0x504F_0001, |sink| {
+                            sink.BeginFigure(D2D_POINT_2F { x: -7.5, y: -1.5 }, D2D1_FIGURE_BEGIN_FILLED);
+                            sink.AddLine(D2D_POINT_2F { x: 0.0, y: ARROW_H - 0.5 });
+                            sink.AddLine(D2D_POINT_2F { x: 7.5, y: -1.5 });
                             sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                            let _ = sink.Close();
+                            Ok(())
+                        }) {
+                            let mut prev = Matrix3x2::identity();
+                            ctx.GetTransform(&mut prev);
+                            ctx.SetTransform(&(Matrix3x2::translation(ax, bottom) * prev));
                             ctx.FillGeometry(&geom, &arrow_brush, None);
-                            ctx.DrawLine(
-                                D2D_POINT_2F { x: ax - 7.5, y: bottom },
-                                D2D_POINT_2F { x: ax, y: bottom + ARROW_H - 0.5 },
-                                &outer_hairline,
-                                1.0,
-                                None,
-                            );
-                            ctx.DrawLine(
-                                D2D_POINT_2F { x: ax, y: bottom + ARROW_H - 0.5 },
-                                D2D_POINT_2F { x: ax + 7.5, y: bottom },
-                                &outer_hairline,
-                                1.0,
-                                None,
-                            );
+                            ctx.SetTransform(&prev);
                         }
-                        PopoverAnchor::BelowTopBar => {
-                            sink.BeginFigure(
-                                D2D_POINT_2F { x: ax - 7.5, y: top + 1.5 },
-                                D2D1_FIGURE_BEGIN_FILLED,
-                            );
-                            sink.AddLine(D2D_POINT_2F { x: ax, y: top - ARROW_H + 0.5 });
-                            sink.AddLine(D2D_POINT_2F { x: ax + 7.5, y: top + 1.5 });
-                            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                            let _ = sink.Close();
-                            ctx.FillGeometry(&geom, &arrow_brush, None);
-                            ctx.DrawLine(
-                                D2D_POINT_2F { x: ax - 7.5, y: top },
-                                D2D_POINT_2F { x: ax, y: top - ARROW_H + 0.5 },
-                                &outer_hairline,
-                                1.0,
-                                None,
-                            );
-                            ctx.DrawLine(
-                                D2D_POINT_2F { x: ax, y: top - ARROW_H + 0.5 },
-                                D2D_POINT_2F { x: ax + 7.5, y: top },
-                                &outer_hairline,
-                                1.0,
-                                None,
-                            );
-                        }
-                    }
-                }
-            }
-
-            // Menu items
-            let mut y = top + PAD_V;
-            for (i, entry) in self.entries.iter().enumerate() {
-                match entry {
-                    PopoverEntry::Separator => {
-                        let ly = y + SEP_H * 0.5;
                         ctx.DrawLine(
-                            D2D_POINT_2F { x: 14.0, y: ly },
-                            D2D_POINT_2F { x: self.width_dip - 14.0, y: ly },
-                            &sep_brush,
+                            D2D_POINT_2F { x: ax - 7.5, y: bottom },
+                            D2D_POINT_2F { x: ax, y: bottom + ARROW_H - 0.5 },
+                            &outer_hairline,
                             1.0,
                             None,
                         );
-                        y += SEP_H;
-                    }
-                    PopoverEntry::Item { label, danger, .. } => {
-                        let is_hovered = self.hovered_idx == Some(i) || (self.kb_nav && self.focused_idx == Some(i));
-                        let row_rect = D2D_RECT_F {
-                            left: 7.0,
-                            top: y + 1.0,
-                            right: self.width_dip - 7.0,
-                            bottom: y + ITEM_H - 1.0,
-                        };
-                        let row_rr = D2D1_ROUNDED_RECT {
-                            rect: row_rect,
-                            radiusX: t.radii.control,
-                            radiusY: t.radii.control,
-                        };
-                        if is_hovered {
-                            ctx.FillRoundedRectangle(&row_rr, &hover_brush);
-                        }
-                        if self.kb_nav && self.focused_idx == Some(i) {
-                            crate::components::draw_focus_ring(
-                                &self.surface,
-                                row_rect,
-                                t.radii.control,
-                                t,
-                                a,
-                            );
-                        }
-                        let text_rect = D2D_RECT_F {
-                            left: 16.0,
-                            top: y,
-                            right: self.width_dip - 16.0,
-                            bottom: y + ITEM_H,
-                        };
-                        let wide: Vec<u16> = label.encode_utf16().collect();
-                        let brush = if *danger {
-                            &danger_brush
-                        } else if is_hovered {
-                            &hover_text_brush
-                        } else {
-                            &text_brush
-                        };
-                        ctx.DrawText(
-                            &wide,
-                            &font,
-                            &text_rect,
-                            brush,
-                            D2D1_DRAW_TEXT_OPTIONS_NONE,
-                            windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                        ctx.DrawLine(
+                            D2D_POINT_2F { x: ax, y: bottom + ARROW_H - 0.5 },
+                            D2D_POINT_2F { x: ax + 7.5, y: bottom },
+                            &outer_hairline,
+                            1.0,
+                            None,
                         );
-                        y += ITEM_H;
+                    }
+                    PopoverAnchor::BelowTopBar => {
+                        if let Ok(geom) = self.surface.get_or_create_path_geometry(0x504F_0002, |sink| {
+                            sink.BeginFigure(D2D_POINT_2F { x: -7.5, y: 1.5 }, D2D1_FIGURE_BEGIN_FILLED);
+                            sink.AddLine(D2D_POINT_2F { x: 0.0, y: -ARROW_H + 0.5 });
+                            sink.AddLine(D2D_POINT_2F { x: 7.5, y: 1.5 });
+                            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                            Ok(())
+                        }) {
+                            let mut prev = Matrix3x2::identity();
+                            ctx.GetTransform(&mut prev);
+                            ctx.SetTransform(&(Matrix3x2::translation(ax, top) * prev));
+                            ctx.FillGeometry(&geom, &arrow_brush, None);
+                            ctx.SetTransform(&prev);
+                        }
+                        ctx.DrawLine(
+                            D2D_POINT_2F { x: ax - 7.5, y: top },
+                            D2D_POINT_2F { x: ax, y: top - ARROW_H + 0.5 },
+                            &outer_hairline,
+                            1.0,
+                            None,
+                        );
+                        ctx.DrawLine(
+                            D2D_POINT_2F { x: ax, y: top - ARROW_H + 0.5 },
+                            D2D_POINT_2F { x: ax + 7.5, y: top },
+                            &outer_hairline,
+                            1.0,
+                            None,
+                        );
+                    }
+                }
+
+                // Menu items
+                let mut y = top + PAD_V;
+                for (i, entry) in self.entries.iter().enumerate() {
+                    match entry {
+                        PopoverEntry::Separator => {
+                            let ly = y + SEP_H * 0.5;
+                            ctx.DrawLine(
+                                D2D_POINT_2F { x: 14.0, y: ly },
+                                D2D_POINT_2F { x: self.width_dip - 14.0, y: ly },
+                                &sep_brush,
+                                1.0,
+                                None,
+                            );
+                            y += SEP_H;
+                        }
+                        PopoverEntry::Item { label, danger, .. } => {
+                            let is_hovered = self.hovered_idx == Some(i) || (self.kb_nav && self.focused_idx == Some(i));
+                            let row_rect = D2D_RECT_F {
+                                left: 7.0,
+                                top: y + 1.0,
+                                right: self.width_dip - 7.0,
+                                bottom: y + ITEM_H - 1.0,
+                            };
+                            let row_rr = D2D1_ROUNDED_RECT {
+                                rect: row_rect,
+                                radiusX: t.radii.control,
+                                radiusY: t.radii.control,
+                            };
+                            if is_hovered {
+                                ctx.FillRoundedRectangle(&row_rr, &hover_brush);
+                            }
+                            if self.kb_nav && self.focused_idx == Some(i) {
+                                crate::components::draw_focus_ring(
+                                    &self.surface,
+                                    row_rect,
+                                    t.radii.control,
+                                    t,
+                                    1.0,
+                                );
+                            }
+                            let text_rect = D2D_RECT_F {
+                                left: 16.0,
+                                top: y,
+                                right: self.width_dip - 16.0,
+                                bottom: y + ITEM_H,
+                            };
+                            let wide: Vec<u16> = label.encode_utf16().collect();
+                            let brush = if *danger {
+                                &danger_brush
+                            } else if is_hovered {
+                                &hover_text_brush
+                            } else {
+                                &text_brush
+                            };
+                            ctx.DrawText(
+                                &wide,
+                                &font,
+                                &text_rect,
+                                brush,
+                                D2D1_DRAW_TEXT_OPTIONS_NONE,
+                                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                            y += ITEM_H;
+                        }
                     }
                 }
             }
@@ -1032,7 +1047,7 @@ pub fn show_glass_popover_themed(
                     false
                 });
                 if still_anim {
-                    let _ = DwmFlush();
+                    crate::wait_for_vblank_or_fallback();
                 }
             } else {
                 let _ = WaitMessage();

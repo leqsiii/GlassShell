@@ -39,9 +39,9 @@ use glass_gfx::{
     draw_specular_rim, draw_vec_balance, draw_vec_battery_glyph, draw_vec_bolt,
     draw_vec_control_center, draw_vec_display, draw_vec_dock_glyph, draw_vec_gear, draw_vec_lock,
     draw_vec_mirror, draw_vec_mixer_sliders, draw_vec_refresh, draw_vec_sun, draw_vec_theme,
-    force_foreground_window, monitor_from_cursor, wait_for_vblank_or_fallback, ActiveModalGuard,
-    ApplyBarLabels, ApplyBarState, ButtonVariant, ControlState, DesignTokens, FontWeight,
-    GfxSurface, GlassBackdropWindow, TextAlign,
+    force_foreground_window, measure_apply_bar_rects, monitor_from_cursor,
+    wait_for_vblank_or_fallback, ActiveModalGuard, ApplyBarLabels, ApplyBarState, ButtonVariant,
+    ControlState, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, TextAlign,
 };
 use glass_win_shell::{
     check_for_updates_sync, detect_hardware_capabilities, detect_os_lang,
@@ -1211,42 +1211,18 @@ impl SettingsState {
                 self.footer_actions_spring.set_target(action_target);
             }
 
-            // Compute exact Discard / Apply rects for pixel-accurate hover states
-            let f_pad = tokens.space.md;
-            let f_btn_h = (bar_r.bottom - bar_r.top - 14.0).clamp(28.0, tokens.metrics.button_height + 2.0);
-            let f_btn_y = (bar_r.top + bar_r.bottom - f_btn_h) * 0.5;
-            let f_apply_w = 132.0_f32;
-            let f_discard_w = 96.0_f32;
-            let f_gap = tokens.space.sm;
-            let (est_discard, est_apply) = if rtl {
-                let ar = D2D_RECT_F {
-                    left: bar_r.left + f_pad,
-                    top: f_btn_y,
-                    right: bar_r.left + f_pad + f_apply_w,
-                    bottom: f_btn_y + f_btn_h,
-                };
-                let dr = D2D_RECT_F {
-                    left: ar.right + f_gap,
-                    top: f_btn_y,
-                    right: ar.right + f_gap + f_discard_w,
-                    bottom: f_btn_y + f_btn_h,
-                };
-                (dr, ar)
-            } else {
-                let ar = D2D_RECT_F {
-                    left: (bar_r.right - f_pad - f_apply_w).max(bar_r.left + f_pad),
-                    top: f_btn_y,
-                    right: bar_r.right - f_pad,
-                    bottom: f_btn_y + f_btn_h,
-                };
-                let dr = D2D_RECT_F {
-                    left: (ar.left - f_gap - f_discard_w).max(bar_r.left + f_pad),
-                    top: f_btn_y,
-                    right: (ar.left - f_gap).max(bar_r.left + f_pad),
-                    bottom: f_btn_y + f_btn_h,
-                };
-                (dr, ar)
-            };
+            // Compute exact DirectWrite-measured Discard / Apply rects for pixel-accurate hover states
+            let discard_lbl = lang.t("set.discard_changes");
+            let apply_lbl = lang.t("set.apply_changes");
+            let est_rects = measure_apply_bar_rects(
+                &self.surface,
+                bar_r,
+                discard_lbl,
+                apply_lbl,
+                &tokens,
+                rtl,
+            );
+            let (est_discard, est_apply) = (est_rects.discard, est_rects.apply);
             let pt_in = |r: D2D_RECT_F| {
                 self.hover_pos
                     .map(|(hx, hy)| hx >= r.left && hx <= r.right && hy >= r.top && hy <= r.bottom)
@@ -1261,8 +1237,8 @@ impl SettingsState {
                 self.draft_mgr.apply_state,
                 ApplyBarLabels {
                     status: &status_text,
-                    discard: lang.t("set.discard_changes"),
-                    apply: lang.t("set.apply_changes"),
+                    discard: discard_lbl,
+                    apply: apply_lbl,
                 },
                 ControlState {
                     hovered: can_act && pt_in(est_discard),
@@ -1813,9 +1789,11 @@ impl SettingsState {
                 self.on_draft_mutated();
             }
             ControlAction::ToggleStartBtn => {
-                let next = !self.config.dock.show_start_button;
-                self.config.dock.show_start_button = next;
-                self.config.dock.show_launchpad_button = next;
+                self.config.dock.show_start_button = !self.config.dock.show_start_button;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleLaunchpadBtn => {
+                self.config.dock.show_launchpad_button = !self.config.dock.show_launchpad_button;
                 self.on_draft_mutated();
             }
             ControlAction::ToggleCalendarAndMin => {

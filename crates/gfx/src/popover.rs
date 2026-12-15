@@ -614,19 +614,13 @@ impl PopoverState {
                 } else {
                     ctx.FillRoundedRectangle(&rounded, &arrow_brush);
                 }
-                ctx.DrawRoundedRectangle(&rounded, &outer_hairline, 0.85, None);
-                let inner_rad = (pop_rad - 1.0).max(6.0);
+                let _ = outer_hairline;
                 draw_specular_rim(
                     &self.surface,
-                    D2D_RECT_F {
-                        left: body.left + 0.8,
-                        top: body.top + 0.8,
-                        right: body.right - 0.8,
-                        bottom: body.bottom - 0.8,
-                    },
-                    inner_rad,
+                    body,
+                    pop_rad,
                     t,
-                    1.0,
+                    0.72,
                 );
 
                 // Pointer arrow (▼ for dock, ▲ for topbar) — cached path geometry translated to (ax, edge_y)

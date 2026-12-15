@@ -189,10 +189,18 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry {
         id: "dock.start_btn",
         tab: SettingsTab::Dock,
-        title_key: "dock_cfg.start_launchpad",
+        title_key: "dock_cfg.start_btn",
         fallback_title: None,
-        desc_key: "dock_cfg.start_launchpad_desc",
-        keywords: "start menu launchpad button пуск",
+        desc_key: "dock_cfg.start_btn_desc",
+        keywords: "start menu windows button пуск кнопка",
+    },
+    SearchEntry {
+        id: "dock.launchpad_btn",
+        tab: SettingsTab::Dock,
+        title_key: "dock_cfg.launchpad_btn",
+        fallback_title: None,
+        desc_key: "dock_cfg.launchpad_btn_desc",
+        keywords: "launchpad apps drawer button лаунчпад программы програми",
     },
     SearchEntry {
         id: "dock.search_btn",

@@ -1,8 +1,8 @@
 use glass_core::{Spring, SpringConfig, ThemeConfig};
 use glass_gfx::{
-    clamp_popup_rect_in_work_area, color_with_alpha, draw_vec_music_note, monitor_from_cursor,
-    DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, IconBitmap, PopupAlignX,
-    PopupAlignY, TextAlign,
+    clamp_popup_rect_in_work_area, color_with_alpha, draw_specular_rim, draw_vec_music_note,
+    monitor_from_cursor, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, IconBitmap,
+    PopupAlignX, PopupAlignY, TextAlign,
 };
 use glass_win_shell::{
     control_media_session_async, focus_media_source_window, query_primary_media_with_artwork,
@@ -393,14 +393,8 @@ impl MediaBanner {
                 }
             }
 
-            ctx.DrawRoundedRectangle(&outer, &border_b, 1.0, None);
-            ctx.DrawLine(
-                D2D_POINT_2F { x: 18.0, y: 1.2 },
-                D2D_POINT_2F { x: self.width - 18.0, y: 1.2 },
-                &rim_b,
-                0.8,
-                None,
-            );
+            let _ = (&border_b, &rim_b);
+            draw_specular_rim(surface, outer.rect, 15.0, &self.tokens, 0.72 * a);
 
             // Left 36x36 minimalist rounded-square artwork
             let art_r = D2D_RECT_F {
@@ -486,7 +480,7 @@ impl MediaBanner {
                     D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.98 * a },
                 );
             }
-            ctx.DrawRoundedRectangle(&art_rr, &border_b, 0.8, None);
+            draw_specular_rim(surface, art_r, 9.0, &self.tokens, 0.50 * a);
 
             // Compact 3-bar equalizer badge when playing
             if self.track.is_playing {

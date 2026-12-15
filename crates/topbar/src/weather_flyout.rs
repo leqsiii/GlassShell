@@ -1,7 +1,7 @@
 use glass_core::{Spring, ThemeConfig, UiLang, WeatherConfig};
 use glass_gfx::{
-    clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged, draw_vec_moon,
-    draw_vec_refresh, draw_vec_search, draw_vec_spinner_ring, draw_vec_sun,
+    clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged, draw_specular_rim,
+    draw_vec_moon, draw_vec_refresh, draw_vec_search, draw_vec_spinner_ring, draw_vec_sun,
     force_foreground_window, monitor_from_point, ActiveModalGuard, DesignTokens, FontWeight,
     GfxSurface, GlassBackdropWindow, PopupAlignX, PopupAlignY, TextAlign,
 };
@@ -503,7 +503,6 @@ impl WeatherFlyoutState {
             let card_c = color_with_alpha(t.card, a);
             let idle_c = color_with_alpha(t.surface_idle, a);
             let hov_c = color_with_alpha(t.surface_hover, a);
-            let border_c = color_with_alpha(t.border, a);
             let text_c = color_with_alpha(t.text, 0.98 * a);
             let muted_c = color_with_alpha(t.muted, 0.90 * a);
             let accent_c = color_with_alpha(t.accent, a);
@@ -515,7 +514,6 @@ impl WeatherFlyoutState {
             let Ok(card_b) = self.surface.get_or_create_brush(card_c) else { return; };
             let Ok(idle_b) = self.surface.get_or_create_brush(idle_c) else { return; };
             let Ok(hov_b) = self.surface.get_or_create_brush(hov_c) else { return; };
-            let Ok(border_b) = self.surface.get_or_create_brush(border_c) else { return; };
             let Ok(text_b) = self.surface.get_or_create_brush(text_c) else { return; };
             let Ok(muted_b) = self.surface.get_or_create_brush(muted_c) else { return; };
             let Ok(accent_b) = self.surface.get_or_create_brush(accent_c) else { return; };
@@ -527,13 +525,14 @@ impl WeatherFlyoutState {
             let Ok(f_ctr) = self.surface.create_font_ex(11.0 * ts, FontWeight::SemiBold, TextAlign::Center, rtl) else { return; };
             let Ok(f_sm_ctr) = self.surface.create_font_ex(10.2 * ts, FontWeight::Regular, TextAlign::Center, rtl) else { return; };
 
+            let outer_rect = D2D_RECT_F { left: 0.5, top: 0.5, right: self.w_dip - 0.5, bottom: self.h_dip - 0.5 };
             let outer_rr = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F { left: 0.5, top: 0.5, right: self.w_dip - 0.5, bottom: self.h_dip - 0.5 },
+                rect: outer_rect,
                 radiusX: t.radius_window,
                 radiusY: t.radius_window,
             };
             ctx.FillRoundedRectangle(&outer_rr, &bg_b);
-            ctx.DrawRoundedRectangle(&outer_rr, &border_b, 1.0, None);
+            draw_specular_rim(&self.surface, outer_rect, t.radius_window, t, 0.72 * a);
 
             // Header: City name or "Weather" + Unit (°C/°F) + Refresh + Search buttons
             let hdr_title = if self.cfg.city_name.is_empty() {
@@ -693,7 +692,7 @@ impl WeatherFlyoutState {
                 // Hero current weather card
                 let hero_r = D2D_RECT_F { left: 12.0, top: 48.0, right: self.w_dip - 12.0, bottom: 158.0 };
                 ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: hero_r, radiusX: 11.0, radiusY: 11.0 }, &card_b);
-                ctx.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: hero_r, radiusX: 11.0, radiusY: 11.0 }, &border_b, 0.8, None);
+                draw_specular_rim(&self.surface, hero_r, 11.0, t, 0.55 * a);
 
                 let unit_sym = if snap.use_fahrenheit { "°F" } else { "°C" };
                 let temp_str = format!("{}{}", snap.temp.round() as i32, unit_sym);

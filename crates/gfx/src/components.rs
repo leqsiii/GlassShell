@@ -2024,6 +2024,75 @@ pub fn draw_apply_changes_bar(
     )
 }
 
+/// Computes DirectWrite-measured Discard and Apply button rectangles for the sticky Settings
+/// footer so long localized labels (e.g. Russian/German/Ukrainian) never clip with ellipsis.
+pub fn measure_apply_bar_rects(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    discard_label: &str,
+    apply_label: &str,
+    tokens: &DesignTokens,
+    rtl: bool,
+) -> ApplyBarRects {
+    let pad = tokens.space.md;
+    let gap = tokens.space.sm;
+    let btn_h = (rect.bottom - rect.top - 14.0).clamp(28.0, tokens.metrics.button_height + 2.0);
+    let btn_y = (rect.top + rect.bottom - btn_h) * 0.5;
+    let bar_w = (rect.right - rect.left).max(1.0);
+
+    let (raw_apply_w, raw_discard_w) = if let Ok(fmt) =
+        surface.create_font_ex(tokens.typography.body, FontWeight::SemiBold, TextAlign::Center, rtl)
+    {
+        let aw = (surface.measure_text_width(apply_label, &fmt) + 32.0).ceil();
+        let dw = (surface.measure_text_width(discard_label, &fmt) + 28.0).ceil();
+        (aw.clamp(112.0, 260.0), dw.clamp(88.0, 210.0))
+    } else {
+        (132.0, 96.0)
+    };
+
+    // Reserve reasonable room for the left/right status indicator while keeping full button labels readable
+    let max_btns_w = (bar_w - pad * 3.0 - gap - 130.0).max(180.0);
+    let total_raw = raw_apply_w + raw_discard_w;
+    let (apply_w, discard_w) = if total_raw > max_btns_w && total_raw > 1.0 {
+        let scale = max_btns_w / total_raw;
+        ((raw_apply_w * scale).max(96.0), (raw_discard_w * scale).max(76.0))
+    } else {
+        (raw_apply_w, raw_discard_w)
+    };
+
+    let (discard, apply) = if rtl {
+        let ar = D2D_RECT_F {
+            left: rect.left + pad,
+            top: btn_y,
+            right: (rect.left + pad + apply_w).min(rect.right - pad),
+            bottom: btn_y + btn_h,
+        };
+        let dr = D2D_RECT_F {
+            left: (ar.right + gap).min(rect.right - pad),
+            top: btn_y,
+            right: (ar.right + gap + discard_w).min(rect.right - pad),
+            bottom: btn_y + btn_h,
+        };
+        (dr, ar)
+    } else {
+        let ar = D2D_RECT_F {
+            left: (rect.right - pad - apply_w).max(rect.left + pad),
+            top: btn_y,
+            right: rect.right - pad,
+            bottom: btn_y + btn_h,
+        };
+        let dr = D2D_RECT_F {
+            left: (ar.left - gap - discard_w).max(rect.left + pad),
+            top: btn_y,
+            right: (ar.left - gap).max(rect.left + pad),
+            bottom: btn_y + btn_h,
+        };
+        (dr, ar)
+    };
+
+    ApplyBarRects { discard, apply }
+}
+
 /// Draws the sticky frosted glass Apply / Discard footer bar with smooth spring-driven
 /// reveal (`action_progress` in `0.0..=1.0`, rendered via a zero-allocation `OpacityLayerGuard`).
 #[allow(clippy::too_many_arguments)]
@@ -2076,60 +2145,38 @@ pub fn draw_apply_changes_bar_animated(
     draw_specular_rim(surface, rect, tokens.radii.card, tokens, a);
 
     let pad = tokens.space.md;
-    let btn_h = (rect.bottom - rect.top - 14.0).clamp(28.0, tokens.metrics.button_height + 2.0);
-    let btn_y = (rect.top + rect.bottom - btn_h) * 0.5;
-    let apply_w = 132.0_f32;
-    let discard_w = 96.0_f32;
-    let gap = tokens.space.sm;
-
-    let (discard_r, apply_r, status_r) = if rtl {
-        let ar = D2D_RECT_F {
-            left: rect.left + pad,
-            top: btn_y,
-            right: rect.left + pad + apply_w,
-            bottom: btn_y + btn_h,
-        };
-        let dr = D2D_RECT_F {
-            left: ar.right + gap,
-            top: btn_y,
-            right: ar.right + gap + discard_w,
-            bottom: btn_y + btn_h,
-        };
-        let sr = D2D_RECT_F {
+    let bar_rects = measure_apply_bar_rects(
+        surface,
+        rect,
+        labels.discard,
+        labels.apply,
+        tokens,
+        rtl,
+    );
+    let discard_r = bar_rects.discard;
+    let apply_r = bar_rects.apply;
+    let status_r = if rtl {
+        D2D_RECT_F {
             left: if act_t > 0.02 {
-                (dr.right + pad).min(rect.right - pad)
+                (discard_r.right + pad).min(rect.right - pad)
             } else {
                 rect.left + pad
             },
             top: rect.top,
             right: rect.right - pad,
             bottom: rect.bottom,
-        };
-        (dr, ar, sr)
+        }
     } else {
-        let ar = D2D_RECT_F {
-            left: (rect.right - pad - apply_w).max(rect.left + pad),
-            top: btn_y,
-            right: rect.right - pad,
-            bottom: btn_y + btn_h,
-        };
-        let dr = D2D_RECT_F {
-            left: (ar.left - gap - discard_w).max(rect.left + pad),
-            top: btn_y,
-            right: (ar.left - gap).max(rect.left + pad),
-            bottom: btn_y + btn_h,
-        };
-        let sr = D2D_RECT_F {
+        D2D_RECT_F {
             left: rect.left + pad,
             top: rect.top,
             right: if act_t > 0.02 {
-                (dr.left - pad).max(rect.left + pad)
+                (discard_r.left - pad).max(rect.left + pad)
             } else {
                 rect.right - pad
             },
             bottom: rect.bottom,
-        };
-        (dr, ar, sr)
+        }
     };
 
     let tone = match state {
@@ -2402,6 +2449,21 @@ mod tests {
             );
             assert!(bar.apply.right > bar.apply.left);
             assert!(bar.discard.right > bar.discard.left);
+
+            // Long localized button labels must dynamically widen beyond legacy 132 DIP cap
+            let ru_rects = measure_apply_bar_rects(
+                &surf,
+                D2D_RECT_F { left: 20.0, top: 560.0, right: 760.0, bottom: 612.0 },
+                "Отменить",
+                "Применить изменения",
+                &tokens,
+                rtl,
+            );
+            assert!(
+                (ru_rects.apply.right - ru_rects.apply.left) > 150.0,
+                "Russian 'Применить изменения' button should widen dynamically, got {}",
+                ru_rects.apply.right - ru_rects.apply.left
+            );
 
             surf.end_frame_immediate().expect("component frame should present cleanly");
         }

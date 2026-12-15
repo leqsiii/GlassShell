@@ -279,4 +279,101 @@ mod tests {
         }
         assert_eq!(UiLang::Fr.t("nonexistent.fallback.key"), "nonexistent.fallback.key");
     }
+
+    #[test]
+    fn all_workspace_ui_i18n_keys_resolve_in_all_25_languages() {
+        use std::collections::BTreeSet;
+        use std::path::{Path, PathBuf};
+
+        fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    if p.file_name().and_then(|n| n.to_str()) == Some("target") {
+                        continue;
+                    }
+                    collect_rs_files(&p, out);
+                } else if p.extension().and_then(|e| e.to_str()) == Some("rs") {
+                    out.push(p);
+                }
+            }
+        }
+
+        fn extract_quoted_after(src: &str, needle: &str, out: &mut BTreeSet<String>) {
+            let mut rest = src;
+            while let Some(idx) = rest.find(needle) {
+                rest = &rest[idx + needle.len()..];
+                if let Some(end) = rest.find('"') {
+                    let key = &rest[..end];
+                    if !key.is_empty()
+                        && key.contains('.')
+                        && key
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.' || b == b'-')
+                    {
+                        out.insert(key.to_string());
+                    }
+                    rest = &rest[end + 1..];
+                } else {
+                    break;
+                }
+            }
+        }
+
+        let crates_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("crates/ parent expected");
+        let mut files = Vec::new();
+        collect_rs_files(crates_root, &mut files);
+        assert!(
+            files.len() >= 20,
+            "expected workspace crate .rs files under {}",
+            crates_root.display()
+        );
+
+        let mut used_keys = BTreeSet::new();
+        for f in &files {
+            // Skip catalog definitions themselves so we only inspect real call sites
+            if let Some(name) = f.file_name().and_then(|n| n.to_str()) {
+                if name.starts_with("i18n_catalog") {
+                    continue;
+                }
+            }
+            let Ok(src) = std::fs::read_to_string(f) else {
+                continue;
+            };
+            extract_quoted_after(&src, ".t(\"", &mut used_keys);
+            extract_quoted_after(&src, "title_key: \"", &mut used_keys);
+            extract_quoted_after(&src, "desc_key: \"", &mut used_keys);
+            extract_quoted_after(&src, "label_key: \"", &mut used_keys);
+        }
+        // Intentional fallback sentinel used in unit test above
+        used_keys.remove("nonexistent.fallback.key");
+        assert!(
+            used_keys.len() > 400,
+            "expected >400 referenced i18n keys, found {}",
+            used_keys.len()
+        );
+
+        let mut missing: Vec<String> = Vec::new();
+        for key in &used_keys {
+            for &lang in UiLang::ALL {
+                match crate::i18n_catalog::translate(lang, key) {
+                    Some(v) if !v.trim().is_empty() && v != key => {}
+                    _ => {
+                        missing.push(format!("{key} ({:?})", lang));
+                        break;
+                    }
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "Unregistered or empty i18n keys leaked in workspace UI:\n{}",
+            missing.join("\n")
+        );
+    }
 }

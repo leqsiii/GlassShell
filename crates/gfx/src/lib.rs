@@ -21,7 +21,8 @@ pub use components::{
     draw_progress_indicator, draw_search_field, draw_section_header, draw_segmented_control,
     draw_segmented_control_animated, draw_settings_card, draw_settings_row, draw_settings_section,
     draw_slider, draw_status_indicator, draw_toast_pill, draw_toggle, draw_tooltip_bubble,
-    ApplyBarLabels, ApplyBarRects, ApplyBarState, ButtonVariant, ControlState, StatusTone,
+    measure_apply_bar_rects, ApplyBarLabels, ApplyBarRects, ApplyBarState, ButtonVariant,
+    ControlState, StatusTone,
 };
 pub use composition_blur::{shutdown_composition_blur, RoundedBlurBackdrop};
 pub use confirm_dialog::{

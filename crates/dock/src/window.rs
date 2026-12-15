@@ -1493,10 +1493,22 @@ impl DockHostState {
         let old_mon_mode = self.model.config.dock.monitor_mode;
         let old_mon_idx = self.model.config.dock.monitor_index;
         let old_budget = self.model.config.performance.memory_budget();
+        let system_buttons_changed =
+            self.model.config.dock.show_start_button != cfg.dock.show_start_button
+                || self.model.config.dock.show_launchpad_button != cfg.dock.show_launchpad_button
+                || self.model.config.dock.show_search_button != cfg.dock.show_search_button;
         let dark = cfg.theme.dark_mode;
         let enabled = cfg.dock.enabled;
         let monitor_changed =
             old_mon_mode != cfg.dock.monitor_mode || old_mon_idx != cfg.dock.monitor_index;
+        if system_buttons_changed {
+            self.press_origin_item_idx = None;
+            self.reorder_candidate_pinned_idx = None;
+            self.reorder_dragging = false;
+            self.reorder_moved = false;
+            self.last_pill_rect_px = (0, 0, 0, 0);
+            self.last_hit_rgn_px = None;
+        }
         if old_hide != cfg.dock.hide_windows_taskbar {
             self.taskbar_guard.set_hidden(cfg.dock.hide_windows_taskbar);
         }

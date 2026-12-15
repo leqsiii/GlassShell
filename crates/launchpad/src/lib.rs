@@ -10,7 +10,7 @@ use glass_gfx::{
 use glass_win_shell::{
     extract_icon_for_app, get_cached_installed_apps_with_rev, is_apps_scan_in_progress,
     is_installed_apps_cache_fresh, launch_app, launch_app_as_admin, open_file_location,
-    request_apps_scan_notify, ComApartmentGuard, InstalledApp, WinXAction,
+    request_apps_scan_notify, ComApartmentGuard, InstalledApp,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -111,21 +111,6 @@ const APP_LP_PIN_TOGGLE: usize = 3;
 const APP_PIN_TOGGLE: usize = 4;
 const APP_LOCATION: usize = 5;
 
-const WX_PROGRAMS: usize = 101;
-const WX_POWER: usize = 102;
-const WX_EVENT: usize = 103;
-const WX_SYSTEM: usize = 104;
-const WX_DEVMGMT: usize = 105;
-const WX_NET: usize = 106;
-const WX_DISK: usize = 107;
-const WX_PS: usize = 108;
-const WX_PS_ADMIN: usize = 109;
-const WX_TASKMGR: usize = 110;
-const WX_CONTROL: usize = 111;
-const WX_EXPLORER: usize = 112;
-const WX_RUN: usize = 113;
-const WX_DESKTOP: usize = 114;
-
 struct LpHost {
     hwnd: HWND,
 }
@@ -177,7 +162,9 @@ struct LaunchpadState {
     hover_springs: [Spring; PER_PAGE],
     drag_active: bool,
     drag_moved: bool,
+    pointer_moved: bool,
     drag_start_x_dip: f32,
+    drag_start_y_dip: f32,
     drag_last_x_dip: f32,
     drag_base_page: f32,
     drag_vel_pages: f32,
@@ -389,23 +376,39 @@ impl LaunchpadState {
         None
     }
 
+    fn dots_pill_rect(&self) -> Option<D2D_RECT_F> {
+        let pages = self.page_count();
+        if pages <= 1 {
+            return None;
+        }
+        let dy = self.dots_y();
+        let spacing = 18.0_f32;
+        let total_w = (pages.saturating_sub(1)) as f32 * spacing;
+        let start_x = self.w_dip * 0.5 - total_w * 0.5;
+        let pill_pad_x = 16.0_f32;
+        let pill_half_h = 14.0_f32;
+        Some(D2D_RECT_F {
+            left: start_x - pill_pad_x,
+            top: dy - pill_half_h,
+            right: start_x + total_w + pill_pad_x,
+            bottom: dy + pill_half_h,
+        })
+    }
+
+    fn is_in_search_area(&self, x: f32, y: f32) -> bool {
+        let sr = self.search_rect();
+        x >= sr.left - 8.0 && x <= sr.right + 8.0 && y >= sr.top - 6.0 && y <= sr.bottom + 6.0
+    }
+
+    fn is_in_dots_area(&self, x: f32, y: f32) -> bool {
+        self.dots_pill_rect()
+            .map(|r| x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)
+            .unwrap_or(false)
+    }
+
     fn hit_test_grid(&self, x: f32, y: f32) -> Option<usize> {
         let (gl, gt, cw, ch) = self.grid_metrics();
-        if x < gl || y < gt {
-            return None;
-        }
-        let col = ((x - gl) / cw) as usize;
-        let row = ((y - gt) / ch) as usize;
-        if col >= COLS || row >= ROWS {
-            return None;
-        }
-        let slot = row * COLS + col;
-        let slice = self.page_slice();
-        if slot < slice.len() {
-            Some(slot)
-        } else {
-            None
-        }
+        hit_test_grid_tile(x, y, gl, gt, cw, ch, self.page_slice().len())
     }
 
     /// Uploads any already-cached icons from RAM to GPU immediately, and dispatches missing
@@ -1255,12 +1258,50 @@ impl LaunchpadState {
     }
 }
 
+fn hit_test_grid_tile(
+    x: f32,
+    y: f32,
+    gl: f32,
+    gt: f32,
+    cw: f32,
+    ch: f32,
+    page_len: usize,
+) -> Option<usize> {
+    if x < gl || y < gt || cw <= 1.0 || ch <= 1.0 {
+        return None;
+    }
+    let col = ((x - gl) / cw) as usize;
+    let row = ((y - gt) / ch) as usize;
+    if col >= COLS || row >= ROWS {
+        return None;
+    }
+    let slot = row * COLS + col;
+    if slot >= page_len {
+        return None;
+    }
+    // Match the rendered visual app tile (icon + label hover capsule) so clicks in
+    // empty margins between icons are recognized as unused background and dismiss cleanly.
+    let cx = gl + col as f32 * cw + cw * 0.5;
+    let cell_top = gt + row as f32 * ch;
+    let half_w = 54.0_f32.min(cw * 0.48);
+    let tile_top = cell_top + 2.0;
+    let tile_bot = (cell_top + 108.0).min(cell_top + ch);
+    if x >= cx - half_w && x <= cx + half_w && y >= tile_top && y <= tile_bot {
+        Some(slot)
+    } else {
+        None
+    }
+}
+
 fn handle_launchpad_rclick(x_px: i32, y_px: i32) {
     let info = LP.with(|c| {
         let Ok(mut guard) = c.try_borrow_mut() else {
             return None;
         };
         let st = guard.as_mut()?;
+        if st.menu_open || st.closing {
+            return None;
+        }
         let xd = x_px as f32 * 96.0 / st.dpi;
         let yd = y_px as f32 * 96.0 / st.dpi;
         let hit_app = st.hit_test_grid(xd, yd).and_then(|slot| {
@@ -1273,234 +1314,120 @@ fn handle_launchpad_rclick(x_px: i32, y_px: i32) {
                 st.is_pinned(&app.launch_path),
             ))
         });
-        st.menu_open = true;
-        Some((
-            st.hwnd,
-            st.lang,
-            st.theme.clone(),
-            st.origin_x + x_px,
-            st.origin_y + y_px,
-            hit_app,
-        ))
+        if hit_app.is_some() {
+            st.menu_open = true;
+            return Some((
+                st.hwnd,
+                st.lang,
+                st.theme.clone(),
+                st.origin_x + x_px,
+                st.origin_y + y_px,
+                hit_app,
+            ));
+        }
+        // Right-clicking unused empty Launchpad background (outside tiles, search bar, and
+        // pagination dots) smoothly dismisses Launchpad like macOS.
+        if !st.is_in_search_area(xd, yd) && !st.is_in_dots_area(xd, yd) {
+            st.request_close();
+        }
+        None
     });
 
-    let Some((lp_hwnd, lang, theme, screen_x_px, screen_y_px, hit_app)) = info else {
+    let Some((lp_hwnd, lang, theme, screen_x_px, screen_y_px, Some((name, path, is_lp_pinned, is_dock_pinned)))) = info else {
         return;
     };
 
-    if let Some((name, path, is_lp_pinned, is_dock_pinned)) = hit_app {
-        let entries = vec![
-            PopoverEntry::Item {
-                id: APP_OPEN,
-                label: lang.t("common.open_verb").into(),
-                danger: false,
-            },
-            PopoverEntry::Item {
-                id: APP_ADMIN,
-                label: lang
-                    .t("lp.run_admin")
-                    .into(),
-                danger: false,
-            },
-            PopoverEntry::Separator,
-            PopoverEntry::Item {
-                id: APP_LP_PIN_TOGGLE,
-                label: if is_lp_pinned {
-                    lang.t("lp.unpin")
-                } else {
-                    lang.t("lp.pin")
-                }
+    let entries = vec![
+        PopoverEntry::Item {
+            id: APP_OPEN,
+            label: lang.t("common.open_verb").into(),
+            danger: false,
+        },
+        PopoverEntry::Item {
+            id: APP_ADMIN,
+            label: lang
+                .t("lp.run_admin")
                 .into(),
-                danger: false,
-            },
-            PopoverEntry::Item {
-                id: APP_PIN_TOGGLE,
-                label: if is_dock_pinned {
-                    lang.t("dock.unpin")
-                } else {
-                    lang.t("lp.pin_dock")
-                }
-                .into(),
-                danger: false,
-            },
-            PopoverEntry::Item {
-                id: APP_LOCATION,
-                label: lang
-                    .t("lp.open_location")
-                    .into(),
-                danger: false,
-            },
-        ];
-
-        let choice = show_glass_popover_themed_rtl(
-            screen_x_px,
-            screen_y_px,
-            PopoverAnchor::BelowTopBar,
-            &theme,
-            lang.is_rtl(),
-            entries,
-        );
-        LP.with(|c| {
-            if let Ok(mut guard) = c.try_borrow_mut() {
-                if let Some(st) = guard.as_mut() {
-                    st.menu_open = false;
-                    match choice {
-                        Some(APP_OPEN) => {
-                            launch_app(&path, "");
-                            st.closed = true;
-                        }
-                        Some(APP_ADMIN) => {
-                            launch_app_as_admin(&path);
-                            st.closed = true;
-                        }
-                        Some(APP_LP_PIN_TOGGLE) => {
-                            st.toggle_lp_pin(&path);
-                            force_foreground_window(lp_hwnd);
-                            st.render();
-                        }
-                        Some(APP_PIN_TOGGLE) => {
-                            if is_dock_pinned {
-                                st.pinned_lower.remove(&path.to_ascii_lowercase());
-                                st.outcome = LaunchpadOutcome::UnpinFromDock { path };
-                            } else {
-                                st.pinned_lower.insert(path.to_ascii_lowercase());
-                                st.outcome = LaunchpadOutcome::PinToDock { name, path };
-                            }
-                            st.closed = true;
-                        }
-                        Some(APP_LOCATION) => {
-                            open_file_location(&path);
-                            st.closed = true;
-                        }
-                        _ => {
-                            force_foreground_window(lp_hwnd);
-                            st.render();
-                        }
-                    }
-                }
+            danger: false,
+        },
+        PopoverEntry::Separator,
+        PopoverEntry::Item {
+            id: APP_LP_PIN_TOGGLE,
+            label: if is_lp_pinned {
+                lang.t("lp.unpin")
+            } else {
+                lang.t("lp.pin")
             }
-        });
-    } else {
-        // Win+X Power User menu on empty Launchpad background
-        let entries = vec![
-            PopoverEntry::Item {
-                id: WX_PROGRAMS,
-                label: lang.t("dock.programs_features").into(),
-                danger: false,
-            },
-            PopoverEntry::Item {
-                id: WX_POWER,
-                label: lang.t("dock.power_options").into(),
-                danger: false,
-            },
-            PopoverEntry::Item {
-                id: WX_EVENT,
-                label: lang.t("dock.event_viewer").into(),
-                danger: false,
-            },
-            PopoverEntry::Item {
-                id: WX_SYSTEM,
-                label: lang.t("theme.system").into(),
-                danger: false,
-            },
-            PopoverEntry::Item {
-                id: WX_DEVMGMT,
-                label: lang.t("dock.device_manager").into(),
-                danger: false,
-            },
-            PopoverEntry::Item {
-                id: WX_NET,
-                label: lang.t("dock.network_connections").into(),
-                danger: false,
-            },
-            PopoverEntry::Item {
-                id: WX_DISK,
-                label: lang.t("dock.disk_management").into(),
-                danger: false,
-            },
-            PopoverEntry::Separator,
-            PopoverEntry::Item {
-                id: WX_PS,
-                label: "PowerShell".into(),
-                danger: false,
-            },
-            PopoverEntry::Item {
-                id: WX_PS_ADMIN,
-                label: lang
-                    .t("lp.pwsh_admin")
-                    .into(),
-                danger: false,
-            },
-            PopoverEntry::Separator,
-            PopoverEntry::Item {
-                id: WX_TASKMGR,
-                label: lang.t("dock.task_manager").into(),
-                danger: false,
-            },
-            PopoverEntry::Item {
-                id: WX_CONTROL,
-                label: lang.t("dock.control_panel").into(),
-                danger: false,
-            },
-            PopoverEntry::Item {
-                id: WX_EXPLORER,
-                label: lang.t("dock.file_explorer").into(),
-                danger: false,
-            },
-            PopoverEntry::Item {
-                id: WX_RUN,
-                label: lang.t("dock.run").into(),
-                danger: false,
-            },
-            PopoverEntry::Item {
-                id: WX_DESKTOP,
-                label: lang.t("dock.desktop").into(),
-                danger: false,
-            },
-        ];
+            .into(),
+            danger: false,
+        },
+        PopoverEntry::Item {
+            id: APP_PIN_TOGGLE,
+            label: if is_dock_pinned {
+                lang.t("dock.unpin")
+            } else {
+                lang.t("lp.pin_dock")
+            }
+            .into(),
+            danger: false,
+        },
+        PopoverEntry::Item {
+            id: APP_LOCATION,
+            label: lang
+                .t("lp.open_location")
+                .into(),
+            danger: false,
+        },
+    ];
 
-        let choice = show_glass_popover_themed_rtl(
-            screen_x_px,
-            screen_y_px,
-            PopoverAnchor::BelowTopBar,
-            &theme,
-            lang.is_rtl(),
-            entries,
-        );
-        LP.with(|c| {
-            if let Ok(mut guard) = c.try_borrow_mut() {
-                if let Some(st) = guard.as_mut() {
-                    st.menu_open = false;
-                    if let Some(cmd) = choice {
-                        let action = match cmd {
-                            WX_PROGRAMS => Some(WinXAction::ProgramsAndFeatures),
-                            WX_POWER => Some(WinXAction::PowerOptions),
-                            WX_EVENT => Some(WinXAction::EventViewer),
-                            WX_SYSTEM => Some(WinXAction::System),
-                            WX_DEVMGMT => Some(WinXAction::DeviceManager),
-                            WX_NET => Some(WinXAction::NetworkConnections),
-                            WX_DISK => Some(WinXAction::DiskManagement),
-                            WX_PS => Some(WinXAction::PowerShell),
-                            WX_PS_ADMIN => Some(WinXAction::PowerShellAdmin),
-                            WX_TASKMGR => Some(WinXAction::TaskManager),
-                            WX_CONTROL => Some(WinXAction::ControlPanel),
-                            WX_EXPLORER => Some(WinXAction::FileExplorer),
-                            WX_RUN => Some(WinXAction::RunDialog),
-                            WX_DESKTOP => Some(WinXAction::ShowDesktop),
-                            _ => None,
-                        };
-                        if let Some(a) = action {
-                            a.execute();
-                            st.closed = true;
+    let choice = show_glass_popover_themed_rtl(
+        screen_x_px,
+        screen_y_px,
+        PopoverAnchor::BelowTopBar,
+        &theme,
+        lang.is_rtl(),
+        entries,
+    );
+    LP.with(|c| {
+        if let Ok(mut guard) = c.try_borrow_mut() {
+            if let Some(st) = guard.as_mut() {
+                st.menu_open = false;
+                match choice {
+                    Some(APP_OPEN) => {
+                        launch_app(&path, "");
+                        st.closed = true;
+                    }
+                    Some(APP_ADMIN) => {
+                        launch_app_as_admin(&path);
+                        st.closed = true;
+                    }
+                    Some(APP_LP_PIN_TOGGLE) => {
+                        st.toggle_lp_pin(&path);
+                        force_foreground_window(lp_hwnd);
+                        st.render();
+                    }
+                    Some(APP_PIN_TOGGLE) => {
+                        if is_dock_pinned {
+                            st.pinned_lower.remove(&path.to_ascii_lowercase());
+                            st.outcome = LaunchpadOutcome::UnpinFromDock { path };
+                        } else {
+                            st.pinned_lower.insert(path.to_ascii_lowercase());
+                            st.outcome = LaunchpadOutcome::PinToDock { name, path };
                         }
-                    } else {
+                        st.closed = true;
+                    }
+                    Some(APP_LOCATION) => {
+                        open_file_location(&path);
+                        st.closed = true;
+                    }
+                    _ => {
                         force_foreground_window(lp_hwnd);
                         st.render();
                     }
                 }
             }
-        });
-    }
+        }
+    });
 }
 
 unsafe extern "system" fn lp_wnd_proc(
@@ -1585,7 +1512,9 @@ unsafe fn lp_wnd_proc_inner(
                         st.pressed_slot = st.hit_test_grid(xd, yd);
                         st.drag_active = true;
                         st.drag_moved = false;
+                        st.pointer_moved = false;
                         st.drag_start_x_dip = xd;
+                        st.drag_start_y_dip = yd;
                         st.drag_last_x_dip = xd;
                         st.drag_base_page = st.page_spring.value;
                         st.drag_vel_pages = 0.0;
@@ -1617,6 +1546,10 @@ unsafe fn lp_wnd_proc_inner(
                         let yd = y as f32 * 96.0 / st.dpi;
                         if st.drag_active {
                             let dx = xd - st.drag_start_x_dip;
+                            let dy = yd - st.drag_start_y_dip;
+                            if dx.hypot(dy) > 8.0 {
+                                st.pointer_moved = true;
+                            }
                             if dx.abs() > 8.0 {
                                 st.drag_moved = true;
                                 st.hovered = None;
@@ -1716,6 +1649,9 @@ unsafe fn lp_wnd_proc_inner(
             LP.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
+                        if st.drag_active {
+                            st.pointer_moved = true;
+                        }
                         let pages = st.page_count();
                         st.wheel_accum += delta;
                         if st.wheel_accum <= -120 {
@@ -1756,6 +1692,7 @@ unsafe fn lp_wnd_proc_inner(
                                 st.mark_animating();
                             }
                             st.drag_moved = false;
+                            st.pointer_moved = false;
                         }
                     }
                 }
@@ -1774,9 +1711,11 @@ unsafe fn lp_wnd_proc_inner(
                             st.mark_animating();
                         }
                         let was_dragged = st.drag_active && st.drag_moved;
+                        let was_pointer_moved = st.drag_active && st.pointer_moved;
                         let was_drag_active = st.drag_active;
                         st.drag_active = false;
                         st.drag_moved = false;
+                        st.pointer_moved = false;
                         if was_dragged {
                             let max_p = st.page_count().saturating_sub(1);
                             let projected = (st.page_spring.value + st.drag_vel_pages * 0.14)
@@ -1788,22 +1727,23 @@ unsafe fn lp_wnd_proc_inner(
                             st.mark_animating();
                             return;
                         }
+                        if was_pointer_moved {
+                            return;
+                        }
 
                         let xd = x as f32 * 96.0 / st.dpi;
                         let yd = y as f32 * 96.0 / st.dpi;
-                        let sr = st.search_rect();
-                        if xd >= sr.left - 8.0
-                            && xd <= sr.right + 8.0
-                            && yd >= sr.top - 6.0
-                            && yd <= sr.bottom + 6.0
-                        {
+                        if st.is_in_search_area(xd, yd) {
                             return;
                         }
-                        if !was_drag_active {
+                        if !was_drag_active || st.menu_open {
                             return;
                         }
                         if let Some(p) = st.hit_test_dot(xd, yd) {
                             st.set_page(p);
+                            return;
+                        }
+                        if st.is_in_dots_area(xd, yd) {
                             return;
                         }
                         if let Some(slot) = st.hit_test_grid(xd, yd) {
@@ -2129,7 +2069,9 @@ pub fn show_launchpad_themed(
             hover_springs,
             drag_active: false,
             drag_moved: false,
+            pointer_moved: false,
             drag_start_x_dip: 0.0,
+            drag_start_y_dip: 0.0,
             drag_last_x_dip: 0.0,
             drag_base_page: 0.0,
             drag_vel_pages: 0.0,
@@ -2290,5 +2232,21 @@ mod tests {
             "Launchpad must not reference broken i18n key {needle}"
         );
         assert_ne!(UiLang::En.t("common.open_verb"), "common.open_verb");
+    }
+
+    #[test]
+    fn launchpad_grid_hitbox_treats_empty_margins_as_background() {
+        // 7x5 grid starting at (200, 120) with wide 180x140 cells
+        let (gl, gt, cw, ch) = (200.0, 120.0, 180.0, 140.0);
+        // Center of slot 0 (col 0, row 0) -> cx = 290, cell_top = 120
+        assert_eq!(super::hit_test_grid_tile(290.0, 165.0, gl, gt, cw, ch, 10), Some(0));
+        // Empty horizontal margin near cell edge (x = 205 < cx - 54 = 236) -> None (background)
+        assert_eq!(super::hit_test_grid_tile(205.0, 165.0, gl, gt, cw, ch, 10), None);
+        // Empty vertical margin below label (y = 250 > 120 + 108 = 228) -> None (background)
+        assert_eq!(super::hit_test_grid_tile(290.0, 250.0, gl, gt, cw, ch, 10), None);
+        // Empty slot beyond page_len -> None
+        assert_eq!(super::hit_test_grid_tile(290.0, 120.0 + ch * 2.0 + 40.0, gl, gt, cw, ch, 10), None);
+        // Outside grid -> None
+        assert_eq!(super::hit_test_grid_tile(50.0, 50.0, gl, gt, cw, ch, 10), None);
     }
 }

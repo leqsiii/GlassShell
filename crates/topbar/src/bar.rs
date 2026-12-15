@@ -935,7 +935,7 @@ impl TopBarState {
         let w = self.width_dip;
         // Proportional scale factor: changing TopBar height smoothly scales all typography,
         // icons, clock, badges, and paddings harmoniously in macOS style.
-        let s = (h / 28.0).clamp(0.76, 1.75);
+        let s = (h / 28.0).clamp(0.84, 1.75);
 
         let bg_c = D2D1_COLOR_F {
             r: self.cur_bg[0],
@@ -953,14 +953,8 @@ impl TopBarState {
         let frame = self.surface.begin_frame_guard();
 
         unsafe {
-            let text_c = blend_rgba([0.96, 0.97, 1.0, 0.96], [0.06, 0.06, 0.08, 0.96], lb);
-            let muted_c = blend_rgba([0.88, 0.90, 0.96, 0.88], [0.10, 0.10, 0.14, 0.88], lb);
-            // Fade bottom border to 0 when seamlessly melting into a solid adapted app window
-            let border_scale = if solid_adapted {
-                ((0.99 - self.cur_bg[3]) * 5.0).clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
+            let text_c = blend_rgba([0.98, 0.99, 1.0, 0.99], [0.04, 0.05, 0.08, 0.98], lb);
+            let muted_c = blend_rgba([0.92, 0.94, 0.98, 0.93], [0.08, 0.09, 0.14, 0.92], lb);
             let dark_tok = DesignTokens::from_theme(&ThemeConfig {
                 dark_mode: true,
                 mode: Some(glass_core::ThemeMode::Dark),
@@ -972,34 +966,26 @@ impl TopBarState {
                 ..self.config.theme.clone()
             });
             let tok_rgba = |c: D2D1_COLOR_F| [c.r, c.g, c.b, c.a];
-            let mut border_c = blend_rgba(tok_rgba(dark_tok.border), tok_rgba(light_tok.border), lb);
-            border_c.a *= border_scale;
-            let mut spec_top_c = blend_rgba(
-                tok_rgba(dark_tok.specular_top),
-                tok_rgba(light_tok.specular_top),
-                lb,
-            );
-            spec_top_c.a *= 0.42 * border_scale;
             let pill_c = blend_rgba(
                 tok_rgba(dark_tok.pill_glass_bg),
                 tok_rgba(light_tok.pill_glass_bg),
                 lb,
             );
-            let pill_border_c = blend_rgba(
+            let mut pill_border_c = blend_rgba(
                 tok_rgba(dark_tok.pill_glass_border),
                 tok_rgba(light_tok.pill_glass_border),
                 lb,
             );
+            pill_border_c.a *= 0.60;
             let tokens = DesignTokens::from_theme(&self.config.theme);
             let accent_c = color_with_alpha(tokens.accent, 0.96);
             let white_c = D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.98 };
             let rtl = self.lang.is_rtl();
-            let ts = (tokens.typography.secondary / 12.5).clamp(0.88, 1.22);
+            let ts = tokens.text_scale.clamp(0.88, 1.25);
 
             let Ok(bg_b) = self.surface.get_or_create_brush(bg_c) else { return; };
             let Ok(text_b) = self.surface.get_or_create_brush(text_c) else { return; };
             let Ok(muted_b) = self.surface.get_or_create_brush(muted_c) else { return; };
-            let Ok(border_b) = self.surface.get_or_create_brush(border_c) else { return; };
             let Ok(pill_b) = self.surface.get_or_create_brush(pill_c) else { return; };
             let Ok(pill_border_b) = self.surface.get_or_create_brush(pill_border_c) else { return; };
             let Ok(accent_b) = self.surface.get_or_create_brush(accent_c) else { return; };
@@ -1025,13 +1011,13 @@ impl TopBarState {
                     Ok(media),
                     Ok(media_btn),
                 ) = (
-                    self.surface.create_font_ex(12.8 * s * ts, FontWeight::SemiBold, TextAlign::Leading, rtl),
-                    self.surface.create_font_ex(12.4 * s * ts, FontWeight::Medium, TextAlign::Leading, rtl),
-                    self.surface.create_font_ex(12.4 * s * ts, FontWeight::Medium, TextAlign::Center, rtl),
-                    self.surface.create_font_ex(12.6 * s * ts, FontWeight::Medium, TextAlign::Center, rtl),
-                    self.surface.create_font_ex(9.6 * s * ts, FontWeight::SemiBold, TextAlign::Center, rtl),
-                    self.surface.create_font_ex(11.6 * s * ts, FontWeight::Medium, TextAlign::Leading, rtl),
-                    self.surface.create_font_ex(11.0 * s * ts, FontWeight::SemiBold, TextAlign::Center, false),
+                    self.surface.create_font_ex(13.5 * s * ts, FontWeight::SemiBold, TextAlign::Leading, rtl),
+                    self.surface.create_font_ex(13.0 * s * ts, FontWeight::Medium, TextAlign::Leading, rtl),
+                    self.surface.create_font_ex(13.0 * s * ts, FontWeight::Medium, TextAlign::Center, rtl),
+                    self.surface.create_font_ex(13.2 * s * ts, FontWeight::Medium, TextAlign::Center, rtl),
+                    self.surface.create_font_ex(10.3 * s * ts, FontWeight::SemiBold, TextAlign::Center, rtl),
+                    self.surface.create_font_ex(12.2 * s * ts, FontWeight::Medium, TextAlign::Leading, rtl),
+                    self.surface.create_font_ex(11.4 * s * ts, FontWeight::SemiBold, TextAlign::Center, false),
                 ) else {
                     return;
                 };
@@ -1062,10 +1048,10 @@ impl TopBarState {
             let mut drew_glass_grad = false;
             if !solid_adapted {
                 let top_bg = D2D1_COLOR_F {
-                    r: (bg_c.r + (1.0 - bg_c.r) * 0.06).min(1.0),
-                    g: (bg_c.g + (1.0 - bg_c.g) * 0.06).min(1.0),
-                    b: (bg_c.b + (1.0 - bg_c.b) * 0.06).min(1.0),
-                    a: (bg_c.a * 1.08).min(0.95),
+                    r: (bg_c.r + (1.0 - bg_c.r) * 0.04).min(1.0),
+                    g: (bg_c.g + (1.0 - bg_c.g) * 0.04).min(1.0),
+                    b: (bg_c.b + (1.0 - bg_c.b) * 0.04).min(1.0),
+                    a: (bg_c.a * 1.05).min(0.95),
                 };
                 if let Ok(gb) = self.surface.get_or_create_vertical_gradient(top_bg, bg_c, 0.0, h) {
                     ctx.FillRectangle(&bar_rect, &gb);
@@ -1074,26 +1060,6 @@ impl TopBarState {
             }
             if !drew_glass_grad {
                 ctx.FillRectangle(&bar_rect, &bg_b);
-            }
-            if !solid_adapted && spec_top_c.a > 0.005 {
-                if let Ok(spec_b) = self.surface.get_or_create_brush(spec_top_c) {
-                    ctx.DrawLine(
-                        D2D_POINT_2F { x: 0.0, y: 0.5 },
-                        D2D_POINT_2F { x: w, y: 0.5 },
-                        &spec_b,
-                        1.0,
-                        None,
-                    );
-                }
-            }
-            if border_c.a > 0.005 {
-                ctx.DrawLine(
-                    D2D_POINT_2F { x: 0.0, y: h - 0.5 },
-                    D2D_POINT_2F { x: w, y: h - 0.5 },
-                    &border_b,
-                    1.0,
-                    None,
-                );
             }
 
             // Active pressed pill behind currently open popover or flyout
@@ -1202,13 +1168,13 @@ impl TopBarState {
                     right: left_x + app_measured + 6.0 * s,
                     kind: HitZoneKind::ActiveApp,
                 });
-                left_x += app_measured + 10.0 * s;
+                left_x += app_measured + 13.0 * s;
             }
 
             let clock_measured = self
                 .surface
                 .measure_text_width(&self.telemetry.clock_str, &font_clock_center);
-            let clock_w = (clock_measured + 12.0 * s).clamp(84.0 * s, 220.0 * s);
+            let clock_w = (clock_measured + 14.0 * s).clamp(88.0 * s, 240.0 * s);
             let show_clock = self.modules_cfg.is_visible(TopBarModuleId::Clock, true);
             let center_clock = show_clock && self.config.topbar.clock_centered;
 
@@ -1218,8 +1184,8 @@ impl TopBarState {
                 } else {
                     w * 0.54
                 };
-                let item_pad = 9.0 * s;
-                let item_gap = 2.0 * s;
+                let item_pad = 10.0 * s;
+                let item_gap = 3.0 * s;
 
                 let use_uia_global = !has_curated_preset_menus(&self.telemetry.exe_stem)
                     && self.telemetry.menu_hwnd != 0
@@ -1323,7 +1289,6 @@ impl TopBarState {
                     if let Ok(hi_b) = self.surface.get_or_create_brush(hi_c) {
                         ctx.FillRoundedRectangle(&sliver_rr, &hi_b);
                     }
-                    ctx.DrawRoundedRectangle(&sliver_rr, &pill_border_b, 0.85, None);
                 }
                 self.zones.push(HitZone {
                     left: strip_left,
@@ -1474,8 +1439,8 @@ impl TopBarState {
                     }
                     TopBarModuleId::KeyboardLayout => {
                         if self.modules_cfg.is_visible(TopBarModuleId::KeyboardLayout, true) {
-                            let badge_w = 24.0 * s;
-                            let badge_h = 15.5 * s;
+                            let badge_w = 25.5 * s;
+                            let badge_h = 16.5 * s;
                             let left = cursor_x - badge_w;
                             if left >= min_right_x {
                                 let top = (h - badge_h) * 0.5;
@@ -1497,16 +1462,16 @@ impl TopBarState {
                                 ctx.DrawRoundedRectangle(
                                     &D2D1_ROUNDED_RECT {
                                         rect: D2D_RECT_F {
-                                            left: badge_rect.left + 0.45,
-                                            top: badge_rect.top + 0.45,
-                                            right: badge_rect.right - 0.45,
-                                            bottom: badge_rect.bottom - 0.45,
+                                            left: badge_rect.left + 0.4,
+                                            top: badge_rect.top + 0.4,
+                                            right: badge_rect.right - 0.4,
+                                            bottom: badge_rect.bottom - 0.4,
                                         },
                                         radiusX: (badge_r - 0.35).max(1.5),
                                         radiusY: (badge_r - 0.35).max(1.5),
                                     },
                                     &pill_border_b,
-                                    (0.9 * s).clamp(0.85, 1.4),
+                                    (0.7 * s).clamp(0.65, 1.0),
                                     None,
                                 );
                                 let lw: Vec<u16> = self.telemetry.layout_code.encode_utf16().collect();
@@ -1959,7 +1924,7 @@ impl TopBarState {
                                             radiusY: 9.0 * s,
                                         };
                                         ctx.FillRoundedRectangle(&pill_rr, &pill_b);
-                                        ctx.DrawRoundedRectangle(&pill_rr, &pill_border_b, 0.85, None);
+                                        ctx.DrawRoundedRectangle(&pill_rr, &pill_border_b, 0.65, None);
                                         let _ = draw_vec_music_note(
                                             &self.surface,
                                             pill_left + 13.0 * s,
@@ -2205,9 +2170,8 @@ impl TopBarState {
             a: self.cur_bg[3],
         };
         let lb = self.cur_light_blend;
-        let text_c = blend_rgba([0.96, 0.97, 1.0, 0.96], [0.06, 0.06, 0.08, 0.96], lb);
-        let muted_c = blend_rgba([0.88, 0.90, 0.96, 0.88], [0.10, 0.10, 0.14, 0.88], lb);
-        let border_c = blend_rgba([1.0, 1.0, 1.0, 0.12], [0.0, 0.0, 0.0, 0.11], lb);
+        let text_c = blend_rgba([0.98, 0.99, 1.0, 0.99], [0.04, 0.05, 0.08, 0.98], lb);
+        let muted_c = blend_rgba([0.92, 0.94, 0.98, 0.93], [0.08, 0.09, 0.14, 0.92], lb);
         let accent_c = color_with_alpha(tokens.accent, 0.96);
 
         for sb in &mut self.secondary_bars {
@@ -2222,10 +2186,10 @@ impl TopBarState {
 
             let w = sb.width_px as f32 * 96.0 / sb.dpi;
             let h = self.height_dip;
-            let s = (h / 28.0).clamp(0.76, 1.75);
+            let s = (h / 28.0).clamp(0.84, 1.75);
             sb.zones.clear();
             let sb_rtl = self.lang.is_rtl();
-            let sb_ts = (tokens.typography.secondary / 12.5).clamp(0.88, 1.22);
+            let sb_ts = tokens.text_scale.clamp(0.88, 1.25);
             let scale_q = (s * 100.0).round() as u16;
             let ts_q = (sb_ts * 100.0).round() as u16;
             let gfx_gen = sb.surface.generation();
@@ -2241,8 +2205,8 @@ impl TopBarState {
                 .unwrap_or(true);
             if need_sb_fonts {
                 let (Ok(bold), Ok(reg)) = (
-                    sb.surface.create_font_ex(12.6 * s * sb_ts, FontWeight::SemiBold, TextAlign::Leading, sb_rtl),
-                    sb.surface.create_font_ex(12.2 * s * sb_ts, FontWeight::Medium, TextAlign::Leading, sb_rtl),
+                    sb.surface.create_font_ex(13.4 * s * sb_ts, FontWeight::SemiBold, TextAlign::Leading, sb_rtl),
+                    sb.surface.create_font_ex(13.0 * s * sb_ts, FontWeight::Medium, TextAlign::Leading, sb_rtl),
                 ) else {
                     continue;
                 };
@@ -2262,11 +2226,10 @@ impl TopBarState {
             let frame = sb.surface.begin_frame_guard();
             unsafe {
                 let ctx = &sb.surface.d2d_ctx;
-                let (Ok(bg_b), Ok(text_b), Ok(muted_b), Ok(border_b)) = (
+                let (Ok(bg_b), Ok(text_b), Ok(muted_b)) = (
                     sb.surface.get_or_create_brush(bg_c),
                     sb.surface.get_or_create_brush(text_c),
                     sb.surface.get_or_create_brush(muted_c),
-                    sb.surface.get_or_create_brush(border_c),
                 ) else {
                     let _ = frame.finish_immediate(&sb.surface);
                     continue;
@@ -2280,13 +2243,6 @@ impl TopBarState {
                         bottom: h,
                     },
                     &bg_b,
-                );
-                ctx.DrawLine(
-                    D2D_POINT_2F { x: 0.0, y: h - 0.5 },
-                    D2D_POINT_2F { x: w, y: h - 0.5 },
-                    &border_b,
-                    1.0,
-                    None,
                 );
 
                 // Left side: Logo + Active App

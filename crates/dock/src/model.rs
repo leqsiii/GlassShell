@@ -1189,4 +1189,59 @@ mod tests {
             DockItemKind::UserSeparator { pinned_idx: 2 }
         ));
     }
+
+    #[test]
+    fn hiding_start_button_recalculates_capsule_hitboxes_and_reorder() {
+        let mut cfg = AppConfig::default();
+        cfg.dock.show_start_button = true;
+        cfg.dock.show_launchpad_button = true;
+        cfg.dock.pinned_apps = vec![
+            PinnedApp {
+                name: "Edge".into(),
+                path: r"C:\Apps\edge.exe".into(),
+                args: String::new(),
+                icon_path: None,
+            },
+            PinnedApp {
+                name: "Steam".into(),
+                path: r"C:\Apps\steam.exe".into(),
+                args: String::new(),
+                icon_path: None,
+            },
+        ];
+        let mut model = DockModel::new(cfg);
+        model.sync_windows(&[]);
+        let (_, metrics_with_start) = model.update_and_layout(0.016, 1400.0, 140.0);
+        assert!(matches!(model.items[0].kind, DockItemKind::StartMenu));
+        assert_eq!(model.pinned_index_for_item(0), None);
+
+        // Hide Start button live (no restart)
+        model.config.dock.show_start_button = false;
+        model.sync_windows(&[]);
+        let (_, metrics_without_start) = model.update_and_layout(0.016, 1400.0, 140.0);
+
+        assert!(!model
+            .items
+            .iter()
+            .any(|it| matches!(it.kind, DockItemKind::StartMenu)));
+        assert!(matches!(model.items[0].kind, DockItemKind::Launchpad));
+        assert!(
+            metrics_without_start.pill_width < metrics_with_start.pill_width - 20.0,
+            "hiding Start button must shrink capsule width ({} vs {})",
+            metrics_without_start.pill_width,
+            metrics_with_start.pill_width
+        );
+
+        // Hitbox for first pinned app (Edge) matches its updated layout coordinates
+        let edge_idx = model.item_index_for_pinned(0).expect("Edge item expected");
+        let edge = &model.items[edge_idx];
+        assert_eq!(
+            model.hit_test_icon(edge.layout_cx, edge.layout_bottom - edge.layout_size * 0.5),
+            Some(edge_idx)
+        );
+        // Drag-reorder still maps pinned indices accurately without Start button
+        assert!(model.move_pinned_item(1, 0));
+        assert_eq!(model.config.dock.pinned_apps[0].name, "Steam");
+        assert_eq!(model.config.dock.pinned_apps[1].name, "Edge");
+    }
 }

@@ -1,7 +1,7 @@
 use glass_core::ThemeConfig;
 use glass_gfx::{
-    clamp_popup_rect_in_work_area, monitor_from_point, DesignTokens, FontWeight, GfxSurface,
-    GlassBackdropWindow, PopupAlignX, PopupAlignY, TextAlign,
+    clamp_popup_rect_in_work_area, draw_specular_rim, monitor_from_point, DesignTokens, FontWeight,
+    GfxSurface, GlassBackdropWindow, PopupAlignX, PopupAlignY, TextAlign,
 };
 use std::cell::RefCell;
 use windows::core::w;
@@ -114,6 +114,55 @@ pub fn show_tray_tooltip(anchor_x_px: i32, top_y_px: i32, text: &str, dark_mode:
     show_tray_tooltip_themed(anchor_x_px, top_y_px, text, &theme);
 }
 
+/// Strips trailing numeric technical IDs or counters in parentheses/brackets
+/// (e.g. `"Telegram Desktop (19982)"` -> `"Telegram Desktop"`) while preserving
+/// human-readable parentheticals such as `"App (64-bit)"` or `"Wi-Fi (5 GHz)"`.
+pub fn sanitize_tray_tooltip(raw: &str) -> String {
+    let mut out_lines: Vec<String> = Vec::new();
+    for line in raw.lines().take(5) {
+        let mut s = line.trim();
+        loop {
+            let trimmed = strip_trailing_numeric_group(s);
+            if trimmed.len() == s.len() {
+                break;
+            }
+            s = trimmed;
+        }
+        if !s.is_empty() {
+            out_lines.push(s.to_string());
+        }
+    }
+    out_lines.join("\n")
+}
+
+fn strip_trailing_numeric_group(s: &str) -> &str {
+    let (open, close) = if s.ends_with(')') {
+        ('(', ')')
+    } else if s.ends_with(']') {
+        ('[', ']')
+    } else {
+        return s;
+    };
+    let Some(open_idx) = s.rfind(open) else {
+        return s;
+    };
+    let prefix = s[..open_idx].trim_end();
+    if prefix.is_empty() {
+        return s;
+    }
+    let inside = s[open_idx + 1..s.len() - close.len_utf8()].trim();
+    if !inside.is_empty()
+        && inside
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '+' || c == ',' || c == ' ')
+        && inside.chars().any(|c| c.is_ascii_digit())
+    {
+        prefix
+    } else {
+        s
+    }
+}
+
 /// Theme-aware variant of `show_tray_tooltip` using centralized `DesignTokens`.
 pub fn show_tray_tooltip_themed(
     anchor_x_px: i32,
@@ -123,7 +172,8 @@ pub fn show_tray_tooltip_themed(
 ) {
     let dark_mode = theme.dark_mode;
     let tokens = DesignTokens::from_theme(theme);
-    let clean = text.trim();
+    let clean_owned = sanitize_tray_tooltip(text);
+    let clean = clean_owned.as_str();
     if clean.is_empty() {
         hide_tray_tooltip();
         return;
@@ -214,25 +264,24 @@ pub fn show_tray_tooltip_themed(
         unsafe {
             let ctx = &surface.d2d_ctx;
             let bg_c = tokens.popover_bg;
-            let border_c = tokens.border;
             let text_c = tokens.text;
-            if let (Ok(bg_b), Ok(border_b), Ok(text_b)) = (
+            if let (Ok(bg_b), Ok(text_b)) = (
                 surface.get_or_create_brush(bg_c),
-                surface.get_or_create_brush(border_c),
                 surface.get_or_create_brush(text_c),
             ) {
+                let outer_rect = D2D_RECT_F {
+                    left: 0.5,
+                    top: 0.5,
+                    right: width_dip - 0.5,
+                    bottom: height_dip - 0.5,
+                };
                 let outer = D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left: 0.5,
-                        top: 0.5,
-                        right: width_dip - 0.5,
-                        bottom: height_dip - 0.5,
-                    },
+                    rect: outer_rect,
                     radiusX: tokens.radii.control,
                     radiusY: tokens.radii.control,
                 };
                 ctx.FillRoundedRectangle(&outer, &bg_b);
-                ctx.DrawRoundedRectangle(&outer, &border_b, 1.0, None);
+                draw_specular_rim(surface, outer_rect, tokens.radii.control, &tokens, 0.70);
 
                 for (i, ln) in lines.iter().enumerate() {
                     let tw: Vec<u16> = ln.encode_utf16().collect();
@@ -324,4 +373,32 @@ pub fn destroy_tray_tooltip() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_tray_tooltip;
+
+    #[test]
+    fn tray_tooltip_strips_trailing_numeric_ids_and_preserves_labels() {
+        assert_eq!(
+            sanitize_tray_tooltip("Telegram Desktop (19982)"),
+            "Telegram Desktop"
+        );
+        assert_eq!(sanitize_tray_tooltip("Discord (3)"), "Discord");
+        assert_eq!(sanitize_tray_tooltip("Steam [1204]"), "Steam");
+        assert_eq!(
+            sanitize_tray_tooltip("App (64-bit) (99)"),
+            "App (64-bit)"
+        );
+        assert_eq!(
+            sanitize_tray_tooltip("Wi-Fi (5 GHz)"),
+            "Wi-Fi (5 GHz)"
+        );
+        assert_eq!(
+            sanitize_tray_tooltip("Telegram Desktop (19982)\n2 unread"),
+            "Telegram Desktop\n2 unread"
+        );
+        assert_eq!(sanitize_tray_tooltip("(19982)"), "(19982)");
+    }
 }

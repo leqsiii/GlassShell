@@ -498,9 +498,16 @@ impl SettingsDraftManager {
         push_bool!(
             SettingsTab::Dock,
             "dock.start_btn",
-            "dock_cfg.start_launchpad",
+            "dock_cfg.start_btn",
             old_c.dock.show_start_button,
             new_c.dock.show_start_button,
+        );
+        push_bool!(
+            SettingsTab::Dock,
+            "dock.launchpad_btn",
+            "dock_cfg.launchpad_btn",
+            old_c.dock.show_launchpad_button,
+            new_c.dock.show_launchpad_button,
         );
         push_bool!(
             SettingsTab::Dock,

@@ -854,35 +854,30 @@ fn draw_square_chevron_btn(
     surface: &GfxSurface,
     rect: D2D_RECT_F,
     point_up: bool,
-    border_b: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
+    _border_b: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
     glyph_b: &ID2D1Brush,
 ) {
     unsafe {
         let ctx = &surface.d2d_ctx;
-        ctx.DrawRoundedRectangle(
-            &D2D1_ROUNDED_RECT { rect, radiusX: 2.5, radiusY: 2.5 },
-            border_b,
-            1.1,
-            None,
-        );
         let cx = (rect.left + rect.right) * 0.5;
         let cy = (rect.top + rect.bottom) * 0.5;
-        let dx = 4.0_f32;
-        let dy = 2.6_f32;
-        let (p1, p2, p3) = if point_up {
+        let dx = 4.2_f32;
+        let dy = 2.3_f32;
+        let (p_left, p_mid, p_right) = if point_up {
             (
-                D2D_POINT_2F { x: cx, y: cy - dy },
                 D2D_POINT_2F { x: cx - dx, y: cy + dy },
+                D2D_POINT_2F { x: cx, y: cy - dy },
                 D2D_POINT_2F { x: cx + dx, y: cy + dy },
             )
         } else {
             (
-                D2D_POINT_2F { x: cx, y: cy + dy },
                 D2D_POINT_2F { x: cx - dx, y: cy - dy },
+                D2D_POINT_2F { x: cx, y: cy + dy },
                 D2D_POINT_2F { x: cx + dx, y: cy - dy },
             )
         };
-        draw_filled_triangle(&surface.d2d_factory, ctx, p1, p2, p3, glyph_b);
+        ctx.DrawLine(p_left, p_mid, glyph_b, 1.55, None);
+        ctx.DrawLine(p_mid, p_right, glyph_b, 1.55, None);
     }
 }
 
@@ -1757,7 +1752,7 @@ impl FlyoutState {
                 D2D_RECT_F { left: 0.0, top: 0.0, right: self.width, bottom: self.height },
                 tokens.radius_popover,
                 tokens,
-                a,
+                0.76 * a,
             );
 
             let draw_text = |s: &str, f: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat, r: D2D_RECT_F, b: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush| {
@@ -1776,7 +1771,7 @@ impl FlyoutState {
                     D2D_POINT_2F { x: 16.0, y },
                     D2D_POINT_2F { x: self.width - 16.0, y },
                     &sep_b,
-                    1.0,
+                    0.75,
                     None,
                 );
             };
@@ -1834,8 +1829,25 @@ impl FlyoutState {
                     draw_text(
                         self.lang.t("sound.title"),
                         &font_hdr,
-                        D2D_RECT_F { left: hdr_left, top: 10.0, right: self.width - 54.0, bottom: 34.0 },
+                        D2D_RECT_F { left: hdr_left, top: 10.0, right: self.width - 96.0, bottom: 34.0 },
                         &text_b,
+                    );
+                    let master_pct = if *muted {
+                        self.lang.t("sound.muted").to_string()
+                    } else {
+                        format!("{}%", (*volume * 100.0).round() as i32)
+                    };
+                    let master_pct_w = self.surface.measure_text_width(&master_pct, &font_sm);
+                    draw_text(
+                        &master_pct,
+                        &font_sm,
+                        D2D_RECT_F {
+                            left: (sl.mute_btn.left - master_pct_w - 8.0).max(hdr_left + 72.0),
+                            top: 13.0,
+                            right: sl.mute_btn.left - 4.0,
+                            bottom: 32.0,
+                        },
+                        if *muted { &danger_b } else { &sub_b },
                     );
                     // Master mute toggle button in top-right header (danger color strictly for muted state)
                     let mcx = (sl.mute_btn.left + sl.mute_btn.right) * 0.5;
@@ -1849,15 +1861,22 @@ impl FlyoutState {
                     let mute_col = if *muted { vec_white } else { sub_c };
                     let _ = draw_vec_speaker(&self.surface, mcx, mcy, 13.0, mute_col, *muted);
 
-                    draw_glass_pill_slider(
+                    let master_vis_r = D2D_RECT_F {
+                        left: sl.master_slider.left,
+                        top: sl.master_slider.top + 4.0,
+                        right: sl.master_slider.right,
+                        bottom: sl.master_slider.bottom - 4.0,
+                    };
+                    draw_glass_compact_slider(
                         &self.surface,
-                        sl.master_slider,
-                        if *muted { 0.0 } else { *volume },
+                        master_vis_r,
+                        *volume,
+                        *muted,
                         tokens,
                         a,
                     );
 
-                    let glyph_base: ID2D1Brush = text_b.clone().into();
+                    let glyph_base: ID2D1Brush = sub_b.clone().into();
 
                     // --- System Sounds & Per-App WASAPI Mixer ---
                     if has_sys_first {
@@ -1869,7 +1888,7 @@ impl FlyoutState {
                             sys_cx,
                             sys_cy,
                             18.0,
-                            if sys_sess.muted { sub_c } else { accent_c },
+                            if sys_sess.muted { sub_c } else { text_c },
                         );
                         if sys_sess.muted {
                             ctx.DrawLine(
@@ -1884,8 +1903,25 @@ impl FlyoutState {
                         draw_text(
                             sys_lbl,
                             &font_reg,
-                            D2D_RECT_F { left: 46.0, top: sl.apps_header_y - 1.0, right: self.width - 44.0, bottom: sl.apps_header_y + 22.0 },
+                            D2D_RECT_F { left: 46.0, top: sl.apps_header_y - 1.0, right: self.width - 90.0, bottom: sl.apps_header_y + 22.0 },
                             if sys_sess.muted { &sub_b } else { &text_b },
+                        );
+                        let sys_pct = if sys_sess.muted {
+                            self.lang.t("sound.muted").to_string()
+                        } else {
+                            format!("{}%", (sys_sess.volume * 100.0).round() as i32)
+                        };
+                        let sys_pct_w = self.surface.measure_text_width(&sys_pct, &font_sm);
+                        draw_text(
+                            &sys_pct,
+                            &font_sm,
+                            D2D_RECT_F {
+                                left: (sl.apps_chevron.left - sys_pct_w - 8.0).max(120.0),
+                                top: sl.apps_header_y + 2.0,
+                                right: sl.apps_chevron.left - 4.0,
+                                bottom: sl.apps_header_y + 20.0,
+                            },
+                            if sys_sess.muted { &danger_b } else { &sub_b },
                         );
                     } else {
                         draw_text(
@@ -1914,10 +1950,17 @@ impl FlyoutState {
                             for (slot, sess) in app_sessions[*app_scroll..end].iter().enumerate() {
                                 let (icon_r, slider_r) = self.app_row_rects(&sl, slot);
                                 if has_sys_first && slot == 0 && *app_scroll == 0 {
-                                    draw_glass_pill_slider(
+                                    let sys_vis_r = D2D_RECT_F {
+                                        left: slider_r.left,
+                                        top: slider_r.top + 4.0,
+                                        right: slider_r.right,
+                                        bottom: slider_r.bottom - 4.0,
+                                    };
+                                    draw_glass_compact_slider(
                                         &self.surface,
-                                        slider_r,
-                                        if sess.muted { 0.0 } else { sess.volume },
+                                        sys_vis_r,
+                                        sess.volume,
+                                        sess.muted,
                                         tokens,
                                         a,
                                     );
@@ -2337,7 +2380,7 @@ impl FlyoutState {
                         r: c1[0],
                         g: c1[1],
                         b: c1[2],
-                        a: if dark { 0.24 * a } else { 0.13 * a },
+                        a: if dark { 0.15 * a } else { 0.08 * a },
                     };
                     let glow_bot = D2D1_COLOR_F { r: c2[0], g: c2[1], b: c2[2], a: 0.0 };
                     if let Ok(gb) = self.surface.get_or_create_vertical_gradient(
@@ -2470,7 +2513,7 @@ impl FlyoutState {
                             vec_white,
                         );
                     }
-                    ctx.DrawRoundedRectangle(&art_rr, &border_b, 1.0, None);
+                    draw_specular_rim(&self.surface, art_r, 14.0, tokens, 0.52 * a);
 
                     if is_playing {
                         let bg_eq = D2D_RECT_F { left: art_r.right - 22.0, top: art_r.bottom - 18.0, right: art_r.right - 4.0, bottom: art_r.bottom - 4.0 };
@@ -2490,7 +2533,7 @@ impl FlyoutState {
                         }
                     }
 
-                    // Clickable Source Window Button
+                    // Clickable Source Window Pill (delicate frosted Apple glass)
                     let jump_label = format!("{t_app}  ↗");
                     let badge_w = (self.surface.measure_text_width(&jump_label, &font_badge) + 18.0)
                         .clamp(72.0, self.width - 126.0);
@@ -2498,14 +2541,21 @@ impl FlyoutState {
                         left: 110.0,
                         top: art_top,
                         right: 110.0 + badge_w,
-                        bottom: art_top + 22.0,
+                        bottom: art_top + 21.0,
                     };
                     let badge_hover = *hovered_btn == Some(4);
-                    ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT { rect: badge_r, radiusX: 9.0, radiusY: 9.0 },
-                        if badge_hover { &accent_b } else { &idle_b },
-                    );
-                    draw_text(&jump_label, &font_badge, badge_r, if badge_hover { &white_b } else { &text_b });
+                    let badge_bg_c = if badge_hover {
+                        color_with_alpha(tokens.surface_hover, (1.35 * a).min(1.0))
+                    } else {
+                        color_with_alpha(tokens.pill_glass_bg, a)
+                    };
+                    if let Ok(badge_bg_b) = self.surface.get_or_create_brush(badge_bg_c) {
+                        ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT { rect: badge_r, radiusX: 10.5, radiusY: 10.5 },
+                            &badge_bg_b,
+                        );
+                    }
+                    draw_text(&jump_label, &font_badge, badge_r, if badge_hover { &text_b } else { &sub_b });
 
                     // Clean 2-line wrapped title with automatic ellipsis
                     if let Ok(font_title) = self.surface.create_font_ex(13.2 * ts, FontWeight::Bold, TextAlign::Leading, rtl) {
@@ -2533,8 +2583,8 @@ impl FlyoutState {
                         &sub_b,
                     );
 
-                    // Interactive scrubbable playback progress bar + timestamps
-                    let bar_y = art_top + 96.0;
+                    // Interactive Apple Now Playing progress scrubber + tabular timestamps
+                    let bar_y = art_top + 97.0;
                     let bar_l = 16.0_f32;
                     let bar_r = self.width - 16.0;
                     let is_live = dur == 0 && is_playing;
@@ -2547,23 +2597,33 @@ impl FlyoutState {
                     } else {
                         0.0
                     };
-                    let bar_h = if *hovered_btn == Some(5) || scrub_frac.is_some() { 6.0 } else { 4.5 };
-                    let bar_top = bar_y - (bar_h - 4.5) * 0.5;
-                    ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F { left: bar_l, top: bar_top, right: bar_r, bottom: bar_top + bar_h },
-                            radiusX: bar_h * 0.5,
-                            radiusY: bar_h * 0.5,
-                        },
-                        &idle_b,
-                    );
+                    let bar_active = *hovered_btn == Some(5) || scrub_frac.is_some();
+                    let bar_h = if bar_active { 5.5 } else { 3.5 };
+                    let bar_top = bar_y - (bar_h - 3.5) * 0.5;
+                    let track_c = if dark {
+                        D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.14 * a }
+                    } else {
+                        D2D1_COLOR_F { r: 0.06, g: 0.08, b: 0.14, a: 0.12 * a }
+                    };
+                    if let Ok(track_b) = self.surface.get_or_create_brush(track_c) {
+                        ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F { left: bar_l, top: bar_top, right: bar_r, bottom: bar_top + bar_h },
+                                radiusX: bar_h * 0.5,
+                                radiusY: bar_h * 0.5,
+                            },
+                            &track_b,
+                        );
+                    }
                     let fill_x = bar_l + (bar_r - bar_l) * frac;
                     let bar_col = if is_live {
                         danger_c
+                    } else if dark {
+                        D2D1_COLOR_F { r: 0.98, g: 0.99, b: 1.0, a: (if bar_active { 0.96 } else { 0.84 }) * a }
                     } else {
-                        accent_c
+                        D2D1_COLOR_F { r: 0.12, g: 0.14, b: 0.18, a: (if bar_active { 0.88 } else { 0.72 }) * a }
                     };
-                    if let Ok(accent_bar) = self.surface.get_or_create_brush(bar_col) {
+                    if let Ok(fill_bar_b) = self.surface.get_or_create_brush(bar_col) {
                         if frac > 0.003 {
                             ctx.FillRoundedRectangle(
                                 &D2D1_ROUNDED_RECT {
@@ -2571,19 +2631,20 @@ impl FlyoutState {
                                     radiusX: bar_h * 0.5,
                                     radiusY: bar_h * 0.5,
                                 },
-                                &accent_bar,
+                                &fill_bar_b,
                             );
                         }
                     }
-                    if dur > 0 && (*hovered_btn == Some(5) || scrub_frac.is_some() || frac > 0.0) {
-                        let knob_r = if scrub_frac.is_some() { 6.5 } else if *hovered_btn == Some(5) { 5.5 } else { 4.0 };
+                    if dur > 0 && bar_active {
+                        let knob_r = if scrub_frac.is_some() { 6.0 } else { 5.0 };
+                        let knob_b = if dark { &white_b } else { &text_b };
                         ctx.FillEllipse(
                             &D2D1_ELLIPSE {
                                 point: D2D_POINT_2F { x: fill_x.clamp(bar_l + 4.0, bar_r - 4.0), y: bar_top + bar_h * 0.5 },
                                 radiusX: knob_r,
                                 radiusY: knob_r,
                             },
-                            &white_b,
+                            knob_b,
                         );
                     }
                     let fmt_mmss = |s: u32| format!("{}:{:02}", s / 60, s % 60);
@@ -2603,42 +2664,37 @@ impl FlyoutState {
                         let right_t = if dur > 0 { fmt_mmss(dur) } else { "0:00".into() };
                         draw_text(&left_t, &font_sm, D2D_RECT_F { left: bar_l, top: bar_y + 7.0, right: bar_l + 60.0, bottom: bar_y + 23.0 }, &sub_b);
                         let rw: Vec<u16> = right_t.encode_utf16().collect();
-                        if let Ok(fr) = self.surface.create_font_ex(11.2 * ts, FontWeight::Regular, TextAlign::Leading, rtl) {
-                            let tw = self.surface.measure_text_width(&right_t, &fr);
-                            ctx.DrawText(
-                                &rw,
-                                &fr,
-                                &D2D_RECT_F { left: bar_r - tw - 2.0, top: bar_y + 7.0, right: bar_r, bottom: bar_y + 23.0 },
-                                &sub_b,
-                                D2D1_DRAW_TEXT_OPTIONS_NONE,
-                                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-                            );
-                        }
+                        let tw = self.surface.measure_text_width(&right_t, &font_sm);
+                        ctx.DrawText(
+                            &rw,
+                            &font_sm,
+                            &D2D_RECT_F { left: bar_r - tw - 2.0, top: bar_y + 7.0, right: bar_r, bottom: bar_y + 23.0 },
+                            &sub_b,
+                            D2D1_DRAW_TEXT_OPTIONS_NONE,
+                            windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                        );
                     }
 
-                    // Custom Direct2D Vector Transport Controls (Shuffle / Prev / Play-Pause / Next / Repeat)
+                    // Minimalist Apple Now Playing Transport Controls (floating borderless glyphs + soft hover pill)
                     let cy = art_top + 148.0;
                     let cx = self.width * 0.5;
-                    let btn_hover_fill = color_with_alpha(tokens.surface_hover, (a * 1.8).min(1.0));
+                    let btn_hover_fill = color_with_alpha(tokens.surface_hover, (a * 1.45).min(1.0));
                     let btn_hover_b = self.surface.get_or_create_brush(btn_hover_fill).unwrap_or_else(|_| idle_b.clone());
                     let text_brush_base: ID2D1Brush = text_b.clone().into();
-                    let white_brush_base: ID2D1Brush = white_b.clone().into();
+                    let sub_brush_base: ID2D1Brush = sub_b.clone().into();
+                    let accent_brush_base: ID2D1Brush = accent_b.clone().into();
 
                     // Shuffle (left of Prev, only when shuffle_supported)
                     if shuffle_sup {
                         let sx = cx - 114.0;
-                        ctx.FillEllipse(
-                            &D2D1_ELLIPSE { point: D2D_POINT_2F { x: sx, y: cy }, radiusX: 15.0, radiusY: 15.0 },
-                            if is_shuffle {
-                                &accent_b
-                            } else if *hovered_btn == Some(7) {
-                                &btn_hover_b
-                            } else {
-                                &idle_b
-                            },
-                        );
-                        let sh_b = if is_shuffle { &white_b } else { &text_b };
-                        let sh_base = if is_shuffle { &white_brush_base } else { &text_brush_base };
+                        if *hovered_btn == Some(7) {
+                            ctx.FillEllipse(
+                                &D2D1_ELLIPSE { point: D2D_POINT_2F { x: sx, y: cy }, radiusX: 16.0, radiusY: 16.0 },
+                                &btn_hover_b,
+                            );
+                        }
+                        let sh_b = if is_shuffle { &accent_b } else if *hovered_btn == Some(7) { &text_b } else { &sub_b };
+                        let sh_base = if is_shuffle { &accent_brush_base } else if *hovered_btn == Some(7) { &text_brush_base } else { &sub_brush_base };
                         ctx.DrawLine(D2D_POINT_2F { x: sx - 6.0, y: cy + 4.0 }, D2D_POINT_2F { x: sx - 2.0, y: cy + 4.0 }, sh_b, 1.5, None);
                         ctx.DrawLine(D2D_POINT_2F { x: sx - 2.0, y: cy + 4.0 }, D2D_POINT_2F { x: sx + 2.0, y: cy - 4.0 }, sh_b, 1.5, None);
                         ctx.DrawLine(D2D_POINT_2F { x: sx + 2.0, y: cy - 4.0 }, D2D_POINT_2F { x: sx + 5.5, y: cy - 4.0 }, sh_b, 1.5, None);
@@ -2647,17 +2703,25 @@ impl FlyoutState {
                         ctx.DrawLine(D2D_POINT_2F { x: sx + 2.0, y: cy + 4.0 }, D2D_POINT_2F { x: sx + 5.5, y: cy + 4.0 }, sh_b, 1.5, None);
                         draw_filled_triangle(&self.surface.d2d_factory, ctx, D2D_POINT_2F { x: sx + 4.5, y: cy - 6.4 }, D2D_POINT_2F { x: sx + 7.4, y: cy - 4.0 }, D2D_POINT_2F { x: sx + 4.5, y: cy - 1.6 }, sh_base);
                         draw_filled_triangle(&self.surface.d2d_factory, ctx, D2D_POINT_2F { x: sx + 4.5, y: cy + 1.6 }, D2D_POINT_2F { x: sx + 7.4, y: cy + 4.0 }, D2D_POINT_2F { x: sx + 4.5, y: cy + 6.4 }, sh_base);
+                        if is_shuffle {
+                            ctx.FillEllipse(
+                                &D2D1_ELLIPSE { point: D2D_POINT_2F { x: sx, y: cy + 12.5 }, radiusX: 2.0, radiusY: 2.0 },
+                                &accent_b,
+                            );
+                        }
                     }
 
-                    // Previous button circle + crisp vector |◀◀
+                    // Previous button (clean floating |◀◀, soft hover circle only on hover)
                     let px = cx - 58.0;
-                    ctx.FillEllipse(
-                        &D2D1_ELLIPSE { point: D2D_POINT_2F { x: px, y: cy }, radiusX: 19.0, radiusY: 19.0 },
-                        if *hovered_btn == Some(1) { &btn_hover_b } else { &idle_b },
-                    );
+                    if *hovered_btn == Some(1) {
+                        ctx.FillEllipse(
+                            &D2D1_ELLIPSE { point: D2D_POINT_2F { x: px, y: cy }, radiusX: 19.0, radiusY: 19.0 },
+                            &btn_hover_b,
+                        );
+                    }
                     ctx.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F { left: px - 8.0, top: cy - 6.0, right: px - 5.6, bottom: cy + 6.0 },
+                            rect: D2D_RECT_F { left: px - 8.2, top: cy - 6.2, right: px - 6.0, bottom: cy + 6.2 },
                             radiusX: 1.0,
                             radiusY: 1.0,
                         },
@@ -2666,80 +2730,82 @@ impl FlyoutState {
                     draw_filled_triangle(
                         &self.surface.d2d_factory,
                         ctx,
-                        D2D_POINT_2F { x: px - 4.8, y: cy },
-                        D2D_POINT_2F { x: px + 2.4, y: cy - 6.0 },
-                        D2D_POINT_2F { x: px + 2.4, y: cy + 6.0 },
+                        D2D_POINT_2F { x: px - 5.2, y: cy },
+                        D2D_POINT_2F { x: px + 2.2, y: cy - 6.2 },
+                        D2D_POINT_2F { x: px + 2.2, y: cy + 6.2 },
                         &text_brush_base,
                     );
                     draw_filled_triangle(
                         &self.surface.d2d_factory,
                         ctx,
-                        D2D_POINT_2F { x: px + 1.6, y: cy },
-                        D2D_POINT_2F { x: px + 8.8, y: cy - 6.0 },
-                        D2D_POINT_2F { x: px + 8.8, y: cy + 6.0 },
+                        D2D_POINT_2F { x: px + 1.4, y: cy },
+                        D2D_POINT_2F { x: px + 8.8, y: cy - 6.2 },
+                        D2D_POINT_2F { x: px + 8.8, y: cy + 6.2 },
                         &text_brush_base,
                     );
 
-                    // Center Play / Pause circle
-                    let play_r = if *hovered_btn == Some(2) { 25.0 } else { 23.5 };
-                    ctx.FillEllipse(
-                        &D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: play_r, radiusY: play_r },
-                        &white_b,
-                    );
+                    // Center Play / Pause (pure Apple borderless glyph with subtle frosted hover halo)
+                    if *hovered_btn == Some(2) {
+                        ctx.FillEllipse(
+                            &D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: 23.0, radiusY: 23.0 },
+                            &btn_hover_b,
+                        );
+                    }
                     if is_playing {
                         ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F { left: cx - 6.8, top: cy - 8.2, right: cx - 2.0, bottom: cy + 8.2 },
-                                radiusX: 1.8,
-                                radiusY: 1.8,
+                                rect: D2D_RECT_F { left: cx - 7.8, top: cy - 10.5, right: cx - 2.4, bottom: cy + 10.5 },
+                                radiusX: 2.2,
+                                radiusY: 2.2,
                             },
-                            &inv_b,
+                            &text_b,
                         );
                         ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F { left: cx + 2.0, top: cy - 8.2, right: cx + 6.8, bottom: cy + 8.2 },
-                                radiusX: 1.8,
-                                radiusY: 1.8,
+                                rect: D2D_RECT_F { left: cx + 2.4, top: cy - 10.5, right: cx + 7.8, bottom: cy + 10.5 },
+                                radiusX: 2.2,
+                                radiusY: 2.2,
                             },
-                            &inv_b,
+                            &text_b,
                         );
                     } else {
-                        let inv_brush_base: ID2D1Brush = inv_b.clone().into();
                         draw_filled_triangle(
                             &self.surface.d2d_factory,
                             ctx,
-                            D2D_POINT_2F { x: cx - 5.5, y: cy - 8.5 },
-                            D2D_POINT_2F { x: cx - 5.5, y: cy + 8.5 },
-                            D2D_POINT_2F { x: cx + 8.5, y: cy },
-                            &inv_brush_base,
+                            D2D_POINT_2F { x: cx - 7.0, y: cy - 11.2 },
+                            D2D_POINT_2F { x: cx - 7.0, y: cy + 11.2 },
+                            D2D_POINT_2F { x: cx + 11.0, y: cy },
+                            &text_brush_base,
                         );
                     }
 
-                    // Next button circle + crisp vector ▶▶|
+                    // Next button (clean floating ▶▶|, soft hover circle only on hover)
                     let nx = cx + 58.0;
-                    ctx.FillEllipse(
-                        &D2D1_ELLIPSE { point: D2D_POINT_2F { x: nx, y: cy }, radiusX: 19.0, radiusY: 19.0 },
-                        if *hovered_btn == Some(3) { &btn_hover_b } else { &idle_b },
-                    );
+                    if *hovered_btn == Some(3) {
+                        ctx.FillEllipse(
+                            &D2D1_ELLIPSE { point: D2D_POINT_2F { x: nx, y: cy }, radiusX: 19.0, radiusY: 19.0 },
+                            &btn_hover_b,
+                        );
+                    }
                     draw_filled_triangle(
                         &self.surface.d2d_factory,
                         ctx,
-                        D2D_POINT_2F { x: nx - 8.8, y: cy - 6.0 },
-                        D2D_POINT_2F { x: nx - 8.8, y: cy + 6.0 },
-                        D2D_POINT_2F { x: nx - 1.6, y: cy },
+                        D2D_POINT_2F { x: nx - 8.8, y: cy - 6.2 },
+                        D2D_POINT_2F { x: nx - 8.8, y: cy + 6.2 },
+                        D2D_POINT_2F { x: nx - 1.4, y: cy },
                         &text_brush_base,
                     );
                     draw_filled_triangle(
                         &self.surface.d2d_factory,
                         ctx,
-                        D2D_POINT_2F { x: nx - 2.4, y: cy - 6.0 },
-                        D2D_POINT_2F { x: nx - 2.4, y: cy + 6.0 },
-                        D2D_POINT_2F { x: nx + 4.8, y: cy },
+                        D2D_POINT_2F { x: nx - 2.2, y: cy - 6.2 },
+                        D2D_POINT_2F { x: nx - 2.2, y: cy + 6.2 },
+                        D2D_POINT_2F { x: nx + 5.2, y: cy },
                         &text_brush_base,
                     );
                     ctx.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F { left: nx + 5.6, top: cy - 6.0, right: nx + 8.0, bottom: cy + 6.0 },
+                            rect: D2D_RECT_F { left: nx + 6.0, top: cy - 6.2, right: nx + 8.2, bottom: cy + 6.2 },
                             radiusX: 1.0,
                             radiusY: 1.0,
                         },
@@ -2750,18 +2816,14 @@ impl FlyoutState {
                     if repeat_sup {
                         let rx = cx + 114.0;
                         let repeat_active = repeat_mode != MediaRepeatMode::None;
-                        ctx.FillEllipse(
-                            &D2D1_ELLIPSE { point: D2D_POINT_2F { x: rx, y: cy }, radiusX: 15.0, radiusY: 15.0 },
-                            if repeat_active {
-                                &accent_b
-                            } else if *hovered_btn == Some(8) {
-                                &btn_hover_b
-                            } else {
-                                &idle_b
-                            },
-                        );
-                        let rp_b = if repeat_active { &white_b } else { &text_b };
-                        let rp_base = if repeat_active { &white_brush_base } else { &text_brush_base };
+                        if *hovered_btn == Some(8) {
+                            ctx.FillEllipse(
+                                &D2D1_ELLIPSE { point: D2D_POINT_2F { x: rx, y: cy }, radiusX: 16.0, radiusY: 16.0 },
+                                &btn_hover_b,
+                            );
+                        }
+                        let rp_b = if repeat_active { &accent_b } else if *hovered_btn == Some(8) { &text_b } else { &sub_b };
+                        let rp_base = if repeat_active { &accent_brush_base } else if *hovered_btn == Some(8) { &text_brush_base } else { &sub_brush_base };
                         ctx.DrawRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
                                 rect: D2D_RECT_F { left: rx - 6.0, top: cy - 4.2, right: rx + 6.0, bottom: cy + 4.2 },
@@ -2776,13 +2838,18 @@ impl FlyoutState {
                         draw_filled_triangle(&self.surface.d2d_factory, ctx, D2D_POINT_2F { x: rx - 0.5, y: cy + 1.8 }, D2D_POINT_2F { x: rx - 3.8, y: cy + 4.2 }, D2D_POINT_2F { x: rx - 0.5, y: cy + 6.6 }, rp_base);
                         if repeat_mode == MediaRepeatMode::Track {
                             ctx.FillEllipse(
-                                &D2D1_ELLIPSE { point: D2D_POINT_2F { x: rx + 10.5, y: cy - 10.5 }, radiusX: 5.8, radiusY: 5.8 },
-                                &white_b,
+                                &D2D1_ELLIPSE { point: D2D_POINT_2F { x: rx + 9.5, y: cy - 9.5 }, radiusX: 5.5, radiusY: 5.5 },
+                                &accent_b,
                             );
                             draw_text(
                                 "1",
                                 &font_badge,
-                                D2D_RECT_F { left: rx + 5.0, top: cy - 16.5, right: rx + 16.0, bottom: cy - 4.5 },
+                                D2D_RECT_F { left: rx + 4.0, top: cy - 15.5, right: rx + 15.0, bottom: cy - 3.5 },
+                                &white_b,
+                            );
+                        } else if repeat_active {
+                            ctx.FillEllipse(
+                                &D2D1_ELLIPSE { point: D2D_POINT_2F { x: rx, y: cy + 12.5 }, radiusX: 2.0, radiusY: 2.0 },
                                 &accent_b,
                             );
                         }

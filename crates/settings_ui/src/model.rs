@@ -354,6 +354,7 @@ pub enum ControlAction {
     ToggleAlwaysOnDesktop,
     ToggleAutoHideFs,
     ToggleStartBtn,
+    ToggleLaunchpadBtn,
     ToggleCalendarAndMin,
     // Previews
     TogglePreviews,

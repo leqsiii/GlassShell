@@ -1265,13 +1265,14 @@ fn render_dock(
     g2.end(p, y);
 
     section_heading(p, y, p.lang.t("set.sec_behavior"));
-    let mut g3 = InsetGroup::begin(p, *y, th * 8.0);
+    let mut g3 = InsetGroup::begin(p, *y, th * 9.0);
     group_toggle_row(&mut g3, p, y, "dock.auto_hide", p.lang.t("dock_cfg.auto_hide"), p.lang.t("dock_cfg.auto_hide_desc"), cfg.dock.auto_hide, ControlAction::ToggleAutoHide, controls);
     group_toggle_row(&mut g3, p, y, "dock.auto_hide_max", p.lang.t("dock_cfg.hide_maximized"), p.lang.t("dock_cfg.hide_maximized_desc"), cfg.dock.auto_hide_maximized, ControlAction::ToggleAutoHideMax, controls);
     group_toggle_row(&mut g3, p, y, "dock.always_desktop", p.lang.t("dock_cfg.show_desktop"), p.lang.t("dock_cfg.show_desktop_desc"), cfg.dock.always_show_on_desktop, ControlAction::ToggleAlwaysOnDesktop, controls);
     group_toggle_row(&mut g3, p, y, "dock.hide_taskbar", p.lang.t("dock.hide_taskbar"), p.lang.t("dock_cfg.hide_win_taskbar_desc"), cfg.dock.hide_windows_taskbar, ControlAction::ToggleHideTaskbar, controls);
     group_toggle_row(&mut g3, p, y, "dock.auto_hide_fs", p.lang.t("dock_cfg.hide_fullscreen"), p.lang.t("dock_cfg.hide_fullscreen_desc"), cfg.dock.auto_hide_fullscreen, ControlAction::ToggleAutoHideFs, controls);
-    group_toggle_row(&mut g3, p, y, "dock.start_btn", p.lang.t("dock_cfg.start_launchpad"), p.lang.t("dock_cfg.start_launchpad_desc"), cfg.dock.show_start_button, ControlAction::ToggleStartBtn, controls);
+    group_toggle_row(&mut g3, p, y, "dock.start_btn", p.lang.t("dock_cfg.start_btn"), p.lang.t("dock_cfg.start_btn_desc"), cfg.dock.show_start_button, ControlAction::ToggleStartBtn, controls);
+    group_toggle_row(&mut g3, p, y, "dock.launchpad_btn", p.lang.t("dock_cfg.launchpad_btn"), p.lang.t("dock_cfg.launchpad_btn_desc"), cfg.dock.show_launchpad_button, ControlAction::ToggleLaunchpadBtn, controls);
     group_toggle_row(&mut g3, p, y, "dock.search_btn", p.lang.t("dock_cfg.search_btn"), p.lang.t("dock_cfg.search_btn_desc"), cfg.dock.show_search_button, ControlAction::ToggleDockSearchButton, controls);
     group_toggle_row(&mut g3, p, y, "dock.cal_minimized", p.lang.t("dock_cfg.cal_minimized"), p.lang.t("dock_cfg.cal_minimized_desc"), cfg.dock.show_minimized_windows, ControlAction::ToggleCalendarAndMin, controls);
     g3.end(p, y);

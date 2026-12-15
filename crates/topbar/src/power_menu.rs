@@ -1,7 +1,7 @@
 use glass_core::{Spring, ThemeConfig, UiLang};
 use glass_gfx::{
-    clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged, draw_vec_lock,
-    draw_vec_moon, draw_vec_power, draw_vec_restart_arrow, draw_vec_sign_out,
+    clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged, draw_specular_rim,
+    draw_vec_lock, draw_vec_moon, draw_vec_power, draw_vec_restart_arrow, draw_vec_sign_out,
     force_foreground_window, monitor_from_cursor, monitor_from_point, ActiveModalGuard,
     DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, PopupAlignX, PopupAlignY, TextAlign,
 };
@@ -296,8 +296,7 @@ impl PowerMenuState {
 
             let top_c = color_with_alpha(t.surface_elevated, a);
             let bot_c = color_with_alpha(t.surface_glass, a);
-            let border_c = color_with_alpha(t.border, a);
-            let rim_c = color_with_alpha(t.rim, a);
+            let tile_hairline_c = color_with_alpha(t.border, 0.65 * a);
             let text_c = color_with_alpha(t.text, 0.98 * a);
             let muted_c = color_with_alpha(t.muted, 0.90 * a);
             let danger_c = color_with_alpha(t.danger, a);
@@ -308,33 +307,31 @@ impl PowerMenuState {
                 let _ = frame.finish_immediate(&self.surface);
                 return;
             };
-            let Ok(border_b) = self.surface.get_or_create_brush(border_c) else { return; };
-            let Ok(rim_b) = self.surface.get_or_create_brush(rim_c) else { return; };
-            let Ok(text_b) = self.surface.get_or_create_brush(text_c) else { return; };
-            let Ok(muted_b) = self.surface.get_or_create_brush(muted_c) else { return; };
-            let Ok(font_hdr) = self.surface.create_font_ex(13.0 * ts, FontWeight::SemiBold, TextAlign::Leading, rtl) else { return; };
-            let Ok(font_lbl) = self.surface.create_font_ex(11.6 * ts, FontWeight::Medium, TextAlign::Center, rtl) else { return; };
-            let Ok(font_sub) = self.surface.create_font_ex(10.0 * ts, FontWeight::Regular, TextAlign::Center, rtl) else { return; };
+            let (Ok(text_b), Ok(muted_b), Ok(font_hdr), Ok(font_lbl), Ok(font_sub)) = (
+                self.surface.get_or_create_brush(text_c),
+                self.surface.get_or_create_brush(muted_c),
+                self.surface.create_font_ex(13.0 * ts, FontWeight::SemiBold, TextAlign::Leading, rtl),
+                self.surface.create_font_ex(11.6 * ts, FontWeight::Medium, TextAlign::Center, rtl),
+                self.surface.create_font_ex(10.0 * ts, FontWeight::Regular, TextAlign::Center, rtl),
+            ) else {
+                ctx.SetTransform(&Matrix3x2::identity());
+                let _ = frame.finish_immediate(&self.surface);
+                return;
+            };
 
+            let outer_rect = D2D_RECT_F {
+                left: 0.5,
+                top: 0.5,
+                right: self.w_dip - 0.5,
+                bottom: self.h_dip - 0.5,
+            };
             let outer_rr = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: 0.5,
-                    top: 0.5,
-                    right: self.w_dip - 0.5,
-                    bottom: self.h_dip - 0.5,
-                },
+                rect: outer_rect,
                 radiusX: t.radius_window,
                 radiusY: t.radius_window,
             };
             ctx.FillRoundedRectangle(&outer_rr, &bg_b);
-            ctx.DrawRoundedRectangle(&outer_rr, &border_b, 1.0, None);
-            ctx.DrawLine(
-                D2D_POINT_2F { x: t.radius_window, y: 1.2 },
-                D2D_POINT_2F { x: self.w_dip - t.radius_window, y: 1.2 },
-                &rim_b,
-                1.0,
-                None,
-            );
+            draw_specular_rim(&self.surface, outer_rect, t.radius_window, t, 0.72 * a);
 
             // Header title + Power glyph
             let icon_cx = if rtl { self.w_dip - 26.0 } else { 26.0 };
@@ -371,39 +368,39 @@ impl PowerMenuState {
 
                 let fill_c = if is_armed {
                     if choice.is_danger() {
-                        D2D1_COLOR_F { r: t.danger.r, g: t.danger.g, b: t.danger.b, a: 0.90 * a }
+                        D2D1_COLOR_F { r: t.danger.r, g: t.danger.g, b: t.danger.b, a: 0.88 * a }
                     } else {
-                        D2D1_COLOR_F { r: t.accent.r, g: t.accent.g, b: t.accent.b, a: 0.88 * a }
+                        D2D1_COLOR_F { r: t.accent.r, g: t.accent.g, b: t.accent.b, a: 0.86 * a }
                     }
                 } else if choice.is_danger() {
                     D2D1_COLOR_F {
                         r: t.danger.r,
                         g: t.danger.g,
                         b: t.danger.b,
-                        a: (0.14 + 0.16 * hov) * a,
+                        a: (0.10 + 0.14 * hov) * a,
                     }
                 } else {
                     D2D1_COLOR_F {
-                        r: t.surface_idle.r + (t.surface_hover.r - t.surface_idle.r) * hov,
-                        g: t.surface_idle.g + (t.surface_hover.g - t.surface_idle.g) * hov,
-                        b: t.surface_idle.b + (t.surface_hover.b - t.surface_idle.b) * hov,
-                        a: (t.surface_idle.a + (t.surface_hover.a - t.surface_idle.a) * hov) * a,
+                        r: t.card.r + (t.card_hover.r - t.card.r) * hov,
+                        g: t.card.g + (t.card_hover.g - t.card.g) * hov,
+                        b: t.card.b + (t.card_hover.b - t.card.b) * hov,
+                        a: (t.card.a + (t.card_hover.a - t.card.a) * hov) * a,
                     }
                 };
                 if let Ok(fb) = self.surface.get_or_create_brush(fill_c) {
                     ctx.FillRoundedRectangle(&rr, &fb);
                 }
                 let card_border = if is_armed {
-                    D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.35 * a }
+                    D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.28 * a }
                 } else if choice.is_danger() {
-                    D2D1_COLOR_F { r: t.danger.r, g: t.danger.g, b: t.danger.b, a: (0.35 + 0.35 * hov) * a }
+                    D2D1_COLOR_F { r: t.danger.r, g: t.danger.g, b: t.danger.b, a: (0.20 + 0.24 * hov) * a }
                 } else if hov > 0.05 {
-                    D2D1_COLOR_F { r: t.accent.r, g: t.accent.g, b: t.accent.b, a: 0.45 * hov * a }
+                    color_with_alpha(t.specular_top, (0.55 + 0.35 * hov) * a)
                 } else {
-                    border_c
+                    tile_hairline_c
                 };
                 if let Ok(bb) = self.surface.get_or_create_brush(card_border) {
-                    ctx.DrawRoundedRectangle(&rr, &bb, if is_armed { 1.2 } else { 0.85 }, None);
+                    ctx.DrawRoundedRectangle(&rr, &bb, if is_armed { 1.0 } else { 0.75 }, None);
                 }
 
                 // Icon circle badge

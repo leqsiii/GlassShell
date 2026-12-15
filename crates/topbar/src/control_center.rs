@@ -3164,7 +3164,7 @@ impl ControlCenterState {
                 },
                 t.radius_window,
                 t,
-                a,
+                0.75 * a,
             );
         }
         let _ = frame.finish_immediate(&self.surface);

@@ -153,6 +153,7 @@ struct LaunchpadState {
     page: usize,
     hovered: Option<usize>,
     pressed_slot: Option<usize>,
+    pressed_on_dots: bool,
     search_focused: bool,
     search_hovered: bool,
     clear_hovered: bool,
@@ -1258,6 +1259,59 @@ impl LaunchpadState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LaunchpadClickAction {
+    FinishSwipe,
+    SelectPage(usize),
+    LaunchSlot(usize),
+    Dismiss,
+    Ignore,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decide_launchpad_lbuttonup(
+    was_drag_active: bool,
+    was_dragged: bool,
+    was_pointer_moved: bool,
+    menu_open: bool,
+    prev_pressed: Option<usize>,
+    pressed_on_dots: bool,
+    in_search: bool,
+    hit_dot: Option<usize>,
+    in_dots: bool,
+    hit_slot: Option<usize>,
+) -> LaunchpadClickAction {
+    if was_dragged {
+        return LaunchpadClickAction::FinishSwipe;
+    }
+    if !was_drag_active || menu_open {
+        return LaunchpadClickAction::Ignore;
+    }
+    if in_search {
+        return LaunchpadClickAction::Ignore;
+    }
+    if let Some(p) = hit_dot {
+        return LaunchpadClickAction::SelectPage(p);
+    }
+    if in_dots || pressed_on_dots {
+        return LaunchpadClickAction::Ignore;
+    }
+    if let Some(slot) = hit_slot {
+        // Cancel-on-drag-off: only launch if released on the originally pressed slot without dragging
+        if prev_pressed == Some(slot) && !was_pointer_moved {
+            LaunchpadClickAction::LaunchSlot(slot)
+        } else {
+            LaunchpadClickAction::Ignore
+        }
+    } else if prev_pressed.is_some() {
+        // Started on an app tile and dragged off onto empty background -> cancel cleanly without closing
+        LaunchpadClickAction::Ignore
+    } else {
+        // Clicked unused empty background -> smoothly dismiss Launchpad like macOS
+        LaunchpadClickAction::Dismiss
+    }
+}
+
 fn hit_test_grid_tile(
     x: f32,
     y: f32,
@@ -1482,22 +1536,26 @@ unsafe fn lp_wnd_proc_inner(
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut need_capture = false;
             LP.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
+                        if st.closing || st.menu_open {
+                            return;
+                        }
                         let xd = x as f32 * 96.0 / st.dpi;
                         let yd = y as f32 * 96.0 / st.dpi;
-                        let sr = st.search_rect();
-                        if xd >= sr.left - 4.0
-                            && xd <= sr.right + 4.0
-                            && yd >= sr.top - 4.0
-                            && yd <= sr.bottom + 4.0
-                        {
+                        if st.is_in_search_area(xd, yd) {
                             let clicked_clear = st
                                 .search_clear_rect()
                                 .map(|cr| xd >= cr.left && xd <= cr.right && yd >= cr.top && yd <= cr.bottom)
                                 .unwrap_or(false);
                             st.search_focused = true;
+                            st.drag_active = false;
+                            st.drag_moved = false;
+                            st.pointer_moved = false;
+                            st.pressed_slot = None;
+                            st.pressed_on_dots = false;
                             if clicked_clear {
                                 st.query.clear();
                                 st.clear_hovered = false;
@@ -1509,7 +1567,12 @@ unsafe fn lp_wnd_proc_inner(
                         if st.search_focused {
                             st.search_focused = false;
                         }
-                        st.pressed_slot = st.hit_test_grid(xd, yd);
+                        st.pressed_on_dots = st.is_in_dots_area(xd, yd);
+                        st.pressed_slot = if st.pressed_on_dots {
+                            None
+                        } else {
+                            st.hit_test_grid(xd, yd)
+                        };
                         st.drag_active = true;
                         st.drag_moved = false;
                         st.pointer_moved = false;
@@ -1520,10 +1583,13 @@ unsafe fn lp_wnd_proc_inner(
                         st.drag_vel_pages = 0.0;
                         st.drag_last_t = Instant::now();
                         st.mark_animating();
-                        let _ = SetCapture(hwnd);
+                        need_capture = true;
                     }
                 }
             });
+            if need_capture {
+                let _ = SetCapture(hwnd);
+            }
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
@@ -1547,10 +1613,13 @@ unsafe fn lp_wnd_proc_inner(
                         if st.drag_active {
                             let dx = xd - st.drag_start_x_dip;
                             let dy = yd - st.drag_start_y_dip;
-                            if dx.hypot(dy) > 8.0 {
+                            if dx.hypot(dy) > 10.0 {
                                 st.pointer_moved = true;
                             }
-                            if dx.abs() > 8.0 {
+                            let can_swipe = !st.pressed_on_dots && st.page_count() > 1;
+                            if can_swipe
+                                && (st.drag_moved || (dx.abs() > 12.0 && dx.abs() >= dy.abs() * 1.1))
+                            {
                                 st.drag_moved = true;
                                 st.hovered = None;
                                 st.pressed_slot = None;
@@ -1679,6 +1748,7 @@ unsafe fn lp_wnd_proc_inner(
                         if st.pressed_slot.take().is_some() {
                             st.mark_animating();
                         }
+                        st.pressed_on_dots = false;
                         if st.drag_active {
                             st.drag_active = false;
                             if st.drag_moved {
@@ -1702,66 +1772,76 @@ unsafe fn lp_wnd_proc_inner(
         WM_LBUTTONUP => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            let _ = ReleaseCapture();
+            let mut should_release_capture = false;
+            let mut launch_target: Option<String> = None;
+            // Read and clear drag/press state BEFORE calling ReleaseCapture(), because
+            // Win32 ReleaseCapture() synchronously sends WM_CAPTURECHANGED which resets drag state!
             LP.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         let prev_pressed = st.pressed_slot.take();
+                        let pressed_on_dots = st.pressed_on_dots;
+                        st.pressed_on_dots = false;
                         if prev_pressed.is_some() {
                             st.mark_animating();
                         }
+                        let was_drag_active = st.drag_active;
                         let was_dragged = st.drag_active && st.drag_moved;
                         let was_pointer_moved = st.drag_active && st.pointer_moved;
-                        let was_drag_active = st.drag_active;
+                        should_release_capture = was_drag_active;
                         st.drag_active = false;
                         st.drag_moved = false;
                         st.pointer_moved = false;
-                        if was_dragged {
-                            let max_p = st.page_count().saturating_sub(1);
-                            let projected = (st.page_spring.value + st.drag_vel_pages * 0.14)
-                                .round()
-                                .clamp(0.0, max_p as f32) as usize;
-                            st.page = projected;
-                            st.page_spring.set_target(projected as f32);
-                            st.schedule_visible_icons();
-                            st.mark_animating();
-                            return;
-                        }
-                        if was_pointer_moved {
-                            return;
-                        }
 
                         let xd = x as f32 * 96.0 / st.dpi;
                         let yd = y as f32 * 96.0 / st.dpi;
-                        if st.is_in_search_area(xd, yd) {
-                            return;
-                        }
-                        if !was_drag_active || st.menu_open {
-                            return;
-                        }
-                        if let Some(p) = st.hit_test_dot(xd, yd) {
-                            st.set_page(p);
-                            return;
-                        }
-                        if st.is_in_dots_area(xd, yd) {
-                            return;
-                        }
-                        if let Some(slot) = st.hit_test_grid(xd, yd) {
-                            // Cancel-on-drag-off: only launch if released on the originally pressed slot
-                            if prev_pressed != Some(slot) {
-                                return;
+                        let action = decide_launchpad_lbuttonup(
+                            was_drag_active,
+                            was_dragged,
+                            was_pointer_moved,
+                            st.menu_open,
+                            prev_pressed,
+                            pressed_on_dots,
+                            st.is_in_search_area(xd, yd),
+                            st.hit_test_dot(xd, yd),
+                            st.is_in_dots_area(xd, yd),
+                            st.hit_test_grid(xd, yd),
+                        );
+
+                        match action {
+                            LaunchpadClickAction::FinishSwipe => {
+                                let max_p = st.page_count().saturating_sub(1);
+                                let projected = (st.page_spring.value + st.drag_vel_pages * 0.14)
+                                    .round()
+                                    .clamp(0.0, max_p as f32) as usize;
+                                st.page = projected;
+                                st.page_spring.set_target(projected as f32);
+                                st.schedule_visible_icons();
+                                st.mark_animating();
                             }
-                            if let Some(&app_idx) = st.page_slice().get(slot) {
-                                launch_app(&st.apps[app_idx].launch_path, "");
+                            LaunchpadClickAction::SelectPage(p) => {
+                                st.set_page(p);
                             }
-                        } else if prev_pressed.is_some() {
-                            // Dragged off an app icon onto background without crossing swipe threshold -> cancel cleanly
-                            return;
+                            LaunchpadClickAction::LaunchSlot(slot) => {
+                                if let Some(&app_idx) = st.page_slice().get(slot) {
+                                    launch_target = Some(st.apps[app_idx].launch_path.clone());
+                                }
+                                st.request_close();
+                            }
+                            LaunchpadClickAction::Dismiss => {
+                                st.request_close();
+                            }
+                            LaunchpadClickAction::Ignore => {}
                         }
-                        st.request_close();
                     }
                 }
             });
+            if should_release_capture {
+                let _ = ReleaseCapture();
+            }
+            if let Some(path) = launch_target {
+                launch_app(&path, "");
+            }
             LRESULT(0)
         }
         WM_RBUTTONUP => {
@@ -2061,6 +2141,7 @@ pub fn show_launchpad_themed(
             page: 0,
             hovered: None,
             pressed_slot: None,
+            pressed_on_dots: false,
             search_focused: true,
             search_hovered: false,
             clear_hovered: false,
@@ -2248,5 +2329,50 @@ mod tests {
         assert_eq!(super::hit_test_grid_tile(290.0, 120.0 + ch * 2.0 + 40.0, gl, gt, cw, ch, 10), None);
         // Outside grid -> None
         assert_eq!(super::hit_test_grid_tile(50.0, 50.0, gl, gt, cw, ch, 10), None);
+    }
+
+    #[test]
+    fn launchpad_lbuttonup_dismisses_on_unused_background_and_preserves_controls() {
+        use super::{decide_launchpad_lbuttonup, LaunchpadClickAction};
+
+        // Click on unused empty background (even with minor hand jitter) -> Dismiss
+        assert_eq!(
+            decide_launchpad_lbuttonup(true, false, false, false, None, false, false, None, false, None),
+            LaunchpadClickAction::Dismiss
+        );
+        assert_eq!(
+            decide_launchpad_lbuttonup(true, false, true, false, None, false, false, None, false, None),
+            LaunchpadClickAction::Dismiss
+        );
+
+        // Horizontal swipe -> FinishSwipe (never dismisses)
+        assert_eq!(
+            decide_launchpad_lbuttonup(true, true, true, false, None, false, false, None, false, None),
+            LaunchpadClickAction::FinishSwipe
+        );
+
+        // Click on app tile -> LaunchSlot; drag off app tile onto background -> Ignore
+        assert_eq!(
+            decide_launchpad_lbuttonup(true, false, false, false, Some(3), false, false, None, false, Some(3)),
+            LaunchpadClickAction::LaunchSlot(3)
+        );
+        assert_eq!(
+            decide_launchpad_lbuttonup(true, false, false, false, Some(3), false, false, None, false, None),
+            LaunchpadClickAction::Ignore
+        );
+
+        // Search box and pagination dots -> do not dismiss
+        assert_eq!(
+            decide_launchpad_lbuttonup(true, false, false, false, None, false, true, None, false, None),
+            LaunchpadClickAction::Ignore
+        );
+        assert_eq!(
+            decide_launchpad_lbuttonup(true, false, false, false, None, true, false, Some(2), true, None),
+            LaunchpadClickAction::SelectPage(2)
+        );
+        assert_eq!(
+            decide_launchpad_lbuttonup(true, false, false, false, None, true, false, None, true, None),
+            LaunchpadClickAction::Ignore
+        );
     }
 }

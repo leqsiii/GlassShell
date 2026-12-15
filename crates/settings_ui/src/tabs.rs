@@ -14,14 +14,14 @@ use glass_core::paths;
 use glass_core::updater::UpdateCheckResult;
 use glass_core::{
     AppConfig, DockMonitorMode, LogLevel, ModuleVisibility, PerformanceProfile, ThemeMode,
-    TopBarModuleId, TopBarMonitorMode, UiDensity, UiLang, UpdateChannel,
+    TopBarModuleId, TopBarMonitorMode, TopBarZone, UiDensity, UiLang, UpdateChannel,
 };
 use glass_gfx::{
     color_with_alpha, draw_button, draw_dropdown, draw_empty_state, draw_focus_ring,
     draw_inset_group, draw_inset_row_divider, draw_mini_badge, draw_progress_indicator,
     draw_section_header, draw_segmented_control_animated, draw_settings_row, draw_slider,
-    draw_status_indicator, draw_toggle, ButtonVariant, ControlState, DesignTokens, FontWeight,
-    StatusTone, TextAlign, ACCENT_PRESETS,
+    draw_specular_rim, draw_status_indicator, draw_toggle, ButtonVariant, ControlState,
+    DesignTokens, FontWeight, StatusTone, TextAlign, ACCENT_PRESETS,
 };
 use glass_win_shell::{enumerate_monitors, BatteryDetails, PowerMode};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
@@ -40,6 +40,17 @@ pub struct TabRenderResult {
     pub content_h: f32,
     pub visible_h: f32,
     pub scroll_target_y: Option<f32>,
+    pub preview_zone_rects: [(TopBarZone, D2D_RECT_F); 3],
+    pub preview_chip_rects: Vec<(TopBarModuleId, TopBarZone, D2D_RECT_F)>,
+}
+
+fn empty_preview_zones() -> [(TopBarZone, D2D_RECT_F); 3] {
+    let z = D2D_RECT_F::default();
+    [
+        (TopBarZone::Left, z),
+        (TopBarZone::Center, z),
+        (TopBarZone::Right, z),
+    ]
 }
 
 struct PageCtx<'a> {
@@ -845,14 +856,27 @@ pub fn render_tab_content(
             content_h: (y - start_y + 12.0).max(0.0),
             visible_h: (view_bottom - CONTENT_TOP).max(1.0),
             scroll_target_y: p.scroll_target_y,
+            preview_zone_rects: empty_preview_zones(),
+            preview_chip_rects: Vec::new(),
         };
     }
+
+    let mut preview_zone_rects = empty_preview_zones();
+    let mut preview_chip_rects = Vec::new();
 
     match st.tab {
         SettingsTab::General => render_general(&mut p, controls, &mut y),
         SettingsTab::Dock => render_dock(&mut p, controls, sliders, &mut y),
         SettingsTab::Previews => render_previews(&mut p, controls, sliders, &mut y),
-        SettingsTab::TopBar => render_topbar(&mut p, controls, sliders, module_row_rects, &mut y),
+        SettingsTab::TopBar => render_topbar(
+            &mut p,
+            controls,
+            sliders,
+            module_row_rects,
+            &mut preview_zone_rects,
+            &mut preview_chip_rects,
+            &mut y,
+        ),
         SettingsTab::Appearance => render_appearance(&mut p, controls, sliders, &mut y),
         SettingsTab::Animations => render_animations(&mut p, controls, sliders, &mut y),
         SettingsTab::Performance => render_performance(&mut p, controls, sliders, &mut y),
@@ -868,6 +892,8 @@ pub fn render_tab_content(
         content_h: (y - start_y + 12.0).max(0.0),
         visible_h: (view_bottom - CONTENT_TOP).max(1.0),
         scroll_target_y: p.scroll_target_y,
+        preview_zone_rects,
+        preview_chip_rects,
     }
 }
 
@@ -1352,18 +1378,31 @@ fn module_preview_tag(id: TopBarModuleId) -> &'static str {
     }
 }
 
+fn preview_chip_width(id: TopBarModuleId) -> f32 {
+    match id {
+        TopBarModuleId::Logo => 24.0,
+        TopBarModuleId::ActiveApp => 36.0,
+        TopBarModuleId::MediaPlayer => 48.0,
+        TopBarModuleId::Clock => 42.0,
+        TopBarModuleId::KeepAwake => 38.0,
+        _ => 28.0,
+    }
+}
+
 fn render_topbar(
     p: &mut PageCtx,
     controls: &mut Vec<HitControl>,
     sliders: &mut Vec<SliderTrack>,
     module_row_rects: &mut Vec<(usize, D2D_RECT_F)>,
+    preview_zone_rects: &mut [(TopBarZone, D2D_RECT_F); 3],
+    preview_chip_rects: &mut Vec<(TopBarModuleId, TopBarZone, D2D_RECT_F)>,
     y: &mut f32,
 ) {
     let _ = p.note_setting_y("topbar.modules", *y);
     section_heading(p, y, p.lang.t("topbar.modules_title"));
 
-    // Live Top Bar Preview Card (with guaranteed centered 12:00 and collision guard)
-    let preview_card_h = 80.0;
+    // Interactive 3-Zone Live Top Bar Preview Card (supports direct drag & drop across Left/Center/Right)
+    let preview_card_h = 104.0;
     let preview_card = D2D_RECT_F {
         left: p.cx0,
         top: *y,
@@ -1372,36 +1411,48 @@ fn render_topbar(
     };
     if p.is_visible(preview_card) {
         draw_inset_group(&p.st.surface, preview_card, p.tokens, 1.0);
-        let (lbl_r, rst_r) = if p.rtl {
-            (
-                D2D_RECT_F {
-                    left: p.cx0 + 162.0,
-                    top: *y + 7.0,
-                    right: p.cx1 - 14.0,
-                    bottom: *y + 27.0,
-                },
-                D2D_RECT_F {
-                    left: p.cx0 + 10.0,
-                    top: *y + 6.0,
-                    right: p.cx0 + 152.0,
-                    bottom: *y + 28.0,
-                },
-            )
+        let cust_w = 152.0_f32;
+        let rst_w = 128.0_f32;
+        let (lbl_r, cust_r, rst_r) = if p.rtl {
+            let rst = D2D_RECT_F {
+                left: p.cx0 + 10.0,
+                top: *y + 6.0,
+                right: p.cx0 + 10.0 + rst_w,
+                bottom: *y + 30.0,
+            };
+            let cust = D2D_RECT_F {
+                left: rst.right + 6.0,
+                top: *y + 6.0,
+                right: rst.right + 6.0 + cust_w,
+                bottom: *y + 30.0,
+            };
+            let lbl = D2D_RECT_F {
+                left: cust.right + 10.0,
+                top: *y + 8.0,
+                right: p.cx1 - 14.0,
+                bottom: *y + 28.0,
+            };
+            (lbl, cust, rst)
         } else {
-            (
-                D2D_RECT_F {
-                    left: p.cx0 + 14.0,
-                    top: *y + 7.0,
-                    right: p.cx1 - 162.0,
-                    bottom: *y + 27.0,
-                },
-                D2D_RECT_F {
-                    left: p.cx1 - 152.0,
-                    top: *y + 6.0,
-                    right: p.cx1 - 10.0,
-                    bottom: *y + 28.0,
-                },
-            )
+            let rst = D2D_RECT_F {
+                left: p.cx1 - 10.0 - rst_w,
+                top: *y + 6.0,
+                right: p.cx1 - 10.0,
+                bottom: *y + 30.0,
+            };
+            let cust = D2D_RECT_F {
+                left: rst.left - 6.0 - cust_w,
+                top: *y + 6.0,
+                right: rst.left - 6.0,
+                bottom: *y + 30.0,
+            };
+            let lbl = D2D_RECT_F {
+                left: p.cx0 + 14.0,
+                top: *y + 8.0,
+                right: cust.left - 10.0,
+                bottom: *y + 28.0,
+            };
+            (lbl, cust, rst)
         };
         draw_text_line(
             p.st,
@@ -1413,6 +1464,27 @@ fn render_topbar(
             lbl_r,
             p.tokens.text_secondary,
         );
+        draw_button(
+            &p.st.surface,
+            cust_r,
+            p.lang.t("topbar.customize"),
+            ButtonVariant::Secondary,
+            ControlState {
+                hovered: p.is_hovered(cust_r),
+                focused: p.is_ctrl_focused(controls.len()),
+                ..ControlState::normal()
+            },
+            p.tokens,
+            1.0,
+            p.rtl,
+        );
+        if cust_r.bottom > CONTENT_TOP && cust_r.top < p.view_bottom {
+            controls.push(HitControl {
+                rect: clip_ctrl_rect(cust_r, p.view_bottom),
+                action: ControlAction::EnterTopBarEditMode,
+                focusable: true,
+            });
+        }
         draw_button(
             &p.st.surface,
             rst_r,
@@ -1437,17 +1509,91 @@ fn render_topbar(
 
         let bar_r = D2D_RECT_F {
             left: p.cx0 + 12.0,
-            top: *y + 36.0,
+            top: *y + 52.0,
             right: p.cx1 - 12.0,
-            bottom: *y + 68.0,
+            bottom: *y + 92.0,
         };
+        let bar_w = (bar_r.right - bar_r.left).max(120.0);
+        let z_gap = 6.0_f32;
+        let usable_w = (bar_w - z_gap * 2.0).max(90.0);
+        let left_w = usable_w * 0.28;
+        let center_w = usable_w * 0.24;
+        let right_w = usable_w - left_w - center_w;
+        let z_order = if p.rtl {
+            [
+                (TopBarZone::Right, right_w),
+                (TopBarZone::Center, center_w),
+                (TopBarZone::Left, left_w),
+            ]
+        } else {
+            [
+                (TopBarZone::Left, left_w),
+                (TopBarZone::Center, center_w),
+                (TopBarZone::Right, right_w),
+            ]
+        };
+        let mut zx = bar_r.left;
+        for (zi, (zone, zw)) in z_order.into_iter().enumerate() {
+            preview_zone_rects[zi] = (
+                zone,
+                D2D_RECT_F {
+                    left: zx,
+                    top: bar_r.top,
+                    right: zx + zw,
+                    bottom: bar_r.bottom,
+                },
+            );
+            zx += zw + z_gap;
+        }
+
+        // Zone micro-labels above the preview strip
+        for (zone, zr) in preview_zone_rects.iter() {
+            let z_lbl_r = D2D_RECT_F {
+                left: zr.left + 2.0,
+                top: *y + 34.0,
+                right: zr.right - 2.0,
+                bottom: *y + 50.0,
+            };
+            let align = match zone {
+                TopBarZone::Left => TextAlign::Leading,
+                TopBarZone::Center => TextAlign::Center,
+                TopBarZone::Right => TextAlign::Trailing,
+            };
+            let is_drop_zone = p
+                .st
+                .dragging_preview_module
+                .as_ref()
+                .map(|d| d.active && d.target_zone == *zone)
+                .unwrap_or(false);
+            draw_text_line(
+                p.st,
+                p.lang.t(zone.i18n_key()),
+                (p.tokens.typography.caption - 0.5).max(9.5),
+                if is_drop_zone {
+                    FontWeight::SemiBold
+                } else {
+                    FontWeight::Medium
+                },
+                align,
+                p.rtl,
+                z_lbl_r,
+                if is_drop_zone {
+                    p.tokens.accent
+                } else {
+                    p.tokens.text_secondary
+                },
+            );
+        }
+
         unsafe {
-            if let (Ok(bg_b), Ok(bd_b), Ok(chip_acc_b), Ok(chip_idle_b), Ok(clk_b)) = (
+            if let (Ok(bg_b), Ok(bd_b), Ok(chip_acc_b), Ok(chip_idle_b), Ok(accent_b), Ok(zone_hi_b)) = (
                 p.st.surface.get_or_create_brush(p.tokens.seg_track_bg),
                 p.st.surface.get_or_create_brush(p.tokens.border),
                 p.st.surface.get_or_create_brush(p.tokens.accent_soft),
                 p.st.surface.get_or_create_brush(p.tokens.card),
-                p.st.surface.get_or_create_brush(p.tokens.seg_pill_bg),
+                p.st.surface.get_or_create_brush(p.tokens.accent),
+                p.st.surface
+                    .get_or_create_brush(color_with_alpha(p.tokens.accent, 0.13)),
             ) {
                 let bar_rr = D2D1_ROUNDED_RECT {
                     rect: bar_r,
@@ -1457,193 +1603,227 @@ fn render_topbar(
                 p.st.surface.d2d_ctx.FillRoundedRectangle(&bar_rr, &bg_b);
                 p.st.surface.d2d_ctx.DrawRoundedRectangle(&bar_rr, &bd_b, 0.9, None);
 
-                let clock_centered_visible = p.st.config.topbar.clock_centered
-                    && p.st.topbar_modules.mode_of(TopBarModuleId::Clock)
-                        != ModuleVisibility::Hidden;
-                let cx = (bar_r.left + bar_r.right) * 0.5;
-                let clk_half = 24.0_f32;
-                let clk_r = D2D_RECT_F {
-                    left: cx - clk_half,
-                    top: bar_r.top + 5.0,
-                    right: cx + clk_half,
-                    bottom: bar_r.bottom - 5.0,
-                };
-
-                // Strictly centered clock pill drawn at exact horizontal center
-                if clock_centered_visible {
-                    let clk_rr = D2D1_ROUNDED_RECT {
-                        rect: clk_r,
-                        radiusX: 6.0,
-                        radiusY: 6.0,
-                    };
-                    p.st.surface.d2d_ctx.FillRoundedRectangle(&clk_rr, &clk_b);
-                    p.st.surface.d2d_ctx.DrawRoundedRectangle(&clk_rr, &bd_b, 0.8, None);
-                    p.st.surface.draw_tabular_line(
-                        "12:00",
-                        p.tokens.typography.caption,
-                        FontWeight::SemiBold,
-                        TextAlign::Center,
-                        false,
-                        clk_r,
-                        p.tokens.text,
-                    );
-                }
-
-                // Left modules stop cleanly before the centered clock zone
-                let left_limit = if clock_centered_visible {
-                    clk_r.left - 8.0
-                } else {
-                    bar_r.right - 8.0
-                };
-                let mut lx = bar_r.left + 8.0;
-                for left_id in [TopBarModuleId::Logo, TopBarModuleId::ActiveApp] {
-                    let mode = p.st.topbar_modules.mode_of(left_id);
-                    if mode == ModuleVisibility::Hidden {
-                        continue;
-                    }
-                    let lbl = module_preview_tag(left_id);
-                    let pw = if left_id == TopBarModuleId::Logo { 24.0 } else { 36.0 };
-                    if lx + pw > left_limit {
-                        break;
-                    }
-                    let chip = D2D_RECT_F {
-                        left: lx,
-                        top: bar_r.top + 5.0,
-                        right: lx + pw,
-                        bottom: bar_r.bottom - 5.0,
-                    };
-                    p.st.surface.d2d_ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: chip,
-                            radiusX: 5.5,
-                            radiusY: 5.5,
-                        },
-                        if mode == ModuleVisibility::Show {
-                            &chip_acc_b
-                        } else {
-                            &chip_idle_b
-                        },
-                    );
-                    draw_text_line(
-                        p.st,
-                        lbl,
-                        p.tokens.typography.caption,
-                        FontWeight::Medium,
-                        TextAlign::Center,
-                        false,
-                        chip,
-                        p.tokens.text,
-                    );
-                    lx += pw + 4.0;
-                }
-
-                // Right-side modules stop strictly before the centered clock (no overlap!)
-                let right_limit = if clock_centered_visible {
-                    clk_r.right + 10.0
-                } else {
-                    lx + 10.0
-                };
-                let mut rx = bar_r.right - 8.0;
-                let right_ids: Vec<TopBarModuleId> = p
+                let active_drag = p
                     .st
-                    .topbar_modules
-                    .right_side_ordered()
-                    .into_iter()
-                    .rev()
-                    .filter(|&id| {
-                        !(id == TopBarModuleId::Clock && p.st.config.topbar.clock_centered)
-                            && p.st.topbar_modules.mode_of(id) != ModuleVisibility::Hidden
-                    })
-                    .collect();
+                    .dragging_preview_module
+                    .as_ref()
+                    .filter(|d| d.active);
 
-                for (ri, id) in right_ids.iter().copied().enumerate() {
-                    let mode = p.st.topbar_modules.mode_of(id);
-                    let lbl = module_preview_tag(id);
-                    let pw = match id {
-                        TopBarModuleId::MediaPlayer => 54.0,
-                        TopBarModuleId::Clock | TopBarModuleId::KeepAwake => 40.0,
-                        _ => 29.0,
-                    };
-                    let more_after = ri + 1 < right_ids.len();
-                    let min_left_needed = if more_after {
-                        right_limit + 24.0
-                    } else {
-                        right_limit
-                    };
-                    if rx - pw < min_left_needed {
-                        if rx - 20.0 >= right_limit {
-                            let ell = D2D_RECT_F {
-                                left: rx - 20.0,
-                                top: bar_r.top + 5.0,
-                                right: rx,
-                                bottom: bar_r.bottom - 5.0,
+                // Subtle zone dividers + drop-target zone glow
+                for (zi, (zone, zr)) in preview_zone_rects.iter().enumerate() {
+                    if let Some(drag) = active_drag {
+                        if drag.target_zone == *zone {
+                            let z_fill = D2D_RECT_F {
+                                left: zr.left + 2.0,
+                                top: zr.top + 2.0,
+                                right: zr.right - 2.0,
+                                bottom: zr.bottom - 2.0,
                             };
                             p.st.surface.d2d_ctx.FillRoundedRectangle(
                                 &D2D1_ROUNDED_RECT {
-                                    rect: ell,
-                                    radiusX: 5.5,
-                                    radiusY: 5.5,
+                                    rect: z_fill,
+                                    radiusX: 6.0,
+                                    radiusY: 6.0,
                                 },
-                                &chip_idle_b,
-                            );
-                            draw_text_line(
-                                p.st,
-                                "…",
-                                p.tokens.typography.caption,
-                                FontWeight::SemiBold,
-                                TextAlign::Center,
-                                false,
-                                ell,
-                                p.tokens.text_secondary,
+                                &zone_hi_b,
                             );
                         }
-                        break;
                     }
-                    let chip = D2D_RECT_F {
-                        left: rx - pw,
-                        top: bar_r.top + 5.0,
-                        right: rx,
-                        bottom: bar_r.bottom - 5.0,
-                    };
-                    p.st.surface.d2d_ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: chip,
-                            radiusX: 5.5,
-                            radiusY: 5.5,
-                        },
-                        if mode == ModuleVisibility::Show {
-                            &chip_acc_b
-                        } else {
-                            &chip_idle_b
-                        },
-                    );
-                    if mode == ModuleVisibility::Contextual {
-                        p.st.surface.d2d_ctx.DrawRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: chip,
-                                radiusX: 5.5,
-                                radiusY: 5.5,
-                            },
+                    if zi > 0 {
+                        let div_x = zr.left - z_gap * 0.5;
+                        p.st.surface.d2d_ctx.DrawLine(
+                            D2D_POINT_2F { x: div_x, y: bar_r.top + 6.0 },
+                            D2D_POINT_2F { x: div_x, y: bar_r.bottom - 6.0 },
                             &bd_b,
                             0.9,
                             None,
                         );
                     }
-                    draw_text_line(
-                        p.st,
-                        lbl,
-                        p.tokens.typography.caption,
-                        FontWeight::Medium,
-                        TextAlign::Center,
-                        false,
-                        chip,
-                        if mode == ModuleVisibility::Show {
-                            p.tokens.text
+                }
+
+                // Draw visible/contextual module pills in each of the 3 zones
+                for (zone, zr) in preview_zone_rects.iter().copied() {
+                    let ids: Vec<TopBarModuleId> = p
+                        .st
+                        .topbar_modules
+                        .zone_ordered(zone)
+                        .into_iter()
+                        .filter(|&id| p.st.topbar_modules.mode_of(id) != ModuleVisibility::Hidden)
+                        .collect();
+                    if ids.is_empty() {
+                        continue;
+                    }
+                    let gap = 3.5_f32;
+                    let widths: Vec<f32> = ids.iter().map(|&id| preview_chip_width(id)).collect();
+                    let inner_l = zr.left + 5.0;
+                    let inner_r = zr.right - 5.0;
+                    let avail = (inner_r - inner_l).max(18.0);
+                    let total_natural: f32 =
+                        widths.iter().sum::<f32>() + gap * (ids.len().saturating_sub(1) as f32);
+                    let scale = if total_natural > avail {
+                        (avail / total_natural).clamp(0.58, 1.0)
+                    } else {
+                        1.0
+                    };
+                    let scaled_total: f32 = widths.iter().map(|w| w * scale).sum::<f32>()
+                        + (gap * scale) * (ids.len().saturating_sub(1) as f32);
+                    let mut cx = match zone {
+                        TopBarZone::Left => inner_l,
+                        TopBarZone::Center => inner_l + ((avail - scaled_total) * 0.5).max(0.0),
+                        TopBarZone::Right => (inner_r - scaled_total).max(inner_l),
+                    };
+
+                    for (&id, &nat_w) in ids.iter().zip(widths.iter()) {
+                        let pw = (nat_w * scale).max(16.0);
+                        if cx + pw > inner_r + 1.5 {
+                            break;
+                        }
+                        let chip = D2D_RECT_F {
+                            left: cx,
+                            top: bar_r.top + 6.0,
+                            right: (cx + pw).min(inner_r),
+                            bottom: bar_r.bottom - 6.0,
+                        };
+                        preview_chip_rects.push((id, zone, chip));
+
+                        let mode = p.st.topbar_modules.mode_of(id);
+                        let is_dragged = active_drag.map(|d| d.id == id).unwrap_or(false);
+                        let is_hovered = !is_dragged && p.is_hovered(chip);
+                        let chip_rr = D2D1_ROUNDED_RECT {
+                            rect: chip,
+                            radiusX: 5.5,
+                            radiusY: 5.5,
+                        };
+                        if is_dragged {
+                            if let Ok(ghost_slot_b) = p
+                                .st
+                                .surface
+                                .get_or_create_brush(color_with_alpha(p.tokens.accent, 0.14))
+                            {
+                                p.st.surface.d2d_ctx.FillRoundedRectangle(&chip_rr, &ghost_slot_b);
+                            }
+                            p.st.surface.d2d_ctx.DrawRoundedRectangle(&chip_rr, &accent_b, 1.0, None);
                         } else {
-                            p.tokens.text_secondary
+                            let fill_brush = if is_hovered {
+                                p.st.surface
+                                    .get_or_create_brush(p.tokens.surface_hover)
+                                    .ok()
+                            } else {
+                                None
+                            };
+                            p.st.surface.d2d_ctx.FillRoundedRectangle(
+                                &chip_rr,
+                                fill_brush.as_ref().unwrap_or(if mode == ModuleVisibility::Show {
+                                    &chip_acc_b
+                                } else {
+                                    &chip_idle_b
+                                }),
+                            );
+                            if is_hovered {
+                                p.st.surface.d2d_ctx.DrawRoundedRectangle(&chip_rr, &accent_b, 0.9, None);
+                            } else if mode == ModuleVisibility::Contextual {
+                                p.st.surface.d2d_ctx.DrawRoundedRectangle(&chip_rr, &bd_b, 0.9, None);
+                            }
+                            let lbl = module_preview_tag(id);
+                            if id == TopBarModuleId::Clock {
+                                p.st.surface.draw_tabular_line(
+                                    lbl,
+                                    p.tokens.typography.caption,
+                                    FontWeight::SemiBold,
+                                    TextAlign::Center,
+                                    false,
+                                    chip,
+                                    p.tokens.text,
+                                );
+                            } else {
+                                draw_text_line(
+                                    p.st,
+                                    lbl,
+                                    p.tokens.typography.caption,
+                                    FontWeight::Medium,
+                                    TextAlign::Center,
+                                    false,
+                                    chip,
+                                    if mode == ModuleVisibility::Show {
+                                        p.tokens.text
+                                    } else {
+                                        p.tokens.text_secondary
+                                    },
+                                );
+                            }
+                        }
+                        cx += pw + gap * scale;
+                    }
+                }
+
+                // Active drag insertion indicator + floating lifted ghost chip
+                if let Some(drag) = active_drag {
+                    let ix = drag.insert_x.clamp(bar_r.left + 4.0, bar_r.right - 4.0);
+                    let ins_r = D2D_RECT_F {
+                        left: ix - 1.3,
+                        top: bar_r.top + 4.0,
+                        right: ix + 1.3,
+                        bottom: bar_r.bottom - 4.0,
+                    };
+                    p.st.surface.d2d_ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: ins_r,
+                            radiusX: 1.3,
+                            radiusY: 1.3,
                         },
+                        &accent_b,
                     );
-                    rx -= pw + 4.0;
+
+                    let gw = drag.chip_w.clamp(24.0, 56.0);
+                    let gh = (bar_r.bottom - bar_r.top) - 10.0;
+                    let gl = (drag.cur_x - drag.grab_offset_x).clamp(bar_r.left, bar_r.right - gw);
+                    let gt = (drag.cur_y - gh * 0.5).clamp(bar_r.top - 10.0, bar_r.bottom - gh + 10.0);
+                    let ghost = D2D_RECT_F {
+                        left: gl,
+                        top: gt,
+                        right: gl + gw,
+                        bottom: gt + gh,
+                    };
+                    if let Ok(sh_b) = p.st.surface.get_or_create_brush(D2D1_COLOR_F {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 0.26,
+                    }) {
+                        p.st.surface.d2d_ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F {
+                                    left: ghost.left,
+                                    top: ghost.top + 2.5,
+                                    right: ghost.right,
+                                    bottom: ghost.bottom + 2.5,
+                                },
+                                radiusX: 6.0,
+                                radiusY: 6.0,
+                            },
+                            &sh_b,
+                        );
+                    }
+                    if let Ok(gb) = p.st.surface.get_or_create_brush(p.tokens.seg_pill_bg) {
+                        let g_rr = D2D1_ROUNDED_RECT {
+                            rect: ghost,
+                            radiusX: 6.0,
+                            radiusY: 6.0,
+                        };
+                        p.st.surface.d2d_ctx.FillRoundedRectangle(&g_rr, &gb);
+                        p.st.surface.d2d_ctx.DrawRoundedRectangle(&g_rr, &accent_b, 1.2, None);
+                        draw_specular_rim(&p.st.surface, ghost, 6.0, p.tokens, 0.9);
+                        draw_text_line(
+                            p.st,
+                            module_preview_tag(drag.id),
+                            p.tokens.typography.caption,
+                            FontWeight::SemiBold,
+                            TextAlign::Center,
+                            false,
+                            ghost,
+                            p.tokens.text,
+                        );
+                    }
                 }
             }
         }
@@ -1659,7 +1839,7 @@ fn render_topbar(
     if p.is_visible(hint_r) {
         draw_text_line(
             p.st,
-            p.lang.t("topbar.drag_hint"),
+            p.lang.t("topbar.preview_drag_hint"),
             p.tokens.typography.caption,
             FontWeight::Regular,
             TextAlign::Leading,
@@ -1694,7 +1874,7 @@ fn render_topbar(
             let hovered = p.is_hovered(row);
             mod_grp.draw_row_highlight(p, row, hovered, is_selected || is_dragging, false);
 
-            let (grip_r, title_r, select_r, track_r, up_r, dn_r) = if p.rtl {
+            let (grip_r, title_r, select_r, zone_r, track_r, up_r, dn_r) = if p.rtl {
                 let dn = D2D_RECT_F {
                     left: row.left + 8.0,
                     top: row.top + 6.0,
@@ -1713,6 +1893,12 @@ fn render_topbar(
                     right: row.left + 250.0,
                     bottom: row.bottom - 5.0,
                 };
+                let zn = D2D_RECT_F {
+                    left: row.left + 256.0,
+                    top: row.top + 7.0,
+                    right: row.left + 282.0,
+                    bottom: row.bottom - 7.0,
+                };
                 let grip = D2D_RECT_F {
                     left: row.right - 26.0,
                     top: row.top,
@@ -1720,18 +1906,18 @@ fn render_topbar(
                     bottom: row.bottom,
                 };
                 let ttl = D2D_RECT_F {
-                    left: row.left + 256.0,
+                    left: row.left + 288.0,
                     top: row.top,
                     right: row.right - 28.0,
                     bottom: row.bottom,
                 };
                 let sel = D2D_RECT_F {
-                    left: row.left + 252.0,
+                    left: row.left + 284.0,
                     top: row.top,
                     right: row.right,
                     bottom: row.bottom,
                 };
-                (grip, ttl, sel, tr, up, dn)
+                (grip, ttl, sel, zn, tr, up, dn)
             } else {
                 let grip = D2D_RECT_F {
                     left: row.left + 8.0,
@@ -1742,14 +1928,20 @@ fn render_topbar(
                 let ttl = D2D_RECT_F {
                     left: row.left + 28.0,
                     top: row.top,
-                    right: row.right - 256.0,
+                    right: row.right - 288.0,
                     bottom: row.bottom,
                 };
                 let sel = D2D_RECT_F {
                     left: row.left,
                     top: row.top,
-                    right: row.right - 252.0,
+                    right: row.right - 284.0,
                     bottom: row.bottom,
+                };
+                let zn = D2D_RECT_F {
+                    left: row.right - 282.0,
+                    top: row.top + 7.0,
+                    right: row.right - 256.0,
+                    bottom: row.bottom - 7.0,
                 };
                 let tr = D2D_RECT_F {
                     left: row.right - 250.0,
@@ -1769,8 +1961,54 @@ fn render_topbar(
                     right: row.right - 8.0,
                     bottom: row.bottom - 6.0,
                 };
-                (grip, ttl, sel, tr, up, dn)
+                (grip, ttl, sel, zn, tr, up, dn)
             };
+
+            // Clickable zone badge (L / C / R) to cycle zone directly from the list
+            let z_hov = p.is_hovered(zone_r);
+            let z_bg = if z_hov {
+                p.tokens.accent_soft
+            } else {
+                p.tokens.seg_track_bg
+            };
+            let z_rr = D2D1_ROUNDED_RECT {
+                rect: zone_r,
+                radiusX: 5.5,
+                radiusY: 5.5,
+            };
+            if let Ok(zb) = p.st.surface.get_or_create_brush(z_bg) {
+                unsafe {
+                    p.st.surface.d2d_ctx.FillRoundedRectangle(&z_rr, &zb);
+                }
+            }
+            if let Ok(zbd) = p.st.surface.get_or_create_brush(if z_hov {
+                p.tokens.accent
+            } else {
+                p.tokens.border
+            }) {
+                unsafe {
+                    p.st.surface.d2d_ctx.DrawRoundedRectangle(&z_rr, &zbd, 0.85, None);
+                }
+            }
+            draw_text_line(
+                p.st,
+                entry.zone.short_label(),
+                p.tokens.typography.caption,
+                FontWeight::SemiBold,
+                TextAlign::Center,
+                false,
+                zone_r,
+                if z_hov {
+                    p.tokens.text
+                } else {
+                    p.tokens.text_secondary
+                },
+            );
+            controls.push(HitControl {
+                rect: clip_ctrl_rect(zone_r, p.view_bottom),
+                action: ControlAction::CycleTopBarModuleZone(idx),
+                focusable: false,
+            });
 
             draw_text_line(
                 p.st,

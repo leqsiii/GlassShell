@@ -35,6 +35,6 @@ pub use meta::{
 pub use semver::SemVer;
 pub use spring::{Spring, SpringConfig};
 pub use topbar_modules::{
-    ModuleVisibility, TopBarModuleEntry, TopBarModuleId, TopBarModulesConfig,
+    ModuleVisibility, TopBarModuleEntry, TopBarModuleId, TopBarModulesConfig, TopBarZone,
     TOPBAR_MODULES_SCHEMA_VERSION,
 };

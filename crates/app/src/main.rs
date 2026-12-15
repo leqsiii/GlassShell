@@ -1025,6 +1025,20 @@ fn main() {
                                     &topbar,
                                 );
                             }
+                            SettingsOutcome::EnterTopBarEditMode(updated) => {
+                                let remaining = config.diff(&updated);
+                                apply_shell_config_diff(
+                                    &mut config,
+                                    updated,
+                                    &remaining,
+                                    &mut powertools,
+                                    &dock,
+                                    &topbar,
+                                );
+                                if let Some(ref tb) = topbar {
+                                    tb.enter_edit_mode();
+                                }
+                            }
                             SettingsOutcome::CleanUninstall { .. } => {
                                 push_cmd(ShellCommand::CleanUninstall {
                                     already_confirmed: true,

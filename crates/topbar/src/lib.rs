@@ -1,5 +1,6 @@
 pub mod bar;
 pub mod control_center;
+pub mod edit_tray_logic;
 pub mod flyouts;
 pub mod media_banner;
 pub mod popover_manager;

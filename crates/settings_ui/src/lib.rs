@@ -12,8 +12,8 @@ use crate::draft::{
     SettingsSnapshot, SystemDraft,
 };
 use crate::model::{
-    ControlAction, FocusTarget, HitControl, HoverTarget, SettingsState, SidebarGroup, SliderKind,
-    SliderTrack, UpdateUiStatus,
+    ControlAction, FocusTarget, HitControl, HoverTarget, PreviewModuleDrag, SettingsState,
+    SidebarGroup, SliderKind, SliderTrack, UpdateUiStatus,
 };
 use crate::search::search_settings;
 use crate::tabs::{
@@ -31,7 +31,7 @@ use glass_core::paths;
 use glass_core::updater::{load_update_history, UpdateCheckResult};
 use glass_core::{
     AppConfig, ConfigChangeSet, LogLevel, ModuleVisibility, Spring, SpringConfig, TopBarModuleId,
-    TopBarModulesConfig, UiLang,
+    TopBarModulesConfig, TopBarZone, UiLang,
 };
 use glass_gfx::{
     color_with_alpha, dpi_from_wm_dpichanged, draw_apply_changes_bar_animated, draw_button,
@@ -453,6 +453,7 @@ impl SettingsState {
         self.config.topbar.show_volume = on(TopBarModuleId::Volume);
         self.config.topbar.show_search_button = on(TopBarModuleId::Search);
         self.config.topbar.show_control_center = on(TopBarModuleId::ControlCenter);
+        self.config.topbar.clock_centered = self.topbar_modules.is_clock_centered();
         self.config.media.show_in_topbar = on(TopBarModuleId::MediaPlayer);
         self.on_draft_mutated();
     }
@@ -472,6 +473,11 @@ impl SettingsState {
     }
 
     fn hit_test_hover(&self, x: f32, y: f32) -> HoverTarget {
+        for &(id, _, r) in self.preview_chip_rects.iter().rev() {
+            if x >= r.left && x <= r.right && y >= r.top && y <= r.bottom {
+                return HoverTarget::PreviewChip(id);
+            }
+        }
         hit_test_hover_rects(
             x,
             y,
@@ -1111,6 +1117,8 @@ impl SettingsState {
             self.controls.extend(controls);
             self.sliders.extend(sliders);
             self.module_row_rects = module_row_rects;
+            self.preview_zone_rects = res.preview_zone_rects;
+            self.preview_chip_rects = res.preview_chip_rects;
 
             // Interactive vertical scrollbar thumb
             if self.max_scroll > 1.0 {
@@ -1874,6 +1882,8 @@ impl SettingsState {
             }
             ControlAction::ToggleClockCentered => {
                 self.config.topbar.clock_centered = !self.config.topbar.clock_centered;
+                self.topbar_modules
+                    .sync_clock_centered(self.config.topbar.clock_centered);
                 self.on_draft_mutated();
             }
             ControlAction::ToggleClock24h => {
@@ -1936,6 +1946,13 @@ impl SettingsState {
                     self.sync_legacy_topbar_flags_from_modules();
                 }
             }
+            ControlAction::CycleTopBarModuleZone(idx) => {
+                if let Some(m) = self.topbar_modules.modules.get_mut(idx) {
+                    m.zone = m.zone.next();
+                    self.selected_module_idx = Some(idx);
+                    self.sync_legacy_topbar_flags_from_modules();
+                }
+            }
             ControlAction::MoveTopBarModuleUp(idx) => {
                 if idx > 0 {
                     self.topbar_modules.move_module(idx, idx - 1);
@@ -1955,6 +1972,15 @@ impl SettingsState {
                 self.selected_module_idx = None;
                 self.sync_legacy_topbar_flags_from_modules();
                 self.status_msg = lang.t("topbar.restore_default").into();
+            }
+            ControlAction::EnterTopBarEditMode => {
+                let _ = self.topbar_modules.save_atomic();
+                self.config.topbar.clock_centered = self.topbar_modules.is_clock_centered();
+                let _ = self.config.save();
+                let (cfg, diff) = self.sync_committed_from_current();
+                live_notify = Some((cfg, diff));
+                self.enter_topbar_edit_requested = true;
+                self.closed = true;
             }
             // Appearance
             ControlAction::SetThemeMode(mode) => {
@@ -2533,6 +2559,34 @@ fn handle_settings_lbuttonup_safe(x: i32, y: i32) {
                     st.render();
                     return;
                 }
+                if let Some(drag) = st.dragging_preview_module.take() {
+                    if drag.active {
+                        st.topbar_modules.move_module_before_or_end(
+                            drag.id.as_str(),
+                            drag.target_zone,
+                            drag.insert_before.map(|m| m.as_str()),
+                        );
+                        if let Some(idx) = st
+                            .topbar_modules
+                            .modules
+                            .iter()
+                            .position(|m| m.id == drag.id.as_str())
+                        {
+                            self_select_module(st, idx);
+                        } else {
+                            st.sync_legacy_topbar_flags_from_modules();
+                        }
+                    } else if let Some(idx) = st
+                        .topbar_modules
+                        .modules
+                        .iter()
+                        .position(|m| m.id == drag.id.as_str())
+                    {
+                        st.selected_module_idx = Some(idx);
+                    }
+                    st.render();
+                    return;
+                }
                 if let Some((from_idx, cur_y)) = st.dragging_module.take() {
                     if !st.module_row_rects.is_empty() && from_idx < st.topbar_modules.modules.len()
                     {
@@ -2605,6 +2659,19 @@ unsafe fn settings_wnd_proc_inner(
                         let xd = x as f32 * 96.0 / st.dpi;
                         let yd = y as f32 * 96.0 / st.dpi;
                         let rtl = detect_os_lang(&st.config.general.language).is_rtl();
+                        let preview_hit = if st.tab == SettingsTab::TopBar
+                            && st.search_query.trim().is_empty()
+                        {
+                            st.preview_chip_rects
+                                .iter()
+                                .rev()
+                                .find(|(_, _, r)| {
+                                    xd >= r.left && xd <= r.right && yd >= r.top && yd <= r.bottom
+                                })
+                                .copied()
+                        } else {
+                            None
+                        };
                         let drag_mod = if st.tab == SettingsTab::TopBar
                             && st.search_query.trim().is_empty()
                         {
@@ -2612,9 +2679,9 @@ unsafe fn settings_wnd_proc_inner(
                                 .iter()
                                 .find(|(_, r)| {
                                     let x_ok = if rtl {
-                                        xd > r.left + 250.0 && xd <= r.right
+                                        xd > r.left + 284.0 && xd <= r.right
                                     } else {
-                                        xd >= r.left && xd < r.right - 250.0
+                                        xd >= r.left && xd < r.right - 284.0
                                     };
                                     x_ok && yd >= r.top && yd <= r.bottom
                                 })
@@ -2635,7 +2702,23 @@ unsafe fn settings_wnd_proc_inner(
                             }
                         }
 
-                        if let Some(sl) = st.sliders.iter().find(|s| {
+                        if let Some((mod_id, zone, chip_r)) = preview_hit {
+                            st.dragging_preview_module = Some(PreviewModuleDrag {
+                                id: mod_id,
+                                start_x: xd,
+                                start_y: yd,
+                                cur_x: xd,
+                                cur_y: yd,
+                                grab_offset_x: (xd - chip_r.left).clamp(6.0, (chip_r.right - chip_r.left).max(16.0)),
+                                chip_w: (chip_r.right - chip_r.left).max(24.0),
+                                active: false,
+                                target_zone: zone,
+                                insert_before: None,
+                                insert_x: chip_r.left,
+                            });
+                            capture_pointer = true;
+                            st.render();
+                        } else if let Some(sl) = st.sliders.iter().find(|s| {
                             xd >= s.hit_rect.left
                                 && xd <= s.hit_rect.right
                                 && yd >= s.hit_rect.top
@@ -2706,6 +2789,32 @@ unsafe fn settings_wnd_proc_inner(
                             }
                         } else if let Some((kind, left, right)) = st.dragging_slider {
                             st.update_slider_from_x(kind, left, right, xd, rtl);
+                        } else if st.dragging_preview_module.is_some() {
+                            st.hover_pos = Some((xd, yd));
+                            let mut should_render = false;
+                            let zones = st.preview_zone_rects;
+                            let chips = st.preview_chip_rects.clone();
+                            if let Some(ref mut drag) = st.dragging_preview_module {
+                                drag.cur_x = xd;
+                                drag.cur_y = yd;
+                                if !drag.active {
+                                    let dist = (xd - drag.start_x).hypot(yd - drag.start_y);
+                                    if dist >= 4.0 {
+                                        drag.active = true;
+                                    }
+                                }
+                                if drag.active {
+                                    let (tz, before_id, ix) =
+                                        resolve_preview_drop(xd, &zones, &chips, drag.id);
+                                    drag.target_zone = tz;
+                                    drag.insert_before = before_id;
+                                    drag.insert_x = ix;
+                                    should_render = true;
+                                }
+                            }
+                            if should_render {
+                                st.render();
+                            }
                         } else if let Some((from_idx, prev_yd)) = st.dragging_module {
                             st.hover_pos = Some((xd, yd));
                             if (yd - prev_yd).abs() >= 1.0 {
@@ -2755,7 +2864,9 @@ unsafe fn settings_wnd_proc_inner(
                         if let Some((kind, _, _)) = st.dragging_slider.take() {
                             commit_slider_side_effects(st, kind);
                         }
-                        if st.dragging_module.take().is_some() {
+                        if st.dragging_preview_module.take().is_some()
+                            || st.dragging_module.take().is_some()
+                        {
                             st.render();
                         }
                     }
@@ -3526,7 +3637,15 @@ where
             selected_module_idx: None,
             dragging_module: None,
             module_row_rects: Vec::new(),
+            preview_zone_rects: [
+                (TopBarZone::Left, D2D_RECT_F::default()),
+                (TopBarZone::Center, D2D_RECT_F::default()),
+                (TopBarZone::Right, D2D_RECT_F::default()),
+            ],
+            preview_chip_rects: Vec::new(),
+            dragging_preview_module: None,
             status_msg: String::new(),
+            enter_topbar_edit_requested: false,
             uninstall_requested: false,
             staged_install: None,
             closed: false,
@@ -3609,6 +3728,8 @@ where
                     SettingsOutcome::InstallStagedUpdate(staged)
                 } else if st.uninstall_requested {
                     SettingsOutcome::CleanUninstall { delete_exe: false }
+                } else if st.enter_topbar_edit_requested {
+                    SettingsOutcome::EnterTopBarEditMode(st.draft_mgr.committed.config)
                 } else {
                     SettingsOutcome::Closed(st.draft_mgr.committed.config)
                 }
@@ -3807,7 +3928,15 @@ mod tests {
             selected_module_idx: None,
             dragging_module: None,
             module_row_rects: Vec::new(),
+            preview_zone_rects: [
+                (TopBarZone::Left, D2D_RECT_F::default()),
+                (TopBarZone::Center, D2D_RECT_F::default()),
+                (TopBarZone::Right, D2D_RECT_F::default()),
+            ],
+            preview_chip_rects: Vec::new(),
+            dragging_preview_module: None,
             status_msg: String::new(),
+            enter_topbar_edit_requested: false,
             uninstall_requested: false,
             staged_install: None,
             closed: false,
@@ -4003,6 +4132,94 @@ mod tests {
             HoverTarget::ModuleRow(0)
         );
     }
+
+    #[test]
+    fn preview_drop_resolves_cross_zone_and_slot_order() {
+        let zones = [
+            (TopBarZone::Left, D2D_RECT_F { left: 0.0, top: 0.0, right: 160.0, bottom: 36.0 }),
+            (TopBarZone::Center, D2D_RECT_F { left: 166.0, top: 0.0, right: 300.0, bottom: 36.0 }),
+            (TopBarZone::Right, D2D_RECT_F { left: 306.0, top: 0.0, right: 560.0, bottom: 36.0 }),
+        ];
+        let chips = vec![
+            (TopBarModuleId::Logo, TopBarZone::Left, D2D_RECT_F { left: 8.0, top: 6.0, right: 32.0, bottom: 30.0 }),
+            (TopBarModuleId::Clock, TopBarZone::Center, D2D_RECT_F { left: 210.0, top: 6.0, right: 252.0, bottom: 30.0 }),
+            (TopBarModuleId::Wifi, TopBarZone::Right, D2D_RECT_F { left: 420.0, top: 6.0, right: 448.0, bottom: 30.0 }),
+            (TopBarModuleId::Volume, TopBarZone::Right, D2D_RECT_F { left: 454.0, top: 6.0, right: 482.0, bottom: 30.0 }),
+        ];
+
+        // Drop Clock before Wifi in Right zone
+        let (tz, before, _ix) = resolve_preview_drop(425.0, &zones, &chips, TopBarModuleId::Clock);
+        assert_eq!(tz, TopBarZone::Right);
+        assert_eq!(before, Some(TopBarModuleId::Wifi));
+
+        // Drop Wifi into Center zone after Clock
+        let (tz2, before2, _ix2) = resolve_preview_drop(270.0, &zones, &chips, TopBarModuleId::Wifi);
+        assert_eq!(tz2, TopBarZone::Center);
+        assert_eq!(before2, None);
+
+        // Drop Volume before Logo in Left zone
+        let (tz3, before3, _ix3) = resolve_preview_drop(10.0, &zones, &chips, TopBarModuleId::Volume);
+        assert_eq!(tz3, TopBarZone::Left);
+        assert_eq!(before3, Some(TopBarModuleId::Logo));
+    }
+}
+
+pub(crate) fn resolve_preview_drop(
+    x_dip: f32,
+    zones: &[(TopBarZone, D2D_RECT_F); 3],
+    chips: &[(TopBarModuleId, TopBarZone, D2D_RECT_F)],
+    dragged_id: TopBarModuleId,
+) -> (TopBarZone, Option<TopBarModuleId>, f32) {
+    let mut best_zone = zones[0].0;
+    let mut best_rect = zones[0].1;
+    let mut best_dist = f32::INFINITY;
+    for &(z, r) in zones {
+        if x_dip >= r.left && x_dip <= r.right {
+            best_zone = z;
+            best_rect = r;
+            break;
+        }
+        let d = if x_dip < r.left {
+            r.left - x_dip
+        } else {
+            x_dip - r.right
+        };
+        if d < best_dist {
+            best_dist = d;
+            best_zone = z;
+            best_rect = r;
+        }
+    }
+
+    let mut zone_chips: Vec<(TopBarModuleId, D2D_RECT_F)> = chips
+        .iter()
+        .copied()
+        .filter(|&(id, z, _)| z == best_zone && id != dragged_id)
+        .map(|(id, _, r)| (id, r))
+        .collect();
+    zone_chips.sort_by(|a, b| {
+        a.1.left
+            .partial_cmp(&b.1.left)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    if zone_chips.is_empty() {
+        let ix = match best_zone {
+            TopBarZone::Left => best_rect.left + 6.0,
+            TopBarZone::Center => (best_rect.left + best_rect.right) * 0.5,
+            TopBarZone::Right => best_rect.right - 6.0,
+        };
+        return (best_zone, None, ix);
+    }
+
+    for &(id, r) in &zone_chips {
+        let mid = (r.left + r.right) * 0.5;
+        if x_dip < mid {
+            return (best_zone, Some(id), (r.left - 2.0).max(best_rect.left + 3.0));
+        }
+    }
+    let last_r = zone_chips.last().map(|(_, r)| *r).unwrap_or(best_rect);
+    (best_zone, None, (last_r.right + 2.0).min(best_rect.right - 3.0))
 }
 
 pub(crate) fn hit_test_hover_rects(

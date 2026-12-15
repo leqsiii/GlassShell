@@ -3,7 +3,8 @@ use glass_core::footprint::InstallationManifest;
 use glass_core::updater::{ReleaseInfo, UpdateCheckResult, UpdateHistoryEntry};
 use glass_core::{
     AppConfig, DockMonitorMode, LogLevel, ModuleVisibility, PerformanceProfile, Spring, ThemeMode,
-    TopBarModulesConfig, TopBarMonitorMode, UiDensity, UiLang, UpdateChannel,
+    TopBarModuleId, TopBarModulesConfig, TopBarMonitorMode, TopBarZone, UiDensity, UiLang,
+    UpdateChannel,
 };
 use glass_gfx::{FontWeight, GfxSurface, GlassBackdropWindow, MotionTokens, TextAlign};
 use glass_win_shell::{BatteryDetails, HardwareProfile, PowerMode, StagedUpdate};
@@ -138,6 +139,7 @@ impl SettingsTab {
 #[derive(Debug, Clone)]
 pub enum SettingsOutcome {
     Closed(AppConfig),
+    EnterTopBarEditMode(AppConfig),
     CleanUninstall { delete_exe: bool },
     InstallStagedUpdate(StagedUpdate),
 }
@@ -384,10 +386,12 @@ pub enum ControlAction {
     ToggleKbLayout,
     ToggleShowBattery,
     SetTopBarModuleMode(usize, ModuleVisibility),
+    CycleTopBarModuleZone(usize),
     MoveTopBarModuleUp(usize),
     MoveTopBarModuleDown(usize),
     SelectTopBarModule(usize),
     ResetTopBarModulesDefault,
+    EnterTopBarEditMode,
     // Appearance
     SetThemeMode(ThemeMode),
     SetAccentColor([f32; 4]),
@@ -492,6 +496,22 @@ pub enum HoverTarget {
     Slider(usize),
     Scrollbar,
     ModuleRow(usize),
+    PreviewChip(TopBarModuleId),
+}
+
+#[derive(Debug, Clone)]
+pub struct PreviewModuleDrag {
+    pub id: TopBarModuleId,
+    pub start_x: f32,
+    pub start_y: f32,
+    pub cur_x: f32,
+    pub cur_y: f32,
+    pub grab_offset_x: f32,
+    pub chip_w: f32,
+    pub active: bool,
+    pub target_zone: TopBarZone,
+    pub insert_before: Option<TopBarModuleId>,
+    pub insert_x: f32,
 }
 
 pub struct SettingsState {
@@ -546,7 +566,11 @@ pub struct SettingsState {
     pub selected_module_idx: Option<usize>,
     pub dragging_module: Option<(usize, f32)>,
     pub module_row_rects: Vec<(usize, D2D_RECT_F)>,
+    pub preview_zone_rects: [(TopBarZone, D2D_RECT_F); 3],
+    pub preview_chip_rects: Vec<(TopBarModuleId, TopBarZone, D2D_RECT_F)>,
+    pub dragging_preview_module: Option<PreviewModuleDrag>,
     pub status_msg: String,
+    pub enter_topbar_edit_requested: bool,
     pub uninstall_requested: bool,
     pub staged_install: Option<StagedUpdate>,
     pub closed: bool,

@@ -2,8 +2,8 @@ use glass_core::backup::{BackupCategory, LocalBackupEntry};
 use glass_core::footprint::InstallationManifest;
 use glass_core::updater::{ReleaseInfo, UpdateCheckResult, UpdateHistoryEntry};
 use glass_core::{
-    AppConfig, LogLevel, ModuleVisibility, PerformanceProfile, ThemeMode, TopBarModulesConfig,
-    UiDensity, UiLang, UpdateChannel,
+    AppConfig, DockMonitorMode, LogLevel, ModuleVisibility, PerformanceProfile, ThemeMode,
+    TopBarModulesConfig, TopBarMonitorMode, UiDensity, UiLang, UpdateChannel,
 };
 use glass_gfx::{FontWeight, GfxSurface, GlassBackdropWindow, TextAlign};
 use glass_win_shell::{BatteryDetails, HardwareProfile, PowerMode, StagedUpdate};
@@ -338,6 +338,9 @@ pub enum ControlAction {
     ToggleLangDropdown,
     ToggleAutostart,
     ToggleWatchdog,
+    // Monitor targets
+    SetDockMonitor(DockMonitorMode, usize),
+    SetTopBarMonitor(TopBarMonitorMode, usize),
     ToggleSpotlight,
     ToggleLaunchpad,
     ToggleConfirmDestructive,

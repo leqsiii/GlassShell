@@ -1,7 +1,8 @@
 use glass_core::{ThemeConfig, UiLang};
 use glass_gfx::{
-    draw_vec_desktop, draw_vec_laptop, force_foreground_window, ActiveModalGuard, DesignTokens,
-    FontWeight, GfxSurface, GlassBackdropWindow, TextAlign,
+    clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, draw_vec_desktop, draw_vec_laptop,
+    force_foreground_window, monitor_from_cursor, ActiveModalGuard, DesignTokens, FontWeight,
+    GfxSurface, GlassBackdropWindow, PopupAlignX, PopupAlignY, TextAlign,
 };
 use glass_win_shell::{copy_text_to_clipboard, get_system_specs, SystemSpecs, WinXAction};
 use std::cell::RefCell;
@@ -16,14 +17,15 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{IDWriteTextFormat, DWRITE_TEXT_METRICS};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, VK_ESCAPE};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetSystemMetrics, GetWindowRect, LoadCursorW, LoadIconW, PostQuitMessage, RegisterClassExW,
-    SendMessageW,
-    SetWindowPos, ShowWindow, TranslateMessage, HMENU, HTCAPTION, HWND_TOPMOST, IDC_ARROW, MSG,
-    SM_CXSCREEN, SM_CYSCREEN, SWP_SHOWWINDOW, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_KEYDOWN,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetWindowRect,
+    LoadCursorW, LoadIconW, PostQuitMessage, RegisterClassExW, SendMessageW, SetWindowPos,
+    ShowWindow, TranslateMessage, HMENU, HTCAPTION, HWND_TOPMOST, IDC_ARROW, MSG, SWP_NOACTIVATE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN,
     WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WM_WINDOWPOSCHANGED, WNDCLASSEXW,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -55,8 +57,10 @@ struct AboutState {
     card_rect: D2D_RECT_F,
     tokens: DesignTokens,
     lang: UiLang,
+    dpi: f32,
     w: f32,
     h: f32,
+    tracking_mouse: bool,
     close_center: (f32, f32),
     copy_rect: D2D_RECT_F,
     btn_rect: D2D_RECT_F,
@@ -111,13 +115,8 @@ fn build_about_rows(specs: &SystemSpecs, lang: UiLang) -> Vec<AboutRow> {
     ];
 
     if !specs.display.trim().is_empty() {
-        let disp_lbl = match lang {
-            UiLang::Ru => "Дисплей",
-            UiLang::Uk => "Дисплей",
-            _ => "Display",
-        };
         rows.push(AboutRow {
-            label: disp_lbl,
+            label: lang.t("about.display"),
             lines: vec![(specs.display.clone(), false)],
         });
     }
@@ -252,18 +251,27 @@ impl AboutState {
         let btn_gap = 10.0_f32;
         let pair_w = btn_w * 2.0 + btn_gap;
         let pair_left = (self.w - pair_w) * 0.5;
-        self.copy_rect = D2D_RECT_F {
+        let left_btn = D2D_RECT_F {
             left: pair_left,
             top: btn_top,
             right: pair_left + btn_w,
             bottom: btn_top + btn_h,
         };
-        self.btn_rect = D2D_RECT_F {
+        let right_btn = D2D_RECT_F {
             left: pair_left + btn_w + btn_gap,
             top: btn_top,
             right: pair_left + pair_w,
             bottom: btn_top + btn_h,
         };
+        if rtl {
+            self.close_center = (self.w - 19.0, 19.0);
+            self.btn_rect = left_btn;
+            self.copy_rect = right_btn;
+        } else {
+            self.close_center = (19.0, 19.0);
+            self.copy_rect = left_btn;
+            self.btn_rect = right_btn;
+        }
         self.h = (btn_top + btn_h + 38.0).ceil();
     }
 
@@ -445,10 +453,15 @@ impl AboutState {
                 ctx.FillRoundedRectangle(&spec_rr, &card_b);
                 ctx.DrawRoundedRectangle(&spec_rr, &border_b, 0.8, None);
 
-                let lbl_left = self.card_rect.left + 14.0;
-                let lbl_right = lbl_left + 98.0;
-                let val_left = lbl_right + 10.0;
-                let val_right = self.card_rect.right - 14.0;
+                let (lbl_left, lbl_right, val_left, val_right) = if rtl {
+                    let lr = self.card_rect.right - 14.0;
+                    let ll = lr - 98.0;
+                    (ll, lr, self.card_rect.left + 14.0, ll - 10.0)
+                } else {
+                    let ll = self.card_rect.left + 14.0;
+                    let lr = ll + 98.0;
+                    (ll, lr, lr + 10.0, self.card_rect.right - 14.0)
+                };
                 let val_base: windows::Win32::Graphics::Direct2D::ID2D1Brush = val_b.clone().into();
                 let muted_base: windows::Win32::Graphics::Direct2D::ID2D1Brush =
                     muted_b.clone().into();
@@ -520,17 +533,9 @@ impl AboutState {
                     .map(|t| t.elapsed().as_secs_f32() < 2.0)
                     .unwrap_or(false);
                 let copy_txt = if copied_recent {
-                    match self.lang {
-                        UiLang::Ru => "Скопировано ✓",
-                        UiLang::Uk => "Скопійовано ✓",
-                        _ => "Copied ✓",
-                    }
+                    self.lang.t("about.copied")
                 } else {
-                    match self.lang {
-                        UiLang::Ru => "Копировать",
-                        UiLang::Uk => "Копіювати",
-                        _ => "Copy Specs",
-                    }
+                    self.lang.t("about.copy_specs")
                 };
                 let copy_w: Vec<u16> = copy_txt.encode_utf16().collect();
                 ctx.DrawText(
@@ -615,9 +620,18 @@ unsafe fn about_wnd_proc_inner(
             ABOUT_ST.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
-                        let dpi = (GetDpiForWindow(hwnd) as f32).max(96.0);
-                        let x = ((lparam.0 & 0xFFFF) as i16) as f32 * 96.0 / dpi;
-                        let y = (((lparam.0 >> 16) & 0xFFFF) as i16) as f32 * 96.0 / dpi;
+                        if !st.tracking_mouse {
+                            let mut tme = TRACKMOUSEEVENT {
+                                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: hwnd,
+                                dwHoverTime: 0,
+                            };
+                            let _ = TrackMouseEvent(&mut tme);
+                            st.tracking_mouse = true;
+                        }
+                        let x = ((lparam.0 & 0xFFFF) as i16) as f32 * 96.0 / st.dpi;
+                        let y = (((lparam.0 >> 16) & 0xFFFF) as i16) as f32 * 96.0 / st.dpi;
                         let next_close =
                             dist_sq(x, y, st.close_center.0, st.close_center.1) <= 10.0 * 10.0;
                         let next_copy = rect_hit(st.copy_rect, x, y);
@@ -636,14 +650,69 @@ unsafe fn about_wnd_proc_inner(
             });
             LRESULT(0)
         }
+        WM_MOUSELEAVE => {
+            ABOUT_ST.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        st.tracking_mouse = false;
+                        if st.hover_close || st.hover_copy || st.hover_btn {
+                            st.hover_close = false;
+                            st.hover_copy = false;
+                            st.hover_btn = false;
+                            st.render();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            if let Some((new_dpi, r)) = dpi_from_wm_dpichanged(wparam, lparam) {
+                ABOUT_ST.with(|cell| {
+                    if let Ok(mut guard) = cell.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            st.dpi = new_dpi;
+                            let w_px = (st.w * new_dpi / 96.0).round().max(1.0) as i32;
+                            let h_px = (st.h * new_dpi / 96.0).round().max(1.0) as i32;
+                            let rad_px = (st.tokens.radius_window * new_dpi / 96.0).round() as i32;
+                            if let Some(ref bd) = st.backdrop {
+                                bd.sync_pair_rounded(
+                                    hwnd,
+                                    HWND_TOPMOST,
+                                    r.left,
+                                    r.top,
+                                    w_px,
+                                    h_px,
+                                    rad_px,
+                                    SWP_NOZORDER | SWP_NOACTIVATE,
+                                    st.tokens.effects.blur_enabled,
+                                );
+                            } else {
+                                let _ = SetWindowPos(
+                                    hwnd,
+                                    HWND::default(),
+                                    r.left,
+                                    r.top,
+                                    w_px,
+                                    h_px,
+                                    SWP_NOZORDER | SWP_NOACTIVATE,
+                                );
+                            }
+                            let _ = st.surface.resize(w_px as u32, h_px as u32, new_dpi);
+                            st.render();
+                        }
+                    }
+                });
+            }
+            LRESULT(0)
+        }
         WM_LBUTTONDOWN => {
             let mut action = 0u8; // 1 = close, 2 = more info, 3 = drag window, 4 = copy
             ABOUT_ST.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
-                        let dpi = (GetDpiForWindow(hwnd) as f32).max(96.0);
-                        let x = ((lparam.0 & 0xFFFF) as i16) as f32 * 96.0 / dpi;
-                        let y = (((lparam.0 >> 16) & 0xFFFF) as i16) as f32 * 96.0 / dpi;
+                        let x = ((lparam.0 & 0xFFFF) as i16) as f32 * 96.0 / st.dpi;
+                        let y = (((lparam.0 >> 16) & 0xFFFF) as i16) as f32 * 96.0 / st.dpi;
                         if dist_sq(x, y, st.close_center.0, st.close_center.1) <= 10.5 * 10.5 {
                             st.closed = true;
                             action = 1;
@@ -799,9 +868,10 @@ pub fn show_about_window_themed(theme: &ThemeConfig, lang: UiLang) {
         };
 
         ABOUT_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
-        let backdrop = GlassBackdropWindow::new(dark_mode);
+        let backdrop = GlassBackdropWindow::new_with_blur(dark_mode, tokens.effects.blur_enabled);
 
-        let dpi = (GetDpiForWindow(hwnd) as f32).max(96.0);
+        let mon = monitor_from_cursor();
+        let dpi = mon.dpi;
         let w_px = (w_dip * dpi / 96.0).round() as i32;
 
         let Ok(surface) = GfxSurface::new(hwnd, w_px.max(1) as u32, 520, dpi) else {
@@ -818,8 +888,10 @@ pub fn show_about_window_themed(theme: &ThemeConfig, lang: UiLang) {
             card_rect: D2D_RECT_F::default(),
             tokens,
             lang,
+            dpi,
             w: w_dip,
             h: 520.0,
+            tracking_mouse: false,
             close_center: (19.0, 19.0),
             copy_rect: D2D_RECT_F::default(),
             btn_rect: D2D_RECT_F::default(),
@@ -834,15 +906,33 @@ pub fn show_about_window_themed(theme: &ThemeConfig, lang: UiLang) {
         let h_px = (st.h * dpi / 96.0).round() as i32;
         let _ = st.surface.resize(w_px as u32, h_px.max(1) as u32, dpi);
 
-        let sw = GetSystemMetrics(SM_CXSCREEN);
-        let sh = GetSystemMetrics(SM_CYSCREEN);
-        let x_px = (sw - w_px) / 2;
-        let y_px = ((sh - h_px) as f32 * 0.42).round() as i32;
+        let margin_px = (12.0 * dpi / 96.0).round() as i32;
+        let (x_px, y_px, w_px, h_px) = clamp_popup_rect_in_work_area(
+            0,
+            0,
+            w_px,
+            h_px,
+            mon.work_rect,
+            margin_px,
+            PopupAlignX::CenterInWorkArea,
+            PopupAlignY::UpperFraction(0.42),
+        );
 
-        let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
+        let rad_px = (st.tokens.radius_window * dpi / 96.0).round() as i32;
         if let Some(ref bd) = st.backdrop {
-            let rad_px = (tokens.radius_window * dpi / 96.0).round() as i32;
-            bd.sync_rounded(hwnd, x_px, y_px, w_px, h_px, rad_px);
+            bd.sync_pair_rounded(
+                hwnd,
+                HWND_TOPMOST,
+                x_px,
+                y_px,
+                w_px,
+                h_px,
+                rad_px,
+                SWP_SHOWWINDOW,
+                st.tokens.effects.blur_enabled,
+            );
+        } else {
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
         }
         st.render();
         ABOUT_ST.with(|c| *c.borrow_mut() = Some(st));

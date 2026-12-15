@@ -1,8 +1,9 @@
 use glass_core::{Spring, ThemeConfig, UiLang, WeatherConfig};
 use glass_gfx::{
-    color_with_alpha, draw_vec_moon, draw_vec_refresh, draw_vec_search, draw_vec_spinner_ring,
-    draw_vec_sun, force_foreground_window, ActiveModalGuard, DesignTokens, FontWeight, GfxSurface,
-    GlassBackdropWindow, TextAlign,
+    clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged, draw_vec_moon,
+    draw_vec_refresh, draw_vec_search, draw_vec_spinner_ring, draw_vec_sun,
+    force_foreground_window, monitor_from_point, ActiveModalGuard, DesignTokens, FontWeight,
+    GfxSurface, GlassBackdropWindow, PopupAlignX, PopupAlignY, TextAlign,
 };
 use glass_win_shell::{
     fetch_weather_forecast, get_cached_weather, search_weather_locations, store_cached_weather,
@@ -13,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 use windows::core::w;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
@@ -21,14 +22,16 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_BACK, VK_ESCAPE, VK_RETURN};
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_ESCAPE, VK_RETURN,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetSystemMetrics, IsWindow,
-    LoadCursorW, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, SetWindowPos,
-    SetWindowTextW, ShowWindow, TranslateMessage, WaitMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG,
-    PM_REMOVE, SM_CXSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOW, WA_INACTIVE, WM_ACTIVATE,
-    WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, IsWindow, LoadCursorW,
+    PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, SetWindowPos, SetWindowTextW,
+    ShowWindow, TranslateMessage, WaitMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG, PM_REMOVE,
+    SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP,
+    WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT,
     WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -210,12 +213,16 @@ struct WeatherFlyoutState {
     tokens: DesignTokens,
     lang: UiLang,
     dpi: f32,
+    monitor_work_rect: RECT,
+    anchor_x_px: i32,
+    anchor_y_px: i32,
     w_dip: f32,
     h_dip: f32,
     x_px: i32,
     y_px: i32,
     w_px: i32,
     h_px: i32,
+    tracking_mouse: bool,
     cfg: WeatherConfig,
     cfg_dirty: bool,
     snap: Option<WeatherSnapshot>,
@@ -247,11 +254,7 @@ fn rect_hit(r: D2D_RECT_F, x: f32, y: f32) -> bool {
 
 fn short_day_label(iso_date: &str, idx: usize, lang: UiLang) -> String {
     if idx == 0 {
-        return match lang {
-            UiLang::Ru => "Сегодня".into(),
-            UiLang::Uk => "Сьогодні".into(),
-            _ => "Today".into(),
-        };
+        return lang.t("weather.today").to_string();
     }
     if let (Some(day), Some(month)) = (iso_date.get(8..10), iso_date.get(5..7)) {
         // Format DD.MM compactly
@@ -283,23 +286,48 @@ impl WeatherFlyoutState {
             return;
         }
         self.h_dip = next_h;
-        self.h_px = (self.h_dip * self.dpi / 96.0).round() as i32;
+        let desired_h_px = (self.h_dip * self.dpi / 96.0).round() as i32;
+        let margin_px = (8.0 * self.dpi / 96.0).round() as i32;
+        let (nx, ny, nw, nh) = clamp_popup_rect_in_work_area(
+            self.anchor_x_px,
+            self.anchor_y_px,
+            self.w_px,
+            desired_h_px,
+            self.monitor_work_rect,
+            margin_px,
+            PopupAlignX::CenterOnAnchor,
+            PopupAlignY::BelowAnchor,
+        );
+        self.x_px = nx;
+        self.y_px = ny;
+        self.w_px = nw;
+        self.h_px = nh;
         let _ = self.surface.resize(self.w_px.max(1) as u32, self.h_px.max(1) as u32, self.dpi);
-        unsafe {
-            let _ = SetWindowPos(
+        let rad_px = (self.tokens.radius_window * self.dpi / 96.0).round() as i32;
+        if let Some(ref bd) = self.backdrop {
+            bd.sync_pair_rounded(
                 self.hwnd,
                 HWND_TOPMOST,
                 self.x_px,
                 self.y_px,
                 self.w_px,
                 self.h_px,
+                rad_px,
                 SWP_NOACTIVATE,
+                true,
             );
-        }
-        if let Some(ref bd) = self.backdrop {
-            let rad_px = (self.tokens.radius_window * self.dpi / 96.0).round() as i32;
-            bd.sync_rounded(self.hwnd, self.x_px, self.y_px, self.w_px, self.h_px, rad_px);
-            bd.move_behind(self.hwnd, self.x_px, self.y_px, self.w_px, self.h_px);
+        } else {
+            unsafe {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    self.x_px,
+                    self.y_px,
+                    self.w_px,
+                    self.h_px,
+                    SWP_NOACTIVATE,
+                );
+            }
         }
     }
 
@@ -358,14 +386,7 @@ impl WeatherFlyoutState {
     fn spawn_search(&mut self) {
         let q = self.query.trim().to_string();
         if q.chars().count() < 2 {
-            self.error_msg = Some(
-                match self.lang {
-                    UiLang::Ru => "Введите минимум 2 символа",
-                    UiLang::Uk => "Введіть мінімум 2 символи",
-                    _ => "Type at least 2 letters",
-                }
-                .into(),
-            );
+            self.error_msg = Some(self.lang.t("weather.min_chars").to_string());
             self.render();
             return;
         }
@@ -390,16 +411,32 @@ impl WeatherFlyoutState {
     }
 
     fn unit_btn_rect(&self) -> D2D_RECT_F {
-        D2D_RECT_F { left: self.w_dip - 106.0, top: 12.0, right: self.w_dip - 72.0, bottom: 36.0 }
+        if self.lang.is_rtl() {
+            D2D_RECT_F { left: 72.0, top: 12.0, right: 106.0, bottom: 36.0 }
+        } else {
+            D2D_RECT_F { left: self.w_dip - 106.0, top: 12.0, right: self.w_dip - 72.0, bottom: 36.0 }
+        }
     }
     fn refresh_btn_rect(&self) -> D2D_RECT_F {
-        D2D_RECT_F { left: self.w_dip - 68.0, top: 12.0, right: self.w_dip - 42.0, bottom: 36.0 }
+        if self.lang.is_rtl() {
+            D2D_RECT_F { left: 42.0, top: 12.0, right: 68.0, bottom: 36.0 }
+        } else {
+            D2D_RECT_F { left: self.w_dip - 68.0, top: 12.0, right: self.w_dip - 42.0, bottom: 36.0 }
+        }
     }
     fn search_toggle_rect(&self) -> D2D_RECT_F {
-        D2D_RECT_F { left: self.w_dip - 38.0, top: 12.0, right: self.w_dip - 12.0, bottom: 36.0 }
+        if self.lang.is_rtl() {
+            D2D_RECT_F { left: 12.0, top: 12.0, right: 38.0, bottom: 36.0 }
+        } else {
+            D2D_RECT_F { left: self.w_dip - 38.0, top: 12.0, right: self.w_dip - 12.0, bottom: 36.0 }
+        }
     }
     fn search_go_rect(&self) -> D2D_RECT_F {
-        D2D_RECT_F { left: self.w_dip - 78.0, top: 52.0, right: self.w_dip - 14.0, bottom: 84.0 }
+        if self.lang.is_rtl() {
+            D2D_RECT_F { left: 14.0, top: 52.0, right: 78.0, bottom: 84.0 }
+        } else {
+            D2D_RECT_F { left: self.w_dip - 78.0, top: 52.0, right: self.w_dip - 14.0, bottom: 84.0 }
+        }
     }
     fn result_row_rect(&self, idx: usize) -> D2D_RECT_F {
         let top = 96.0 + idx as f32 * 38.0;
@@ -500,19 +537,20 @@ impl WeatherFlyoutState {
 
             // Header: City name or "Weather" + Unit (°C/°F) + Refresh + Search buttons
             let hdr_title = if self.cfg.city_name.is_empty() {
-                match self.lang {
-                    UiLang::Ru => "Погода",
-                    UiLang::Uk => "Погода",
-                    _ => "Weather",
-                }
+                self.lang.t("weather.title")
             } else {
                 self.cfg.city_name.as_str()
             };
             let hw: Vec<u16> = hdr_title.encode_utf16().collect();
+            let hdr_rect = if rtl {
+                D2D_RECT_F { left: 112.0, top: 13.0, right: self.w_dip - 14.0, bottom: 35.0 }
+            } else {
+                D2D_RECT_F { left: 14.0, top: 13.0, right: self.w_dip - 112.0, bottom: 35.0 }
+            };
             ctx.DrawText(
                 &hw,
                 &f_title,
-                &D2D_RECT_F { left: 14.0, top: 13.0, right: self.w_dip - 112.0, bottom: 35.0 },
+                &hdr_rect,
                 &text_b,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
                 DWRITE_MEASURING_MODE_NATURAL,
@@ -555,15 +593,15 @@ impl WeatherFlyoutState {
 
             if self.search_mode {
                 // Inline city / town / village search bar
-                let box_r = D2D_RECT_F { left: 14.0, top: 52.0, right: self.w_dip - 84.0, bottom: 84.0 };
+                let box_r = if rtl {
+                    D2D_RECT_F { left: 84.0, top: 52.0, right: self.w_dip - 14.0, bottom: 84.0 }
+                } else {
+                    D2D_RECT_F { left: 14.0, top: 52.0, right: self.w_dip - 84.0, bottom: 84.0 }
+                };
                 ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: box_r, radiusX: 8.0, radiusY: 8.0 }, &idle_b);
                 ctx.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: box_r, radiusX: 8.0, radiusY: 8.0 }, &accent_b, 1.0, None);
 
-                let placeholder = match self.lang {
-                    UiLang::Ru => "Город, посёлок или село…",
-                    UiLang::Uk => "Місто, селище або село…",
-                    _ => "City, town, or village…",
-                };
+                let placeholder = self.lang.t("weather.search_placeholder");
                 let shown = if self.query.is_empty() {
                     placeholder.to_string()
                 } else {
@@ -585,22 +623,14 @@ impl WeatherFlyoutState {
                     &D2D1_ROUNDED_RECT { rect: go_r, radiusX: 8.0, radiusY: 8.0 },
                     &accent_b,
                 );
-                let go_lbl = match self.lang {
-                    UiLang::Ru => "Найти",
-                    UiLang::Uk => "Знайти",
-                    _ => "Find",
-                };
+                let go_lbl = self.lang.t("weather.find");
                 let gw: Vec<u16> = go_lbl.encode_utf16().collect();
                 if let Ok(wb) = self.surface.get_or_create_brush(D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.98 * a }) {
                     ctx.DrawText(&gw, &f_ctr, &go_r, &wb, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
                 }
 
                 if self.searching {
-                    let msg = match self.lang {
-                        UiLang::Ru => "Поиск населённых пунктов…",
-                        UiLang::Uk => "Пошук населених пунктів…",
-                        _ => "Searching locations…",
-                    };
+                    let msg = self.lang.t("weather.searching");
                     let mw: Vec<u16> = msg.encode_utf16().collect();
                     ctx.DrawText(
                         &mw,
@@ -621,11 +651,7 @@ impl WeatherFlyoutState {
                         DWRITE_MEASURING_MODE_NATURAL,
                     );
                 } else if self.results.is_empty() {
-                    let hint = match self.lang {
-                        UiLang::Ru => "Введите название и нажмите Enter (без геолокации)",
-                        UiLang::Uk => "Введіть назву і натисніть Enter (без геолокації)",
-                        _ => "Type a city or village and press Enter (no GPS needed)",
-                    };
+                    let hint = self.lang.t("weather.search_hint");
                     let hw: Vec<u16> = hint.encode_utf16().collect();
                     ctx.DrawText(
                         &hw,
@@ -672,19 +698,25 @@ impl WeatherFlyoutState {
                 let unit_sym = if snap.use_fahrenheit { "°F" } else { "°C" };
                 let temp_str = format!("{}{}", snap.temp.round() as i32, unit_sym);
                 let tw: Vec<u16> = temp_str.encode_utf16().collect();
+                let temp_rect = if rtl {
+                    D2D_RECT_F { left: hero_r.left + 84.0, top: hero_r.top + 10.0, right: hero_r.right - 14.0, bottom: hero_r.top + 56.0 }
+                } else {
+                    D2D_RECT_F { left: hero_r.left + 14.0, top: hero_r.top + 10.0, right: hero_r.right - 84.0, bottom: hero_r.top + 56.0 }
+                };
                 ctx.DrawText(
                     &tw,
                     &f_temp,
-                    &D2D_RECT_F { left: hero_r.left + 14.0, top: hero_r.top + 10.0, right: hero_r.right - 84.0, bottom: hero_r.top + 56.0 },
+                    &temp_rect,
                     &text_b,
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
                     DWRITE_MEASURING_MODE_NATURAL,
                 );
 
+                let glyph_cx = if rtl { hero_r.left + 44.0 } else { hero_r.right - 44.0 };
                 draw_weather_glyph(
                     &self.surface,
                     snap.icon_kind(),
-                    hero_r.right - 44.0,
+                    glyph_cx,
                     hero_r.top + 38.0,
                     44.0,
                     text_c,
@@ -707,26 +739,16 @@ impl WeatherFlyoutState {
                     DWRITE_MEASURING_MODE_NATURAL,
                 );
 
-                let meta_line = match self.lang {
-                    UiLang::Ru => format!(
-                        "Ощущается {}°  •  Влажность {}%  •  Ветер {:.0} км/ч",
-                        snap.feels_like.round() as i32,
-                        snap.humidity,
-                        snap.wind_kmh
-                    ),
-                    UiLang::Uk => format!(
-                        "Відчувається {}°  •  Вологість {}%  •  Вітер {:.0} км/год",
-                        snap.feels_like.round() as i32,
-                        snap.humidity,
-                        snap.wind_kmh
-                    ),
-                    _ => format!(
-                        "Feels {}°  •  Humidity {}%  •  Wind {:.0} km/h",
-                        snap.feels_like.round() as i32,
-                        snap.humidity,
-                        snap.wind_kmh
-                    ),
-                };
+                let meta_line = format!(
+                    "{} {}°  •  {} {}%  •  {} {:.0} {}",
+                    self.lang.t("weather.feels_like"),
+                    snap.feels_like.round() as i32,
+                    self.lang.t("weather.humidity"),
+                    snap.humidity,
+                    self.lang.t("weather.wind"),
+                    snap.wind_kmh,
+                    self.lang.t("weather.kmh"),
+                );
                 let mw: Vec<u16> = meta_line.encode_utf16().collect();
                 ctx.DrawText(
                     &mw,
@@ -745,7 +767,8 @@ impl WeatherFlyoutState {
                     let gap = 6.0_f32;
                     let col_w = (self.w_dip - 24.0 - gap * (days as f32 - 1.0)) / days as f32;
                     for (i, day) in snap.daily.iter().take(days).enumerate() {
-                        let x = 12.0 + i as f32 * (col_w + gap);
+                        let visual_i = if rtl { days - 1 - i } else { i };
+                        let x = 12.0 + visual_i as f32 * (col_w + gap);
                         let dr = D2D_RECT_F { left: x, top: strip_top, right: x + col_w, bottom: strip_top + strip_h };
                         ctx.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: dr, radiusX: 9.0, radiusY: 9.0 }, &idle_b);
                         let dlbl = short_day_label(&day.date, i, self.lang);
@@ -781,7 +804,7 @@ impl WeatherFlyoutState {
                 }
 
                 // Footer attribution
-                let attr = "Open-Meteo  •  No GPS";
+                let attr = self.lang.t("weather.attribution");
                 let aw: Vec<u16> = attr.encode_utf16().collect();
                 ctx.DrawText(
                     &aw,
@@ -795,17 +818,9 @@ impl WeatherFlyoutState {
                 let status = if let Some(ref err) = self.error_msg {
                     err.as_str()
                 } else if self.loading {
-                    match self.lang {
-                        UiLang::Ru => "Загрузка погоды…",
-                        UiLang::Uk => "Завантаження погоди…",
-                        _ => "Loading weather…",
-                    }
+                    self.lang.t("weather.loading")
                 } else {
-                    match self.lang {
-                        UiLang::Ru => "Нажмите на значок поиска, чтобы выбрать город",
-                        UiLang::Uk => "Натисніть на значок пошуку, щоб обрати місто",
-                        _ => "Click Search to pick your city or village",
-                    }
+                    self.lang.t("weather.pick_city")
                 };
                 let sw: Vec<u16> = status.encode_utf16().collect();
                 ctx.DrawText(
@@ -873,14 +888,7 @@ unsafe fn wf_wnd_proc_inner(
                         match res {
                             Some(Ok(list)) => {
                                 if list.is_empty() {
-                                    st.error_msg = Some(
-                                        match st.lang {
-                                            UiLang::Ru => "Ничего не найдено",
-                                            UiLang::Uk => "Нічого не знайдено",
-                                            _ => "No matching city or village found",
-                                        }
-                                        .into(),
-                                    );
+                                    st.error_msg = Some(st.lang.t("weather.not_found").to_string());
                                 } else {
                                     st.error_msg = None;
                                 }
@@ -905,6 +913,16 @@ unsafe fn wf_wnd_proc_inner(
             WF_ST.with(|c| {
                 if let Ok(mut g) = c.try_borrow_mut() {
                     if let Some(st) = g.as_mut() {
+                        if !st.tracking_mouse {
+                            let mut tme = TRACKMOUSEEVENT {
+                                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: hwnd,
+                                dwHoverTime: 0,
+                            };
+                            let _ = TrackMouseEvent(&mut tme);
+                            st.tracking_mouse = true;
+                        }
                         let x = x_px as f32 * 96.0 / st.dpi;
                         let y = y_px as f32 * 96.0 / st.dpi;
                         let next = st.hit_test(x, y);
@@ -915,6 +933,62 @@ unsafe fn wf_wnd_proc_inner(
                     }
                 }
             });
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            WF_ST.with(|c| {
+                if let Ok(mut g) = c.try_borrow_mut() {
+                    if let Some(st) = g.as_mut() {
+                        st.tracking_mouse = false;
+                        if st.hovered.is_some() {
+                            st.hovered = None;
+                            st.render();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            if let Some((new_dpi, r)) = dpi_from_wm_dpichanged(wparam, lparam) {
+                WF_ST.with(|c| {
+                    if let Ok(mut g) = c.try_borrow_mut() {
+                        if let Some(st) = g.as_mut() {
+                            st.dpi = new_dpi;
+                            st.x_px = r.left;
+                            st.y_px = r.top;
+                            st.w_px = (st.w_dip * new_dpi / 96.0).round().max(1.0) as i32;
+                            st.h_px = (st.h_dip * new_dpi / 96.0).round().max(1.0) as i32;
+                            let rad_px = (st.tokens.radius_window * new_dpi / 96.0).round() as i32;
+                            if let Some(ref bd) = st.backdrop {
+                                bd.sync_pair_rounded(
+                                    hwnd,
+                                    HWND_TOPMOST,
+                                    st.x_px,
+                                    st.y_px,
+                                    st.w_px,
+                                    st.h_px,
+                                    rad_px,
+                                    SWP_NOZORDER | SWP_NOACTIVATE,
+                                    true,
+                                );
+                            } else {
+                                let _ = SetWindowPos(
+                                    hwnd,
+                                    HWND::default(),
+                                    st.x_px,
+                                    st.y_px,
+                                    st.w_px,
+                                    st.h_px,
+                                    SWP_NOZORDER | SWP_NOACTIVATE,
+                                );
+                            }
+                            let _ = st.surface.resize(st.w_px as u32, st.h_px as u32, new_dpi);
+                            st.render();
+                        }
+                    }
+                });
+            }
             LRESULT(0)
         }
         WM_LBUTTONUP => {
@@ -1090,7 +1164,11 @@ pub fn show_weather_flyout(
         };
 
         let tokens = DesignTokens::from_theme(theme);
-        let dpi = (GetDpiForWindow(hwnd) as f32).max(96.0);
+        let mon = monitor_from_point(POINT {
+            x: anchor_x_px,
+            y: anchor_y_px,
+        });
+        let dpi = mon.dpi;
         let w_dip = 340.0_f32;
         let cached = if cfg.has_coords {
             get_cached_weather(cfg.latitude, cfg.longitude, cfg.use_fahrenheit)
@@ -1107,10 +1185,19 @@ pub fn show_weather_flyout(
         };
         let w_px = (w_dip * dpi / 96.0).round() as i32;
         let h_px = (init_h * dpi / 96.0).round() as i32;
-        let sw = GetSystemMetrics(SM_CXSCREEN);
-        let x_px = (anchor_x_px - w_px / 2).clamp(8, (sw - w_px - 8).max(8));
+        let margin_px = (8.0 * dpi / 96.0).round() as i32;
+        let (x_px, y_px, w_px, h_px) = clamp_popup_rect_in_work_area(
+            anchor_x_px,
+            anchor_y_px,
+            w_px,
+            h_px,
+            mon.work_rect,
+            margin_px,
+            PopupAlignX::CenterOnAnchor,
+            PopupAlignY::BelowAnchor,
+        );
 
-        let backdrop = GlassBackdropWindow::new(tokens.dark);
+        let backdrop = GlassBackdropWindow::new_with_blur(tokens.dark, tokens.effects.blur_enabled);
         let Ok(surface) = GfxSurface::new(hwnd, w_px.max(1) as u32, h_px.max(1) as u32, dpi) else {
             if let Some(ref bd) = backdrop {
                 bd.hide();
@@ -1135,12 +1222,16 @@ pub fn show_weather_flyout(
             tokens,
             lang,
             dpi,
+            monitor_work_rect: mon.work_rect,
+            anchor_x_px,
+            anchor_y_px,
             w_dip,
             h_dip: init_h,
             x_px,
-            y_px: anchor_y_px,
+            y_px,
             w_px,
             h_px,
+            tracking_mouse: false,
             cfg: cfg.clone(),
             cfg_dirty: false,
             snap: cached.clone(),
@@ -1165,20 +1256,21 @@ pub fn show_weather_flyout(
         }
 
         let _ = SetWindowTextW(hwnd, w!("GlassShell Weather"));
-        let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, anchor_y_px, w_px, h_px, SWP_NOACTIVATE);
+        let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_NOACTIVATE);
         st.render();
         WF_ST.with(|c| *c.borrow_mut() = Some(st));
         let _modal_guard = ActiveModalGuard::register_transient(hwnd);
 
-        let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, anchor_y_px, w_px, h_px, SWP_SHOWWINDOW);
-        let _ = ShowWindow(hwnd, SW_SHOW);
         WF_ST.with(|c| {
             if let Some(ref st_ref) = *c.borrow() {
                 if let Some(ref bd) = st_ref.backdrop {
-                    bd.sync_rounded(hwnd, x_px, anchor_y_px, w_px, h_px, rad_px);
+                    bd.sync_pair_rounded(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, rad_px, SWP_SHOWWINDOW, true);
+                } else {
+                    let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
                 }
             }
         });
+        let _ = ShowWindow(hwnd, SW_SHOW);
         force_foreground_window(hwnd);
 
         let mut msg = MSG::default();

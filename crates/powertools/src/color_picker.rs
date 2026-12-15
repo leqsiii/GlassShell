@@ -1,7 +1,7 @@
 use crate::toast::show_hud_toast_themed;
 use crate::window_tools::copy_text_to_clipboard;
 use glass_core::{ThemeConfig, UiLang};
-use glass_gfx::{ActiveModalGuard, DesignTokens, FontWeight, GfxSurface, TextAlign};
+use glass_gfx::{monitor_from_cursor, ActiveModalGuard, DesignTokens, FontWeight, GfxSurface, TextAlign};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::w;
@@ -10,16 +10,13 @@ use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ROUNDED_RECT};
 use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
-    GetSystemMetrics, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetWindowPos,
-    ShowWindow,
-    TranslateMessage, HMENU, HWND_TOPMOST, MSG, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SW_SHOW, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_RBUTTONUP, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    TranslateMessage, HMENU, HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOW, WM_CLOSE,
+    WM_DESTROY, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WNDCLASSEXW,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 struct ColorPickerState {
@@ -27,6 +24,8 @@ struct ColorPickerState {
     tokens: DesignTokens,
     rtl: bool,
     dpi: f32,
+    origin_x: i32,
+    origin_y: i32,
     screen_w: i32,
     screen_h: i32,
     rgb: (u8, u8, u8),
@@ -66,8 +65,8 @@ impl ColorPickerState {
 
         let card_w = 178.0_f32;
         let card_h = 58.0_f32;
-        let mx = self.cursor_px.x as f32 * 96.0 / self.dpi;
-        let my = self.cursor_px.y as f32 * 96.0 / self.dpi;
+        let mx = (self.cursor_px.x - self.origin_x) as f32 * 96.0 / self.dpi;
+        let my = (self.cursor_px.y - self.origin_y) as f32 * 96.0 / self.dpi;
         let sw_dip = self.screen_w as f32 * 96.0 / self.dpi;
         let sh_dip = self.screen_h as f32 * 96.0 / self.dpi;
 
@@ -271,15 +270,19 @@ pub fn show_color_picker_themed(theme: &ThemeConfig, lang: UiLang) {
             }
         });
 
-        let sw = GetSystemMetrics(SM_CXSCREEN);
-        let sh = GetSystemMetrics(SM_CYSCREEN);
+        let mon = monitor_from_cursor();
+        let ox = mon.rect.left;
+        let oy = mon.rect.top;
+        let sw = mon.width();
+        let sh = mon.height();
+        let dpi = mon.dpi;
         let Ok(hwnd) = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             w!("GlassShellColorPicker"),
             w!(""),
             WS_POPUP,
-            0,
-            0,
+            ox,
+            oy,
             sw,
             sh,
             HWND::default(),
@@ -290,11 +293,10 @@ pub fn show_color_picker_themed(theme: &ThemeConfig, lang: UiLang) {
             return;
         };
 
-        let dpi = (GetDpiForWindow(hwnd) as f32).max(96.0);
-        let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, sw, sh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        let _ = SetWindowPos(hwnd, HWND_TOPMOST, ox, oy, sw, sh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         let Ok(surface) = GfxSurface::new(hwnd, sw as u32, sh as u32, dpi) else {
             let _ = DestroyWindow(hwnd);
-        glass_gfx::trim_gpu_memory();
+            glass_gfx::trim_gpu_memory();
             return;
         };
 
@@ -305,6 +307,8 @@ pub fn show_color_picker_themed(theme: &ThemeConfig, lang: UiLang) {
             tokens,
             rtl: lang.is_rtl(),
             dpi,
+            origin_x: ox,
+            origin_y: oy,
             screen_w: sw,
             screen_h: sh,
             rgb: sample_screen_rgb(pt),

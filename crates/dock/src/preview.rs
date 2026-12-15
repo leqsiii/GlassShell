@@ -1,7 +1,8 @@
 use glass_core::{DockConfig, ThemeConfig};
 use glass_gfx::{
-    apply_backdrop_ex, color_with_alpha, BackdropStyle, DesignTokens, FontWeight, GfxSurface,
-    TextAlign,
+    apply_backdrop_ex, clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged,
+    monitor_from_point, BackdropStyle, DesignTokens, FontWeight, GfxSurface, PopupAlignX,
+    PopupAlignY, TextAlign,
 };
 use glass_win_shell::{
     activate_or_toggle_window, close_window, media_next, media_play_pause, media_prev, WindowInfo,
@@ -28,9 +29,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetSystemMetrics, KillTimer,
-    LoadCursorW, RegisterClassExW, SetTimer, SetWindowPos, ShowWindow, HMENU, HWND_TOPMOST,
-    IDC_ARROW, SM_CXSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, KillTimer, LoadCursorW,
+    RegisterClassExW, SetTimer, SetWindowPos, ShowWindow, HMENU, HWND_TOPMOST, IDC_ARROW,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_DPICHANGED, WNDCLASSEXW, WS_EX_NOACTIVATE,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
@@ -324,10 +325,13 @@ impl PreviewStripState {
             return;
         }
 
-        // Always refresh live monitor DPI so monitor/scaling switches never misalign preview cards
-        self.dpi = unsafe { (GetDpiForWindow(self.overlay_hwnd) as f32).max(96.0) };
-        let screen_w_px = unsafe { GetSystemMetrics(SM_CXSCREEN) };
-        let screen_w_dip = px_to_dip(screen_w_px, self.dpi);
+        // Resolve live monitor & DPI from anchor point (supports multi-monitor & negative coords)
+        let mon = monitor_from_point(POINT {
+            x: self.anchor_x_px,
+            y: self.anchor_bottom_px,
+        });
+        self.dpi = mon.dpi;
+        let screen_w_dip = px_to_dip(mon.work_width(), self.dpi);
 
         self.layout = compute_strip_layout(
             self.windows.len(),
@@ -340,10 +344,19 @@ impl PreviewStripState {
         let max_offset = self.windows.len().saturating_sub(self.layout.visible_count);
         self.scroll_offset = self.scroll_offset.min(max_offset);
 
-        let w_px = dip_to_px(self.layout.total_w, self.dpi).max(120);
-        let h_px = dip_to_px(self.layout.total_h, self.dpi).max(80);
-        let x_px = (self.anchor_x_px - w_px / 2).clamp(10, (screen_w_px - w_px - 10).max(10));
-        let y_px = (self.anchor_bottom_px - h_px).max(34);
+        let raw_w_px = dip_to_px(self.layout.total_w, self.dpi).max(120);
+        let raw_h_px = dip_to_px(self.layout.total_h, self.dpi).max(80);
+        let margin_px = dip_to_px(10.0, self.dpi);
+        let (x_px, y_px, w_px, h_px) = clamp_popup_rect_in_work_area(
+            self.anchor_x_px,
+            self.anchor_bottom_px,
+            raw_w_px,
+            raw_h_px,
+            mon.work_rect,
+            margin_px,
+            PopupAlignX::CenterOnAnchor,
+            PopupAlignY::AboveAnchor,
+        );
         self.win_rect_px = (x_px, y_px, w_px, h_px);
 
         // Ensure surface exists and resize before showing/resizing HWNDs so old pixels never flash
@@ -809,6 +822,21 @@ unsafe fn overlay_wnd_proc_inner(
                     }
                 }
             });
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            if let Some((new_dpi, _)) = dpi_from_wm_dpichanged(wparam, lparam) {
+                STRIP.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            st.dpi = new_dpi;
+                            if st.visible {
+                                st.rebuild_geometry_and_thumbs();
+                            }
+                        }
+                    }
+                });
+            }
             LRESULT(0)
         }
         WM_MOUSELEAVE => {

@@ -4,8 +4,12 @@ use crate::icons_vec::{
     draw_vec_lock, draw_vec_moon, draw_vec_power, draw_vec_refresh, draw_vec_restart_arrow,
     draw_vec_sign_out,
 };
+use crate::monitor::{
+    clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, monitor_from_cursor, PopupAlignX,
+    PopupAlignY,
+};
 use crate::popover::{force_foreground_window, ActiveModalGuard};
-use crate::surface::GfxSurface;
+use crate::surface::{FontWeight, GfxSurface, TextAlign};
 use crate::theme::{color_with_alpha, DesignTokens};
 use glass_core::{Spring, ThemeConfig};
 use std::cell::RefCell;
@@ -19,22 +23,23 @@ use windows::Win32::Graphics::Direct2D::{
     ID2D1Brush, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TRIMMING,
-    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_WRAP,
+    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_READING_DIRECTION_RIGHT_TO_LEFT,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+    DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT,
-    VK_SPACE, VK_TAB,
+    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetSystemMetrics,
-    LoadCursorW, PeekMessageW, PostQuitMessage, RegisterClassExW, SetWindowPos, SetWindowTextW,
-    ShowWindow, TranslateMessage, WaitMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG, PM_REMOVE,
-    SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOW, WM_CAPTURECHANGED, WM_CLOSE,
-    WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCACTIVATE, WM_QUIT,
-    WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, LoadCursorW, PeekMessageW,
+    PostQuitMessage, RegisterClassExW, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage,
+    WaitMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    SW_SHOW, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCACTIVATE, WM_QUIT, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +61,7 @@ pub struct ConfirmDialogOptions<'a> {
     pub confirm_label: &'a str,
     pub cancel_label: &'a str,
     pub danger: bool,
+    pub rtl: bool,
     pub theme: &'a ThemeConfig,
 }
 
@@ -84,6 +90,8 @@ struct ConfirmDialogState {
     confirm_label: String,
     cancel_label: String,
     danger: bool,
+    rtl: bool,
+    tracking_mouse: bool,
     dpi: f32,
     width_dip: f32,
     height_dip: f32,
@@ -114,27 +122,36 @@ thread_local! {
 }
 static CONFIRM_OPEN: AtomicBool = AtomicBool::new(false);
 
+/// Computes `(cancel_rect, confirm_rect)` in DIPs, mirroring horizontally for RTL layouts.
+pub fn compute_confirm_button_rects(width_dip: f32, height_dip: f32, rtl: bool) -> (D2D_RECT_F, D2D_RECT_F) {
+    let pad_x = 20.0_f32;
+    let gap = 10.0_f32;
+    let btn_h = 34.0_f32;
+    let bottom_pad = 18.0_f32;
+    let btn_w = (width_dip - pad_x * 2.0 - gap) * 0.5;
+    let top = height_dip - bottom_pad - btn_h;
+    let left_r = D2D_RECT_F {
+        left: pad_x,
+        top,
+        right: pad_x + btn_w,
+        bottom: top + btn_h,
+    };
+    let right_r = D2D_RECT_F {
+        left: pad_x + btn_w + gap,
+        top,
+        right: width_dip - pad_x,
+        bottom: top + btn_h,
+    };
+    if rtl {
+        (right_r, left_r)
+    } else {
+        (left_r, right_r)
+    }
+}
+
 impl ConfirmDialogState {
     fn button_rects(&self) -> (D2D_RECT_F, D2D_RECT_F) {
-        let pad_x = 20.0_f32;
-        let gap = 10.0_f32;
-        let btn_h = 34.0_f32;
-        let bottom_pad = 18.0_f32;
-        let btn_w = (self.width_dip - pad_x * 2.0 - gap) * 0.5;
-        let top = self.height_dip - bottom_pad - btn_h;
-        let cancel_r = D2D_RECT_F {
-            left: pad_x,
-            top,
-            right: pad_x + btn_w,
-            bottom: top + btn_h,
-        };
-        let confirm_r = D2D_RECT_F {
-            left: pad_x + btn_w + gap,
-            top,
-            right: self.width_dip - pad_x,
-            bottom: top + btn_h,
-        };
-        (cancel_r, confirm_r)
+        compute_confirm_button_rects(self.width_dip, self.height_dip, self.rtl)
     }
 
     fn hit_test_btn(&self, x: f32, y: f32) -> Option<ConfirmBtn> {
@@ -225,11 +242,30 @@ impl ConfirmDialogState {
         let new_x_px = self.x_px + shake_x;
         let new_y_px = self.target_y_px + slide_y;
         let moved = new_x_px != self.last_win_x_px || new_y_px != self.last_win_y_px;
-        if moved {
+        if self.closing && t <= 0.25 {
+            if let Some(ref bd) = self.backdrop {
+                bd.hide();
+            }
+            if moved {
+                self.last_win_x_px = new_x_px;
+                self.last_win_y_px = new_y_px;
+                unsafe {
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        HWND_TOPMOST,
+                        new_x_px,
+                        new_y_px,
+                        self.w_px,
+                        self.h_px,
+                        SWP_NOACTIVATE,
+                    );
+                }
+            }
+        } else if moved {
             self.last_win_x_px = new_x_px;
             self.last_win_y_px = new_y_px;
-            unsafe {
-                let _ = SetWindowPos(
+            if let Some(ref bd) = self.backdrop {
+                bd.move_pair_behind(
                     self.hwnd,
                     HWND_TOPMOST,
                     new_x_px,
@@ -238,13 +274,18 @@ impl ConfirmDialogState {
                     self.h_px,
                     SWP_NOACTIVATE,
                 );
-            }
-        }
-        if let Some(ref bd) = self.backdrop {
-            if self.closing && t <= 0.25 {
-                bd.hide();
-            } else if moved {
-                bd.move_behind(self.hwnd, new_x_px, new_y_px, self.w_px, self.h_px);
+            } else {
+                unsafe {
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        HWND_TOPMOST,
+                        new_x_px,
+                        new_y_px,
+                        self.w_px,
+                        self.h_px,
+                        SWP_NOACTIVATE,
+                    );
+                }
             }
         }
 
@@ -271,6 +312,9 @@ impl ConfirmDialogState {
                 let _ = layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                 let _ = layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
                 let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                if self.rtl {
+                    let _ = layout.SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
+                }
                 if let Some(sign) = self.surface.get_or_create_trimming_sign(font) {
                     let trimming = DWRITE_TRIMMING {
                         granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
@@ -363,12 +407,22 @@ impl ConfirmDialogState {
                 return;
             };
 
-            let Ok(font_title) = self.surface.create_bold_font(t.typography.section_heading + 1.5, true) else {
+            let Ok(font_title) = self.surface.create_font_ex(
+                t.typography.section_heading + 1.5,
+                FontWeight::Bold,
+                TextAlign::Center,
+                self.rtl,
+            ) else {
                 drop(_opacity_layer);
                 ctx.SetTransform(&Matrix3x2::identity());
                 return;
             };
-            let Ok(font_msg) = self.surface.create_font(t.typography.secondary + 0.5, false, true) else {
+            let Ok(font_msg) = self.surface.create_font_ex(
+                t.typography.secondary + 0.5,
+                FontWeight::Regular,
+                TextAlign::Center,
+                self.rtl,
+            ) else {
                 drop(_opacity_layer);
                 ctx.SetTransform(&Matrix3x2::identity());
                 return;
@@ -527,7 +581,7 @@ impl ConfirmDialogState {
                 cancel_state,
                 t,
                 1.0,
-                false,
+                self.rtl,
             );
 
             let confirm_state = ControlState {
@@ -548,7 +602,7 @@ impl ConfirmDialogState {
                 confirm_state,
                 t,
                 1.0,
-                false,
+                self.rtl,
             );
 
             // Outer border & top glass rim highlight
@@ -593,6 +647,16 @@ unsafe fn confirm_wnd_proc_inner(
             CONFIRM_DLG.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
+                        if !st.tracking_mouse {
+                            let mut tme = TRACKMOUSEEVENT {
+                                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: hwnd,
+                                dwHoverTime: 0,
+                            };
+                            let _ = TrackMouseEvent(&mut tme);
+                            st.tracking_mouse = true;
+                        }
                         let x = x_px as f32 * 96.0 / st.dpi;
                         let y = y_px as f32 * 96.0 / st.dpi;
                         let next = st.hit_test_btn(x, y);
@@ -608,6 +672,68 @@ unsafe fn confirm_wnd_proc_inner(
                     }
                 }
             });
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            CONFIRM_DLG.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        st.tracking_mouse = false;
+                        if st.hovered_btn.is_some() {
+                            st.hovered_btn = None;
+                            if !st.animating {
+                                st.last_frame = Instant::now();
+                                st.animating = true;
+                            }
+                            st.render();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            if let Some((new_dpi, suggested)) = dpi_from_wm_dpichanged(wparam, lparam) {
+                CONFIRM_DLG.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            st.dpi = new_dpi;
+                            st.w_px = (st.width_dip * new_dpi / 96.0).round().max(1.0) as i32;
+                            st.h_px = (st.height_dip * new_dpi / 96.0).round().max(1.0) as i32;
+                            st.x_px = suggested.left;
+                            st.target_y_px = suggested.top;
+                            st.last_win_x_px = suggested.left;
+                            st.last_win_y_px = suggested.top;
+                            let _ = st.surface.resize(st.w_px as u32, st.h_px as u32, new_dpi);
+                            let rad_px = (st.tokens.radii.window * new_dpi / 96.0).round() as i32;
+                            if let Some(ref bd) = st.backdrop {
+                                bd.sync_pair_rounded(
+                                    hwnd,
+                                    HWND_TOPMOST,
+                                    st.x_px,
+                                    st.target_y_px,
+                                    st.w_px,
+                                    st.h_px,
+                                    rad_px,
+                                    SWP_NOACTIVATE,
+                                    true,
+                                );
+                            } else {
+                                let _ = SetWindowPos(
+                                    hwnd,
+                                    HWND_TOPMOST,
+                                    st.x_px,
+                                    st.target_y_px,
+                                    st.w_px,
+                                    st.h_px,
+                                    SWP_NOACTIVATE,
+                                );
+                            }
+                            st.render();
+                        }
+                    }
+                });
+            }
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
@@ -784,18 +910,25 @@ pub fn show_macos_confirm_dialog(opts: &ConfirmDialogOptions<'_>) -> bool {
         };
 
         let tokens = DesignTokens::from_theme(opts.theme);
-        let dpi = (GetDpiForWindow(hwnd) as f32).max(96.0);
+        let mon = monitor_from_cursor();
+        let dpi = mon.dpi;
         let width_dip = DIALOG_WIDTH_DIP;
         let height_dip = compute_confirm_dialog_height(opts.title, opts.message);
-        let w_px = (width_dip * dpi / 96.0).round() as i32;
-        let h_px = (height_dip * dpi / 96.0).round() as i32;
+        let raw_w_px = (width_dip * dpi / 96.0).round() as i32;
+        let raw_h_px = (height_dip * dpi / 96.0).round() as i32;
+        let margin_px = (16.0 * dpi / 96.0).round() as i32;
+        let (x_px, target_y_px, w_px, h_px) = clamp_popup_rect_in_work_area(
+            0,
+            0,
+            raw_w_px,
+            raw_h_px,
+            mon.work_rect,
+            margin_px,
+            PopupAlignX::CenterInWorkArea,
+            PopupAlignY::UpperFraction(0.38),
+        );
 
-        let screen_w = GetSystemMetrics(SM_CXSCREEN);
-        let screen_h = GetSystemMetrics(SM_CYSCREEN);
-        let x_px = ((screen_w - w_px) / 2).max(8);
-        let target_y_px = ((screen_h as f32 * 0.40) as i32 - h_px / 2).clamp(24, (screen_h - h_px - 24).max(24));
-
-        let backdrop = GlassBackdropWindow::new(tokens.dark);
+        let backdrop = GlassBackdropWindow::new_with_blur(tokens.dark, tokens.effects.blur_enabled);
         let slide_y0 = if tokens.motion.enabled {
             (-10.0 * dpi / 96.0).round() as i32
         } else {
@@ -844,6 +977,8 @@ pub fn show_macos_confirm_dialog(opts: &ConfirmDialogOptions<'_>) -> bool {
             confirm_label: opts.confirm_label.to_string(),
             cancel_label: opts.cancel_label.to_string(),
             danger: opts.danger,
+            rtl: opts.rtl,
+            tracking_mouse: false,
             dpi,
             width_dip,
             height_dip,
@@ -871,24 +1006,37 @@ pub fn show_macos_confirm_dialog(opts: &ConfirmDialogOptions<'_>) -> bool {
         CONFIRM_DLG.with(|c| {
             let mut g = c.borrow_mut();
             *g = Some(st);
-            if let Some(ref st_ref) = *g {
-                if let Some(ref bd) = st_ref.backdrop {
-                    bd.sync_rounded(hwnd, x_px, target_y_px + slide_y0, w_px, h_px, rad_px);
-                }
-            }
         });
         let _modal_guard = ActiveModalGuard::register(hwnd);
 
         let _ = SetWindowTextW(hwnd, w!("GlassShell Confirm"));
-        let _ = SetWindowPos(
-            hwnd,
-            HWND_TOPMOST,
-            x_px,
-            target_y_px + slide_y0,
-            w_px,
-            h_px,
-            SWP_SHOWWINDOW,
-        );
+        CONFIRM_DLG.with(|c| {
+            if let Some(ref st_ref) = *c.borrow() {
+                if let Some(ref bd) = st_ref.backdrop {
+                    bd.sync_pair_rounded(
+                        hwnd,
+                        HWND_TOPMOST,
+                        x_px,
+                        target_y_px + slide_y0,
+                        w_px,
+                        h_px,
+                        rad_px,
+                        SWP_SHOWWINDOW,
+                        true,
+                    );
+                } else {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        HWND_TOPMOST,
+                        x_px,
+                        target_y_px + slide_y0,
+                        w_px,
+                        h_px,
+                        SWP_SHOWWINDOW,
+                    );
+                }
+            }
+        });
         let _ = ShowWindow(hwnd, SW_SHOW);
         force_foreground_window(hwnd);
         CONFIRM_DLG.with(|c| {
@@ -980,5 +1128,15 @@ mod tests {
         assert!(short >= 200.0);
         assert!(long >= short);
         assert!(long <= 264.0);
+    }
+
+    #[test]
+    fn confirm_dialog_buttons_mirror_horizontally_in_rtl() {
+        let (cancel_ltr, confirm_ltr) = compute_confirm_button_rects(328.0, 240.0, false);
+        let (cancel_rtl, confirm_rtl) = compute_confirm_button_rects(328.0, 240.0, true);
+        assert!(cancel_ltr.right < confirm_ltr.left);
+        assert!(confirm_rtl.right < cancel_rtl.left);
+        assert!((cancel_ltr.left - confirm_rtl.left).abs() < 0.01);
+        assert!((confirm_ltr.right - cancel_rtl.right).abs() < 0.01);
     }
 }

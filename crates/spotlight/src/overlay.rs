@@ -1,9 +1,10 @@
 use crate::calc::eval_math_expression;
 use glass_core::{MemoryBudget, Spring, ThemeConfig, UiLang};
 use glass_gfx::{
-    color_with_alpha, draw_vec_bolt, draw_vec_lock, draw_vec_search, draw_vec_theme,
-    force_foreground_window, ActiveModalGuard, DesignTokens, FontWeight, GfxSurface,
-    GlassBackdropWindow, IconBitmap, TextAlign,
+    clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged, draw_vec_bolt,
+    draw_vec_lock, draw_vec_search, draw_vec_theme, force_foreground_window, monitor_from_cursor,
+    ActiveModalGuard, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, IconBitmap,
+    PopupAlignX, PopupAlignY, TextAlign,
 };
 use glass_win_shell::{
     activate_or_toggle_window, copy_text_to_clipboard, enumerate_app_windows,
@@ -27,17 +28,18 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP,
+    GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DOWN,
+    VK_ESCAPE, VK_RETURN, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetSystemMetrics, IsWindow, LoadCursorW,
-    PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, SetWindowPos, ShowWindow,
-    TranslateMessage, WaitMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG, PM_REMOVE, SM_CXSCREEN,
-    SM_CYSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE,
-    WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT,
-    WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, IsWindow, LoadCursorW, PeekMessageW,
+    PostMessageW, PostQuitMessage, RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage,
+    WaitMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    SW_HIDE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY,
+    WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WNDCLASSEXW,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WM_APP_SPOT_APPS_READY: u32 = WM_APP + 61;
@@ -131,12 +133,88 @@ pub enum SpotlightOutcome {
     CleanUninstall,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpotSystemCmd {
+    Settings,
+    Updates,
+    Backup,
+    Footprint,
+    Diagnostics,
+    ToggleTheme,
+    ExportBackup,
+    ImportBackup,
+    Uninstall,
+    TaskManager,
+    ControlPanel,
+    LockScreen,
+    Sleep,
+    Restart,
+}
+
+impl SpotSystemCmd {
+    const ALL: &'static [Self] = &[
+        Self::Settings,
+        Self::Updates,
+        Self::Backup,
+        Self::Footprint,
+        Self::Diagnostics,
+        Self::ToggleTheme,
+        Self::ExportBackup,
+        Self::ImportBackup,
+        Self::Uninstall,
+        Self::TaskManager,
+        Self::ControlPanel,
+        Self::LockScreen,
+        Self::Sleep,
+        Self::Restart,
+    ];
+
+    fn title(self, lang: UiLang) -> &'static str {
+        let key = match self {
+            Self::Settings => "spot.cmd_settings",
+            Self::Updates => "spot.cmd_updates",
+            Self::Backup => "spot.cmd_backup",
+            Self::Footprint => "spot.cmd_footprint",
+            Self::Diagnostics => "spot.cmd_diagnostics",
+            Self::ToggleTheme => "spot.cmd_toggle_theme",
+            Self::ExportBackup => "spot.cmd_export_backup",
+            Self::ImportBackup => "spot.cmd_import_backup",
+            Self::Uninstall => "spot.cmd_uninstall",
+            Self::TaskManager => "spot.cmd_taskmgr",
+            Self::ControlPanel => "spot.cmd_control_panel",
+            Self::LockScreen => "spot.cmd_lock",
+            Self::Sleep => "spot.cmd_sleep",
+            Self::Restart => "spot.cmd_restart",
+        };
+        lang.t(key)
+    }
+
+    fn keywords(self) -> &'static str {
+        match self {
+            Self::Settings => "settings настройки налаштування glassshell",
+            Self::Updates => "update updates release github оновлення обновления",
+            Self::Backup => "backup restore copy резервна копія бэкап",
+            Self::Footprint => "footprint cleanup manifest слід очистка",
+            Self::Diagnostics => "diagnostics logs debug діагностика логи",
+            Self::ToggleTheme => "theme dark light appearance тема темная светлая",
+            Self::ExportBackup => "backup export бэкап экспорт",
+            Self::ImportBackup => "import restore импорт",
+            Self::Uninstall => "uninstall remove удалить видалити",
+            Self::TaskManager => "task manager taskmgr диспетчер",
+            Self::ControlPanel => "control panel панель управления",
+            Self::LockScreen => "lock блокировка",
+            Self::Sleep => "sleep сон",
+            Self::Restart => "restart reboot перезагрузка",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 enum SearchResult {
     Calc(String),
     Window(WindowInfo),
     App(InstalledApp),
-    SystemCmd(&'static str),
+    SystemCmd(SpotSystemCmd),
     Web(String),
 }
 
@@ -144,6 +222,7 @@ struct SpotHost {
     hwnd: HWND,
     backdrop: Option<GlassBackdropWindow>,
     dark_mode: bool,
+    blur_enabled: bool,
 }
 
 struct SpotlightState {
@@ -176,6 +255,7 @@ struct SpotlightState {
     last_frame: Instant,
     loader_alive: Arc<AtomicBool>,
     activated: bool,
+    tracking_mouse: bool,
     opened_at: Instant,
     outcome: SpotlightOutcome,
     closed: bool,
@@ -368,33 +448,21 @@ impl SpotlightState {
         }
 
         let ql = q.to_lowercase();
-        let cmds: [(&str, &str); 14] = [
-            ("GlassShell Settings", "settings настройки налаштування"),
-            ("Check for Updates", "update updates release github оновлення обновления"),
-            ("Backup & Restore", "backup restore copy резервна копія бэкап"),
-            ("System Footprint & Cleanup", "footprint cleanup manifest слід очистка"),
-            ("Export Diagnostics (.zip)", "diagnostics logs debug діагностика логи"),
-            ("Toggle Dark / Light Theme", "theme dark light appearance тема темная светлая"),
-            ("Export Settings Backup", "backup export бэкап экспорт"),
-            ("Import Settings Backup", "import restore импорт"),
-            ("Clean Uninstall GlassShell", "uninstall remove удалить видалити"),
-            ("Task Manager", "task manager taskmgr диспетчер"),
-            ("Control Panel", "control panel панель управления"),
-            ("Lock Screen", "lock блокировка"),
-            ("Sleep", "sleep сон"),
-            ("Restart PC", "restart reboot перезагрузка"),
-        ];
 
         if ql.is_empty() {
             // Empty query: show active open windows first, then quick system actions (no OEM bloat list!)
             for win in self.windows.iter().take(4) {
                 self.results.push(SearchResult::Window(win.clone()));
             }
-            for title in ["GlassShell Settings", "Toggle Dark / Light Theme", "Task Manager"] {
+            for cmd in [
+                SpotSystemCmd::Settings,
+                SpotSystemCmd::ToggleTheme,
+                SpotSystemCmd::TaskManager,
+            ] {
                 if self.results.len() >= MAX_RESULTS {
                     break;
                 }
-                self.results.push(SearchResult::SystemCmd(title));
+                self.results.push(SearchResult::SystemCmd(cmd));
             }
         } else {
             // Matching open windows first (up to 2)
@@ -411,13 +479,15 @@ impl SpotlightState {
                 }
             }
 
-            // System commands
-            for (title, kw) in cmds {
+            // System commands (match localized title, English title, and multilingual keywords)
+            for &cmd in SpotSystemCmd::ALL {
                 if self.results.len() >= MAX_RESULTS {
                     break;
                 }
-                if title.to_lowercase().contains(&ql) || kw.contains(&ql) {
-                    self.results.push(SearchResult::SystemCmd(title));
+                let localized = cmd.title(self.lang).to_lowercase();
+                let en = cmd.title(UiLang::En).to_lowercase();
+                if localized.contains(&ql) || en.contains(&ql) || cmd.keywords().contains(&ql) {
+                    self.results.push(SearchResult::SystemCmd(cmd));
                 }
             }
 
@@ -472,23 +542,22 @@ impl SpotlightState {
                 launch_app(&app.launch_path, "");
                 self.closed = true;
             }
-            SearchResult::SystemCmd(title) => {
-                match title {
-                    "GlassShell Settings" => self.outcome = SpotlightOutcome::OpenSettings,
-                    "Check for Updates" => self.outcome = SpotlightOutcome::OpenUpdates,
-                    "Backup & Restore" => self.outcome = SpotlightOutcome::OpenBackup,
-                    "System Footprint & Cleanup" => self.outcome = SpotlightOutcome::OpenFootprint,
-                    "Export Diagnostics (.zip)" => self.outcome = SpotlightOutcome::ExportDiagnostics,
-                    "Toggle Dark / Light Theme" => self.outcome = SpotlightOutcome::ToggleTheme,
-                    "Export Settings Backup" => self.outcome = SpotlightOutcome::ExportBackup,
-                    "Import Settings Backup" => self.outcome = SpotlightOutcome::ImportBackup,
-                    "Clean Uninstall GlassShell" => self.outcome = SpotlightOutcome::CleanUninstall,
-                    "Task Manager" => WinXAction::TaskManager.execute(),
-                    "Control Panel" => WinXAction::ControlPanel.execute(),
-                    "Lock Screen" => WinXAction::LockScreen.execute(),
-                    "Sleep" => WinXAction::Sleep.execute(),
-                    "Restart PC" => WinXAction::Restart.execute(),
-                    _ => {}
+            SearchResult::SystemCmd(cmd) => {
+                match cmd {
+                    SpotSystemCmd::Settings => self.outcome = SpotlightOutcome::OpenSettings,
+                    SpotSystemCmd::Updates => self.outcome = SpotlightOutcome::OpenUpdates,
+                    SpotSystemCmd::Backup => self.outcome = SpotlightOutcome::OpenBackup,
+                    SpotSystemCmd::Footprint => self.outcome = SpotlightOutcome::OpenFootprint,
+                    SpotSystemCmd::Diagnostics => self.outcome = SpotlightOutcome::ExportDiagnostics,
+                    SpotSystemCmd::ToggleTheme => self.outcome = SpotlightOutcome::ToggleTheme,
+                    SpotSystemCmd::ExportBackup => self.outcome = SpotlightOutcome::ExportBackup,
+                    SpotSystemCmd::ImportBackup => self.outcome = SpotlightOutcome::ImportBackup,
+                    SpotSystemCmd::Uninstall => self.outcome = SpotlightOutcome::CleanUninstall,
+                    SpotSystemCmd::TaskManager => WinXAction::TaskManager.execute(),
+                    SpotSystemCmd::ControlPanel => WinXAction::ControlPanel.execute(),
+                    SpotSystemCmd::LockScreen => WinXAction::LockScreen.execute(),
+                    SpotSystemCmd::Sleep => WinXAction::Sleep.execute(),
+                    SpotSystemCmd::Restart => WinXAction::Restart.execute(),
                 }
                 self.closed = true;
             }
@@ -543,31 +612,66 @@ impl SpotlightState {
         let slide_y = ((1.0 - t) * -14.0 * self.dpi / 96.0).round() as i32;
         let new_y_px = self.target_y_px + slide_y;
         let moved = new_y_px != self.last_win_y_px;
-        if moved {
-            self.last_win_y_px = new_y_px;
-            unsafe {
-                let _ = SetWindowPos(
-                    self.hwnd,
-                    HWND_TOPMOST,
-                    self.x_px,
-                    new_y_px,
-                    self.w_px,
-                    self.h_px,
-                    SWP_NOACTIVATE,
-                );
-            }
-        }
-        if let Some(ref bd) = self.backdrop {
-            if self.closing && t <= 0.25 {
+        if self.closing && t <= 0.25 {
+            if let Some(ref bd) = self.backdrop {
                 bd.hide();
-            } else if moved {
-                bd.move_behind(
-                    self.hwnd,
-                    self.x_px,
-                    new_y_px,
-                    self.w_px,
-                    self.last_rgn_h_px.max(20),
-                );
+            }
+            if moved {
+                self.last_win_y_px = new_y_px;
+                unsafe {
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        HWND_TOPMOST,
+                        self.x_px,
+                        new_y_px,
+                        self.w_px,
+                        self.h_px,
+                        SWP_NOACTIVATE,
+                    );
+                }
+            }
+        } else if moved {
+            self.last_win_y_px = new_y_px;
+            if let Some(ref bd) = self.backdrop {
+                if bd.is_blur_enabled() {
+                    let bh = self.last_rgn_h_px.max(20);
+                    let rad_px = (self.tokens.radius_popover * self.dpi / 96.0).round() as i32;
+                    let (ix, iy, _) = glass_gfx::compute_backdrop_inset_for_os(
+                        rad_px,
+                        self.dpi,
+                        glass_gfx::is_windows_11_or_newer(),
+                    );
+                    unsafe {
+                        glass_gfx::defer_window_pos_pair(
+                            (self.hwnd, HWND_TOPMOST, self.x_px, new_y_px, self.w_px, self.h_px, SWP_NOACTIVATE),
+                            (bd.hwnd, self.hwnd, self.x_px + ix, new_y_px + iy, (self.w_px - ix * 2).max(2), (bh - iy * 2).max(2), SWP_NOACTIVATE),
+                        );
+                    }
+                } else {
+                    unsafe {
+                        let _ = SetWindowPos(
+                            self.hwnd,
+                            HWND_TOPMOST,
+                            self.x_px,
+                            new_y_px,
+                            self.w_px,
+                            self.h_px,
+                            SWP_NOACTIVATE,
+                        );
+                    }
+                }
+            } else {
+                unsafe {
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        HWND_TOPMOST,
+                        self.x_px,
+                        new_y_px,
+                        self.w_px,
+                        self.h_px,
+                        SWP_NOACTIVATE,
+                    );
+                }
             }
         }
         self.render();
@@ -680,19 +784,27 @@ impl SpotlightState {
                 None,
             );
 
-            // Crisp vector magnifying glass inside the input bar
-            let _ = draw_vec_search(&self.surface, 26.0, INPUT_H * 0.5 + 1.0, 17.0, placeholder_c);
+            // Crisp vector magnifying glass inside the input bar (mirrored in RTL)
+            let search_cx = if rtl { self.width_dip - 26.0 } else { 26.0 };
+            let _ = draw_vec_search(&self.surface, search_cx, INPUT_H * 0.5 + 1.0, 17.0, placeholder_c);
 
-            let input_rect = D2D_RECT_F {
-                left: 46.0,
-                top: 4.0,
-                right: self.width_dip - 20.0,
-                bottom: INPUT_H,
+            let input_rect = if rtl {
+                D2D_RECT_F {
+                    left: 20.0,
+                    top: 4.0,
+                    right: self.width_dip - 46.0,
+                    bottom: INPUT_H,
+                }
+            } else {
+                D2D_RECT_F {
+                    left: 46.0,
+                    top: 4.0,
+                    right: self.width_dip - 20.0,
+                    bottom: INPUT_H,
+                }
             };
             if self.query.is_empty() {
-                let ph: Vec<u16> = "Spotlight Search  (Windows, Apps, 2+2*10, Web...)"
-                    .encode_utf16()
-                    .collect();
+                let ph: Vec<u16> = self.lang.t("spot.placeholder").encode_utf16().collect();
                 ctx.DrawText(
                     &ph,
                     &font_input,
@@ -742,7 +854,7 @@ impl SpotlightState {
                         );
                     }
 
-                    let icon_cx = 28.0;
+                    let icon_cx = if rtl { self.width_dip - 28.0 } else { 28.0 };
                     let icon_cy = y + ROW_H * 0.5;
                     let icon_rect = D2D_RECT_F {
                         left: icon_cx - 10.0,
@@ -819,10 +931,10 @@ impl SpotlightState {
                                 windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
                             );
                         }
-                        SearchResult::SystemCmd(t) => {
-                            if *t == "Toggle Dark / Light Theme" {
+                        SearchResult::SystemCmd(cmd) => {
+                            if *cmd == SpotSystemCmd::ToggleTheme {
                                 let _ = draw_vec_theme(&self.surface, icon_cx, icon_cy, 15.0, icon_color);
-                            } else if *t == "Lock Screen" {
+                            } else if *cmd == SpotSystemCmd::LockScreen {
                                 let _ = draw_vec_lock(&self.surface, icon_cx, icon_cy, 15.0, icon_color);
                             } else {
                                 let _ = draw_vec_bolt(&self.surface, icon_cx, icon_cy, 15.0, icon_color);
@@ -834,39 +946,69 @@ impl SpotlightState {
                     }
 
                     let (label, tag): (String, &str) = match res {
-                        SearchResult::Calc(ans) => (format!("Calculator  {ans}"), "Copy"),
+                        SearchResult::Calc(ans) => (
+                            format!("{}  {ans}", self.lang.t("spot.calc_prefix")),
+                            self.lang.t("spot.tag_copy"),
+                        ),
                         SearchResult::Window(w) => (
                             if w.title.chars().count() > 54 {
                                 format!("{}...", w.title.chars().take(52).collect::<String>())
                             } else {
                                 w.title.clone()
                             },
-                            "Open Window",
+                            self.lang.t("spot.tag_window"),
                         ),
-                        SearchResult::App(app) => (app.name.clone(), "App"),
-                        SearchResult::SystemCmd(t) => ((*t).to_string(), "Command"),
+                        SearchResult::App(app) => (app.name.clone(), self.lang.t("spot.tag_app")),
+                        SearchResult::SystemCmd(cmd) => (
+                            cmd.title(self.lang).to_string(),
+                            self.lang.t("spot.tag_command"),
+                        ),
                         SearchResult::Web(q) => (
                             if looks_like_url(q) {
-                                format!("Open  {q}")
+                                format!("{}  {q}", self.lang.t("spot.open_url_prefix"))
                             } else {
-                                format!("Search Google for \"{q}\"")
+                                format!("{} \"{q}\"", self.lang.t("spot.search_web_prefix"))
                             },
-                            "Web",
+                            self.lang.t("spot.tag_web"),
                         ),
                     };
 
                     let tag_w = self.surface.measure_text_width(tag, &font_tag);
-                    let tag_left = self.width_dip - 18.0 - tag_w;
-                    let tw: Vec<u16> = tag.encode_utf16().collect();
-                    ctx.DrawText(
-                        &tw,
-                        &font_tag,
-                        &D2D_RECT_F {
+                    let (tag_rect, label_rect) = if rtl {
+                        let tr = D2D_RECT_F {
+                            left: 18.0,
+                            top: y,
+                            right: (18.0 + tag_w + 4.0).min(self.width_dip - 120.0),
+                            bottom: y + ROW_H,
+                        };
+                        let lr = D2D_RECT_F {
+                            left: tr.right + 12.0,
+                            top: y,
+                            right: self.width_dip - 46.0,
+                            bottom: y + ROW_H,
+                        };
+                        (tr, lr)
+                    } else {
+                        let tag_left = self.width_dip - 18.0 - tag_w;
+                        let tr = D2D_RECT_F {
                             left: tag_left,
                             top: y,
                             right: self.width_dip - 18.0,
                             bottom: y + ROW_H,
-                        },
+                        };
+                        let lr = D2D_RECT_F {
+                            left: 46.0,
+                            top: y,
+                            right: (tag_left - 12.0).max(120.0),
+                            bottom: y + ROW_H,
+                        };
+                        (tr, lr)
+                    };
+                    let tw: Vec<u16> = tag.encode_utf16().collect();
+                    ctx.DrawText(
+                        &tw,
+                        &font_tag,
+                        &tag_rect,
                         if is_sel { &white_sub_b } else { &tag_b },
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
                         windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
@@ -876,12 +1018,7 @@ impl SpotlightState {
                     ctx.DrawText(
                         &lw,
                         &font_row,
-                        &D2D_RECT_F {
-                            left: 46.0,
-                            top: y,
-                            right: (tag_left - 12.0).max(120.0),
-                            bottom: y + ROW_H,
-                        },
+                        &label_rect,
                         if is_sel { &white_b } else { &text_b },
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
                         windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
@@ -997,6 +1134,16 @@ unsafe fn spot_wnd_proc_inner(
             SPOT.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
+                        if !st.tracking_mouse {
+                            let mut tme = TRACKMOUSEEVENT {
+                                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: hwnd,
+                                dwHoverTime: 0,
+                            };
+                            let _ = TrackMouseEvent(&mut tme);
+                            st.tracking_mouse = true;
+                        }
                         let y = y_px as f32 * 96.0 / st.dpi;
                         if y >= INPUT_H + 10.0 {
                             let idx = ((y - (INPUT_H + 10.0)) / ROW_H) as usize;
@@ -1008,6 +1155,46 @@ unsafe fn spot_wnd_proc_inner(
                     }
                 }
             });
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            SPOT.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        st.tracking_mouse = false;
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            if let Some((new_dpi, suggested)) = dpi_from_wm_dpichanged(wparam, lparam) {
+                SPOT.with(|cell| {
+                    if let Ok(mut guard) = cell.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            let height_dip = INPUT_H + 18.0 + (MAX_RESULTS as f32 * ROW_H);
+                            st.dpi = new_dpi;
+                            st.w_px = (st.width_dip * new_dpi / 96.0).round().max(1.0) as i32;
+                            st.h_px = (height_dip * new_dpi / 96.0).round().max(1.0) as i32;
+                            st.x_px = suggested.left;
+                            st.target_y_px = suggested.top;
+                            st.last_win_y_px = suggested.top;
+                            st.last_rgn_h_px = 0;
+                            let _ = st.surface.resize(st.w_px as u32, st.h_px as u32, new_dpi);
+                            let _ = SetWindowPos(
+                                hwnd,
+                                HWND_TOPMOST,
+                                st.x_px,
+                                st.target_y_px,
+                                st.w_px,
+                                st.h_px,
+                                SWP_NOACTIVATE,
+                            );
+                            st.render();
+                        }
+                    }
+                });
+            }
             LRESULT(0)
         }
         WM_LBUTTONUP => {
@@ -1100,19 +1287,30 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
 
         let width_dip = 620.0_f32;
         let height_dip = INPUT_H + 18.0 + (MAX_RESULTS as f32 * ROW_H);
-
-        let screen_w = GetSystemMetrics(SM_CXSCREEN);
-        let screen_h = GetSystemMetrics(SM_CYSCREEN);
+        let mon = monitor_from_cursor();
+        let dpi = mon.dpi;
+        let raw_w_px = (width_dip * dpi / 96.0).round() as i32;
+        let raw_h_px = (height_dip * dpi / 96.0).round() as i32;
+        let margin_px = (12.0 * dpi / 96.0).round() as i32;
+        let (x_px, y_px, w_px, h_px) = clamp_popup_rect_in_work_area(
+            0,
+            0,
+            raw_w_px,
+            raw_h_px,
+            mon.work_rect,
+            margin_px,
+            PopupAlignX::CenterInWorkArea,
+            PopupAlignY::UpperFraction(0.22),
+        );
+        let width_dip = w_px as f32 * 96.0 / dpi;
+        let blur_enabled = tokens.effects.blur_enabled;
 
         let mut host_opt = SPOT_HOST.with(|h| h.borrow_mut().take());
-        let (hwnd, backdrop, mut surface, dpi, w_px, h_px) = if let Some(host) = host_opt.take() {
+        let (hwnd, backdrop, mut surface) = if let Some(host) = host_opt.take() {
             if IsWindow(host.hwnd).as_bool() {
-                let dpi = (GetDpiForWindow(host.hwnd) as f32).max(96.0);
-                let w_px = (width_dip * dpi / 96.0).round() as i32;
-                let h_px = (height_dip * dpi / 96.0).round() as i32;
-                if host.dark_mode != dark_mode {
+                if host.dark_mode != dark_mode || host.blur_enabled != blur_enabled {
                     if let Some(ref bd) = host.backdrop {
-                        bd.set_dark_mode(dark_mode);
+                        bd.set_blur_enabled(blur_enabled, dark_mode);
                     }
                 }
                 let Ok(surface) = GfxSurface::new(host.hwnd, w_px.max(1) as u32, h_px.max(1) as u32, dpi) else {
@@ -1122,7 +1320,7 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
                     let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(host.hwnd);
                     return SpotlightOutcome::None;
                 };
-                (host.hwnd, host.backdrop, surface, dpi, w_px, h_px)
+                (host.hwnd, host.backdrop, surface)
             } else {
                 drop(host);
                 let Ok(hwnd) = CreateWindowExW(
@@ -1130,10 +1328,10 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
                     w!("GlassShellSpotlight"),
                     w!("Spotlight"),
                     WS_POPUP,
-                    0,
-                    0,
-                    10,
-                    10,
+                    x_px,
+                    y_px,
+                    w_px,
+                    h_px,
                     HWND::default(),
                     HMENU::default(),
                     hinstance,
@@ -1141,10 +1339,7 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
                 ) else {
                     return SpotlightOutcome::None;
                 };
-                let dpi = (GetDpiForWindow(hwnd) as f32).max(96.0);
-                let w_px = (width_dip * dpi / 96.0).round() as i32;
-                let h_px = (height_dip * dpi / 96.0).round() as i32;
-                let backdrop = GlassBackdropWindow::new(dark_mode);
+                let backdrop = GlassBackdropWindow::new_with_blur(dark_mode, blur_enabled);
                 let Ok(surface) = GfxSurface::new(hwnd, w_px.max(1) as u32, h_px.max(1) as u32, dpi) else {
                     if let Some(ref bd) = backdrop {
                         bd.hide();
@@ -1152,7 +1347,7 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
                     let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
                     return SpotlightOutcome::None;
                 };
-                (hwnd, backdrop, surface, dpi, w_px, h_px)
+                (hwnd, backdrop, surface)
             }
         } else {
             let Ok(hwnd) = CreateWindowExW(
@@ -1160,10 +1355,10 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
                 w!("GlassShellSpotlight"),
                 w!("Spotlight"),
                 WS_POPUP,
-                0,
-                0,
-                10,
-                10,
+                x_px,
+                y_px,
+                w_px,
+                h_px,
                 HWND::default(),
                 HMENU::default(),
                 hinstance,
@@ -1171,10 +1366,7 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
             ) else {
                 return SpotlightOutcome::None;
             };
-            let dpi = (GetDpiForWindow(hwnd) as f32).max(96.0);
-            let w_px = (width_dip * dpi / 96.0).round() as i32;
-            let h_px = (height_dip * dpi / 96.0).round() as i32;
-            let backdrop = GlassBackdropWindow::new(dark_mode);
+            let backdrop = GlassBackdropWindow::new_with_blur(dark_mode, blur_enabled);
             let Ok(surface) = GfxSurface::new(hwnd, w_px.max(1) as u32, h_px.max(1) as u32, dpi) else {
                 if let Some(ref bd) = backdrop {
                     bd.hide();
@@ -1182,12 +1374,9 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
                 let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
                 return SpotlightOutcome::None;
             };
-            (hwnd, backdrop, surface, dpi, w_px, h_px)
+            (hwnd, backdrop, surface)
         };
         let icons = HashMap::new();
-
-        let x_px = (screen_w - w_px) / 2;
-        let y_px = (screen_h as f32 * 0.22).round() as i32;
 
         let (apps_rev, cached_apps) = get_cached_installed_apps_with_rev();
         let needs_scan =
@@ -1243,6 +1432,7 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
             last_frame: Instant::now(),
             loader_alive: Arc::clone(&loader_alive),
             activated: false,
+            tracking_mouse: false,
             opened_at: Instant::now(),
             outcome: SpotlightOutcome::None,
             closed: false,
@@ -1349,6 +1539,7 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
                         hwnd: s.hwnd,
                         backdrop: s.backdrop,
                         dark_mode: s.tokens.dark,
+                        blur_enabled: s.tokens.effects.blur_enabled,
                     })
                 } else {
                     None

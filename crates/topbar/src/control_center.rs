@@ -1,12 +1,13 @@
 use glass_core::{Spring, ThemeConfig, UiLang};
 use glass_gfx::{
-    color_with_alpha, draw_glass_pill_slider, draw_glass_warmth_slider, draw_vec_accessibility,
-    draw_vec_airplane, draw_vec_battery_status, draw_vec_bluetooth, draw_vec_camera_sparkles,
-    draw_vec_chevron_left, draw_vec_chevron_right, draw_vec_coffee, draw_vec_ethernet,
-    draw_vec_gear, draw_vec_hotspot, draw_vec_leaf, draw_vec_mixer_sliders, draw_vec_moon,
-    draw_vec_music_note, draw_vec_power, draw_vec_projection_mode, draw_vec_speaker, draw_vec_sun,
-    draw_vec_theme, draw_vec_wifi, force_foreground_window, ActiveModalGuard, DesignTokens,
-    FontWeight, GfxSurface, GlassBackdropWindow, IconBitmap, TextAlign,
+    clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged,
+    draw_glass_pill_slider, draw_glass_warmth_slider, draw_vec_accessibility, draw_vec_airplane,
+    draw_vec_battery_status, draw_vec_bluetooth, draw_vec_camera_sparkles, draw_vec_chevron_left,
+    draw_vec_chevron_right, draw_vec_coffee, draw_vec_ethernet, draw_vec_gear, draw_vec_hotspot,
+    draw_vec_leaf, draw_vec_mixer_sliders, draw_vec_moon, draw_vec_music_note, draw_vec_power,
+    draw_vec_projection_mode, draw_vec_speaker, draw_vec_sun, draw_vec_theme, draw_vec_wifi,
+    force_foreground_window, monitor_from_point, ActiveModalGuard, DesignTokens, FontWeight,
+    GfxSurface, GlassBackdropWindow, IconBitmap, PopupAlignX, PopupAlignY, TextAlign,
 };
 use glass_powertools::{get_ddc_brightness_state, set_ddc_brightness, BrightnessState};
 use glass_win_shell::{
@@ -34,7 +35,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::w;
 use windows::Foundation::Numerics::Matrix3x2;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D_POINT_2F, D2D_RECT_F,
 };
@@ -45,19 +46,19 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{IDWriteTextFormat, DWRITE_MEASURING_MODE_NATURAL};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN,
-    VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK,
+    VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetSystemMetrics, IsWindow,
-    LoadCursorW, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, SetWindowPos,
-    SetWindowTextW, ShowWindow, TranslateMessage, WaitMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG,
-    PM_REMOVE, SM_CXSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOW, WA_INACTIVE, WM_ACTIVATE,
-    WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, IsWindow, LoadCursorW,
+    PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, SetWindowPos, SetWindowTextW,
+    ShowWindow, TranslateMessage, WaitMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG, PM_REMOVE,
+    SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP,
+    WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONUP, WNDCLASSEXW,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WM_APP_CC_ASYNC_READY: u32 = WM_APP + 88;
@@ -947,6 +948,9 @@ struct ControlCenterState {
     initial_dark_mode: bool,
     on_theme_live: Option<Box<dyn FnMut(bool)>>,
     dpi: f32,
+    monitor_work_rect: RECT,
+    anchor_right_px: i32,
+    anchor_bottom_px: i32,
     width: f32,
     height: f32,
     x_px: i32,
@@ -955,6 +959,7 @@ struct ControlCenterState {
     last_pos_h_px: i32,
     w_px: i32,
     h_px: i32,
+    tracking_mouse: bool,
     view: CcView,
     last_subview: CcView,
     page: usize,
@@ -1067,31 +1072,55 @@ impl ControlCenterState {
     }
 
     fn apply_height_dip(&mut self, next_h_dip: f32) {
-        let next_h_px = (next_h_dip * self.dpi / 96.0).round() as i32;
+        let desired_h_px = (next_h_dip * self.dpi / 96.0).round() as i32;
         self.height = next_h_dip;
-        if next_h_px != self.h_px && next_h_px > 10 {
-            self.h_px = next_h_px;
+        let margin_px = (8.0 * self.dpi / 96.0).round() as i32;
+        let (nx, ny, nw, nh) = clamp_popup_rect_in_work_area(
+            self.anchor_right_px,
+            self.anchor_bottom_px,
+            self.w_px,
+            desired_h_px.max(10),
+            self.monitor_work_rect,
+            margin_px,
+            PopupAlignX::AlignRightToAnchor,
+            PopupAlignY::BelowAnchor,
+        );
+        if (nh != self.h_px || ny != self.target_y_px || nx != self.x_px) && nh > 10 {
+            self.x_px = nx;
+            self.target_y_px = ny;
+            self.w_px = nw;
+            self.h_px = nh;
             let _ = self.surface.resize(self.w_px.max(1) as u32, self.h_px.max(1) as u32, self.dpi);
             let t = self.open_spring.value.clamp(0.0, 1.0);
             let slide_offset = ((1.0 - t) * -14.0 * self.dpi / 96.0).round() as i32;
             let cur_y = self.target_y_px + slide_offset;
             self.last_pos_y_px = cur_y;
             self.last_pos_h_px = self.h_px;
-            unsafe {
-                let _ = SetWindowPos(
+            let rad_px = (self.tokens.radius_window * self.dpi / 96.0).round() as i32;
+            if let Some(ref bd) = self.backdrop {
+                bd.sync_pair_rounded(
                     self.hwnd,
                     HWND_TOPMOST,
                     self.x_px,
                     cur_y,
                     self.w_px,
                     self.h_px,
+                    rad_px,
                     SWP_NOACTIVATE,
+                    true,
                 );
-            }
-            if let Some(ref bd) = self.backdrop {
-                let rad_px = (self.tokens.radius_window * self.dpi / 96.0).round() as i32;
-                bd.sync_rounded(self.hwnd, self.x_px, cur_y, self.w_px, self.h_px, rad_px);
-                bd.move_behind(self.hwnd, self.x_px, cur_y, self.w_px, self.h_px);
+            } else {
+                unsafe {
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        HWND_TOPMOST,
+                        self.x_px,
+                        cur_y,
+                        self.w_px,
+                        self.h_px,
+                        SWP_NOACTIVATE,
+                    );
+                }
             }
         }
     }
@@ -1838,29 +1867,47 @@ impl ControlCenterState {
         if moved {
             self.last_pos_y_px = new_y_px;
             self.last_pos_h_px = self.h_px;
-            unsafe {
-                let _ = SetWindowPos(
-                    self.hwnd,
-                    HWND_TOPMOST,
-                    self.x_px,
-                    new_y_px,
-                    self.w_px,
-                    self.h_px,
-                    SWP_NOACTIVATE,
-                );
+            if let Some(ref bd) = self.backdrop {
+                if self.closing && t <= 0.25 {
+                    bd.hide();
+                    unsafe {
+                        let _ = SetWindowPos(
+                            self.hwnd,
+                            HWND_TOPMOST,
+                            self.x_px,
+                            new_y_px,
+                            self.w_px,
+                            self.h_px,
+                            SWP_NOACTIVATE,
+                        );
+                    }
+                } else {
+                    bd.move_pair_behind(
+                        self.hwnd,
+                        HWND_TOPMOST,
+                        self.x_px,
+                        new_y_px,
+                        self.w_px,
+                        self.h_px,
+                        SWP_NOACTIVATE,
+                    );
+                }
+            } else {
+                unsafe {
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        HWND_TOPMOST,
+                        self.x_px,
+                        new_y_px,
+                        self.w_px,
+                        self.h_px,
+                        SWP_NOACTIVATE,
+                    );
+                }
             }
-        }
-        if let Some(ref bd) = self.backdrop {
+        } else if let Some(ref bd) = self.backdrop {
             if self.closing && t <= 0.25 {
                 bd.hide();
-            } else if moved {
-                bd.move_behind(
-                    self.hwnd,
-                    self.x_px,
-                    new_y_px,
-                    self.w_px,
-                    self.h_px,
-                );
             }
         }
 
@@ -3099,6 +3146,16 @@ unsafe fn cc_wnd_proc_inner(
             CC_STATE.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
+                        if !st.tracking_mouse {
+                            let mut tme = TRACKMOUSEEVENT {
+                                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: hwnd,
+                                dwHoverTime: 0,
+                            };
+                            let _ = TrackMouseEvent(&mut tme);
+                            st.tracking_mouse = true;
+                        }
                         let x = x_px as f32 * 96.0 / st.dpi;
                         let y = y_px as f32 * 96.0 / st.dpi;
                         match st.drag_target {
@@ -3119,6 +3176,66 @@ unsafe fn cc_wnd_proc_inner(
                     }
                 }
             });
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            CC_STATE.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        st.tracking_mouse = false;
+                        if st.hovered_target.is_some() || st.pressed_target.is_some() {
+                            st.hovered_target = None;
+                            st.pressed_target = None;
+                            st.render();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            if let Some((new_dpi, r)) = dpi_from_wm_dpichanged(wparam, lparam) {
+                CC_STATE.with(|cell| {
+                    if let Ok(mut guard) = cell.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            st.dpi = new_dpi;
+                            st.x_px = r.left;
+                            st.target_y_px = r.top;
+                            st.w_px = (st.width * new_dpi / 96.0).round().max(1.0) as i32;
+                            st.h_px = (st.height * new_dpi / 96.0).round().max(1.0) as i32;
+                            st.last_pos_y_px = r.top;
+                            st.last_pos_h_px = st.h_px;
+                            let rad_px = (st.tokens.radius_window * new_dpi / 96.0).round() as i32;
+                            if let Some(ref bd) = st.backdrop {
+                                bd.sync_pair_rounded(
+                                    hwnd,
+                                    HWND_TOPMOST,
+                                    st.x_px,
+                                    st.target_y_px,
+                                    st.w_px,
+                                    st.h_px,
+                                    rad_px,
+                                    SWP_NOZORDER | SWP_NOACTIVATE,
+                                    true,
+                                );
+                            } else {
+                                let _ = SetWindowPos(
+                                    hwnd,
+                                    HWND::default(),
+                                    st.x_px,
+                                    st.target_y_px,
+                                    st.w_px,
+                                    st.h_px,
+                                    SWP_NOZORDER | SWP_NOACTIVATE,
+                                );
+                            }
+                            let _ = st.surface.resize(st.w_px as u32, st.h_px as u32, new_dpi);
+                            *st.cached_fonts.borrow_mut() = None;
+                            st.render();
+                        }
+                    }
+                });
+            }
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
@@ -3453,7 +3570,11 @@ pub fn show_control_center_live(
             .and_then(|mut g| g.take())
             .unwrap_or_else(collect_cc_snapshot_fast);
         let tokens = DesignTokens::from_theme(theme);
-        let dpi = (GetDpiForWindow(hwnd) as f32).max(96.0);
+        let mon = monitor_from_point(POINT {
+            x: anchor_right_px,
+            y: bar_bottom_px,
+        });
+        let dpi = mon.dpi;
         let width_dip = CC_WIDTH_DIP;
 
         let mut open_spring = Spring::new(0.0, tokens.motion.open_spring);
@@ -3466,10 +3587,19 @@ pub fn show_control_center_live(
         let open_spring_cfg = tokens.motion.open_spring;
 
         let w_px = (width_dip * dpi / 96.0).round() as i32;
-        let screen_w = GetSystemMetrics(SM_CXSCREEN);
-        let x_px = (anchor_right_px - w_px).clamp(8, (screen_w - w_px - 8).max(8));
+        let margin_px = (8.0 * dpi / 96.0).round() as i32;
+        let (x_px, clamped_y_px, w_px, _) = clamp_popup_rect_in_work_area(
+            anchor_right_px,
+            bar_bottom_px,
+            w_px,
+            320,
+            mon.work_rect,
+            margin_px,
+            PopupAlignX::AlignRightToAnchor,
+            PopupAlignY::BelowAnchor,
+        );
 
-        let backdrop = GlassBackdropWindow::new(tokens.dark);
+        let backdrop = GlassBackdropWindow::new_with_blur(tokens.dark, tokens.effects.blur_enabled);
         let Ok(surface) = GfxSurface::new(hwnd, w_px.max(1) as u32, 320, dpi) else {
             if let Some(ref bd) = backdrop {
                 bd.hide();
@@ -3502,14 +3632,18 @@ pub fn show_control_center_live(
             initial_dark_mode,
             on_theme_live,
             dpi,
+            monitor_work_rect: mon.work_rect,
+            anchor_right_px,
+            anchor_bottom_px: bar_bottom_px,
             width: width_dip,
             height: 320.0,
             x_px,
-            target_y_px: bar_bottom_px,
-            last_pos_y_px: bar_bottom_px,
+            target_y_px: clamped_y_px,
+            last_pos_y_px: clamped_y_px,
             last_pos_h_px: 320,
             w_px,
             h_px: 320,
+            tracking_mouse: false,
             view: CcView::Main,
             last_subview: CcView::Main,
             page: init_page,
@@ -3544,51 +3678,64 @@ pub fn show_control_center_live(
         let initial_layout = st.compute_layout();
         st.height = initial_layout.total_height;
         st.height_spring.snap(initial_layout.total_height);
-        st.h_px = (st.height * dpi / 96.0).round() as i32;
+        let desired_h_px = (st.height * dpi / 96.0).round() as i32;
+        let (init_x, init_y, init_w, init_h) = clamp_popup_rect_in_work_area(
+            anchor_right_px,
+            bar_bottom_px,
+            st.w_px,
+            desired_h_px.max(10),
+            mon.work_rect,
+            margin_px,
+            PopupAlignX::AlignRightToAnchor,
+            PopupAlignY::BelowAnchor,
+        );
+        st.x_px = init_x;
+        st.target_y_px = init_y;
+        st.w_px = init_w;
+        st.h_px = init_h;
         let _ = st.surface.resize(st.w_px.max(1) as u32, st.h_px.max(1) as u32, dpi);
         let slide_y0 = if motion_enabled {
             (-14.0 * dpi / 96.0).round() as i32
         } else {
             0
         };
-        st.last_pos_y_px = bar_bottom_px + slide_y0;
+        st.last_pos_y_px = init_y + slide_y0;
         st.last_pos_h_px = st.h_px;
         let _ = SetWindowPos(
             hwnd,
             HWND_TOPMOST,
-            x_px,
-            bar_bottom_px + slide_y0,
+            init_x,
+            init_y + slide_y0,
             st.w_px,
             st.h_px,
             SWP_NOACTIVATE,
         );
         st.render();
         let rad_px = (st.tokens.radius_window * dpi / 96.0).round() as i32;
-        let init_w = st.w_px;
-        let init_h = st.h_px;
         CC_STATE.with(|c| *c.borrow_mut() = Some(st));
         let _modal_guard = ActiveModalGuard::register_transient(hwnd);
 
         spawn_async_refresh(hwnd.0 as isize);
 
         let _ = SetWindowTextW(hwnd, w!("GlassShell Control Center"));
-        let _ = SetWindowPos(
-            hwnd,
-            HWND_TOPMOST,
-            x_px,
-            bar_bottom_px + slide_y0,
-            init_w,
-            init_h,
-            SWP_SHOWWINDOW,
-        );
-        let _ = ShowWindow(hwnd, SW_SHOW);
         CC_STATE.with(|c| {
             if let Some(ref st_ref) = *c.borrow() {
                 if let Some(ref bd) = st_ref.backdrop {
-                    bd.sync_rounded(hwnd, x_px, bar_bottom_px + slide_y0, init_w, init_h, rad_px);
+                    bd.sync_pair_rounded(hwnd, HWND_TOPMOST, init_x, init_y + slide_y0, init_w, init_h, rad_px, SWP_SHOWWINDOW, true);
+                } else {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        HWND_TOPMOST,
+                        init_x,
+                        init_y + slide_y0,
+                        init_w,
+                        init_h,
+                        SWP_SHOWWINDOW,
+                    );
                 }
             }
         });
+        let _ = ShowWindow(hwnd, SW_SHOW);
         force_foreground_window(hwnd);
         CC_STATE.with(|c| {
             if let Some(st) = c.borrow_mut().as_mut() {

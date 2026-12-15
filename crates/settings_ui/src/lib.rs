@@ -34,12 +34,13 @@ use glass_core::{
     UiLang,
 };
 use glass_gfx::{
-    color_with_alpha, draw_apply_changes_bar, draw_button, draw_focus_ring, draw_search_field,
-    draw_vec_balance, draw_vec_battery_status, draw_vec_bolt, draw_vec_control_center,
-    draw_vec_desktop, draw_vec_display, draw_vec_gear, draw_vec_lock, draw_vec_mirror,
-    draw_vec_mixer_sliders, draw_vec_refresh, draw_vec_sun, draw_vec_theme,
-    force_foreground_window, ActiveModalGuard, ApplyBarLabels, ApplyBarState, ButtonVariant,
-    ControlState, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, TextAlign,
+    color_with_alpha, dpi_from_wm_dpichanged, draw_apply_changes_bar, draw_button, draw_focus_ring,
+    draw_search_field, draw_vec_balance, draw_vec_battery_status, draw_vec_bolt,
+    draw_vec_control_center, draw_vec_desktop, draw_vec_display, draw_vec_gear, draw_vec_lock,
+    draw_vec_mirror, draw_vec_mixer_sliders, draw_vec_refresh, draw_vec_sun, draw_vec_theme,
+    force_foreground_window, monitor_from_cursor, ActiveModalGuard, ApplyBarLabels, ApplyBarState,
+    ButtonVariant, ControlState, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow,
+    TextAlign,
 };
 use glass_win_shell::{
     check_for_updates_sync, detect_hardware_capabilities, detect_os_lang,
@@ -65,20 +66,17 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK,
     VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_F, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR,
     VK_RETURN, VK_RIGHT, VK_S, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_Z,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-    GetSystemMetrics, GetWindowRect, LoadCursorW, MessageBoxW, PostMessageW, PostQuitMessage,
-    RegisterClassExW,
-    SendMessageW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, HMENU,
-    HTCAPTION, HWND_TOPMOST, IDC_ARROW, IDYES, MB_ICONWARNING, MB_YESNO, MSG, SM_CXSCREEN,
-    SM_CYSCREEN, SPI_GETWORKAREA, SWP_SHOWWINDOW, SW_SHOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetWindowRect,
+    LoadCursorW, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW, SendMessageW,
+    SetWindowPos, ShowWindow, TranslateMessage, HMENU, HTCAPTION, HWND_TOPMOST, IDC_ARROW, IDYES,
+    MB_ICONWARNING, MB_YESNO, MSG, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOW, WM_APP,
+    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN, WM_WINDOWPOSCHANGED, WNDCLASSEXW,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -1738,6 +1736,16 @@ impl SettingsState {
                 self.config.dock.show_search_button = !self.config.dock.show_search_button;
                 self.on_draft_mutated();
             }
+            ControlAction::SetDockMonitor(mode, idx) => {
+                self.config.dock.monitor_mode = mode;
+                self.config.dock.monitor_index = idx;
+                self.on_draft_mutated();
+            }
+            ControlAction::SetTopBarMonitor(mode, idx) => {
+                self.config.topbar.monitor_mode = mode;
+                self.config.topbar.monitor_index = idx;
+                self.on_draft_mutated();
+            }
             ControlAction::ToggleKbLayout => {
                 self.config.topbar.show_keyboard_layout = !self.config.topbar.show_keyboard_layout;
                 self.on_draft_mutated();
@@ -3060,6 +3068,52 @@ unsafe fn settings_wnd_proc_inner(
             }
             LRESULT(0)
         }
+        WM_DPICHANGED => {
+            if let Some((new_dpi, r)) = dpi_from_wm_dpichanged(wparam, lparam) {
+                SET_ST.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            st.dpi = new_dpi;
+                            let w_px = (r.right - r.left).max(1);
+                            let h_px = (r.bottom - r.top).max(1);
+                            st.w = w_px as f32 * 96.0 / new_dpi;
+                            st.h = h_px as f32 * 96.0 / new_dpi;
+                            let rad_px =
+                                (DesignTokens::from_theme(&st.config.theme).radii.window * new_dpi
+                                    / 96.0)
+                                    .round() as i32;
+                            if let Some(ref bd) = st.backdrop {
+                                bd.sync_pair_rounded(
+                                    hwnd,
+                                    HWND_TOPMOST,
+                                    r.left,
+                                    r.top,
+                                    w_px,
+                                    h_px,
+                                    rad_px,
+                                    SWP_NOZORDER | SWP_NOACTIVATE,
+                                    st.config.theme.blur_enabled,
+                                );
+                            } else {
+                                let _ = SetWindowPos(
+                                    hwnd,
+                                    HWND::default(),
+                                    r.left,
+                                    r.top,
+                                    w_px,
+                                    h_px,
+                                    SWP_NOZORDER | SWP_NOACTIVATE,
+                                );
+                            }
+                            let _ = st.surface.resize(w_px as u32, h_px as u32, new_dpi);
+                            st.font_cache.borrow_mut().1.clear();
+                            st.render();
+                        }
+                    }
+                });
+            }
+            LRESULT(0)
+        }
         WM_WINDOWPOSCHANGED => {
             SET_ST.with(|c| {
                 if let Ok(guard) = c.try_borrow() {
@@ -3196,35 +3250,14 @@ where
             return SettingsOutcome::Closed(initial);
         };
 
-        let backdrop = GlassBackdropWindow::new(initial.theme.dark_mode);
-        let dpi = (GetDpiForWindow(hwnd) as f32).max(96.0);
-
-        let mut work_rc = RECT::default();
-        let has_work = SystemParametersInfoW(
-            SPI_GETWORKAREA,
-            0,
-            Some(&mut work_rc as *mut _ as *mut _),
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-        )
-        .is_ok();
-        let (wa_x, wa_y, wa_w_px, wa_h_px) = if has_work
-            && work_rc.right > work_rc.left
-            && work_rc.bottom > work_rc.top
-        {
-            (
-                work_rc.left,
-                work_rc.top,
-                work_rc.right - work_rc.left,
-                work_rc.bottom - work_rc.top,
-            )
-        } else {
-            (
-                0,
-                0,
-                GetSystemMetrics(SM_CXSCREEN).max(800),
-                GetSystemMetrics(SM_CYSCREEN).max(600),
-            )
-        };
+        let backdrop =
+            GlassBackdropWindow::new_with_blur(initial.theme.dark_mode, initial.theme.blur_enabled);
+        let mon = monitor_from_cursor();
+        let dpi = mon.dpi;
+        let wa_x = mon.work_rect.left;
+        let wa_y = mon.work_rect.top;
+        let wa_w_px = (mon.work_rect.right - mon.work_rect.left).max(800);
+        let wa_h_px = (mon.work_rect.bottom - mon.work_rect.top).max(600);
         let work_w_dip = wa_w_px as f32 * 96.0 / dpi;
         let work_h_dip = wa_h_px as f32 * 96.0 / dpi;
         let w_dip = 920.0_f32.min((work_w_dip - 48.0).max(740.0));
@@ -3233,8 +3266,6 @@ where
         let h_px = (h_dip * dpi / 96.0).round() as i32;
         let x_px = wa_x + (wa_w_px - w_px) / 2;
         let y_px = wa_y + (wa_h_px - h_px) / 2;
-
-        let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
 
         let Ok(surface) = GfxSurface::new_with_options(
             hwnd,
@@ -3248,14 +3279,21 @@ where
         };
 
         if let Some(ref bd) = backdrop {
-            if initial.theme.blur_enabled {
-                let rad_px =
-                    (DesignTokens::from_theme(&initial.theme).radii.window * dpi / 96.0).round()
-                        as i32;
-                bd.sync_rounded(hwnd, x_px, y_px, w_px, h_px, rad_px);
-            } else {
-                bd.hide();
-            }
+            let rad_px =
+                (DesignTokens::from_theme(&initial.theme).radii.window * dpi / 96.0).round() as i32;
+            bd.sync_pair_rounded(
+                hwnd,
+                HWND_TOPMOST,
+                x_px,
+                y_px,
+                w_px,
+                h_px,
+                rad_px,
+                SWP_SHOWWINDOW,
+                initial.theme.blur_enabled,
+            );
+        } else {
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
         }
 
         let autostart_enabled = is_autostart_enabled();

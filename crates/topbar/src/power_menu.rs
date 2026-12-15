@@ -1,8 +1,9 @@
 use glass_core::{Spring, ThemeConfig, UiLang};
 use glass_gfx::{
-    color_with_alpha, draw_vec_lock, draw_vec_moon, draw_vec_power, draw_vec_restart_arrow,
-    draw_vec_sign_out, force_foreground_window, ActiveModalGuard, DesignTokens, FontWeight,
-    GfxSurface, GlassBackdropWindow, TextAlign,
+    clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged, draw_vec_lock,
+    draw_vec_moon, draw_vec_power, draw_vec_restart_arrow, draw_vec_sign_out,
+    force_foreground_window, monitor_from_cursor, monitor_from_point, ActiveModalGuard,
+    DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, PopupAlignX, PopupAlignY, TextAlign,
 };
 use glass_win_shell::{execute_hibernate, execute_sign_out, is_hibernate_supported, WinXAction};
 use std::cell::RefCell;
@@ -10,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use windows::core::w;
 use windows::Foundation::Numerics::Matrix3x2;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
@@ -18,17 +19,18 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
+    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT,
+    VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetSystemMetrics,
-    LoadCursorW, PeekMessageW, PostQuitMessage, RegisterClassExW, SetWindowPos, SetWindowTextW,
-    ShowWindow, TranslateMessage, WaitMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG, PM_REMOVE,
-    SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOW, WA_INACTIVE, WM_ACTIVATE,
-    WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT,
-    WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, LoadCursorW, PeekMessageW,
+    PostQuitMessage, RegisterClassExW, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage,
+    WaitMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WNDCLASSEXW,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,47 +53,21 @@ impl PowerChoice {
     }
 
     fn label(self, lang: UiLang) -> &'static str {
-        match (self, lang) {
-            (Self::Lock, UiLang::Ru) => "Блокировка",
-            (Self::Lock, UiLang::Uk) => "Блокування",
-            (Self::Lock, _) => "Lock",
-
-            (Self::Sleep, UiLang::Ru) => "Сон",
-            (Self::Sleep, UiLang::Uk) => "Сон",
-            (Self::Sleep, _) => "Sleep",
-
-            (Self::Hibernate, UiLang::Ru) => "Гибернация",
-            (Self::Hibernate, UiLang::Uk) => "Гібернація",
-            (Self::Hibernate, _) => "Hibernate",
-
-            (Self::SignOut, UiLang::Ru) => "Выйти",
-            (Self::SignOut, UiLang::Uk) => "Вийти",
-            (Self::SignOut, _) => "Sign Out",
-
-            (Self::Restart, UiLang::Ru) => "Перезагрузка",
-            (Self::Restart, UiLang::Uk) => "Перезапуск",
-            (Self::Restart, _) => "Restart",
-
-            (Self::ShutDown, UiLang::Ru) => "Выключение",
-            (Self::ShutDown, UiLang::Uk) => "Вимкнення",
-            (Self::ShutDown, _) => "Shut Down",
+        match self {
+            Self::Lock => lang.t("power.lock"),
+            Self::Sleep => lang.t("power.sleep"),
+            Self::Hibernate => lang.t("power.hibernate"),
+            Self::SignOut => lang.t("power.sign_out"),
+            Self::Restart => lang.t("power.restart"),
+            Self::ShutDown => lang.t("power.shut_down"),
         }
     }
 
     fn confirm_hint(self, lang: UiLang) -> &'static str {
-        match (self, lang) {
-            (Self::SignOut, UiLang::Ru) => "Нажмите ещё раз",
-            (Self::SignOut, UiLang::Uk) => "Натисніть ще раз",
-            (Self::SignOut, _) => "Click again",
-
-            (Self::Restart, UiLang::Ru) => "Подтвердить?",
-            (Self::Restart, UiLang::Uk) => "Підтвердити?",
-            (Self::Restart, _) => "Confirm?",
-
-            (Self::ShutDown, UiLang::Ru) => "Выключить ПК?",
-            (Self::ShutDown, UiLang::Uk) => "Вимкнути ПК?",
-            (Self::ShutDown, _) => "Shut down?",
-
+        match self {
+            Self::SignOut => lang.t("power.confirm_sign_out"),
+            Self::Restart => lang.t("power.confirm_restart"),
+            Self::ShutDown => lang.t("power.confirm_shut_down"),
             _ => "",
         }
     }
@@ -123,6 +99,7 @@ struct PowerMenuState {
     items: Vec<PowerChoice>,
     rects: Vec<D2D_RECT_F>,
     hovered: Option<usize>,
+    tracking_mouse: bool,
     pressed: Option<usize>,
     armed: Option<(usize, Instant)>,
     kb_idx: Option<usize>,
@@ -155,7 +132,7 @@ fn build_power_items(can_hibernate: bool) -> Vec<PowerChoice> {
     v
 }
 
-fn layout_power_cards(items_len: usize) -> (f32, f32, Vec<D2D_RECT_F>) {
+fn layout_power_cards(items_len: usize, rtl: bool) -> (f32, f32, Vec<D2D_RECT_F>) {
     let cols = 3usize;
     let rows = items_len.div_ceil(cols).max(1);
     let pad = 16.0_f32;
@@ -180,7 +157,12 @@ fn layout_power_cards(items_len: usize) -> (f32, f32, Vec<D2D_RECT_F>) {
         };
         let row_w = items_in_row as f32 * card_w + (items_in_row.saturating_sub(1)) as f32 * gap;
         let row_left = (w - row_w) * 0.5;
-        let x = row_left + c as f32 * (card_w + gap);
+        let visual_c = if rtl {
+            items_in_row.saturating_sub(1) - c
+        } else {
+            c
+        };
+        let x = row_left + visual_c as f32 * (card_w + gap);
         let y = pad + header_h + r as f32 * (card_h + gap);
         rects.push(D2D_RECT_F {
             left: x,
@@ -355,17 +337,19 @@ impl PowerMenuState {
             );
 
             // Header title + Power glyph
-            let _ = draw_vec_power(&self.surface, 26.0, 29.0, 14.0, accent_c);
-            let hdr_txt = match self.lang {
-                UiLang::Ru => "Питание",
-                UiLang::Uk => "Живлення",
-                _ => "Power",
-            };
+            let icon_cx = if rtl { self.w_dip - 26.0 } else { 26.0 };
+            let _ = draw_vec_power(&self.surface, icon_cx, 29.0, 14.0, accent_c);
+            let hdr_txt = self.lang.t("power.title");
             let hw: Vec<u16> = hdr_txt.encode_utf16().collect();
+            let hdr_rect = if rtl {
+                D2D_RECT_F { left: 18.0, top: 18.0, right: self.w_dip - 40.0, bottom: 40.0 }
+            } else {
+                D2D_RECT_F { left: 40.0, top: 18.0, right: self.w_dip - 18.0, bottom: 40.0 }
+            };
             ctx.DrawText(
                 &hw,
                 &font_hdr,
-                &D2D_RECT_F { left: 40.0, top: 18.0, right: self.w_dip - 18.0, bottom: 40.0 },
+                &hdr_rect,
                 &text_b,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
                 DWRITE_MEASURING_MODE_NATURAL,
@@ -535,11 +519,7 @@ impl PowerMenuState {
             }
 
             // Subtle footer hint
-            let hint = match self.lang {
-                UiLang::Ru => "Esc — закрыть  •  Двойной клик для подтверждения",
-                UiLang::Uk => "Esc — закрити  •  Подвійний клік для підтвердження",
-                _ => "Esc to cancel  •  Click twice to confirm power off",
-            };
+            let hint = self.lang.t("power.footer_hint");
             let hint_w: Vec<u16> = hint.encode_utf16().collect();
             ctx.DrawText(
                 &hint_w,
@@ -586,6 +566,16 @@ unsafe fn power_wnd_proc_inner(
             POWER_ST.with(|c| {
                 if let Ok(mut g) = c.try_borrow_mut() {
                     if let Some(st) = g.as_mut() {
+                        if !st.tracking_mouse {
+                            let mut tme = TRACKMOUSEEVENT {
+                                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: hwnd,
+                                dwHoverTime: 0,
+                            };
+                            let _ = TrackMouseEvent(&mut tme);
+                            st.tracking_mouse = true;
+                        }
                         let x = x_px as f32 * 96.0 / st.dpi;
                         let y = y_px as f32 * 96.0 / st.dpi;
                         let next = st.rects.iter().position(|&r| rect_hit(r, x, y));
@@ -597,6 +587,61 @@ unsafe fn power_wnd_proc_inner(
                     }
                 }
             });
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            POWER_ST.with(|c| {
+                if let Ok(mut g) = c.try_borrow_mut() {
+                    if let Some(st) = g.as_mut() {
+                        st.tracking_mouse = false;
+                        if st.hovered.is_some() || st.pressed.is_some() {
+                            st.hovered = None;
+                            st.pressed = None;
+                            st.mark_animating();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            if let Some((new_dpi, r)) = dpi_from_wm_dpichanged(wparam, lparam) {
+                POWER_ST.with(|c| {
+                    if let Ok(mut g) = c.try_borrow_mut() {
+                        if let Some(st) = g.as_mut() {
+                            st.dpi = new_dpi;
+                            let w_px = (st.w_dip * new_dpi / 96.0).round().max(1.0) as i32;
+                            let h_px = (st.h_dip * new_dpi / 96.0).round().max(1.0) as i32;
+                            let rad_px = (st.tokens.radius_window * new_dpi / 96.0).round() as i32;
+                            if let Some(ref bd) = st.backdrop {
+                                bd.sync_pair_rounded(
+                                    hwnd,
+                                    HWND_TOPMOST,
+                                    r.left,
+                                    r.top,
+                                    w_px,
+                                    h_px,
+                                    rad_px,
+                                    SWP_NOZORDER | SWP_NOACTIVATE,
+                                    true,
+                                );
+                            } else {
+                                let _ = SetWindowPos(
+                                    hwnd,
+                                    HWND::default(),
+                                    r.left,
+                                    r.top,
+                                    w_px,
+                                    h_px,
+                                    SWP_NOZORDER | SWP_NOACTIVATE,
+                                );
+                            }
+                            let _ = st.surface.resize(w_px as u32, h_px as u32, new_dpi);
+                            st.render();
+                        }
+                    }
+                });
+            }
             LRESULT(0)
         }
         WM_LBUTTONDOWN => {
@@ -640,9 +685,12 @@ unsafe fn power_wnd_proc_inner(
                 if let Ok(mut g) = c.try_borrow_mut() {
                     if let Some(st) = g.as_mut() {
                         let n = st.items.len();
+                        let rtl = st.lang.is_rtl();
+                        let next_key = if rtl { VK_LEFT.0 } else { VK_RIGHT.0 };
+                        let prev_key = if rtl { VK_RIGHT.0 } else { VK_LEFT.0 };
                         if vk == VK_ESCAPE.0 {
                             st.request_close();
-                        } else if vk == VK_RIGHT.0 || vk == VK_TAB.0 || vk == VK_DOWN.0 {
+                        } else if vk == next_key || vk == VK_TAB.0 || vk == VK_DOWN.0 {
                             if n > 0 {
                                 st.kb_idx = Some(match st.kb_idx {
                                     Some(i) => (i + 1) % n,
@@ -650,7 +698,7 @@ unsafe fn power_wnd_proc_inner(
                                 });
                                 st.mark_animating();
                             }
-                        } else if vk == VK_LEFT.0 || vk == VK_UP.0 {
+                        } else if vk == prev_key || vk == VK_UP.0 {
                             if n > 0 {
                                 st.kb_idx = Some(match st.kb_idx {
                                     Some(i) => (i + n - 1) % n,
@@ -717,7 +765,7 @@ pub fn show_power_menu(
     let _g = Guard;
 
     let items = build_power_items(is_hibernate_supported());
-    let (w_dip, h_dip, rects) = layout_power_cards(items.len());
+    let (w_dip, h_dip, rects) = layout_power_cards(items.len(), lang.is_rtl());
     let tokens = DesignTokens::from_theme(theme);
 
     let chosen = unsafe {
@@ -756,22 +804,39 @@ pub fn show_power_menu(
             return;
         };
 
-        let dpi = (GetDpiForWindow(hwnd) as f32).max(96.0);
+        let mon = match (anchor_x_px, anchor_y_px) {
+            (Some(ax), Some(ay)) => monitor_from_point(POINT { x: ax, y: ay }),
+            _ => monitor_from_cursor(),
+        };
+        let dpi = mon.dpi;
         let w_px = (w_dip * dpi / 96.0).round() as i32;
         let h_px = (h_dip * dpi / 96.0).round() as i32;
-        let sw = GetSystemMetrics(SM_CXSCREEN);
-        let sh = GetSystemMetrics(SM_CYSCREEN);
-
-        let x_px = match anchor_x_px {
-            Some(ax) => ax.clamp(10, (sw - w_px - 10).max(10)),
-            None => (sw - w_px) / 2,
+        let margin_px = (10.0 * dpi / 96.0).round() as i32;
+        let work = mon.work_rect;
+        let (x_px, y_px, _, _) = match (anchor_x_px, anchor_y_px) {
+            (Some(ax), Some(ay)) => clamp_popup_rect_in_work_area(
+                ax,
+                ay,
+                w_px,
+                h_px,
+                work,
+                margin_px,
+                PopupAlignX::AlignLeftToAnchor,
+                PopupAlignY::BelowAnchor,
+            ),
+            _ => clamp_popup_rect_in_work_area(
+                0,
+                0,
+                w_px,
+                h_px,
+                work,
+                margin_px,
+                PopupAlignX::CenterInWorkArea,
+                PopupAlignY::UpperFraction(0.42),
+            ),
         };
-        let y_px = match anchor_y_px {
-            Some(ay) => ay.clamp(10, (sh - h_px - 10).max(10)),
-            None => ((sh - h_px) as f32 * 0.42).round() as i32,
-        };
 
-        let backdrop = GlassBackdropWindow::new(tokens.dark);
+        let backdrop = GlassBackdropWindow::new_with_blur(tokens.dark, tokens.effects.blur_enabled);
         let Ok(surface) = GfxSurface::new(hwnd, w_px.max(1) as u32, h_px.max(1) as u32, dpi) else {
             if let Some(ref bd) = backdrop {
                 bd.hide();
@@ -801,6 +866,7 @@ pub fn show_power_menu(
             items,
             rects,
             hovered: None,
+            tracking_mouse: false,
             pressed: None,
             armed: None,
             kb_idx: None,
@@ -821,15 +887,16 @@ pub fn show_power_menu(
         POWER_ST.with(|c| *c.borrow_mut() = Some(st));
         let _modal_guard = ActiveModalGuard::register_transient(hwnd);
 
-        let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
-        let _ = ShowWindow(hwnd, SW_SHOW);
         POWER_ST.with(|c| {
             if let Some(ref st_ref) = *c.borrow() {
                 if let Some(ref bd) = st_ref.backdrop {
-                    bd.sync_rounded(hwnd, x_px, y_px, w_px, h_px, rad_px);
+                    bd.sync_pair_rounded(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, rad_px, SWP_SHOWWINDOW, true);
+                } else {
+                    let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
                 }
             }
         });
+        let _ = ShowWindow(hwnd, SW_SHOW);
         force_foreground_window(hwnd);
 
         let mut msg = MSG::default();
@@ -910,8 +977,8 @@ mod tests {
         let items_5 = build_power_items(false);
         assert_eq!(items_6.len(), 6);
         assert_eq!(items_5.len(), 5);
-        let (w6, h6, r6) = layout_power_cards(items_6.len());
-        let (w5, h5, r5) = layout_power_cards(items_5.len());
+        let (w6, h6, r6) = layout_power_cards(items_6.len(), false);
+        let (w5, h5, r5) = layout_power_cards(items_5.len(), false);
         assert_eq!(r6.len(), 6);
         assert_eq!(r5.len(), 5);
         assert!((w6 - w5).abs() < 0.01);
@@ -920,5 +987,15 @@ mod tests {
         let left_margin = r5[3].left;
         let right_margin = w5 - r5[4].right;
         assert!((left_margin - right_margin).abs() < 0.5);
+    }
+
+    #[test]
+    fn power_menu_layout_mirrors_columns_in_rtl() {
+        let (_, _, ltr) = layout_power_cards(6, false);
+        let (_, _, rtl) = layout_power_cards(6, true);
+        assert!(ltr[0].left < ltr[2].left);
+        assert!(rtl[0].left > rtl[2].left);
+        assert!((ltr[0].left - rtl[2].left).abs() < 0.01);
+        assert!((ltr[2].left - rtl[0].left).abs() < 0.01);
     }
 }

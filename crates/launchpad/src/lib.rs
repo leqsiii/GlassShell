@@ -2,9 +2,10 @@ use glass_core::{
     BoundedLruCache, MemoryBudget, PerformanceConfig, Spring, ThemeConfig, UiLang,
 };
 use glass_gfx::{
-    apply_backdrop_ex, color_with_alpha, draw_vec_search, force_foreground_window,
-    show_glass_popover_themed, ActiveModalGuard, BackdropStyle, DesignTokens, FontWeight,
-    GfxSurface, IconBitmap, PopoverAnchor, PopoverEntry, TextAlign,
+    apply_backdrop_ex, color_with_alpha, dpi_from_wm_dpichanged, draw_vec_search,
+    force_foreground_window, monitor_from_cursor, show_glass_popover_themed_rtl, ActiveModalGuard,
+    BackdropStyle, DesignTokens, FontWeight, GfxSurface, IconBitmap, PopoverAnchor, PopoverEntry,
+    TextAlign,
 };
 use glass_win_shell::{
     extract_icon_for_app, get_cached_installed_apps_with_rev, is_apps_scan_in_progress,
@@ -25,20 +26,19 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, VK_BACK, VK_ESCAPE, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN,
-    VK_RIGHT,
+    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_ESCAPE,
+    VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetSystemMetrics, IsWindow, LoadCursorW,
-    PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, SetWindowPos, ShowWindow,
-    TranslateMessage,
-    WaitMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP,
-    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, IsWindow, LoadCursorW, PeekMessageW,
+    PostMessageW, PostQuitMessage, RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage,
+    WaitMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED,
+    WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONUP, WNDCLASSEXW,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WM_APP_LP_ICON_READY: u32 = WM_APP + 77;
@@ -146,8 +146,11 @@ struct LaunchpadState {
     theme: ThemeConfig,
     tokens: DesignTokens,
     dpi: f32,
+    origin_x: i32,
+    origin_y: i32,
     w_dip: f32,
     h_dip: f32,
+    tracking_mouse: bool,
     query: String,
     apps: Vec<InstalledApp>,
     apps_rev: u64,
@@ -958,10 +961,17 @@ fn handle_launchpad_rclick(x_px: i32, y_px: i32) {
             ))
         });
         st.menu_open = true;
-        Some((st.hwnd, st.lang, st.theme.clone(), hit_app))
+        Some((
+            st.hwnd,
+            st.lang,
+            st.theme.clone(),
+            st.origin_x + x_px,
+            st.origin_y + y_px,
+            hit_app,
+        ))
     });
 
-    let Some((lp_hwnd, lang, theme, hit_app)) = info else {
+    let Some((lp_hwnd, lang, theme, screen_x_px, screen_y_px, hit_app)) = info else {
         return;
     };
 
@@ -969,7 +979,7 @@ fn handle_launchpad_rclick(x_px: i32, y_px: i32) {
         let entries = vec![
             PopoverEntry::Item {
                 id: APP_OPEN,
-                label: lang.t("wifi.open_network").into(),
+                label: lang.t("common.open_verb").into(),
                 danger: false,
             },
             PopoverEntry::Item {
@@ -1009,7 +1019,14 @@ fn handle_launchpad_rclick(x_px: i32, y_px: i32) {
             },
         ];
 
-        let choice = show_glass_popover_themed(x_px, y_px, PopoverAnchor::BelowTopBar, &theme, entries);
+        let choice = show_glass_popover_themed_rtl(
+            screen_x_px,
+            screen_y_px,
+            PopoverAnchor::BelowTopBar,
+            &theme,
+            lang.is_rtl(),
+            entries,
+        );
         LP.with(|c| {
             if let Ok(mut guard) = c.try_borrow_mut() {
                 if let Some(st) = guard.as_mut() {
@@ -1129,7 +1146,14 @@ fn handle_launchpad_rclick(x_px: i32, y_px: i32) {
             },
         ];
 
-        let choice = show_glass_popover_themed(x_px, y_px, PopoverAnchor::BelowTopBar, &theme, entries);
+        let choice = show_glass_popover_themed_rtl(
+            screen_x_px,
+            screen_y_px,
+            PopoverAnchor::BelowTopBar,
+            &theme,
+            lang.is_rtl(),
+            entries,
+        );
         LP.with(|c| {
             if let Ok(mut guard) = c.try_borrow_mut() {
                 if let Some(st) = guard.as_mut() {
@@ -1210,6 +1234,16 @@ unsafe fn lp_wnd_proc_inner(
             LP.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
+                        if !st.tracking_mouse {
+                            let mut tme = TRACKMOUSEEVENT {
+                                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: hwnd,
+                                dwHoverTime: 0,
+                            };
+                            let _ = TrackMouseEvent(&mut tme);
+                            st.tracking_mouse = true;
+                        }
                         let xd = x as f32 * 96.0 / st.dpi;
                         let yd = y as f32 * 96.0 / st.dpi;
                         if st.drag_active {
@@ -1246,6 +1280,50 @@ unsafe fn lp_wnd_proc_inner(
                     }
                 }
             });
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            LP.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        st.tracking_mouse = false;
+                        if st.hovered.is_some() {
+                            st.hovered = None;
+                            st.mark_animating();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            if let Some((new_dpi, r)) = dpi_from_wm_dpichanged(wparam, lparam) {
+                LP.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            let w = (r.right - r.left).max(1);
+                            let h = (r.bottom - r.top).max(1);
+                            st.dpi = new_dpi;
+                            st.origin_x = r.left;
+                            st.origin_y = r.top;
+                            st.w_dip = w as f32 * 96.0 / new_dpi;
+                            st.h_dip = h as f32 * 96.0 / new_dpi;
+                            let _ = SetWindowPos(
+                                hwnd,
+                                HWND::default(),
+                                r.left,
+                                r.top,
+                                w,
+                                h,
+                                SWP_NOZORDER | SWP_NOACTIVATE,
+                            );
+                            let _ = st.surface.resize(w as u32, h as u32, new_dpi);
+                            *st.cached_fonts.borrow_mut() = None;
+                            st.render();
+                        }
+                    }
+                });
+            }
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
@@ -1504,21 +1582,30 @@ pub fn show_launchpad_themed(
             }
         });
 
-        let sw = GetSystemMetrics(SM_CXSCREEN);
-        let sh = GetSystemMetrics(SM_CYSCREEN);
+        let mon = monitor_from_cursor();
+        let ox = mon.rect.left;
+        let oy = mon.rect.top;
+        let sw = mon.width();
+        let sh = mon.height();
+        let dpi = mon.dpi;
+        let backdrop_style = if tokens.effects.blur_enabled {
+            BackdropStyle::BlurBehind
+        } else {
+            BackdropStyle::None
+        };
 
         let mut host_opt = LP_HOST.with(|h| h.borrow_mut().take());
-        let (hwnd, surface, dpi) = if let Some(host) = host_opt.take() {
+        let (hwnd, surface) = if let Some(host) = host_opt.take() {
             if IsWindow(host.hwnd).as_bool() {
-                let dpi = (GetDpiForWindow(host.hwnd) as f32).max(96.0);
-                apply_backdrop_ex(host.hwnd, BackdropStyle::BlurBehind, dark_mode, false);
+                apply_backdrop_ex(host.hwnd, backdrop_style, dark_mode, false);
+                let _ = SetWindowPos(host.hwnd, HWND_TOPMOST, ox, oy, sw, sh, SWP_NOACTIVATE);
                 let Ok(surface) =
                     GfxSurface::new(host.hwnd, sw.max(1) as u32, sh.max(1) as u32, dpi)
                 else {
                     let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(host.hwnd);
                     return empty_res;
                 };
-                (host.hwnd, surface, dpi)
+                (host.hwnd, surface)
             } else {
                 drop(host);
                 let Ok(hwnd) = CreateWindowExW(
@@ -1526,8 +1613,8 @@ pub fn show_launchpad_themed(
                     w!("GlassShellLaunchpad"),
                     w!("Launchpad"),
                     WS_POPUP,
-                    0,
-                    0,
+                    ox,
+                    oy,
                     sw,
                     sh,
                     HWND::default(),
@@ -1537,14 +1624,13 @@ pub fn show_launchpad_themed(
                 ) else {
                     return empty_res;
                 };
-                apply_backdrop_ex(hwnd, BackdropStyle::BlurBehind, dark_mode, false);
-                let dpi = (GetDpiForWindow(hwnd) as f32).max(96.0);
-                let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, sw, sh, SWP_NOACTIVATE);
+                apply_backdrop_ex(hwnd, backdrop_style, dark_mode, false);
+                let _ = SetWindowPos(hwnd, HWND_TOPMOST, ox, oy, sw, sh, SWP_NOACTIVATE);
                 let Ok(surface) = GfxSurface::new(hwnd, sw.max(1) as u32, sh.max(1) as u32, dpi) else {
                     let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
                     return empty_res;
                 };
-                (hwnd, surface, dpi)
+                (hwnd, surface)
             }
         } else {
             let Ok(hwnd) = CreateWindowExW(
@@ -1552,8 +1638,8 @@ pub fn show_launchpad_themed(
                 w!("GlassShellLaunchpad"),
                 w!("Launchpad"),
                 WS_POPUP,
-                0,
-                0,
+                ox,
+                oy,
                 sw,
                 sh,
                 HWND::default(),
@@ -1564,15 +1650,14 @@ pub fn show_launchpad_themed(
                 return empty_res;
             };
 
-            apply_backdrop_ex(hwnd, BackdropStyle::BlurBehind, dark_mode, false);
-            let dpi = (GetDpiForWindow(hwnd) as f32).max(96.0);
-            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, sw, sh, SWP_NOACTIVATE);
+            apply_backdrop_ex(hwnd, backdrop_style, dark_mode, false);
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, ox, oy, sw, sh, SWP_NOACTIVATE);
 
             let Ok(surface) = GfxSurface::new(hwnd, sw.max(1) as u32, sh.max(1) as u32, dpi) else {
                 let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
                 return empty_res;
             };
-            (hwnd, surface, dpi)
+            (hwnd, surface)
         };
         let icons = HashMap::new();
 
@@ -1605,8 +1690,11 @@ pub fn show_launchpad_themed(
             theme: theme.clone(),
             tokens,
             dpi,
+            origin_x: ox,
+            origin_y: oy,
             w_dip: sw as f32 * 96.0 / dpi,
             h_dip: sh as f32 * 96.0 / dpi,
+            tracking_mouse: false,
             query: String::new(),
             apps: initial_apps,
             apps_rev,
@@ -1667,7 +1755,7 @@ pub fn show_launchpad_themed(
             }
         });
 
-        let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, sw, sh, SWP_SHOWWINDOW);
+        let _ = SetWindowPos(hwnd, HWND_TOPMOST, ox, oy, sw, sh, SWP_SHOWWINDOW);
         let _ = ShowWindow(hwnd, SW_SHOW);
         force_foreground_window(hwnd);
         LP.with(|c| {
@@ -1772,5 +1860,21 @@ pub fn destroy_launchpad() {
         if let Ok(mut guard) = cache_mtx.lock() {
             guard.clear();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use glass_core::UiLang;
+
+    #[test]
+    fn launchpad_context_menu_does_not_use_broken_wifi_open_network_key() {
+        let src = include_str!("lib.rs");
+        let needle = concat!("wifi.", "open_network");
+        assert!(
+            !src.contains(needle),
+            "Launchpad must not reference broken i18n key {needle}"
+        );
+        assert_ne!(UiLang::En.t("common.open_verb"), "common.open_verb");
     }
 }

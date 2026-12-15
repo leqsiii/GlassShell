@@ -3,6 +3,7 @@ pub mod components;
 pub mod composition_blur;
 pub mod confirm_dialog;
 pub mod icons_vec;
+pub mod monitor;
 pub mod motion;
 pub mod popover;
 pub mod surface;
@@ -10,7 +11,8 @@ pub mod theme;
 
 pub use backdrop::{
     apply_acrylic_backdrop, apply_backdrop_ex, apply_rounded_window_region,
-    compute_pill_backdrop_inset, paint_transparent_backdrop, BackdropStyle, GlassBackdropWindow,
+    compute_backdrop_inset_for_os, compute_pill_backdrop_inset, defer_window_pos_pair,
+    is_windows_11_or_newer, paint_transparent_backdrop, BackdropStyle, GlassBackdropWindow,
 };
 pub use components::{
     draw_apply_changes_bar, draw_button, draw_device_list_item, draw_dropdown, draw_empty_state,
@@ -40,14 +42,18 @@ pub use icons_vec::{
     draw_vec_sign_out, draw_vec_speaker, draw_vec_spinner_ring, draw_vec_sun, draw_vec_theme,
     draw_vec_wifi, draw_vec_wifi_strength,
 };
+pub use monitor::{
+    clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, monitor_from_cursor, monitor_from_point,
+    monitor_from_window, MonitorBounds, PopupAlignX, PopupAlignY,
+};
 pub use motion::{
     ease_in_out_cubic, ease_out_cubic, ease_out_quint, global_motion, set_global_motion,
     MotionTokens,
 };
 pub use popover::{
     active_modal_hwnd, dismiss_active_modal, force_foreground_window, show_glass_popover,
-    show_glass_popover_themed, was_recently_dismissed_outside, ActiveModalGuard, PopoverAnchor,
-    PopoverEntry,
+    show_glass_popover_themed, show_glass_popover_themed_rtl, was_recently_dismissed_outside,
+    ActiveModalGuard, PopoverAnchor, PopoverEntry,
 };
 pub use surface::{
     is_device_loss_hr, set_default_hardware_acceleration, shared_gfx_active_ref_count,

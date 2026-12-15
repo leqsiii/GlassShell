@@ -1,17 +1,18 @@
 use glass_core::ThemeConfig;
-use glass_gfx::{draw_toast_pill, DesignTokens, FontWeight, GfxSurface, StatusTone, TextAlign};
+use glass_gfx::{
+    draw_toast_pill, monitor_from_cursor, DesignTokens, FontWeight, GfxSurface, StatusTone,
+    TextAlign,
+};
 use std::cell::RefCell;
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics, KillTimer, LoadCursorW,
-    RegisterClassExW, SetTimer, SetWindowPos, ShowWindow, HMENU, HWND_TOPMOST, IDC_ARROW,
-    SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_TIMER, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, KillTimer, LoadCursorW, RegisterClassExW,
+    SetTimer, SetWindowPos, ShowWindow, HMENU, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SW_HIDE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const TIMER_TOAST_HIDE: usize = 515;
@@ -99,7 +100,8 @@ pub fn show_hud_toast_themed(message: &str, theme: &ThemeConfig) {
                     hinstance,
                     None,
                 ) {
-                    let dpi = (GetDpiForWindow(hwnd) as f32).max(96.0);
+                    let mon = monitor_from_cursor();
+                    let dpi = mon.dpi;
                     if let Ok(surface) = GfxSurface::new(hwnd, 200, 38, dpi) {
                         *guard = Some(ToastState {
                             hwnd,
@@ -115,7 +117,8 @@ pub fn show_hud_toast_themed(message: &str, theme: &ThemeConfig) {
             let Some(st) = guard.as_mut() else {
                 return;
             };
-            st.dpi = (GetDpiForWindow(st.hwnd) as f32).max(96.0);
+            let mon = monitor_from_cursor();
+            st.dpi = mon.dpi;
 
             if st.surface.is_none() {
                 let Ok(s) = GfxSurface::new(st.hwnd, 200, 38, st.dpi) else {
@@ -135,10 +138,9 @@ pub fn show_hud_toast_themed(message: &str, theme: &ThemeConfig) {
 
             let w_px = (w_dip * st.dpi / 96.0).round() as i32;
             let h_px = (h_dip * st.dpi / 96.0).round() as i32;
-            let sw = GetSystemMetrics(SM_CXSCREEN);
-            let sh = GetSystemMetrics(SM_CYSCREEN);
-            let x_px = (sw - w_px) / 2;
-            let y_px = sh - h_px - 108;
+            let bottom_margin_px = (108.0 * st.dpi / 96.0).round() as i32;
+            let x_px = mon.work_rect.left + (mon.work_width() - w_px) / 2;
+            let y_px = (mon.work_rect.bottom - h_px - bottom_margin_px).max(mon.work_rect.top + 8);
 
             let _ = SetWindowPos(
                 st.hwnd,

@@ -505,10 +505,77 @@ pub struct GeneralConfig {
     pub launchpad_pinned_apps: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DockMonitorMode {
+    #[default]
+    Primary,
+    Specific,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum TopBarMonitorMode {
+    #[default]
+    Primary,
+    Specific,
+    All,
+}
+
+/// Resolves the 0-based monitor index (in `enumerate_monitors()` order, where 0 is primary)
+/// for the Dock, falling back to primary (`0`) if a configured specific monitor is disconnected.
+pub fn resolve_dock_monitor_index(
+    mode: DockMonitorMode,
+    index: usize,
+    monitor_count: usize,
+) -> usize {
+    if monitor_count == 0 {
+        return 0;
+    }
+    match mode {
+        DockMonitorMode::Primary => 0,
+        DockMonitorMode::Specific => {
+            if index < monitor_count {
+                index
+            } else {
+                0
+            }
+        }
+    }
+}
+
+/// Resolves the 0-based monitor index for the primary TopBar instance.
+pub fn resolve_topbar_primary_index(
+    mode: TopBarMonitorMode,
+    index: usize,
+    monitor_count: usize,
+) -> usize {
+    if monitor_count == 0 {
+        return 0;
+    }
+    match mode {
+        TopBarMonitorMode::Primary | TopBarMonitorMode::All => 0,
+        TopBarMonitorMode::Specific => {
+            if index < monitor_count {
+                index
+            } else {
+                0
+            }
+        }
+    }
+}
+
+/// Returns `true` when secondary TopBar instances should be spawned on non-primary monitors.
+pub fn topbar_uses_secondary_monitors(mode: TopBarMonitorMode) -> bool {
+    matches!(mode, TopBarMonitorMode::All)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DockConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default)]
+    pub monitor_mode: DockMonitorMode,
+    #[serde(default)]
+    pub monitor_index: usize,
     #[serde(default = "default_icon_size")]
     pub icon_size: f32,
     #[serde(default = "default_max_icon_size")]
@@ -601,6 +668,10 @@ pub struct WeatherConfig {
 pub struct TopBarConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default)]
+    pub monitor_mode: TopBarMonitorMode,
+    #[serde(default)]
+    pub monitor_index: usize,
     #[serde(default = "default_topbar_height")]
     pub height: f32,
     #[serde(default = "default_true")]
@@ -855,6 +926,8 @@ impl Default for DockConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            monitor_mode: DockMonitorMode::Primary,
+            monitor_index: 0,
             icon_size: default_icon_size(),
             max_icon_size: default_max_icon_size(),
             magnification_range: default_magnification_range(),
@@ -896,6 +969,8 @@ impl Default for TopBarConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            monitor_mode: TopBarMonitorMode::Primary,
+            monitor_index: 0,
             height: default_topbar_height(),
             reserve_work_area: true,
             adaptive_color: true,
@@ -1563,5 +1638,53 @@ intensity = nan
         assert_eq!(cfg.theme.accent_color, [def_acc[0], def_acc[1], def_acc[2], 0.5]);
         assert_eq!(cfg.animations.intensity, default_anim_intensity());
         assert_eq!(cfg.animations.effective_intensity(), default_anim_intensity());
+    }
+
+    #[test]
+    fn monitor_selection_defaults_to_primary_and_falls_back_when_disconnected() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.dock.monitor_mode, DockMonitorMode::Primary);
+        assert_eq!(cfg.dock.monitor_index, 0);
+        assert_eq!(cfg.topbar.monitor_mode, TopBarMonitorMode::Primary);
+        assert_eq!(cfg.topbar.monitor_index, 0);
+
+        assert_eq!(resolve_dock_monitor_index(DockMonitorMode::Primary, 2, 3), 0);
+        assert_eq!(resolve_dock_monitor_index(DockMonitorMode::Specific, 2, 3), 2);
+        assert_eq!(resolve_dock_monitor_index(DockMonitorMode::Specific, 5, 2), 0);
+        assert_eq!(resolve_dock_monitor_index(DockMonitorMode::Specific, 1, 0), 0);
+
+        assert_eq!(resolve_topbar_primary_index(TopBarMonitorMode::Primary, 2, 3), 0);
+        assert_eq!(resolve_topbar_primary_index(TopBarMonitorMode::All, 2, 3), 0);
+        assert_eq!(resolve_topbar_primary_index(TopBarMonitorMode::Specific, 1, 3), 1);
+        assert_eq!(resolve_topbar_primary_index(TopBarMonitorMode::Specific, 4, 2), 0);
+
+        assert!(!topbar_uses_secondary_monitors(TopBarMonitorMode::Primary));
+        assert!(!topbar_uses_secondary_monitors(TopBarMonitorMode::Specific));
+        assert!(topbar_uses_secondary_monitors(TopBarMonitorMode::All));
+    }
+
+    #[test]
+    fn live_system_theme_sync_produces_non_empty_diff_without_mutating_baseline() {
+        let mut current = AppConfig::default();
+        current.theme.set_mode(ThemeMode::System, true);
+        assert!(current.theme.dark_mode);
+
+        let mut next = current.clone();
+        assert!(next.theme.sync_system_dark_mode(false));
+        assert!(!next.theme.dark_mode);
+        assert!(current.theme.dark_mode, "baseline must remain unmutated");
+
+        let diff = current.diff(&next);
+        assert!(diff.any());
+        assert!(diff.theme);
+        assert!(diff.affects_dock());
+        assert!(diff.affects_topbar());
+
+        // Explicit Dark/Light modes must ignore OS theme changes
+        let mut fixed_dark = AppConfig::default();
+        fixed_dark.theme.set_mode(ThemeMode::Dark, true);
+        let mut fixed_next = fixed_dark.clone();
+        assert!(!fixed_next.theme.sync_system_dark_mode(false));
+        assert!(!fixed_dark.diff(&fixed_next).any());
     }
 }

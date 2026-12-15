@@ -2,30 +2,31 @@ use crate::drop_target::{extract_paths_from_hdrop, DockDropTarget, DropCallbacks
 use crate::model::{DockItemKind, DockModel};
 use crate::preview::DwmPreviewPopup;
 use crate::renderer::DockRenderer;
-use glass_core::{AppConfig, PinnedApp, ThemeConfig};
+use glass_core::{resolve_dock_monitor_index, AppConfig, DockConfig, PinnedApp, ThemeConfig};
 use glass_gfx::{
-    apply_backdrop_ex, compute_pill_backdrop_inset, dismiss_active_modal,
-    paint_transparent_backdrop, show_glass_popover_themed, BackdropStyle, GfxSurface,
+    apply_backdrop_ex, apply_rounded_window_region, compute_backdrop_inset_for_os,
+    defer_window_pos_pair, dismiss_active_modal, dpi_from_wm_dpichanged, is_windows_11_or_newer,
+    paint_transparent_backdrop, show_glass_popover_themed_rtl, BackdropStyle, GfxSurface,
     PopoverAnchor, PopoverEntry, RoundedBlurBackdrop,
 };
 use glass_win_shell::{
     activate_or_toggle_window, capture_window_snapshot, check_desktop_and_dock_overlap,
-    close_window, enforce_taskbar_hidden, enumerate_app_windows, get_battery_status_full,
-    handle_end_session_window_msg, hide_window_to_tray,
+    close_window, enforce_taskbar_hidden, enumerate_app_windows, enumerate_monitors,
+    get_battery_status_full, handle_end_session_window_msg, hide_window_to_tray,
     is_any_window_maximized_or_overlapping_dock, is_foreground_fullscreen, is_on_desktop,
     launch_app, open_paths_with_app, open_recycle_bin, open_start_menu, resolve_dropped_path,
-    restore_and_focus_window, restore_taskbar, TaskbarGuard, WinXAction, WindowInfo,
+    restore_and_focus_window, restore_taskbar, MonitorDescriptor, TaskbarGuard, WinXAction,
+    WindowInfo,
 };
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use windows::core::w;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CreateRectRgn, InvalidateRect, SetWindowRgn, HRGN};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{RegisterDragDrop, RevokeDragDrop};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
@@ -35,17 +36,17 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos,
-    GetSystemMetrics, GetWindow, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, PostMessageW,
-    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetLayeredWindowAttributes,
-    SetTimer, SetWindowPos, ShowWindow, CW_USEDEFAULT, GW_HWNDNEXT, HMENU, HWND_TOPMOST,
-    IDC_ARROW, IDI_APPLICATION, LWA_ALPHA, MSGFLT_ALLOW, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE,
-    WINDOWPOS, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_COPYDATA, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_ENDSESSION, WM_ERASEBKGND, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_POWERBROADCAST, WM_QUERYENDSESSION,
-    WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WM_USER, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING,
-    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    GetWindow, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, RegisterWindowMessageW, SetLayeredWindowAttributes, SetTimer, SetWindowPos,
+    ShowWindow, CW_USEDEFAULT, GW_HWNDNEXT, HMENU, HWND_TOPMOST, IDC_ARROW, IDI_APPLICATION,
+    LWA_ALPHA, MSGFLT_ALLOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WINDOWPOS, WM_APP, WM_CANCELMODE,
+    WM_CAPTURECHANGED, WM_COPYDATA, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES,
+    WM_ENDSESSION, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE,
+    WM_PAINT, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER,
+    WM_USER, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 pub const WM_APP_WINDOWS_CHANGED: u32 = WM_APP + 1;
@@ -145,6 +146,61 @@ pub enum DockAction {
     Quit,
 }
 
+/// Tracks OLE drag hover across both `dock_hwnd` and `edge_trigger_hwnd` so
+/// `drag_active` can never get stuck `true` when leaving the edge trigger without entering the Dock.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DockDragState {
+    over_dock: bool,
+    over_edge: bool,
+}
+
+impl DockDragState {
+    pub(crate) fn on_dock_enter_or_over(&mut self) {
+        self.over_dock = true;
+    }
+
+    pub(crate) fn on_edge_enter_or_over(&mut self) {
+        self.over_edge = true;
+    }
+
+    /// Returns `true` when neither the Dock nor the edge trigger is hovered by a drag anymore.
+    pub(crate) fn on_dock_leave(&mut self) -> bool {
+        self.over_dock = false;
+        !self.is_active()
+    }
+
+    /// Returns `true` when neither the Dock nor the edge trigger is hovered by a drag anymore.
+    pub(crate) fn on_edge_leave(&mut self) -> bool {
+        self.over_edge = false;
+        !self.is_active()
+    }
+
+    pub(crate) fn on_drop(&mut self) {
+        self.over_dock = false;
+        self.over_edge = false;
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.over_dock || self.over_edge
+    }
+}
+
+fn resolve_dock_monitor(cfg: &DockConfig) -> MonitorDescriptor {
+    let monitors = enumerate_monitors();
+    if monitors.is_empty() {
+        let b = glass_gfx::monitor_from_cursor();
+        return MonitorDescriptor {
+            hmonitor: b.hmonitor,
+            rect: b.rect,
+            work_rect: b.work_rect,
+            is_primary: b.is_primary,
+            dpi: b.dpi.round() as u32,
+        };
+    }
+    let idx = resolve_dock_monitor_index(cfg.monitor_mode, cfg.monitor_index, monitors.len());
+    monitors[idx]
+}
+
 struct DockHostState {
     dock_hwnd: HWND,
     backdrop_hwnd: HWND,
@@ -157,6 +213,7 @@ struct DockHostState {
     taskbar_guard: TaskbarGuard,
     action_callback: Box<dyn FnMut(DockAction)>,
     dpi: f32,
+    monitor_rect: RECT,
     screen_w_px: i32,
     screen_h_px: i32,
     overlay_x_px: i32,
@@ -168,6 +225,7 @@ struct DockHostState {
     has_maximized_or_overlapping: bool,
     edge_revealed: bool,
     drag_active: bool,
+    drag_state: DockDragState,
     drag_hover_item_idx: Option<usize>,
     drag_hover_activated_idx: Option<usize>,
     reorder_candidate_pinned_idx: Option<usize>,
@@ -237,6 +295,7 @@ impl DockHostState {
         self.reorder_dragging = false;
         self.reorder_moved = false;
         self.drag_active = false;
+        self.drag_state.on_drop();
         self.model.dragging_pinned_idx = None;
         self.model.drag_cursor_x = None;
         unsafe {
@@ -253,16 +312,18 @@ impl DockHostState {
     fn dock_resting_top_px(&self) -> i32 {
         let cfg = &self.model.config.dock;
         let pill_h_dip = cfg.icon_size + cfg.padding_y * 2.0 + cfg.bottom_margin + 6.0;
-        self.screen_h_px - dip_to_px(pill_h_dip, self.dpi)
+        self.monitor_rect.bottom - dip_to_px(pill_h_dip, self.dpi)
     }
 
     /// Dynamically adapts Dock, Backdrop, Edge Trigger, and Preview whenever monitor layout,
-    /// resolution (e.g. unplugging 2560x1440 monitor -> 2560x1600 laptop), or DPI scaling changes.
+    /// configured target monitor, resolution, or DPI scaling changes.
     fn recompute_display_metrics(&mut self, force: bool) {
-        let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(320);
-        let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(240);
-        let dpi = unsafe { (GetDpiForWindow(self.dock_hwnd) as f32).max(96.0) };
+        let mon = resolve_dock_monitor(&self.model.config.dock);
+        let screen_w = mon.width().max(320);
+        let screen_h = mon.height().max(240);
+        let dpi = (mon.dpi as f32).max(96.0);
         let changed = force
+            || mon.rect != self.monitor_rect
             || screen_w != self.screen_w_px
             || screen_h != self.screen_h_px
             || (dpi - self.dpi).abs() > 0.5;
@@ -270,6 +331,7 @@ impl DockHostState {
             return;
         }
 
+        self.monitor_rect = mon.rect;
         self.screen_w_px = screen_w;
         self.screen_h_px = screen_h;
         self.dpi = dpi;
@@ -310,8 +372,8 @@ impl DockHostState {
 
         let new_w_px = dip_to_px(max_w_dip, self.dpi).max(200);
         let new_h_px = dip_to_px(full_h_dip, self.dpi).max(80);
-        let new_x_px = (self.screen_w_px - new_w_px) / 2;
-        let new_y_px = self.screen_h_px - new_h_px;
+        let new_x_px = self.monitor_rect.left + (self.screen_w_px - new_w_px) / 2;
+        let new_y_px = self.monitor_rect.bottom - new_h_px;
 
         self.is_expanded = expanded;
 
@@ -356,19 +418,31 @@ impl DockHostState {
         }
 
             unsafe {
-                let _ = SetWindowPos(
-                    self.dock_hwnd,
-                    HWND_TOPMOST,
-                    new_x_px,
-                    new_y_px,
-                    new_w_px,
-                    new_h_px,
-                    SWP_NOACTIVATE | SWP_NOREDRAW,
-                );
                 if self.composition_blur.is_some() {
+                    defer_window_pos_pair(
+                        (
+                            self.dock_hwnd,
+                            HWND_TOPMOST,
+                            new_x_px,
+                            new_y_px,
+                            new_w_px,
+                            new_h_px,
+                            SWP_NOACTIVATE | SWP_NOREDRAW,
+                        ),
+                        (
+                            self.backdrop_hwnd,
+                            self.dock_hwnd,
+                            new_x_px,
+                            new_y_px,
+                            new_w_px,
+                            new_h_px,
+                            SWP_NOACTIVATE | SWP_NOREDRAW,
+                        ),
+                    );
+                } else {
                     let _ = SetWindowPos(
-                        self.backdrop_hwnd,
                         self.dock_hwnd,
+                        HWND_TOPMOST,
                         new_x_px,
                         new_y_px,
                         new_w_px,
@@ -638,7 +712,7 @@ impl DockHostState {
         let y = self.overlay_y_px + dip_to_px(pill_top_dip, self.dpi);
         let w = dip_to_px(pill_w_dip, self.dpi).max(4);
         let full_h = dip_to_px(pill_h_dip, self.dpi).max(4);
-        let visible_h = (self.screen_h_px - y).min(full_h);
+        let visible_h = (self.monitor_rect.bottom - y).min(full_h);
         if visible_h <= 2 {
             self.last_pill_rect_px = (0, 0, 0, 0);
             self.last_pill_radius_px = 0;
@@ -692,7 +766,8 @@ impl DockHostState {
         }
 
         let radius_px = dip_to_px(radius_dip, self.dpi).max(2);
-        let (inset_x, inset_y) = compute_pill_backdrop_inset(radius_px, self.dpi);
+        let (inset_x, inset_y, needs_win10_rgn) =
+            compute_backdrop_inset_for_os(radius_px, self.dpi, is_windows_11_or_newer());
         let bx = x + inset_x;
         let by = y + inset_y;
         let bw = w - inset_x * 2;
@@ -714,6 +789,12 @@ impl DockHostState {
             || (bx, by, bw, bh) != self.last_pill_rect_px
             || radius_px != self.last_pill_radius_px
         {
+            let size_or_rad_changed =
+                (bw, bh) != (self.last_pill_rect_px.2, self.last_pill_rect_px.3)
+                    || radius_px != self.last_pill_radius_px;
+            if needs_win10_rgn && (!self.backdrop_shown || size_or_rad_changed) {
+                apply_rounded_window_region(self.backdrop_hwnd, bw, bh, radius_px);
+            }
             let flags = if self.backdrop_shown {
                 SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOREDRAW
             } else {
@@ -923,12 +1004,15 @@ impl DockHostState {
                 return false;
             }
         }
-        let in_bottom_edge = pt.y >= self.screen_h_px - 6;
+        let in_bottom_edge = pt.x >= self.monitor_rect.left
+            && pt.x <= self.monitor_rect.right
+            && pt.y >= self.monitor_rect.bottom - 6
+            && pt.y <= self.monitor_rect.bottom;
         let in_dock = if !self.dock_slid_hidden {
             let cfg = &self.model.config.dock;
             let pill_w_dip = self.last_pill_rect_dip.2.max(self.model.resting_pill_width());
             let pill_w_px = dip_to_px(pill_w_dip, self.dpi);
-            let pill_left_px = (self.screen_w_px - pill_w_px) / 2;
+            let pill_left_px = self.monitor_rect.left + (self.screen_w_px - pill_w_px) / 2;
             let active_h_dip = if self.tracking_mouse || self.is_expanded {
                 cfg.max_icon_size + cfg.bottom_margin + 24.0
             } else {
@@ -937,8 +1021,8 @@ impl DockHostState {
             let active_h_px = dip_to_px(active_h_dip, self.dpi);
             pt.x >= pill_left_px - 14
                 && pt.x <= pill_left_px + pill_w_px + 14
-                && pt.y >= self.screen_h_px - active_h_px
-                && pt.y <= self.screen_h_px
+                && pt.y >= self.monitor_rect.bottom - active_h_px
+                && pt.y <= self.monitor_rect.bottom
         } else {
             false
         };
@@ -954,13 +1038,13 @@ impl DockHostState {
         unsafe {
             if show {
                 let trig_w = (self.screen_w_px as f32 * 0.85).round() as i32;
-                let trig_x = (self.screen_w_px - trig_w) / 2;
+                let trig_x = self.monitor_rect.left + (self.screen_w_px - trig_w) / 2;
                 let trig_h = 4;
                 let _ = SetWindowPos(
                     self.edge_trigger_hwnd,
                     HWND_TOPMOST,
                     trig_x,
-                    self.screen_h_px - trig_h,
+                    self.monitor_rect.bottom - trig_h,
                     trig_w,
                     trig_h,
                     SWP_NOACTIVATE | SWP_SHOWWINDOW,
@@ -1404,9 +1488,13 @@ impl DockHostState {
         let old_blur = self.effective_blur_enabled();
         let old_dark = self.model.config.theme.dark_mode;
         let old_enabled = self.model.config.dock.enabled;
+        let old_mon_mode = self.model.config.dock.monitor_mode;
+        let old_mon_idx = self.model.config.dock.monitor_index;
         let old_budget = self.model.config.performance.memory_budget();
         let dark = cfg.theme.dark_mode;
         let enabled = cfg.dock.enabled;
+        let monitor_changed =
+            old_mon_mode != cfg.dock.monitor_mode || old_mon_idx != cfg.dock.monitor_index;
         if old_hide != cfg.dock.hide_windows_taskbar {
             self.taskbar_guard.set_hidden(cfg.dock.hide_windows_taskbar);
         }
@@ -1465,7 +1553,12 @@ impl DockHostState {
         if !enabled || !blur {
             self.cancel_backdrop_recreate();
         }
-        self.refresh_windows_inner(true);
+        if monitor_changed {
+            self.recompute_display_metrics(true);
+            self.schedule_backdrop_recreate(180);
+        } else {
+            self.refresh_windows_inner(true);
+        }
     }
 
     fn capture_minimized_thumb_if_enabled(&mut self, hwnd: isize) {
@@ -1651,6 +1744,7 @@ impl DockHostState {
 
     fn handle_dropped_paths(&mut self, screen_x: i32, paths: Vec<String>) {
         self.drag_active = false;
+        self.drag_state.on_drop();
         self.drag_hover_item_idx = None;
         self.drag_hover_activated_idx = None;
         unsafe {
@@ -1829,7 +1923,7 @@ impl DockHostState {
                         entries.push(PopoverEntry::Item { id: CMD_PIN_TOGGLE, label: lang.t("dock.remove_from_dock").into(), danger: false });
                         entries.push(PopoverEntry::Item { id: CMD_CLOSE_WIN, label: lang.t("dock.close_window").into(), danger: true });
                     } else {
-                        entries.push(PopoverEntry::Item { id: CMD_LAUNCH_NEW, label: lang.t("wifi.open_network").into(), danger: false });
+                        entries.push(PopoverEntry::Item { id: CMD_LAUNCH_NEW, label: lang.t("common.open_verb").into(), danger: false });
                         entries.push(PopoverEntry::Separator);
                         entries.push(PopoverEntry::Item { id: CMD_PIN_TOGGLE, label: lang.t("dock.remove_from_dock").into(), danger: true });
                     }
@@ -1877,18 +1971,12 @@ impl DockHostState {
         // Empty Dock background menu: strictly essential everyday Dock actions only
         entries.push(PopoverEntry::Item { id: CMD_OPEN_SETTINGS, label: lang.t("dock.settings_menu").into(), danger: false });
         let auto_hide_on = self.model.config.dock.auto_hide;
-        let ah_lbl = match lang {
-            glass_core::UiLang::Ru => {
-                if auto_hide_on { "✓  Автоскрытие дока" } else { "Автоскрытие дока" }
-            }
-            glass_core::UiLang::Uk => {
-                if auto_hide_on { "✓  Автоприховування дока" } else { "Автоприховування дока" }
-            }
-            _ => {
-                if auto_hide_on { "✓  Auto-Hide Dock" } else { "Auto-Hide Dock" }
-            }
+        let ah_lbl = if auto_hide_on {
+            format!("✓  {}", lang.t("dock_cfg.auto_hide"))
+        } else {
+            lang.t("dock_cfg.auto_hide").to_string()
         };
-        entries.push(PopoverEntry::Item { id: CMD_TOGGLE_AUTOHIDE, label: ah_lbl.into(), danger: false });
+        entries.push(PopoverEntry::Item { id: CMD_TOGGLE_AUTOHIDE, label: ah_lbl, danger: false });
         entries.push(PopoverEntry::Item { id: CMD_ADD_SEPARATOR, label: lang.t("dock.add_sep").into(), danger: false });
         entries.push(PopoverEntry::Separator);
         entries.push(PopoverEntry::Item {
@@ -2248,15 +2336,16 @@ fn open_dock_context_menu_safe(x_px: i32, y_px: i32, from_tray: bool) {
         } else {
             (px_to_dip(x_px, host.dpi), px_to_dip(y_px, host.dpi))
         };
-        Some(host.prepare_context_menu(xd, yd))
+        let rtl = glass_win_shell::detect_os_lang(&host.model.config.general.language).is_rtl();
+        Some((host.prepare_context_menu(xd, yd), rtl))
     });
 
-    let Some((ax, ay, theme, is_winx, hit_item, entries)) = prepared else {
+    let Some(((ax, ay, theme, is_winx, hit_item, entries), rtl)) = prepared else {
         return;
     };
 
     // 2. Run modal macOS glass popover with NO active RefCell borrows!
-    let selected = show_glass_popover_themed(ax, ay, PopoverAnchor::AboveDock, &theme, entries);
+    let selected = show_glass_popover_themed_rtl(ax, ay, PopoverAnchor::AboveDock, &theme, rtl, entries);
 
     // 3. Always release menu lock & dispatch chosen command
     HOST.with(|cell| {
@@ -2288,6 +2377,7 @@ impl DropCallbacks for DockHostDropCallbacks {
         HOST.with(|cell| {
             if let Ok(mut guard) = cell.try_borrow_mut() {
                 if let Some(host) = guard.as_mut() {
+                    host.drag_state.on_dock_enter_or_over();
                     host.handle_drag_over_screen(screen_x);
                 }
             }
@@ -2298,6 +2388,7 @@ impl DropCallbacks for DockHostDropCallbacks {
         HOST.with(|cell| {
             if let Ok(mut guard) = cell.try_borrow_mut() {
                 if let Some(host) = guard.as_mut() {
+                    host.drag_state.on_dock_enter_or_over();
                     host.handle_drag_over_screen(screen_x);
                 }
             }
@@ -2308,7 +2399,9 @@ impl DropCallbacks for DockHostDropCallbacks {
         HOST.with(|cell| {
             if let Ok(mut guard) = cell.try_borrow_mut() {
                 if let Some(host) = guard.as_mut() {
-                    host.handle_drag_leave();
+                    if host.drag_state.on_dock_leave() {
+                        host.handle_drag_leave();
+                    }
                 }
             }
         });
@@ -2332,6 +2425,7 @@ impl DropCallbacks for EdgeDropCallbacks {
         HOST.with(|cell| {
             if let Ok(mut guard) = cell.try_borrow_mut() {
                 if let Some(host) = guard.as_mut() {
+                    host.drag_state.on_edge_enter_or_over();
                     host.handle_drag_over_screen(screen_x);
                 }
             }
@@ -2342,13 +2436,24 @@ impl DropCallbacks for EdgeDropCallbacks {
         HOST.with(|cell| {
             if let Ok(mut guard) = cell.try_borrow_mut() {
                 if let Some(host) = guard.as_mut() {
+                    host.drag_state.on_edge_enter_or_over();
                     host.handle_drag_over_screen(screen_x);
                 }
             }
         });
     }
 
-    fn on_drag_leave(&self) {}
+    fn on_drag_leave(&self) {
+        HOST.with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut() {
+                if let Some(host) = guard.as_mut() {
+                    if host.drag_state.on_edge_leave() {
+                        host.handle_drag_leave();
+                    }
+                }
+            }
+        });
+    }
 
     fn on_drop(&self, screen_x: i32, _screen_y: i32, paths: Vec<String>) {
         HOST.with(|cell| {
@@ -2681,7 +2786,25 @@ unsafe fn dock_wnd_proc_inner(
             open_dock_context_menu_safe(x_px, y_px, false);
             LRESULT(0)
         }
-        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
+        WM_DPICHANGED => {
+            let new_dpi = dpi_from_wm_dpichanged(wparam, lparam).map(|(d, _)| d);
+            HOST.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(host) = guard.as_mut() {
+                        if let Some(d) = new_dpi {
+                            host.dpi = d;
+                        }
+                        host.recompute_display_metrics(true);
+                        host.schedule_backdrop_recreate(260);
+                        if host.taskbar_guard.is_hidden() {
+                            enforce_taskbar_hidden();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
             HOST.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(host) = guard.as_mut() {
@@ -2861,8 +2984,9 @@ impl DockController {
             };
             RegisterClassExW(&dock_class);
 
-            let screen_w_px = GetSystemMetrics(SM_CXSCREEN);
-            let screen_h_px = GetSystemMetrics(SM_CYSCREEN);
+            let mon = resolve_dock_monitor(&config.dock);
+            let screen_w_px = mon.width().max(320);
+            let screen_h_px = mon.height().max(240);
 
             struct HwndGuard(HWND);
             impl HwndGuard {
@@ -2891,8 +3015,8 @@ impl DockController {
                 w!("GlassShellEdgeTrigger"),
                 w!(""),
                 WS_POPUP,
-                0,
-                screen_h_px - 3,
+                mon.rect.left,
+                mon.rect.bottom - 3,
                 screen_w_px,
                 3,
                 HWND::default(),
@@ -2977,7 +3101,7 @@ impl DockController {
                 None,
             )?);
 
-            let dpi = (GetDpiForWindow(dock_guard.hwnd()) as f32).max(96.0);
+            let dpi = (mon.dpi as f32).max(96.0);
             let hide_tb = config.dock.hide_windows_taskbar;
             let dark = config.theme.dark_mode;
             let taskbar_guard = TaskbarGuard::new(hide_tb);
@@ -3017,6 +3141,7 @@ impl DockController {
                 taskbar_guard,
                 action_callback,
                 dpi,
+                monitor_rect: mon.rect,
                 screen_w_px,
                 screen_h_px,
                 overlay_x_px: 0,
@@ -3028,6 +3153,7 @@ impl DockController {
                 has_maximized_or_overlapping: false,
                 edge_revealed: false,
                 drag_active: false,
+                drag_state: DockDragState::default(),
                 drag_hover_item_idx: None,
                 drag_hover_activated_idx: None,
                 reorder_candidate_pinned_idx: None,
@@ -3220,5 +3346,44 @@ mod tests {
         assert_eq!(compute_dock_watchdog_interval_ms(false, false, true, false), None);
         assert_eq!(compute_dock_watchdog_interval_ms(true, false, true, false), Some(750));
         assert_eq!(compute_dock_watchdog_interval_ms(true, false, false, true), Some(750));
+    }
+
+    #[test]
+    fn edge_drag_leave_resets_drag_active_and_handles_edge_to_dock_handoff() {
+        let mut ds = DockDragState::default();
+        assert!(!ds.is_active());
+
+        // Case 1: Enter edge trigger, then leave without entering Dock -> resets cleanly
+        ds.on_edge_enter_or_over();
+        assert!(ds.is_active());
+        assert!(ds.on_edge_leave());
+        assert!(!ds.is_active());
+
+        // Case 2: Enter edge trigger, move onto Dock, then edge fires leave -> stays active until Dock leaves
+        ds.on_edge_enter_or_over();
+        ds.on_dock_enter_or_over();
+        assert!(!ds.on_edge_leave());
+        assert!(ds.is_active());
+        assert!(ds.on_dock_leave());
+        assert!(!ds.is_active());
+
+        // Case 3: Drop clears both flags immediately
+        ds.on_edge_enter_or_over();
+        ds.on_dock_enter_or_over();
+        ds.on_drop();
+        assert!(!ds.is_active());
+    }
+
+    #[test]
+    fn dock_context_menu_does_not_use_broken_wifi_open_network_key() {
+        let src = include_str!("window.rs");
+        assert!(
+            !src.contains("lang.t(\"wifi.open_network\")"),
+            "Dock context menu must use common.open_verb, never wifi.open_network"
+        );
+        assert_ne!(
+            glass_core::UiLang::En.t("common.open_verb"),
+            "common.open_verb"
+        );
     }
 }

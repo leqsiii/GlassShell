@@ -13,14 +13,15 @@ use crate::media_banner::{
 use crate::popover_manager::{PopoverId, PopoverManager, HOVER_INTENT_MS};
 use crate::tray_tooltip::{destroy_tray_tooltip, hide_tray_tooltip, show_tray_tooltip_themed};
 use glass_core::{
-    AppConfig, ModuleVisibility, Spring, SpringConfig, ThemeConfig, TopBarConfig, TopBarModuleId,
-    TopBarModulesConfig, UiLang,
+    resolve_topbar_primary_index, topbar_uses_secondary_monitors, AppConfig, ModuleVisibility,
+    Spring, SpringConfig, ThemeConfig, TopBarConfig, TopBarModuleId, TopBarModulesConfig, UiLang,
 };
 use glass_gfx::{
-    apply_backdrop_ex, color_with_alpha, dismiss_active_modal, draw_vec_bluetooth_ex,
-    draw_vec_bolt, draw_vec_coffee, draw_vec_control_center, draw_vec_display, draw_vec_ethernet,
-    draw_vec_glass_emblem, draw_vec_mic, draw_vec_music_note, draw_vec_plug, draw_vec_search,
-    draw_vec_speaker, draw_vec_wifi, paint_transparent_backdrop, show_glass_popover_themed,
+    apply_backdrop_ex, color_with_alpha, defer_window_pos_pair, dismiss_active_modal,
+    dpi_from_wm_dpichanged, draw_vec_bluetooth_ex, draw_vec_bolt, draw_vec_coffee,
+    draw_vec_control_center, draw_vec_display, draw_vec_ethernet, draw_vec_glass_emblem,
+    draw_vec_mic, draw_vec_music_note, draw_vec_plug, draw_vec_search, draw_vec_speaker,
+    draw_vec_wifi, paint_transparent_backdrop, show_glass_popover_themed_rtl,
     show_macos_confirm_dialog, was_recently_dismissed_outside, BackdropStyle, ConfirmDialogIcon,
     ConfirmDialogOptions, DesignTokens, FontWeight, GfxSurface, IconBitmap, PopoverAnchor,
     PopoverEntry, TextAlign,
@@ -59,21 +60,20 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetSystemMetrics, IsZoomed,
-    KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, SetTimer, SetWindowPos, ShowWindow,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, IsZoomed, KillTimer,
+    LoadCursorW, PostMessageW, RegisterClassExW, SetTimer, SetWindowPos, ShowWindow,
     ShowWindowAsync, CS_DBLCLKS, HMENU, HTCLIENT, HWND_TOPMOST, IDC_ARROW, MA_NOACTIVATE,
-    SM_CXSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
-    SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WM_APP, WM_CAPTURECHANGED, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
-    WM_PAINT, WM_QUERYENDSESSION, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER,
-    WNDCLASSEXW, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE,
+    SW_MINIMIZE, SW_RESTORE, WM_APP, WM_CAPTURECHANGED, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_ENDSESSION, WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT,
+    WM_QUERYENDSESSION, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const TIMER_TELEMETRY_ID: usize = 42;
@@ -87,6 +87,7 @@ const WM_APP_DEFERRED_RCLICK: u32 = WM_APP + 13;
 const WM_APP_MIC_UPDATE: u32 = WM_APP + 14;
 const WM_APP_POPOVER_SWITCH: u32 = WM_APP + 15;
 const WM_APP_SECONDARY_ACTION: u32 = WM_APP + 16;
+const WM_APP_WEATHER_READY: u32 = WM_APP + 17;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
@@ -97,20 +98,6 @@ enum SecondaryZoneAction {
     Volume = 4,
     Wifi = 5,
     Battery = 6,
-}
-
-impl SecondaryZoneAction {
-    fn from_usize(v: usize) -> Option<Self> {
-        match v {
-            1 => Some(Self::Logo),
-            2 => Some(Self::Clock),
-            3 => Some(Self::ControlCenter),
-            4 => Some(Self::Volume),
-            5 => Some(Self::Wifi),
-            6 => Some(Self::Battery),
-            _ => None,
-        }
-    }
 }
 
 struct CachedSecondaryFonts {
@@ -575,9 +562,12 @@ struct TopBarState {
     tray_drag: Option<(TrayIconKey, i32, i32)>,
     callback: Box<dyn FnMut(TopBarAction)>,
     dpi: f32,
+    monitor_hmonitor: isize,
+    monitor_rect: RECT,
     screen_w_px: i32,
     width_dip: f32,
     height_dip: f32,
+    pending_secondary_click: Option<(SecondaryZoneAction, i32, i32, i32)>,
     telemetry: TelemetrySnapshot,
     zones: Vec<HitZone>,
     tick_counter: u32,
@@ -607,6 +597,42 @@ struct TopBarState {
 
 thread_local! {
     static TOPBAR: RefCell<Option<TopBarState>> = const { RefCell::new(None) };
+}
+
+fn resolve_main_topbar_monitor(cfg: &TopBarConfig) -> MonitorDescriptor {
+    let monitors = enumerate_monitors();
+    if monitors.is_empty() {
+        return MonitorDescriptor {
+            hmonitor: 0,
+            rect: RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            },
+            work_rect: RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            },
+            dpi: 96,
+            is_primary: true,
+        };
+    }
+    let idx = resolve_topbar_primary_index(
+        cfg.monitor_mode,
+        cfg.monitor_index,
+        monitors.len(),
+    );
+    if matches!(cfg.monitor_mode, glass_core::TopBarMonitorMode::Primary | glass_core::TopBarMonitorMode::All) {
+        return monitors
+            .iter()
+            .copied()
+            .find(|m| m.is_primary)
+            .unwrap_or(monitors[0]);
+    }
+    monitors[idx.min(monitors.len() - 1)]
 }
 
 fn dip_to_px(dip: f32, dpi: f32) -> i32 {
@@ -712,19 +738,26 @@ impl TopBarState {
     }
 
     fn recompute_display_metrics(&mut self, force: bool) {
-        let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(320);
-        let dpi = unsafe { (GetDpiForWindow(self.bar_hwnd) as f32).max(96.0) };
-        let changed = force || screen_w != self.screen_w_px || (dpi - self.dpi).abs() > 0.5;
+        let mon = resolve_main_topbar_monitor(&self.config.topbar);
+        let screen_w = mon.width().max(320);
+        let dpi = (mon.dpi as f32).max(96.0);
+        let changed = force
+            || mon.hmonitor != self.monitor_hmonitor
+            || mon.rect != self.monitor_rect
+            || screen_w != self.screen_w_px
+            || (dpi - self.dpi).abs() > 0.5;
         if !changed {
             return;
         }
+        self.monitor_hmonitor = mon.hmonitor;
+        self.monitor_rect = mon.rect;
         self.screen_w_px = screen_w;
         self.dpi = dpi;
         self.width_dip = screen_w as f32 * 96.0 / dpi;
         let height_px = dip_to_px(self.height_dip, dpi).max(20);
 
         if let Some(ref mut guard) = self.appbar_guard {
-            guard.update_height(height_px);
+            guard.update_rect(mon.rect, height_px);
         }
 
         self.sync_secondary_monitors(true);
@@ -734,25 +767,24 @@ impl TopBarState {
         let _ = self.surface.resize(screen_w as u32, height_px as u32, dpi);
 
         if self.config.topbar.enabled && !self.bar_window_hidden {
-            unsafe {
-                let _ = SetWindowPos(
-                    self.bar_hwnd,
-                    HWND_TOPMOST,
-                    0,
-                    y_px,
-                    screen_w,
-                    height_px,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
-                if self.backdrop_visible {
+            let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+            if self.backdrop_visible {
+                unsafe {
+                    defer_window_pos_pair(
+                        (self.bar_hwnd, HWND_TOPMOST, mon.rect.left, mon.rect.top + y_px, screen_w, height_px, flags),
+                        (self.backdrop_hwnd, self.bar_hwnd, mon.rect.left, mon.rect.top + y_px, screen_w, height_px, flags),
+                    );
+                }
+            } else {
+                unsafe {
                     let _ = SetWindowPos(
-                        self.backdrop_hwnd,
                         self.bar_hwnd,
-                        0,
-                        y_px,
+                        HWND_TOPMOST,
+                        mon.rect.left,
+                        mon.rect.top + y_px,
                         screen_w,
                         height_px,
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        flags,
                     );
                 }
             }
@@ -769,27 +801,26 @@ impl TopBarState {
             return;
         }
         self.last_slide_px = y_px;
-        let screen_w = self.screen_w_px.max(unsafe { GetSystemMetrics(SM_CXSCREEN) });
+        let screen_w = self.screen_w_px.max(320);
         let height_px = dip_to_px(self.height_dip, self.dpi).max(20);
-        unsafe {
-            let _ = SetWindowPos(
-                self.bar_hwnd,
-                HWND_TOPMOST,
-                0,
-                y_px,
-                screen_w,
-                height_px,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOREDRAW,
-            );
-            if self.backdrop_visible {
+        let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOREDRAW;
+        if self.backdrop_visible {
+            unsafe {
+                defer_window_pos_pair(
+                    (self.bar_hwnd, HWND_TOPMOST, self.monitor_rect.left, self.monitor_rect.top + y_px, screen_w, height_px, flags),
+                    (self.backdrop_hwnd, self.bar_hwnd, self.monitor_rect.left, self.monitor_rect.top + y_px, screen_w, height_px, flags),
+                );
+            }
+        } else {
+            unsafe {
                 let _ = SetWindowPos(
-                    self.backdrop_hwnd,
                     self.bar_hwnd,
-                    0,
-                    y_px,
+                    HWND_TOPMOST,
+                    self.monitor_rect.left,
+                    self.monitor_rect.top + y_px,
                     screen_w,
                     height_px,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOREDRAW,
+                    flags,
                 );
             }
         }
@@ -1301,6 +1332,7 @@ impl TopBarState {
                             };
                             if wcfg.has_coords && cached_w.is_none() {
                                 trigger_topbar_weather_refresh(
+                                    self.bar_hwnd.0 as isize,
                                     wcfg.latitude,
                                     wcfg.longitude,
                                     wcfg.use_fahrenheit,
@@ -1311,12 +1343,14 @@ impl TopBarState {
                             } else if !wcfg.has_coords {
                                 (
                                     glass_win_shell::WeatherIconKind::PartlyCloudy,
-                                    match self.lang {
-                                        UiLang::Ru => "Город".into(),
-                                        UiLang::Uk => "Місто".into(),
-                                        _ => "City".into(),
-                                    },
+                                    self.lang.t("weather.city_short").to_string(),
                                 )
+                            } else if is_weather_recently_failed(
+                                wcfg.latitude,
+                                wcfg.longitude,
+                                wcfg.use_fahrenheit,
+                            ) {
+                                (glass_win_shell::WeatherIconKind::PartlyCloudy, "—".into())
                             } else {
                                 (glass_win_shell::WeatherIconKind::PartlyCloudy, "…".into())
                             };
@@ -1924,14 +1958,15 @@ impl TopBarState {
         let blur = self.effective_blur_enabled();
         let dark = self.config.theme.dark_mode;
 
-        if !enabled {
+        if !enabled || !topbar_uses_secondary_monitors(self.config.topbar.monitor_mode) {
             self.secondary_bars.clear();
             return;
         }
 
+        let main_hmon = self.monitor_hmonitor;
         let secondary_monitors: Vec<MonitorDescriptor> = enumerate_monitors()
             .into_iter()
-            .filter(|m| !m.is_primary)
+            .filter(|m| m.hmonitor != main_hmon)
             .collect();
 
         if secondary_monitors.is_empty() {
@@ -2431,11 +2466,7 @@ impl TopBarState {
                 && self.config.notifications.battery_alerts
             {
                 self.low_battery_warned = true;
-                let msg = match self.lang {
-                    UiLang::Ru => format!("Низкий заряд батареи: {pct}%"),
-                    UiLang::Uk => format!("Низький заряд батареї: {pct}%"),
-                    _ => format!("Low Battery: {pct}%"),
-                };
+                let msg = format!("{}: {pct}%", self.lang.t("tb.low_battery"));
                 show_hud_toast_themed(&msg, &self.config.theme);
             }
         }
@@ -2462,6 +2493,8 @@ impl TopBarState {
         let old_reserve = self.config.topbar.reserve_work_area;
         let old_height_px = dip_to_px(self.config.topbar.height, self.dpi).max(20);
         let old_screen_w = self.screen_w_px;
+        let old_mon_rect = self.monitor_rect;
+        let old_mon_hmon = self.monitor_hmonitor;
         let old_blur = self.effective_blur_enabled();
         let old_dark = self.config.theme.dark_mode;
         let old_base_telem_ms = self.config.performance.profile.telemetry_interval_ms();
@@ -2481,8 +2514,11 @@ impl TopBarState {
             base_telem_ms
         };
         set_tray_maint_interval_ms(cfg.performance.profile.tray_maint_interval_ms());
-        let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(320);
-        let dpi = unsafe { (GetDpiForWindow(self.bar_hwnd) as f32).max(96.0) };
+        let mon = resolve_main_topbar_monitor(&cfg.topbar);
+        let screen_w = mon.width().max(320);
+        let dpi = (mon.dpi as f32).max(96.0);
+        self.monitor_hmonitor = mon.hmonitor;
+        self.monitor_rect = mon.rect;
         self.screen_w_px = screen_w;
         self.dpi = dpi;
         self.width_dip = screen_w as f32 * 96.0 / dpi;
@@ -2499,19 +2535,21 @@ impl TopBarState {
             }
         }
 
-        if enabled != old_enabled || reserve != old_reserve || height_px != old_height_px {
+        let monitor_changed = mon.hmonitor != old_mon_hmon || mon.rect != old_mon_rect;
+        if enabled != old_enabled || reserve != old_reserve || height_px != old_height_px || monitor_changed {
             if enabled && reserve {
                 if let Some(ref mut guard) = self.appbar_guard {
-                    guard.update_height(height_px);
+                    guard.update_rect(mon.rect, height_px);
                 } else {
-                    self.appbar_guard = Some(TopAppBarGuard::register(self.bar_hwnd, height_px));
+                    self.appbar_guard =
+                        Some(TopAppBarGuard::register_on_rect(self.bar_hwnd, mon.rect, height_px));
                 }
             } else {
                 self.appbar_guard = None;
             }
         }
 
-        if enabled != old_enabled || height_px != old_height_px || screen_w != old_screen_w {
+        if enabled != old_enabled || height_px != old_height_px || screen_w != old_screen_w || monitor_changed {
             unsafe {
                 if !enabled {
                     let _ = ShowWindow(self.bar_hwnd, SW_HIDE);
@@ -2522,23 +2560,9 @@ impl TopBarState {
                     self.bar_window_hidden = false;
                     self.slide_y.snap(0.0);
                     self.last_slide_px = 0;
-                    let _ = SetWindowPos(
-                        self.bar_hwnd,
-                        HWND_TOPMOST,
-                        0,
-                        0,
-                        screen_w,
-                        height_px,
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                    );
-                    let _ = SetWindowPos(
-                        self.backdrop_hwnd,
-                        self.bar_hwnd,
-                        0,
-                        0,
-                        screen_w,
-                        height_px,
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    defer_window_pos_pair(
+                        (self.bar_hwnd, HWND_TOPMOST, mon.rect.left, mon.rect.top, screen_w, height_px, SWP_NOACTIVATE | SWP_SHOWWINDOW),
+                        (self.backdrop_hwnd, self.bar_hwnd, mon.rect.left, mon.rect.top, screen_w, height_px, SWP_NOACTIVATE | SWP_SHOWWINDOW),
                     );
                     let _ = self.surface.resize(screen_w as u32, height_px as u32, self.dpi);
                     self.backdrop_visible = true;
@@ -2556,6 +2580,7 @@ impl TopBarState {
         }
         self.sync_secondary_monitors(true);
         self.refresh_telemetry(true, true);
+        self.render_secondary_bars();
     }
 }
 
@@ -2616,7 +2641,7 @@ fn execute_preset_menu(
                 PopoverEntry::Separator,
                 item(7, "menu.close_tab"),
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'T' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'N' as u16),
@@ -2648,7 +2673,7 @@ fn execute_preset_menu(
                 PopoverEntry::Separator,
                 item(7, "menu.find_dots"),
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'Z' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'Y' as u16),
@@ -2673,7 +2698,7 @@ fn execute_preset_menu(
                 PopoverEntry::Separator,
                 item(6, "menu.devtools"),
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'R' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, true, false, b'R' as u16),
@@ -2696,7 +2721,7 @@ fn execute_preset_menu(
                 PopoverEntry::Separator,
                 item(5, "menu.clear_browsing"),
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, false, false, true, 0x25),
                     2 => focus_and_send_shortcut(fg_hwnd, false, false, true, 0x27),
@@ -2716,7 +2741,7 @@ fn execute_preset_menu(
                 item(3, "menu.open_explorer"),
                 item(4, "menu.reopen_tab"),
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'J' as u16),
                     2 => open_user_folder("Downloads"),
@@ -2733,7 +2758,7 @@ fn execute_preset_menu(
                 item(2, "menu.bookmark_mgr"),
                 item(3, "menu.bookmarks_bar"),
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'D' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, true, false, b'O' as u16),
@@ -2754,7 +2779,7 @@ fn execute_preset_menu(
                 PopoverEntry::Separator,
                 item(6, "menu.close_editor"),
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'N' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, true, false, b'N' as u16),
@@ -2780,7 +2805,7 @@ fn execute_preset_menu(
                 item(7, "menu.replace"),
                 item(8, "menu.find_workspace"),
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'Z' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'Y' as u16),
@@ -2801,7 +2826,7 @@ fn execute_preset_menu(
                 item(2, "menu.add_next_occ"),
                 item(3, "menu.select_all_occ"),
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'A' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'D' as u16),
@@ -2823,7 +2848,7 @@ fn execute_preset_menu(
                 item(6, "menu.zoom_in"),
                 item(7, "menu.zoom_out"),
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, true, false, b'P' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, true, false, b'E' as u16),
@@ -2844,7 +2869,7 @@ fn execute_preset_menu(
                 item(3, "menu.go_to_line"),
                 item(4, "menu.problems_panel"),
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'P' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, true, false, b'O' as u16),
@@ -2862,7 +2887,7 @@ fn execute_preset_menu(
                 PopoverEntry::Separator,
                 item(3, "menu.win_terminal"),
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, 0xC0),
                     2 => focus_and_send_shortcut(fg_hwnd, true, true, false, 0xC0),
@@ -2885,7 +2910,7 @@ fn execute_preset_menu(
                     danger: true,
                 },
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => WinXAction::FileExplorer.execute(),
                     2 => focus_and_send_shortcut(fg_hwnd, true, true, false, b'N' as u16),
@@ -2908,7 +2933,7 @@ fn execute_preset_menu(
                 item(4, "menu.paste"),
                 item(5, "menu.select_all"),
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'Z' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'X' as u16),
@@ -2928,7 +2953,7 @@ fn execute_preset_menu(
                 PopoverEntry::Separator,
                 item(4, "menu.refresh_f5"),
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => WinXAction::ControlPanel.execute(),
                     2 => WinXAction::WindowsSettings.execute(),
@@ -2951,7 +2976,7 @@ fn execute_preset_menu(
                 item(7, "menu.run_cmd"),
                 item(8, "menu.system_info"),
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => WinXAction::FileExplorer.execute(),
                     2 => open_user_folder("Desktop"),
@@ -2971,7 +2996,7 @@ fn execute_preset_menu(
                 item(1, "menu.min_all_win"),
                 item(2, "menu.restore_hidden_tray"),
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => {
                         let _ = force_toggle_show_desktop();
@@ -2999,7 +3024,7 @@ fn execute_preset_menu(
                 item(7, "dock.hide_to_tray"),
                 item(8, "menu.restore_hidden_tray"),
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, 0x09),
                     2 => focus_and_send_shortcut(fg_hwnd, true, true, false, 0x09),
@@ -3035,7 +3060,7 @@ fn execute_preset_menu(
                 item(3, "dock.hide_to_tray"),
                 item(4, "menu.restore_hidden_tray"),
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => {
                         minimize_target_window(fg_hwnd);
@@ -3067,7 +3092,7 @@ fn execute_preset_menu(
                 item(3, "menu.settings_ctrl_comma"),
                 item(4, "menu.emoji_picker"),
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'K' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'F' as u16),
@@ -3086,7 +3111,7 @@ fn execute_preset_menu(
                 PopoverEntry::Separator,
                 item(4, "menu.open_downloads"),
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, 0xBB),
                     2 => focus_and_send_shortcut(fg_hwnd, true, false, false, 0xBD),
@@ -3106,7 +3131,7 @@ fn execute_preset_menu(
                 item(4, "menu.open_pwsh"),
                 item(5, "dock.task_manager"),
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, true, false, b'T' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, true, false, b'N' as u16),
@@ -3126,7 +3151,7 @@ fn execute_preset_menu(
                 PopoverEntry::Separator,
                 item(4, "menu.clipboard_win_v"),
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, true, false, b'C' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, true, false, b'V' as u16),
@@ -3145,7 +3170,7 @@ fn execute_preset_menu(
                 item(3, "menu.zoom_out"),
                 item(4, "menu.default_size"),
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, true, false, b'P' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, false, false, 0xBB),
@@ -3171,7 +3196,7 @@ fn execute_preset_menu(
                     danger: true,
                 },
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => WinXAction::FileExplorer.execute(),
                     2 => open_user_folder("Desktop"),
@@ -3198,7 +3223,7 @@ fn execute_preset_menu(
                 PopoverEntry::Separator,
                 item(6, "menu.win_settings_plain"),
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => open_snipping_tool(),
                     2 => open_clipboard_history(),
@@ -3223,7 +3248,7 @@ fn execute_preset_menu(
                 item(6, "menu.restore_hidden_tray"),
                 item(7, "menu.show_desktop"),
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => snap_window_left(fg_hwnd),
                     2 => snap_window_right(fg_hwnd),
@@ -3261,7 +3286,7 @@ fn execute_preset_menu(
                 PopoverEntry::Separator,
                 item(4, "menu.close_ctrl_w"),
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match id {
                     1 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'N' as u16),
                     2 => focus_and_send_shortcut(fg_hwnd, true, false, false, b'O' as u16),
@@ -3278,7 +3303,7 @@ fn execute_preset_menu(
                 item(2, "ctx.prev_track"),
                 item(3, "ctx.next_track"),
             ];
-            if let Some(id) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, theme, entries) {
+            if let Some(id) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, theme, lang.is_rtl(), entries) {
                 match id {
                     1 => control_media_session_async("", MediaControlCmd::TogglePlayPause),
                     2 => control_media_session_async("", MediaControlCmd::Previous),
@@ -3393,9 +3418,10 @@ fn handle_topbar_click_safe(x_px: i32) {
         let idx = st.zones.iter().position(|z| x_dip >= z.left && x_dip <= z.right)?;
         let zone_bounds = (st.zones[idx].left, st.zones[idx].right);
         let zone_kind = st.zones[idx].kind.clone();
-        let anchor_x_px = dip_to_px((zone_bounds.0 + zone_bounds.1) * 0.5, st.dpi);
-        let anchor_y_px = dip_to_px(st.height_dip + 4.0, st.dpi);
-        let right_px = dip_to_px(st.width_dip - 12.0, st.dpi);
+        let anchor_x_px =
+            st.monitor_rect.left + dip_to_px((zone_bounds.0 + zone_bounds.1) * 0.5, st.dpi);
+        let anchor_y_px = st.monitor_rect.top + dip_to_px(st.height_dip + 4.0, st.dpi);
+        let right_px = st.monitor_rect.right - dip_to_px(12.0, st.dpi);
         let tag = popup_zone_tag(&zone_kind);
         // If clicking the exact same TopBar button that just closed via outside-click hook, treat as toggle-close!
         if tag.is_some() && tag == st.last_popup_zone_tag && was_recently_dismissed_outside(360) {
@@ -3431,7 +3457,69 @@ fn handle_topbar_click_safe(x_px: i32) {
         })
     });
 
-    let Some(ClickTarget {
+    if let Some(ct) = target {
+        dispatch_topbar_click_target(ct);
+    }
+}
+
+fn handle_secondary_topbar_click_safe(
+    act: SecondaryZoneAction,
+    anchor_x_px: i32,
+    anchor_y_px: i32,
+    right_px: i32,
+) {
+    let zone_kind = match act {
+        SecondaryZoneAction::Logo => HitZoneKind::SystemLogo,
+        SecondaryZoneAction::Clock => HitZoneKind::Clock,
+        SecondaryZoneAction::ControlCenter => HitZoneKind::ControlCenter,
+        SecondaryZoneAction::Volume => HitZoneKind::Volume,
+        SecondaryZoneAction::Wifi => HitZoneKind::Wifi,
+        SecondaryZoneAction::Battery => HitZoneKind::Battery,
+    };
+    let target = TOPBAR.with(|c| {
+        let Ok(mut guard) = c.try_borrow_mut() else {
+            return None;
+        };
+        let st = guard.as_mut()?;
+        let tag = popup_zone_tag(&zone_kind);
+        if tag.is_some() && tag == st.last_popup_zone_tag && was_recently_dismissed_outside(360) {
+            st.last_popup_zone_tag = None;
+            return None;
+        }
+        st.last_popup_zone_tag = tag;
+        let popover_id = zone_to_popover_id(&zone_kind);
+        let opens_popup = popover_id.is_some();
+        if opens_popup {
+            if let Some(pid) = popover_id {
+                st.popover_mgr.begin_open(pid);
+            }
+        }
+        Some(ClickTarget {
+            kind: zone_kind,
+            opens_popup,
+            popover_id,
+            anchor_x_px,
+            anchor_y_px,
+            right_px,
+            theme: st.config.theme.clone(),
+            lang: st.lang,
+            media: st.telemetry.media.clone(),
+            mic_usage: st.telemetry.mic_usage.clone(),
+            tray_icons: st.telemetry.tray_icons.clone(),
+            last_fg_hwnd: st.last_fg_hwnd,
+            awake_now: st.config.powertools.awake,
+            app_name: st.telemetry.app_name.clone(),
+            exe_stem: st.telemetry.exe_stem.clone(),
+        })
+    });
+
+    if let Some(ct) = target {
+        dispatch_topbar_click_target(ct);
+    }
+}
+
+fn dispatch_topbar_click_target(target: ClickTarget) {
+    let ClickTarget {
         kind,
         opens_popup,
         popover_id,
@@ -3447,10 +3535,7 @@ fn handle_topbar_click_safe(x_px: i32) {
         awake_now,
         app_name,
         exe_stem,
-    }) = target
-    else {
-        return;
-    };
+    } = target;
     let _active_guard = ActiveZoneGuard {
         clear_rect: opens_popup,
         popover_id,
@@ -3472,7 +3557,7 @@ fn handle_topbar_click_safe(x_px: i32) {
                 PopoverEntry::Separator,
                 PopoverEntry::Item {
                     id: SYS_SPOTLIGHT,
-                    label: tr("Search (Alt+Space)", "Пошук (Alt+Space)", "Поиск (Alt+Space)").into(),
+                    label: format!("{} (Alt+Space)", lang.t("common.search")),
                     danger: false,
                 },
                 PopoverEntry::Item { id: SYS_RUN_DIALOG, label: lang.t("logo.run").into(), danger: false },
@@ -3481,15 +3566,15 @@ fn handle_topbar_click_safe(x_px: i32) {
                 PopoverEntry::Separator,
                 PopoverEntry::Item {
                     id: SYS_POWER_MENU,
-                    label: tr("Power…", "Живлення…", "Питание…").into(),
+                    label: format!("{}…", lang.t("power.title")),
                     danger: false,
                 },
                 PopoverEntry::Separator,
                 PopoverEntry::Item { id: SYS_RESTART_APP, label: lang.t("dock.restart_app").into(), danger: false },
                 PopoverEntry::Item { id: SYS_QUIT, label: lang.t("dock.quit_app").into(), danger: true },
             ];
-            if let Some(cmd) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
-                let cancel_lbl = tr("Cancel", "Скасувати", "Отмена");
+            if let Some(cmd) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
+                let cancel_lbl = lang.t("common.cancel");
                 let confirm_action = |icon: ConfirmDialogIcon,
                                       title: &str,
                                       message: &str,
@@ -3503,6 +3588,7 @@ fn handle_topbar_click_safe(x_px: i32) {
                         confirm_label,
                         cancel_label: cancel_lbl,
                         danger,
+                        rtl: lang.is_rtl(),
                         theme: &theme,
                     })
                 };
@@ -3511,7 +3597,7 @@ fn handle_topbar_click_safe(x_px: i32) {
                     SYS_RUN_DIALOG => WinXAction::RunDialog.execute(),
                     SYS_TASKMGR => WinXAction::TaskManager.execute(),
                     SYS_POWER_MENU => {
-                        show_power_menu(Some(anchor_x_px.max(12)), Some(anchor_y_px + 4), lang, &theme);
+                        show_power_menu(Some(anchor_x_px), Some(anchor_y_px + 4), lang, &theme);
                     }
                     SYS_RECENT_ITEMS => {
                         let recent = list_recent_items(8);
@@ -3528,7 +3614,7 @@ fn handle_topbar_click_safe(x_px: i32) {
                                 })
                                 .collect()
                         };
-                        if let Some(pick) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, sub_entries) {
+                        if let Some(pick) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), sub_entries) {
                             if let Some(item) = pick.checked_sub(1).and_then(|idx| recent.get(idx)) {
                                 open_recent_item(&item.path);
                             }
@@ -3605,11 +3691,7 @@ fn handle_topbar_click_safe(x_px: i32) {
             let mut entries = vec![
                 PopoverEntry::Item {
                     id: APP_MINIMIZE,
-                    label: match lang {
-                        UiLang::Ru => format!("Свернуть {app_name}"),
-                        UiLang::Uk => format!("Згорнути {app_name}"),
-                        _ => format!("Minimize {app_name}"),
-                    },
+                    label: format!("{} {app_name}", lang.t("tb.minimize_verb")),
                     danger: false,
                 },
                 PopoverEntry::Item {
@@ -3635,15 +3717,11 @@ fn handle_topbar_click_safe(x_px: i32) {
                 entries.push(PopoverEntry::Separator);
                 entries.push(PopoverEntry::Item {
                     id: APP_CLOSE,
-                    label: match lang {
-                        UiLang::Ru => format!("Закрыть {app_name}"),
-                        UiLang::Uk => format!("Закрити {app_name}"),
-                        _ => format!("Quit {app_name}"),
-                    },
+                    label: format!("{} {app_name}", lang.t("tb.quit_verb")),
                     danger: true,
                 });
             }
-            if let Some(cmd) = show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, entries) {
+            if let Some(cmd) = show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, &theme, lang.is_rtl(), entries) {
                 match cmd {
                     APP_MINIMIZE => minimize_target_window(effective_fg),
                     APP_MAXIMIZE => toggle_window_maximize_state(effective_fg),
@@ -3823,11 +3901,12 @@ fn handle_topbar_click_safe(x_px: i32) {
                     danger: false,
                 },
             ];
-            if let Some(cmd) = show_glass_popover_themed(
+            if let Some(cmd) = show_glass_popover_themed_rtl(
                 anchor_x_px,
                 anchor_y_px,
                 PopoverAnchor::BelowTopBar,
                 &theme,
+                lang.is_rtl(),
                 entries,
             ) {
                 TOPBAR.with(|c| {
@@ -4128,20 +4207,72 @@ fn handle_topbar_click_safe(x_px: i32) {
     }
 }
 
-static WEATHER_FETCH_IN_FLIGHT: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+struct WeatherFetchTracker {
+    in_flight: bool,
+    last_failed: Option<(String, Instant)>,
+}
 
-fn trigger_topbar_weather_refresh(lat: f64, lon: f64, use_fahrenheit: bool) {
-    if WEATHER_FETCH_IN_FLIGHT.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        return;
+static WEATHER_FETCH_TRACKER: std::sync::Mutex<WeatherFetchTracker> =
+    std::sync::Mutex::new(WeatherFetchTracker {
+        in_flight: false,
+        last_failed: None,
+    });
+
+fn weather_cache_key(lat: f64, lon: f64, use_fahrenheit: bool) -> String {
+    format!("{:.3},{:.3}:{}", lat, lon, u8::from(use_fahrenheit))
+}
+
+fn is_weather_recently_failed(lat: f64, lon: f64, use_fahrenheit: bool) -> bool {
+    let key = weather_cache_key(lat, lon, use_fahrenheit);
+    WEATHER_FETCH_TRACKER
+        .lock()
+        .ok()
+        .and_then(|g| {
+            g.last_failed
+                .as_ref()
+                .map(|(k, at)| *k == key && at.elapsed() < std::time::Duration::from_secs(15))
+        })
+        .unwrap_or(false)
+}
+
+fn trigger_topbar_weather_refresh(bar_hwnd_raw: isize, lat: f64, lon: f64, use_fahrenheit: bool) {
+    let key = weather_cache_key(lat, lon, use_fahrenheit);
+    {
+        let Ok(mut tracker) = WEATHER_FETCH_TRACKER.lock() else {
+            return;
+        };
+        if tracker.in_flight {
+            return;
+        }
+        if let Some((ref failed_key, failed_at)) = tracker.last_failed {
+            if *failed_key == key && failed_at.elapsed() < std::time::Duration::from_secs(15) {
+                return;
+            }
+        }
+        tracker.in_flight = true;
     }
     std::thread::spawn(move || {
-        if let Ok(snap) = glass_win_shell::fetch_weather_forecast(lat, lon, use_fahrenheit) {
-            glass_win_shell::store_cached_weather(lat, lon, snap);
+        let ok = match glass_win_shell::fetch_weather_forecast(lat, lon, use_fahrenheit) {
+            Ok(snap) => {
+                glass_win_shell::store_cached_weather(lat, lon, snap);
+                true
+            }
+            Err(_) => false,
+        };
+        if let Ok(mut tracker) = WEATHER_FETCH_TRACKER.lock() {
+            tracker.in_flight = false;
+            if ok {
+                tracker.last_failed = None;
+            } else {
+                tracker.last_failed = Some((key, Instant::now()));
+            }
         }
-        // Brief cooldown before another background retry if offline
-        std::thread::sleep(std::time::Duration::from_secs(12));
-        WEATHER_FETCH_IN_FLIGHT.store(false, std::sync::atomic::Ordering::SeqCst);
+        if bar_hwnd_raw != 0 {
+            unsafe {
+                let h = HWND(bar_hwnd_raw as *mut _);
+                let _ = PostMessageW(h, WM_APP_WEATHER_READY, WPARAM(0), LPARAM(0));
+            }
+        }
     });
 }
 
@@ -4196,14 +4327,23 @@ fn run_context_menu(anchor_x_px: i32, anchor_y_px: i32, theme: &ThemeConfig, ent
         clear_rect: false,
         popover_id: Some(PopoverId::ContextMenu),
     };
-    TOPBAR.with(|c| {
+    let rtl = TOPBAR.with(|c| {
         if let Ok(mut guard) = c.try_borrow_mut() {
             if let Some(st) = guard.as_mut() {
                 st.popover_mgr.begin_open(PopoverId::ContextMenu);
+                return st.lang.is_rtl();
             }
         }
+        false
     });
-    show_glass_popover_themed(anchor_x_px, anchor_y_px, PopoverAnchor::BelowTopBar, theme, entries)
+    show_glass_popover_themed_rtl(
+        anchor_x_px,
+        anchor_y_px,
+        PopoverAnchor::BelowTopBar,
+        theme,
+        rtl,
+        entries,
+    )
 }
 
 fn handle_topbar_rclick_safe(x_px: i32) {
@@ -4250,7 +4390,8 @@ fn handle_topbar_rclick_safe(x_px: i32) {
             .map(|z| z.kind.clone());
         Some((
             hit_kind,
-            dip_to_px(st.height_dip + 4.0, st.dpi),
+            st.monitor_rect.left + x_px,
+            st.monitor_rect.top + dip_to_px(st.height_dip + 4.0, st.dpi),
             st.config.theme.clone(),
             st.lang,
             st.telemetry.wifi_on,
@@ -4270,6 +4411,7 @@ fn handle_topbar_rclick_safe(x_px: i32) {
 
     let Some((
         hit_kind,
+        screen_x_px,
         anchor_y_px,
         theme,
         lang,
@@ -4289,11 +4431,12 @@ fn handle_topbar_rclick_safe(x_px: i32) {
     else {
         return;
     };
+    let x_px = screen_x_px;
 
     // Contextual quick right-click menus for TopBar system/status widgets
     match hit_kind {
         Some(HitZoneKind::SystemLogo) => {
-            show_power_menu(Some(12), Some(anchor_y_px + 4), lang, &theme);
+            show_power_menu(Some(x_px), Some(anchor_y_px + 4), lang, &theme);
             return;
         }
         Some(HitZoneKind::Volume) => {
@@ -4596,12 +4739,7 @@ fn handle_topbar_rclick_safe(x_px: i32) {
         },
         PopoverEntry::Item {
             id: SYS_POWER_MENU,
-            label: match lang {
-                UiLang::Ru => "Питание…",
-                UiLang::Uk => "Живлення…",
-                _ => "Power…",
-            }
-            .into(),
+            label: format!("{}…", lang.t("power.title")),
             danger: false,
         },
         PopoverEntry::Separator,
@@ -5096,11 +5234,7 @@ unsafe fn topbar_wnd_proc_inner(
                                 let next = (cur + step).clamp(0.05, 1.0);
                                 set_ddc_brightness(next);
                                 let pct = (next * 100.0).round() as i32;
-                                let label = match st.lang {
-                                    UiLang::Ru => format!("Яркость {pct}%"),
-                                    UiLang::Uk => format!("Яскравість {pct}%"),
-                                    _ => format!("Brightness {pct}%"),
-                                };
+                                let label = format!("{} {pct}%", st.lang.t("tb.brightness_label"));
                                 show_hud_toast_themed(&label, &st.config.theme);
                             }
                             Some(HitZoneKind::Microphone) => {
@@ -5109,11 +5243,7 @@ unsafe fn topbar_wnd_proc_inner(
                                 let next_vol = (cur_vol + step).clamp(0.0, 1.0);
                                 set_master_mic_volume(next_vol);
                                 let pct = (next_vol * 100.0).round() as i32;
-                                let label = match st.lang {
-                                    UiLang::Ru => format!("Микрофон {pct}%"),
-                                    UiLang::Uk => format!("Мікрофон {pct}%"),
-                                    _ => format!("Mic {pct}%"),
-                                };
+                                let label = format!("{} {pct}%", st.lang.t("tb.microphone_label"));
                                 show_hud_toast_themed(&label, &st.config.theme);
                                 st.refresh_telemetry(true, false);
                             }
@@ -5201,32 +5331,36 @@ unsafe fn topbar_wnd_proc_inner(
             LRESULT(0)
         }
         WM_APP_SECONDARY_ACTION => {
-            if let Some(act) = SecondaryZoneAction::from_usize(wparam.0) {
-                let target_ax = TOPBAR.with(|c| {
-                    let g = c.try_borrow().ok()?;
-                    let st = g.as_ref()?;
-                    let found = st.zones.iter().find(|z| match (act, &z.kind) {
-                        (SecondaryZoneAction::Logo, HitZoneKind::SystemLogo)
-                        | (SecondaryZoneAction::Clock, HitZoneKind::Clock)
-                        | (SecondaryZoneAction::ControlCenter, HitZoneKind::ControlCenter)
-                        | (SecondaryZoneAction::Volume, HitZoneKind::Volume)
-                        | (SecondaryZoneAction::Wifi, HitZoneKind::Wifi)
-                        | (SecondaryZoneAction::Battery, HitZoneKind::Battery) => true,
-                        _ => false,
+            let pending = TOPBAR.with(|c| {
+                c.try_borrow_mut()
+                    .ok()
+                    .and_then(|mut g| g.as_mut().and_then(|st| st.pending_secondary_click.take()))
+            });
+            if let Some((act, ax, ay, right_px)) = pending {
+                if dismiss_active_modal() {
+                    TOPBAR.with(|c| {
+                        if let Ok(mut g) = c.try_borrow_mut() {
+                            if let Some(st) = g.as_mut() {
+                                st.pending_secondary_click = Some((act, ax, ay, right_px));
+                            }
+                        }
                     });
-                    found.map(|z| {
-                        let mid_dip = (z.left + z.right) * 0.5;
-                        dip_to_px(mid_dip, st.dpi)
-                    })
-                });
-                if let Some(ax) = target_ax {
-                    if dismiss_active_modal() {
-                        let _ = PostMessageW(hwnd, WM_APP_DEFERRED_LCLICK, WPARAM(ax as usize), LPARAM(0));
-                    } else {
-                        handle_topbar_click_safe(ax);
-                    }
+                    let _ = PostMessageW(hwnd, WM_APP_SECONDARY_ACTION, WPARAM(act as usize), LPARAM(0));
+                } else {
+                    handle_secondary_topbar_click_safe(act, ax, ay, right_px);
                 }
             }
+            LRESULT(0)
+        }
+        WM_APP_WEATHER_READY => {
+            TOPBAR.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        st.render();
+                        st.render_secondary_bars();
+                    }
+                }
+            });
             LRESULT(0)
         }
         WM_APP_TOPBAR_ASYNC_UPDATE => {
@@ -5284,7 +5418,54 @@ unsafe fn topbar_wnd_proc_inner(
             }
             LRESULT(0)
         }
-        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
+        WM_DPICHANGED => {
+            if let Some((new_dpi, suggested)) = dpi_from_wm_dpichanged(wparam, lparam) {
+                TOPBAR.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            st.dpi = new_dpi;
+                            st.cached_fonts = None;
+                            let mon = resolve_main_topbar_monitor(&st.config.topbar);
+                            st.monitor_hmonitor = mon.hmonitor;
+                            st.monitor_rect = mon.rect;
+                            let screen_w = mon.width().max((suggested.right - suggested.left).max(320));
+                            let height_px = dip_to_px(st.height_dip, new_dpi).max(20);
+                            st.screen_w_px = screen_w;
+                            st.width_dip = screen_w as f32 * 96.0 / new_dpi;
+                            if let Some(ref mut g) = st.appbar_guard {
+                                g.update_rect(mon.rect, height_px);
+                            }
+                            let _ = st.surface.resize(screen_w as u32, height_px as u32, new_dpi);
+                            if st.config.topbar.enabled && !st.bar_window_hidden {
+                                let y_px = dip_to_px(st.slide_y.value, new_dpi);
+                                st.last_slide_px = y_px;
+                                let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW;
+                                if st.backdrop_visible {
+                                    defer_window_pos_pair(
+                                        (st.bar_hwnd, HWND_TOPMOST, mon.rect.left, mon.rect.top + y_px, screen_w, height_px, flags),
+                                        (st.backdrop_hwnd, st.bar_hwnd, mon.rect.left, mon.rect.top + y_px, screen_w, height_px, flags),
+                                    );
+                                } else {
+                                    let _ = SetWindowPos(
+                                        st.bar_hwnd,
+                                        HWND_TOPMOST,
+                                        mon.rect.left,
+                                        mon.rect.top + y_px,
+                                        screen_w,
+                                        height_px,
+                                        flags,
+                                    );
+                                }
+                                st.render();
+                            }
+                            st.sync_secondary_monitors(true);
+                        }
+                    }
+                });
+            }
+            LRESULT(0)
+        }
+        WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
             TOPBAR.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
@@ -5375,9 +5556,31 @@ unsafe fn secondary_topbar_wnd_proc_inner(
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_DPICHANGED => {
+            let dpi_info = dpi_from_wm_dpichanged(wparam, lparam);
             TOPBAR.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
+                        if let Some((new_dpi, _)) = dpi_info {
+                            if let Some(sb) = st.secondary_bars.iter_mut().find(|b| b.bar_hwnd == hwnd) {
+                                sb.dpi = new_dpi;
+                                let height_px = dip_to_px(st.height_dip, new_dpi).max(20);
+                                sb.height_px = height_px;
+                                let _ = sb.surface.resize(sb.width_px.max(1) as u32, height_px as u32, new_dpi);
+                                if let Some(ref mut g) = sb.appbar_guard {
+                                    g.update_rect(sb.monitor_rect, height_px);
+                                }
+                                let sb_flags = SWP_NOACTIVATE
+                                    | if sb.is_fullscreen_hidden {
+                                        SWP_NOREDRAW
+                                    } else {
+                                        SWP_SHOWWINDOW
+                                    };
+                                defer_window_pos_pair(
+                                    (sb.bar_hwnd, HWND_TOPMOST, sb.monitor_rect.left, sb.monitor_rect.top, sb.width_px, height_px, sb_flags),
+                                    (sb.backdrop_hwnd, sb.bar_hwnd, sb.monitor_rect.left, sb.monitor_rect.top, sb.width_px, height_px, sb_flags),
+                                );
+                            }
+                        }
                         st.sync_secondary_monitors(true);
                         st.render_secondary_bars();
                     }
@@ -5388,16 +5591,26 @@ unsafe fn secondary_topbar_wnd_proc_inner(
         WM_LBUTTONUP | WM_RBUTTONUP => {
             let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
             let forward = TOPBAR.with(|c| {
-                c.try_borrow().ok().and_then(|g| {
-                    let st = g.as_ref()?;
-                    let sb = st.secondary_bars.iter().find(|b| b.bar_hwnd == hwnd)?;
-                    let x_dip = x_px as f32 * 96.0 / sb.dpi;
-                    let act = sb
-                        .zones
-                        .iter()
-                        .find(|(l, r, _)| x_dip >= *l && x_dip <= *r)
-                        .map(|(_, _, a)| *a)
-                        .unwrap_or(SecondaryZoneAction::ControlCenter);
+                c.try_borrow_mut().ok().and_then(|mut g| {
+                    let st = g.as_mut()?;
+                    let (act, anchor_x_px, anchor_y_px, right_px) = {
+                        let sb = st.secondary_bars.iter().find(|b| b.bar_hwnd == hwnd)?;
+                        let x_dip = x_px as f32 * 96.0 / sb.dpi;
+                        let hit = sb
+                            .zones
+                            .iter()
+                            .find(|(l, r, _)| x_dip >= *l && x_dip <= *r)
+                            .copied();
+                        let (act, zone_mid_px) = match hit {
+                            Some((l, r, a)) => (a, dip_to_px((l + r) * 0.5, sb.dpi)),
+                            None => (SecondaryZoneAction::ControlCenter, x_px),
+                        };
+                        let ax = sb.monitor_rect.left + zone_mid_px;
+                        let ay = sb.monitor_rect.top + dip_to_px(st.height_dip + 4.0, sb.dpi);
+                        let rx = sb.monitor_rect.right - dip_to_px(12.0, sb.dpi);
+                        (act, ax, ay, rx)
+                    };
+                    st.pending_secondary_click = Some((act, anchor_x_px, anchor_y_px, right_px));
                     Some((st.bar_hwnd, act as usize))
                 })
             });
@@ -5587,7 +5800,8 @@ impl TopBarController {
             };
             RegisterClassExW(&sc);
 
-            let screen_w_px = GetSystemMetrics(SM_CXSCREEN);
+            let main_mon = resolve_main_topbar_monitor(&config.topbar);
+            let screen_w_px = main_mon.width().max(320);
 
             struct HwndGuard(HWND);
             impl HwndGuard {
@@ -5615,8 +5829,8 @@ impl TopBarController {
                 w!("GlassShellTopBarBackdrop"),
                 w!(""),
                 WS_POPUP,
-                0,
-                0,
+                main_mon.rect.left,
+                main_mon.rect.top,
                 screen_w_px,
                 28,
                 HWND::default(),
@@ -5630,8 +5844,8 @@ impl TopBarController {
                 w!("GlassShellTopBar"),
                 w!("GlassShell TopBar"),
                 WS_POPUP,
-                0,
-                0,
+                main_mon.rect.left,
+                main_mon.rect.top,
                 screen_w_px,
                 28,
                 HWND::default(),
@@ -5643,7 +5857,7 @@ impl TopBarController {
             let backdrop_hwnd = backdrop_guard.hwnd();
             let bar_hwnd = bar_guard.hwnd();
 
-            let dpi = (GetDpiForWindow(bar_hwnd) as f32).max(96.0);
+            let dpi = (main_mon.dpi as f32).max(96.0);
             let height_dip = config.topbar.height;
             let height_px = dip_to_px(height_dip, dpi).max(20);
             let width_dip = screen_w_px as f32 * 96.0 / dpi;
@@ -5659,11 +5873,13 @@ impl TopBarController {
                 false,
             );
 
-            let _ = SetWindowPos(bar_hwnd, HWND_TOPMOST, 0, 0, screen_w_px, height_px, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            let _ = SetWindowPos(backdrop_hwnd, bar_hwnd, 0, 0, screen_w_px, height_px, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            defer_window_pos_pair(
+                (bar_hwnd, HWND_TOPMOST, main_mon.rect.left, main_mon.rect.top, screen_w_px, height_px, SWP_NOACTIVATE | SWP_SHOWWINDOW),
+                (backdrop_hwnd, bar_hwnd, main_mon.rect.left, main_mon.rect.top, screen_w_px, height_px, SWP_NOACTIVATE | SWP_SHOWWINDOW),
+            );
 
             let appbar_guard = if config.topbar.enabled && config.topbar.reserve_work_area {
-                Some(TopAppBarGuard::register(bar_hwnd, height_px))
+                Some(TopAppBarGuard::register_on_rect(bar_hwnd, main_mon.rect, height_px))
             } else {
                 None
             };
@@ -5714,9 +5930,12 @@ impl TopBarController {
                 tray_drag: None,
                 callback,
                 dpi,
+                monitor_hmonitor: main_mon.hmonitor,
+                monitor_rect: main_mon.rect,
                 screen_w_px,
                 width_dip,
                 height_dip,
+                pending_secondary_click: None,
                 telemetry,
                 zones: Vec::new(),
                 tick_counter: 0,

@@ -12,8 +12,8 @@ use glass_core::meta::{APP_NAME, APP_VERSION, GITHUB_RELEASES_URL, GITHUB_REPO_U
 use glass_core::paths;
 use glass_core::updater::UpdateCheckResult;
 use glass_core::{
-    AppConfig, LogLevel, ModuleVisibility, PerformanceProfile, ThemeMode, TopBarModuleId,
-    UiDensity, UiLang, UpdateChannel,
+    AppConfig, DockMonitorMode, LogLevel, ModuleVisibility, PerformanceProfile, ThemeMode,
+    TopBarModuleId, TopBarMonitorMode, UiDensity, UiLang, UpdateChannel,
 };
 use glass_gfx::{
     color_with_alpha, draw_button, draw_dropdown, draw_empty_state, draw_focus_ring,
@@ -21,7 +21,7 @@ use glass_gfx::{
     draw_settings_row, draw_slider, draw_status_indicator, draw_toggle, ButtonVariant,
     ControlState, DesignTokens, FontWeight, StatusTone, TextAlign, ACCENT_PRESETS,
 };
-use glass_win_shell::{BatteryDetails, PowerMode};
+use glass_win_shell::{enumerate_monitors, BatteryDetails, PowerMode};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
@@ -1048,8 +1048,29 @@ fn render_dock(
     toggle_row(p, y, "dock.hide_taskbar", p.lang.t("dock.hide_taskbar"), p.lang.t("dock_cfg.hide_win_taskbar_desc"), cfg.dock.hide_windows_taskbar, ControlAction::ToggleHideTaskbar, controls);
     toggle_row(p, y, "dock.auto_hide_fs", p.lang.t("dock_cfg.hide_fullscreen"), p.lang.t("dock_cfg.hide_fullscreen_desc"), cfg.dock.auto_hide_fullscreen, ControlAction::ToggleAutoHideFs, controls);
     toggle_row(p, y, "dock.start_btn", p.lang.t("dock_cfg.start_launchpad"), p.lang.t("dock_cfg.start_launchpad_desc"), cfg.dock.show_start_button, ControlAction::ToggleStartBtn, controls);
-    toggle_row(p, y, "dock.search_btn", "Search button in Dock", "Show a quick Spotlight Search icon next to Launchpad", cfg.dock.show_search_button, ControlAction::ToggleDockSearchButton, controls);
+    toggle_row(p, y, "dock.search_btn", p.lang.t("dock_cfg.search_btn"), p.lang.t("dock_cfg.search_btn_desc"), cfg.dock.show_search_button, ControlAction::ToggleDockSearchButton, controls);
     toggle_row(p, y, "dock.cal_minimized", p.lang.t("dock_cfg.cal_minimized"), p.lang.t("dock_cfg.cal_minimized_desc"), cfg.dock.show_minimized_windows, ControlAction::ToggleCalendarAndMin, controls);
+
+    section_heading(p, y, p.lang.t("dock_cfg.monitor"));
+    let monitors = enumerate_monitors();
+    let mut dock_mon_owned: Vec<(String, bool, ControlAction)> = Vec::new();
+    dock_mon_owned.push((
+        p.lang.t("monitor.primary").to_string(),
+        cfg.dock.monitor_mode == DockMonitorMode::Primary,
+        ControlAction::SetDockMonitor(DockMonitorMode::Primary, 0),
+    ));
+    for (idx, _) in monitors.iter().enumerate().take(4) {
+        dock_mon_owned.push((
+            format!("{} {}", p.lang.t("monitor.display_n"), idx + 1),
+            cfg.dock.monitor_mode == DockMonitorMode::Specific && cfg.dock.monitor_index == idx,
+            ControlAction::SetDockMonitor(DockMonitorMode::Specific, idx),
+        ));
+    }
+    let dock_mon_opts: Vec<(&str, bool, ControlAction)> = dock_mon_owned
+        .iter()
+        .map(|(lbl, sel, act)| (lbl.as_str(), *sel, act.clone()))
+        .collect();
+    segmented_row(p, y, Some("dock.monitor"), &dock_mon_opts, controls);
 }
 
 fn render_previews(
@@ -1559,39 +1580,52 @@ fn render_topbar(
     toggle_row(p, y, "topbar.clock_seconds", p.lang.t("clock.seconds"), p.lang.t("clock.seconds_desc"), cfg.topbar.clock_show_seconds, ControlAction::ToggleClockSeconds, controls);
     toggle_row(p, y, "topbar.clock_date", p.lang.t("clock.show_date"), p.lang.t("clock.show_date_desc"), cfg.topbar.clock_show_date, ControlAction::ToggleClockShowDate, controls);
     toggle_row(p, y, "topbar.global_menu", p.lang.t("tb_cfg.global_menu"), p.lang.t("tb_cfg.global_menu_desc"), cfg.topbar.show_global_menu, ControlAction::ToggleGlobalMenu, controls);
-    let weather_title = match p.lang {
-        UiLang::Ru => "Виджет погоды в TopBar",
-        UiLang::Uk => "Віджет погоди у TopBar",
-        _ => "Weather widget in TopBar",
-    };
+    let weather_title = p.lang.t("tb_cfg.weather_title");
     let weather_desc = if cfg.topbar.weather.has_coords && !cfg.topbar.weather.city_name.is_empty() {
-        match p.lang {
-            UiLang::Ru => "Показывает погоду по выбранному городу (Open-Meteo, без геолокации)",
-            UiLang::Uk => "Показує погоду для обраного міста (Open-Meteo, без геолокації)",
-            _ => "Shows live weather for your chosen city (Open-Meteo, zero geolocation)",
-        }
+        p.lang.t("tb_cfg.weather_desc_city")
     } else {
-        match p.lang {
-            UiLang::Ru => "Включите и нажмите на виджет в TopBar, чтобы ввести город или село",
-            UiLang::Uk => "Увімкніть і натисніть на віджет у TopBar, щоб ввести місто чи село",
-            _ => "Enable and click the widget in TopBar to enter any city or village",
-        }
+        p.lang.t("tb_cfg.weather_desc_unset")
     };
     toggle_row(p, y, "topbar.weather_enabled", weather_title, weather_desc, cfg.topbar.weather.enabled, ControlAction::ToggleWeatherWidget, controls);
     if cfg.topbar.weather.enabled {
-        let f_title = match p.lang {
-            UiLang::Ru => "Градусы Фаренгейта (°F)",
-            UiLang::Uk => "Градуси Фаренгейта (°F)",
-            _ => "Use Fahrenheit (°F)",
-        };
-        let f_desc = match p.lang {
-            UiLang::Ru => "По умолчанию используется шкала Цельсия (°C)",
-            UiLang::Uk => "За замовчуванням використовується шкала Цельсія (°C)",
-            _ => "Uses Celsius (°C) when disabled",
-        };
-        toggle_row(p, y, "topbar.weather_fahrenheit", f_title, f_desc, cfg.topbar.weather.use_fahrenheit, ControlAction::ToggleWeatherFahrenheit, controls);
+        toggle_row(
+            p,
+            y,
+            "topbar.weather_fahrenheit",
+            p.lang.t("tb_cfg.weather_fahrenheit"),
+            p.lang.t("tb_cfg.weather_fahrenheit_desc"),
+            cfg.topbar.weather.use_fahrenheit,
+            ControlAction::ToggleWeatherFahrenheit,
+            controls,
+        );
     }
     slider_row(p, y, "topbar.height", p.lang.t("tb_cfg.height"), p.lang.t("tb_cfg.height_desc"), SliderKind::TopBarHeight, cfg, bat, sliders);
+
+    section_heading(p, y, p.lang.t("tb_cfg.monitor"));
+    let monitors = enumerate_monitors();
+    let mut tb_mon_owned: Vec<(String, bool, ControlAction)> = Vec::new();
+    tb_mon_owned.push((
+        p.lang.t("monitor.primary").to_string(),
+        cfg.topbar.monitor_mode == TopBarMonitorMode::Primary,
+        ControlAction::SetTopBarMonitor(TopBarMonitorMode::Primary, 0),
+    ));
+    tb_mon_owned.push((
+        p.lang.t("monitor.all").to_string(),
+        cfg.topbar.monitor_mode == TopBarMonitorMode::All,
+        ControlAction::SetTopBarMonitor(TopBarMonitorMode::All, 0),
+    ));
+    for (idx, _) in monitors.iter().enumerate().take(4) {
+        tb_mon_owned.push((
+            format!("{} {}", p.lang.t("monitor.display_n"), idx + 1),
+            cfg.topbar.monitor_mode == TopBarMonitorMode::Specific && cfg.topbar.monitor_index == idx,
+            ControlAction::SetTopBarMonitor(TopBarMonitorMode::Specific, idx),
+        ));
+    }
+    let tb_mon_opts: Vec<(&str, bool, ControlAction)> = tb_mon_owned
+        .iter()
+        .map(|(lbl, sel, act)| (lbl.as_str(), *sel, act.clone()))
+        .collect();
+    segmented_row(p, y, Some("topbar.monitor"), &tb_mon_opts, controls);
 }
 
 fn render_appearance(

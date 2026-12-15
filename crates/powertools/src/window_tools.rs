@@ -1,7 +1,7 @@
 use crate::toast::show_hud_toast;
 use glass_core::UiLang;
 use glass_win_shell::{enumerate_app_windows, LocalDateTime};
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, RECT};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
@@ -14,8 +14,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, SetForegroundWindow,
-    SetWindowPos, ShowWindow, SystemParametersInfoW, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST,
-    SPI_GETWORKAREA, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, WS_EX_TOPMOST,
+    SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SW_RESTORE, WS_EX_TOPMOST,
 };
 
 const CF_UNICODETEXT_ID: u32 = 13;
@@ -268,10 +268,7 @@ pub fn snap_active_window(zone: SnapZone, dark_mode: bool, lang: UiLang) {
             return;
         }
 
-        let mut wa = RECT::default();
-        if SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut wa as *mut _ as *mut _), Default::default()).is_err() {
-            return;
-        }
+        let wa = glass_gfx::monitor_from_window(fg).work_rect;
 
         let _ = ShowWindow(fg, SW_RESTORE);
         let (x, y, w, h) = zone.compute_rect((wa.left, wa.top, wa.right, wa.bottom));

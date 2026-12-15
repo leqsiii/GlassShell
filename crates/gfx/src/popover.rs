@@ -1,5 +1,9 @@
-use crate::backdrop::GlassBackdropWindow;
-use crate::surface::GfxSurface;
+use crate::backdrop::{defer_window_pos_pair, GlassBackdropWindow};
+use crate::monitor::{
+    clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, monitor_from_point, PopupAlignX,
+    PopupAlignY,
+};
+use crate::surface::{FontWeight, GfxSurface, TextAlign};
 use crate::theme::{color_with_alpha, DesignTokens};
 use glass_core::{Spring, ThemeConfig};
 use std::cell::RefCell;
@@ -7,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use windows::core::w;
 use windows::Foundation::Numerics::Matrix3x2;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D_POINT_2F, D2D_RECT_F,
 };
@@ -15,22 +19,20 @@ use windows::Win32::Graphics::Direct2D::{D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ROUND
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetCapture, GetKeyState, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_DOWN,
     VK_END, VK_ESCAPE, VK_HOME, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    DispatchMessageW, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, LoadCursorW, PeekMessageW,
-    PostMessageW, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetWindowPos,
-    SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx, WaitMessage, HHOOK,
-    HMENU, HWND_TOPMOST, IDC_ARROW, MSG, MSLLHOOKSTRUCT, PM_REMOVE, SM_CXSCREEN, SM_CYSCREEN,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOW, WA_INACTIVE, WH_MOUSE_LL, WM_ACTIVATE, WM_CLOSE,
-    WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_QUIT,
-    WM_RBUTTONDOWN, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    DispatchMessageW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+    IsWindow, IsWindowVisible, LoadCursorW, PeekMessageW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SetForegroundWindow, SetWindowPos, SetWindowsHookExW, ShowWindow,
+    TranslateMessage, UnhookWindowsHookEx, WaitMessage, HHOOK, HMENU, HWND_TOPMOST, IDC_ARROW, MSG,
+    MSLLHOOKSTRUCT, PM_REMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOW, WA_INACTIVE, WH_MOUSE_LL,
+    WM_ACTIVATE, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 static ACTIVE_MODAL_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -242,6 +244,7 @@ struct PopoverState {
     entries: Vec<PopoverEntry>,
     anchor: PopoverAnchor,
     tokens: DesignTokens,
+    rtl: bool,
     dpi: f32,
     width_dip: f32,
     height_dip: f32,
@@ -396,26 +399,60 @@ impl PopoverState {
         let slide_y = ((1.0 - t) * slide_dir * self.dpi / 96.0).round() as i32;
         let new_y_px = self.target_y_px + slide_y;
         let moved = new_y_px != self.last_win_y_px;
-        if moved {
-            self.last_win_y_px = new_y_px;
-            unsafe {
-                let _ = SetWindowPos(
-                    self.hwnd,
-                    HWND_TOPMOST,
-                    self.x_px,
-                    new_y_px,
-                    self.w_px,
-                    self.h_px,
-                    SWP_NOACTIVATE,
-                );
-            }
-        }
-        if let Some(ref bd) = self.backdrop {
-            if self.closing && t <= 0.25 {
+        if self.closing && t <= 0.25 {
+            if let Some(ref bd) = self.backdrop {
                 bd.hide();
-            } else if moved {
-                let (bx, by, bw, bh) = self.backdrop_rect_px(new_y_px);
-                bd.move_behind(self.hwnd, bx, by, bw, bh);
+            }
+            if moved {
+                self.last_win_y_px = new_y_px;
+                unsafe {
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        HWND_TOPMOST,
+                        self.x_px,
+                        new_y_px,
+                        self.w_px,
+                        self.h_px,
+                        SWP_NOACTIVATE,
+                    );
+                }
+            }
+        } else if moved {
+            self.last_win_y_px = new_y_px;
+            if let Some(ref bd) = self.backdrop {
+                if bd.is_blur_enabled() {
+                    let (bx, by, bw, bh) = self.backdrop_rect_px(new_y_px);
+                    unsafe {
+                        defer_window_pos_pair(
+                            (self.hwnd, HWND_TOPMOST, self.x_px, new_y_px, self.w_px, self.h_px, SWP_NOACTIVATE),
+                            (bd.hwnd, self.hwnd, bx, by, bw, bh, SWP_NOACTIVATE),
+                        );
+                    }
+                } else {
+                    unsafe {
+                        let _ = SetWindowPos(
+                            self.hwnd,
+                            HWND_TOPMOST,
+                            self.x_px,
+                            new_y_px,
+                            self.w_px,
+                            self.h_px,
+                            SWP_NOACTIVATE,
+                        );
+                    }
+                }
+            } else {
+                unsafe {
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        HWND_TOPMOST,
+                        self.x_px,
+                        new_y_px,
+                        self.w_px,
+                        self.h_px,
+                        SWP_NOACTIVATE,
+                    );
+                }
             }
         }
         self.render();
@@ -492,7 +529,14 @@ impl PopoverState {
                 let Ok(text_brush) = self.surface.get_or_create_brush(text_color) else { return; };
                 let Ok(hover_text_brush) = self.surface.get_or_create_brush(hover_text_color) else { return; };
                 let Ok(danger_brush) = self.surface.get_or_create_brush(danger_color) else { return; };
-                let Ok(font) = self.surface.create_font(t.typography.body, false, false) else { return; };
+                let Ok(font) = self.surface.create_font_ex(
+                    t.typography.body,
+                    FontWeight::Regular,
+                    TextAlign::Leading,
+                    self.rtl,
+                ) else {
+                    return;
+                };
 
                 let rounded = D2D1_ROUNDED_RECT {
                     rect: body,
@@ -793,6 +837,49 @@ unsafe fn popover_wnd_proc_inner(
             });
             LRESULT(0)
         }
+        WM_DPICHANGED => {
+            if let Some((new_dpi, suggested)) = dpi_from_wm_dpichanged(wparam, lparam) {
+                POPOVER.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            st.dpi = new_dpi;
+                            st.w_px = (st.width_dip * new_dpi / 96.0).round().max(1.0) as i32;
+                            st.h_px = (st.height_dip * new_dpi / 96.0).round().max(1.0) as i32;
+                            st.x_px = suggested.left;
+                            st.target_y_px = suggested.top;
+                            st.last_win_y_px = suggested.top;
+                            let _ = st.surface.resize(st.w_px as u32, st.h_px as u32, new_dpi);
+                            let rad_px = (st.tokens.radii.popover * new_dpi / 96.0).round() as i32;
+                            if let Some(ref bd) = st.backdrop {
+                                let (bx, by, bw, bh) = st.backdrop_rect_px(st.target_y_px);
+                                bd.sync_rounded(hwnd, bx, by, bw, bh, rad_px);
+                                bd.move_pair_behind(
+                                    hwnd,
+                                    HWND_TOPMOST,
+                                    st.x_px,
+                                    st.target_y_px,
+                                    st.w_px,
+                                    st.h_px,
+                                    SWP_NOACTIVATE,
+                                );
+                            } else {
+                                let _ = SetWindowPos(
+                                    hwnd,
+                                    HWND_TOPMOST,
+                                    st.x_px,
+                                    st.target_y_px,
+                                    st.w_px,
+                                    st.h_px,
+                                    SWP_NOACTIVATE,
+                                );
+                            }
+                            st.render();
+                        }
+                    }
+                });
+            }
+            LRESULT(0)
+        }
         WM_CLOSE | WM_DESTROY => {
             POPOVER.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
@@ -815,6 +902,18 @@ pub fn show_glass_popover_themed(
     anchor_y_px: i32,
     anchor: PopoverAnchor,
     theme: &ThemeConfig,
+    entries: Vec<PopoverEntry>,
+) -> Option<usize> {
+    show_glass_popover_themed_rtl(anchor_x_px, anchor_y_px, anchor, theme, false, entries)
+}
+
+/// RTL-aware variant of [`show_glass_popover_themed`].
+pub fn show_glass_popover_themed_rtl(
+    anchor_x_px: i32,
+    anchor_y_px: i32,
+    anchor: PopoverAnchor,
+    theme: &ThemeConfig,
+    rtl: bool,
     entries: Vec<PopoverEntry>,
 ) -> Option<usize> {
     if entries.is_empty() {
@@ -885,25 +984,35 @@ pub fn show_glass_popover_themed(
         )
         .ok()?;
 
-        let dpi = (GetDpiForWindow(temp_hwnd) as f32).max(96.0);
-        let w_px = (width_dip * dpi / 96.0).round() as i32;
-        let h_px = (height_dip * dpi / 96.0).round() as i32;
-
-        let screen_w = GetSystemMetrics(SM_CXSCREEN);
-        let screen_h = GetSystemMetrics(SM_CYSCREEN);
-
-        let mut x_px = anchor_x_px - w_px / 2;
-        x_px = x_px.clamp(8, (screen_w - w_px - 8).max(8));
-
-        let y_px = match anchor {
-            PopoverAnchor::AboveDock => (anchor_y_px - h_px).clamp(8, (screen_h - h_px - 8).max(8)),
-            PopoverAnchor::BelowTopBar => anchor_y_px.clamp(4, (screen_h - h_px - 8).max(4)),
+        let mon = monitor_from_point(POINT {
+            x: anchor_x_px,
+            y: anchor_y_px,
+        });
+        let dpi = mon.dpi;
+        let raw_w_px = (width_dip * dpi / 96.0).round() as i32;
+        let raw_h_px = (height_dip * dpi / 96.0).round() as i32;
+        let margin_px = (8.0 * dpi / 96.0).round() as i32;
+        let align_y = match anchor {
+            PopoverAnchor::AboveDock => PopupAlignY::AboveAnchor,
+            PopoverAnchor::BelowTopBar => PopupAlignY::BelowAnchor,
         };
+        let (x_px, y_px, w_px, h_px) = clamp_popup_rect_in_work_area(
+            anchor_x_px,
+            anchor_y_px,
+            raw_w_px,
+            raw_h_px,
+            mon.work_rect,
+            margin_px,
+            PopupAlignX::CenterOnAnchor,
+            align_y,
+        );
+        let width_dip = w_px as f32 * 96.0 / dpi;
+        let height_dip = h_px as f32 * 96.0 / dpi;
 
         let arrow_x_dip = (anchor_x_px - x_px) as f32 * 96.0 / dpi;
 
-        // Hardware rounded DWM blur behind popup body (no GDI SetWindowRgn so Win11 keeps DWMWCP_ROUND)
-        let backdrop = GlassBackdropWindow::new(tokens.dark);
+        // Hardware rounded DWM blur behind popup body (Win11 DWMWCP_ROUND / Win10 rounded region)
+        let backdrop = GlassBackdropWindow::new_with_blur(tokens.dark, tokens.effects.blur_enabled);
 
         let slide_dir = match anchor {
             PopoverAnchor::BelowTopBar => -10.0,
@@ -947,6 +1056,7 @@ pub fn show_glass_popover_themed(
             entries,
             anchor,
             tokens,
+            rtl,
             dpi,
             width_dip,
             height_dip,
@@ -971,34 +1081,27 @@ pub fn show_glass_popover_themed(
         };
         st.render();
         let init_bd = st.backdrop_rect_px(y_px + slide_y0);
-        let bd_ptr = st.backdrop.is_some();
         POPOVER.with(|c| {
             let mut guard = c.borrow_mut();
             *guard = Some(st);
-            if bd_ptr {
-                if let Some(ref st_ref) = *guard {
-                    if let Some(ref bd) = st_ref.backdrop {
-                        bd.sync_rounded(temp_hwnd, init_bd.0, init_bd.1, init_bd.2, init_bd.3, rad_px);
-                    }
-                }
-            }
         });
         let _modal_guard = ActiveModalGuard::register_transient(temp_hwnd);
 
-        let _ = SetWindowPos(
-            temp_hwnd,
-            HWND_TOPMOST,
-            x_px,
-            y_px + slide_y0,
-            w_px,
-            h_px,
-            SWP_SHOWWINDOW,
-        );
         POPOVER.with(|c| {
             if let Some(ref st_ref) = *c.borrow() {
                 if let Some(ref bd) = st_ref.backdrop {
-                    let bd_r = st_ref.backdrop_rect_px(y_px + slide_y0);
-                    bd.move_behind(temp_hwnd, bd_r.0, bd_r.1, bd_r.2, bd_r.3);
+                    if bd.is_blur_enabled() {
+                        bd.sync_rounded(temp_hwnd, init_bd.0, init_bd.1, init_bd.2, init_bd.3, rad_px);
+                        defer_window_pos_pair(
+                            (temp_hwnd, HWND_TOPMOST, x_px, y_px + slide_y0, w_px, h_px, SWP_SHOWWINDOW),
+                            (bd.hwnd, temp_hwnd, init_bd.0, init_bd.1, init_bd.2, init_bd.3, SWP_NOACTIVATE | SWP_SHOWWINDOW),
+                        );
+                    } else {
+                        bd.hide();
+                        let _ = SetWindowPos(temp_hwnd, HWND_TOPMOST, x_px, y_px + slide_y0, w_px, h_px, SWP_SHOWWINDOW);
+                    }
+                } else {
+                    let _ = SetWindowPos(temp_hwnd, HWND_TOPMOST, x_px, y_px + slide_y0, w_px, h_px, SWP_SHOWWINDOW);
                 }
             }
         });

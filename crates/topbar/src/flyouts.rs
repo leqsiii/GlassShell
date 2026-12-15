@@ -1,14 +1,15 @@
 use crate::tray_tooltip::{hide_tray_tooltip, show_tray_tooltip};
 use glass_core::{Spring, ThemeConfig, UiLang};
 use glass_gfx::{
-    color_with_alpha, draw_glass_compact_slider, draw_glass_pill_slider, draw_vec_balance,
-    draw_vec_battery_status, draw_vec_bluetooth_ex, draw_vec_bolt, draw_vec_check,
-    draw_vec_chevron_left, draw_vec_chevron_right, draw_vec_coffee, draw_vec_display,
-    draw_vec_ethernet, draw_vec_gear, draw_vec_leaf, draw_vec_lock, draw_vec_mic,
-    draw_vec_music_note, draw_vec_output_device, draw_vec_projection_mode, draw_vec_refresh,
-    draw_vec_speaker, draw_vec_spinner_ring, draw_vec_sun, draw_vec_theme,
-    draw_vec_wifi_strength, force_foreground_window, ActiveModalGuard, DesignTokens, FontWeight,
-    GfxSurface, GlassBackdropWindow, IconBitmap, TextAlign,
+    clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged,
+    draw_glass_compact_slider, draw_glass_pill_slider, draw_vec_balance, draw_vec_battery_status,
+    draw_vec_bluetooth_ex, draw_vec_bolt, draw_vec_check, draw_vec_chevron_left,
+    draw_vec_chevron_right, draw_vec_coffee, draw_vec_display, draw_vec_ethernet, draw_vec_gear,
+    draw_vec_leaf, draw_vec_lock, draw_vec_mic, draw_vec_music_note, draw_vec_output_device,
+    draw_vec_projection_mode, draw_vec_refresh, draw_vec_speaker, draw_vec_spinner_ring,
+    draw_vec_sun, draw_vec_theme, draw_vec_wifi_strength, force_foreground_window,
+    monitor_from_point, ActiveModalGuard, DesignTokens, FontWeight, GfxSurface,
+    GlassBackdropWindow, IconBitmap, PopupAlignX, PopupAlignY, TextAlign,
 };
 use glass_powertools::{get_ddc_brightness, set_ddc_brightness};
 use glass_win_shell::{
@@ -45,7 +46,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 use windows::core::w;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_GRADIENT_STOP,
     D2D_POINT_2F, D2D_RECT_F,
@@ -59,20 +60,20 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, VK_BACK, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN,
-    VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK,
+    VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetSystemMetrics, IDC_ARROW,
-    KillTimer, LoadCursorW, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, WaitMessage, CS_DBLCLKS,
-    HMENU, HWND_TOPMOST, MSG, PM_REMOVE, SM_CXSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOW,
-    WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_KEYDOWN,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, IDC_ARROW, KillTimer,
+    LoadCursorW, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, SetTimer,
+    SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, WaitMessage, CS_DBLCLKS, HMENU,
+    HWND_TOPMOST, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOW,
+    WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
+    WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const TIMER_MEDIA_LIVE_ID: usize = 81;
@@ -345,11 +346,15 @@ struct FlyoutState {
     lang: UiLang,
     tokens: DesignTokens,
     dpi: f32,
+    monitor_work_rect: RECT,
+    anchor_x_px: i32,
+    anchor_top_px: i32,
     width: f32,
     height: f32,
     w_px: i32,
     h_px: i32,
     target_y_px: i32,
+    tracking_mouse: bool,
     drag_target: DragTarget,
     hover_row: Option<usize>,
     kb_focus_idx: Option<usize>,
@@ -985,28 +990,52 @@ impl FlyoutState {
 
     fn resize_height_dip(&mut self, next_h_dip: f32) {
         self.height = next_h_dip;
-        self.h_px = (self.height * self.dpi / 96.0).round() as i32;
+        let desired_h_px = (self.height * self.dpi / 96.0).round() as i32;
+        let margin_px = (8.0 * self.dpi / 96.0).round() as i32;
+        let (nx, ny, nw, nh) = clamp_popup_rect_in_work_area(
+            self.anchor_x_px,
+            self.anchor_top_px,
+            self.w_px,
+            desired_h_px.max(10),
+            self.monitor_work_rect,
+            margin_px,
+            PopupAlignX::CenterOnAnchor,
+            PopupAlignY::BelowAnchor,
+        );
+        self.win_x_px = nx;
+        self.target_y_px = ny;
+        self.w_px = nw;
+        self.h_px = nh;
+        let t = self.open_spring.value.clamp(0.0, 1.0);
+        let slide_y = ((1.0 - t) * -12.0 * self.dpi / 96.0).round() as i32;
+        self.win_y_px = self.target_y_px + slide_y;
+        self.last_applied_y_px = self.win_y_px;
         let _ = self.surface.resize(self.w_px.max(1) as u32, self.h_px.max(1) as u32, self.dpi);
-        unsafe {
-            let _ = SetWindowPos(
+        let rad_px = (self.tokens.radius_popover * self.dpi / 96.0).round() as i32;
+        if let Some(ref bd) = self.backdrop {
+            bd.sync_pair_rounded(
                 self.hwnd,
                 HWND_TOPMOST,
                 self.win_x_px,
                 self.win_y_px,
                 self.w_px,
                 self.h_px,
+                rad_px,
                 SWP_NOACTIVATE,
+                true,
             );
-        }
-        if let Some(ref bd) = self.backdrop {
-            bd.sync_rounded(
-                self.hwnd,
-                self.win_x_px,
-                self.win_y_px,
-                self.w_px,
-                self.h_px,
-                (self.tokens.radius_popover * self.dpi / 96.0).round() as i32,
-            );
+        } else {
+            unsafe {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    self.win_x_px,
+                    self.win_y_px,
+                    self.w_px,
+                    self.h_px,
+                    SWP_NOACTIVATE,
+                );
+            }
         }
     }
 
@@ -1078,116 +1107,343 @@ impl FlyoutState {
                     rects.push(sl.mute_btn);
                     rects.push(sl.master_slider);
                     rects.push(sl.apps_chevron);
-                    if let FlyoutKind::Sound { devices, input_devices, .. } = &self.kind {
+                    if let FlyoutKind::Sound {
+                        spatial_options,
+                        devices,
+                        input_devices,
+                        ..
+                    } = &self.kind
+                    {
+                        if sl.has_spatial {
+                            rects.push(sl.spatial_chevron);
+                            if !SOUND_SPATIAL_COLLAPSED.load(Ordering::Relaxed) {
+                                for i in 0..spatial_options.len().min(sl.visible_spatial) {
+                                    let y = sl.spatial_start_y + i as f32 * 30.0;
+                                    rects.push(D2D_RECT_F {
+                                        left: 8.0,
+                                        top: y,
+                                        right: self.width - 8.0,
+                                        bottom: y + 28.0,
+                                    });
+                                }
+                            }
+                        }
                         for i in 0..devices.len().min(4) {
                             let y = sl.devices_start_y + i as f32 * 32.0;
-                            rects.push(D2D_RECT_F { left: 8.0, top: y, right: self.width - 8.0, bottom: y + 30.0 });
+                            rects.push(D2D_RECT_F {
+                                left: 8.0,
+                                top: y,
+                                right: self.width - 8.0,
+                                bottom: y + 30.0,
+                            });
                         }
                         for i in 0..input_devices.len().min(4) {
                             let y = sl.input_start_y + i as f32 * 32.0;
-                            rects.push(D2D_RECT_F { left: 8.0, top: y, right: self.width - 8.0, bottom: y + 30.0 });
+                            rects.push(D2D_RECT_F {
+                                left: 8.0,
+                                top: y,
+                                right: self.width - 8.0,
+                                bottom: y + 30.0,
+                            });
                         }
                     }
-                    rects.push(D2D_RECT_F { left: 8.0, top: self.height - 37.0, right: self.width - 8.0, bottom: self.height - 7.0 });
+                    rects.push(D2D_RECT_F {
+                        left: 8.0,
+                        top: self.height - 37.0,
+                        right: self.width - 8.0,
+                        bottom: self.height - 7.0,
+                    });
                 }
             }
             FlyoutKind::Microphone { devices, .. } => {
-                rects.push(D2D_RECT_F { left: self.width - 46.0, top: 10.0, right: self.width - 16.0, bottom: 36.0 });
+                rects.push(D2D_RECT_F {
+                    left: self.width - 46.0,
+                    top: 10.0,
+                    right: self.width - 16.0,
+                    bottom: 36.0,
+                });
                 rects.push(self.slider_rect());
                 for i in 0..devices.len().min(4) {
-                    let y = 128.0 + i as f32 * 34.0;
-                    rects.push(D2D_RECT_F { left: 8.0, top: y - 1.0, right: self.width - 8.0, bottom: y + 31.0 });
+                    let y = 126.0 + i as f32 * 34.0;
+                    rects.push(D2D_RECT_F {
+                        left: 8.0,
+                        top: y,
+                        right: self.width - 8.0,
+                        bottom: y + 32.0,
+                    });
                 }
-                rects.push(D2D_RECT_F { left: 8.0, top: self.height - 37.0, right: self.width - 8.0, bottom: self.height - 7.0 });
+                rects.push(D2D_RECT_F {
+                    left: 8.0,
+                    top: self.height - 37.0,
+                    right: self.width - 8.0,
+                    bottom: self.height - 7.0,
+                });
             }
-            FlyoutKind::Media { sessions, .. } => {
-                let top_off = if sessions.len() > 1 { 34.0 } else { 0.0 };
-                let btn_y = 148.0 + top_off;
-                let cx = self.width * 0.5;
-                rects.push(D2D_RECT_F { left: cx - 72.0, top: btn_y - 17.0, right: cx - 36.0, bottom: btn_y + 17.0 });
-                rects.push(D2D_RECT_F { left: cx - 22.0, top: btn_y - 21.0, right: cx + 22.0, bottom: btn_y + 21.0 });
-                rects.push(D2D_RECT_F { left: cx + 36.0, top: btn_y - 17.0, right: cx + 72.0, bottom: btn_y + 17.0 });
-                rects.push(D2D_RECT_F { left: 8.0, top: self.height - 37.0, right: self.width - 8.0, bottom: self.height - 7.0 });
+            FlyoutKind::Media {
+                sessions,
+                selected,
+                source_scroll,
+                ..
+            } => {
+                rects.extend(media_focus_rects(self.width, sessions, *selected, *source_scroll));
             }
-            FlyoutKind::Wifi { status, password_target, error_msg, .. } => {
-                let wl = compute_wifi_layout_ex(status, password_target.is_some(), error_msg.is_some());
+            FlyoutKind::Wifi {
+                status,
+                password_target,
+                error_msg,
+                ..
+            } => {
+                let wl =
+                    compute_wifi_layout_ex(status, password_target.is_some(), error_msg.is_some());
                 if status.has_wifi_adapter {
-                    rects.push(D2D_RECT_F { left: self.width - 58.0, top: 10.0, right: self.width - 14.0, bottom: 34.0 });
+                    rects.push(D2D_RECT_F {
+                        left: self.width - 58.0,
+                        top: 10.0,
+                        right: self.width - 14.0,
+                        bottom: 34.0,
+                    });
                 }
                 if let Some(py) = wl.pwd_box_y {
-                    rects.push(D2D_RECT_F { left: 14.0, top: py + 58.0, right: (self.width - 28.0) * 0.52, bottom: py + 84.0 });
-                    rects.push(D2D_RECT_F { left: (self.width - 28.0) * 0.56, top: py + 58.0, right: self.width - 14.0, bottom: py + 84.0 });
+                    let split_x = self.width * 0.54;
+                    rects.push(D2D_RECT_F {
+                        left: 14.0,
+                        top: py + 58.0,
+                        right: split_x - 4.0,
+                        bottom: py + 84.0,
+                    });
+                    rects.push(D2D_RECT_F {
+                        left: split_x + 4.0,
+                        top: py + 58.0,
+                        right: self.width - 14.0,
+                        bottom: py + 84.0,
+                    });
                 }
                 if wl.show_other_section {
                     let mut y = wl.other_list_y;
                     for _ in wifi_other_networks(status).iter().take(5) {
-                        rects.push(D2D_RECT_F { left: 8.0, top: y, right: self.width - 8.0, bottom: y + 32.0 });
+                        rects.push(D2D_RECT_F {
+                            left: 8.0,
+                            top: y,
+                            right: self.width - 8.0,
+                            bottom: y + 32.0,
+                        });
                         y += 34.0;
                     }
                 }
-                rects.push(D2D_RECT_F { left: 8.0, top: wl.footer_y, right: self.width - 8.0, bottom: wl.footer_y + 32.0 });
+                rects.push(D2D_RECT_F {
+                    left: 8.0,
+                    top: wl.footer_y,
+                    right: self.width - 8.0,
+                    bottom: wl.footer_y + 32.0,
+                });
             }
-            FlyoutKind::Bluetooth { available, radio_on, devices, .. } => {
-                rects.push(D2D_RECT_F { left: self.width - 58.0, top: 11.0, right: self.width - 14.0, bottom: 37.0 });
-                rects.push(D2D_RECT_F { left: self.width - 88.0, top: 11.0, right: self.width - 62.0, bottom: 37.0 });
+            FlyoutKind::Bluetooth {
+                available,
+                radio_on,
+                devices,
+                ..
+            } => {
+                rects.push(D2D_RECT_F {
+                    left: self.width - 58.0,
+                    top: 11.0,
+                    right: self.width - 14.0,
+                    bottom: 37.0,
+                });
+                if *available && *radio_on {
+                    rects.push(D2D_RECT_F {
+                        left: self.width - 88.0,
+                        top: 11.0,
+                        right: self.width - 62.0,
+                        bottom: 37.0,
+                    });
+                }
                 if *available && *radio_on && !devices.is_empty() {
                     for i in 0..devices.len().min(5) {
                         let y = 74.0 + i as f32 * 40.0;
-                        rects.push(D2D_RECT_F { left: 8.0, top: y, right: self.width - 8.0, bottom: y + 36.0 });
+                        rects.push(D2D_RECT_F {
+                            left: 8.0,
+                            top: y,
+                            right: self.width - 8.0,
+                            bottom: y + 36.0,
+                        });
                     }
                 } else {
-                    rects.push(D2D_RECT_F { left: 8.0, top: 52.0, right: self.width - 8.0, bottom: 92.0 });
+                    rects.push(D2D_RECT_F {
+                        left: 8.0,
+                        top: 52.0,
+                        right: self.width - 8.0,
+                        bottom: 92.0,
+                    });
                 }
-                rects.push(D2D_RECT_F { left: 8.0, top: self.height - 37.0, right: self.width - 8.0, bottom: self.height - 7.0 });
+                rects.push(D2D_RECT_F {
+                    left: 8.0,
+                    top: self.height - 37.0,
+                    right: self.width - 8.0,
+                    bottom: self.height - 7.0,
+                });
             }
             FlyoutKind::Battery { details, plans, .. } => {
                 let bl = compute_battery_layout(details.present, plans.len());
                 for i in 0..bl.visible_plans {
                     let y = bl.plans_start_y + i as f32 * bl.plan_row_h;
-                    rects.push(D2D_RECT_F { left: 8.0, top: y, right: self.width - 8.0, bottom: y + 32.0 });
+                    rects.push(D2D_RECT_F {
+                        left: 8.0,
+                        top: y,
+                        right: self.width - 8.0,
+                        bottom: y + 32.0,
+                    });
                 }
-                rects.push(D2D_RECT_F { left: 8.0, top: bl.saver_y, right: self.width - 8.0, bottom: bl.saver_y + 34.0 });
-                rects.push(D2D_RECT_F { left: 8.0, top: bl.awake_y, right: self.width - 8.0, bottom: bl.awake_y + 34.0 });
+                rects.push(D2D_RECT_F {
+                    left: 8.0,
+                    top: bl.saver_y,
+                    right: self.width - 8.0,
+                    bottom: bl.saver_y + 34.0,
+                });
+                rects.push(D2D_RECT_F {
+                    left: 8.0,
+                    top: bl.awake_y,
+                    right: self.width - 8.0,
+                    bottom: bl.awake_y + 34.0,
+                });
                 if let Some(ry) = bl.report_y {
-                    rects.push(D2D_RECT_F { left: 8.0, top: ry, right: self.width - 8.0, bottom: ry + 30.0 });
+                    rects.push(D2D_RECT_F {
+                        left: 8.0,
+                        top: ry,
+                        right: self.width - 8.0,
+                        bottom: ry + 30.0,
+                    });
                 }
-                rects.push(D2D_RECT_F { left: 8.0, top: bl.footer_y, right: self.width - 8.0, bottom: bl.footer_y + 32.0 });
+                rects.push(D2D_RECT_F {
+                    left: 8.0,
+                    top: bl.footer_y,
+                    right: self.width - 8.0,
+                    bottom: bl.footer_y + 32.0,
+                });
             }
             FlyoutKind::KeyboardLayout { layouts, .. } => {
-                let mut y = 48.0;
-                for _ in layouts.iter().take(6) {
-                    rects.push(D2D_RECT_F { left: 8.0, top: y, right: self.width - 8.0, bottom: y + 30.0 });
-                    y += 32.0;
-                }
-                rects.push(D2D_RECT_F { left: 8.0, top: self.height - 37.0, right: self.width - 8.0, bottom: self.height - 7.0 });
+                rects.extend(keyboard_layout_focus_rects(
+                    self.width,
+                    self.height,
+                    layouts.len(),
+                ));
             }
             FlyoutKind::Calendar { .. } => {
-                rects.push(D2D_RECT_F { left: self.width - 122.0, top: 14.0, right: self.width - 72.0, bottom: 38.0 });
-                rects.push(D2D_RECT_F { left: self.width - 66.0, top: 14.0, right: self.width - 42.0, bottom: 38.0 });
-                rects.push(D2D_RECT_F { left: self.width - 38.0, top: 14.0, right: self.width - 14.0, bottom: 38.0 });
-                rects.push(D2D_RECT_F { left: 8.0, top: self.height - 39.0, right: self.width - 8.0, bottom: self.height - 8.0 });
+                rects.push(D2D_RECT_F {
+                    left: self.width - 122.0,
+                    top: 14.0,
+                    right: self.width - 72.0,
+                    bottom: 38.0,
+                });
+                rects.push(D2D_RECT_F {
+                    left: self.width - 66.0,
+                    top: 14.0,
+                    right: self.width - 42.0,
+                    bottom: 38.0,
+                });
+                rects.push(D2D_RECT_F {
+                    left: self.width - 38.0,
+                    top: 14.0,
+                    right: self.width - 14.0,
+                    bottom: 38.0,
+                });
+                rects.push(D2D_RECT_F {
+                    left: 8.0,
+                    top: self.height - 39.0,
+                    right: self.width - 8.0,
+                    bottom: self.height - 8.0,
+                });
             }
-            FlyoutKind::Display { hdr_supported, available_rates, .. } => {
+            FlyoutKind::Display {
+                hdr_supported,
+                available_rates,
+                ..
+            } => {
                 let dl = compute_display_layout(*hdr_supported, available_rates.len());
-                rects.push(D2D_RECT_F { left: 8.0, top: dl.rows_start_y, right: self.width - 8.0, bottom: dl.rows_start_y + 32.0 });
-                rects.push(D2D_RECT_F { left: 8.0, top: dl.rows_start_y + 34.0, right: self.width - 8.0, bottom: dl.rows_start_y + 66.0 });
-                rects.push(D2D_RECT_F { left: 8.0, top: self.height - 37.0, right: self.width - 8.0, bottom: self.height - 7.0 });
+                rects.push(D2D_RECT_F {
+                    left: 8.0,
+                    top: dl.rows_start_y,
+                    right: self.width - 8.0,
+                    bottom: dl.rows_start_y + 32.0,
+                });
+                rects.push(D2D_RECT_F {
+                    left: 8.0,
+                    top: dl.rows_start_y + 34.0,
+                    right: self.width - 8.0,
+                    bottom: dl.rows_start_y + 66.0,
+                });
+                if let Some(hy) = dl.hdr_y {
+                    rects.push(D2D_RECT_F {
+                        left: 8.0,
+                        top: hy,
+                        right: self.width - 8.0,
+                        bottom: hy + 32.0,
+                    });
+                }
+                if let Some(ry) = dl.rates_y {
+                    let rate_count = available_rates.len().min(8);
+                    let cols = 4usize;
+                    let pill_w = (self.width - 32.0 - 18.0) / cols as f32;
+                    for i in 0..rate_count {
+                        let r = i / cols;
+                        let c = i % cols;
+                        let px = 16.0 + c as f32 * (pill_w + 6.0);
+                        let py = ry + 20.0 + r as f32 * 32.0;
+                        rects.push(D2D_RECT_F {
+                            left: px,
+                            top: py,
+                            right: px + pill_w,
+                            bottom: py + 26.0,
+                        });
+                    }
+                }
+                let proj_btn_w = (self.width - 32.0 - 18.0) / 4.0;
+                for i in 0..4 {
+                    let px = 16.0 + i as f32 * (proj_btn_w + 6.0);
+                    rects.push(D2D_RECT_F {
+                        left: px,
+                        top: dl.proj_y + 20.0,
+                        right: px + proj_btn_w,
+                        bottom: dl.proj_y + 46.0,
+                    });
+                }
+                rects.push(D2D_RECT_F {
+                    left: 8.0,
+                    top: self.height - 37.0,
+                    right: self.width - 8.0,
+                    bottom: self.height - 7.0,
+                });
             }
             FlyoutKind::Projection { .. } => {
                 for i in 0..4 {
                     let y = 48.0 + i as f32 * 38.0;
-                    rects.push(D2D_RECT_F { left: 8.0, top: y, right: self.width - 8.0, bottom: y + 34.0 });
+                    rects.push(D2D_RECT_F {
+                        left: 8.0,
+                        top: y,
+                        right: self.width - 8.0,
+                        bottom: y + 34.0,
+                    });
                 }
             }
-            FlyoutKind::SystemTray { icons, cols, .. } => {
-                let pad_x = 12.0;
-                let cell = 38.0;
-                for (i, _) in icons.iter().enumerate() {
-                    let row = i / (*cols).max(1);
-                    let col = i % (*cols).max(1);
-                    let x = pad_x + col as f32 * cell;
-                    let y = 44.0 + row as f32 * cell;
-                    rects.push(D2D_RECT_F { left: x, top: y, right: x + cell, bottom: y + cell });
+            FlyoutKind::SystemTray {
+                icons,
+                hidden_apps,
+                cols,
+                ..
+            } => {
+                for i in 0..icons.len().min(TRAY_MAX_ICONS) {
+                    rects.push(tray_cell_rect(*cols, i));
+                }
+                if !hidden_apps.is_empty() {
+                    let hs = tray_grid_bottom_y(*cols, icons.len()) + 32.0;
+                    for i in 0..hidden_apps.len().min(5) {
+                        let y = hs + i as f32 * 34.0;
+                        rects.push(D2D_RECT_F {
+                            left: 8.0,
+                            top: y,
+                            right: self.width - 8.0,
+                            bottom: y + 32.0,
+                        });
+                    }
                 }
             }
         }
@@ -1359,23 +1615,47 @@ impl FlyoutState {
         let moved = self.win_y_px != self.last_applied_y_px;
         if moved {
             self.last_applied_y_px = self.win_y_px;
-            unsafe {
-                let _ = SetWindowPos(
-                    self.hwnd,
-                    HWND_TOPMOST,
-                    self.win_x_px,
-                    self.win_y_px,
-                    self.w_px,
-                    self.h_px,
-                    SWP_NOACTIVATE,
-                );
+            if let Some(ref bd) = self.backdrop {
+                if self.closing && t <= 0.25 {
+                    bd.hide();
+                    unsafe {
+                        let _ = SetWindowPos(
+                            self.hwnd,
+                            HWND_TOPMOST,
+                            self.win_x_px,
+                            self.win_y_px,
+                            self.w_px,
+                            self.h_px,
+                            SWP_NOACTIVATE,
+                        );
+                    }
+                } else {
+                    bd.move_pair_behind(
+                        self.hwnd,
+                        HWND_TOPMOST,
+                        self.win_x_px,
+                        self.win_y_px,
+                        self.w_px,
+                        self.h_px,
+                        SWP_NOACTIVATE,
+                    );
+                }
+            } else {
+                unsafe {
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        HWND_TOPMOST,
+                        self.win_x_px,
+                        self.win_y_px,
+                        self.w_px,
+                        self.h_px,
+                        SWP_NOACTIVATE,
+                    );
+                }
             }
-        }
-        if let Some(ref bd) = self.backdrop {
+        } else if let Some(ref bd) = self.backdrop {
             if self.closing && t <= 0.25 {
                 bd.hide();
-            } else if moved {
-                bd.move_behind(self.hwnd, self.win_x_px, self.win_y_px, self.w_px, self.h_px);
             }
         }
         self.render();
@@ -5570,12 +5850,99 @@ unsafe fn flyout_wnd_proc_inner(
             });
             LRESULT(0)
         }
+        WM_MOUSELEAVE => {
+            FLYOUT.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        st.tracking_mouse = false;
+                        let mut dirty = st.hover_row.take().is_some();
+                        match &mut st.kind {
+                            FlyoutKind::Media { hovered_btn, .. } => {
+                                if hovered_btn.take().is_some() {
+                                    dirty = true;
+                                }
+                            }
+                            FlyoutKind::SystemTray {
+                                hovered,
+                                hovered_hidden,
+                                ..
+                            } => {
+                                if hovered.take().is_some() || hovered_hidden.take().is_some() {
+                                    hide_tray_tooltip();
+                                    dirty = true;
+                                }
+                            }
+                            _ => {}
+                        }
+                        if dirty {
+                            st.render();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            if let Some((new_dpi, r)) = dpi_from_wm_dpichanged(wparam, lparam) {
+                FLYOUT.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            st.dpi = new_dpi;
+                            st.win_x_px = r.left;
+                            st.target_y_px = r.top;
+                            st.win_y_px = r.top;
+                            st.last_applied_y_px = r.top;
+                            st.w_px = (st.width * new_dpi / 96.0).round().max(1.0) as i32;
+                            st.h_px = (st.height * new_dpi / 96.0).round().max(1.0) as i32;
+                            let rad_px = (st.tokens.radius_popover * new_dpi / 96.0).round() as i32;
+                            if let Some(ref bd) = st.backdrop {
+                                bd.sync_pair_rounded(
+                                    hwnd,
+                                    HWND_TOPMOST,
+                                    st.win_x_px,
+                                    st.win_y_px,
+                                    st.w_px,
+                                    st.h_px,
+                                    rad_px,
+                                    SWP_NOZORDER | SWP_NOACTIVATE,
+                                    true,
+                                );
+                            } else {
+                                let _ = SetWindowPos(
+                                    hwnd,
+                                    HWND::default(),
+                                    st.win_x_px,
+                                    st.win_y_px,
+                                    st.w_px,
+                                    st.h_px,
+                                    SWP_NOZORDER | SWP_NOACTIVATE,
+                                );
+                            }
+                            let _ = st.surface.resize(st.w_px as u32, st.h_px as u32, new_dpi);
+                            *st.cached_fonts.borrow_mut() = None;
+                            st.render();
+                        }
+                    }
+                });
+            }
+            LRESULT(0)
+        }
         WM_MOUSEMOVE => {
             let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
             let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             FLYOUT.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
+                        if !st.tracking_mouse {
+                            let mut tme = TRACKMOUSEEVENT {
+                                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: hwnd,
+                                dwHoverTime: 0,
+                            };
+                            let _ = TrackMouseEvent(&mut tme);
+                            st.tracking_mouse = true;
+                        }
                         let x = x_px as f32 * 96.0 / st.dpi;
                         let y = y_px as f32 * 96.0 / st.dpi;
                         if st.drag_target != DragTarget::None {
@@ -6994,19 +7361,40 @@ fn show_flyout_window_ex(
         };
 
         let tokens = DesignTokens::from_theme(theme);
-        let dpi = (GetDpiForWindow(hwnd) as f32).max(96.0);
+        let mon = monitor_from_point(POINT {
+            x: anchor_x_px,
+            y: top_px,
+        });
+        let dpi = mon.dpi;
         let w_px = (width_dip * dpi / 96.0).round() as i32;
         let h_px = (height_dip * dpi / 96.0).round() as i32;
-        let screen_w = GetSystemMetrics(SM_CXSCREEN);
-        let x_px = (anchor_x_px - w_px / 2).clamp(8, (screen_w - w_px - 8).max(8));
+        let margin_px = (8.0 * dpi / 96.0).round() as i32;
+        let (x_px, clamped_top_px, w_px, h_px) = clamp_popup_rect_in_work_area(
+            anchor_x_px,
+            top_px,
+            w_px,
+            h_px,
+            mon.work_rect,
+            margin_px,
+            PopupAlignX::CenterOnAnchor,
+            PopupAlignY::BelowAnchor,
+        );
 
-        let backdrop = GlassBackdropWindow::new(tokens.dark);
+        let backdrop = GlassBackdropWindow::new_with_blur(tokens.dark, tokens.effects.blur_enabled);
         let slide_y0 = if tokens.motion.enabled {
             (-12.0 * dpi / 96.0).round() as i32
         } else {
             0
         };
-        let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, top_px + slide_y0, w_px, h_px, SWP_NOACTIVATE);
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            x_px,
+            clamped_top_px + slide_y0,
+            w_px,
+            h_px,
+            SWP_NOACTIVATE,
+        );
 
         let Ok(surface) = GfxSurface::new(hwnd, w_px as u32, h_px as u32, dpi) else {
             if let Some(ref bd) = backdrop {
@@ -7046,11 +7434,15 @@ fn show_flyout_window_ex(
             lang,
             tokens,
             dpi,
+            monitor_work_rect: mon.work_rect,
+            anchor_x_px,
+            anchor_top_px: top_px,
             width: width_dip,
             height: height_dip,
             w_px,
             h_px,
-            target_y_px: top_px,
+            target_y_px: clamped_top_px,
+            tracking_mouse: false,
             drag_target: DragTarget::None,
             hover_row: None,
             kb_focus_idx: None,
@@ -7060,8 +7452,8 @@ fn show_flyout_window_ex(
             tray_dispatcher,
             media_thumbs: Vec::new(),
             win_x_px: x_px,
-            win_y_px: top_px + slide_y0,
-            last_applied_y_px: top_px + slide_y0,
+            win_y_px: clamped_top_px + slide_y0,
+            last_applied_y_px: clamped_top_px + slide_y0,
             open_spring,
             closing: false,
             animating: anim_on,
@@ -7091,22 +7483,35 @@ fn show_flyout_window_ex(
         FLYOUT.with(|c| *c.borrow_mut() = Some(st));
         let _modal_guard = ActiveModalGuard::register_transient(hwnd);
 
-        let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, top_px + slide_y0, w_px, h_px, SWP_SHOWWINDOW);
-        let _ = ShowWindow(hwnd, SW_SHOW);
         FLYOUT.with(|c| {
             if let Some(ref st_ref) = *c.borrow() {
+                let rad_px = (st_ref.tokens.radius_popover * dpi / 96.0).round() as i32;
                 if let Some(ref bd) = st_ref.backdrop {
-                    bd.sync_rounded(
+                    bd.sync_pair_rounded(
                         hwnd,
+                        HWND_TOPMOST,
                         x_px,
-                        top_px + slide_y0,
+                        clamped_top_px + slide_y0,
                         w_px,
                         h_px,
-                        (st_ref.tokens.radius_popover * dpi / 96.0).round() as i32,
+                        rad_px,
+                        SWP_SHOWWINDOW,
+                        true,
+                    );
+                } else {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        HWND_TOPMOST,
+                        x_px,
+                        clamped_top_px + slide_y0,
+                        w_px,
+                        h_px,
+                        SWP_SHOWWINDOW,
                     );
                 }
             }
         });
+        let _ = ShowWindow(hwnd, SW_SHOW);
         force_foreground_window(hwnd);
         if is_sound_flyout {
             spawn_sound_refresh(hwnd, lang.t("sound.spatial_off").to_string());
@@ -7809,6 +8214,136 @@ pub fn show_calendar_flyout(
     )
 }
 
+fn keyboard_layout_focus_rects(width: f32, height: f32, layout_count: usize) -> Vec<D2D_RECT_F> {
+    let mut rects = Vec::new();
+    let count = layout_count.min(6);
+    for i in 0..count {
+        let y = 12.0 + i as f32 * 32.0;
+        rects.push(D2D_RECT_F {
+            left: 8.0,
+            top: y,
+            right: width - 8.0,
+            bottom: y + 30.0,
+        });
+    }
+    let list_end = 12.0 + count as f32 * 32.0;
+    let act_start = list_end + 12.0;
+    rects.push(D2D_RECT_F {
+        left: 8.0,
+        top: act_start,
+        right: width - 8.0,
+        bottom: act_start + 30.0,
+    });
+    rects.push(D2D_RECT_F {
+        left: 8.0,
+        top: act_start + 30.0,
+        right: width - 8.0,
+        bottom: act_start + 64.0,
+    });
+    rects.push(D2D_RECT_F {
+        left: 8.0,
+        top: act_start + 64.0,
+        right: width - 8.0,
+        bottom: (height - 7.0).max(act_start + 94.0),
+    });
+    rects
+}
+
+fn media_focus_rects(
+    width: f32,
+    sessions: &[MediaSessionItem],
+    selected: usize,
+    source_scroll: usize,
+) -> Vec<D2D_RECT_F> {
+    let mut rects = Vec::new();
+    let has_multi = sessions.len() > 1;
+    let top_off = if has_multi { 34.0_f32 } else { 0.0_f32 };
+    if has_multi {
+        let need_nav = sessions.len() > 3;
+        let vis_count = sessions.len().min(3);
+        let max_scroll = sessions.len().saturating_sub(vis_count);
+        let _scroll_off = source_scroll.min(max_scroll);
+        let left_x = if need_nav { 38.0_f32 } else { 14.0_f32 };
+        let right_x = if need_nav { width - 74.0 } else { width - 14.0 };
+        let avail_w = (right_x - left_x).max(60.0);
+        let chip_w = (avail_w - (vis_count - 1) as f32 * 5.0) / vis_count as f32;
+        if need_nav {
+            rects.push(D2D_RECT_F {
+                left: 10.0,
+                top: 8.0,
+                right: 36.0,
+                bottom: 34.0,
+            });
+        }
+        for slot in 0..vis_count {
+            let cx0 = left_x + slot as f32 * (chip_w + 5.0);
+            rects.push(D2D_RECT_F {
+                left: cx0,
+                top: 8.0,
+                right: cx0 + chip_w,
+                bottom: 34.0,
+            });
+        }
+        if need_nav {
+            rects.push(D2D_RECT_F {
+                left: right_x + 2.0,
+                top: 8.0,
+                right: right_x + 28.0,
+                bottom: 34.0,
+            });
+        }
+    }
+    let art_top = 16.0 + top_off;
+    rects.push(D2D_RECT_F {
+        left: 14.0,
+        top: art_top,
+        right: width - 14.0,
+        bottom: art_top + 86.0,
+    });
+    let sel_idx = selected.min(sessions.len().saturating_sub(1));
+    let (shuffle_sup, repeat_sup) = sessions
+        .get(sel_idx)
+        .map(|s| (s.info.shuffle_supported, s.info.repeat_supported))
+        .unwrap_or((false, false));
+    let cy = art_top + 148.0;
+    let cx = width * 0.5;
+    if shuffle_sup {
+        rects.push(D2D_RECT_F {
+            left: cx - 131.0,
+            top: cy - 18.0,
+            right: cx - 97.0,
+            bottom: cy + 18.0,
+        });
+    }
+    rects.push(D2D_RECT_F {
+        left: cx - 79.0,
+        top: cy - 22.0,
+        right: cx - 37.0,
+        bottom: cy + 22.0,
+    });
+    rects.push(D2D_RECT_F {
+        left: cx - 25.0,
+        top: cy - 25.0,
+        right: cx + 25.0,
+        bottom: cy + 25.0,
+    });
+    rects.push(D2D_RECT_F {
+        left: cx + 37.0,
+        top: cy - 22.0,
+        right: cx + 79.0,
+        bottom: cy + 22.0,
+    });
+    if repeat_sup {
+        rects.push(D2D_RECT_F {
+            left: cx + 97.0,
+            top: cy - 18.0,
+            right: cx + 131.0,
+            bottom: cy + 18.0,
+        });
+    }
+    rects
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7972,5 +8507,46 @@ mod tests {
         assert!(desktop.bar_y.is_none());
         assert!(desktop.report_y.is_none());
         assert!(desktop.total_h < two_plans.total_h);
+    }
+
+    #[test]
+    fn keyboard_layout_focus_rects_match_list_and_three_action_rows() {
+        let rects = keyboard_layout_focus_rects(240.0, 224.0, 3);
+        // 3 layouts + 3 action buttons (Emoji, OSK, Keyboard Settings)
+        assert_eq!(rects.len(), 6);
+        assert!((rects[0].top - 12.0).abs() < 0.01);
+        assert!((rects[2].top - 76.0).abs() < 0.01);
+        // list_end = 12 + 3*32 = 108; act_start = 120
+        assert!((rects[3].top - 120.0).abs() < 0.01);
+        assert!((rects[4].top - 150.0).abs() < 0.01);
+        assert!((rects[5].top - 184.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn media_focus_rects_match_artwork_and_transport_buttons() {
+        let session = MediaSessionItem {
+            info: MediaTrackInfo {
+                title: "Track".into(),
+                artist: "Artist".into(),
+                source_app: "Spotify".into(),
+                is_playing: true,
+                shuffle_supported: true,
+                repeat_supported: true,
+                ..Default::default()
+            },
+            thumbnail: None,
+        };
+        let rects = media_focus_rects(320.0, &[session], 0, 0);
+        // 1 artwork/title card + 5 transport buttons (Shuffle, Prev, Play, Next, Repeat)
+        assert_eq!(rects.len(), 6);
+        assert!((rects[0].top - 16.0).abs() < 0.01);
+        let cy = 16.0 + 148.0;
+        let cx = 160.0;
+        // Play/Pause center at (cx, cy)
+        assert!(((rects[3].left + rects[3].right) * 0.5 - cx).abs() < 0.01);
+        assert!(((rects[3].top + rects[3].bottom) * 0.5 - cy).abs() < 0.01);
+        // Prev at cx - 58, Next at cx + 58
+        assert!(((rects[2].left + rects[2].right) * 0.5 - (cx - 58.0)).abs() < 0.01);
+        assert!(((rects[4].left + rects[4].right) * 0.5 - (cx + 58.0)).abs() < 0.01);
     }
 }

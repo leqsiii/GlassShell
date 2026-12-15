@@ -106,43 +106,18 @@ pub fn wmo_code_to_icon(code: i32, is_day: bool) -> WeatherIconKind {
 }
 
 pub fn wmo_code_label(code: i32, lang: UiLang) -> &'static str {
-    match (code, lang) {
-        (0, UiLang::Ru) => "Ясно",
-        (0, UiLang::Uk) => "Ясно",
-        (0, _) => "Clear",
-
-        (1 | 2, UiLang::Ru) => "Переменная облачность",
-        (1 | 2, UiLang::Uk) => "Мінлива хмарність",
-        (1 | 2, _) => "Partly Cloudy",
-
-        (3, UiLang::Ru) => "Пасмурно",
-        (3, UiLang::Uk) => "Хмарно",
-        (3, _) => "Overcast",
-
-        (45 | 48, UiLang::Ru) => "Туман",
-        (45 | 48, UiLang::Uk) => "Туман",
-        (45 | 48, _) => "Fog",
-
-        (51..=57, UiLang::Ru) => "Морось",
-        (51..=57, UiLang::Uk) => "Мряка",
-        (51..=57, _) => "Drizzle",
-
-        (61..=67 | 80..=82, UiLang::Ru) => "Дождь",
-        (61..=67 | 80..=82, UiLang::Uk) => "Дощ",
-        (61..=67 | 80..=82, _) => "Rain",
-
-        (71..=77 | 85 | 86, UiLang::Ru) => "Снег",
-        (71..=77 | 85 | 86, UiLang::Uk) => "Сніг",
-        (71..=77 | 85 | 86, _) => "Snow",
-
-        (95..=99, UiLang::Ru) => "Гроза",
-        (95..=99, UiLang::Uk) => "Гроза",
-        (95..=99, _) => "Thunderstorm",
-
-        (_, UiLang::Ru) => "Облачно",
-        (_, UiLang::Uk) => "Хмарно",
-        (_, _) => "Cloudy",
-    }
+    let key = match code {
+        0 => "weather.cond_clear",
+        1 | 2 => "weather.cond_partly_cloudy",
+        3 => "weather.cond_overcast",
+        45 | 48 => "weather.cond_fog",
+        51..=57 => "weather.cond_drizzle",
+        61..=67 | 80..=82 => "weather.cond_rain",
+        71..=77 | 85 | 86 => "weather.cond_snow",
+        95..=99 => "weather.cond_storm",
+        _ => "weather.cond_cloudy",
+    };
+    lang.t(key)
 }
 
 fn url_encode_query(s: &str) -> String {

@@ -20,11 +20,12 @@ pub mod zip_store;
 pub use cache::BoundedLruCache;
 pub use coalesce::{should_allow_event, EventThrottle, LatestValueWorker};
 pub use config::{
+    resolve_dock_monitor_index, resolve_topbar_primary_index, topbar_uses_secondary_monitors,
     AnimationConfig, AppConfig, BackupConfig, BatteryConfig, ConfigChangeSet, DockConfig,
-    GeneralConfig, LogLevel, MediaConfig, MemoryBudget, MigrationReport, NotificationConfig,
-    PerformanceConfig, PerformanceProfile, PinnedApp, PowerToolsConfig, PrivacyConfig, ThemeConfig,
-    ThemeMode, TopBarConfig, UiDensity, UpdateChannel, UpdateConfig, WeatherConfig,
-    CONFIG_SCHEMA_VERSION,
+    DockMonitorMode, GeneralConfig, LogLevel, MediaConfig, MemoryBudget, MigrationReport,
+    NotificationConfig, PerformanceConfig, PerformanceProfile, PinnedApp, PowerToolsConfig,
+    PrivacyConfig, ThemeConfig, ThemeMode, TopBarConfig, TopBarMonitorMode, UiDensity,
+    UpdateChannel, UpdateConfig, WeatherConfig, CONFIG_SCHEMA_VERSION,
 };
 pub use i18n::UiLang;
 pub use meta::{

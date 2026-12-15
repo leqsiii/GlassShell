@@ -197,10 +197,18 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry {
         id: "dock.search_btn",
         tab: SettingsTab::Dock,
-        title_key: "common.search",
-        fallback_title: Some("Search button in Dock"),
-        desc_key: "set.spotlight_desc",
+        title_key: "dock_cfg.search_btn",
+        fallback_title: None,
+        desc_key: "dock_cfg.search_btn_desc",
         keywords: "dock search spotlight button поиск пошук лупа",
+    },
+    SearchEntry {
+        id: "dock.monitor",
+        tab: SettingsTab::Dock,
+        title_key: "dock_cfg.monitor",
+        fallback_title: None,
+        desc_key: "dock_cfg.monitor_desc",
+        keywords: "dock monitor display screen multi-monitor монитор дисплей экран монітор екран",
     },
     SearchEntry {
         id: "dock.cal_minimized",
@@ -365,12 +373,20 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         keywords: "topbar height px висота",
     },
     SearchEntry {
-        id: "topbar.weather",
+        id: "topbar.weather_enabled",
         tab: SettingsTab::TopBar,
-        title_key: "tab.topbar",
-        fallback_title: Some("Weather widget"),
-        desc_key: "tab.topbar_desc",
+        title_key: "tb_cfg.weather_title",
+        fallback_title: None,
+        desc_key: "tb_cfg.weather_desc_unset",
         keywords: "weather forecast city temperature open-meteo погода город місто температура",
+    },
+    SearchEntry {
+        id: "topbar.monitor",
+        tab: SettingsTab::TopBar,
+        title_key: "tb_cfg.monitor",
+        fallback_title: None,
+        desc_key: "tb_cfg.monitor_desc",
+        keywords: "topbar monitor display screen all monitors multi-monitor монитор дисплей экран монітор",
     },
     // Appearance
     SearchEntry {
@@ -906,5 +922,42 @@ mod tests {
 
         let ar = search_settings("البطارية", UiLang::Ar);
         assert!(ar.iter().any(|m| m.entry.tab == SettingsTab::Battery));
+    }
+
+    #[test]
+    fn every_search_entry_id_matches_real_control_in_tabs_and_valid_i18n_keys() {
+        let tabs_src = include_str!("tabs.rs");
+        let search_src = include_str!("search.rs");
+        let broken_key = concat!("wifi.", "open_network");
+        assert!(!tabs_src.contains(broken_key), "tabs.rs must not reference {broken_key}");
+        assert!(!search_src.contains(broken_key), "search.rs must not reference {broken_key}");
+
+        for entry in SEARCH_INDEX {
+            let quoted_id = format!("\"{}\"", entry.id);
+            assert!(
+                tabs_src.contains(&quoted_id),
+                "SearchEntry id {} has no matching control in tabs.rs",
+                entry.id
+            );
+            assert!(
+                entry.fallback_title.is_none(),
+                "SearchEntry {} should use a localized title_key without hardcoded fallback_title",
+                entry.id
+            );
+            assert_ne!(
+                UiLang::En.t(entry.title_key),
+                entry.title_key,
+                "SearchEntry {} has missing title_key {}",
+                entry.id,
+                entry.title_key
+            );
+            assert_ne!(
+                UiLang::En.t(entry.desc_key),
+                entry.desc_key,
+                "SearchEntry {} has missing desc_key {}",
+                entry.id,
+                entry.desc_key
+            );
+        }
     }
 }

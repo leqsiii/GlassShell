@@ -15,10 +15,10 @@ use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW, RegisterClassExW, SetWindowPos,
-    ShowWindow, HMENU, IDC_ARROW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_ERASEBKGND,
-    WM_PAINT, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-    WS_POPUP,
+    BeginDeferWindowPos, CreateWindowExW, DefWindowProcW, DeferWindowPos, DestroyWindow,
+    EndDeferWindowPos, LoadCursorW, RegisterClassExW, SetWindowPos, ShowWindow, HMENU, IDC_ARROW,
+    SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_ERASEBKGND, WM_PAINT,
+    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +56,87 @@ type SetWindowCompositionAttributeFn =
 
 static SET_WCA_FN: std::sync::OnceLock<Option<SetWindowCompositionAttributeFn>> =
     std::sync::OnceLock::new();
+
+static IS_WIN11_OR_NEWER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+#[repr(C)]
+struct RtlOsVersionInfoW {
+    dw_os_version_info_size: u32,
+    dw_major_version: u32,
+    dw_minor_version: u32,
+    dw_build_number: u32,
+    dw_platform_id: u32,
+    sz_csd_version: [u16; 128],
+}
+
+type RtlGetVersionFn = unsafe extern "system" fn(*mut RtlOsVersionInfoW) -> i32;
+
+/// Returns `true` on Windows 11 (build >= 22000) where `DWMWCP_ROUND` and Mica are supported,
+/// and `false` on Windows 10 where rounded backdrop windows require `SetWindowRgn` clipping.
+pub fn is_windows_11_or_newer() -> bool {
+    *IS_WIN11_OR_NEWER.get_or_init(|| unsafe {
+        let Some(ntdll) = GetModuleHandleW(w!("ntdll.dll")).ok() else {
+            return true;
+        };
+        let Some(proc) = GetProcAddress(ntdll, s!("RtlGetVersion")) else {
+            return true;
+        };
+        let rtl_get_version: RtlGetVersionFn = std::mem::transmute(proc);
+        let mut info = RtlOsVersionInfoW {
+            dw_os_version_info_size: std::mem::size_of::<RtlOsVersionInfoW>() as u32,
+            dw_major_version: 0,
+            dw_minor_version: 0,
+            dw_build_number: 0,
+            dw_platform_id: 0,
+            sz_csd_version: [0u16; 128],
+        };
+        if rtl_get_version(&mut info) == 0 {
+            info.dw_build_number >= 22000
+        } else {
+            true
+        }
+    })
+}
+
+/// Returns `true` when `style` should request Windows 11 `DWMWA_SYSTEMBACKDROP_TYPE` (Mica)
+/// before falling back to `SetWindowCompositionAttribute` blur.
+pub fn backdrop_uses_dwm_mica_first(style: BackdropStyle) -> bool {
+    matches!(style, BackdropStyle::Mica)
+}
+
+/// Computes `(inset_x_px, inset_y_px, needs_win10_rgn)` for a companion backdrop window.
+/// On Windows 11, native `DWMWCP_ROUND` provides antialiased 8-DIP corners so circle-in-circle
+/// inset keeps corners strictly inside the D2D capsule without jagged GDI regions.
+/// On Windows 10, `DWMWCP_ROUND` is ignored by DWM, so zero extra inset + `SetWindowRgn`
+/// rounded clipping eliminates protruding square blur corners.
+pub fn compute_backdrop_inset_for_os(radius_px: i32, dpi: f32, is_win11: bool) -> (i32, i32, bool) {
+    if is_win11 {
+        let (ix, iy) = compute_pill_backdrop_inset(radius_px, dpi);
+        (ix, iy, false)
+    } else {
+        (0, 0, radius_px > 0)
+    }
+}
+
+/// Atomically repositions/resizes a pair of windows (typically content + companion backdrop)
+/// in a single DWM composition frame using `BeginDeferWindowPos` / `DeferWindowPos` / `EndDeferWindowPos`.
+///
+/// # Safety
+/// Both `HWND`s must be valid top-level windows owned by the calling thread.
+pub unsafe fn defer_window_pos_pair(
+    first: (HWND, HWND, i32, i32, i32, i32, SET_WINDOW_POS_FLAGS),
+    second: (HWND, HWND, i32, i32, i32, i32, SET_WINDOW_POS_FLAGS),
+) {
+    let ok = BeginDeferWindowPos(2)
+        .and_then(|hdwp| DeferWindowPos(hdwp, first.0, first.1, first.2, first.3, first.4, first.5, first.6))
+        .and_then(|hdwp| DeferWindowPos(hdwp, second.0, second.1, second.2, second.3, second.4, second.5, second.6))
+        .and_then(|hdwp| EndDeferWindowPos(hdwp))
+        .is_ok();
+    if !ok {
+        let _ = SetWindowPos(first.0, first.1, first.2, first.3, first.4, first.5, first.6);
+        let _ = SetWindowPos(second.0, second.1, second.2, second.3, second.4, second.5, second.6);
+    }
+}
 
 fn try_set_composition_accent(
     hwnd: HWND,
@@ -141,6 +222,23 @@ pub fn apply_backdrop_ex(
 
         // Minimal non-zero alpha tint (AABBGGRR) activates Acrylic blur without hiding the wallpaper;
         // Direct2D overlay surfaces control the actual tint color and glass opacity.
+        if backdrop_uses_dwm_mica_first(style) {
+            // Disable WCA accent first so it never overrides Win11 DWM Mica.
+            let _ = try_set_composition_accent(hwnd, ACCENT_DISABLED, 0, 0);
+            let backdrop: DWM_SYSTEMBACKDROP_TYPE = DWMSBT_MAINWINDOW;
+            let mica_ok = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_SYSTEMBACKDROP_TYPE,
+                &backdrop as *const _ as *const _,
+                std::mem::size_of_val(&backdrop) as u32,
+            )
+            .is_ok();
+            if !mica_ok {
+                let _ = try_set_composition_accent(hwnd, ACCENT_ENABLE_BLURBEHIND, 0, 0);
+            }
+            return;
+        }
+
         let (accent_state, accent_flags, gradient_color) = match style {
             BackdropStyle::None => (ACCENT_DISABLED, 0, 0),
             BackdropStyle::BlurBehind | BackdropStyle::Mica => (ACCENT_ENABLE_BLURBEHIND, 0, 0),
@@ -260,16 +358,23 @@ unsafe extern "system" fn floating_backdrop_wnd_proc(
 }
 
 /// Companion GDI backdrop window that provides crisp hardware DWM blur clipped to Windows 11
-/// native rounded corners (`DWMWCP_ROUND`, zero `SetWindowRgn` square override) behind a
-/// `WS_EX_NOREDIRECTIONBITMAP` DirectComposition surface — eliminating grey square corner bleed.
+/// native rounded corners (`DWMWCP_ROUND`) or Windows 10 rounded regions (`SetWindowRgn`)
+/// behind a `WS_EX_NOREDIRECTIONBITMAP` DirectComposition surface — eliminating square corner bleed.
 pub struct GlassBackdropWindow {
     pub hwnd: HWND,
     inset_x_px: Cell<i32>,
     inset_y_px: Cell<i32>,
+    blur_enabled: Cell<bool>,
+    dark_mode: Cell<bool>,
+    last_rgn_key: Cell<(i32, i32, i32)>,
 }
 
 impl GlassBackdropWindow {
     pub fn new(dark_mode: bool) -> Option<Self> {
+        Self::new_with_blur(dark_mode, true)
+    }
+
+    pub fn new_with_blur(dark_mode: bool, blur_enabled: bool) -> Option<Self> {
         unsafe {
             let hinstance = GetModuleHandleW(None).ok()?;
             BACKDROP_CLASS_REG.with(|reg| {
@@ -301,27 +406,82 @@ impl GlassBackdropWindow {
                 None,
             )
             .ok()?;
-            apply_backdrop_ex(hwnd, BackdropStyle::BlurBehind, dark_mode, true);
+            apply_backdrop_ex(
+                hwnd,
+                if blur_enabled {
+                    BackdropStyle::BlurBehind
+                } else {
+                    BackdropStyle::None
+                },
+                dark_mode,
+                true,
+            );
             Some(Self {
                 hwnd,
                 inset_x_px: Cell::new(1),
                 inset_y_px: Cell::new(1),
+                blur_enabled: Cell::new(blur_enabled),
+                dark_mode: Cell::new(dark_mode),
+                last_rgn_key: Cell::new((0, 0, 0)),
             })
         }
     }
 
+    pub fn is_blur_enabled(&self) -> bool {
+        self.blur_enabled.get()
+    }
+
     pub fn set_dark_mode(&self, dark_mode: bool) {
-        apply_backdrop_ex(self.hwnd, BackdropStyle::BlurBehind, dark_mode, true);
+        self.dark_mode.set(dark_mode);
+        let style = if self.blur_enabled.get() {
+            BackdropStyle::BlurBehind
+        } else {
+            BackdropStyle::None
+        };
+        apply_backdrop_ex(self.hwnd, style, dark_mode, true);
     }
 
     /// Toggles DWM blur behind the backdrop window without destroying the companion HWND.
     pub fn set_blur_enabled(&self, enabled: bool, dark_mode: bool) {
+        self.blur_enabled.set(enabled);
+        self.dark_mode.set(dark_mode);
         let style = if enabled {
             BackdropStyle::BlurBehind
         } else {
             BackdropStyle::None
         };
         apply_backdrop_ex(self.hwnd, style, dark_mode, true);
+        if !enabled {
+            self.hide();
+        }
+    }
+
+    fn prepare_rounded_rect(
+        &self,
+        content_hwnd: HWND,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        radius_px: i32,
+    ) -> (i32, i32, i32, i32) {
+        let dpi = unsafe { (GetDpiForWindow(content_hwnd) as f32).max(96.0) };
+        let (inset_x, inset_y, needs_win10_rgn) =
+            compute_backdrop_inset_for_os(radius_px, dpi, is_windows_11_or_newer());
+        self.inset_x_px.set(inset_x);
+        self.inset_y_px.set(inset_y);
+        let bx = x + inset_x;
+        let by = y + inset_y;
+        let bw = (w - inset_x * 2).max(2);
+        let bh = (h - inset_y * 2).max(2);
+        if needs_win10_rgn {
+            let key = (bw, bh, radius_px);
+            if self.last_rgn_key.get() != key {
+                self.last_rgn_key.set(key);
+                apply_rounded_window_region(self.hwnd, bw, bh, radius_px);
+            }
+        }
+        (bx, by, bw, bh)
     }
 
     pub fn sync_rounded(
@@ -333,14 +493,11 @@ impl GlassBackdropWindow {
         h: i32,
         radius_px: i32,
     ) {
-        let dpi = unsafe { (GetDpiForWindow(content_hwnd) as f32).max(96.0) };
-        let (inset_x, inset_y) = compute_pill_backdrop_inset(radius_px, dpi);
-        self.inset_x_px.set(inset_x);
-        self.inset_y_px.set(inset_y);
-        let bx = x + inset_x;
-        let by = y + inset_y;
-        let bw = (w - inset_x * 2).max(2);
-        let bh = (h - inset_y * 2).max(2);
+        if !self.blur_enabled.get() {
+            self.hide();
+            return;
+        }
+        let (bx, by, bw, bh) = self.prepare_rounded_rect(content_hwnd, x, y, w, h, radius_px);
         unsafe {
             let _ = SetWindowPos(
                 self.hwnd,
@@ -354,9 +511,82 @@ impl GlassBackdropWindow {
         }
     }
 
+    /// Atomically positions/shows `content_hwnd` and this companion backdrop in a single DWM frame.
+    /// Respects `blur_enabled = false` (hides backdrop and moves only `content_hwnd`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync_pair_rounded(
+        &self,
+        content_hwnd: HWND,
+        insert_after: HWND,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        radius_px: i32,
+        content_flags: SET_WINDOW_POS_FLAGS,
+        show_backdrop: bool,
+    ) {
+        if !self.blur_enabled.get() || !show_backdrop {
+            self.hide();
+            unsafe {
+                let _ = SetWindowPos(content_hwnd, insert_after, x, y, w, h, content_flags);
+            }
+            return;
+        }
+        let (bx, by, bw, bh) = self.prepare_rounded_rect(content_hwnd, x, y, w, h, radius_px);
+        unsafe {
+            defer_window_pos_pair(
+                (content_hwnd, insert_after, x, y, w, h, content_flags),
+                (self.hwnd, content_hwnd, bx, by, bw, bh, SWP_NOACTIVATE | SWP_SHOWWINDOW),
+            );
+        }
+    }
+
+    /// Atomically moves `content_hwnd` and this companion backdrop together (e.g. during open/close
+    /// slide or shake animations) with zero 1-frame lag.
+    #[allow(clippy::too_many_arguments)]
+    pub fn move_pair_behind(
+        &self,
+        content_hwnd: HWND,
+        insert_after: HWND,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        content_flags: SET_WINDOW_POS_FLAGS,
+    ) {
+        if !self.blur_enabled.get() {
+            unsafe {
+                let _ = SetWindowPos(content_hwnd, insert_after, x, y, w, h, content_flags);
+            }
+            return;
+        }
+        let ix = self.inset_x_px.get();
+        let iy = self.inset_y_px.get();
+        let bx = x + ix;
+        let by = y + iy;
+        let bw = (w - ix * 2).max(2);
+        let bh = (h - iy * 2).max(2);
+        unsafe {
+            defer_window_pos_pair(
+                (content_hwnd, insert_after, x, y, w, h, content_flags),
+                (self.hwnd, content_hwnd, bx, by, bw, bh, SWP_NOACTIVATE),
+            );
+        }
+    }
+
     /// Assigns ownership of `rgn` to this backdrop window (if non-null) and places it directly
     /// behind `content_hwnd`.
     pub fn sync_region(&self, content_hwnd: HWND, x: i32, y: i32, w: i32, h: i32, rgn: HRGN) {
+        if !self.blur_enabled.get() {
+            if !rgn.is_invalid() {
+                unsafe {
+                    let _ = DeleteObject(rgn);
+                }
+            }
+            self.hide();
+            return;
+        }
         self.inset_x_px.set(0);
         self.inset_y_px.set(0);
         unsafe {
@@ -376,6 +606,10 @@ impl GlassBackdropWindow {
     }
 
     pub fn move_behind(&self, content_hwnd: HWND, x: i32, y: i32, w: i32, h: i32) {
+        if !self.blur_enabled.get() {
+            self.hide();
+            return;
+        }
         let ix = self.inset_x_px.get();
         let iy = self.inset_y_px.get();
         let bx = x + ix;
@@ -406,7 +640,32 @@ impl Drop for GlassBackdropWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::compute_pill_backdrop_inset;
+    use super::{
+        backdrop_uses_dwm_mica_first, compute_backdrop_inset_for_os, compute_pill_backdrop_inset,
+        BackdropStyle,
+    };
+
+    #[test]
+    fn mica_backdrop_prefers_dwm_system_backdrop_first() {
+        assert!(backdrop_uses_dwm_mica_first(BackdropStyle::Mica));
+        assert!(!backdrop_uses_dwm_mica_first(BackdropStyle::Acrylic));
+        assert!(!backdrop_uses_dwm_mica_first(BackdropStyle::BlurBehind));
+        assert!(!backdrop_uses_dwm_mica_first(BackdropStyle::None));
+    }
+
+    #[test]
+    fn win10_uses_rounded_region_while_win11_uses_native_dwm_inset() {
+        let (ix11, iy11, rgn11) = compute_backdrop_inset_for_os(18, 96.0, true);
+        assert!(!rgn11);
+        assert!(ix11 >= 1 && iy11 >= 1);
+
+        let (ix10, iy10, rgn10) = compute_backdrop_inset_for_os(18, 96.0, false);
+        assert!(rgn10);
+        assert_eq!((ix10, iy10), (0, 0));
+
+        let (_, _, rgn10_square) = compute_backdrop_inset_for_os(0, 96.0, false);
+        assert!(!rgn10_square);
+    }
 
     #[test]
     fn pill_backdrop_inset_keeps_dwm_corner_strictly_inside_capsule() {

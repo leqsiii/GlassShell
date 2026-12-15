@@ -82,8 +82,23 @@ enum ShellCommand {
     ImportBackup,
     CleanUninstall { already_confirmed: bool },
     ApplyConfig(AppConfig),
+    SyncSystemSettings,
     RestartApp,
     Quit,
+}
+
+/// Computes a live system theme update without mutating `current` first, ensuring
+/// `AppConfig::diff` always observes the theme change when Windows switches Dark <-> Light.
+fn compute_live_theme_update(
+    current: &AppConfig,
+    os_dark: bool,
+) -> Option<(AppConfig, glass_core::ConfigChangeSet)> {
+    let mut updated = current.clone();
+    if !updated.theme.sync_system_dark_mode(os_dark) {
+        return None;
+    }
+    let diff = current.diff(&updated);
+    Some((updated, diff))
 }
 
 thread_local! {
@@ -562,6 +577,11 @@ unsafe extern "system" fn session_wnd_proc(
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match msg {
         WM_QUERYENDSESSION | WM_ENDSESSION => {
             LRESULT(handle_end_session_window_msg(msg, wparam.0).unwrap_or(0))
+        }
+        WM_SETTINGCHANGE => {
+            push_cmd(ShellCommand::SyncSystemSettings);
+            wake_main_loop();
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }))
@@ -1120,6 +1140,16 @@ fn main() {
                             &topbar,
                         );
                     }
+                    ShellCommand::SyncSystemSettings => {
+                        glass_gfx::set_global_motion(
+                            &config.animations,
+                            is_os_reduced_motion_enabled(),
+                        );
+                        let os_dark = is_windows_dark_theme_enabled();
+                        if let Some((updated, _diff)) = compute_live_theme_update(&config, os_dark) {
+                            push_cmd(ShellCommand::ApplyConfig(updated));
+                        }
+                    }
                     ShellCommand::RestartApp => {
                         restart_requested = true;
                         quit_requested = true;
@@ -1143,7 +1173,9 @@ fn main() {
                         quit_requested = true;
                         break;
                     }
-                    if msg.message == WM_HOTKEY {
+                    if msg.message == WM_SETTINGCHANGE {
+                        push_cmd(ShellCommand::SyncSystemSettings);
+                    } else if msg.message == WM_HOTKEY {
                         let hk_id = msg.wParam.0 as i32;
                         if hk_id == HOTKEY_SPOTLIGHT_ID {
                             push_cmd(ShellCommand::OpenSpotlight);
@@ -1182,11 +1214,7 @@ fn main() {
                     break;
                 }
                 if msg.message == WM_SETTINGCHANGE {
-                    glass_gfx::set_global_motion(&config.animations, is_os_reduced_motion_enabled());
-                    let os_dark = is_windows_dark_theme_enabled();
-                    if config.theme.sync_system_dark_mode(os_dark) {
-                        push_cmd(ShellCommand::ApplyConfig(config.clone()));
-                    }
+                    push_cmd(ShellCommand::SyncSystemSettings);
                 } else if msg.message == WM_HOTKEY {
                     let hk_id = msg.wParam.0 as i32;
                     if hk_id == HOTKEY_SPOTLIGHT_ID {
@@ -1263,5 +1291,32 @@ fn main() {
                 .args(["--wait-pid", &cur_pid])
                 .spawn();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glass_core::ThemeMode;
+
+    #[test]
+    fn compute_live_theme_update_produces_non_empty_diff_for_system_mode_without_mutating_current() {
+        let mut current = AppConfig::default();
+        current.theme.mode = Some(ThemeMode::System);
+        current.theme.dark_mode = true;
+
+        let (updated, diff) = compute_live_theme_update(&current, false)
+            .expect("System theme should react when OS switches to Light");
+        assert!(current.theme.dark_mode, "current config must remain untouched");
+        assert!(!updated.theme.dark_mode);
+        assert!(diff.theme, "ConfigChangeSet.theme must be true so Dock & TopBar repaint");
+        assert!(diff.any());
+
+        // No-op when OS theme already matches
+        assert!(compute_live_theme_update(&updated, false).is_none());
+
+        // Fixed Dark mode ignores OS Light changes
+        current.theme.mode = Some(ThemeMode::Dark);
+        assert!(compute_live_theme_update(&current, false).is_none());
     }
 }

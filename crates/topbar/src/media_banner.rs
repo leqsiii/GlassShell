@@ -1,7 +1,8 @@
 use glass_core::{Spring, SpringConfig, ThemeConfig};
 use glass_gfx::{
-    color_with_alpha, draw_vec_music_note, DesignTokens, FontWeight, GfxSurface,
-    GlassBackdropWindow, IconBitmap, TextAlign,
+    clamp_popup_rect_in_work_area, color_with_alpha, draw_vec_music_note, monitor_from_cursor,
+    DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, IconBitmap, PopupAlignX,
+    PopupAlignY, TextAlign,
 };
 use glass_win_shell::{
     control_media_session_async, focus_media_source_window, query_primary_media_with_artwork,
@@ -25,15 +26,14 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics, KillTimer, LoadCursorW,
-    PostMessageW, RegisterClassExW, SetTimer, SetWindowPos, ShowWindow, HMENU, HWND_TOPMOST,
-    IDC_ARROW, MA_NOACTIVATE, SM_CXSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_APP,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, KillTimer, LoadCursorW, PostMessageW,
+    RegisterClassExW, SetTimer, SetWindowPos, ShowWindow, HMENU, HWND_TOPMOST, IDC_ARROW,
+    MA_NOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_APP, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -159,21 +159,31 @@ impl MediaBanner {
             return;
         }
         self.last_win_y_px = y_px;
-        unsafe {
-            let _ = SetWindowPos(
+        if let Some(ref bd) = self.backdrop {
+            let r_px = (BANNER_RADIUS_DIP * self.dpi / 96.0).round() as i32;
+            bd.sync_pair_rounded(
                 self.hwnd,
                 HWND_TOPMOST,
                 self.x_px,
                 y_px,
                 self.w_px,
                 self.h_px,
+                r_px,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                true,
             );
-        }
-        if let Some(ref bd) = self.backdrop {
-            let r_px = (BANNER_RADIUS_DIP * self.dpi / 96.0).round() as i32;
-            bd.sync_rounded(self.hwnd, self.x_px, y_px, self.w_px, self.h_px, r_px);
-            bd.move_behind(self.hwnd, self.x_px, y_px, self.w_px, self.h_px);
+        } else {
+            unsafe {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    self.x_px,
+                    y_px,
+                    self.w_px,
+                    self.h_px,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
         }
     }
 
@@ -883,14 +893,14 @@ fn ensure_banner_window(dark_mode: bool) -> bool {
             ) else {
                 return false;
             };
-            let dpi = (GetDpiForWindow(hwnd) as f32).max(96.0);
+            let dpi = monitor_from_cursor().dpi;
             let w_px = (BANNER_W_DIP * dpi / 96.0).round() as i32;
             let h_px = (BANNER_H_DIP * dpi / 96.0).round() as i32;
-            let backdrop = GlassBackdropWindow::new(dark_mode);
             let tokens = DesignTokens::from_theme(&ThemeConfig {
                 dark_mode,
                 ..ThemeConfig::default()
             });
+            let backdrop = GlassBackdropWindow::new_with_blur(dark_mode, tokens.effects.blur_enabled);
             let now = Instant::now();
             *cell.borrow_mut() = Some(MediaBanner {
                 hwnd,
@@ -948,18 +958,41 @@ pub fn show_media_banner_themed(track: MediaTrackInfo, top_y_px: i32, theme: &Th
         let Some(b) = guard.as_mut() else {
             return 0isize;
         };
-        let dpi = unsafe { (GetDpiForWindow(b.hwnd) as f32).max(96.0) };
+        let mon = monitor_from_cursor();
+        let dpi = mon.dpi;
         let w_px = (BANNER_W_DIP * dpi / 96.0).round() as i32;
         let h_px = (BANNER_H_DIP * dpi / 96.0).round() as i32;
-        let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(320);
+        let margin_px = (8.0 * dpi / 96.0).round() as i32;
+        let center_x = mon.work_rect.left + (mon.work_rect.right - mon.work_rect.left) / 2;
+        let desired_y = if top_y_px >= mon.rect.top && top_y_px <= mon.rect.bottom {
+            top_y_px
+        } else {
+            mon.work_rect.top + (6.0 * dpi / 96.0).round() as i32
+        };
+        let (x_px, y_px, _, _) = clamp_popup_rect_in_work_area(
+            center_x,
+            desired_y,
+            w_px,
+            h_px,
+            mon.work_rect,
+            margin_px,
+            PopupAlignX::CenterOnAnchor,
+            PopupAlignY::BelowAnchor,
+        );
 
         b.dpi = dpi;
         b.w_px = w_px;
         b.h_px = h_px;
-        b.x_px = ((screen_w - w_px) / 2).max(8);
-        b.target_y_px = top_y_px.max(4);
+        b.x_px = x_px;
+        b.target_y_px = y_px;
         b.tokens = DesignTokens::from_theme(theme);
-        if let Some(ref bd) = b.backdrop {
+        if b.backdrop
+            .as_ref()
+            .map(|bd| bd.is_blur_enabled() != b.tokens.effects.blur_enabled)
+            .unwrap_or(true)
+        {
+            b.backdrop = GlassBackdropWindow::new_with_blur(dark_mode, b.tokens.effects.blur_enabled);
+        } else if let Some(ref bd) = b.backdrop {
             bd.set_dark_mode(dark_mode);
         }
         if b.surface.is_none() {

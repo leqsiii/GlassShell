@@ -1,17 +1,19 @@
 use glass_core::ThemeConfig;
-use glass_gfx::{DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, TextAlign};
+use glass_gfx::{
+    clamp_popup_rect_in_work_area, monitor_from_point, DesignTokens, FontWeight, GfxSurface,
+    GlassBackdropWindow, PopupAlignX, PopupAlignY, TextAlign,
+};
 use std::cell::RefCell;
 use windows::core::w;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ROUNDED_RECT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics, LoadCursorW,
-    RegisterClassExW, SetWindowPos, ShowWindow, HMENU, HWND_TOPMOST, IDC_ARROW, SM_CXSCREEN,
-    SM_CYSCREEN, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WNDCLASSEXW, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW, RegisterClassExW, SetWindowPos,
+    ShowWindow, HMENU, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
+    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 struct TooltipWindow {
@@ -86,8 +88,8 @@ fn ensure_tooltip_window() -> bool {
             ) else {
                 return false;
             };
-            let dpi = (GetDpiForWindow(hwnd) as f32).max(96.0);
-            let backdrop = GlassBackdropWindow::new(true);
+            let dpi = 96.0_f32;
+            let backdrop = GlassBackdropWindow::new_with_blur(true, true);
             *cell.borrow_mut() = Some(TooltipWindow {
                 hwnd,
                 backdrop,
@@ -147,7 +149,11 @@ pub fn show_tray_tooltip_themed(
         }
 
         let lines: Vec<&str> = clean.lines().take(5).collect();
-        let dpi = unsafe { (GetDpiForWindow(tt.hwnd) as f32).max(96.0) };
+        let mon = monitor_from_point(POINT {
+            x: anchor_x_px,
+            y: top_y_px,
+        });
+        let dpi = mon.dpi;
         tt.dpi = dpi;
         if tt.surface.is_none() {
             let Ok(surface) = GfxSurface::new(tt.hwnd, 160, 32, dpi) else {
@@ -180,14 +186,27 @@ pub fn show_tray_tooltip_themed(
 
         let w_px = (width_dip * dpi / 96.0).round() as i32;
         let h_px = (height_dip * dpi / 96.0).round() as i32;
-        let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(320);
-        let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(240);
-
-        let x_px = (anchor_x_px - w_px / 2).clamp(8, (screen_w - w_px - 8).max(8));
-        let y_px = top_y_px.clamp(8, (screen_h - h_px - 8).max(8));
+        let margin_px = (8.0 * dpi / 96.0).round() as i32;
+        let (x_px, y_px, _, _) = clamp_popup_rect_in_work_area(
+            anchor_x_px,
+            top_y_px,
+            w_px,
+            h_px,
+            mon.work_rect,
+            margin_px,
+            PopupAlignX::CenterOnAnchor,
+            PopupAlignY::BelowAnchor,
+        );
 
         let _ = surface.resize(w_px.max(1) as u32, h_px.max(1) as u32, dpi);
-        if let Some(ref bd) = tt.backdrop {
+        if tt
+            .backdrop
+            .as_ref()
+            .map(|bd| bd.is_blur_enabled() != tokens.effects.blur_enabled)
+            .unwrap_or(true)
+        {
+            tt.backdrop = GlassBackdropWindow::new_with_blur(dark_mode, tokens.effects.blur_enabled);
+        } else if let Some(ref bd) = tt.backdrop {
             bd.set_dark_mode(dark_mode);
         }
 
@@ -236,26 +255,30 @@ pub fn show_tray_tooltip_themed(
         }
         let _ = frame.finish_immediate(surface);
 
-        unsafe {
-            let _ = SetWindowPos(
+        if let Some(ref bd) = tt.backdrop {
+            bd.sync_pair_rounded(
                 tt.hwnd,
                 HWND_TOPMOST,
                 x_px,
                 y_px,
                 w_px,
                 h_px,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
-        }
-        if let Some(ref bd) = tt.backdrop {
-            bd.sync_rounded(
-                tt.hwnd,
-                x_px,
-                y_px,
-                w_px,
-                h_px,
                 (tokens.radii.control * dpi / 96.0).round() as i32,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                true,
             );
+        } else {
+            unsafe {
+                let _ = SetWindowPos(
+                    tt.hwnd,
+                    HWND_TOPMOST,
+                    x_px,
+                    y_px,
+                    w_px,
+                    h_px,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
         }
 
         tt.visible = true;

@@ -21,9 +21,11 @@ jobs:
   release:
     name: Build, Sign & Publish Portable Windows x64 Release
     runs-on: windows-latest
+    env:
+      HAS_SIGN_CERT: ${{ secrets.WINDOWS_SIGN_CERT_PFX != '' }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@v7
 
       - name: Resolve version & validate Cargo.toml consistency
         id: meta
@@ -65,7 +67,6 @@ jobs:
       - name: Optional Authenticode signing (only if certificate secret exists)
         if: env.HAS_SIGN_CERT == 'true'
         env:
-          HAS_SIGN_CERT: ${{ secrets.WINDOWS_SIGN_CERT_PFX != '' }}
           SIGN_CERT_PFX: ${{ secrets.WINDOWS_SIGN_CERT_PFX }}
           SIGN_CERT_PASSWORD: ${{ secrets.WINDOWS_SIGN_CERT_PASSWORD }}
         shell: pwsh
@@ -132,16 +133,70 @@ jobs:
             Write-Warning "RELEASE_SIGNING_PRIVATE_KEY secret not configured; publishing without release-manifest.sig"
           }
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@c06109457593c98744e348573222d0b695b21495 # v2.2.1
-        with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          name: GlassShell ${{ steps.meta.outputs.tag }} (Portable Windows x64)
-          prerelease: ${{ steps.meta.outputs.prerelease }}
-          generate_release_notes: true
-          fail_on_unmatched_files: false
-          files: |
-            dist/GlassShell-v${{ steps.meta.outputs.version }}-Windows-x64-Portable.zip
-            dist/SHA256SUMS.txt
-            dist/release-manifest.toml
-            dist/release-manifest.sig
+      - name: Create or Update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        shell: pwsh
+        run: |
+          $tag = $env:RELEASE_TAG
+          $version = $env:RELEASE_VERSION
+          $title = "GlassShell $tag (Portable Windows x64)"
+          $isPre = ($env:IS_PRERELEASE -ieq "true")
+
+          $assets = @(
+            "dist/GlassShell-v$version-Windows-x64-Portable.zip",
+            "dist/SHA256SUMS.txt",
+            "dist/release-manifest.toml"
+          )
+          foreach ($asset in $assets) {
+            if (-not (Test-Path -LiteralPath $asset)) {
+              throw "Required release artifact missing: $asset"
+            }
+          }
+          if (Test-Path -LiteralPath "dist/release-manifest.sig") {
+            $assets += "dist/release-manifest.sig"
+          }
+
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
+          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          $releaseExists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevEap
+
+          if ($releaseExists) {
+            Write-Host "Release $tag already exists; updating metadata and replacing assets..."
+            $preFlag = if ($isPre) { "--prerelease=true" } else { "--prerelease=false" }
+            gh release edit $tag --repo $env:GITHUB_REPOSITORY --title $title $preFlag
+            if ($LASTEXITCODE -ne 0) {
+              throw "gh release edit failed with exit code $LASTEXITCODE"
+            }
+            $uploadArgs = @(
+              "release", "upload", $tag,
+              "--repo", $env:GITHUB_REPOSITORY,
+              "--clobber"
+            ) + $assets
+            & gh @uploadArgs
+            if ($LASTEXITCODE -ne 0) {
+              throw "gh release upload failed with exit code $LASTEXITCODE"
+            }
+          } else {
+            Write-Host "Creating new GitHub Release $tag..."
+            $createArgs = @(
+              "release", "create", $tag,
+              "--repo", $env:GITHUB_REPOSITORY,
+              "--target", $env:GITHUB_SHA,
+              "--title", $title,
+              "--generate-notes"
+            )
+            if ($isPre) {
+              $createArgs += "--prerelease"
+            }
+            $createArgs += $assets
+            & gh @createArgs
+            if ($LASTEXITCODE -ne 0) {
+              throw "gh release create failed with exit code $LASTEXITCODE"
+            }
+          }

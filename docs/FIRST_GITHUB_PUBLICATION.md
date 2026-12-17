@@ -26,7 +26,7 @@ git config --global user.email "<ваша-пошта-github>"
 5. **НЕ створюйте** README, `.gitignore` чи `LICENSE` на веб-сторінці — вони вже підготовлені в локальній папці проєкту.
 
 ### 3. Ініціалізуйте локальний Git та зробіть перший коміт
-У папці `c:\Users\User\Desktop\project`:
+У кореневій папці проєкту (`<project-root>`):
 ```powershell
 git init -b main
 git status

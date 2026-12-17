@@ -1,10 +1,10 @@
 use crate::calc::eval_math_expression;
 use glass_core::{MemoryBudget, Spring, ThemeConfig, UiLang};
 use glass_gfx::{
-    clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged, draw_vec_bolt,
-    draw_vec_lock, draw_vec_search, draw_vec_theme, force_foreground_window, monitor_from_cursor,
-    ActiveModalGuard, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, IconBitmap,
-    PopupAlignX, PopupAlignY, TextAlign,
+    clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged, draw_specular_rim,
+    draw_vec_bolt, draw_vec_lock, draw_vec_search, draw_vec_theme, force_foreground_window,
+    monitor_from_cursor, ActiveModalGuard, DesignTokens, FontWeight, GfxSurface,
+    GlassBackdropWindow, IconBitmap, PopupAlignX, PopupAlignY, TextAlign,
 };
 use glass_win_shell::{
     activate_or_toggle_window, copy_text_to_clipboard, enumerate_app_windows, extract_icon_for_app,
@@ -31,15 +31,15 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DOWN,
-    VK_ESCAPE, VK_RETURN, VK_UP,
+    VK_ESCAPE, VK_MENU, VK_RETURN, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, IsWindow, LoadCursorW, PeekMessageW,
     PostMessageW, PostQuitMessage, RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage,
     WaitMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
     SW_HIDE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY,
-    WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WNDCLASSEXW,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_SYSKEYDOWN,
+    WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WM_APP_SPOT_APPS_READY: u32 = WM_APP + 61;
@@ -758,17 +758,23 @@ impl SpotlightState {
         let rtl = self.lang.is_rtl();
         let frame = self.surface.begin_frame_guard();
         unsafe {
-            let top_c = color_with_alpha(tokens.surface_elevated, a);
-            let bot_c = color_with_alpha(tokens.surface_glass, a);
-            let border_c = color_with_alpha(tokens.border, a);
-            let rim_c = color_with_alpha(tokens.rim, a);
-            let text_c = color_with_alpha(tokens.text, a);
-            let placeholder_c = color_with_alpha(tokens.muted, 0.85 * a);
-            let tag_c = color_with_alpha(tokens.muted, 0.72 * a);
-            let sel_c = color_with_alpha(tokens.accent, 0.90 * a);
-            let inv_c = color_with_alpha(tokens.text_inverse, a);
-            let inv_sub_c = color_with_alpha(tokens.text_inverse, 0.78 * a);
-            let badge_c = color_with_alpha(tokens.surface_idle, a);
+            let bounds = D2D_RECT_F {
+                left: 0.0,
+                top: 0.0,
+                right: self.width_dip,
+                bottom: visible_h,
+            };
+            let _opacity_layer = self.surface.push_opacity_layer(a, bounds);
+            let top_c = tokens.surface_elevated;
+            let bot_c = tokens.surface_glass;
+            let border_c = tokens.hairline_divider;
+            let text_c = tokens.text;
+            let placeholder_c = color_with_alpha(tokens.muted, 0.85);
+            let tag_c = color_with_alpha(tokens.muted, 0.72);
+            let sel_c = color_with_alpha(tokens.accent, 0.90);
+            let inv_c = tokens.accent_text;
+            let inv_sub_c = color_with_alpha(tokens.accent_text, 0.78);
+            let badge_c = tokens.surface_idle;
 
             let Ok(bg_b) = self
                 .surface
@@ -778,9 +784,6 @@ impl SpotlightState {
             };
 
             let Ok(border_b) = self.surface.get_or_create_brush(border_c) else {
-                return;
-            };
-            let Ok(rim_b) = self.surface.get_or_create_brush(rim_c) else {
                 return;
             };
             let Ok(text_b) = self.surface.get_or_create_brush(text_c) else {
@@ -860,21 +863,11 @@ impl SpotlightState {
                     right: self.width_dip - 0.5,
                     bottom: visible_h - 0.5,
                 },
-                radiusX: tokens.radius_popover,
-                radiusY: tokens.radius_popover,
+                radiusX: tokens.radii.popover,
+                radiusY: tokens.radii.popover,
             };
             ctx.FillRoundedRectangle(&card, &bg_b);
-            ctx.DrawRoundedRectangle(&card, &border_b, 1.0, None);
-            ctx.DrawLine(
-                D2D_POINT_2F { x: 14.0, y: 1.2 },
-                D2D_POINT_2F {
-                    x: self.width_dip - 14.0,
-                    y: 1.2,
-                },
-                &rim_b,
-                0.8,
-                None,
-            );
+            draw_specular_rim(&self.surface, card.rect, tokens.radii.popover, tokens, 0.86);
 
             // Crisp vector magnifying glass inside the input bar (mirrored in RTL)
             let search_cx = if rtl { self.width_dip - 26.0 } else { 26.0 };
@@ -943,19 +936,21 @@ impl SpotlightState {
                 for (i, res) in self.results.iter().enumerate() {
                     let is_sel = i == self.selected;
                     if is_sel {
+                        let sel_r = D2D_RECT_F {
+                            left: 10.0,
+                            top: y + 1.0,
+                            right: self.width_dip - 10.0,
+                            bottom: y + ROW_H - 1.0,
+                        };
                         ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F {
-                                    left: 10.0,
-                                    top: y + 1.0,
-                                    right: self.width_dip - 10.0,
-                                    bottom: y + ROW_H - 1.0,
-                                },
-                                radiusX: tokens.radius_row,
-                                radiusY: tokens.radius_row,
+                                rect: sel_r,
+                                radiusX: tokens.radii.control,
+                                radiusY: tokens.radii.control,
                             },
                             &sel_b,
                         );
+                        draw_specular_rim(&self.surface, sel_r, tokens.radii.control, tokens, 0.42);
                     }
 
                     let icon_cx = if rtl { self.width_dip - 28.0 } else { 28.0 };
@@ -966,11 +961,7 @@ impl SpotlightState {
                         right: icon_cx + 10.0,
                         bottom: icon_cy + 10.0,
                     };
-                    let icon_color = if is_sel {
-                        color_with_alpha(tokens.text_inverse, a)
-                    } else {
-                        text_c
-                    };
+                    let icon_color = if is_sel { tokens.accent_text } else { text_c };
 
                     match res {
                         SearchResult::App(app) => {
@@ -984,7 +975,7 @@ impl SpotlightState {
                                 ctx.DrawBitmap(
                                     &bmp.bitmap,
                                     Some(&icon_rect),
-                                    a,
+                                    1.0,
                                     D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
                                     Some(&src),
                                     None,
@@ -1012,7 +1003,7 @@ impl SpotlightState {
                                 ctx.DrawBitmap(
                                     &bmp.bitmap,
                                     Some(&icon_rect),
-                                    a,
+                                    1.0,
                                     D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
                                     Some(&src),
                                     None,
@@ -1327,6 +1318,40 @@ unsafe fn spot_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             }
             LRESULT(0)
         }
+        WM_SYSKEYDOWN => {
+            let vk = wparam.0 as u16;
+            let alt = (GetKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
+            if alt && vk == VK_SPACE.0 {
+                SPOT.with(|cell| {
+                    if let Ok(mut guard) = cell.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            st.request_close();
+                        }
+                    }
+                });
+                return LRESULT(0);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_LBUTTONDOWN => {
+            let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            SPOT.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        let visible_h_dip = if st.last_rgn_h_px > 0 {
+                            st.last_rgn_h_px as f32 * 96.0 / st.dpi
+                        } else {
+                            INPUT_H
+                        };
+                        let y = y_px as f32 * 96.0 / st.dpi;
+                        if y > visible_h_dip + 2.0 {
+                            st.request_close();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
         WM_LBUTTONUP => {
             let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             SPOT.with(|cell| {
@@ -1338,6 +1363,8 @@ unsafe fn spot_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                             if idx < st.results.len() {
                                 st.selected = idx;
                                 st.execute_selected();
+                            } else {
+                                st.request_close();
                             }
                         }
                     }
@@ -1352,7 +1379,7 @@ unsafe fn spot_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                     if let Some(st) = guard.as_mut() {
                         if state != WA_INACTIVE {
                             st.activated = true;
-                        } else if st.activated && st.opened_at.elapsed().as_millis() > 150 {
+                        } else if st.activated && st.opened_at.elapsed().as_millis() > 50 {
                             st.request_close();
                         }
                     }
@@ -1360,7 +1387,17 @@ unsafe fn spot_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             });
             LRESULT(0)
         }
-        WM_CLOSE | WM_DESTROY => {
+        WM_CLOSE => {
+            SPOT.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        st.closed = true;
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_DESTROY => {
             SPOT.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
@@ -1373,6 +1410,25 @@ unsafe fn spot_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+pub fn is_spotlight_open() -> bool {
+    SPOT_OPEN.load(Ordering::SeqCst)
+}
+
+pub fn close_spotlight_if_open() -> bool {
+    if !SPOT_OPEN.load(Ordering::SeqCst) {
+        return false;
+    }
+    SPOT.with(|cell| {
+        if let Ok(mut guard) = cell.try_borrow_mut() {
+            if let Some(st) = guard.as_mut() {
+                st.request_close();
+                return true;
+            }
+        }
+        false
+    })
 }
 
 pub fn show_spotlight(dark_mode: bool) -> SpotlightOutcome {
@@ -1579,7 +1635,7 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
         st.rebuild_results();
         st.render();
         SPOT.with(|c| *c.borrow_mut() = Some(st));
-        let _modal_guard = ActiveModalGuard::register(hwnd);
+        let _modal_guard = ActiveModalGuard::register_transient(hwnd);
 
         if needs_scan {
             request_apps_scan_notify(
@@ -1682,6 +1738,7 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
                 let outcome = s.outcome;
                 let host = if !s.destroyed && IsWindow(s.hwnd).as_bool() {
                     let _ = ShowWindow(s.hwnd, SW_HIDE);
+                    let _ = SetWindowPos(s.hwnd, HWND::default(), 0, 0, 1, 1, SWP_NOACTIVATE);
                     if let Some(ref bd) = s.backdrop {
                         bd.hide();
                     }

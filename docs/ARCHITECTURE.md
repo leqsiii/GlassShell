@@ -1,6 +1,6 @@
 # GlassShell Architecture
 
-GlassShell is organized as a 10-crate Rust workspace targeting 64-bit Windows 10 (1809+, Build 17763+) and Windows 11.
+GlassShell is organized as an 11-crate Rust workspace targeting 64-bit Windows 10 (1809+, Build 17763+) and Windows 11.
 
 ## Crate Map
 
@@ -10,7 +10,8 @@ GlassShell is organized as a 10-crate Rust workspace targeting 64-bit Windows 10
 | `glass_gfx` | Direct3D 11 + Direct2D + DirectComposition swap-chain surfaces (`surface.rs`), DWM Acrylic/BlurBehind backdrop helpers (`backdrop.rs`), unified `DesignTokens` & accent presets (`theme.rs`), vector icons (`icons_vec.rs`), glass popovers (`popover.rs`) |
 | `glass_win_shell` | Win32 shell interop: window tracking (`windows_tracker.rs`), safe tray mirroring (`tray_reader.rs`), AppBar (`appbar.rs`), taskbar hiding/restoring (`taskbar.rs`), crash watchdog (`watchdog.rs`), GSMTC media (`media_session.rs`), Core Audio mixer (`audio_mixer.rs`), WinHTTP/BCrypt GitHub updater (`updater_win.rs`), hardware/battery/cleanup (`system_ops.rs`, `system_info.rs`) |
 | `glass_dock` | Bottom Dock controller, layout/physics model, renderer, OLE Drag & Drop target, DWM live window preview strip |
-| `glass_topbar` | Top Finder Bar, Global Menu, System Tray host, Control Center, Wi-Fi/Bluetooth/Sound/Battery/Media/Calendar flyouts, Media track-change banner |
+| `glass_topbar` | Top Finder Bar, Global Menu, System Tray host, Control Center, Wi-Fi/Bluetooth/Sound/Battery/Media/Calendar/Weather flyouts, Media track-change banner |
+| `glass_widgets` | Native Liquid Glass desktop widgets (Clock, Calendar, Weather, Battery, Notes, Photos, Notifications), custom timer/stopwatch popup, Add Widget Gallery, and per-widget Settings inspector |
 | `glass_spotlight` | Instant `Alt + Space` search overlay, calculator, window switcher, system commands |
 | `glass_launchpad` | Fullscreen paginated app launcher with search & pinning |
 | `glass_powertools` | 10 opt-in utilities (0% overhead when disabled) |

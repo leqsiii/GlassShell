@@ -10,7 +10,8 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE,
+    WinHttpSetOption, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE,
+    WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
     WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
 };
 
@@ -138,11 +139,31 @@ fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+struct WinHttpHandleGuard(*mut std::ffi::c_void);
+
+impl Drop for WinHttpHandleGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` is an owned WinHTTP handle returned by `WinHttpOpen*`/`WinHttpConnect`.
+            let _ = unsafe { WinHttpCloseHandle(self.0) };
+        }
+    }
+}
+
+fn is_valid_coords(lat: f64, lon: f64) -> bool {
+    lat.is_finite()
+        && lon.is_finite()
+        && (-90.0..=90.0).contains(&lat)
+        && (-180.0..=180.0).contains(&lon)
+}
+
 /// Strictly HTTPS GET against Open-Meteo allowlisted hosts only (`api.open-meteo.com`, `geocoding-api.open-meteo.com`).
 fn winhttp_get_open_meteo(host: &str, path_and_query: &str) -> Result<String, String> {
     if host != "api.open-meteo.com" && host != "geocoding-api.open-meteo.com" {
         return Err("Host not allowlisted".into());
     }
+    // SAFETY: All WinHTTP handles are owned and closed on every exit path via `WinHttpHandleGuard`;
+    // wide strings remain alive across the synchronous calls that read them.
     unsafe {
         let ua_w = to_wide_null(&user_agent());
         let session = WinHttpOpen(
@@ -155,14 +176,15 @@ fn winhttp_get_open_meteo(host: &str, path_and_query: &str) -> Result<String, St
         if session.is_null() {
             return Err("WinHttpOpen failed".into());
         }
+        let _session_g = WinHttpHandleGuard(session);
         let _ = WinHttpSetTimeouts(session, 5000, 5000, 5000, 6000);
 
         let host_w = to_wide_null(host);
         let conn = WinHttpConnect(session, PCWSTR(host_w.as_ptr()), 443, 0);
         if conn.is_null() {
-            let _ = WinHttpCloseHandle(session);
             return Err("WinHttpConnect failed".into());
         }
+        let _conn_g = WinHttpHandleGuard(conn);
 
         let path_w = to_wide_null(path_and_query);
         let req = WinHttpOpenRequest(
@@ -175,58 +197,66 @@ fn winhttp_get_open_meteo(host: &str, path_and_query: &str) -> Result<String, St
             WINHTTP_FLAG_SECURE,
         );
         if req.is_null() {
-            let _ = WinHttpCloseHandle(conn);
-            let _ = WinHttpCloseHandle(session);
             return Err("WinHttpOpenRequest failed".into());
         }
+        let _req_g = WinHttpHandleGuard(req);
 
-        let res = (|| -> Result<String, String> {
-            WinHttpSendRequest(req, None, None, 0, 0, 0)
-                .map_err(|_| "Network request failed".to_string())?;
-            WinHttpReceiveResponse(req, std::ptr::null_mut())
-                .map_err(|_| "No response from weather service".to_string())?;
+        // Never follow redirects automatically so 3xx responses cannot bypass the host allowlist.
+        let policy_bytes = WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes();
+        WinHttpSetOption(
+            Some(req as *const std::ffi::c_void),
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            Some(&policy_bytes),
+        )
+        .map_err(|_| "Failed to configure WinHTTP redirect policy".to_string())?;
 
-            let mut status: u32 = 0;
-            let mut status_sz = std::mem::size_of::<u32>() as u32;
-            let _ = WinHttpQueryHeaders(
-                req,
-                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                PCWSTR::null(),
-                Some(&mut status as *mut u32 as *mut _),
-                &mut status_sz,
-                std::ptr::null_mut(),
-            );
-            if status != 200 {
-                return Err(format!("Weather service returned HTTP {status}"));
+        WinHttpSendRequest(req, None, None, 0, 0, 0)
+            .map_err(|_| "Network request failed".to_string())?;
+        WinHttpReceiveResponse(req, std::ptr::null_mut())
+            .map_err(|_| "No response from weather service".to_string())?;
+
+        let mut status: u32 = 0;
+        let mut status_sz = std::mem::size_of::<u32>() as u32;
+        WinHttpQueryHeaders(
+            req,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            PCWSTR::null(),
+            Some(&mut status as *mut u32 as *mut _),
+            &mut status_sz,
+            std::ptr::null_mut(),
+        )
+        .map_err(|_| "Failed to query HTTP status".to_string())?;
+        if status != 200 {
+            return Err(format!("Weather service returned HTTP {status}"));
+        }
+
+        let mut body: Vec<u8> = Vec::with_capacity(4096);
+        let mut chunk = vec![0u8; 32 * 1024];
+        loop {
+            let mut avail: u32 = 0;
+            WinHttpQueryDataAvailable(req, &mut avail)
+                .map_err(|_| "Failed reading weather response size".to_string())?;
+            if avail == 0 {
+                break;
             }
-
-            let mut body: Vec<u8> = Vec::with_capacity(4096);
-            loop {
-                let mut avail: u32 = 0;
-                if WinHttpQueryDataAvailable(req, &mut avail).is_err() || avail == 0 {
-                    break;
-                }
-                let to_read = (avail as usize).min(32 * 1024);
-                let mut chunk = vec![0u8; to_read];
-                let mut read: u32 = 0;
-                if WinHttpReadData(req, chunk.as_mut_ptr() as *mut _, to_read as u32, &mut read)
-                    .is_err()
-                    || read == 0
-                {
-                    break;
-                }
-                body.extend_from_slice(&chunk[..read as usize]);
-                if body.len() > 256 * 1024 {
-                    break;
-                }
+            let to_read = (avail as usize).min(chunk.len());
+            let mut read: u32 = 0;
+            WinHttpReadData(req, chunk.as_mut_ptr() as *mut _, to_read as u32, &mut read)
+                .map_err(|_| "Failed reading weather response body".to_string())?;
+            if read == 0 {
+                break;
             }
-            String::from_utf8(body).map_err(|_| "Invalid UTF-8 weather payload".to_string())
-        })();
-
-        let _ = WinHttpCloseHandle(req);
-        let _ = WinHttpCloseHandle(conn);
-        let _ = WinHttpCloseHandle(session);
-        res
+            let remaining = (256 * 1024usize).saturating_sub(body.len());
+            if remaining == 0 {
+                return Err("Weather response exceeded size limit".to_string());
+            }
+            let take = (read as usize).min(remaining);
+            body.extend_from_slice(&chunk[..take]);
+            if (read as usize) > remaining {
+                return Err("Weather response exceeded size limit".to_string());
+            }
+        }
+        String::from_utf8(body).map_err(|_| "Invalid UTF-8 weather payload".to_string())
     }
 }
 
@@ -339,21 +369,31 @@ pub fn search_weather_locations(query: &str, lang: UiLang) -> Result<Vec<Weather
     if trimmed.chars().count() < 2 {
         return Ok(Vec::new());
     }
-    let lang_code = match lang {
-        UiLang::Ru => "ru",
-        UiLang::Uk => "uk",
-        UiLang::De => "de",
-        UiLang::Fr => "fr",
-        UiLang::Es => "es",
-        UiLang::Pl => "pl",
-        UiLang::It => "it",
-        UiLang::Pt => "pt",
-        _ => "en",
-    };
-    let enc = url_encode_query(trimmed);
+    let capped: String = trimmed.chars().take(128).collect();
+    let lang_code = lang
+        .code()
+        .split('-')
+        .next()
+        .unwrap_or("en")
+        .to_ascii_lowercase();
+    let enc = url_encode_query(&capped);
     let path = format!("/v1/search?name={enc}&count=6&language={lang_code}&format=json");
     let raw = winhttp_get_open_meteo("geocoding-api.open-meteo.com", &path)?;
     parse_geocoding_json(&raw)
+}
+
+/// Resolves the localized name and administrative subtitle of a saved city for `lang` by
+/// matching its coordinates within `0.1°`.
+pub fn localize_city(
+    name: &str,
+    lat: f64,
+    lon: f64,
+    lang: UiLang,
+) -> Result<Option<WeatherLocation>, String> {
+    let results = search_weather_locations(name, lang)?;
+    Ok(results
+        .into_iter()
+        .find(|loc| (loc.latitude - lat).abs() < 0.1 && (loc.longitude - lon).abs() < 0.1))
 }
 
 /// Fetches current weather + 5-day forecast for explicit coordinates via Open-Meteo API.
@@ -362,6 +402,9 @@ pub fn fetch_weather_forecast(
     lon: f64,
     use_fahrenheit: bool,
 ) -> Result<WeatherSnapshot, String> {
+    if !is_valid_coords(lat, lon) {
+        return Err("Invalid weather coordinates".into());
+    }
     let unit = if use_fahrenheit {
         "fahrenheit"
     } else {
@@ -382,8 +425,9 @@ struct WeatherCacheEntry {
     fetched_at: Instant,
 }
 
-static WEATHER_CACHE: Mutex<Option<WeatherCacheEntry>> = Mutex::new(None);
+static WEATHER_CACHE: Mutex<Vec<WeatherCacheEntry>> = Mutex::new(Vec::new());
 const WEATHER_TTL: Duration = Duration::from_secs(900);
+const WEATHER_CACHE_MAX: usize = 16;
 
 fn coord_key(v: f64) -> i32 {
     (v * 1000.0).round() as i32
@@ -391,11 +435,14 @@ fn coord_key(v: f64) -> i32 {
 
 /// Returns cached weather snapshot if matching coordinates & units and still within TTL (15 min).
 pub fn get_cached_weather(lat: f64, lon: f64, use_fahrenheit: bool) -> Option<WeatherSnapshot> {
+    if !is_valid_coords(lat, lon) {
+        return None;
+    }
     let lk = coord_key(lat);
     let ok = coord_key(lon);
     WEATHER_CACHE.lock().ok().and_then(|g| {
-        g.as_ref()
-            .filter(|e| {
+        g.iter()
+            .find(|e| {
                 e.lat_key == lk
                     && e.lon_key == ok
                     && e.use_fahrenheit == use_fahrenheit
@@ -405,12 +452,24 @@ pub fn get_cached_weather(lat: f64, lon: f64, use_fahrenheit: bool) -> Option<We
     })
 }
 
-/// Stores a fresh weather snapshot into the in-memory cache.
+/// Stores a fresh weather snapshot into the bounded multi-city in-memory cache.
 pub fn store_cached_weather(lat: f64, lon: f64, snap: WeatherSnapshot) {
+    if !is_valid_coords(lat, lon) {
+        return;
+    }
+    let lk = coord_key(lat);
+    let ok = coord_key(lon);
     if let Ok(mut g) = WEATHER_CACHE.lock() {
-        *g = Some(WeatherCacheEntry {
-            lat_key: coord_key(lat),
-            lon_key: coord_key(lon),
+        g.retain(|e| {
+            e.fetched_at.elapsed() < WEATHER_TTL
+                && !(e.lat_key == lk && e.lon_key == ok && e.use_fahrenheit == snap.use_fahrenheit)
+        });
+        if g.len() >= WEATHER_CACHE_MAX {
+            g.remove(0);
+        }
+        g.push(WeatherCacheEntry {
+            lat_key: lk,
+            lon_key: ok,
             use_fahrenheit: snap.use_fahrenheit,
             snap,
             fetched_at: Instant::now(),
@@ -420,7 +479,7 @@ pub fn store_cached_weather(lat: f64, lon: f64, snap: WeatherSnapshot) {
 
 pub fn clear_weather_cache() {
     if let Ok(mut g) = WEATHER_CACHE.lock() {
-        *g = None;
+        g.clear();
     }
 }
 

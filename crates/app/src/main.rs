@@ -7,31 +7,39 @@ use glass_core::logging::{log_msg, set_log_level};
 use glass_core::meta::{build_bug_report_url, APP_NAME, APP_VERSION, GITHUB_FEATURE_REQUEST_URL};
 use glass_core::paths::{self, PathInitOptions};
 use glass_core::updater::UpdateCheckResult;
-use glass_core::{AppConfig, ConfigChangeSet, EventThrottle, LogLevel, PinnedApp};
+use glass_core::{
+    AppConfig, ConfigChangeSet, EventThrottle, LogLevel, PerformanceProfile, PinnedApp,
+    PowerToolsConfig, ThemeConfig, UiLang,
+};
 use glass_dock::{DockAction, DockController};
 use glass_launchpad::{show_launchpad_themed, LaunchpadOutcome};
-use glass_powertools::{show_hud_toast_themed, PowerToolsManager};
+use glass_powertools::{
+    dispatch_hotkey_with_config, show_hud_toast_themed, PowerToolsManager, WM_APP_POWERTOOL_HOTKEY,
+};
 use glass_settings_ui::{
     show_about_window_themed, show_settings_window_with_apply, SettingsOutcome, SettingsTab,
 };
-use glass_spotlight::{show_spotlight_themed, SpotlightOutcome};
+use glass_spotlight::{
+    close_spotlight_if_open, is_spotlight_open, show_spotlight_themed, SpotlightOutcome,
+};
 use glass_topbar::{TopBarAction, TopBarController};
+use glass_widgets::{WidgetsAction, WidgetsController};
 use glass_win_shell::{
     apply_staged_update_cli_with_options, check_for_updates_sync, clean_uninstall,
     cleanup_recovery_state_for_current_process, detect_os_lang, emergency_restore_shell,
     enforce_taskbar_hidden, enforce_taskbar_hidden_for_hwnd, force_restore_taskbar,
     get_system_specs, get_windows_build_number, handle_end_session_window_msg,
-    is_autostart_enabled, is_os_reduced_motion_enabled, is_real_explorer_taskbar_hwnd,
-    is_taskbar_hidden, is_windows_dark_theme_enabled, launch_staged_updater, open_url_in_browser,
-    pick_export_zip_path, pick_import_backup_path, prewarm_installed_apps_async,
-    restore_all_hidden_tray_windows, restore_all_monitor_work_areas, reveal_file_in_explorer,
-    run_watchdog_loop, set_tray_maint_interval_ms, shutdown_audio_thread_locals,
-    spawn_watchdog_for_current_process, MIN_SUPPORTED_WINDOWS_BUILD,
+    is_autostart_enabled, is_foreground_fullscreen, is_os_reduced_motion_enabled,
+    is_real_explorer_taskbar_hwnd, is_taskbar_hidden, is_windows_dark_theme_enabled,
+    launch_staged_updater, open_url_in_browser, pick_export_zip_path, pick_import_backup_path,
+    prewarm_installed_apps_async, restore_all_hidden_tray_windows, restore_all_monitor_work_areas,
+    reveal_file_in_explorer, run_watchdog_loop, set_tray_maint_interval_ms,
+    shutdown_audio_thread_locals, spawn_watchdog_for_current_process, MIN_SUPPORTED_WINDOWS_BUILD,
 };
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows::core::{w, PCWSTR};
@@ -50,21 +58,24 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, MOD_ALT, VK_SPACE,
+    RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW,
-    GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, MessageBoxW, PeekMessageW,
-    PostMessageW, PostQuitMessage, RegisterClassExW, TranslateMessage, EVENT_OBJECT_CLOAKED,
-    EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE,
-    EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
-    EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, HMENU, IDYES, MB_ICONINFORMATION,
-    MB_ICONWARNING, MB_OK, MB_YESNO, MSG, OBJID_WINDOW, PM_REMOVE, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_ENDSESSION, WM_HOTKEY, WM_NULL, WM_QUERYENDSESSION,
-    WM_QUIT, WM_SETTINGCHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, KillTimer, MessageBoxW,
+    PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, SetTimer, TranslateMessage,
+    EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE,
+    EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED,
+    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
+    EVENT_SYSTEM_MOVESIZEEND, HMENU, IDYES, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO,
+    MSG, OBJID_WINDOW, PM_REMOVE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE,
+    WM_ENDSESSION, WM_HOTKEY, WM_NULL, WM_QUERYENDSESSION, WM_QUIT, WM_SETTINGCHANGE, WM_TIMER,
+    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 const HOTKEY_SPOTLIGHT_ID: i32 = 9001;
+const TIMER_STARTUP_MEM_TRIM_ID: usize = 9002;
+const TIMER_LIGHT_SWITCH_ID: usize = 9003;
 
 #[derive(Debug, Clone)]
 enum ShellCommand {
@@ -74,6 +85,10 @@ enum ShellCommand {
     ExternalMinimizeStart(isize),
     OpenLaunchpad,
     OpenSpotlight,
+    OpenWidgetGallery,
+    ShowTimerToast(String),
+    PowerToolHotkey(i32),
+    CheckLightSwitch,
     OpenAbout,
     OpenSettings,
     OpenSettingsTab(SettingsTab),
@@ -86,6 +101,7 @@ enum ShellCommand {
     CleanUninstall { already_confirmed: bool },
     ApplyConfig(AppConfig),
     SyncSystemSettings,
+    TrimIdleMemory,
     RestartApp,
     Quit,
 }
@@ -476,8 +492,14 @@ fn export_diagnostics_interactive(cfg: &AppConfig, owner: HWND) {
 
 fn sync_performance_runtime(cfg: &AppConfig) {
     let budget = cfg.performance.memory_budget();
+    let d2d_max_tex_bytes: u64 = match cfg.performance.profile {
+        PerformanceProfile::LowResource => 8 * 1024 * 1024,
+        PerformanceProfile::Balanced => 16 * 1024 * 1024,
+        PerformanceProfile::HighQuality => 32 * 1024 * 1024,
+    };
     set_tray_maint_interval_ms(cfg.performance.profile.tray_maint_interval_ms());
     glass_gfx::set_default_hardware_acceleration(cfg.performance.hardware_acceleration);
+    glass_gfx::set_d2d_max_texture_memory(d2d_max_tex_bytes);
     glass_launchpad::set_launchpad_memory_budget(budget);
     glass_spotlight::set_spotlight_memory_budget(budget);
     glass_win_shell::set_media_memory_limits(
@@ -487,6 +509,46 @@ fn sync_performance_runtime(cfg: &AppConfig) {
     glass_gfx::set_global_motion(&cfg.animations, is_os_reduced_motion_enabled());
 }
 
+thread_local! {
+    static LIVE_PT_STATE: RefCell<(PowerToolsConfig, ThemeConfig, UiLang)> = RefCell::new((
+        PowerToolsConfig::default(),
+        ThemeConfig::default(),
+        UiLang::En,
+    ));
+}
+static IN_SETTINGS_MODAL: AtomicBool = AtomicBool::new(false);
+
+fn sync_live_powertools_state(cfg: &AppConfig) {
+    let lang = detect_os_lang(&cfg.general.language);
+    LIVE_PT_STATE.with(|cell| {
+        if let Ok(mut g) = cell.try_borrow_mut() {
+            *g = (cfg.powertools.clone(), cfg.theme.clone(), lang);
+        }
+    });
+}
+
+fn dispatch_live_powertool_hotkey_guarded(hk_id: i32) {
+    static IN_LIVE_PT_DISPATCH: AtomicBool = AtomicBool::new(false);
+    if IN_LIVE_PT_DISPATCH.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    struct LivePtGuard;
+    impl Drop for LivePtGuard {
+        fn drop(&mut self) {
+            IN_LIVE_PT_DISPATCH.store(false, Ordering::SeqCst);
+        }
+    }
+    let _guard = LivePtGuard;
+    dispatch_live_powertool_hotkey(hk_id);
+}
+
+fn dispatch_live_powertool_hotkey(hk_id: i32) {
+    let snapshot = LIVE_PT_STATE.with(|cell| cell.try_borrow().ok().map(|g| g.clone()));
+    if let Some((pt_cfg, theme, lang)) = snapshot {
+        let _ = dispatch_hotkey_with_config(hk_id, &pt_cfg, &theme, lang);
+    }
+}
+
 fn apply_shell_config_diff(
     current: &mut AppConfig,
     next: AppConfig,
@@ -494,11 +556,15 @@ fn apply_shell_config_diff(
     powertools: &mut PowerToolsManager,
     dock: &DockController,
     topbar: &Option<TopBarController>,
+    widgets: &Option<WidgetsController>,
 ) {
     if !diff.any() {
         return;
     }
+    let prev_awake = current.powertools.awake;
     *current = next;
+    let mut light_switch_changed_theme = false;
+
     if diff.privacy {
         set_log_level(if current.privacy.diagnostic_mode {
             LogLevel::Debug
@@ -514,13 +580,41 @@ fn apply_shell_config_diff(
     }
     if diff.powertools {
         powertools.apply_config(current.powertools.clone());
+        sync_light_switch_timer(session_hwnd_from_guard(), current.powertools.light_switch);
+        let lang = detect_os_lang(&current.general.language);
+        if current.powertools.awake != prev_awake && current.notifications.enabled {
+            let msg = if current.powertools.awake {
+                lang.t("pt.awake_on")
+            } else {
+                lang.t("pt.awake_off")
+            };
+            show_hud_toast_themed(msg, &current.theme);
+        }
+        if current.powertools.light_switch {
+            if let Some(desired_dark) = powertools.check_light_switch(current.theme.dark_mode) {
+                current.theme.dark_mode = desired_dark;
+                current.theme.mode = Some(if desired_dark {
+                    glass_core::ThemeMode::Dark
+                } else {
+                    glass_core::ThemeMode::Light
+                });
+                let _ = current.save();
+                light_switch_changed_theme = true;
+            }
+        }
     }
-    if diff.affects_dock() {
+    sync_live_powertools_state(current);
+    if diff.affects_dock() || light_switch_changed_theme {
         dock.apply_config(current.clone());
     }
-    if diff.affects_topbar() {
+    if diff.affects_topbar() || light_switch_changed_theme {
         if let Some(ref tb) = topbar {
             tb.apply_config(current.clone());
+        }
+    }
+    if diff.affects_widgets() || light_switch_changed_theme {
+        if let Some(ref w) = widgets {
+            w.apply_config(current.clone());
         }
     }
 }
@@ -575,10 +669,37 @@ impl SessionWindowGuard {
     }
 }
 
+static SESSION_HWND: AtomicIsize = AtomicIsize::new(0);
+
+fn session_hwnd_from_guard() -> HWND {
+    let raw = SESSION_HWND.load(Ordering::Acquire);
+    if raw == 0 {
+        HWND::default()
+    } else {
+        HWND(raw as *mut _)
+    }
+}
+
+fn sync_light_switch_timer(hwnd: HWND, enabled: bool) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    unsafe {
+        if enabled {
+            let _ = SetTimer(hwnd, TIMER_LIGHT_SWITCH_ID, 60_000, None);
+        } else {
+            let _ = KillTimer(hwnd, TIMER_LIGHT_SWITCH_ID);
+        }
+    }
+}
+
 impl Drop for SessionWindowGuard {
     fn drop(&mut self) {
         if !self.0 .0.is_null() {
+            SESSION_HWND.store(0, Ordering::Release);
             unsafe {
+                let _ = KillTimer(self.0, TIMER_STARTUP_MEM_TRIM_ID);
+                let _ = KillTimer(self.0, TIMER_LIGHT_SWITCH_ID);
                 let _ = DestroyWindow(self.0);
             }
             self.0 = HWND::default();
@@ -601,6 +722,44 @@ unsafe extern "system" fn session_wnd_proc(
             wake_main_loop();
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
+        WM_HOTKEY => {
+            let hk_id = wparam.0 as i32;
+            if hk_id == HOTKEY_SPOTLIGHT_ID {
+                if is_spotlight_open() {
+                    let _ = close_spotlight_if_open();
+                } else {
+                    push_cmd(ShellCommand::OpenSpotlight);
+                    wake_main_loop();
+                }
+            } else if IN_SETTINGS_MODAL.load(Ordering::Acquire) {
+                dispatch_live_powertool_hotkey_guarded(hk_id);
+            } else {
+                push_cmd(ShellCommand::PowerToolHotkey(hk_id));
+                wake_main_loop();
+            }
+            LRESULT(0)
+        }
+        m if m == WM_APP_POWERTOOL_HOTKEY => {
+            let hk_id = wparam.0 as i32;
+            if IN_SETTINGS_MODAL.load(Ordering::Acquire) {
+                dispatch_live_powertool_hotkey_guarded(hk_id);
+            } else {
+                push_cmd(ShellCommand::PowerToolHotkey(hk_id));
+                wake_main_loop();
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TIMER_STARTUP_MEM_TRIM_ID => {
+            let _ = KillTimer(hwnd, TIMER_STARTUP_MEM_TRIM_ID);
+            push_cmd(ShellCommand::TrimIdleMemory);
+            wake_main_loop();
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TIMER_LIGHT_SWITCH_ID => {
+            push_cmd(ShellCommand::CheckLightSwitch);
+            wake_main_loop();
+            LRESULT(0)
+        }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }))
     .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
@@ -613,6 +772,7 @@ fn shutdown_ui_caches_and_gfx() {
     glass_topbar::destroy_tray_tooltip();
     glass_topbar::clear_control_center_caches();
     glass_topbar::clear_flyout_caches();
+    glass_widgets::shutdown_widgets_caches();
     glass_powertools::destroy_hud_toast();
     glass_win_shell::clear_win_shell_caches();
     glass_gfx::shutdown_shared_gfx();
@@ -734,6 +894,10 @@ fn main() {
             DockAction::OpenLaunchpad => push_cmd(ShellCommand::OpenLaunchpad),
             DockAction::OpenSpotlight => push_cmd(ShellCommand::OpenSpotlight),
             DockAction::OpenSettings => push_cmd(ShellCommand::OpenSettings),
+            DockAction::OpenDockSettings => {
+                push_cmd(ShellCommand::OpenSettingsTab(SettingsTab::Dock))
+            }
+            DockAction::OpenWidgetGallery => push_cmd(ShellCommand::OpenWidgetGallery),
             DockAction::ExportBackup => push_cmd(ShellCommand::ExportBackup),
             DockAction::ImportBackup => push_cmd(ShellCommand::ImportBackup),
             DockAction::RestartApp => push_cmd(ShellCommand::RestartApp),
@@ -755,7 +919,15 @@ fn main() {
         }
     };
 
-    let mut powertools = PowerToolsManager::new(config.powertools.clone());
+    let session_hwnd = session_window.as_ref().map(|s| s.0).unwrap_or_default();
+    SESSION_HWND.store(session_hwnd.0 as isize, Ordering::Release);
+
+    let mut powertools = PowerToolsManager::new_with_hwnd(session_hwnd, config.powertools.clone());
+    sync_live_powertools_state(&config);
+    sync_light_switch_timer(session_hwnd, config.powertools.light_switch);
+    if config.powertools.light_switch {
+        push_cmd(ShellCommand::CheckLightSwitch);
+    }
     MAIN_WAKE_HWND.store(dock.hwnd.0 as isize, Ordering::SeqCst);
 
     let topbar = TopBarController::create(
@@ -770,6 +942,7 @@ fn main() {
                 push_cmd(ShellCommand::OpenSettingsTab(SettingsTab::Battery))
             }
             TopBarAction::OpenSpotlight => push_cmd(ShellCommand::OpenSpotlight),
+            TopBarAction::OpenWidgetGallery => push_cmd(ShellCommand::OpenWidgetGallery),
             TopBarAction::ToggleTheme => push_cmd(ShellCommand::ToggleTheme),
             TopBarAction::ExportBackup => push_cmd(ShellCommand::ExportBackup),
             TopBarAction::ImportBackup => push_cmd(ShellCommand::ImportBackup),
@@ -781,7 +954,24 @@ fn main() {
     )
     .ok();
 
+    let widgets = WidgetsController::create(
+        config.clone(),
+        Box::new(|act| match act {
+            WidgetsAction::ConfigChanged(cfg) => push_cmd(ShellCommand::ApplyConfig(cfg)),
+            WidgetsAction::TimerFinished(msg) => push_cmd(ShellCommand::ShowTimerToast(msg)),
+        }),
+    )
+    .ok();
+
     enforce_taskbar_hidden();
+
+    // One-shot post-startup GPU & working-set trim once initial shaders, fonts, and icons settle
+    // (kills itself immediately on fire -> zero permanent idle timers).
+    if let Some(ref sw) = session_window {
+        unsafe {
+            let _ = SetTimer(sw.0, TIMER_STARTUP_MEM_TRIM_ID, 6_000, None);
+        }
+    }
 
     // Non-blocking background update check on startup
     if config.updates.updates_enabled && config.updates.auto_check {
@@ -802,9 +992,9 @@ fn main() {
 
     unsafe {
         let _ = RegisterHotKey(
-            HWND::default(),
+            session_hwnd,
             HOTKEY_SPOTLIGHT_ID,
-            MOD_ALT,
+            MOD_ALT | MOD_NOREPEAT,
             VK_SPACE.0 as u32,
         );
 
@@ -900,14 +1090,26 @@ fn main() {
                         if let Some(ref tb) = topbar {
                             tb.refresh_foreground();
                         }
+                        if let Some(ref w) = widgets {
+                            w.set_fullscreen_hidden(is_foreground_fullscreen());
+                        }
                         if let Some(desired_dark) =
                             powertools.check_light_switch(config.theme.dark_mode)
                         {
                             config.theme.dark_mode = desired_dark;
+                            config.theme.mode = Some(if desired_dark {
+                                glass_core::ThemeMode::Dark
+                            } else {
+                                glass_core::ThemeMode::Light
+                            });
                             let _ = config.save();
+                            sync_live_powertools_state(&config);
                             dock.apply_config(config.clone());
                             if let Some(ref tb) = topbar {
                                 tb.apply_config(config.clone());
+                            }
+                            if let Some(ref w) = widgets {
+                                w.apply_config(config.clone());
                             }
                         }
                     }
@@ -915,6 +1117,9 @@ fn main() {
                         dock.check_window_bounds();
                         if let Some(ref tb) = topbar {
                             tb.refresh_foreground();
+                        }
+                        if let Some(ref w) = widgets {
+                            w.set_fullscreen_hidden(is_foreground_fullscreen());
                         }
                     }
                     ShellCommand::RefreshTopBar => {
@@ -1018,6 +1223,45 @@ fn main() {
                             }
                         }
                     }
+                    ShellCommand::OpenWidgetGallery => {
+                        if let Some(ref w) = widgets {
+                            w.open_gallery();
+                        }
+                    }
+                    ShellCommand::ShowTimerToast(msg) => {
+                        show_hud_toast_themed(&msg, &config.theme);
+                    }
+                    ShellCommand::PowerToolHotkey(hk_id) => {
+                        let _ = powertools.handle_hotkey_themed(
+                            hk_id,
+                            &config.theme,
+                            detect_os_lang(&config.general.language),
+                        );
+                    }
+                    ShellCommand::CheckLightSwitch => {
+                        if let Some(desired_dark) =
+                            powertools.check_light_switch(config.theme.dark_mode)
+                        {
+                            let mut next_cfg = config.clone();
+                            next_cfg.theme.dark_mode = desired_dark;
+                            next_cfg.theme.mode = Some(if desired_dark {
+                                glass_core::ThemeMode::Dark
+                            } else {
+                                glass_core::ThemeMode::Light
+                            });
+                            let _ = next_cfg.save();
+                            let diff = config.diff(&next_cfg);
+                            apply_shell_config_diff(
+                                &mut config,
+                                next_cfg,
+                                &diff,
+                                &mut powertools,
+                                &dock,
+                                &topbar,
+                                &widgets,
+                            );
+                        }
+                    }
                     ShellCommand::OpenAbout => {
                         let lang = detect_os_lang(&config.general.language);
                         show_about_window_themed(&config.theme, lang);
@@ -1026,6 +1270,14 @@ fn main() {
                         push_cmd(ShellCommand::OpenSettingsTab(SettingsTab::General));
                     }
                     ShellCommand::OpenSettingsTab(tab) => {
+                        struct SettingsModalFlag;
+                        impl Drop for SettingsModalFlag {
+                            fn drop(&mut self) {
+                                IN_SETTINGS_MODAL.store(false, Ordering::Release);
+                            }
+                        }
+                        IN_SETTINGS_MODAL.store(true, Ordering::Release);
+                        let _settings_modal_guard = SettingsModalFlag;
                         let outcome = show_settings_window_with_apply(
                             config.clone(),
                             tab,
@@ -1037,9 +1289,11 @@ fn main() {
                                     &mut powertools,
                                     &dock,
                                     &topbar,
+                                    &widgets,
                                 );
                             },
                         );
+                        drop(_settings_modal_guard);
                         match outcome {
                             SettingsOutcome::Closed(updated) => {
                                 let remaining = config.diff(&updated);
@@ -1050,6 +1304,7 @@ fn main() {
                                     &mut powertools,
                                     &dock,
                                     &topbar,
+                                    &widgets,
                                 );
                             }
                             SettingsOutcome::EnterTopBarEditMode(updated) => {
@@ -1061,9 +1316,25 @@ fn main() {
                                     &mut powertools,
                                     &dock,
                                     &topbar,
+                                    &widgets,
                                 );
                                 if let Some(ref tb) = topbar {
                                     tb.enter_edit_mode();
+                                }
+                            }
+                            SettingsOutcome::OpenWidgetGallery(updated) => {
+                                let remaining = config.diff(&updated);
+                                apply_shell_config_diff(
+                                    &mut config,
+                                    updated,
+                                    &remaining,
+                                    &mut powertools,
+                                    &dock,
+                                    &topbar,
+                                    &widgets,
+                                );
+                                if let Some(ref w) = widgets {
+                                    w.open_gallery();
                                 }
                             }
                             SettingsOutcome::CleanUninstall { .. } => {
@@ -1111,6 +1382,7 @@ fn main() {
                             &mut powertools,
                             &dock,
                             &topbar,
+                            &widgets,
                         );
                     }
                     ShellCommand::ExportBackup => {
@@ -1138,6 +1410,7 @@ fn main() {
                                     &mut powertools,
                                     &dock,
                                     &topbar,
+                                    &widgets,
                                 );
                             }
                         }
@@ -1191,6 +1464,7 @@ fn main() {
                             &mut powertools,
                             &dock,
                             &topbar,
+                            &widgets,
                         );
                     }
                     ShellCommand::SyncSystemSettings => {
@@ -1203,6 +1477,10 @@ fn main() {
                         {
                             push_cmd(ShellCommand::ApplyConfig(updated));
                         }
+                    }
+                    ShellCommand::TrimIdleMemory => {
+                        glass_gfx::trim_gpu_memory();
+                        glass_gfx::trim_process_working_set();
                     }
                     ShellCommand::RestartApp => {
                         restart_requested = true;
@@ -1288,7 +1566,7 @@ fn main() {
             }
         }
 
-        let _ = UnregisterHotKey(HWND::default(), HOTKEY_SPOTLIGHT_ID);
+        let _ = UnregisterHotKey(session_hwnd, HOTKEY_SPOTLIGHT_ID);
         if !hook_fg.is_invalid() {
             let _ = UnhookWinEvent(hook_fg);
         }
@@ -1314,6 +1592,7 @@ fn main() {
 
     MAIN_WAKE_HWND.store(0, Ordering::SeqCst);
     drop(powertools);
+    drop(widgets);
     drop(topbar);
     drop(dock);
     drop(session_window);

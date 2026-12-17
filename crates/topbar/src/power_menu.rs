@@ -139,15 +139,9 @@ fn layout_power_cards(items_len: usize, rtl: bool) -> (f32, f32, Vec<D2D_RECT_F>
     let card_w = 104.0_f32;
     let card_h = 88.0_f32;
     let header_h = 34.0_f32;
-    let footer_h = 26.0_f32;
 
     let w = pad * 2.0 + card_w * cols as f32 + gap * (cols as f32 - 1.0);
-    let h = pad
-        + header_h
-        + rows as f32 * card_h
-        + (rows.saturating_sub(1)) as f32 * gap
-        + footer_h
-        + pad * 0.5;
+    let h = pad + header_h + rows as f32 * card_h + (rows.saturating_sub(1)) as f32 * gap + pad;
 
     let mut rects = Vec::with_capacity(items_len);
     for idx in 0..items_len {
@@ -302,7 +296,6 @@ impl PowerMenuState {
             let bot_c = color_with_alpha(t.surface_glass, a);
             let tile_hairline_c = color_with_alpha(t.border, 0.65 * a);
             let text_c = color_with_alpha(t.text, 0.98 * a);
-            let muted_c = color_with_alpha(t.muted, 0.90 * a);
             let danger_c = color_with_alpha(t.danger, a);
             let accent_c = color_with_alpha(t.accent, a);
 
@@ -314,9 +307,8 @@ impl PowerMenuState {
                 let _ = frame.finish_immediate(&self.surface);
                 return;
             };
-            let (Ok(text_b), Ok(muted_b), Ok(font_hdr), Ok(font_lbl), Ok(font_sub)) = (
+            let (Ok(text_b), Ok(font_hdr), Ok(font_lbl)) = (
                 self.surface.get_or_create_brush(text_c),
-                self.surface.get_or_create_brush(muted_c),
                 self.surface.create_font_ex(
                     13.0 * ts,
                     FontWeight::SemiBold,
@@ -325,8 +317,6 @@ impl PowerMenuState {
                 ),
                 self.surface
                     .create_font_ex(11.6 * ts, FontWeight::Medium, TextAlign::Center, rtl),
-                self.surface
-                    .create_font_ex(10.0 * ts, FontWeight::Regular, TextAlign::Center, rtl),
             ) else {
                 ctx.SetTransform(&Matrix3x2::identity());
                 let _ = frame.finish_immediate(&self.surface);
@@ -580,23 +570,6 @@ impl PowerMenuState {
                     }
                 }
             }
-
-            // Subtle footer hint
-            let hint = self.lang.t("power.footer_hint");
-            let hint_w: Vec<u16> = hint.encode_utf16().collect();
-            ctx.DrawText(
-                &hint_w,
-                &font_sub,
-                &D2D_RECT_F {
-                    left: 12.0,
-                    top: self.h_dip - 26.0,
-                    right: self.w_dip - 12.0,
-                    bottom: self.h_dip - 6.0,
-                },
-                &muted_b,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
 
             ctx.SetTransform(&Matrix3x2::identity());
         }
@@ -956,12 +929,19 @@ pub fn show_power_menu(
                         w_px,
                         h_px,
                         rad_px,
-                        SWP_SHOWWINDOW,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
                         true,
                     );
                 } else {
-                    let _ =
-                        SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        HWND_TOPMOST,
+                        x_px,
+                        y_px,
+                        w_px,
+                        h_px,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
                 }
             }
         });

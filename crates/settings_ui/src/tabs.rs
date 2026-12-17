@@ -13,8 +13,8 @@ use glass_core::meta::{has_release_signing_public_key, APP_NAME, APP_VERSION, GI
 use glass_core::paths;
 use glass_core::updater::UpdateCheckResult;
 use glass_core::{
-    AppConfig, DockMonitorMode, LogLevel, ModuleVisibility, PerformanceProfile, ThemeMode,
-    TopBarModuleId, TopBarMonitorMode, TopBarZone, UiDensity, UiLang, UpdateChannel,
+    AppConfig, BatteryDisplayMode, DockMonitorMode, LogLevel, ModuleVisibility, PerformanceProfile,
+    ThemeMode, TopBarModuleId, TopBarMonitorMode, TopBarZone, UiDensity, UiLang, UpdateChannel,
 };
 use glass_gfx::{
     color_with_alpha, draw_button, draw_dropdown, draw_empty_state, draw_focus_ring,
@@ -31,7 +31,7 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 
 pub const SIDE_W: f32 = 240.0;
-pub const HEADER_H: f32 = 74.0;
+pub const HEADER_H: f32 = 50.0;
 pub const CONTENT_TOP: f32 = HEADER_H + 10.0;
 pub const FOOTER_H: f32 = 58.0;
 pub const CONTENT_BOTTOM_PAD: f32 = FOOTER_H + 6.0;
@@ -82,6 +82,18 @@ impl<'a> PageCtx<'a> {
             && hy <= r.bottom
             && hy >= CONTENT_TOP
             && hy <= self.view_bottom
+    }
+
+    fn is_pressed(&self, r: D2D_RECT_F) -> bool {
+        let Some((px, py)) = self.st.pressed_pos else {
+            return false;
+        };
+        px >= r.left
+            && px <= r.right
+            && py >= r.top
+            && py <= r.bottom
+            && py >= CONTENT_TOP
+            && py <= self.view_bottom
     }
 
     fn is_ctrl_focused(&self, local_idx: usize) -> bool {
@@ -448,6 +460,7 @@ fn group_toggle_row(
             toggle_progress,
             ControlState {
                 hovered,
+                pressed: p.is_pressed(row),
                 ..ControlState::normal()
             },
             p.tokens,
@@ -815,6 +828,7 @@ fn button_row(
                 *variant,
                 ControlState {
                     hovered,
+                    pressed: p.is_pressed(r),
                     focused,
                     ..ControlState::normal()
                 },
@@ -1150,6 +1164,7 @@ fn render_general(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f32) 
             p.st.lang_dropdown_open,
             ControlState {
                 hovered,
+                pressed: p.is_pressed(lang_row),
                 focused: p.is_ctrl_focused(controls.len()),
                 ..ControlState::normal()
             },
@@ -1260,6 +1275,54 @@ fn render_general(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f32) 
         controls,
     );
     start_grp.end(p, y);
+
+    section_heading(p, y, p.lang.t("set.widgets_section"));
+    let mut w_grp = InsetGroup::begin(p, *y, th * 3.0);
+    group_toggle_row(
+        &mut w_grp,
+        p,
+        y,
+        "general.widgets_enabled",
+        p.lang.t("set.widgets_enable"),
+        p.lang.t("set.widgets_enable_desc"),
+        p.st.config.widgets.enabled,
+        ControlAction::ToggleWidgetsEnabled,
+        controls,
+    );
+    group_toggle_row(
+        &mut w_grp,
+        p,
+        y,
+        "general.widgets_locked",
+        p.lang.t("widgets.lock_positions"),
+        p.lang.t("set.widgets_lock_desc"),
+        p.st.config.widgets.locked,
+        ControlAction::ToggleWidgetsLocked,
+        controls,
+    );
+    group_toggle_row(
+        &mut w_grp,
+        p,
+        y,
+        "general.widgets_hide_fs",
+        p.lang.t("widgets.hide_fullscreen"),
+        p.lang.t("set.widgets_hide_fs_desc"),
+        p.st.config.widgets.hide_in_fullscreen,
+        ControlAction::ToggleWidgetsHideFullscreen,
+        controls,
+    );
+    w_grp.end(p, y);
+
+    button_row(
+        p,
+        y,
+        &[(
+            p.lang.t("widgets.gallery_title"),
+            ControlAction::OpenWidgetGallery,
+            ButtonVariant::Primary,
+        )],
+        controls,
+    );
 
     let _ = p.note_setting_y("general.reset_defaults", *y);
     button_row(
@@ -1641,6 +1704,7 @@ fn module_preview_tag(id: TopBarModuleId) -> &'static str {
         TopBarModuleId::Battery => "Bat",
         TopBarModuleId::Volume => "Vol",
         TopBarModuleId::KeyboardLayout => "EN",
+        TopBarModuleId::Weather => "21°",
         TopBarModuleId::ControlCenter => "CC",
         TopBarModuleId::Clock => "12:00",
     }
@@ -1652,6 +1716,7 @@ fn preview_chip_width(id: TopBarModuleId) -> f32 {
         TopBarModuleId::ActiveApp => 36.0,
         TopBarModuleId::MediaPlayer => 48.0,
         TopBarModuleId::Clock => 42.0,
+        TopBarModuleId::Weather => 34.0,
         TopBarModuleId::KeepAwake => 38.0,
         _ => 28.0,
     }
@@ -3259,7 +3324,7 @@ fn render_battery(
 
     section_heading(p, y, p.lang.t("set.sec_battery_bar"));
     let th = toggle_row_h(p.tokens);
-    let mut g3 = InsetGroup::begin(p, *y, th * 4.0);
+    let mut g3 = InsetGroup::begin(p, *y, th * 3.0 + labeled_seg_row_h(p.tokens));
     group_toggle_row(
         &mut g3,
         p,
@@ -3271,15 +3336,30 @@ fn render_battery(
         ControlAction::ToggleShowBattery,
         controls,
     );
-    group_toggle_row(
+    let bat_mode = cfg.battery.effective_display_mode();
+    group_segmented_row(
         &mut g3,
         p,
         y,
-        "bat.show_pct",
-        p.lang.t("bat.show_pct"),
-        p.lang.t("bat.show_pct_desc"),
-        cfg.battery.show_percentage,
-        ControlAction::ToggleBatPercentage,
+        Some("bat.display_mode"),
+        Some(p.lang.t("bat.display_mode")),
+        &[
+            (
+                p.lang.t("bat.mode_both"),
+                bat_mode == BatteryDisplayMode::IconAndPercent,
+                ControlAction::SetBatDisplayMode(BatteryDisplayMode::IconAndPercent),
+            ),
+            (
+                p.lang.t("bat.mode_icon"),
+                bat_mode == BatteryDisplayMode::IconOnly,
+                ControlAction::SetBatDisplayMode(BatteryDisplayMode::IconOnly),
+            ),
+            (
+                p.lang.t("bat.mode_pct"),
+                bat_mode == BatteryDisplayMode::PercentOnly,
+                ControlAction::SetBatDisplayMode(BatteryDisplayMode::PercentOnly),
+            ),
+        ],
         controls,
     );
     group_toggle_row(

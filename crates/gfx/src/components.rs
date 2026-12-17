@@ -687,10 +687,47 @@ pub fn draw_toggle(
         let knob_r = (r - 2.4).max(4.0);
         let travel = (pill_w - pill_h).max(0.0);
         let knob_x = pill.left + r + travel * p;
+        // Tactile macOS Sequoia / iOS press stretch: elongates knob toward travel direction while held.
+        let stretch = if state.pressed && !state.disabled {
+            (travel * 0.24).clamp(2.0, 4.5)
+        } else {
+            0.0
+        };
+        let (k_left, k_right) = if p < 0.5 {
+            (knob_x - knob_r, knob_x + knob_r + stretch)
+        } else {
+            (knob_x - knob_r - stretch, knob_x + knob_r)
+        };
+        let knob_rect = D2D_RECT_F {
+            left: k_left,
+            top: cy - knob_r,
+            right: k_right,
+            bottom: cy + knob_r,
+        };
+        if let Ok(sh_b) = surface.get_or_create_brush(D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: 0.18 * a,
+        }) {
+            surface.d2d_ctx.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: knob_rect.left,
+                        top: knob_rect.top + 0.85,
+                        right: knob_rect.right,
+                        bottom: knob_rect.bottom + 0.85,
+                    },
+                    radiusX: knob_r,
+                    radiusY: knob_r,
+                },
+                &sh_b,
+            );
+        }
         if let Ok(kb) = surface.get_or_create_brush(knob_c) {
-            surface.d2d_ctx.FillEllipse(
-                &D2D1_ELLIPSE {
-                    point: D2D_POINT_2F { x: knob_x, y: cy },
+            surface.d2d_ctx.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: knob_rect,
                     radiusX: knob_r,
                     radiusY: knob_r,
                 },
@@ -1523,9 +1560,13 @@ pub fn draw_button(
             }
         }
         if let Some(bd_c) = border_opt {
-            if let Ok(bd) = surface.get_or_create_brush(color_with_alpha(bd_c, a)) {
+            if matches!(variant, ButtonVariant::Secondary) && !state.disabled {
+                draw_specular_rim(surface, draw_r, tokens.radii.control, tokens, a * 0.72);
+            } else if let Ok(bd) = surface.get_or_create_brush(color_with_alpha(bd_c, a)) {
                 surface.d2d_ctx.DrawRoundedRectangle(&rr, &bd, 0.9, None);
             }
+        } else if matches!(variant, ButtonVariant::Primary) && !state.disabled {
+            draw_specular_rim(surface, draw_r, tokens.radii.control, tokens, a * 0.45);
         }
     }
 

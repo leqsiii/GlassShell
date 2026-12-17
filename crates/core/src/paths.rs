@@ -405,6 +405,9 @@ pub fn expand_portable_path(raw: &str, exe_dir: Option<&Path>) -> String {
 }
 
 fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> String {
+    if needle.is_empty() {
+        return haystack.to_string();
+    }
     let hl = haystack.to_ascii_lowercase();
     let nl = needle.to_ascii_lowercase();
     let mut out = String::with_capacity(haystack.len());
@@ -438,7 +441,8 @@ pub fn redact_sensitive_text(input: &str) -> String {
             && bytes[i].is_ascii_alphabetic()
             && bytes[i + 1] == b':'
             && bytes[i + 2] == b'\\'
-            && out[i + 3..].to_ascii_lowercase().starts_with("users\\")
+            && bytes.len() >= i + 9
+            && bytes[i + 3..i + 9].eq_ignore_ascii_case(b"users\\")
         {
             let name_start = i + 9;
             if let Some(rel_end) = out[name_start..].find('\\') {

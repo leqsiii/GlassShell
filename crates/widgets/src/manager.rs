@@ -1,0 +1,2267 @@
+use crate::gallery::{show_widget_gallery, widget_size_label};
+use crate::note_editor::show_note_editor;
+use crate::renderer::{clear_widget_font_cache, render_widget, WidgetRenderContext};
+use crate::settings_modal::{show_widget_settings_modal_live, WidgetSettingsFollowUp};
+use crate::state::{
+    clock_bg_timer_badge_rect, collect_sibling_images, decode_image_bounded, format_timer_hms,
+    hit_test_widget_ex, query_battery_snapshot, rect_contains, ClockRuntimeState, WidgetHitAction,
+};
+use crate::timer_input::show_custom_timer_dialog;
+use glass_core::{
+    AppConfig, ClockWidgetMode, UiLang, WidgetCapacityStatus, WidgetInstance, WidgetKind,
+    WidgetSize,
+};
+use glass_gfx::{
+    dpi_from_wm_dpichanged, is_windows_11_or_newer, monitor_from_point,
+    show_glass_popover_themed_rtl, DesignTokens, GfxSurface, GlassBackdropWindow, IconBitmap,
+    PopoverAnchor, PopoverEntry, RoundedBlurBackdrop,
+};
+use glass_win_shell::{
+    detect_os_lang, fetch_weather_forecast, get_cached_weather, open_battery_settings,
+    open_windows_notification_center, pick_image_path, query_primary_media_with_artwork,
+    store_cached_weather, BatteryDetails, LocalDateTime, MediaTrackInfo, WeatherSnapshot,
+};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use windows::core::w;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowRect, IsWindow,
+    IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, SetCursor, SetTimer,
+    SetWindowPos, SetWindowTextW, ShowWindow, HMENU, HTCLIENT, HWND_BOTTOM, HWND_MESSAGE,
+    IDC_ARROW, IDC_SIZEALL, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WINDOWPOS, WM_APP, WM_CAPTURECHANGED,
+    WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_POPUP,
+};
+
+const WM_APP_WIDGET_WEATHER_READY: u32 = WM_APP + 131;
+const WM_APP_WIDGETS_MEDIA: u32 = WM_APP + 772;
+const TIMER_FAST_TICK_ID: usize = 701;
+const TIMER_SLOW_TICK_ID: usize = 702;
+const TIMER_CLOCK_SEC_ID: usize = 703;
+
+// Context menu command IDs
+const CMD_SIZE_BASE: usize = 100;
+const CMD_WIDGET_SETTINGS: usize = 200;
+const CMD_CLOCK_CLOCK: usize = 201;
+const CMD_CLOCK_TIMER: usize = 202;
+const CMD_CLOCK_SW: usize = 203;
+const CMD_NOTE_EDIT: usize = 210;
+const CMD_PHOTO_PICK: usize = 220;
+const CMD_PHOTO_NEXT: usize = 221;
+const CMD_WEATHER_REFRESH: usize = 230;
+const CMD_BAT_SETTINGS: usize = 240;
+const CMD_NOTIF_CENTER: usize = 250;
+const CMD_OPEN_GALLERY: usize = 301;
+const CMD_TOGGLE_LOCK: usize = 302;
+const CMD_REMOVE_WIDGET: usize = 303;
+
+#[link(name = "user32")]
+extern "system" {
+    fn MessageBeep(utype: u32) -> i32;
+}
+
+fn play_timer_finished_chime() {
+    // SAFETY: Standard Win32 user32.dll non-blocking system notification sound (MB_ICONASTERISK).
+    unsafe {
+        let _ = MessageBeep(0x0000_0040);
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum WidgetsAction {
+    ConfigChanged(AppConfig),
+    TimerFinished(String),
+}
+
+enum WidgetBackdrop {
+    Win11(RoundedBlurBackdrop),
+    Win10(GlassBackdropWindow),
+    None,
+}
+
+struct LiveWidget {
+    id: u64,
+    hwnd: HWND,
+    surface: GfxSurface,
+    backdrop: WidgetBackdrop,
+    dpi: f32,
+    w_dip: f32,
+    h_dip: f32,
+    x_px: i32,
+    y_px: i32,
+    w_px: i32,
+    h_px: i32,
+    hovered: bool,
+    tracking_mouse: bool,
+    hovered_action: Option<WidgetHitAction>,
+    pressed_action: Option<WidgetHitAction>,
+    dragging: bool,
+    drag_start_cursor: POINT,
+    drag_start_win: POINT,
+    drag_moved: bool,
+    clock_state: ClockRuntimeState,
+    photo_files: Vec<PathBuf>,
+    photo_idx: usize,
+    photo_loaded_path: String,
+    photo_bitmap: Option<IconBitmap>,
+    photo_last_advance: Instant,
+}
+
+impl LiveWidget {
+    fn sync_backdrop(&mut self, radius_dip: f32, visible: bool) {
+        let rad_px = (radius_dip * self.dpi / 96.0).round();
+        match &mut self.backdrop {
+            WidgetBackdrop::Win11(rb) => {
+                if visible {
+                    rb.update_pill(0.0, 0.0, self.w_px as f32, self.h_px as f32, rad_px);
+                } else {
+                    rb.set_visible(false);
+                }
+            }
+            WidgetBackdrop::Win10(bd) => {
+                if visible {
+                    bd.sync_pair_rounded(
+                        self.hwnd,
+                        HWND_BOTTOM,
+                        self.x_px,
+                        self.y_px,
+                        self.w_px,
+                        self.h_px,
+                        rad_px as i32,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        true,
+                    );
+                } else {
+                    bd.hide();
+                }
+            }
+            WidgetBackdrop::None => {}
+        }
+    }
+
+    fn hide_window(&mut self) {
+        match &mut self.backdrop {
+            WidgetBackdrop::Win11(rb) => rb.set_visible(false),
+            WidgetBackdrop::Win10(bd) => bd.hide(),
+            WidgetBackdrop::None => {}
+        }
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+    }
+
+    fn show_window(&mut self, radius_dip: f32, blur_enabled: bool) {
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                HWND_BOTTOM,
+                self.x_px,
+                self.y_px,
+                self.w_px,
+                self.h_px,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+        }
+        self.sync_backdrop(radius_dip, blur_enabled);
+    }
+
+    fn load_photo_if_needed(&mut self, configured_path: &str) {
+        if configured_path.trim().is_empty() {
+            self.photo_files.clear();
+            self.photo_idx = 0;
+            self.photo_loaded_path.clear();
+            self.photo_bitmap = None;
+            return;
+        }
+        if self.photo_loaded_path == configured_path && self.photo_bitmap.is_some() {
+            return;
+        }
+        let (files, idx) = collect_sibling_images(configured_path);
+        self.photo_files = files;
+        self.photo_idx = idx;
+        self.photo_loaded_path = configured_path.to_string();
+        self.photo_last_advance = Instant::now();
+        self.decode_current_photo();
+    }
+
+    fn decode_current_photo(&mut self) {
+        let Some(path) = self.photo_files.get(self.photo_idx) else {
+            self.photo_bitmap = None;
+            return;
+        };
+        if let Some((w, h, bgra)) = decode_image_bounded(path, 512) {
+            self.photo_bitmap = self.surface.create_icon_bitmap(w, h, &bgra).ok();
+        } else {
+            self.photo_bitmap = None;
+        }
+    }
+
+    fn cycle_photo(&mut self, delta: isize) -> bool {
+        if self.photo_files.len() <= 1 {
+            return false;
+        }
+        let len = self.photo_files.len() as isize;
+        self.photo_idx = (self.photo_idx as isize + delta).rem_euclid(len) as usize;
+        self.photo_last_advance = Instant::now();
+        self.decode_current_photo();
+        true
+    }
+}
+
+type WeatherKey = (i32, i32, bool);
+
+fn weather_key(lat: f64, lon: f64, use_f: bool) -> WeatherKey {
+    (
+        (lat * 1000.0).round() as i32,
+        (lon * 1000.0).round() as i32,
+        use_f,
+    )
+}
+
+struct WidgetsHost {
+    coord_hwnd: HWND,
+    config: AppConfig,
+    tokens: DesignTokens,
+    lang: UiLang,
+    fullscreen_hidden: bool,
+    live: HashMap<isize, LiveWidget>,
+    now: LocalDateTime,
+    battery: BatteryDetails,
+    cached_media: Option<MediaTrackInfo>,
+    weather_map: HashMap<WeatherKey, WeatherSnapshot>,
+    last_weather_fetch: HashMap<WeatherKey, Instant>,
+    weather_fetching: bool,
+    fast_timer_active: bool,
+    clock_sec_timer_active: bool,
+    slow_timer_active: bool,
+    callback: Box<dyn FnMut(WidgetsAction)>,
+}
+
+enum DeferredModal {
+    None,
+    ContextMenu {
+        widget_id: u64,
+        screen_x: i32,
+        screen_y: i32,
+    },
+    WidgetSettings {
+        widget_id: u64,
+    },
+    NoteEditor {
+        widget_id: u64,
+    },
+    TimerCustomInput {
+        widget_id: u64,
+    },
+    PhotoPicker {
+        widget_id: u64,
+    },
+    OpenGallery,
+    OpenBatterySettings,
+    OpenNotificationCenter,
+}
+
+static PENDING_WEATHER_BATCH: Mutex<Vec<(WeatherKey, WeatherSnapshot)>> = Mutex::new(Vec::new());
+static PENDING_WIDGET_MEDIA: Mutex<Option<Option<MediaTrackInfo>>> = Mutex::new(None);
+static MEDIA_FETCH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static WIDGETS_ALIVE: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static WIDGETS_HOST: RefCell<Option<WidgetsHost>> = const { RefCell::new(None) };
+    static WIDGET_CLASS_REG: RefCell<bool> = const { RefCell::new(false) };
+    static COORD_CLASS_REG: RefCell<bool> = const { RefCell::new(false) };
+}
+
+fn resolve_lang(cfg: &AppConfig) -> UiLang {
+    detect_os_lang(&cfg.general.language)
+}
+
+fn resolve_widget_rect_px(inst: &WidgetInstance, hint_dpi: f32) -> (i32, i32, i32, i32, f32) {
+    let (w_dip, h_dip) = inst.size.dimensions_dip();
+    let approx_scale = (hint_dpi / 96.0).clamp(0.75, 4.0);
+    let probe = POINT {
+        x: ((inst.x_dip + w_dip * 0.5) * approx_scale).round() as i32,
+        y: ((inst.y_dip + h_dip * 0.5) * approx_scale).round() as i32,
+    };
+    let mon = monitor_from_point(probe);
+    let dpi = mon.dpi;
+    let w_px = (w_dip * dpi / 96.0).round().max(1.0) as i32;
+    let h_px = (h_dip * dpi / 96.0).round().max(1.0) as i32;
+    let raw_x = (inst.x_dip * dpi / 96.0).round() as i32;
+    let raw_y = (inst.y_dip * dpi / 96.0).round() as i32;
+    let x_px = raw_x.clamp(
+        mon.work_rect.left,
+        (mon.work_rect.right - w_px).max(mon.work_rect.left),
+    );
+    let y_px = raw_y.clamp(
+        mon.work_rect.top,
+        (mon.work_rect.bottom - h_px).max(mon.work_rect.top),
+    );
+    (x_px, y_px, w_px, h_px, dpi)
+}
+
+fn snap_dip(v: f32) -> f32 {
+    (v / 12.0).round() * 12.0
+}
+
+fn hit_test_live_widget(
+    inst: &WidgetInstance,
+    lw: &LiveWidget,
+    x: f32,
+    y: f32,
+    hovered: bool,
+) -> Option<WidgetHitAction> {
+    if inst.kind == WidgetKind::Clock
+        && inst.clock_mode != ClockWidgetMode::Timer
+        && (lw.clock_state.timer_running || lw.clock_state.timer_finished)
+    {
+        if let Some(br) = clock_bg_timer_badge_rect(inst, lw.w_dip, lw.h_dip) {
+            if rect_contains(br, x, y) {
+                return Some(WidgetHitAction::ClockMode(ClockWidgetMode::Timer));
+            }
+        }
+    }
+    hit_test_widget_ex(inst, lw.w_dip, lw.h_dip, x, y, hovered)
+}
+
+impl WidgetsHost {
+    fn is_visible(&self) -> bool {
+        self.config.widgets.enabled
+            && !(self.fullscreen_hidden && self.config.widgets.hide_in_fullscreen)
+    }
+
+    fn emit_config_changed(&mut self) {
+        let _ = self.config.save();
+        let cfg = self.config.clone();
+        (self.callback)(WidgetsAction::ConfigChanged(cfg));
+    }
+
+    fn find_hwnd_by_id(&self, id: u64) -> Option<isize> {
+        self.live
+            .iter()
+            .find(|(_, lw)| lw.id == id)
+            .map(|(k, _)| *k)
+    }
+
+    fn widget_instance(&self, id: u64) -> Option<&WidgetInstance> {
+        self.config.widgets.items.iter().find(|w| w.id == id)
+    }
+
+    fn widget_instance_mut(&mut self, id: u64) -> Option<&mut WidgetInstance> {
+        self.config.widgets.items.iter_mut().find(|w| w.id == id)
+    }
+
+    fn sync_timers(&mut self) {
+        let has_visible_widgets = self.is_visible() && !self.live.is_empty();
+        // Background timer & stopwatch MUST keep ticking even when switched to Clock tab
+        // or while desktop widgets are temporarily hidden (e.g. fullscreen app/game).
+        let needs_fast = self
+            .live
+            .values()
+            .any(|lw| lw.clock_state.has_background_activity());
+        let needs_clock_sec = has_visible_widgets
+            && self.live.values().any(|lw| {
+                self.config
+                    .widgets
+                    .items
+                    .iter()
+                    .find(|w| w.id == lw.id)
+                    .map(|inst| {
+                        inst.kind == WidgetKind::Clock
+                            && inst.clock_mode == ClockWidgetMode::Clock
+                            && inst.clock_show_seconds
+                    })
+                    .unwrap_or(false)
+            });
+        let needs_slow = has_visible_widgets;
+
+        unsafe {
+            if needs_fast && !self.fast_timer_active {
+                let _ = SetTimer(self.coord_hwnd, TIMER_FAST_TICK_ID, 200, None);
+                self.fast_timer_active = true;
+            } else if !needs_fast && self.fast_timer_active {
+                let _ = KillTimer(self.coord_hwnd, TIMER_FAST_TICK_ID);
+                self.fast_timer_active = false;
+            }
+
+            if needs_clock_sec && !self.clock_sec_timer_active {
+                let _ = SetTimer(self.coord_hwnd, TIMER_CLOCK_SEC_ID, 1_000, None);
+                self.clock_sec_timer_active = true;
+            } else if !needs_clock_sec && self.clock_sec_timer_active {
+                let _ = KillTimer(self.coord_hwnd, TIMER_CLOCK_SEC_ID);
+                self.clock_sec_timer_active = false;
+            }
+
+            if needs_slow && !self.slow_timer_active {
+                let _ = SetTimer(self.coord_hwnd, TIMER_SLOW_TICK_ID, 15_000, None);
+                self.slow_timer_active = true;
+            } else if !needs_slow && self.slow_timer_active {
+                let _ = KillTimer(self.coord_hwnd, TIMER_SLOW_TICK_ID);
+                self.slow_timer_active = false;
+            }
+        }
+    }
+
+    fn resolve_widget_weather_target<'a>(
+        &'a self,
+        inst: &'a WidgetInstance,
+    ) -> (Option<(f64, f64)>, &'a str, bool) {
+        let wcfg = &self.config.topbar.weather;
+        let use_f = inst.use_fahrenheit.unwrap_or(wcfg.use_fahrenheit);
+        if let (Some(lat), Some(lon)) = (inst.weather_lat_override, inst.weather_lon_override) {
+            if lat.is_finite() && lon.is_finite() {
+                let name = if inst.city_override.trim().is_empty() {
+                    wcfg.city_name.as_str()
+                } else {
+                    inst.city_override.as_str()
+                };
+                return (Some((lat, lon)), name, use_f);
+            }
+        }
+        if !inst.city_override.trim().is_empty() {
+            if let Some(saved) = wcfg
+                .saved_cities
+                .iter()
+                .find(|c| c.name.eq_ignore_ascii_case(inst.city_override.trim()))
+            {
+                if saved.latitude.is_finite() && saved.longitude.is_finite() {
+                    return (
+                        Some((saved.latitude, saved.longitude)),
+                        saved.name.as_str(),
+                        use_f,
+                    );
+                }
+            }
+        }
+        let coords = if !wcfg.city_name.trim().is_empty()
+            && wcfg.latitude.is_finite()
+            && wcfg.longitude.is_finite()
+        {
+            Some((wcfg.latitude, wcfg.longitude))
+        } else {
+            None
+        };
+        let name = if inst.city_override.trim().is_empty() {
+            wcfg.city_name.as_str()
+        } else {
+            inst.city_override.as_str()
+        };
+        (coords, name, use_f)
+    }
+
+    fn trigger_weather_fetch(&mut self, force: bool) {
+        let has_weather_consumer = self
+            .config
+            .widgets
+            .items
+            .iter()
+            .any(|w| matches!(w.kind, WidgetKind::Weather | WidgetKind::Notifications));
+        if !has_weather_consumer {
+            return;
+        }
+
+        let wcfg = &self.config.topbar.weather;
+        let mut targets: Vec<(f64, f64, bool)> = Vec::new();
+        let mut push_target = |lat: f64, lon: f64, use_f: bool| {
+            if !lat.is_finite() || !lon.is_finite() {
+                return;
+            }
+            let k = weather_key(lat, lon, use_f);
+            if !targets.iter().any(|&(a, b, f)| weather_key(a, b, f) == k) {
+                targets.push((lat, lon, use_f));
+            }
+        };
+
+        // TopBar primary city (used by Notifications & widgets following TopBar)
+        if !wcfg.city_name.trim().is_empty()
+            && wcfg.latitude.is_finite()
+            && wcfg.longitude.is_finite()
+        {
+            push_target(wcfg.latitude, wcfg.longitude, wcfg.use_fahrenheit);
+        }
+
+        for inst in &self.config.widgets.items {
+            if inst.kind == WidgetKind::Weather {
+                let use_f = inst.use_fahrenheit.unwrap_or(wcfg.use_fahrenheit);
+                if inst.weather_multi_city {
+                    for city in &wcfg.saved_cities {
+                        push_target(city.latitude, city.longitude, use_f);
+                    }
+                } else if let (Some((lat, lon)), _, f) = self.resolve_widget_weather_target(inst) {
+                    push_target(lat, lon, f);
+                }
+            }
+        }
+
+        if targets.is_empty() {
+            return;
+        }
+
+        // Hydrate immediately from the shared in-process weather cache when not forcing refresh
+        let mut hydrated_any = false;
+        let mut to_fetch: Vec<(f64, f64, bool)> = Vec::new();
+        let now = Instant::now();
+        for (lat, lon, use_f) in targets {
+            let k = weather_key(lat, lon, use_f);
+            if !force {
+                if let Some(cached) = get_cached_weather(lat, lon, use_f) {
+                    if !self.weather_map.contains_key(&k) {
+                        hydrated_any = true;
+                    }
+                    self.weather_map.insert(k, cached);
+                    continue;
+                }
+                if let Some(last) = self.last_weather_fetch.get(&k) {
+                    if last.elapsed() < Duration::from_secs(20 * 60)
+                        && self.weather_map.contains_key(&k)
+                    {
+                        continue;
+                    }
+                }
+            }
+            to_fetch.push((lat, lon, use_f));
+        }
+
+        if hydrated_any {
+            self.render_all();
+        }
+
+        if to_fetch.is_empty() || self.weather_fetching {
+            return;
+        }
+
+        self.weather_fetching = true;
+        for &(lat, lon, use_f) in &to_fetch {
+            self.last_weather_fetch
+                .insert(weather_key(lat, lon, use_f), now);
+        }
+        let coord_raw = self.coord_hwnd.0 as isize;
+        std::thread::spawn(move || {
+            struct WeatherDoneGuard(isize);
+            impl Drop for WeatherDoneGuard {
+                fn drop(&mut self) {
+                    if WIDGETS_ALIVE.load(Ordering::SeqCst) {
+                        unsafe {
+                            let hwnd = HWND(self.0 as *mut _);
+                            if IsWindow(hwnd).as_bool() {
+                                let _ = PostMessageW(
+                                    hwnd,
+                                    WM_APP_WIDGET_WEATHER_READY,
+                                    WPARAM(0),
+                                    LPARAM(0),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            let _done_guard = WeatherDoneGuard(coord_raw);
+            let mut results = Vec::with_capacity(to_fetch.len());
+            for (lat, lon, use_f) in to_fetch {
+                if !WIDGETS_ALIVE.load(Ordering::SeqCst) {
+                    return;
+                }
+                let snap = if !force {
+                    get_cached_weather(lat, lon, use_f).or_else(|| {
+                        fetch_weather_forecast(lat, lon, use_f).ok().inspect(|s| {
+                            store_cached_weather(lat, lon, s.clone());
+                        })
+                    })
+                } else {
+                    fetch_weather_forecast(lat, lon, use_f).ok().inspect(|s| {
+                        store_cached_weather(lat, lon, s.clone());
+                    })
+                };
+                if let Some(s) = snap {
+                    results.push((weather_key(lat, lon, use_f), s));
+                }
+            }
+            if !WIDGETS_ALIVE.load(Ordering::SeqCst) {
+                return;
+            }
+            if !results.is_empty() {
+                if let Ok(mut g) = PENDING_WEATHER_BATCH.lock() {
+                    g.extend(results);
+                }
+            }
+        });
+    }
+
+    fn reconcile_windows(&mut self) {
+        if !self.config.widgets.enabled {
+            if !self.live.is_empty() {
+                self.destroy_all_windows();
+                glass_gfx::trim_gpu_memory();
+            } else {
+                self.sync_timers();
+            }
+            return;
+        }
+        let visible = self.is_visible();
+        let blur_enabled = self.tokens.effects.blur_enabled;
+        let wanted_ids: Vec<u64> = self.config.widgets.items.iter().map(|w| w.id).collect();
+
+        // Remove deleted widgets cleanly (drop GfxSurface/Backdrop BEFORE DestroyWindow!)
+        let to_remove: Vec<isize> = self
+            .live
+            .iter()
+            .filter(|(_, lw)| !wanted_ids.contains(&lw.id))
+            .map(|(k, _)| *k)
+            .collect();
+        for raw in to_remove {
+            if let Some(lw) = self.live.remove(&raw) {
+                let hwnd = lw.hwnd;
+                drop(lw);
+                unsafe {
+                    if IsWindow(hwnd).as_bool() {
+                        let _ = DestroyWindow(hwnd);
+                    }
+                }
+            }
+        }
+
+        // Create missing widgets & update existing geometry/photos
+        let items_clone = self.config.widgets.items.clone();
+        for inst in &items_clone {
+            let (w_dip, h_dip) = inst.size.dimensions_dip();
+            if let Some(raw) = self.find_hwnd_by_id(inst.id) {
+                if let Some(lw) = self.live.get_mut(&raw) {
+                    let (x_px, y_px, w_px, h_px, dpi) = resolve_widget_rect_px(inst, lw.dpi);
+
+                    let size_changed =
+                        lw.w_px != w_px || lw.h_px != h_px || (lw.dpi - dpi).abs() > 0.5;
+                    let pos_changed = lw.x_px != x_px || lw.y_px != y_px;
+                    lw.dpi = dpi;
+                    lw.w_dip = w_dip;
+                    lw.h_dip = h_dip;
+                    lw.x_px = x_px;
+                    lw.y_px = y_px;
+                    lw.w_px = w_px;
+                    lw.h_px = h_px;
+                    if size_changed {
+                        let _ = lw.surface.resize(w_px as u32, h_px as u32, dpi);
+                    }
+                    if let WidgetBackdrop::Win10(ref bd) = lw.backdrop {
+                        bd.set_dark_mode(self.tokens.dark);
+                    }
+                    if inst.kind == WidgetKind::Photos {
+                        lw.load_photo_if_needed(&inst.photo_path);
+                    }
+                    if visible {
+                        let already_visible = unsafe { IsWindowVisible(lw.hwnd).as_bool() };
+                        if size_changed || pos_changed || !already_visible {
+                            lw.show_window(inst.size.corner_radius_dip(), blur_enabled);
+                        } else {
+                            lw.sync_backdrop(inst.size.corner_radius_dip(), blur_enabled);
+                        }
+                    } else {
+                        lw.hide_window();
+                    }
+                }
+            } else if let Some(mut lw) = self.create_widget_window(inst) {
+                if inst.kind == WidgetKind::Photos {
+                    lw.load_photo_if_needed(&inst.photo_path);
+                }
+                let raw = lw.hwnd.0 as isize;
+                if visible {
+                    lw.show_window(inst.size.corner_radius_dip(), blur_enabled);
+                } else {
+                    lw.hide_window();
+                }
+                self.live.insert(raw, lw);
+            }
+        }
+
+        if visible {
+            self.render_all();
+            self.trigger_weather_fetch(false);
+            self.trigger_media_fetch();
+        }
+        self.sync_timers();
+        if self.live.is_empty() {
+            clear_widget_font_cache();
+            glass_gfx::trim_gpu_memory();
+        }
+    }
+
+    fn trigger_media_fetch(&self) {
+        let needs_media = self
+            .config
+            .widgets
+            .items
+            .iter()
+            .any(|w| w.kind == WidgetKind::Notifications && w.notif_show_media);
+        if !needs_media || MEDIA_FETCH_IN_FLIGHT.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let hwnd_raw = self.coord_hwnd.0 as isize;
+        std::thread::spawn(move || {
+            struct MediaInFlightGuard;
+            impl Drop for MediaInFlightGuard {
+                fn drop(&mut self) {
+                    MEDIA_FETCH_IN_FLIGHT.store(false, Ordering::Release);
+                }
+            }
+            let _guard = MediaInFlightGuard;
+            let track = query_primary_media_with_artwork().map(|m| m.info);
+            if WIDGETS_ALIVE.load(Ordering::Acquire) {
+                if let Ok(mut g) = PENDING_WIDGET_MEDIA.lock() {
+                    *g = Some(track);
+                }
+                unsafe {
+                    let h = HWND(hwnd_raw as *mut _);
+                    if IsWindow(h).as_bool() {
+                        let _ = PostMessageW(h, WM_APP_WIDGETS_MEDIA, WPARAM(0), LPARAM(0));
+                    }
+                }
+            }
+        });
+    }
+
+    fn create_widget_window(&self, inst: &WidgetInstance) -> Option<LiveWidget> {
+        unsafe {
+            let hinst = GetModuleHandleW(None).ok()?;
+            WIDGET_CLASS_REG.with(|reg| {
+                if !*reg.borrow() {
+                    let wc = WNDCLASSEXW {
+                        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                        lpfnWndProc: Some(widget_wnd_proc),
+                        hInstance: hinst.into(),
+                        hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                        lpszClassName: w!("GlassShellDesktopWidget"),
+                        ..Default::default()
+                    };
+                    RegisterClassExW(&wc);
+                    *reg.borrow_mut() = true;
+                }
+            });
+
+            let primary_dpi = monitor_from_point(POINT { x: 0, y: 0 }).dpi;
+            let (w_dip, h_dip) = inst.size.dimensions_dip();
+            let (x_px, y_px, w_px, h_px, dpi) = resolve_widget_rect_px(inst, primary_dpi);
+
+            let hwnd = CreateWindowExW(
+                WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                w!("GlassShellDesktopWidget"),
+                w!("GlassShell Widget"),
+                WS_POPUP,
+                x_px,
+                y_px,
+                w_px,
+                h_px,
+                HWND::default(),
+                HMENU::default(),
+                hinst,
+                None,
+            )
+            .ok()?;
+
+            let backdrop = if self.tokens.effects.blur_enabled {
+                if is_windows_11_or_newer() {
+                    match RoundedBlurBackdrop::new(hwnd, 24.0) {
+                        Ok(rb) => WidgetBackdrop::Win11(rb),
+                        Err(_) => GlassBackdropWindow::new_with_blur(self.tokens.dark, true)
+                            .map(WidgetBackdrop::Win10)
+                            .unwrap_or(WidgetBackdrop::None),
+                    }
+                } else {
+                    GlassBackdropWindow::new_with_blur(self.tokens.dark, true)
+                        .map(WidgetBackdrop::Win10)
+                        .unwrap_or(WidgetBackdrop::None)
+                }
+            } else {
+                WidgetBackdrop::None
+            };
+
+            let Ok(surface) = GfxSurface::new(hwnd, w_px as u32, h_px as u32, dpi) else {
+                drop(backdrop);
+                let _ = DestroyWindow(hwnd);
+                return None;
+            };
+            let _ = SetWindowTextW(hwnd, w!("GlassShell Desktop Widget"));
+
+            Some(LiveWidget {
+                id: inst.id,
+                hwnd,
+                surface,
+                backdrop,
+                dpi,
+                w_dip,
+                h_dip,
+                x_px,
+                y_px,
+                w_px,
+                h_px,
+                hovered: false,
+                tracking_mouse: false,
+                hovered_action: None,
+                pressed_action: None,
+                dragging: false,
+                drag_start_cursor: POINT::default(),
+                drag_start_win: POINT::default(),
+                drag_moved: false,
+                clock_state: ClockRuntimeState::new(inst.timer_preset_secs),
+                photo_files: Vec::new(),
+                photo_idx: 0,
+                photo_loaded_path: String::new(),
+                photo_bitmap: None,
+                photo_last_advance: Instant::now(),
+            })
+        }
+    }
+
+    fn render_widget_by_hwnd(&self, hwnd_raw: isize) {
+        if !self.is_visible() {
+            return;
+        }
+        let Some(lw) = self.live.get(&hwnd_raw) else {
+            return;
+        };
+        let Some(inst) = self.widget_instance(lw.id) else {
+            return;
+        };
+
+        let (coords_opt, city_name, use_f) = self.resolve_widget_weather_target(inst);
+        let single_weather = coords_opt.and_then(|(lat, lon)| {
+            let k = weather_key(lat, lon, use_f);
+            self.weather_map
+                .get(&k)
+                .cloned()
+                .or_else(|| get_cached_weather(lat, lon, use_f))
+        });
+
+        let mut multi_city_weather: Vec<(String, Option<WeatherSnapshot>)> = Vec::new();
+        if inst.kind == WidgetKind::Weather && inst.weather_multi_city {
+            let wcfg = &self.config.topbar.weather;
+            if wcfg.saved_cities.is_empty() && !wcfg.city_name.trim().is_empty() {
+                let k = weather_key(wcfg.latitude, wcfg.longitude, use_f);
+                let snap = self
+                    .weather_map
+                    .get(&k)
+                    .cloned()
+                    .or_else(|| get_cached_weather(wcfg.latitude, wcfg.longitude, use_f));
+                multi_city_weather.push((wcfg.city_name.clone(), snap));
+            } else {
+                for city in &wcfg.saved_cities {
+                    let k = weather_key(city.latitude, city.longitude, use_f);
+                    let snap = self
+                        .weather_map
+                        .get(&k)
+                        .cloned()
+                        .or_else(|| get_cached_weather(city.latitude, city.longitude, use_f));
+                    multi_city_weather.push((city.name.clone(), snap));
+                }
+            }
+        }
+
+        let rc = WidgetRenderContext {
+            instance: inst,
+            width: lw.w_dip,
+            height: lw.h_dip,
+            opacity: self.config.widgets.opacity,
+            hovered: lw.hovered,
+            hovered_action: lw.hovered_action,
+            dragging: lw.dragging,
+            locked: self.config.widgets.locked,
+            lang: self.lang,
+            tokens: &self.tokens,
+            now: &self.now,
+            clock_24h: self.config.topbar.clock_24h,
+            clock_state: &lw.clock_state,
+            battery: &self.battery,
+            media: self.cached_media.as_ref(),
+            weather: single_weather.as_ref(),
+            weather_city: city_name,
+            multi_city_weather: &multi_city_weather,
+            photo_bitmap: lw.photo_bitmap.as_ref(),
+            photo_count: lw.photo_files.len(),
+        };
+        render_widget(&lw.surface, &rc);
+    }
+
+    fn render_all(&self) {
+        let keys: Vec<isize> = self.live.keys().copied().collect();
+        for k in keys {
+            self.render_widget_by_hwnd(k);
+        }
+    }
+
+    fn handle_widget_action(&mut self, hwnd_raw: isize, act: WidgetHitAction) -> DeferredModal {
+        let Some(widget_id) = self.live.get(&hwnd_raw).map(|lw| lw.id) else {
+            return DeferredModal::None;
+        };
+        match act {
+            WidgetHitAction::ClockMode(mode) => {
+                if let Some(inst) = self.widget_instance_mut(widget_id) {
+                    inst.clock_mode = mode;
+                }
+                self.emit_config_changed();
+                self.sync_timers();
+                self.render_widget_by_hwnd(hwnd_raw);
+                DeferredModal::None
+            }
+            WidgetHitAction::TimerToggle => {
+                if let Some(lw) = self.live.get_mut(&hwnd_raw) {
+                    lw.clock_state.toggle_timer();
+                }
+                self.sync_timers();
+                self.render_widget_by_hwnd(hwnd_raw);
+                DeferredModal::None
+            }
+            WidgetHitAction::TimerReset => {
+                if let Some(lw) = self.live.get_mut(&hwnd_raw) {
+                    lw.clock_state.reset_timer();
+                }
+                self.sync_timers();
+                self.render_widget_by_hwnd(hwnd_raw);
+                DeferredModal::None
+            }
+            WidgetHitAction::TimerPreset(secs) => {
+                if let Some(inst) = self.widget_instance_mut(widget_id) {
+                    inst.timer_preset_secs = secs;
+                }
+                if let Some(lw) = self.live.get_mut(&hwnd_raw) {
+                    lw.clock_state.set_timer_preset(secs);
+                }
+                self.emit_config_changed();
+                self.sync_timers();
+                self.render_widget_by_hwnd(hwnd_raw);
+                DeferredModal::None
+            }
+            WidgetHitAction::TimerEditCustom => DeferredModal::TimerCustomInput { widget_id },
+            WidgetHitAction::StopwatchToggle => {
+                if let Some(lw) = self.live.get_mut(&hwnd_raw) {
+                    lw.clock_state.toggle_stopwatch();
+                }
+                self.sync_timers();
+                self.render_widget_by_hwnd(hwnd_raw);
+                DeferredModal::None
+            }
+            WidgetHitAction::StopwatchLap => {
+                if let Some(lw) = self.live.get_mut(&hwnd_raw) {
+                    lw.clock_state.lap_stopwatch();
+                }
+                self.render_widget_by_hwnd(hwnd_raw);
+                DeferredModal::None
+            }
+            WidgetHitAction::StopwatchReset => {
+                if let Some(lw) = self.live.get_mut(&hwnd_raw) {
+                    lw.clock_state.reset_stopwatch();
+                }
+                self.sync_timers();
+                self.render_widget_by_hwnd(hwnd_raw);
+                DeferredModal::None
+            }
+            WidgetHitAction::OpenSettings => DeferredModal::WidgetSettings { widget_id },
+            WidgetHitAction::NotesEdit => DeferredModal::NoteEditor { widget_id },
+            WidgetHitAction::PhotoPick => DeferredModal::PhotoPicker { widget_id },
+            WidgetHitAction::PhotoPrev => {
+                if let Some(lw) = self.live.get_mut(&hwnd_raw) {
+                    if lw.cycle_photo(-1) {
+                        self.render_widget_by_hwnd(hwnd_raw);
+                    }
+                }
+                DeferredModal::None
+            }
+            WidgetHitAction::PhotoNext => {
+                if let Some(lw) = self.live.get_mut(&hwnd_raw) {
+                    if lw.cycle_photo(1) {
+                        self.render_widget_by_hwnd(hwnd_raw);
+                    }
+                }
+                DeferredModal::None
+            }
+            WidgetHitAction::WeatherRefresh => {
+                self.trigger_weather_fetch(true);
+                DeferredModal::None
+            }
+            WidgetHitAction::BatteryOpenSettings => DeferredModal::OpenBatterySettings,
+            WidgetHitAction::NotificationsOpenCenter => DeferredModal::OpenNotificationCenter,
+        }
+    }
+
+    fn destroy_all_windows(&mut self) {
+        unsafe {
+            if self.fast_timer_active {
+                let _ = KillTimer(self.coord_hwnd, TIMER_FAST_TICK_ID);
+                self.fast_timer_active = false;
+            }
+            if self.clock_sec_timer_active {
+                let _ = KillTimer(self.coord_hwnd, TIMER_CLOCK_SEC_ID);
+                self.clock_sec_timer_active = false;
+            }
+            if self.slow_timer_active {
+                let _ = KillTimer(self.coord_hwnd, TIMER_SLOW_TICK_ID);
+                self.slow_timer_active = false;
+            }
+        }
+        let entries: Vec<(isize, LiveWidget)> = self.live.drain().collect();
+        for (_, lw) in entries {
+            let hwnd = lw.hwnd;
+            drop(lw);
+            unsafe {
+                if IsWindow(hwnd).as_bool() {
+                    let _ = DestroyWindow(hwnd);
+                }
+            }
+        }
+        clear_widget_font_cache();
+    }
+}
+
+impl Drop for WidgetsHost {
+    fn drop(&mut self) {
+        self.destroy_all_windows();
+    }
+}
+
+fn execute_deferred_modal(modal: DeferredModal) {
+    match modal {
+        DeferredModal::None => {}
+        DeferredModal::OpenBatterySettings => {
+            open_battery_settings();
+        }
+        DeferredModal::OpenNotificationCenter => {
+            open_windows_notification_center();
+        }
+        DeferredModal::OpenGallery => {
+            open_widget_gallery_modal();
+        }
+        DeferredModal::NoteEditor { widget_id } => {
+            let snapshot = WIDGETS_HOST.with(|c| {
+                c.try_borrow().ok().and_then(|g| {
+                    let host = g.as_ref()?;
+                    let inst = host.widget_instance(widget_id)?;
+                    Some((
+                        inst.note_title.clone(),
+                        inst.note_text.clone(),
+                        host.lang,
+                        host.config.theme.clone(),
+                    ))
+                })
+            });
+            if let Some((title, body, lang, theme)) = snapshot {
+                if let Some((new_title, new_body)) = show_note_editor(&title, &body, lang, &theme) {
+                    WIDGETS_HOST.with(|c| {
+                        if let Ok(mut g) = c.try_borrow_mut() {
+                            if let Some(host) = g.as_mut() {
+                                if let Some(inst) = host.widget_instance_mut(widget_id) {
+                                    inst.note_title = new_title;
+                                    inst.note_text = new_body;
+                                }
+                                host.emit_config_changed();
+                                if let Some(raw) = host.find_hwnd_by_id(widget_id) {
+                                    host.render_widget_by_hwnd(raw);
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        DeferredModal::TimerCustomInput { widget_id } => {
+            let snapshot = WIDGETS_HOST.with(|c| {
+                c.try_borrow().ok().and_then(|g| {
+                    let host = g.as_ref()?;
+                    let inst = host.widget_instance(widget_id)?;
+                    let cur_secs = host
+                        .find_hwnd_by_id(widget_id)
+                        .and_then(|raw| {
+                            host.live
+                                .get(&raw)
+                                .map(|lw| lw.clock_state.timer_total_secs)
+                        })
+                        .unwrap_or(inst.timer_preset_secs);
+                    Some((cur_secs, host.lang, host.config.theme.clone()))
+                })
+            });
+            if let Some((cur_secs, lang, theme)) = snapshot {
+                if let Some(out) = show_custom_timer_dialog(cur_secs, lang, &theme) {
+                    WIDGETS_HOST.with(|c| {
+                        if let Ok(mut g) = c.try_borrow_mut() {
+                            if let Some(host) = g.as_mut() {
+                                if let Some(inst) = host.widget_instance_mut(widget_id) {
+                                    inst.timer_preset_secs = out.secs;
+                                    inst.clock_mode = ClockWidgetMode::Timer;
+                                }
+                                if let Some(raw) = host.find_hwnd_by_id(widget_id) {
+                                    if let Some(lw) = host.live.get_mut(&raw) {
+                                        lw.clock_state.set_timer_custom(out.secs, out.auto_start);
+                                    }
+                                    host.sync_timers();
+                                    host.render_widget_by_hwnd(raw);
+                                }
+                                host.emit_config_changed();
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        DeferredModal::WidgetSettings { widget_id } => {
+            let snapshot = WIDGETS_HOST.with(|c| {
+                c.try_borrow().ok().and_then(|g| {
+                    let host = g.as_ref()?;
+                    let inst = host.widget_instance(widget_id)?.clone();
+                    Some((
+                        inst,
+                        host.config.topbar.weather.clone(),
+                        host.lang,
+                        host.config.theme.clone(),
+                    ))
+                })
+            });
+            let Some((inst, weather_cfg, lang, theme)) = snapshot else {
+                return;
+            };
+            let mut on_live = |live_inst: &WidgetInstance| {
+                WIDGETS_HOST.with(|c| {
+                    if let Ok(mut g) = c.try_borrow_mut() {
+                        if let Some(host) = g.as_mut() {
+                            let old_preset = host
+                                .widget_instance(widget_id)
+                                .map(|w| w.timer_preset_secs)
+                                .unwrap_or(live_inst.timer_preset_secs);
+                            let size_changed = host
+                                .widget_instance(widget_id)
+                                .map(|w| w.size != live_inst.size)
+                                .unwrap_or(false);
+                            if let Some(slot) = host.widget_instance_mut(widget_id) {
+                                *slot = live_inst.clone();
+                            }
+                            if old_preset != live_inst.timer_preset_secs {
+                                if let Some(raw) = host.find_hwnd_by_id(widget_id) {
+                                    if let Some(lw) = host.live.get_mut(&raw) {
+                                        lw.clock_state
+                                            .set_timer_preset(live_inst.timer_preset_secs);
+                                    }
+                                }
+                            }
+                            if size_changed {
+                                host.reconcile_windows();
+                            } else if let Some(raw) = host.find_hwnd_by_id(widget_id) {
+                                host.sync_timers();
+                                host.render_widget_by_hwnd(raw);
+                            }
+                        }
+                    }
+                });
+            };
+            let Some(outcome) = show_widget_settings_modal_live(
+                &inst,
+                &weather_cfg,
+                lang,
+                &theme,
+                Some(&mut on_live),
+            ) else {
+                return;
+            };
+            let next_modal = WIDGETS_HOST.with(|c| {
+                let Ok(mut g) = c.try_borrow_mut() else {
+                    return DeferredModal::None;
+                };
+                let Some(host) = g.as_mut() else {
+                    return DeferredModal::None;
+                };
+                let mut config_dirty = false;
+                if let Some(added_city) = outcome.added_city {
+                    let select_primary = host.config.topbar.weather.city_name.trim().is_empty();
+                    host.config
+                        .topbar
+                        .weather
+                        .add_or_select_city(added_city, select_primary);
+                    config_dirty = true;
+                }
+                if outcome.follow_up == WidgetSettingsFollowUp::RemoveWidget {
+                    host.config.widgets.remove_widget(widget_id);
+                    host.reconcile_windows();
+                    host.emit_config_changed();
+                    return DeferredModal::None;
+                }
+                if outcome.changed {
+                    let new_preset = outcome.instance.timer_preset_secs;
+                    let is_weather = outcome.instance.kind == WidgetKind::Weather;
+                    let old_preset = host
+                        .widget_instance(widget_id)
+                        .map(|w| w.timer_preset_secs)
+                        .unwrap_or(new_preset);
+                    if let Some(slot) = host.widget_instance_mut(widget_id) {
+                        *slot = outcome.instance;
+                    }
+                    if old_preset != new_preset {
+                        if let Some(raw) = host.find_hwnd_by_id(widget_id) {
+                            if let Some(lw) = host.live.get_mut(&raw) {
+                                lw.clock_state.set_timer_preset(new_preset);
+                            }
+                        }
+                    }
+                    host.config.widgets.validate_and_clamp();
+                    host.reconcile_windows();
+                    if is_weather {
+                        host.trigger_weather_fetch(false);
+                    }
+                    config_dirty = true;
+                }
+                if config_dirty {
+                    host.emit_config_changed();
+                }
+                match outcome.follow_up {
+                    WidgetSettingsFollowUp::EditNote => DeferredModal::NoteEditor { widget_id },
+                    WidgetSettingsFollowUp::PickPhoto => DeferredModal::PhotoPicker { widget_id },
+                    WidgetSettingsFollowUp::None | WidgetSettingsFollowUp::RemoveWidget => {
+                        DeferredModal::None
+                    }
+                }
+            });
+            execute_deferred_modal(next_modal);
+        }
+        DeferredModal::PhotoPicker { widget_id } => {
+            // Pass HWND::default() instead of the HWND_BOTTOM desktop widget so the native
+            // Windows file dialog always opens cleanly in the foreground.
+            if let Some(path) = pick_image_path(HWND::default()) {
+                let path_str = path.to_string_lossy().to_string();
+                WIDGETS_HOST.with(|c| {
+                    if let Ok(mut g) = c.try_borrow_mut() {
+                        if let Some(host) = g.as_mut() {
+                            if let Some(inst) = host.widget_instance_mut(widget_id) {
+                                inst.photo_path = path_str.clone();
+                            }
+                            if let Some(raw) = host.find_hwnd_by_id(widget_id) {
+                                if let Some(lw) = host.live.get_mut(&raw) {
+                                    lw.load_photo_if_needed(&path_str);
+                                }
+                                host.render_widget_by_hwnd(raw);
+                            }
+                            host.emit_config_changed();
+                        }
+                    }
+                });
+            }
+        }
+        DeferredModal::ContextMenu {
+            widget_id,
+            screen_x,
+            screen_y,
+        } => {
+            let menu_info = WIDGETS_HOST.with(|c| {
+                c.try_borrow().ok().and_then(|g| {
+                    let host = g.as_ref()?;
+                    let inst = host.widget_instance(widget_id)?.clone();
+                    Some((
+                        inst,
+                        host.config.widgets.locked,
+                        host.lang,
+                        host.config.theme.clone(),
+                    ))
+                })
+            });
+            let Some((inst, locked, lang, theme)) = menu_info else {
+                return;
+            };
+            let mut entries = Vec::new();
+            entries.push(PopoverEntry::Item {
+                id: CMD_WIDGET_SETTINGS,
+                label: lang.t("widgets.settings_title").to_string(),
+                danger: false,
+            });
+            entries.push(PopoverEntry::Separator);
+            for (i, &sz) in WidgetSize::ALL.iter().enumerate() {
+                let mark = if inst.size == sz { "✓ " } else { "   " };
+                entries.push(PopoverEntry::Item {
+                    id: CMD_SIZE_BASE + i,
+                    label: format!("{mark}{}", widget_size_label(sz, lang)),
+                    danger: false,
+                });
+            }
+            entries.push(PopoverEntry::Separator);
+            match inst.kind {
+                WidgetKind::Clock => {
+                    for (id, mode, key) in [
+                        (
+                            CMD_CLOCK_CLOCK,
+                            ClockWidgetMode::Clock,
+                            "widgets.clock_tab_clock",
+                        ),
+                        (
+                            CMD_CLOCK_TIMER,
+                            ClockWidgetMode::Timer,
+                            "widgets.clock_tab_timer",
+                        ),
+                        (
+                            CMD_CLOCK_SW,
+                            ClockWidgetMode::Stopwatch,
+                            "widgets.clock_stopwatch",
+                        ),
+                    ] {
+                        let mark = if inst.clock_mode == mode {
+                            "✓ "
+                        } else {
+                            "   "
+                        };
+                        entries.push(PopoverEntry::Item {
+                            id,
+                            label: format!("{mark}{}", lang.t(key)),
+                            danger: false,
+                        });
+                    }
+                    entries.push(PopoverEntry::Separator);
+                }
+                WidgetKind::Notes => {
+                    entries.push(PopoverEntry::Item {
+                        id: CMD_NOTE_EDIT,
+                        label: lang.t("widgets.notes_edit_title").to_string(),
+                        danger: false,
+                    });
+                    entries.push(PopoverEntry::Separator);
+                }
+                WidgetKind::Photos => {
+                    entries.push(PopoverEntry::Item {
+                        id: CMD_PHOTO_PICK,
+                        label: lang.t("widgets.photos_pick").to_string(),
+                        danger: false,
+                    });
+                    entries.push(PopoverEntry::Item {
+                        id: CMD_PHOTO_NEXT,
+                        label: lang.t("widgets.photos_next").to_string(),
+                        danger: false,
+                    });
+                    entries.push(PopoverEntry::Separator);
+                }
+                WidgetKind::Weather => {
+                    entries.push(PopoverEntry::Item {
+                        id: CMD_WEATHER_REFRESH,
+                        label: lang.t("common.refresh").to_string(),
+                        danger: false,
+                    });
+                    entries.push(PopoverEntry::Separator);
+                }
+                WidgetKind::Battery => {
+                    entries.push(PopoverEntry::Item {
+                        id: CMD_BAT_SETTINGS,
+                        label: lang.t("bat.open_win_settings").to_string(),
+                        danger: false,
+                    });
+                    entries.push(PopoverEntry::Separator);
+                }
+                WidgetKind::Notifications => {
+                    entries.push(PopoverEntry::Item {
+                        id: CMD_NOTIF_CENTER,
+                        label: lang.t("widgets.notif_open_center").to_string(),
+                        danger: false,
+                    });
+                    entries.push(PopoverEntry::Separator);
+                }
+                WidgetKind::Calendar => {}
+            }
+            entries.push(PopoverEntry::Item {
+                id: CMD_OPEN_GALLERY,
+                label: lang.t("widgets.add_more").to_string(),
+                danger: false,
+            });
+            entries.push(PopoverEntry::Item {
+                id: CMD_TOGGLE_LOCK,
+                label: if locked {
+                    lang.t("widgets.unlock_positions").to_string()
+                } else {
+                    lang.t("widgets.lock_positions").to_string()
+                },
+                danger: false,
+            });
+            entries.push(PopoverEntry::Separator);
+            entries.push(PopoverEntry::Item {
+                id: CMD_REMOVE_WIDGET,
+                label: lang.t("widgets.remove").to_string(),
+                danger: true,
+            });
+
+            let Some(cmd) = show_glass_popover_themed_rtl(
+                screen_x,
+                screen_y,
+                PopoverAnchor::BelowTopBar,
+                &theme,
+                lang.is_rtl(),
+                entries,
+            ) else {
+                return;
+            };
+
+            let follow_up = WIDGETS_HOST.with(|c| {
+                let Ok(mut g) = c.try_borrow_mut() else {
+                    return DeferredModal::None;
+                };
+                let Some(host) = g.as_mut() else {
+                    return DeferredModal::None;
+                };
+                if (CMD_SIZE_BASE..CMD_SIZE_BASE + WidgetSize::ALL.len()).contains(&cmd) {
+                    let sz = WidgetSize::ALL[cmd - CMD_SIZE_BASE];
+                    if let Some(w) = host.widget_instance_mut(widget_id) {
+                        w.size = sz;
+                    }
+                    host.reconcile_windows();
+                    host.emit_config_changed();
+                    return DeferredModal::None;
+                }
+                match cmd {
+                    CMD_WIDGET_SETTINGS => DeferredModal::WidgetSettings { widget_id },
+                    CMD_CLOCK_CLOCK | CMD_CLOCK_TIMER | CMD_CLOCK_SW => {
+                        let mode = match cmd {
+                            CMD_CLOCK_TIMER => ClockWidgetMode::Timer,
+                            CMD_CLOCK_SW => ClockWidgetMode::Stopwatch,
+                            _ => ClockWidgetMode::Clock,
+                        };
+                        if let Some(w) = host.widget_instance_mut(widget_id) {
+                            w.clock_mode = mode;
+                        }
+                        host.emit_config_changed();
+                        host.sync_timers();
+                        if let Some(raw) = host.find_hwnd_by_id(widget_id) {
+                            host.render_widget_by_hwnd(raw);
+                        }
+                        DeferredModal::None
+                    }
+                    CMD_NOTE_EDIT => DeferredModal::NoteEditor { widget_id },
+                    CMD_PHOTO_PICK => DeferredModal::PhotoPicker { widget_id },
+                    CMD_PHOTO_NEXT => {
+                        if let Some(raw) = host.find_hwnd_by_id(widget_id) {
+                            if let Some(lw) = host.live.get_mut(&raw) {
+                                if lw.cycle_photo(1) {
+                                    host.render_widget_by_hwnd(raw);
+                                }
+                            }
+                        }
+                        DeferredModal::None
+                    }
+                    CMD_WEATHER_REFRESH => {
+                        host.trigger_weather_fetch(true);
+                        DeferredModal::None
+                    }
+                    CMD_BAT_SETTINGS => DeferredModal::OpenBatterySettings,
+                    CMD_NOTIF_CENTER => DeferredModal::OpenNotificationCenter,
+                    CMD_OPEN_GALLERY => DeferredModal::OpenGallery,
+                    CMD_TOGGLE_LOCK => {
+                        host.config.widgets.locked = !host.config.widgets.locked;
+                        host.emit_config_changed();
+                        host.render_all();
+                        DeferredModal::None
+                    }
+                    CMD_REMOVE_WIDGET => {
+                        host.config.widgets.remove_widget(widget_id);
+                        host.reconcile_windows();
+                        host.emit_config_changed();
+                        DeferredModal::None
+                    }
+                    _ => DeferredModal::None,
+                }
+            });
+            execute_deferred_modal(follow_up);
+        }
+    }
+}
+
+fn open_widget_gallery_modal() {
+    let snap = WIDGETS_HOST.with(|c| {
+        c.try_borrow().ok().and_then(|g| {
+            let host = g.as_ref()?;
+            Some((
+                host.config.widgets.clone(),
+                host.lang,
+                host.config.theme.clone(),
+            ))
+        })
+    });
+    let Some((cur_widgets, lang, theme)) = snap else {
+        return;
+    };
+    let outcome = show_widget_gallery(&cur_widgets, lang, &theme);
+    let has_changes = !outcome.added.is_empty() || outcome.updated_config.is_some();
+    if !has_changes {
+        return;
+    }
+    WIDGETS_HOST.with(|c| {
+        if let Ok(mut g) = c.try_borrow_mut() {
+            if let Some(host) = g.as_mut() {
+                if let Some(updated) = outcome.updated_config {
+                    host.config.widgets = updated;
+                }
+                let mon = glass_gfx::monitor_from_cursor();
+                let scale = 96.0 / mon.dpi.max(96.0);
+                let work_w_dip =
+                    ((mon.work_rect.right - mon.work_rect.left) as f32 * scale).max(640.0);
+                let work_h_dip =
+                    ((mon.work_rect.bottom - mon.work_rect.top) as f32 * scale).max(480.0);
+                let min_x_dip = mon.work_rect.left as f32 * scale + 20.0;
+                let min_y_dip = mon.work_rect.top as f32 * scale + 20.0;
+                let max_x_dip = mon.work_rect.right as f32 * scale - 20.0;
+                let max_y_dip = mon.work_rect.bottom as f32 * scale - 20.0;
+                for (kind, size) in outcome.added {
+                    if host
+                        .config
+                        .widgets
+                        .check_can_add(kind, size, work_w_dip, work_h_dip)
+                        != WidgetCapacityStatus::Allowed
+                    {
+                        continue;
+                    }
+                    host.config.widgets.enabled = true;
+                    host.config.widgets.add_widget_in_bounds(
+                        kind, size, min_x_dip, min_y_dip, max_x_dip, max_y_dip,
+                    );
+                }
+                host.config.widgets.validate_and_clamp();
+                host.reconcile_windows();
+                host.emit_config_changed();
+            }
+        }
+    });
+}
+
+unsafe extern "system" fn coord_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        coord_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+unsafe fn coord_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_APP_WIDGET_WEATHER_READY => {
+            let batch: Vec<(WeatherKey, WeatherSnapshot)> = PENDING_WEATHER_BATCH
+                .lock()
+                .ok()
+                .map(|mut g| g.drain(..).collect())
+                .unwrap_or_default();
+            WIDGETS_HOST.with(|c| {
+                if let Ok(mut g) = c.try_borrow_mut() {
+                    if let Some(host) = g.as_mut() {
+                        host.weather_fetching = false;
+                        if !batch.is_empty() {
+                            for (k, snap) in batch {
+                                host.weather_map.insert(k, snap);
+                            }
+                            host.render_all();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_APP_WIDGETS_MEDIA => {
+            let next_media = PENDING_WIDGET_MEDIA.lock().ok().and_then(|mut g| g.take());
+            if let Some(track) = next_media {
+                WIDGETS_HOST.with(|c| {
+                    if let Ok(mut g) = c.try_borrow_mut() {
+                        if let Some(host) = g.as_mut() {
+                            if host.cached_media != track {
+                                host.cached_media = track;
+                                let notif_hwnds: Vec<isize> = host
+                                    .live
+                                    .iter()
+                                    .filter(|(_, lw)| {
+                                        host.config.widgets.items.iter().any(|w| {
+                                            w.id == lw.id && w.kind == WidgetKind::Notifications
+                                        })
+                                    })
+                                    .map(|(&raw, _)| raw)
+                                    .collect();
+                                for raw in notif_hwnds {
+                                    host.render_widget_by_hwnd(raw);
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            let id = wparam.0;
+            let mut play_chime = false;
+            WIDGETS_HOST.with(|c| {
+                if let Ok(mut g) = c.try_borrow_mut() {
+                    if let Some(host) = g.as_mut() {
+                        if id == TIMER_FAST_TICK_ID {
+                            // Always tick running timers/stopwatches even if widgets are hidden
+                            // (e.g. fullscreen app) or switched to Clock mode.
+                            let now_inst = Instant::now();
+                            let mut to_redraw = Vec::new();
+                            let mut finished_toasts = Vec::new();
+                            for (&raw, lw) in host.live.iter_mut() {
+                                let is_clock = host
+                                    .config
+                                    .widgets
+                                    .items
+                                    .iter()
+                                    .find(|w| w.id == lw.id)
+                                    .map(|w| w.kind == WidgetKind::Clock)
+                                    .unwrap_or(false);
+                                if is_clock && lw.clock_state.has_background_activity() {
+                                    let (changed, finished) = lw.clock_state.tick(now_inst);
+                                    if changed {
+                                        to_redraw.push(raw);
+                                    }
+                                    if finished {
+                                        finished_toasts.push(format!(
+                                            "{} ({})",
+                                            host.lang.t("widgets.timer_finished_toast"),
+                                            format_timer_hms(lw.clock_state.timer_total_secs)
+                                        ));
+                                    }
+                                }
+                            }
+                            if host.is_visible() {
+                                for raw in to_redraw {
+                                    host.render_widget_by_hwnd(raw);
+                                }
+                            }
+                            if !finished_toasts.is_empty() {
+                                play_chime = true;
+                                host.sync_timers();
+                                for msg in finished_toasts {
+                                    (host.callback)(WidgetsAction::TimerFinished(msg));
+                                }
+                            }
+                            return;
+                        }
+                        if !host.is_visible() {
+                            host.sync_timers();
+                            return;
+                        }
+                        if id == TIMER_CLOCK_SEC_ID {
+                            let next_now = LocalDateTime::now();
+                            let sec_changed = next_now.second != host.now.second
+                                || next_now.minute != host.now.minute
+                                || next_now.hour != host.now.hour;
+                            host.now = next_now;
+                            if sec_changed {
+                                let clock_hwnds: Vec<isize> = host
+                                    .live
+                                    .iter()
+                                    .filter(|(_, lw)| {
+                                        host.config
+                                            .widgets
+                                            .items
+                                            .iter()
+                                            .find(|w| w.id == lw.id)
+                                            .map(|w| {
+                                                w.kind == WidgetKind::Clock
+                                                    && w.clock_mode == ClockWidgetMode::Clock
+                                                    && w.clock_show_seconds
+                                            })
+                                            .unwrap_or(false)
+                                    })
+                                    .map(|(&raw, _)| raw)
+                                    .collect();
+                                for raw in clock_hwnds {
+                                    host.render_widget_by_hwnd(raw);
+                                }
+                            }
+                        } else if id == TIMER_SLOW_TICK_ID {
+                            let next_now = LocalDateTime::now();
+                            let time_changed = next_now.minute != host.now.minute
+                                || next_now.hour != host.now.hour
+                                || next_now.day != host.now.day;
+                            host.now = next_now;
+
+                            let next_bat = query_battery_snapshot();
+                            let bat_changed = next_bat.percent != host.battery.percent
+                                || next_bat.is_charging != host.battery.is_charging
+                                || next_bat.battery_saver != host.battery.battery_saver;
+                            host.battery = next_bat;
+
+                            // Advance Photos slideshow widgets when their configured interval elapses
+                            let mut photo_redrawn = Vec::new();
+                            for (&raw, lw) in host.live.iter_mut() {
+                                let interval_mins = host
+                                    .config
+                                    .widgets
+                                    .items
+                                    .iter()
+                                    .find(|w| w.id == lw.id && w.kind == WidgetKind::Photos)
+                                    .map(|w| w.photo_interval_mins)
+                                    .unwrap_or(0);
+                                if interval_mins > 0
+                                    && lw.photo_files.len() > 1
+                                    && lw.photo_last_advance.elapsed()
+                                        >= Duration::from_secs(interval_mins as u64 * 60)
+                                    && lw.cycle_photo(1)
+                                {
+                                    photo_redrawn.push(raw);
+                                }
+                            }
+
+                            if time_changed || bat_changed {
+                                host.render_all();
+                            } else {
+                                for raw in photo_redrawn {
+                                    host.render_widget_by_hwnd(raw);
+                                }
+                            }
+                            host.trigger_weather_fetch(false);
+                            host.trigger_media_fetch();
+                        }
+                    }
+                }
+            });
+            if play_chime {
+                play_timer_finished_chime();
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe extern "system" fn widget_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        widget_wnd_proc_inner(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+unsafe fn widget_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let raw = hwnd.0 as isize;
+    match msg {
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_WINDOWPOSCHANGING => {
+            // Keep desktop widgets pinned to the bottom desktop z-order behind normal app windows.
+            if lparam.0 != 0 {
+                let wp = &mut *(lparam.0 as *mut WINDOWPOS);
+                wp.flags |= SWP_NOACTIVATE;
+                if (wp.flags.0 & SWP_NOZORDER.0) == 0 {
+                    wp.hwndInsertAfter = HWND_BOTTOM;
+                }
+            }
+            LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            if (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
+                let dragging = WIDGETS_HOST.with(|c| {
+                    c.try_borrow()
+                        .ok()
+                        .and_then(|g| g.as_ref()?.live.get(&raw).map(|lw| lw.dragging))
+                        .unwrap_or(false)
+                });
+                let cursor_id = if dragging { IDC_SIZEALL } else { IDC_ARROW };
+                let _ = SetCursor(LoadCursorW(None, cursor_id).unwrap_or_default());
+                return LRESULT(1);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_DPICHANGED => {
+            if let Some((new_dpi, r)) = dpi_from_wm_dpichanged(wparam, lparam) {
+                WIDGETS_HOST.with(|c| {
+                    if let Ok(mut g) = c.try_borrow_mut() {
+                        if let Some(host) = g.as_mut() {
+                            if let Some(lw) = host.live.get_mut(&raw) {
+                                let rad = host
+                                    .config
+                                    .widgets
+                                    .items
+                                    .iter()
+                                    .find(|w| w.id == lw.id)
+                                    .map(|w| w.size.corner_radius_dip())
+                                    .unwrap_or(22.0);
+                                lw.dpi = new_dpi;
+                                lw.x_px = r.left;
+                                lw.y_px = r.top;
+                                lw.w_px = (lw.w_dip * new_dpi / 96.0).round().max(1.0) as i32;
+                                lw.h_px = (lw.h_dip * new_dpi / 96.0).round().max(1.0) as i32;
+                                let _ = lw.surface.resize(lw.w_px as u32, lw.h_px as u32, new_dpi);
+                                lw.show_window(rad, host.tokens.effects.blur_enabled);
+                            }
+                            host.render_widget_by_hwnd(raw);
+                        }
+                    }
+                });
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut deferred_move: Option<(i32, i32)> = None;
+            WIDGETS_HOST.with(|c| {
+                if let Ok(mut g) = c.try_borrow_mut() {
+                    if let Some(host) = g.as_mut() {
+                        let mut need_render = false;
+                        if let Some(lw) = host.live.get_mut(&raw) {
+                            if !lw.tracking_mouse {
+                                let mut tme = TRACKMOUSEEVENT {
+                                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                                    dwFlags: TME_LEAVE,
+                                    hwndTrack: hwnd,
+                                    dwHoverTime: 0,
+                                };
+                                let _ = TrackMouseEvent(&mut tme);
+                                lw.tracking_mouse = true;
+                            }
+                            if !lw.hovered {
+                                lw.hovered = true;
+                                need_render = true;
+                            }
+                            if lw.dragging {
+                                let mut cur = POINT::default();
+                                if GetCursorPos(&mut cur).is_ok() {
+                                    let dx = cur.x - lw.drag_start_cursor.x;
+                                    let dy = cur.y - lw.drag_start_cursor.y;
+                                    if dx.abs() > 3 || dy.abs() > 3 {
+                                        lw.drag_moved = true;
+                                    }
+                                    if lw.drag_moved {
+                                        let nx = lw.drag_start_win.x + dx;
+                                        let ny = lw.drag_start_win.y + dy;
+                                        lw.x_px = nx;
+                                        lw.y_px = ny;
+                                        deferred_move = Some((nx, ny));
+                                    }
+                                }
+                            } else if let Some(inst) = host
+                                .config
+                                .widgets
+                                .items
+                                .iter()
+                                .find(|w| w.id == lw.id)
+                                .cloned()
+                            {
+                                let x = x_px as f32 * 96.0 / lw.dpi;
+                                let y = y_px as f32 * 96.0 / lw.dpi;
+                                let next = hit_test_live_widget(&inst, lw, x, y, lw.hovered);
+                                if next != lw.hovered_action {
+                                    lw.hovered_action = next;
+                                    need_render = true;
+                                }
+                            }
+                        }
+                        if need_render {
+                            host.render_widget_by_hwnd(raw);
+                        }
+                    }
+                }
+            });
+            if let Some((nx, ny)) = deferred_move {
+                let _ = SetWindowPos(hwnd, HWND_BOTTOM, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+                WIDGETS_HOST.with(|c| {
+                    if let Ok(mut g) = c.try_borrow_mut() {
+                        if let Some(host) = g.as_mut() {
+                            if let Some(lw) = host.live.get_mut(&raw) {
+                                let rad = host
+                                    .config
+                                    .widgets
+                                    .items
+                                    .iter()
+                                    .find(|w| w.id == lw.id)
+                                    .map(|w| w.size.corner_radius_dip())
+                                    .unwrap_or(22.0);
+                                if let WidgetBackdrop::Win10(ref bd) = lw.backdrop {
+                                    let rad_px = (rad * lw.dpi / 96.0).round() as i32;
+                                    bd.sync_pair_rounded(
+                                        hwnd,
+                                        HWND_BOTTOM,
+                                        nx,
+                                        ny,
+                                        lw.w_px,
+                                        lw.h_px,
+                                        rad_px,
+                                        SWP_NOACTIVATE,
+                                        host.tokens.effects.blur_enabled,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            WIDGETS_HOST.with(|c| {
+                if let Ok(mut g) = c.try_borrow_mut() {
+                    if let Some(host) = g.as_mut() {
+                        if let Some(lw) = host.live.get_mut(&raw) {
+                            lw.tracking_mouse = false;
+                            if !lw.dragging {
+                                lw.pressed_action = None;
+                            }
+                            if lw.hovered || lw.hovered_action.is_some() {
+                                lw.hovered = false;
+                                lw.hovered_action = None;
+                                host.render_widget_by_hwnd(raw);
+                            }
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut need_capture = false;
+            WIDGETS_HOST.with(|c| {
+                if let Ok(mut g) = c.try_borrow_mut() {
+                    if let Some(host) = g.as_mut() {
+                        let locked = host.config.widgets.locked;
+                        if let Some(lw) = host.live.get_mut(&raw) {
+                            let inst = host
+                                .config
+                                .widgets
+                                .items
+                                .iter()
+                                .find(|w| w.id == lw.id)
+                                .cloned();
+                            let x = x_px as f32 * 96.0 / lw.dpi;
+                            let y = y_px as f32 * 96.0 / lw.dpi;
+                            let act = inst
+                                .as_ref()
+                                .and_then(|i| hit_test_live_widget(i, lw, x, y, lw.hovered));
+                            if act.is_some() {
+                                // Do NOT call SetCapture() for button clicks on WS_EX_NOACTIVATE +
+                                // HWND_BOTTOM widgets: Windows fires WM_CAPTURECHANGED on non-foreground
+                                // windows before WM_LBUTTONUP, which previously swallowed every click.
+                                lw.pressed_action = act;
+                                lw.dragging = false;
+                                need_capture = false;
+                            } else if !locked {
+                                let mut cur = POINT::default();
+                                let mut wr = RECT::default();
+                                let _ = GetCursorPos(&mut cur);
+                                let _ = GetWindowRect(hwnd, &mut wr);
+                                lw.pressed_action = None;
+                                lw.dragging = true;
+                                lw.drag_moved = false;
+                                lw.drag_start_cursor = cur;
+                                lw.drag_start_win = POINT {
+                                    x: wr.left,
+                                    y: wr.top,
+                                };
+                                need_capture = true;
+                                host.render_widget_by_hwnd(raw);
+                            }
+                        }
+                    }
+                }
+            });
+            if need_capture {
+                // Call SetCapture AFTER releasing WIDGETS_HOST borrow (it can synchronously send WM_CAPTURECHANGED).
+                let _ = SetCapture(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            // IMPORTANT: Process drag completion & clicks BEFORE ReleaseCapture(), because
+            // ReleaseCapture() synchronously dispatches WM_CAPTURECHANGED.
+            let mut was_dragging = false;
+            let modal = WIDGETS_HOST.with(|c| {
+                let Ok(mut g) = c.try_borrow_mut() else {
+                    return DeferredModal::None;
+                };
+                let Some(host) = g.as_mut() else {
+                    return DeferredModal::None;
+                };
+                let mut result = DeferredModal::None;
+                if let Some(lw) = host.live.get_mut(&raw) {
+                    let widget_id = lw.id;
+                    if lw.dragging {
+                        was_dragging = true;
+                        let moved = lw.drag_moved;
+                        lw.dragging = false;
+                        lw.drag_moved = false;
+                        if moved {
+                            let center = POINT {
+                                x: lw.x_px + lw.w_px / 2,
+                                y: lw.y_px + lw.h_px / 2,
+                            };
+                            let mon = monitor_from_point(center);
+                            let rel_x_dip =
+                                snap_dip((lw.x_px - mon.work_rect.left) as f32 * 96.0 / mon.dpi);
+                            let rel_y_dip =
+                                snap_dip((lw.y_px - mon.work_rect.top) as f32 * 96.0 / mon.dpi);
+                            let snapped_x = (mon.work_rect.left
+                                + (rel_x_dip * mon.dpi / 96.0).round() as i32)
+                                .clamp(
+                                    mon.work_rect.left,
+                                    (mon.work_rect.right - lw.w_px).max(mon.work_rect.left),
+                                );
+                            let snapped_y = (mon.work_rect.top
+                                + (rel_y_dip * mon.dpi / 96.0).round() as i32)
+                                .clamp(
+                                    mon.work_rect.top,
+                                    (mon.work_rect.bottom - lw.h_px).max(mon.work_rect.top),
+                                );
+                            lw.x_px = snapped_x;
+                            lw.y_px = snapped_y;
+                            let final_x_dip = snapped_x as f32 * 96.0 / mon.dpi;
+                            let final_y_dip = snapped_y as f32 * 96.0 / mon.dpi;
+                            let rad = host
+                                .config
+                                .widgets
+                                .items
+                                .iter()
+                                .find(|w| w.id == widget_id)
+                                .map(|w| w.size.corner_radius_dip())
+                                .unwrap_or(22.0);
+                            lw.show_window(rad, host.tokens.effects.blur_enabled);
+                            if let Some(inst) = host.widget_instance_mut(widget_id) {
+                                inst.x_dip = final_x_dip;
+                                inst.y_dip = final_y_dip;
+                            }
+                            host.emit_config_changed();
+                        } else if let Some(inst) = host.widget_instance(widget_id) {
+                            match inst.kind {
+                                WidgetKind::Notes => {
+                                    result = DeferredModal::NoteEditor { widget_id };
+                                }
+                                WidgetKind::Photos if inst.photo_path.trim().is_empty() => {
+                                    result = DeferredModal::PhotoPicker { widget_id };
+                                }
+                                _ => {}
+                            }
+                        }
+                        host.render_widget_by_hwnd(raw);
+                    } else if let Some(pressed) = lw.pressed_action.take() {
+                        let x = x_px as f32 * 96.0 / lw.dpi;
+                        let y = y_px as f32 * 96.0 / lw.dpi;
+                        let hit_now = host
+                            .config
+                            .widgets
+                            .items
+                            .iter()
+                            .find(|w| w.id == widget_id)
+                            .and_then(|i| hit_test_live_widget(i, lw, x, y, true));
+                        if hit_now == Some(pressed) {
+                            result = host.handle_widget_action(raw, pressed);
+                        }
+                    }
+                }
+                result
+            });
+            if was_dragging {
+                let _ = ReleaseCapture();
+            }
+            execute_deferred_modal(modal);
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            let mut cur = POINT::default();
+            let _ = GetCursorPos(&mut cur);
+            let modal = WIDGETS_HOST.with(|c| {
+                c.try_borrow().ok().and_then(|g| {
+                    let host = g.as_ref()?;
+                    let lw = host.live.get(&raw)?;
+                    Some(DeferredModal::ContextMenu {
+                        widget_id: lw.id,
+                        screen_x: cur.x,
+                        screen_y: cur.y,
+                    })
+                })
+            });
+            if let Some(m) = modal {
+                execute_deferred_modal(m);
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            WIDGETS_HOST.with(|c| {
+                if let Ok(mut g) = c.try_borrow_mut() {
+                    if let Some(host) = g.as_mut() {
+                        let mut saved_pos = None;
+                        if let Some(lw) = host.live.get_mut(&raw) {
+                            let was_drag = lw.dragging;
+                            let moved = lw.drag_moved;
+                            lw.dragging = false;
+                            lw.drag_moved = false;
+                            if was_drag && moved {
+                                let center = POINT {
+                                    x: lw.x_px + lw.w_px / 2,
+                                    y: lw.y_px + lw.h_px / 2,
+                                };
+                                let mon = monitor_from_point(center);
+                                saved_pos = Some((
+                                    lw.id,
+                                    lw.x_px as f32 * 96.0 / mon.dpi,
+                                    lw.y_px as f32 * 96.0 / mon.dpi,
+                                ));
+                            }
+                            if was_drag {
+                                host.render_widget_by_hwnd(raw);
+                            }
+                        }
+                        if let Some((wid, fx, fy)) = saved_pos {
+                            if let Some(inst) = host.widget_instance_mut(wid) {
+                                inst.x_dip = fx;
+                                inst.y_dip = fy;
+                            }
+                            host.emit_config_changed();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// Manages all native macOS 27 Liquid Glass desktop widgets on the STA UI thread.
+pub struct WidgetsController {
+    coord_hwnd: HWND,
+}
+
+impl WidgetsController {
+    pub fn create(
+        config: AppConfig,
+        callback: Box<dyn FnMut(WidgetsAction)>,
+    ) -> windows::core::Result<Self> {
+        unsafe {
+            let hinst = GetModuleHandleW(None)?;
+            COORD_CLASS_REG.with(|reg| {
+                if !*reg.borrow() {
+                    let wc = WNDCLASSEXW {
+                        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                        lpfnWndProc: Some(coord_wnd_proc),
+                        hInstance: hinst.into(),
+                        lpszClassName: w!("GlassShellWidgetsCoord"),
+                        ..Default::default()
+                    };
+                    RegisterClassExW(&wc);
+                    *reg.borrow_mut() = true;
+                }
+            });
+
+            let coord_hwnd = CreateWindowExW(
+                Default::default(),
+                w!("GlassShellWidgetsCoord"),
+                w!(""),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                HMENU::default(),
+                hinst,
+                None,
+            )?;
+
+            let tokens = DesignTokens::from_theme(&config.theme);
+            let lang = resolve_lang(&config);
+            let mut host = WidgetsHost {
+                coord_hwnd,
+                config,
+                tokens,
+                lang,
+                fullscreen_hidden: false,
+                live: HashMap::new(),
+                now: LocalDateTime::now(),
+                battery: query_battery_snapshot(),
+                cached_media: None,
+                weather_map: HashMap::new(),
+                last_weather_fetch: HashMap::new(),
+                weather_fetching: false,
+                fast_timer_active: false,
+                clock_sec_timer_active: false,
+                slow_timer_active: false,
+                callback,
+            };
+            WIDGETS_ALIVE.store(true, Ordering::SeqCst);
+            host.reconcile_windows();
+            WIDGETS_HOST.with(|c| *c.borrow_mut() = Some(host));
+            Ok(Self { coord_hwnd })
+        }
+    }
+
+    pub fn apply_config(&self, config: AppConfig) {
+        WIDGETS_HOST.with(|c| {
+            if let Ok(mut g) = c.try_borrow_mut() {
+                if let Some(host) = g.as_mut() {
+                    let weather_changed = host.config.topbar.weather.city_name
+                        != config.topbar.weather.city_name
+                        || host.config.topbar.weather.use_fahrenheit
+                            != config.topbar.weather.use_fahrenheit
+                        || host.config.topbar.weather.saved_cities
+                            != config.topbar.weather.saved_cities;
+                    host.tokens = DesignTokens::from_theme(&config.theme);
+                    host.lang = resolve_lang(&config);
+                    host.config = config;
+                    host.reconcile_windows();
+                    if weather_changed {
+                        host.trigger_weather_fetch(false);
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn set_fullscreen_hidden(&self, hidden: bool) {
+        WIDGETS_HOST.with(|c| {
+            if let Ok(mut g) = c.try_borrow_mut() {
+                if let Some(host) = g.as_mut() {
+                    if host.fullscreen_hidden != hidden {
+                        host.fullscreen_hidden = hidden;
+                        host.reconcile_windows();
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn open_gallery(&self) {
+        open_widget_gallery_modal();
+    }
+}
+
+impl Drop for WidgetsController {
+    fn drop(&mut self) {
+        WIDGETS_ALIVE.store(false, Ordering::SeqCst);
+        WIDGETS_HOST.with(|c| {
+            if let Ok(mut g) = c.try_borrow_mut() {
+                if let Some(mut host) = g.take() {
+                    host.destroy_all_windows();
+                }
+            }
+        });
+        if let Ok(mut pw) = PENDING_WEATHER_BATCH.lock() {
+            pw.clear();
+        }
+        if let Ok(mut pm) = PENDING_WIDGET_MEDIA.lock() {
+            *pm = None;
+        }
+        unsafe {
+            if IsWindow(self.coord_hwnd).as_bool() {
+                let _ = DestroyWindow(self.coord_hwnd);
+            }
+        }
+    }
+}
+
+pub fn shutdown_widgets_caches() {
+    clear_widget_font_cache();
+    if let Ok(mut pw) = PENDING_WEATHER_BATCH.lock() {
+        pw.clear();
+    }
+}

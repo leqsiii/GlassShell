@@ -33,11 +33,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, IsWindow, LoadCursorW,
     PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor, SetWindowPos,
     ShowWindow, TranslateMessage, WaitMessage, HMENU, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_IBEAM,
-    MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WA_INACTIVE,
-    WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_QUIT,
-    WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    MSG, PM_REMOVE, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SW_HIDE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
+    WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCHITTEST, WM_QUIT, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WM_APP_LP_ICON_READY: u32 = WM_APP + 77;
@@ -1825,7 +1825,7 @@ unsafe fn lp_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                                 SWP_NOZORDER | SWP_NOACTIVATE,
                             );
                             let _ = st.surface.resize(w as u32, h as u32, new_dpi);
-                            *st.cached_fonts.borrow_mut() = None;
+                            *st.cached_fonts.get_mut() = None;
                             st.render();
                         }
                     }
@@ -1996,14 +1996,22 @@ unsafe fn lp_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         if vk == VK_ESCAPE.0 {
                             if !st.query.is_empty() {
                                 st.query.clear();
+                                st.search_focused = false;
                                 st.refilter();
+                            } else if st.search_focused {
+                                st.search_focused = false;
+                                st.render();
                             } else {
                                 st.request_close();
                             }
                         } else if vk == VK_BACK.0 {
-                            st.search_focused = true;
-                            st.query.pop();
-                            st.refilter();
+                            if st.search_focused || !st.query.is_empty() {
+                                st.query.pop();
+                                if st.query.is_empty() {
+                                    st.search_focused = false;
+                                }
+                                st.refilter();
+                            }
                         } else if vk == VK_RETURN.0 {
                             if let Some(&first) = st.page_slice().first() {
                                 launch_app(&st.apps[first].launch_path, "");
@@ -2064,7 +2072,17 @@ unsafe fn lp_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             });
             LRESULT(0)
         }
-        WM_CLOSE | WM_DESTROY => {
+        WM_CLOSE => {
+            LP.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        st.closed = true;
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_DESTROY => {
             LP.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
@@ -2267,7 +2285,7 @@ pub fn show_launchpad_themed(
             hovered: None,
             pressed_slot: None,
             pressed_on_dots: false,
-            search_focused: true,
+            search_focused: false,
             search_hovered: false,
             clear_hovered: false,
             open_spring,
@@ -2390,6 +2408,15 @@ pub fn show_launchpad_themed(
                 let host = if !s.destroyed && IsWindow(s.hwnd).as_bool() {
                     let _ = ShowWindow(s.hwnd, SW_HIDE);
                     apply_backdrop_ex(s.hwnd, BackdropStyle::None, s.tokens.dark, false);
+                    let _ = SetWindowPos(
+                        s.hwnd,
+                        HWND::default(),
+                        0,
+                        0,
+                        1,
+                        1,
+                        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW,
+                    );
                     Some(LpHost { hwnd: s.hwnd })
                 } else {
                     None

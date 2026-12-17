@@ -38,8 +38,9 @@ pub use icons_vec::{
     draw_vec_check, draw_vec_chevron_left, draw_vec_chevron_right, draw_vec_coffee,
     draw_vec_control_center, draw_vec_desktop, draw_vec_display, draw_vec_dock_glyph,
     draw_vec_ethernet, draw_vec_gear, draw_vec_glass_emblem, draw_vec_hotspot, draw_vec_laptop,
-    draw_vec_leaf, draw_vec_lock, draw_vec_mic, draw_vec_mirror, draw_vec_mixer_sliders,
-    draw_vec_moon, draw_vec_music_note, draw_vec_output_device, draw_vec_plug, draw_vec_power,
+    draw_vec_leaf, draw_vec_lock, draw_vec_media_next, draw_vec_media_pause, draw_vec_media_play,
+    draw_vec_media_prev, draw_vec_mic, draw_vec_mirror, draw_vec_mixer_sliders, draw_vec_moon,
+    draw_vec_music_note, draw_vec_output_device, draw_vec_plug, draw_vec_power,
     draw_vec_projection_mode, draw_vec_refresh, draw_vec_restart_arrow, draw_vec_search,
     draw_vec_sign_out, draw_vec_speaker, draw_vec_spinner_ring, draw_vec_sun, draw_vec_theme,
     draw_vec_wifi, draw_vec_wifi_strength,
@@ -58,15 +59,23 @@ pub use popover::{
     ActiveModalGuard, PopoverAnchor, PopoverEntry,
 };
 pub use surface::{
-    is_device_loss_hr, set_default_hardware_acceleration, shared_gfx_active_ref_count,
-    should_recover_surface, shutdown_shared_gfx, trim_gpu_memory, validate_icon_bitmap_buffer,
-    wait_for_vblank_or_fallback, BrushOpacityGuard, DwmFramePacer, FontWeight, FrameGuard,
-    GfxSurface, IconBitmap, OpacityLayerGuard, TextAlign,
+    is_device_loss_hr, set_d2d_max_texture_memory, set_default_hardware_acceleration,
+    shared_gfx_active_ref_count, should_recover_surface, shutdown_shared_gfx, trim_gpu_memory,
+    trim_process_working_set, validate_icon_bitmap_buffer, wait_for_vblank_or_fallback,
+    BrushOpacityGuard, DwmFramePacer, FontWeight, FrameGuard, GfxSurface, IconBitmap,
+    OpacityLayerGuard, TextAlign,
 };
 pub use theme::{
     adjust_brightness, color_from_rgba, color_with_alpha, contrast_ratio, contrasting_text_on,
     draw_glass_compact_slider, draw_glass_pill_slider, draw_glass_pill_slider_state,
     draw_glass_warmth_slider, draw_liquid_glass_card, draw_specular_rim, pill_slider_palette,
-    relative_luminance, resolve_dark_mode, AccentPreset, DesignTokens, EffectTokens, MetricsTokens,
-    RadiiTokens, SpacingTokens, TypographyTokens, ACCENT_PRESETS,
+    relative_luminance, resolve_dark_mode, sky_gradient, temperature_color, AccentPreset,
+    DesignTokens, EffectTokens, MetricsTokens, RadiiTokens, SkyTone, SpacingTokens,
+    TypographyTokens, ACCENT_PRESETS, WEATHER_BOLT, WEATHER_RAIN, WEATHER_SUN,
 };
+
+/// Win32 integer resource identifier (`MAKEINTRESOURCEW(1)`) matching the `RT_GROUP_ICON`
+/// emitted by `crates/app/build.rs`. Must remain literal `1` (not `std::ptr::dangling::<u16>()`,
+/// which evaluates to `align_of::<u16>() == 2`).
+#[allow(clippy::manual_dangling_ptr)]
+pub const APP_ICON_RES_ID: windows::core::PCWSTR = windows::core::PCWSTR(1usize as *const u16);

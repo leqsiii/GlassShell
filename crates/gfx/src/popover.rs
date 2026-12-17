@@ -1,4 +1,8 @@
-use crate::backdrop::{defer_window_pos_pair, GlassBackdropWindow};
+use crate::backdrop::{
+    compute_backdrop_inset_for_os, defer_window_pos_pair, is_windows_11_or_newer,
+    GlassBackdropWindow,
+};
+use crate::composition_blur::RoundedBlurBackdrop;
 use crate::monitor::{
     clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, monitor_from_point, PopupAlignX,
     PopupAlignY,
@@ -184,6 +188,8 @@ impl Drop for ActiveModalGuard {
             unsafe {
                 let _ = UnhookWindowsHookEx(self.mouse_hook);
             }
+        }
+        if !self.popup_hwnd.0.is_null() {
             TRANSIENT_HOOK_HWND.store(self.prev_hook_hwnd, Ordering::SeqCst);
         }
         ACTIVE_MODAL_HWND.store(self.prev, Ordering::SeqCst);
@@ -242,6 +248,7 @@ pub enum PopoverAnchor {
 
 struct PopoverState {
     hwnd: HWND,
+    comp_blur: Option<RoundedBlurBackdrop>,
     backdrop: Option<GlassBackdropWindow>,
     surface: GfxSurface,
     entries: Vec<PopoverEntry>,
@@ -312,6 +319,59 @@ impl PopoverState {
         )
     }
 
+    /// Computes inset companion-backdrop rect `(bx, by, bw, bh)` so Win10/fallback `GlassBackdropWindow`
+    /// never protrudes past the rounded popover corners.
+    fn inset_backdrop_rect_px(&self, cur_y_px: i32) -> (i32, i32, i32, i32) {
+        let (bx, by, bw, bh) = self.backdrop_rect_px(cur_y_px);
+        let rad_px = (self.tokens.radii.popover * self.dpi / 96.0).round() as i32;
+        let (ix, iy, _) = compute_backdrop_inset_for_os(rad_px, self.dpi, is_windows_11_or_newer());
+        (bx + ix, by + iy, (bw - ix * 2).max(2), (bh - iy * 2).max(2))
+    }
+
+    /// Synchronizes Win11 single-HWND `RoundedBlurBackdrop` to the exact rounded popover body
+    /// (including origin-aware opening/closing scale) so zero corner bleed can ever occur.
+    fn sync_comp_blur(&mut self) {
+        if self.comp_blur.is_none() {
+            return;
+        }
+        let a = self.open_spring.value.clamp(0.0, 1.0);
+        if !self.tokens.effects.blur_enabled || (self.closing && a <= 0.25) || a <= 0.08 {
+            if let Some(ref mut cb) = self.comp_blur {
+                cb.set_visible(false);
+            }
+            return;
+        }
+        let scale_dpi = (self.dpi / 96.0).max(1.0);
+        let top = self.body_top();
+        let bottom = self.body_bottom();
+        let left = 2.0_f32;
+        let right = (self.width_dip - 2.0).max(left + 2.0);
+        let ax = self.arrow_x_dip.clamp(18.0, self.width_dip - 18.0);
+        let origin_y = match self.anchor {
+            PopoverAnchor::AboveDock => bottom + ARROW_H,
+            PopoverAnchor::BelowTopBar => top - ARROW_H,
+        };
+        let anim_scale = if self.tokens.motion.enabled {
+            0.96 + 0.04 * a
+        } else {
+            1.0
+        };
+        let sl = ax + (left - ax) * anim_scale;
+        let sr = ax + (right - ax) * anim_scale;
+        let st = origin_y + (top - origin_y) * anim_scale;
+        let sb = origin_y + (bottom - origin_y) * anim_scale;
+        let rad_dip = self.tokens.radii.popover * anim_scale;
+        if let Some(ref mut cb) = self.comp_blur {
+            cb.update_pill(
+                sl * scale_dpi + 0.5,
+                st * scale_dpi + 0.5,
+                ((sr - sl) * scale_dpi - 1.0).max(1.0),
+                ((sb - st) * scale_dpi - 1.0).max(1.0),
+                (rad_dip * scale_dpi - 0.5).max(0.0),
+            );
+        }
+    }
+
     fn hit_test(&self, y_dip: f32) -> Option<usize> {
         let mut y = self.body_top() + PAD_V;
         for (i, entry) in self.entries.iter().enumerate() {
@@ -380,6 +440,9 @@ impl PopoverState {
             if !self.tokens.motion.enabled {
                 self.closed = true;
                 self.animating = false;
+                if let Some(ref mut cb) = self.comp_blur {
+                    cb.set_visible(false);
+                }
                 if let Some(ref bd) = self.backdrop {
                     bd.hide();
                 }
@@ -414,6 +477,9 @@ impl PopoverState {
         let new_y_px = self.target_y_px + slide_y;
         let moved = new_y_px != self.last_win_y_px;
         if self.closing && t <= 0.25 {
+            if let Some(ref mut cb) = self.comp_blur {
+                cb.set_visible(false);
+            }
             if let Some(ref bd) = self.backdrop {
                 bd.hide();
             }
@@ -435,7 +501,7 @@ impl PopoverState {
             self.last_win_y_px = new_y_px;
             if let Some(ref bd) = self.backdrop {
                 if bd.is_blur_enabled() {
-                    let (bx, by, bw, bh) = self.backdrop_rect_px(new_y_px);
+                    let (bx, by, bw, bh) = self.inset_backdrop_rect_px(new_y_px);
                     unsafe {
                         defer_window_pos_pair(
                             (
@@ -477,6 +543,7 @@ impl PopoverState {
                 }
             }
         }
+        self.sync_comp_blur();
         self.render();
         self.animating = still || self.closing;
     }
@@ -1035,14 +1102,19 @@ unsafe fn popover_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                             if let Some(ref bd) = st.backdrop {
                                 let (bx, by, bw, bh) = st.backdrop_rect_px(st.target_y_px);
                                 bd.sync_rounded(hwnd, bx, by, bw, bh, rad_px);
-                                bd.move_pair_behind(
-                                    hwnd,
-                                    HWND_TOPMOST,
-                                    st.x_px,
-                                    st.target_y_px,
-                                    st.w_px,
-                                    st.h_px,
-                                    SWP_NOACTIVATE,
+                                let (ibx, iby, ibw, ibh) =
+                                    st.inset_backdrop_rect_px(st.target_y_px);
+                                defer_window_pos_pair(
+                                    (
+                                        hwnd,
+                                        HWND_TOPMOST,
+                                        st.x_px,
+                                        st.target_y_px,
+                                        st.w_px,
+                                        st.h_px,
+                                        SWP_NOACTIVATE,
+                                    ),
+                                    (bd.hwnd, hwnd, ibx, iby, ibw, ibh, SWP_NOACTIVATE),
                                 );
                             } else {
                                 let _ = SetWindowPos(
@@ -1054,6 +1126,7 @@ unsafe fn popover_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                                     st.h_px,
                                     SWP_NOACTIVATE,
                                 );
+                                st.sync_comp_blur();
                             }
                             st.render();
                         }
@@ -1210,8 +1283,22 @@ pub fn show_glass_popover_themed_rtl(
 
         let arrow_x_dip = (anchor_x_px - x_px) as f32 * 96.0 / dpi;
 
-        // Hardware rounded DWM blur behind popup body (Win11 DWMWCP_ROUND / Win10 rounded region)
-        let backdrop = GlassBackdropWindow::new_with_blur(tokens.dark, tokens.effects.blur_enabled);
+        // Prefer Win11 single-HWND `RoundedBlurBackdrop` (exact geometric corner clip, zero
+        // protruding square/8-DIP corners); fall back to `GlassBackdropWindow` on Win10.
+        let (comp_blur, backdrop) = if tokens.effects.blur_enabled && is_windows_11_or_newer() {
+            match RoundedBlurBackdrop::new(temp_hwnd, 22.0) {
+                Ok(cb) => (Some(cb), None),
+                Err(_) => (
+                    None,
+                    GlassBackdropWindow::new_with_blur(tokens.dark, tokens.effects.blur_enabled),
+                ),
+            }
+        } else {
+            (
+                None,
+                GlassBackdropWindow::new_with_blur(tokens.dark, tokens.effects.blur_enabled),
+            )
+        };
 
         let slide_dir = match anchor {
             PopoverAnchor::BelowTopBar => -8.0,
@@ -1233,9 +1320,12 @@ pub fn show_glass_popover_themed_rtl(
         );
 
         if surface.resize(w_px as u32, h_px as u32, dpi).is_err() {
+            drop(comp_blur);
             if let Some(ref bd) = backdrop {
                 bd.hide();
             }
+            drop(backdrop);
+            drop(surface);
             let _ = DestroyWindow(temp_hwnd);
             return None;
         }
@@ -1248,8 +1338,9 @@ pub fn show_glass_popover_themed_rtl(
         }
         let rad_px = (tokens.radii.popover * dpi / 96.0).round() as i32;
         let anim_on = tokens.motion.enabled;
-        let st = PopoverState {
+        let mut st = PopoverState {
             hwnd: temp_hwnd,
+            comp_blur,
             backdrop,
             surface,
             entries,
@@ -1279,8 +1370,10 @@ pub fn show_glass_popover_themed_rtl(
             closed: false,
             tracking: false,
         };
+        st.sync_comp_blur();
         st.render();
         let init_bd = st.backdrop_rect_px(y_px + slide_y0);
+        let init_inset_bd = st.inset_backdrop_rect_px(y_px + slide_y0);
         POPOVER.with(|c| {
             let mut guard = c.borrow_mut();
             *guard = Some(st);
@@ -1307,10 +1400,10 @@ pub fn show_glass_popover_themed_rtl(
                             (
                                 bd.hwnd,
                                 temp_hwnd,
-                                init_bd.0,
-                                init_bd.1,
-                                init_bd.2,
-                                init_bd.3,
+                                init_inset_bd.0,
+                                init_inset_bd.1,
+                                init_inset_bd.2,
+                                init_inset_bd.3,
                                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
                             ),
                         );
@@ -1323,7 +1416,7 @@ pub fn show_glass_popover_themed_rtl(
                             y_px + slide_y0,
                             w_px,
                             h_px,
-                            SWP_SHOWWINDOW,
+                            SWP_NOACTIVATE | SWP_SHOWWINDOW,
                         );
                     }
                 } else {
@@ -1334,7 +1427,7 @@ pub fn show_glass_popover_themed_rtl(
                         y_px + slide_y0,
                         w_px,
                         h_px,
-                        SWP_SHOWWINDOW,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
                 }
             }

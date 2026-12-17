@@ -1,4 +1,4 @@
-use crate::control_center::{show_control_center_live, ControlCenterAction};
+use crate::control_center::{show_control_center_with_config, ControlCenterAction};
 use crate::edit_tray_logic::{
     classify_tray_drop_promoted, compute_edit_zone_rects, compute_neighbor_shift_targets,
     compute_tray_expand_layout, exceeds_edit_drag_threshold, exceeds_tray_drag_threshold,
@@ -18,15 +18,16 @@ use crate::power_menu::show_power_menu;
 use crate::tray_tooltip::{destroy_tray_tooltip, hide_tray_tooltip, show_tray_tooltip_themed};
 use crate::weather_flyout::{draw_weather_glyph, show_weather_flyout};
 use glass_core::{
-    resolve_topbar_primary_index, topbar_uses_secondary_monitors, AppConfig, ModuleVisibility,
-    Spring, SpringConfig, ThemeConfig, TopBarConfig, TopBarModuleId, TopBarModulesConfig,
-    TopBarZone, UiLang,
+    resolve_topbar_primary_index, topbar_uses_secondary_monitors, AppConfig, BatteryDisplayMode,
+    ModuleVisibility, Spring, SpringConfig, ThemeConfig, TopBarConfig, TopBarModuleId,
+    TopBarModulesConfig, TopBarZone, UiLang,
 };
 use glass_gfx::{
     active_modal_hwnd, apply_backdrop_ex, color_with_alpha, contrasting_text_on,
     defer_window_pos_pair, dismiss_active_modal, dpi_from_wm_dpichanged, draw_liquid_glass_card,
     draw_specular_rim, draw_vec_bluetooth_ex, draw_vec_bolt, draw_vec_coffee,
     draw_vec_control_center, draw_vec_display, draw_vec_ethernet, draw_vec_glass_emblem,
+    draw_vec_media_next, draw_vec_media_pause, draw_vec_media_play, draw_vec_media_prev,
     draw_vec_mic, draw_vec_music_note, draw_vec_plug, draw_vec_search, draw_vec_speaker,
     draw_vec_wifi, paint_transparent_backdrop, show_glass_popover_themed_rtl,
     show_macos_confirm_dialog, was_recently_dismissed_outside, BackdropStyle, ConfirmDialogIcon,
@@ -129,7 +130,6 @@ struct CachedBarFonts {
     clock_center: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
     badge: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
     media: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
-    media_btn: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
 }
 
 struct SecondaryTopBar {
@@ -174,6 +174,7 @@ const SYS_RUN_DIALOG: usize = 3014;
 const SYS_RECENT_ITEMS: usize = 3015;
 const SYS_POWER_MENU: usize = 3018;
 const SYS_SPOTLIGHT: usize = 3019;
+const SYS_WIDGETS: usize = 3020;
 const TOP_TOGGLE_CLOCK_POS: usize = 3101;
 const TOP_TOGGLE_GLOBAL_MENU: usize = 3102;
 const TOP_TOGGLE_TRAY: usize = 3103;
@@ -232,6 +233,7 @@ pub enum TopBarAction {
     OpenTopBarSettings,
     OpenBatterySettings,
     OpenSpotlight,
+    OpenWidgetGallery,
     ToggleTheme,
     ExportBackup,
     ImportBackup,
@@ -289,13 +291,19 @@ pub enum PresetMenuCmd {
 /// Returns `true` for apps that have dedicated, verified macOS-style TopBar menus (`app_preset_menus`),
 /// avoiding flaky UIA `MenuBar` scraping on Electron/Chromium/Explorer windows.
 pub fn has_curated_preset_menus(exe_stem: &str) -> bool {
+    if glass_win_shell::is_dedicated_media_player_stem(exe_stem) {
+        return true;
+    }
     matches!(
         exe_stem,
         "msedge"
             | "chrome"
+            | "chromium"
             | "brave"
             | "firefox"
+            | "floorp"
             | "opera"
+            | "opera_gx"
             | "vivaldi"
             | "arc"
             | "browser"
@@ -303,6 +311,7 @@ pub fn has_curated_preset_menus(exe_stem: &str) -> bool {
             | "zen"
             | "waterfox"
             | "librewolf"
+            | "thorium"
             | "code"
             | "cursor"
             | "antigravity"
@@ -317,7 +326,10 @@ pub fn has_curated_preset_menus(exe_stem: &str) -> bool {
             | "sublime_text"
             | "notepad++"
             | "telegram"
+            | "ayugram"
+            | "unigram"
             | "discord"
+            | "vesktop"
             | "slack"
             | "teams"
             | "ms-teams"
@@ -331,16 +343,6 @@ pub fn has_curated_preset_menus(exe_stem: &str) -> bool {
             | "wezterm-gui"
             | "alacritty"
             | "mintty"
-            | "spotify"
-            | "vlc"
-            | "aimp"
-            | "foobar2000"
-            | "musicbee"
-            | "yandexmusic"
-            | "applemusic"
-            | "mpv"
-            | "potplayermini64"
-            | "potplayermini"
             | "explorer"
             | "desktop"
             | ""
@@ -351,9 +353,19 @@ pub fn has_curated_preset_menus(exe_stem: &str) -> bool {
 /// (Browsers with Downloads, IDEs, Messengers, Terminals, Explorer/Finder, Media players,
 /// plus useful Explorer/Tools/Window fallback actions for any unadapted app).
 pub fn app_preset_menus(exe_stem: &str, lang: UiLang) -> Vec<(&'static str, PresetMenuCmd)> {
+    if glass_win_shell::is_dedicated_media_player_stem(exe_stem) {
+        return vec![
+            (lang.t("menu.controls"), PresetMenuCmd::MediaPlayback),
+            (lang.t("menu.previous"), PresetMenuCmd::MediaPrev),
+            (lang.t("menu.next"), PresetMenuCmd::MediaNext),
+            (lang.t("menu.explorer"), PresetMenuCmd::FallbackExplorer),
+            (lang.t("menu.window"), PresetMenuCmd::FallbackWindow),
+        ];
+    }
     match exe_stem {
-        "msedge" | "chrome" | "brave" | "firefox" | "opera" | "vivaldi" | "arc" | "browser"
-        | "yandex" | "zen" | "waterfox" | "librewolf" => vec![
+        "msedge" | "chrome" | "chromium" | "brave" | "firefox" | "floorp" | "opera"
+        | "opera_gx" | "vivaldi" | "arc" | "browser" | "yandex" | "zen" | "waterfox"
+        | "librewolf" | "thorium" => vec![
             (lang.t("menu.file"), PresetMenuCmd::BrowserFile),
             (lang.t("menu.edit"), PresetMenuCmd::BrowserEdit),
             (lang.t("menu.view"), PresetMenuCmd::BrowserView),
@@ -374,7 +386,8 @@ pub fn app_preset_menus(exe_stem: &str, lang: UiLang) -> Vec<(&'static str, Pres
                 (lang.t("menu.window"), PresetMenuCmd::CodeWindow),
             ]
         }
-        "telegram" | "discord" | "slack" | "teams" | "ms-teams" | "viber" | "whatsapp" => vec![
+        "telegram" | "ayugram" | "unigram" | "discord" | "vesktop" | "slack" | "teams"
+        | "ms-teams" | "viber" | "whatsapp" => vec![
             (lang.t("menu.chat"), PresetMenuCmd::ChatMain),
             (lang.t("menu.edit"), PresetMenuCmd::GenericEdit),
             (lang.t("menu.view"), PresetMenuCmd::ChatView),
@@ -386,14 +399,6 @@ pub fn app_preset_menus(exe_stem: &str, lang: UiLang) -> Vec<(&'static str, Pres
             (lang.t("menu.shell"), PresetMenuCmd::TermShell),
             (lang.t("menu.edit"), PresetMenuCmd::TermEdit),
             (lang.t("menu.view"), PresetMenuCmd::TermView),
-            (lang.t("menu.explorer"), PresetMenuCmd::FallbackExplorer),
-            (lang.t("menu.window"), PresetMenuCmd::FallbackWindow),
-        ],
-        "spotify" | "vlc" | "aimp" | "foobar2000" | "musicbee" | "yandexmusic" | "applemusic"
-        | "mpv" | "potplayermini64" | "potplayermini" => vec![
-            (lang.t("menu.controls"), PresetMenuCmd::MediaPlayback),
-            (lang.t("menu.previous"), PresetMenuCmd::MediaPrev),
-            (lang.t("menu.next"), PresetMenuCmd::MediaNext),
             (lang.t("menu.explorer"), PresetMenuCmd::FallbackExplorer),
             (lang.t("menu.window"), PresetMenuCmd::FallbackWindow),
         ],
@@ -1307,8 +1312,53 @@ impl TopBarState {
             TopBarModuleId::MediaPlayer => {
                 let _ = draw_vec_music_note(&self.surface, cx, cy, sz, color);
             }
+            TopBarModuleId::Weather => {
+                draw_weather_glyph(
+                    &self.surface,
+                    glass_win_shell::WeatherIconKind::PartlyCloudy,
+                    cx,
+                    cy,
+                    sz,
+                    color,
+                    color,
+                );
+            }
             _ => {}
         }
+    }
+
+    fn resolve_weather_pill_display(&self) -> (glass_win_shell::WeatherIconKind, String) {
+        let wcfg = &self.config.topbar.weather;
+        let cached_w = if wcfg.has_coords {
+            glass_win_shell::get_cached_weather(wcfg.latitude, wcfg.longitude, wcfg.use_fahrenheit)
+        } else {
+            None
+        };
+        if wcfg.has_coords && cached_w.is_none() {
+            trigger_topbar_weather_refresh(
+                self.bar_hwnd.0 as isize,
+                wcfg.latitude,
+                wcfg.longitude,
+                wcfg.use_fahrenheit,
+            );
+        }
+        if let Some(ref snap) = cached_w {
+            (snap.icon_kind(), glass_core::format_temperature(snap.temp))
+        } else if !wcfg.has_coords {
+            (
+                glass_win_shell::WeatherIconKind::PartlyCloudy,
+                self.lang.t("weather.city_short").to_string(),
+            )
+        } else if is_weather_recently_failed(wcfg.latitude, wcfg.longitude, wcfg.use_fahrenheit) {
+            (glass_win_shell::WeatherIconKind::PartlyCloudy, "—".into())
+        } else {
+            (glass_win_shell::WeatherIconKind::PartlyCloudy, "…".into())
+        }
+    }
+
+    fn weather_module_visible(&self) -> bool {
+        self.modules_cfg
+            .is_visible(TopBarModuleId::Weather, self.config.topbar.weather.enabled)
     }
 
     fn render_edit_mode(&mut self) {
@@ -1344,15 +1394,7 @@ impl TopBarState {
             .map(|f| f.gfx_gen != gfx_gen || f.scale_q != scale_q || f.ts_q != ts_q || f.rtl != rtl)
             .unwrap_or(true);
         if need_fonts {
-            if let (
-                Ok(bold),
-                Ok(reg),
-                Ok(menu_center),
-                Ok(clock_center),
-                Ok(badge),
-                Ok(media),
-                Ok(media_btn),
-            ) = (
+            if let (Ok(bold), Ok(reg), Ok(menu_center), Ok(clock_center), Ok(badge), Ok(media)) = (
                 self.surface.create_font_ex(
                     13.5 * s * ts,
                     FontWeight::SemiBold,
@@ -1389,12 +1431,6 @@ impl TopBarState {
                     TextAlign::Leading,
                     rtl,
                 ),
-                self.surface.create_font_ex(
-                    11.4 * s * ts,
-                    FontWeight::SemiBold,
-                    TextAlign::Center,
-                    false,
-                ),
             ) {
                 self.cached_fonts = Some(CachedBarFonts {
                     gfx_gen,
@@ -1407,7 +1443,6 @@ impl TopBarState {
                     clock_center,
                     badge,
                     media,
-                    media_btn,
                 });
             }
         }
@@ -1649,10 +1684,12 @@ impl TopBarState {
                             .unwrap_or(0.0);
                         let draw_r = D2D_RECT_F {
                             left: (base_rect.left + shift_x)
-                                .clamp(zr.left + 2.0, zr.right - cw - 2.0),
+                                .clamp(zr.left + 2.0, (zr.right - cw - 2.0).max(zr.left + 2.0)),
                             top: base_rect.top,
-                            right: (base_rect.right + shift_x)
-                                .clamp(zr.left + cw + 2.0, zr.right - 2.0),
+                            right: (base_rect.right + shift_x).clamp(
+                                zr.left + cw + 2.0,
+                                (zr.right - 2.0).max(zr.left + cw + 2.0),
+                            ),
                             bottom: base_rect.bottom,
                         };
                         let hovered = self.edit_hover_target == EditHoverTarget::BarModule(*id);
@@ -2099,15 +2136,7 @@ impl TopBarState {
                 })
                 .unwrap_or(true);
             if need_fonts {
-                let (
-                    Ok(bold),
-                    Ok(reg),
-                    Ok(menu_center),
-                    Ok(clock_center),
-                    Ok(badge),
-                    Ok(media),
-                    Ok(media_btn),
-                ) = (
+                let (Ok(bold), Ok(reg), Ok(menu_center), Ok(clock_center), Ok(badge), Ok(media)) = (
                     self.surface.create_font_ex(
                         13.5 * s * ts,
                         FontWeight::SemiBold,
@@ -2144,14 +2173,7 @@ impl TopBarState {
                         TextAlign::Leading,
                         rtl,
                     ),
-                    self.surface.create_font_ex(
-                        11.4 * s * ts,
-                        FontWeight::SemiBold,
-                        TextAlign::Center,
-                        false,
-                    ),
-                )
-                else {
+                ) else {
                     return;
                 };
                 self.cached_fonts = Some(CachedBarFonts {
@@ -2165,7 +2187,6 @@ impl TopBarState {
                     clock_center,
                     badge,
                     media,
-                    media_btn,
                 });
             }
             let Some(ref cf) = self.cached_fonts else {
@@ -2177,7 +2198,6 @@ impl TopBarState {
             let font_clock_center = cf.clock_center.clone();
             let font_badge = cf.badge.clone();
             let font_media = cf.media.clone();
-            let font_media_btn = cf.media_btn.clone();
 
             let bar_rect = D2D_RECT_F {
                 left: 0.0,
@@ -2205,52 +2225,60 @@ impl TopBarState {
                 ctx.FillRectangle(&bar_rect, &bg_b);
             }
 
-            // Active pressed pill behind currently open popover or flyout
+            // Active pressed pill behind currently open popover or flyout (macOS 27 Liquid Glass capsule)
             if let Some((al, ar)) = self.active_zone_rect {
-                let active_c = color_with_alpha(tokens.accent_soft, 0.72);
+                let active_c = color_with_alpha(tokens.accent_soft, 0.78);
                 if let Ok(active_b) = self.surface.get_or_create_brush(active_c) {
-                    let inset_y = (3.0 * s).clamp(2.0, 6.0);
-                    let r_pill = (5.5 * s).clamp(4.0, 9.0);
+                    let inset_y = (3.0 * s).clamp(2.0, 5.5);
+                    let r_pill = ((h - inset_y * 2.0) * 0.5).max(4.0);
+                    let pill_rect = D2D_RECT_F {
+                        left: if al <= 1.0 { 0.0 } else { al.max(2.0) },
+                        top: inset_y,
+                        right: ar.min(w - 2.0),
+                        bottom: h - inset_y,
+                    };
                     ctx.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left: al.max(2.0),
-                                top: inset_y,
-                                right: ar.min(w - 2.0),
-                                bottom: h - inset_y,
-                            },
+                            rect: pill_rect,
                             radiusX: r_pill,
                             radiusY: r_pill,
                         },
                         &active_b,
                     );
+                    draw_specular_rim(&self.surface, pill_rect, r_pill, &tokens, 0.58);
                 }
             }
 
             // Tactile pointer-down press feedback on clicked TopBar item
             if let Some((pl, pr)) = self.pressed_zone_bounds {
-                let pressed_c = blend_rgba([1.0, 1.0, 1.0, 0.23], [0.0, 0.0, 0.0, 0.15], lb);
+                let pressed_c = blend_rgba([1.0, 1.0, 1.0, 0.24], [0.0, 0.0, 0.0, 0.14], lb);
                 if let Ok(pressed_b) = self.surface.get_or_create_brush(pressed_c) {
-                    let inset_y = (3.6 * s).clamp(2.4, 6.6);
+                    let inset_y = (3.5 * s).clamp(2.4, 6.2);
                     let inset_x = 0.8 * s;
-                    let r_pill = (5.2 * s).clamp(3.8, 8.5);
+                    let r_pill = ((h - inset_y * 2.0) * 0.5).max(4.0);
+                    let pill_rect = D2D_RECT_F {
+                        left: if pl <= 1.0 {
+                            0.0
+                        } else {
+                            (pl + inset_x).max(2.0)
+                        },
+                        top: inset_y,
+                        right: (pr - inset_x).min(w - 2.0),
+                        bottom: h - inset_y,
+                    };
                     ctx.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left: (pl + inset_x).max(2.0),
-                                top: inset_y,
-                                right: (pr - inset_x).min(w - 2.0),
-                                bottom: h - inset_y,
-                            },
+                            rect: pill_rect,
                             radiusX: r_pill,
                             radiusY: r_pill,
                         },
                         &pressed_b,
                     );
+                    draw_specular_rim(&self.surface, pill_rect, r_pill, &tokens, 0.50);
                 }
             }
 
-            // Smooth spring-gliding macOS / MyDockFinder hover pill behind hovered menu or status item.
+            // Smooth spring-gliding macOS 27 Liquid Glass hover capsule behind hovered menu or status item.
             // Suppressed whenever a menu/flyout is open (`active_zone_rect` / `popover_mgr.is_open()`)
             // so a mid-flight hover pill never freezes alongside the active tab pill during modal loops.
             let ha = self.hover_alpha.value.clamp(0.0, 1.0);
@@ -2260,29 +2288,37 @@ impl TopBarState {
                 && ha > 0.01
                 && self.hover_right.value > self.hover_left.value + 2.0
             {
-                let mut hover_c = blend_rgba([1.0, 1.0, 1.0, 0.15], [0.0, 0.0, 0.0, 0.09], lb);
+                let mut hover_c = blend_rgba([1.0, 1.0, 1.0, 0.16], [0.0, 0.0, 0.0, 0.09], lb);
                 hover_c.a *= ha;
                 if let Ok(hover_b) = self.surface.get_or_create_brush(hover_c) {
-                    let inset_y = (3.0 * s).clamp(2.0, 6.0);
-                    let r_pill = (5.5 * s).clamp(4.0, 9.0);
+                    let inset_y = (3.0 * s).clamp(2.0, 5.5);
+                    let r_pill = ((h - inset_y * 2.0) * 0.5).max(4.0);
+                    let pill_rect = D2D_RECT_F {
+                        left: if self.hover_left.value <= 1.0 {
+                            0.0
+                        } else {
+                            self.hover_left.value.max(2.0)
+                        },
+                        top: inset_y,
+                        right: self.hover_right.value.min(w - 2.0),
+                        bottom: h - inset_y,
+                    };
                     ctx.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left: self.hover_left.value.max(2.0),
-                                top: inset_y,
-                                right: self.hover_right.value.min(w - 2.0),
-                                bottom: h - inset_y,
-                            },
+                            rect: pill_rect,
                             radiusX: r_pill,
                             radiusY: r_pill,
                         },
                         &hover_b,
                     );
+                    if ha > 0.25 {
+                        draw_specular_rim(&self.surface, pill_rect, r_pill, &tokens, 0.42 * ha);
+                    }
                 }
             }
 
             // --- LEFT ZONE: ordered modules in TopBarZone::Left + Adaptive/Global Menu ---
-            let mut left_x = 12.0 * s;
+            let mut left_x = 14.0 * s;
             let left_zone_mods = self.modules_cfg.zone_ordered(TopBarZone::Left);
             let center_zone_mods = self.modules_cfg.zone_ordered(TopBarZone::Center);
             let right_zone_mods = self.modules_cfg.zone_ordered(TopBarZone::Right);
@@ -2293,14 +2329,14 @@ impl TopBarState {
             let clock_w = (clock_measured + 14.0 * s).clamp(88.0 * s, 240.0 * s);
             let show_clock = self.modules_cfg.is_visible(TopBarModuleId::Clock, true);
             let clock_zone = self.modules_cfg.zone_of(TopBarModuleId::Clock);
-            let center_clock = show_clock
-                && (clock_zone == TopBarZone::Center || self.config.topbar.clock_centered);
+            let center_clock = show_clock && clock_zone == TopBarZone::Center;
 
             // Render any modules assigned to Left zone (Logo, ActiveApp, or user-dragged modules)
             for mod_id in &left_zone_mods {
                 match *mod_id {
                     TopBarModuleId::Logo => {
                         if self.modules_cfg.is_visible(TopBarModuleId::Logo, true) {
+                            let is_first_left = self.zones.is_empty();
                             let logo_cx = left_x + 7.0 * s;
                             let logo_cy = h * 0.5;
                             let _ = draw_vec_glass_emblem(
@@ -2310,8 +2346,15 @@ impl TopBarState {
                                 15.0 * s,
                                 text_c,
                             );
+                            // Fitts's Law: when the Start / GlassShell button is the leftmost
+                            // TopBar item, extend its hit-zone flush to x = 0.0 so throwing the
+                            // cursor into the top-left screen corner always activates it.
                             self.zones.push(HitZone {
-                                left: (left_x - 7.0 * s).max(2.0),
+                                left: if is_first_left {
+                                    0.0
+                                } else {
+                                    (left_x - 7.0 * s).max(2.0)
+                                },
                                 right: left_x + 21.0 * s,
                                 kind: HitZoneKind::SystemLogo,
                             });
@@ -2581,18 +2624,155 @@ impl TopBarState {
                             .modules_cfg
                             .is_visible(TopBarModuleId::Battery, self.telemetry.battery.is_some())
                         {
-                            if let Some((pct, _, _)) = self.telemetry.battery {
-                                let lbl = format!("{pct}%");
-                                let bw = self.surface.measure_text_width(&lbl, &font_reg) + 8.0 * s;
-                                let lw: Vec<u16> = lbl.encode_utf16().collect();
-                                ctx.DrawText(&lw, &font_reg, &D2D_RECT_F { left: left_x, top: 0.0, right: left_x + bw, bottom: h }, &text_b, D2D1_DRAW_TEXT_OPTIONS_NONE, windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL);
+                            if let Some((pct, charging, saver)) = self.telemetry.battery {
+                                let mode = self.config.battery.effective_display_mode();
+                                let show_icon = mode != BatteryDisplayMode::PercentOnly;
+                                let show_pct = mode != BatteryDisplayMode::IconOnly;
+                                let start_x = left_x;
+                                let bat_col = if self.config.battery.colorize_icon {
+                                    if charging {
+                                        Some(D2D1_COLOR_F {
+                                            r: 0.20,
+                                            g: 0.84,
+                                            b: 0.46,
+                                            a: 0.96,
+                                        })
+                                    } else if pct <= 20 {
+                                        Some(D2D1_COLOR_F {
+                                            r: 0.96,
+                                            g: 0.30,
+                                            b: 0.26,
+                                            a: 0.96,
+                                        })
+                                    } else if saver {
+                                        Some(D2D1_COLOR_F {
+                                            r: 0.98,
+                                            g: 0.72,
+                                            b: 0.18,
+                                            a: 0.96,
+                                        })
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                };
+                                if show_pct {
+                                    let lbl = format!("{pct}%");
+                                    let pw =
+                                        self.surface.measure_text_width(&lbl, &font_reg) + 3.0 * s;
+                                    let lw: Vec<u16> = lbl.encode_utf16().collect();
+                                    let pct_br = if !show_icon {
+                                        bat_col
+                                            .and_then(|c| self.surface.get_or_create_brush(c).ok())
+                                    } else {
+                                        None
+                                    };
+                                    ctx.DrawText(
+                                        &lw,
+                                        &font_reg,
+                                        &D2D_RECT_F { left: left_x, top: 0.0, right: left_x + pw, bottom: h },
+                                        pct_br.as_ref().unwrap_or(&text_b),
+                                        D2D1_DRAW_TEXT_OPTIONS_NONE,
+                                        windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                                    );
+                                    left_x += pw + if show_icon { 3.0 * s } else { 0.0 };
+                                }
+                                if show_icon {
+                                    let bat_w = 24.0 * s;
+                                    let bat_h = 11.0 * s;
+                                    let bat_top = (h - bat_h) * 0.5;
+                                    ctx.DrawRoundedRectangle(
+                                        &D2D1_ROUNDED_RECT {
+                                            rect: D2D_RECT_F {
+                                                left: left_x,
+                                                top: bat_top,
+                                                right: left_x + bat_w - 3.0 * s,
+                                                bottom: bat_top + bat_h,
+                                            },
+                                            radiusX: 2.5 * s,
+                                            radiusY: 2.5 * s,
+                                        },
+                                        &text_b,
+                                        (1.1 * s).clamp(1.0, 2.0),
+                                        None,
+                                    );
+                                    ctx.FillRoundedRectangle(
+                                        &D2D1_ROUNDED_RECT {
+                                            rect: D2D_RECT_F {
+                                                left: left_x + bat_w - 2.0 * s,
+                                                top: bat_top + 3.0 * s,
+                                                right: left_x + bat_w,
+                                                bottom: bat_top + bat_h - 3.0 * s,
+                                            },
+                                            radiusX: 0.8 * s,
+                                            radiusY: 0.8 * s,
+                                        },
+                                        &text_b,
+                                    );
+                                    let fill_brush_opt = bat_col
+                                        .and_then(|c| self.surface.get_or_create_brush(c).ok());
+                                    let fill_w =
+                                        ((bat_w - 7.0 * s) * (pct as f32 / 100.0)).max(2.0 * s);
+                                    ctx.FillRoundedRectangle(
+                                        &D2D1_ROUNDED_RECT {
+                                            rect: D2D_RECT_F {
+                                                left: left_x + 2.0 * s,
+                                                top: bat_top + 2.0 * s,
+                                                right: left_x + 2.0 * s + fill_w,
+                                                bottom: bat_top + bat_h - 2.0 * s,
+                                            },
+                                            radiusX: 1.0 * s,
+                                            radiusY: 1.0 * s,
+                                        },
+                                        fill_brush_opt.as_ref().unwrap_or(&text_b),
+                                    );
+                                    left_x += bat_w;
+                                }
                                 self.zones.push(HitZone {
-                                    left: left_x - 4.0 * s,
-                                    right: left_x + bw + 4.0 * s,
+                                    left: start_x - 4.0 * s,
+                                    right: left_x + 4.0 * s,
                                     kind: HitZoneKind::Battery,
                                 });
-                                left_x += bw + 10.0 * s;
+                                left_x += 10.0 * s;
                             }
+                        }
+                    }
+                    TopBarModuleId::Weather => {
+                        if self.weather_module_visible() {
+                            let (w_icon, w_txt) = self.resolve_weather_pill_display();
+                            let txt_w = self.surface.measure_text_width(&w_txt, &font_reg);
+                            let icon_sp = 16.0 * s;
+                            let pill_w = (icon_sp + txt_w + 10.0 * s).clamp(38.0 * s, 96.0 * s);
+                            draw_weather_glyph(
+                                &self.surface,
+                                w_icon,
+                                left_x + 9.0 * s,
+                                h * 0.5,
+                                13.5 * s,
+                                text_c,
+                                tokens.accent,
+                            );
+                            let ww: Vec<u16> = w_txt.encode_utf16().collect();
+                            ctx.DrawText(
+                                &ww,
+                                &font_reg,
+                                &D2D_RECT_F {
+                                    left: left_x + icon_sp + 2.0 * s,
+                                    top: 0.0,
+                                    right: left_x + pill_w,
+                                    bottom: h,
+                                },
+                                &text_b,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                            self.zones.push(HitZone {
+                                left: left_x - 3.5 * s,
+                                right: left_x + pill_w + 3.5 * s,
+                                kind: HitZoneKind::Weather,
+                            });
+                            left_x += pill_w + 10.5 * s;
                         }
                     }
                     TopBarModuleId::MediaPlayer | TopBarModuleId::SystemTray => {}
@@ -2681,7 +2861,20 @@ impl TopBarState {
                             self.telemetry.battery.is_some(),
                         ) && self.telemetry.battery.is_some() =>
                     {
-                        Some(34.0 * s)
+                        let pct = self.telemetry.battery.map(|b| b.0).unwrap_or(100);
+                        let lbl = format!("{pct}%");
+                        let pw = self.surface.measure_text_width(&lbl, &font_reg) + 3.0 * s;
+                        let w = match self.config.battery.effective_display_mode() {
+                            BatteryDisplayMode::IconAndPercent => pw + 3.0 * s + 24.0 * s,
+                            BatteryDisplayMode::IconOnly => 24.0 * s,
+                            BatteryDisplayMode::PercentOnly => pw,
+                        };
+                        Some(w)
+                    }
+                    TopBarModuleId::Weather if self.weather_module_visible() => {
+                        let (_, w_txt) = self.resolve_weather_pill_display();
+                        let txt_w = self.surface.measure_text_width(&w_txt, &font_reg);
+                        Some((16.0 * s + txt_w + 10.0 * s).clamp(38.0 * s, 96.0 * s))
                     }
                     TopBarModuleId::MediaPlayer => {
                         let media_active = self
@@ -3005,10 +3198,110 @@ impl TopBarState {
                             });
                         }
                         TopBarModuleId::Battery => {
-                            if let Some((pct, _, _)) = self.telemetry.battery {
-                                let lbl = format!("{pct}%");
-                                let lw: Vec<u16> = lbl.encode_utf16().collect();
-                                ctx.DrawText(&lw, &font_reg, &D2D_RECT_F { left: cx, top: 0.0, right: cx + *item_w, bottom: h }, &text_b, D2D1_DRAW_TEXT_OPTIONS_NONE, windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL);
+                            if let Some((pct, charging, saver)) = self.telemetry.battery {
+                                let mode = self.config.battery.effective_display_mode();
+                                let show_icon = mode != BatteryDisplayMode::PercentOnly;
+                                let show_pct = mode != BatteryDisplayMode::IconOnly;
+                                let bat_col = if self.config.battery.colorize_icon {
+                                    if charging {
+                                        Some(D2D1_COLOR_F {
+                                            r: 0.20,
+                                            g: 0.84,
+                                            b: 0.46,
+                                            a: 0.96,
+                                        })
+                                    } else if pct <= 20 {
+                                        Some(D2D1_COLOR_F {
+                                            r: 0.96,
+                                            g: 0.30,
+                                            b: 0.26,
+                                            a: 0.96,
+                                        })
+                                    } else if saver {
+                                        Some(D2D1_COLOR_F {
+                                            r: 0.98,
+                                            g: 0.72,
+                                            b: 0.18,
+                                            a: 0.96,
+                                        })
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                };
+                                let mut draw_x = cx;
+                                if show_pct {
+                                    let lbl = format!("{pct}%");
+                                    let pw =
+                                        self.surface.measure_text_width(&lbl, &font_reg) + 3.0 * s;
+                                    let lw: Vec<u16> = lbl.encode_utf16().collect();
+                                    let pct_br = if !show_icon {
+                                        bat_col
+                                            .and_then(|c| self.surface.get_or_create_brush(c).ok())
+                                    } else {
+                                        None
+                                    };
+                                    ctx.DrawText(
+                                        &lw,
+                                        &font_reg,
+                                        &D2D_RECT_F { left: draw_x, top: 0.0, right: draw_x + pw, bottom: h },
+                                        pct_br.as_ref().unwrap_or(&text_b),
+                                        D2D1_DRAW_TEXT_OPTIONS_NONE,
+                                        windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                                    );
+                                    draw_x += pw + 3.0 * s;
+                                }
+                                if show_icon {
+                                    let bat_w = 24.0 * s;
+                                    let bat_h = 11.0 * s;
+                                    let bat_top = (h - bat_h) * 0.5;
+                                    ctx.DrawRoundedRectangle(
+                                        &D2D1_ROUNDED_RECT {
+                                            rect: D2D_RECT_F {
+                                                left: draw_x,
+                                                top: bat_top,
+                                                right: draw_x + bat_w - 3.0 * s,
+                                                bottom: bat_top + bat_h,
+                                            },
+                                            radiusX: 2.5 * s,
+                                            radiusY: 2.5 * s,
+                                        },
+                                        &text_b,
+                                        (1.1 * s).clamp(1.0, 2.0),
+                                        None,
+                                    );
+                                    ctx.FillRoundedRectangle(
+                                        &D2D1_ROUNDED_RECT {
+                                            rect: D2D_RECT_F {
+                                                left: draw_x + bat_w - 2.0 * s,
+                                                top: bat_top + 3.0 * s,
+                                                right: draw_x + bat_w,
+                                                bottom: bat_top + bat_h - 3.0 * s,
+                                            },
+                                            radiusX: 0.8 * s,
+                                            radiusY: 0.8 * s,
+                                        },
+                                        &text_b,
+                                    );
+                                    let fill_brush_opt = bat_col
+                                        .and_then(|c| self.surface.get_or_create_brush(c).ok());
+                                    let fill_w =
+                                        ((bat_w - 7.0 * s) * (pct as f32 / 100.0)).max(2.0 * s);
+                                    ctx.FillRoundedRectangle(
+                                        &D2D1_ROUNDED_RECT {
+                                            rect: D2D_RECT_F {
+                                                left: draw_x + 2.0 * s,
+                                                top: bat_top + 2.0 * s,
+                                                right: draw_x + 2.0 * s + fill_w,
+                                                bottom: bat_top + bat_h - 2.0 * s,
+                                            },
+                                            radiusX: 1.0 * s,
+                                            radiusY: 1.0 * s,
+                                        },
+                                        fill_brush_opt.as_ref().unwrap_or(&text_b),
+                                    );
+                                }
                                 self.zones.push(HitZone {
                                     left: cx - 4.0 * s,
                                     right: cx + *item_w + 4.0 * s,
@@ -3050,14 +3343,48 @@ impl TopBarState {
                                 }
                             }
                         }
+                        TopBarModuleId::Weather => {
+                            if self.weather_module_visible() {
+                                let (w_icon, w_txt) = self.resolve_weather_pill_display();
+                                let icon_sp = 16.0 * s;
+                                draw_weather_glyph(
+                                    &self.surface,
+                                    w_icon,
+                                    cx + 9.0 * s,
+                                    h * 0.5,
+                                    13.5 * s,
+                                    text_c,
+                                    tokens.accent,
+                                );
+                                let ww: Vec<u16> = w_txt.encode_utf16().collect();
+                                ctx.DrawText(
+                                    &ww,
+                                    &font_reg,
+                                    &D2D_RECT_F {
+                                        left: cx + icon_sp + 2.0 * s,
+                                        top: 0.0,
+                                        right: cx + *item_w,
+                                        bottom: h,
+                                    },
+                                    &text_b,
+                                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                    windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                                );
+                                self.zones.push(HitZone {
+                                    left: cx - 3.5 * s,
+                                    right: cx + *item_w + 3.5 * s,
+                                    kind: HitZoneKind::Weather,
+                                });
+                            }
+                        }
                         TopBarModuleId::SystemTray => {}
                     }
                     cx += *item_w + center_gap;
                 }
             }
 
-            // --- RIGHT SIDE (right-to-left, optically balanced macOS spacing scaled by `s`) ---
-            let mut cursor_x = w - 12.0 * s;
+            // --- RIGHT SIDE (right-to-left, airy macOS 27 optical spacing scaled by `s`) ---
+            let mut cursor_x = w - 14.0 * s;
 
             // 0. Corner "Show Desktop" hot-sliver: invisible at rest (zero right-edge artifact line),
             // revealing a subtle frosted glass capsule only while hovered.
@@ -3085,17 +3412,17 @@ impl TopBarState {
                     right: w,
                     kind: HitZoneKind::ShowDesktopCorner,
                 });
-                cursor_x = strip_left - 6.0 * s;
+                cursor_x = strip_left - 8.0 * s;
             }
 
             let min_right_x = if has_center {
-                center_group_right + 14.0 * s
+                center_group_right + 16.0 * s
             } else {
-                left_x + 16.0 * s
+                left_x + 18.0 * s
             };
-            let mod_gap = 10.5 * s;
-            let pill_gap = 11.5 * s;
-            let hit_pad = 4.5 * s;
+            let mod_gap = 14.0 * s;
+            let pill_gap = 15.5 * s;
+            let hit_pad = 5.5 * s;
             let mut drew_tray_this_frame = false;
 
             for module_id in right_zone_mods.into_iter().rev() {
@@ -3125,42 +3452,10 @@ impl TopBarState {
                                 cursor_x = left - pill_gap;
                             }
                         }
-                        // Optional privacy-first Weather widget pill (OFF by default, manual city/village)
-                        if self.config.topbar.weather.enabled {
-                            let wcfg = &self.config.topbar.weather;
-                            let cached_w = if wcfg.has_coords {
-                                glass_win_shell::get_cached_weather(
-                                    wcfg.latitude,
-                                    wcfg.longitude,
-                                    wcfg.use_fahrenheit,
-                                )
-                            } else {
-                                None
-                            };
-                            if wcfg.has_coords && cached_w.is_none() {
-                                trigger_topbar_weather_refresh(
-                                    self.bar_hwnd.0 as isize,
-                                    wcfg.latitude,
-                                    wcfg.longitude,
-                                    wcfg.use_fahrenheit,
-                                );
-                            }
-                            let (w_icon, w_txt) = if let Some(ref snap) = cached_w {
-                                (snap.icon_kind(), format!("{}°", snap.temp.round() as i32))
-                            } else if !wcfg.has_coords {
-                                (
-                                    glass_win_shell::WeatherIconKind::PartlyCloudy,
-                                    self.lang.t("weather.city_short").to_string(),
-                                )
-                            } else if is_weather_recently_failed(
-                                wcfg.latitude,
-                                wcfg.longitude,
-                                wcfg.use_fahrenheit,
-                            ) {
-                                (glass_win_shell::WeatherIconKind::PartlyCloudy, "—".into())
-                            } else {
-                                (glass_win_shell::WeatherIconKind::PartlyCloudy, "…".into())
-                            };
+                    }
+                    TopBarModuleId::Weather => {
+                        if self.weather_module_visible() {
+                            let (w_icon, w_txt) = self.resolve_weather_pill_display();
                             let txt_w = self.surface.measure_text_width(&w_txt, &font_reg);
                             let icon_sp = 16.0 * s;
                             let pill_w = (icon_sp + txt_w + 10.0 * s).clamp(38.0 * s, 96.0 * s);
@@ -3259,7 +3554,7 @@ impl TopBarState {
                                     right: left + badge_w,
                                     bottom: top + badge_h,
                                 };
-                                let badge_r = 4.5 * s;
+                                let badge_r = 5.5 * s;
                                 ctx.FillRoundedRectangle(
                                     &D2D1_ROUNDED_RECT {
                                         rect: badge_rect,
@@ -3330,87 +3625,101 @@ impl TopBarState {
                             .is_visible(TopBarModuleId::Battery, self.telemetry.battery.is_some())
                         {
                             if let Some((pct, charging, saver)) = self.telemetry.battery {
-                                let bat_w = 24.0 * s;
-                                let bat_h = 11.0 * s;
-                                let bat_left = cursor_x - bat_w;
-                                if bat_left >= min_right_x {
-                                    let bat_top = (h - bat_h) * 0.5;
-                                    ctx.DrawRoundedRectangle(
-                                        &D2D1_ROUNDED_RECT {
-                                            rect: D2D_RECT_F {
-                                                left: bat_left,
-                                                top: bat_top,
-                                                right: bat_left + bat_w - 3.0 * s,
-                                                bottom: bat_top + bat_h,
-                                            },
-                                            radiusX: 2.5 * s,
-                                            radiusY: 2.5 * s,
-                                        },
-                                        &text_b,
-                                        (1.1 * s).clamp(1.0, 2.0),
-                                        None,
-                                    );
-                                    ctx.FillRoundedRectangle(
-                                        &D2D1_ROUNDED_RECT {
-                                            rect: D2D_RECT_F {
-                                                left: bat_left + bat_w - 2.0 * s,
-                                                top: bat_top + 3.0 * s,
-                                                right: bat_left + bat_w,
-                                                bottom: bat_top + bat_h - 3.0 * s,
-                                            },
-                                            radiusX: 0.8 * s,
-                                            radiusY: 0.8 * s,
-                                        },
-                                        &text_b,
-                                    );
-                                    let fill_color = if self.config.battery.colorize_icon {
-                                        if charging {
-                                            Some(D2D1_COLOR_F {
-                                                r: 0.20,
-                                                g: 0.84,
-                                                b: 0.46,
-                                                a: 0.96,
-                                            })
-                                        } else if pct <= 20 {
-                                            Some(D2D1_COLOR_F {
-                                                r: 0.96,
-                                                g: 0.30,
-                                                b: 0.26,
-                                                a: 0.96,
-                                            })
-                                        } else if saver {
-                                            Some(D2D1_COLOR_F {
-                                                r: 0.98,
-                                                g: 0.72,
-                                                b: 0.18,
-                                                a: 0.96,
-                                            })
-                                        } else {
-                                            None
-                                        }
+                                let mode = self.config.battery.effective_display_mode();
+                                let show_icon = mode != BatteryDisplayMode::PercentOnly;
+                                let show_pct = mode != BatteryDisplayMode::IconOnly;
+                                let fill_color = if self.config.battery.colorize_icon {
+                                    if charging {
+                                        Some(D2D1_COLOR_F {
+                                            r: 0.20,
+                                            g: 0.84,
+                                            b: 0.46,
+                                            a: 0.96,
+                                        })
+                                    } else if pct <= 20 {
+                                        Some(D2D1_COLOR_F {
+                                            r: 0.96,
+                                            g: 0.30,
+                                            b: 0.26,
+                                            a: 0.96,
+                                        })
+                                    } else if saver {
+                                        Some(D2D1_COLOR_F {
+                                            r: 0.98,
+                                            g: 0.72,
+                                            b: 0.18,
+                                            a: 0.96,
+                                        })
                                     } else {
                                         None
-                                    };
-                                    let fill_brush_opt = fill_color
-                                        .and_then(|c| self.surface.get_or_create_brush(c).ok());
-                                    let fill_w =
-                                        ((bat_w - 7.0 * s) * (pct as f32 / 100.0)).max(2.0 * s);
-                                    ctx.FillRoundedRectangle(
-                                        &D2D1_ROUNDED_RECT {
-                                            rect: D2D_RECT_F {
-                                                left: bat_left + 2.0 * s,
-                                                top: bat_top + 2.0 * s,
-                                                right: bat_left + 2.0 * s + fill_w,
-                                                bottom: bat_top + bat_h - 2.0 * s,
+                                    }
+                                } else {
+                                    None
+                                };
+                                let pct_str = format!("{pct}%");
+                                let pct_w = if show_pct {
+                                    self.surface.measure_text_width(&pct_str, &font_reg) + 3.0 * s
+                                } else {
+                                    0.0
+                                };
+                                let bat_w = if show_icon { 24.0 * s } else { 0.0 };
+                                let gap_w = if show_icon && show_pct { 3.0 * s } else { 0.0 };
+                                let total_w = pct_w + gap_w + bat_w;
+                                let left_edge = cursor_x - total_w;
+                                if left_edge >= min_right_x {
+                                    if show_icon {
+                                        let bat_h = 11.0 * s;
+                                        let bat_left = cursor_x - bat_w;
+                                        let bat_top = (h - bat_h) * 0.5;
+                                        ctx.DrawRoundedRectangle(
+                                            &D2D1_ROUNDED_RECT {
+                                                rect: D2D_RECT_F {
+                                                    left: bat_left,
+                                                    top: bat_top,
+                                                    right: bat_left + bat_w - 3.0 * s,
+                                                    bottom: bat_top + bat_h,
+                                                },
+                                                radiusX: 2.5 * s,
+                                                radiusY: 2.5 * s,
                                             },
-                                            radiusX: 1.0 * s,
-                                            radiusY: 1.0 * s,
-                                        },
-                                        fill_brush_opt.as_ref().unwrap_or(&text_b),
-                                    );
-                                    if charging {
-                                        let sym_c =
-                                            if self.config.battery.colorize_icon || light_surface {
+                                            &text_b,
+                                            (1.1 * s).clamp(1.0, 2.0),
+                                            None,
+                                        );
+                                        ctx.FillRoundedRectangle(
+                                            &D2D1_ROUNDED_RECT {
+                                                rect: D2D_RECT_F {
+                                                    left: bat_left + bat_w - 2.0 * s,
+                                                    top: bat_top + 3.0 * s,
+                                                    right: bat_left + bat_w,
+                                                    bottom: bat_top + bat_h - 3.0 * s,
+                                                },
+                                                radiusX: 0.8 * s,
+                                                radiusY: 0.8 * s,
+                                            },
+                                            &text_b,
+                                        );
+                                        let fill_brush_opt = fill_color
+                                            .and_then(|c| self.surface.get_or_create_brush(c).ok());
+                                        let fill_w =
+                                            ((bat_w - 7.0 * s) * (pct as f32 / 100.0)).max(2.0 * s);
+                                        ctx.FillRoundedRectangle(
+                                            &D2D1_ROUNDED_RECT {
+                                                rect: D2D_RECT_F {
+                                                    left: bat_left + 2.0 * s,
+                                                    top: bat_top + 2.0 * s,
+                                                    right: bat_left + 2.0 * s + fill_w,
+                                                    bottom: bat_top + bat_h - 2.0 * s,
+                                                },
+                                                radiusX: 1.0 * s,
+                                                radiusY: 1.0 * s,
+                                            },
+                                            fill_brush_opt.as_ref().unwrap_or(&text_b),
+                                        );
+                                        if charging {
+                                            let sym_c = if self.config.battery.colorize_icon
+                                                || light_surface
+                                            {
                                                 white_c
                                             } else {
                                                 D2D1_COLOR_F {
@@ -3420,51 +3729,61 @@ impl TopBarState {
                                                     a: 0.96,
                                                 }
                                             };
-                                        let bcx = bat_left + (bat_w - 3.0 * s) * 0.5;
-                                        let bcy = bat_top + bat_h * 0.5;
-                                        if pct >= 80 {
-                                            let _ = draw_vec_plug(
-                                                &self.surface,
-                                                bcx,
-                                                bcy,
-                                                bat_h * 0.92,
-                                                sym_c,
-                                            );
-                                        } else {
-                                            let _ = draw_vec_bolt(
-                                                &self.surface,
-                                                bcx,
-                                                bcy,
-                                                bat_h * 0.92,
-                                                sym_c,
-                                            );
+                                            let bcx = bat_left + (bat_w - 3.0 * s) * 0.5;
+                                            let bcy = bat_top + bat_h * 0.5;
+                                            if pct >= 80 {
+                                                let _ = draw_vec_plug(
+                                                    &self.surface,
+                                                    bcx,
+                                                    bcy,
+                                                    bat_h * 0.92,
+                                                    sym_c,
+                                                );
+                                            } else {
+                                                let _ = draw_vec_bolt(
+                                                    &self.surface,
+                                                    bcx,
+                                                    bcy,
+                                                    bat_h * 0.92,
+                                                    sym_c,
+                                                );
+                                            }
                                         }
                                     }
-                                    let next_left = if self.config.battery.show_percentage {
-                                        let pct_str = format!("{pct}%");
-                                        let pct_w =
-                                            self.surface.measure_text_width(&pct_str, &font_reg)
-                                                + 3.0 * s;
-                                        let pct_left = bat_left - pct_w - 3.0 * s;
+                                    if show_pct {
+                                        let pct_right = if show_icon {
+                                            cursor_x - bat_w - 2.0 * s
+                                        } else {
+                                            cursor_x
+                                        };
+                                        let pct_br = if !show_icon {
+                                            fill_color.and_then(|c| {
+                                                self.surface.get_or_create_brush(c).ok()
+                                            })
+                                        } else {
+                                            None
+                                        };
                                         let pw: Vec<u16> = pct_str.encode_utf16().collect();
                                         ctx.DrawText(
                                             &pw,
                                             &font_reg,
-                                            &D2D_RECT_F { left: pct_left, top: 0.0, right: bat_left - 2.0 * s, bottom: h },
-                                            &text_b,
+                                            &D2D_RECT_F {
+                                                left: left_edge,
+                                                top: 0.0,
+                                                right: pct_right,
+                                                bottom: h,
+                                            },
+                                            pct_br.as_ref().unwrap_or(&text_b),
                                             D2D1_DRAW_TEXT_OPTIONS_NONE,
                                             windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
                                         );
-                                        pct_left
-                                    } else {
-                                        bat_left
-                                    };
+                                    }
                                     self.zones.push(HitZone {
-                                        left: next_left - hit_pad,
+                                        left: left_edge - hit_pad,
                                         right: cursor_x + hit_pad,
                                         kind: HitZoneKind::Battery,
                                     });
-                                    cursor_x = next_left - pill_gap;
+                                    cursor_x = left_edge - pill_gap;
                                 }
                             }
                         }
@@ -3642,7 +3961,7 @@ impl TopBarState {
                         {
                             drew_tray_this_frame = true;
                             let icon_sz = 16.0 * s;
-                            let icon_step = icon_sz + 8.5 * s;
+                            let icon_step = icon_sz + 10.5 * s;
                             let top_y = (h - icon_sz) * 0.5;
                             let hidden_n = self.telemetry.hidden_tray_count;
                             let overflow_items: Vec<&TrayAppIcon> = self
@@ -3727,8 +4046,8 @@ impl TopBarState {
                                 } else {
                                     item.name.clone()
                                 };
-                                let hit_l = left - 3.6 * s;
-                                let hit_r = cursor_x + 3.6 * s;
+                                let hit_l = left - 4.4 * s;
+                                let hit_r = cursor_x + 4.4 * s;
                                 drawn_rects.push((
                                     item.key,
                                     [
@@ -3746,7 +4065,7 @@ impl TopBarState {
                                         tooltip: tip,
                                     },
                                 });
-                                cursor_x = left - 8.5 * s;
+                                cursor_x = left - 10.5 * s;
                             }
 
                             let eff_chev_w = if hidden_n > 0 { 32.0 * s } else { 18.0 * s };
@@ -3900,7 +4219,7 @@ impl TopBarState {
                                     right: hit_r,
                                     kind: HitZoneKind::TrayOverflow,
                                 });
-                                cursor_x = chev_left - 6.0 * s;
+                                cursor_x = chev_left - 9.0 * s;
 
                                 // Smooth Bartender-style expanding inline hidden tray container
                                 // using RAII ClipRectGuard + OpacityLayerGuard (zero brush-cache churn)
@@ -4044,8 +4363,11 @@ impl TopBarState {
                                     let line = track.display_line(26);
                                     let measured =
                                         self.surface.measure_text_width(&line, &font_media);
-                                    let text_w = (measured + 28.0 * s).clamp(84.0 * s, 195.0 * s);
-                                    let btn_group_w = 54.0 * s;
+                                    let text_w = (measured + 30.0 * s).clamp(84.0 * s, 195.0 * s);
+                                    let bw = 18.0 * s;
+                                    let pw_btn = 20.0 * s;
+                                    let btn_pad_r = 4.0 * s;
+                                    let btn_group_w = bw * 2.0 + pw_btn + btn_pad_r;
                                     let pill_w = text_w + btn_group_w;
                                     let pill_left = cursor_x - pill_w;
                                     if pill_left > min_right_x + 8.0 * s {
@@ -4057,8 +4379,8 @@ impl TopBarState {
                                         };
                                         let pill_rr = D2D1_ROUNDED_RECT {
                                             rect: pill_r,
-                                            radiusX: 9.0 * s,
-                                            radiusY: 9.0 * s,
+                                            radiusX: (h - 7.0 * s) * 0.5,
+                                            radiusY: (h - 7.0 * s) * 0.5,
                                         };
                                         ctx.FillRoundedRectangle(&pill_rr, &pill_b);
                                         ctx.DrawRoundedRectangle(
@@ -4069,9 +4391,9 @@ impl TopBarState {
                                         );
                                         let _ = draw_vec_music_note(
                                             &self.surface,
-                                            pill_left + 13.0 * s,
+                                            pill_left + 12.5 * s,
                                             h * 0.5,
-                                            11.5 * s,
+                                            11.0 * s,
                                             text_c,
                                         );
                                         let lw: Vec<u16> = line.encode_utf16().collect();
@@ -4079,9 +4401,9 @@ impl TopBarState {
                                             &lw,
                                             &font_media,
                                             &D2D_RECT_F {
-                                                left: pill_left + 22.0 * s,
+                                                left: pill_left + 21.5 * s,
                                                 top: 0.0,
-                                                right: pill_left + text_w,
+                                                right: pill_left + text_w - 5.0 * s,
                                                 bottom: h,
                                             },
                                             &text_b,
@@ -4089,18 +4411,56 @@ impl TopBarState {
                                             windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
                                         );
 
-                                        let bx = pill_left + text_w + 1.0 * s;
-                                        let bw = 16.0 * s;
-                                        let pw_btn = 20.0 * s;
-                                        let prev_w: Vec<u16> = "‹".encode_utf16().collect();
-                                        let play_s =
-                                            if track.is_playing { "❚❚" } else { "▶" };
-                                        let play_w: Vec<u16> = play_s.encode_utf16().collect();
-                                        let next_w: Vec<u16> = "›".encode_utf16().collect();
+                                        // Subtle hairline separator between title and transport controls
+                                        let div_x = pill_left + text_w - 1.0 * s;
+                                        ctx.DrawLine(
+                                            D2D_POINT_2F {
+                                                x: div_x,
+                                                y: h * 0.28,
+                                            },
+                                            D2D_POINT_2F {
+                                                x: div_x,
+                                                y: h * 0.72,
+                                            },
+                                            &pill_border_b,
+                                            0.8,
+                                            None,
+                                        );
 
-                                        ctx.DrawText(&prev_w, &font_media_btn, &D2D_RECT_F { left: bx, top: 0.0, right: bx + bw, bottom: h }, &muted_b, D2D1_DRAW_TEXT_OPTIONS_NONE, windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL);
-                                        ctx.DrawText(&play_w, &font_media_btn, &D2D_RECT_F { left: bx + bw, top: 0.0, right: bx + bw + pw_btn, bottom: h }, &text_b, D2D1_DRAW_TEXT_OPTIONS_NONE, windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL);
-                                        ctx.DrawText(&next_w, &font_media_btn, &D2D_RECT_F { left: bx + bw + pw_btn, top: 0.0, right: bx + bw * 2.0 + pw_btn, bottom: h }, &muted_b, D2D1_DRAW_TEXT_OPTIONS_NONE, windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL);
+                                        let bx = pill_left + text_w + 1.0 * s;
+                                        let skip_sz = 10.5 * s;
+                                        let play_sz = 12.0 * s;
+                                        let _ = draw_vec_media_prev(
+                                            &self.surface,
+                                            bx + bw * 0.5,
+                                            h * 0.5,
+                                            skip_sz,
+                                            muted_c,
+                                        );
+                                        if track.is_playing {
+                                            let _ = draw_vec_media_pause(
+                                                &self.surface,
+                                                bx + bw + pw_btn * 0.5,
+                                                h * 0.5,
+                                                play_sz,
+                                                text_c,
+                                            );
+                                        } else {
+                                            let _ = draw_vec_media_play(
+                                                &self.surface,
+                                                bx + bw + pw_btn * 0.5,
+                                                h * 0.5,
+                                                play_sz,
+                                                text_c,
+                                            );
+                                        }
+                                        let _ = draw_vec_media_next(
+                                            &self.surface,
+                                            bx + bw + pw_btn + bw * 0.5,
+                                            h * 0.5,
+                                            skip_sz,
+                                            muted_c,
+                                        );
 
                                         self.zones.push(HitZone {
                                             left: pill_left,
@@ -4526,8 +4886,7 @@ impl TopBarState {
                 let mut left_x = 12.0 * s;
                 if self.modules_cfg.is_visible(TopBarModuleId::Logo, true) {
                     let _ = draw_vec_glass_emblem(&sb.surface, 19.0 * s, h * 0.5, 15.0 * s, text_c);
-                    sb.zones
-                        .push((5.0 * s, 33.0 * s, SecondaryZoneAction::Logo));
+                    sb.zones.push((0.0, 34.0 * s, SecondaryZoneAction::Logo));
                     left_x = 42.0 * s;
                 }
                 if self.modules_cfg.is_visible(TopBarModuleId::ActiveApp, true) {
@@ -4551,34 +4910,57 @@ impl TopBarState {
                     );
                 }
 
-                // Right side: Clock + Control Center + Volume + Wi-Fi + Battery (contextual/active)
+                // Right side: Clock (or Center when centered) + Control Center + Volume + Wi-Fi + Battery
                 let mut cursor_x = w - 12.0 * s;
                 if self.modules_cfg.is_visible(TopBarModuleId::Clock, true) {
                     let clk_w = sb
                         .surface
                         .measure_text_width(&self.telemetry.clock_str, &font_reg)
                         .clamp(38.0 * s, 180.0 * s);
-                    let left = (cursor_x - clk_w).max(200.0 * s);
                     let cw: Vec<u16> = self.telemetry.clock_str.encode_utf16().collect();
-                    ctx.DrawText(
-                        &cw,
-                        &font_reg,
-                        &D2D_RECT_F {
-                            left,
-                            top: 0.0,
-                            right: cursor_x + 2.0 * s,
-                            bottom: h,
-                        },
-                        &text_b,
-                        D2D1_DRAW_TEXT_OPTIONS_NONE,
-                        windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-                    );
-                    sb.zones.push((
-                        left - 4.0 * s,
-                        cursor_x + 4.0 * s,
-                        SecondaryZoneAction::Clock,
-                    ));
-                    cursor_x = left - 12.0 * s;
+                    if self.modules_cfg.is_clock_centered() {
+                        let left = ((w - clk_w) * 0.5).max(160.0 * s);
+                        let right = left + clk_w;
+                        ctx.DrawText(
+                            &cw,
+                            &font_reg,
+                            &D2D_RECT_F {
+                                left,
+                                top: 0.0,
+                                right: right + 2.0 * s,
+                                bottom: h,
+                            },
+                            &text_b,
+                            D2D1_DRAW_TEXT_OPTIONS_NONE,
+                            windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                        sb.zones.push((
+                            left - 4.0 * s,
+                            right + 4.0 * s,
+                            SecondaryZoneAction::Clock,
+                        ));
+                    } else {
+                        let left = (cursor_x - clk_w).max(200.0 * s);
+                        ctx.DrawText(
+                            &cw,
+                            &font_reg,
+                            &D2D_RECT_F {
+                                left,
+                                top: 0.0,
+                                right: cursor_x + 2.0 * s,
+                                bottom: h,
+                            },
+                            &text_b,
+                            D2D1_DRAW_TEXT_OPTIONS_NONE,
+                            windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                        sb.zones.push((
+                            left - 4.0 * s,
+                            cursor_x + 4.0 * s,
+                            SecondaryZoneAction::Clock,
+                        ));
+                        cursor_x = left - 12.0 * s;
+                    }
                 }
 
                 if self
@@ -4658,33 +5040,126 @@ impl TopBarState {
                     .modules_cfg
                     .is_visible(TopBarModuleId::Battery, self.telemetry.battery.is_some())
                 {
-                    if let Some((pct, charging, _)) = self.telemetry.battery {
-                        let label = if charging {
-                            format!("{pct}%+")
+                    if let Some((pct, charging, saver)) = self.telemetry.battery {
+                        let mode = self.config.battery.effective_display_mode();
+                        let show_icon = mode != BatteryDisplayMode::PercentOnly;
+                        let show_pct = mode != BatteryDisplayMode::IconOnly;
+                        let fill_color = if self.config.battery.colorize_icon {
+                            if charging {
+                                Some(D2D1_COLOR_F {
+                                    r: 0.20,
+                                    g: 0.84,
+                                    b: 0.46,
+                                    a: 0.96,
+                                })
+                            } else if pct <= 20 {
+                                Some(D2D1_COLOR_F {
+                                    r: 0.96,
+                                    g: 0.30,
+                                    b: 0.26,
+                                    a: 0.96,
+                                })
+                            } else if saver {
+                                Some(D2D1_COLOR_F {
+                                    r: 0.98,
+                                    g: 0.72,
+                                    b: 0.18,
+                                    a: 0.96,
+                                })
+                            } else {
+                                None
+                            }
                         } else {
-                            format!("{pct}%")
+                            None
                         };
-                        let bw = sb
-                            .surface
-                            .measure_text_width(&label, &font_reg)
-                            .clamp(24.0 * s, 60.0 * s);
-                        let left = cursor_x - bw;
-                        let lw: Vec<u16> = label.encode_utf16().collect();
-                        let col = if charging { accent_c } else { text_c };
-                        if let Ok(b_br) = sb.surface.get_or_create_brush(col) {
-                            ctx.DrawText(
-                                &lw,
-                                &font_reg,
-                                &D2D_RECT_F {
-                                    left,
-                                    top: 0.0,
-                                    right: cursor_x + 2.0 * s,
-                                    bottom: h,
+                        let label = format!("{pct}%");
+                        let pct_w = if show_pct {
+                            sb.surface
+                                .measure_text_width(&label, &font_reg)
+                                .clamp(22.0 * s, 52.0 * s)
+                        } else {
+                            0.0
+                        };
+                        let bat_w = if show_icon { 22.0 * s } else { 0.0 };
+                        let gap_w = if show_icon && show_pct { 3.0 * s } else { 0.0 };
+                        let total_w = pct_w + gap_w + bat_w;
+                        let left = cursor_x - total_w;
+                        if show_icon {
+                            let bat_h = 10.5 * s;
+                            let bat_left = cursor_x - bat_w;
+                            let bat_top = (h - bat_h) * 0.5;
+                            ctx.DrawRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: D2D_RECT_F {
+                                        left: bat_left,
+                                        top: bat_top,
+                                        right: bat_left + bat_w - 3.0 * s,
+                                        bottom: bat_top + bat_h,
+                                    },
+                                    radiusX: 2.3 * s,
+                                    radiusY: 2.3 * s,
                                 },
-                                &b_br,
-                                D2D1_DRAW_TEXT_OPTIONS_NONE,
-                                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                                &text_b,
+                                (1.1 * s).clamp(1.0, 2.0),
+                                None,
                             );
+                            ctx.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: D2D_RECT_F {
+                                        left: bat_left + bat_w - 2.0 * s,
+                                        top: bat_top + 2.8 * s,
+                                        right: bat_left + bat_w,
+                                        bottom: bat_top + bat_h - 2.8 * s,
+                                    },
+                                    radiusX: 0.8 * s,
+                                    radiusY: 0.8 * s,
+                                },
+                                &text_b,
+                            );
+                            let fill_br =
+                                fill_color.and_then(|c| sb.surface.get_or_create_brush(c).ok());
+                            let fill_w = ((bat_w - 7.0 * s) * (pct as f32 / 100.0)).max(2.0 * s);
+                            ctx.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: D2D_RECT_F {
+                                        left: bat_left + 2.0 * s,
+                                        top: bat_top + 2.0 * s,
+                                        right: bat_left + 2.0 * s + fill_w,
+                                        bottom: bat_top + bat_h - 2.0 * s,
+                                    },
+                                    radiusX: 1.0 * s,
+                                    radiusY: 1.0 * s,
+                                },
+                                fill_br.as_ref().unwrap_or(&text_b),
+                            );
+                        }
+                        if show_pct {
+                            let lw: Vec<u16> = label.encode_utf16().collect();
+                            let col = if !show_icon {
+                                fill_color.unwrap_or(if charging { accent_c } else { text_c })
+                            } else {
+                                text_c
+                            };
+                            let pct_right = if show_icon {
+                                cursor_x - bat_w - 2.0 * s
+                            } else {
+                                cursor_x + 2.0 * s
+                            };
+                            if let Ok(b_br) = sb.surface.get_or_create_brush(col) {
+                                ctx.DrawText(
+                                    &lw,
+                                    &font_reg,
+                                    &D2D_RECT_F {
+                                        left,
+                                        top: 0.0,
+                                        right: pct_right,
+                                        bottom: h,
+                                    },
+                                    &b_br,
+                                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                                    windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                                );
+                            }
                         }
                         sb.zones.push((
                             left - 4.0 * s,
@@ -4709,7 +5184,8 @@ impl TopBarState {
 
     fn refresh_telemetry(&mut self, force: bool, query_global_menu: bool) {
         let ext_fg = get_external_foreground_hwnd();
-        if ext_fg != 0 && ext_fg != self.last_fg_hwnd {
+        let fg_changed = ext_fg != 0 && ext_fg != self.last_fg_hwnd;
+        if fg_changed {
             self.last_fg_hwnd = ext_fg;
             if self.config.topbar.adaptive_color {
                 unsafe {
@@ -4738,9 +5214,15 @@ impl TopBarState {
         if !self.config.topbar.enabled || self.bar_window_hidden {
             return;
         }
-        if query_global_menu && self.config.topbar.show_global_menu {
+        if fg_changed || query_global_menu {
             let stem = get_foreground_exe_stem();
-            if !has_curated_preset_menus(&stem) {
+            if glass_win_shell::is_supported_media_exe_stem(&stem) {
+                self.media_svc.poke();
+            }
+            if query_global_menu
+                && self.config.topbar.show_global_menu
+                && !has_curated_preset_menus(&stem)
+            {
                 self.global_menu.request_for_foreground();
             }
         }
@@ -4801,6 +5283,20 @@ impl TopBarState {
 
     fn apply_config(&mut self, cfg: AppConfig) {
         self.modules_cfg = TopBarModulesConfig::load_or_create();
+        let mut modules_dirty = false;
+        if cfg.topbar.clock_centered != self.modules_cfg.is_clock_centered() {
+            self.modules_cfg
+                .sync_clock_centered(cfg.topbar.clock_centered);
+            modules_dirty = true;
+        }
+        if cfg.topbar.weather.enabled != self.modules_cfg.is_weather_enabled() {
+            self.modules_cfg
+                .sync_weather_enabled(cfg.topbar.weather.enabled);
+            modules_dirty = true;
+        }
+        if modules_dirty {
+            let _ = self.modules_cfg.save_atomic();
+        }
         let old_enabled = self.config.topbar.enabled;
         let old_reserve = self.config.topbar.reserve_work_area;
         let old_height_px = dip_to_px(self.config.topbar.height, self.dpi).max(20);
@@ -6159,6 +6655,11 @@ fn dispatch_topbar_click_target(target: ClickTarget) {
                     danger: false,
                 },
                 PopoverEntry::Item {
+                    id: SYS_WIDGETS,
+                    label: lang.t("widgets.menu_open").into(),
+                    danger: false,
+                },
+                PopoverEntry::Item {
                     id: SYS_WIN_SETTINGS,
                     label: lang.t("tb.win_settings_dots").into(),
                     danger: false,
@@ -6320,6 +6821,7 @@ fn dispatch_topbar_click_target(target: ClickTarget) {
                                 match cmd {
                                     SYS_ABOUT => (st.callback)(TopBarAction::OpenAbout),
                                     SYS_SETTINGS => (st.callback)(TopBarAction::OpenSettings),
+                                    SYS_WIDGETS => (st.callback)(TopBarAction::OpenWidgetGallery),
                                     SYS_SPOTLIGHT => (st.callback)(TopBarAction::OpenSpotlight),
                                     SYS_RELOAD_UI => {
                                         let fresh = AppConfig::load_or_create();
@@ -6698,15 +7200,37 @@ fn dispatch_topbar_click_target(target: ClickTarget) {
                         }
                     });
                 });
-                let outcome = show_control_center_live(
+                let mut cc_cfg_cur = TOPBAR
+                    .with(|c| {
+                        c.try_borrow()
+                            .ok()
+                            .and_then(|g| g.as_ref().map(|s| s.config.control_center.clone()))
+                    })
+                    .unwrap_or_default();
+                let outcome = show_control_center_with_config(
                     right_px,
                     anchor_y_px,
                     cc_page,
                     lang,
                     &theme_cur,
+                    &cc_cfg_cur,
                     Some(on_theme_live),
                 );
                 cc_page = outcome.last_page;
+                if let Some(updated_cc) = outcome.control_center_changed {
+                    cc_cfg_cur = updated_cc.clone();
+                    TOPBAR.with(|c| {
+                        if let Ok(mut guard) = c.try_borrow_mut() {
+                            if let Some(st) = guard.as_mut() {
+                                st.config.control_center = updated_cc;
+                                let _ = st.config.save();
+                                let cfg = st.config.clone();
+                                (st.callback)(TopBarAction::ConfigChanged(cfg));
+                            }
+                        }
+                    });
+                }
+                let _ = &cc_cfg_cur;
                 if let Some(next_dark) = outcome.theme_changed {
                     theme_cur.dark_mode = next_dark;
                     theme_cur.mode = Some(if next_dark {
@@ -6829,6 +7353,15 @@ fn dispatch_topbar_click_target(target: ClickTarget) {
                     ControlCenterAction::OpenPowerMenu => {
                         show_power_menu(None, None, lang, &theme_cur);
                     }
+                    ControlCenterAction::OpenWidgetGallery => {
+                        TOPBAR.with(|c| {
+                            if let Ok(mut guard) = c.try_borrow_mut() {
+                                if let Some(st) = guard.as_mut() {
+                                    (st.callback)(TopBarAction::OpenWidgetGallery);
+                                }
+                            }
+                        });
+                    }
                     ControlCenterAction::None => {}
                 }
                 break;
@@ -6935,25 +7468,37 @@ fn trigger_topbar_weather_refresh(bar_hwnd_raw: isize, lat: f64, lon: f64, use_f
         tracker.in_flight = true;
     }
     std::thread::spawn(move || {
-        let ok = match glass_win_shell::fetch_weather_forecast(lat, lon, use_fahrenheit) {
-            Ok(snap) => {
-                glass_win_shell::store_cached_weather(lat, lon, snap);
-                true
-            }
-            Err(_) => false,
-        };
-        if let Ok(mut tracker) = WEATHER_FETCH_TRACKER.lock() {
-            tracker.in_flight = false;
-            if ok {
-                tracker.last_failed = None;
-            } else {
-                tracker.last_failed = Some((key, Instant::now()));
+        struct WeatherFetchGuard {
+            key: Option<String>,
+            ok: bool,
+        }
+        impl Drop for WeatherFetchGuard {
+            fn drop(&mut self) {
+                if let Ok(mut tracker) = WEATHER_FETCH_TRACKER.lock() {
+                    tracker.in_flight = false;
+                    if self.ok {
+                        tracker.last_failed = None;
+                    } else if let Some(k) = self.key.take() {
+                        tracker.last_failed = Some((k, Instant::now()));
+                    }
+                }
             }
         }
+        let mut guard = WeatherFetchGuard {
+            key: Some(key),
+            ok: false,
+        };
+        if let Ok(snap) = glass_win_shell::fetch_weather_forecast(lat, lon, use_fahrenheit) {
+            glass_win_shell::store_cached_weather(lat, lon, snap);
+            guard.ok = true;
+        }
+        drop(guard);
         if bar_hwnd_raw != 0 {
             unsafe {
                 let h = HWND(bar_hwnd_raw as *mut _);
-                let _ = PostMessageW(h, WM_APP_WEATHER_READY, WPARAM(0), LPARAM(0));
+                if windows::Win32::UI::WindowsAndMessaging::IsWindow(h).as_bool() {
+                    let _ = PostMessageW(h, WM_APP_WEATHER_READY, WPARAM(0), LPARAM(0));
+                }
             }
         }
     });
@@ -7158,7 +7703,7 @@ fn handle_topbar_rclick_safe(x_px: i32) {
             st.telemetry.muted,
             st.telemetry.mic_muted,
             st.config.powertools.awake,
-            st.config.topbar.clock_centered,
+            st.modules_cfg.is_clock_centered(),
             st.config.topbar.show_global_menu,
             st.config.topbar.show_system_tray,
             st.config.topbar.adaptive_color,
@@ -7728,31 +8273,11 @@ fn handle_topbar_rclick_safe(x_px: i32) {
         desktop_strip,
     );
 
+    // Empty TopBar background menu: logical groups (Top Bar -> Desktop & Appearance -> Quick Access -> GlassShell)
     let mut entries = vec![
         PopoverEntry::Item {
             id: TOP_CUSTOMIZE_TOPBAR,
-            label: lang.t("topbar.customize").into(),
-            danger: false,
-        },
-        PopoverEntry::Item {
-            id: TOP_EDIT_MODULES,
-            label: lang.t("topbar.edit_modules").into(),
-            danger: false,
-        },
-        PopoverEntry::Item {
-            id: SYS_SETTINGS,
-            label: lang.t("dock.settings_menu").into(),
-            danger: false,
-        },
-        PopoverEntry::Separator,
-        PopoverEntry::Item {
-            id: TOP_TOGGLE_THEME,
-            label: if dark_mode {
-                lang.t("tb.switch_light")
-            } else {
-                lang.t("tb.switch_dark")
-            }
-            .into(),
+            label: lang.t("topbar.arrange_icons").into(),
             danger: false,
         },
         PopoverEntry::Item {
@@ -7761,6 +8286,27 @@ fn handle_topbar_rclick_safe(x_px: i32) {
                 lang.t("tb.clock_right")
             } else {
                 lang.t("tb_cfg.center_clock")
+            }
+            .into(),
+            danger: false,
+        },
+        PopoverEntry::Item {
+            id: TOP_EDIT_MODULES,
+            label: lang.t("topbar.topbar_settings").into(),
+            danger: false,
+        },
+        PopoverEntry::Separator,
+        PopoverEntry::Item {
+            id: SYS_WIDGETS,
+            label: lang.t("widgets.menu_open").into(),
+            danger: false,
+        },
+        PopoverEntry::Item {
+            id: TOP_TOGGLE_THEME,
+            label: if dark_mode {
+                lang.t("tb.switch_light")
+            } else {
+                lang.t("tb.switch_dark")
             }
             .into(),
             danger: false,
@@ -7776,6 +8322,11 @@ fn handle_topbar_rclick_safe(x_px: i32) {
     entries.extend([
         PopoverEntry::Separator,
         PopoverEntry::Item {
+            id: SYS_SPOTLIGHT,
+            label: lang.t("dock.spotlight_menu").into(),
+            danger: false,
+        },
+        PopoverEntry::Item {
             id: SYS_TASKMGR,
             label: lang.t("dock.task_manager").into(),
             danger: false,
@@ -7786,6 +8337,11 @@ fn handle_topbar_rclick_safe(x_px: i32) {
             danger: false,
         },
         PopoverEntry::Separator,
+        PopoverEntry::Item {
+            id: SYS_SETTINGS,
+            label: lang.t("dock.settings_menu").into(),
+            danger: false,
+        },
         PopoverEntry::Item {
             id: SYS_RESTART_APP,
             label: lang.t("dock.restart_app").into(),
@@ -7811,6 +8367,8 @@ fn handle_topbar_rclick_safe(x_px: i32) {
                             TOP_CUSTOMIZE_TOPBAR => st.enter_edit_mode(),
                             TOP_EDIT_MODULES => (st.callback)(TopBarAction::OpenTopBarSettings),
                             SYS_SETTINGS => (st.callback)(TopBarAction::OpenSettings),
+                            SYS_SPOTLIGHT => (st.callback)(TopBarAction::OpenSpotlight),
+                            SYS_WIDGETS => (st.callback)(TopBarAction::OpenWidgetGallery),
                             SYS_EXPORT => (st.callback)(TopBarAction::ExportBackup),
                             SYS_IMPORT => (st.callback)(TopBarAction::ImportBackup),
                             SYS_RESTART_APP => (st.callback)(TopBarAction::RestartApp),
@@ -9426,7 +9984,7 @@ impl TopBarController {
 
             let app_icon = windows::Win32::UI::WindowsAndMessaging::LoadIconW(
                 hinstance,
-                windows::core::PCWSTR(std::ptr::dangling::<u16>()),
+                glass_gfx::APP_ICON_RES_ID,
             )
             .unwrap_or_default();
             let wc = WNDCLASSEXW {
@@ -9570,10 +10128,28 @@ impl TopBarController {
             let media_svc = MediaSessionService::start(bar_hwnd.0 as isize, WM_APP_MEDIA_UPDATE);
             let mic_svc = MicrophoneActivityService::start(bar_hwnd.0 as isize, WM_APP_MIC_UPDATE);
             let mut modules_cfg = TopBarModulesConfig::load_or_create();
-            if config.topbar.clock_centered
-                && modules_cfg.zone_of(TopBarModuleId::Clock) == TopBarZone::Right
-            {
-                modules_cfg.sync_clock_centered(true);
+            let mut config = config;
+            let mut modules_changed = false;
+            if config.topbar.clock_centered != modules_cfg.is_clock_centered() {
+                if modules_cfg.is_clock_centered() {
+                    config.topbar.clock_centered = true;
+                    let _ = config.save();
+                } else {
+                    modules_cfg.sync_clock_centered(true);
+                    modules_changed = true;
+                }
+            }
+            if config.topbar.weather.enabled != modules_cfg.is_weather_enabled() {
+                if config.topbar.weather.enabled {
+                    modules_cfg.sync_weather_enabled(true);
+                    modules_changed = true;
+                } else {
+                    config.topbar.weather.enabled = true;
+                    let _ = config.save();
+                }
+            }
+            if modules_changed {
+                let _ = modules_cfg.save_atomic();
             }
             let lang = detect_os_lang(&config.general.language);
             let telemetry = TelemetrySnapshot::capture(

@@ -15,19 +15,21 @@ pub mod semver;
 pub mod spring;
 pub mod topbar_modules;
 pub mod updater;
+pub mod widgets;
 pub mod zip_store;
 
 pub use cache::BoundedLruCache;
 pub use coalesce::{should_allow_event, EventThrottle, LatestValueWorker};
 pub use config::{
     resolve_dock_monitor_index, resolve_topbar_primary_index, topbar_uses_secondary_monitors,
-    AnimationConfig, AppConfig, BackupConfig, BatteryConfig, ConfigChangeSet, DockConfig,
-    DockMonitorMode, GeneralConfig, LogLevel, MediaConfig, MemoryBudget, MigrationReport,
-    NotificationConfig, PerformanceConfig, PerformanceProfile, PinnedApp, PowerToolsConfig,
-    PrivacyConfig, ThemeConfig, ThemeMode, TopBarConfig, TopBarMonitorMode, UiDensity,
-    UpdateChannel, UpdateConfig, WeatherConfig, CONFIG_SCHEMA_VERSION,
+    AnimationConfig, AppConfig, BackupConfig, BatteryConfig, BatteryDisplayMode, ConfigChangeSet,
+    ControlCenterAppTile, ControlCenterConfig, DockConfig, DockMonitorMode, GeneralConfig,
+    LogLevel, MediaConfig, MemoryBudget, MigrationReport, NotificationConfig, PerformanceConfig,
+    PerformanceProfile, PinnedApp, PowerToolsConfig, PrivacyConfig, SavedWeatherCity, ThemeConfig,
+    ThemeMode, TopBarConfig, TopBarMonitorMode, UiDensity, UpdateChannel, UpdateConfig,
+    WeatherConfig, CONFIG_SCHEMA_VERSION, DEFAULT_CONTROL_CENTER_TILES,
 };
-pub use i18n::UiLang;
+pub use i18n::{format_temperature, weekday_mon0_from_iso, UiLang};
 pub use meta::{
     build_bug_report_url, has_release_signing_public_key, APP_EXE_NAME, APP_NAME, APP_VERSION,
     DEFAULT_REPO_NAME, DEFAULT_REPO_OWNER, GITHUB_CHANGELOG_URL, GITHUB_DISCUSSIONS_URL,
@@ -39,4 +41,8 @@ pub use spring::{Spring, SpringConfig};
 pub use topbar_modules::{
     ModuleVisibility, TopBarModuleEntry, TopBarModuleId, TopBarModulesConfig, TopBarZone,
     TOPBAR_MODULES_SCHEMA_VERSION,
+};
+pub use widgets::{
+    ClockTheme, ClockWidgetMode, NoteAccent, WidgetCapacityStatus, WidgetInstance, WidgetKind,
+    WidgetSize, WidgetsConfig,
 };

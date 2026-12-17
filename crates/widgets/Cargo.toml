@@ -1,0 +1,14 @@
+[package]
+name = "glass_widgets"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+glass_core = { path = "../core" }
+glass_gfx = { path = "../gfx" }
+glass_win_shell = { path = "../win_shell" }
+windows = { workspace = true }
+windows-core = { workspace = true }
+
+[lints]
+workspace = true

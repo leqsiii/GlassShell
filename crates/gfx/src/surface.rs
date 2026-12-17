@@ -4,6 +4,7 @@ use std::hash::Hash;
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use windows::core::{Interface, Result, HSTRING};
 use windows::Foundation::Numerics::Matrix3x2;
@@ -34,23 +35,27 @@ use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteInlineObject,
     IDWriteTextFormat, IDWriteTypography, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE,
     DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT,
-    DWRITE_READING_DIRECTION_RIGHT_TO_LEFT, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_RANGE,
-    DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
-    DWRITE_WORD_WRAPPING_WRAP,
+    DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_LIGHT, DWRITE_FONT_WEIGHT_MEDIUM,
+    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWRITE_READING_DIRECTION_RIGHT_TO_LEFT,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::{
-    IDXGIDevice, IDXGIDevice3, IDXGIFactory2, IDXGISurface, IDXGISwapChain1, DXGI_SCALING_STRETCH,
-    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
+    IDXGIDevice, IDXGIDevice1, IDXGIDevice3, IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
+    DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Memory::{
+    SetProcessWorkingSetSizeEx, SETPROCESSWORKINGSETSIZEEX_FLAGS,
+};
+use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId};
 
 const MAX_SHARED_FONT_CACHE: usize = 96;
 const MAX_SHARED_PATH_CACHE: usize = 128;
@@ -61,8 +66,17 @@ const HRESULT_D2DERR_RECREATE_TARGET: i32 = 0x8899_000Cu32 as i32;
 const HRESULT_DXGI_ERROR_DEVICE_REMOVED: i32 = 0x887A_0005u32 as i32;
 const HRESULT_DXGI_ERROR_DEVICE_RESET: i32 = 0x887A_0007u32 as i32;
 
+const DEFAULT_D2D_MAX_TEXTURE_MEMORY_BYTES: u64 = 16 * 1024 * 1024;
+const MIN_D2D_MAX_TEXTURE_MEMORY_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_D2D_MAX_TEXTURE_MEMORY_BYTES: u64 = 64 * 1024 * 1024;
+const WORKING_SET_TRIM_MIN_INTERVAL_MS: u64 = 4_000;
+
 static DEFAULT_HW_ACCEL: AtomicBool = AtomicBool::new(true);
+static D2D_MAX_TEXTURE_MEMORY_BYTES: AtomicU64 =
+    AtomicU64::new(DEFAULT_D2D_MAX_TEXTURE_MEMORY_BYTES);
 static NEXT_GFX_GEN: AtomicU64 = AtomicU64::new(1);
+static TRIM_CLOCK_EPOCH: OnceLock<Instant> = OnceLock::new();
+static LAST_WORKING_SET_TRIM_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Tracks `DwmFlush()` health so animation loops fall back to a ~16 ms sleep
 /// instead of spinning at 100% CPU when DWM is unavailable (lock screen, RDP, headless).
@@ -121,12 +135,33 @@ pub fn set_default_hardware_acceleration(enabled: bool) {
     DEFAULT_HW_ACCEL.store(enabled, Ordering::Relaxed);
 }
 
+/// Configures the Direct2D internal GPU texture/atlas memory cap (clamped to 4–64 MiB)
+/// and applies it immediately to the active `SharedGfxContext` if already created.
+pub fn set_d2d_max_texture_memory(bytes: u64) {
+    let clamped = bytes.clamp(
+        MIN_D2D_MAX_TEXTURE_MEMORY_BYTES,
+        MAX_D2D_MAX_TEXTURE_MEMORY_BYTES,
+    );
+    D2D_MAX_TEXTURE_MEMORY_BYTES.store(clamped, Ordering::Relaxed);
+    SHARED_GFX.with(|cell| {
+        if let Ok(guard) = cell.try_borrow() {
+            if let Some(ctx) = guard.as_ref() {
+                // SAFETY: `d2d_device` is thread-confined to the UI thread and valid while borrowed.
+                unsafe {
+                    ctx.d2d_device.SetMaximumTextureMemory(clamped);
+                }
+            }
+        }
+    });
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FontWeight {
     Regular = 0,
     Medium = 1,
     SemiBold = 2,
     Bold = 3,
+    Light = 4,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -236,7 +271,7 @@ impl SurfaceBrushCache {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct GradientKey(BrushKey, BrushKey, Option<(BrushKey, u8)>, i32, i32);
+struct GradientKey(BrushKey, BrushKey, Option<(BrushKey, u8)>, i32, i32, bool);
 
 /// Thread-confined, bounded LRU cache of vertical `ID2D1LinearGradientBrush` instances tied to one `GfxSurface`.
 struct SurfaceGradientCache {
@@ -357,6 +392,9 @@ fn create_shared_gfx_context(hardware_acceleration: bool) -> Result<SharedGfxCon
         }
         let d3d_device = d3d_device.ok_or_else(|| windows::core::Error::from(E_FAIL))?;
         let dxgi_device: IDXGIDevice = d3d_device.cast()?;
+        if let Ok(dxgi1) = dxgi_device.cast::<IDXGIDevice1>() {
+            let _ = dxgi1.SetMaximumFrameLatency(1);
+        }
         let dxgi_adapter = dxgi_device.GetAdapter()?;
         let dxgi_factory: IDXGIFactory2 = dxgi_adapter.GetParent()?;
 
@@ -364,6 +402,7 @@ fn create_shared_gfx_context(hardware_acceleration: bool) -> Result<SharedGfxCon
         let d2d_factory: ID2D1Factory1 =
             D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
         let d2d_device = d2d_factory.CreateDevice(&dxgi_device)?;
+        d2d_device.SetMaximumTextureMemory(D2D_MAX_TEXTURE_MEMORY_BYTES.load(Ordering::Relaxed));
         let dwrite_factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         let round_stroke_style = ID2D1Factory::CreateStrokeStyle(
             &d2d_factory,
@@ -483,12 +522,57 @@ pub const fn should_recover_surface(
     d3d_device_removed || surface_needs_recovery || shared_context_stale || hr_loss
 }
 
-/// Hints DXGI/D3D11 to release temporary driver staging/scratch GPU allocations and commits pending DComp work.
+/// Asks Windows to trim unneeded resident pages from the current process working set.
+/// Safe to call after heavy overlays close or once startup/animations settle.
+pub fn trim_process_working_set() {
+    // SAFETY: Passing `usize::MAX` for both min and max with flags `0` to
+    // `SetProcessWorkingSetSizeEx` is the documented Win32 API to trim the process
+    // working set without altering working-set limits.
+    unsafe {
+        let _ = SetProcessWorkingSetSizeEx(
+            GetCurrentProcess(),
+            usize::MAX,
+            usize::MAX,
+            SETPROCESSWORKINGSETSIZEEX_FLAGS(0),
+        );
+    }
+}
+
+fn trim_process_working_set_throttled(min_interval_ms: u64) {
+    let now_ms = TRIM_CLOCK_EPOCH
+        .get_or_init(Instant::now)
+        .elapsed()
+        .as_millis() as u64
+        + 1;
+    let prev = LAST_WORKING_SET_TRIM_MS.load(Ordering::Relaxed);
+    if prev != 0 && now_ms.saturating_sub(prev) < min_interval_ms {
+        return;
+    }
+    if LAST_WORKING_SET_TRIM_MS
+        .compare_exchange(prev, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+        .is_ok()
+    {
+        trim_process_working_set();
+    }
+}
+
+/// Releases Direct2D internal texture/atlas caches, flushes the D3D11 immediate context,
+/// commits pending DirectComposition work, trims DXGI driver staging memory, and
+/// (throttled) trims idle process working set pages.
 pub fn trim_gpu_memory() {
     SHARED_GFX.with(|cell| {
         if let Ok(guard) = cell.try_borrow() {
             if let Some(ctx) = guard.as_ref() {
+                // SAFETY: `SharedGfxContext` is thread-confined to the UI thread.
+                // Clearing D2D internal resources and flushing the D3D11 immediate context
+                // before `IDXGIDevice3::Trim()` allows GPU drivers to actually release
+                // unused shared GPU surfaces and staging buffers.
                 unsafe {
+                    ctx.d2d_device.ClearResources(0);
+                    if let Ok(imm) = ctx.d3d_device.GetImmediateContext() {
+                        imm.ClearState();
+                        imm.Flush();
+                    }
                     let _ = ctx.dcomp_device.Commit();
                     if let Ok(dxgi3) = ctx.dxgi_device.cast::<IDXGIDevice3>() {
                         dxgi3.Trim();
@@ -497,6 +581,7 @@ pub fn trim_gpu_memory() {
             }
         }
     });
+    trim_process_working_set_throttled(WORKING_SET_TRIM_MIN_INTERVAL_MS);
 }
 
 /// Releases the thread-local shared Direct3D11/Direct2D/DirectComposition/DirectWrite device stack.
@@ -881,7 +966,19 @@ impl GfxSurface {
         start_y: f32,
         end_y: f32,
     ) -> Result<ID2D1LinearGradientBrush> {
-        self.get_or_create_vertical_gradient_inner(top, None, bot, start_y, end_y)
+        self.get_or_create_linear_gradient_inner(top, None, bot, start_y, end_y, false)
+    }
+
+    /// Returns a cached horizontal `ID2D1LinearGradientBrush` spanning `start_x..end_x`
+    /// from `left` to `right`, bounded by [`MAX_SURFACE_GRADIENT_CACHE`].
+    pub fn get_or_create_horizontal_gradient(
+        &self,
+        left: D2D1_COLOR_F,
+        right: D2D1_COLOR_F,
+        start_x: f32,
+        end_x: f32,
+    ) -> Result<ID2D1LinearGradientBrush> {
+        self.get_or_create_linear_gradient_inner(left, None, right, start_x, end_x, true)
     }
 
     /// Returns a cached 3-stop vertical `ID2D1LinearGradientBrush` spanning `start_y..end_y`
@@ -895,19 +992,27 @@ impl GfxSurface {
         start_y: f32,
         end_y: f32,
     ) -> Result<ID2D1LinearGradientBrush> {
-        self.get_or_create_vertical_gradient_inner(top, Some((mid, mid_pos)), bot, start_y, end_y)
+        self.get_or_create_linear_gradient_inner(
+            top,
+            Some((mid, mid_pos)),
+            bot,
+            start_y,
+            end_y,
+            false,
+        )
     }
 
-    fn get_or_create_vertical_gradient_inner(
+    fn get_or_create_linear_gradient_inner(
         &self,
         top: D2D1_COLOR_F,
         mid: Option<(D2D1_COLOR_F, f32)>,
         bot: D2D1_COLOR_F,
-        start_y: f32,
-        end_y: f32,
+        start_coord: f32,
+        end_coord: f32,
+        horizontal: bool,
     ) -> Result<ID2D1LinearGradientBrush> {
-        let s_q = (start_y * 10.0).round().clamp(-100_000.0, 100_000.0) as i32;
-        let e_q = (end_y * 10.0).round().clamp(-100_000.0, 100_000.0) as i32;
+        let s_q = (start_coord * 10.0).round().clamp(-100_000.0, 100_000.0) as i32;
+        let e_q = (end_coord * 10.0).round().clamp(-100_000.0, 100_000.0) as i32;
         let mid_key = mid.map(|(c, p)| {
             let pq = (p.clamp(0.0, 1.0) * 100.0).round() as u8;
             (BrushKey::from_color(c), pq)
@@ -918,6 +1023,7 @@ impl GfxSurface {
             mid_key,
             s_q,
             e_q,
+            horizontal,
         );
         {
             let mut cache = self
@@ -970,16 +1076,33 @@ impl GfxSurface {
                     D2D1_EXTEND_MODE_CLAMP,
                 )?
             };
-            self.d2d_ctx.CreateLinearGradientBrush(
-                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                    startPoint: D2D_POINT_2F {
+            let (start_pt, end_pt) = if horizontal {
+                (
+                    D2D_POINT_2F {
+                        x: s_q as f32 / 10.0,
+                        y: 0.0,
+                    },
+                    D2D_POINT_2F {
+                        x: e_q as f32 / 10.0,
+                        y: 0.0,
+                    },
+                )
+            } else {
+                (
+                    D2D_POINT_2F {
                         x: 0.0,
                         y: s_q as f32 / 10.0,
                     },
-                    endPoint: D2D_POINT_2F {
+                    D2D_POINT_2F {
                         x: 0.0,
                         y: e_q as f32 / 10.0,
                     },
+                )
+            };
+            self.d2d_ctx.CreateLinearGradientBrush(
+                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: start_pt,
+                    endPoint: end_pt,
                 },
                 None,
                 &stop_col,
@@ -1063,6 +1186,7 @@ impl GfxSurface {
                 FontWeight::Medium => DWRITE_FONT_WEIGHT_MEDIUM,
                 FontWeight::SemiBold => DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 FontWeight::Bold => DWRITE_FONT_WEIGHT_BOLD,
+                FontWeight::Light => DWRITE_FONT_WEIGHT_LIGHT,
             };
             let hfamily = HSTRING::from(family);
             let fmt = factory.CreateTextFormat(
@@ -1987,6 +2111,41 @@ pub(crate) mod tests {
                 assert_eq!(surf.brush_cache_len(), brushes_after_first);
             }
         }
+
+        drop(surf);
+        shutdown_shared_gfx();
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+
+    #[test]
+    fn d2d_texture_memory_cap_and_trim_keep_surface_operational() {
+        let _lock = TEST_GFX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_d2d_max_texture_memory(1); // clamps up to MIN_D2D_MAX_TEXTURE_MEMORY_BYTES
+        assert_eq!(
+            D2D_MAX_TEXTURE_MEMORY_BYTES.load(Ordering::Relaxed),
+            MIN_D2D_MAX_TEXTURE_MEMORY_BYTES
+        );
+        set_d2d_max_texture_memory(512 * 1024 * 1024); // clamps down to MAX_D2D_MAX_TEXTURE_MEMORY_BYTES
+        assert_eq!(
+            D2D_MAX_TEXTURE_MEMORY_BYTES.load(Ordering::Relaxed),
+            MAX_D2D_MAX_TEXTURE_MEMORY_BYTES
+        );
+        set_d2d_max_texture_memory(DEFAULT_D2D_MAX_TEXTURE_MEMORY_BYTES);
+
+        let hwnd = create_headless_test_hwnd();
+        let surf = GfxSurface::new_with_options(hwnd, 64, 64, 96.0, false)
+            .expect("WARP GfxSurface should initialize");
+
+        // Render -> trim_gpu_memory() -> render again must remain clean and error-free.
+        let frame1 = surf.begin_frame_guard();
+        assert!(frame1.finish_immediate(&surf).is_ok());
+
+        trim_gpu_memory();
+
+        let frame2 = surf.begin_frame_guard();
+        assert!(frame2.finish_immediate(&surf).is_ok());
 
         drop(surf);
         shutdown_shared_gfx();

@@ -22,6 +22,9 @@ const GEOM_KEY_AIRPLANE: u64 = 0x4943_0008;
 const GEOM_KEY_POWER_ARC: u64 = 0x4943_0009;
 const GEOM_KEY_SIGN_OUT_DOOR: u64 = 0x4943_000A;
 const GEOM_KEY_CHECK: u64 = 0x4943_000B;
+const GEOM_KEY_MEDIA_PLAY: u64 = 0x4943_000C;
+const GEOM_KEY_MEDIA_PREV: u64 = 0x4943_000D;
+const GEOM_KEY_MEDIA_NEXT: u64 = 0x4943_000E;
 const GEOM_NS_ARC: u64 = 0x4152_0000_0000_0000;
 
 /// Helper that renders an optically balanced macOS squircle shell inside `rect` with an ~8.5%
@@ -3393,6 +3396,160 @@ pub fn draw_vec_check(
                 Ok(())
             },
         )?;
+    }
+    Ok(())
+}
+
+/// Optically centered vector Play triangle (`▶`) cached as a unit path geometry.
+pub fn draw_vec_media_play(
+    surface: &GfxSurface,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    color: D2D1_COLOR_F,
+) -> Result<()> {
+    unsafe {
+        let brush = surface.get_or_create_brush(color)?;
+        draw_unit_path_fill(surface, GEOM_KEY_MEDIA_PLAY, cx, cy, size, &brush, |sink| {
+            sink.BeginFigure(
+                D2D_POINT_2F { x: -0.26, y: -0.36 },
+                D2D1_FIGURE_BEGIN_FILLED,
+            );
+            sink.AddLines(&[
+                D2D_POINT_2F { x: -0.26, y: 0.36 },
+                D2D_POINT_2F { x: 0.38, y: 0.0 },
+            ]);
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+/// Crisp vector Pause glyph (`❚❚`) with optically balanced rounded bars.
+pub fn draw_vec_media_pause(
+    surface: &GfxSurface,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    color: D2D1_COLOR_F,
+) -> Result<()> {
+    unsafe {
+        let brush = surface.get_or_create_brush(color)?;
+        let ctx = &surface.d2d_ctx;
+        let half_h = size * 0.35;
+        let bar_w = (size * 0.21).max(1.8);
+        let gap = (size * 0.16).max(1.6);
+        let r = (bar_w * 0.36).clamp(0.8, 2.2);
+        ctx.FillRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: cx - gap * 0.5 - bar_w,
+                    top: cy - half_h,
+                    right: cx - gap * 0.5,
+                    bottom: cy + half_h,
+                },
+                radiusX: r,
+                radiusY: r,
+            },
+            &brush,
+        );
+        ctx.FillRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: cx + gap * 0.5,
+                    top: cy - half_h,
+                    right: cx + gap * 0.5 + bar_w,
+                    bottom: cy + half_h,
+                },
+                radiusX: r,
+                radiusY: r,
+            },
+            &brush,
+        );
+    }
+    Ok(())
+}
+
+/// Crisp vector Previous Track glyph (`|◀`) cached as a unit path geometry.
+pub fn draw_vec_media_prev(
+    surface: &GfxSurface,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    color: D2D1_COLOR_F,
+) -> Result<()> {
+    unsafe {
+        let brush = surface.get_or_create_brush(color)?;
+        let ctx = &surface.d2d_ctx;
+        let half_h = size * 0.33;
+        let bar_w = (size * 0.13).max(1.3);
+        let r = (bar_w * 0.4).clamp(0.5, 1.2);
+        ctx.FillRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: cx - size * 0.35,
+                    top: cy - half_h,
+                    right: cx - size * 0.35 + bar_w,
+                    bottom: cy + half_h,
+                },
+                radiusX: r,
+                radiusY: r,
+            },
+            &brush,
+        );
+        draw_unit_path_fill(surface, GEOM_KEY_MEDIA_PREV, cx, cy, size, &brush, |sink| {
+            sink.BeginFigure(D2D_POINT_2F { x: -0.18, y: 0.0 }, D2D1_FIGURE_BEGIN_FILLED);
+            sink.AddLines(&[
+                D2D_POINT_2F { x: 0.34, y: -0.33 },
+                D2D_POINT_2F { x: 0.34, y: 0.33 },
+            ]);
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+/// Crisp vector Next Track glyph (`▶|`) cached as a unit path geometry.
+pub fn draw_vec_media_next(
+    surface: &GfxSurface,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    color: D2D1_COLOR_F,
+) -> Result<()> {
+    unsafe {
+        let brush = surface.get_or_create_brush(color)?;
+        let ctx = &surface.d2d_ctx;
+        let half_h = size * 0.33;
+        let bar_w = (size * 0.13).max(1.3);
+        let r = (bar_w * 0.4).clamp(0.5, 1.2);
+        draw_unit_path_fill(surface, GEOM_KEY_MEDIA_NEXT, cx, cy, size, &brush, |sink| {
+            sink.BeginFigure(
+                D2D_POINT_2F { x: -0.34, y: -0.33 },
+                D2D1_FIGURE_BEGIN_FILLED,
+            );
+            sink.AddLines(&[
+                D2D_POINT_2F { x: -0.34, y: 0.33 },
+                D2D_POINT_2F { x: 0.18, y: 0.0 },
+            ]);
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            Ok(())
+        })?;
+        ctx.FillRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: cx + size * 0.35 - bar_w,
+                    top: cy - half_h,
+                    right: cx + size * 0.35,
+                    bottom: cy + half_h,
+                },
+                radiusX: r,
+                radiusY: r,
+            },
+            &brush,
+        );
     }
     Ok(())
 }

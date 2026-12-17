@@ -216,6 +216,55 @@ impl UiLang {
             .or_else(|| translate(Self::En, key))
             .unwrap_or(key)
     }
+
+    /// Returns the short localized weekday name for `mon0` (`0` = Monday .. `6` = Sunday).
+    pub fn weekday_short(self, mon0: usize) -> &'static str {
+        const KEYS: [&str; 7] = [
+            "date.wd_short_mon",
+            "date.wd_short_tue",
+            "date.wd_short_wed",
+            "date.wd_short_thu",
+            "date.wd_short_fri",
+            "date.wd_short_sat",
+            "date.wd_short_sun",
+        ];
+        self.t(KEYS[mon0.min(6)])
+    }
+}
+
+/// Parses an ISO date `"YYYY-MM-DD"` and returns its weekday as `0` = Monday .. `6` = Sunday.
+pub fn weekday_mon0_from_iso(iso: &str) -> Option<usize> {
+    let mut parts = iso.split('-');
+    let y: i32 = parts.next()?.parse().ok()?;
+    let m: i32 = parts.next()?.parse().ok()?;
+    let d: i32 = parts.next()?.parse().ok()?;
+    if parts.next().is_some()
+        || !(1..=9999).contains(&y)
+        || !(1..=12).contains(&m)
+        || !(1..=31).contains(&d)
+    {
+        return None;
+    }
+    const T: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let y_adj = if m < 3 { y - 1 } else { y };
+    let dow =
+        (y_adj + y_adj / 4 - y_adj / 100 + y_adj / 400 + T[(m - 1) as usize] + d).rem_euclid(7);
+    Some(((dow + 6) % 7) as usize)
+}
+
+/// Formats a temperature value rounded to the nearest integer using a proper typographic minus
+/// sign (`\u{2212}`) and avoiding `-0°`.
+pub fn format_temperature(v: f32) -> String {
+    let r = if v.is_finite() {
+        v.clamp(-999.0, 999.0).round() as i32
+    } else {
+        0
+    };
+    if r < 0 {
+        format!("\u{2212}{}°", r.unsigned_abs())
+    } else {
+        format!("{r}°")
+    }
 }
 
 #[cfg(test)]
@@ -247,6 +296,23 @@ mod tests {
         }
         assert!(UiLang::Ar.is_rtl());
         assert!(!UiLang::Uk.is_rtl());
+    }
+
+    #[test]
+    fn weekday_iso_parser_and_temperature_formatting() {
+        assert_eq!(weekday_mon0_from_iso("2026-12-15"), Some(1));
+        assert_eq!(weekday_mon0_from_iso("2024-02-29"), Some(3));
+        assert_eq!(weekday_mon0_from_iso("bad"), None);
+        assert_eq!(weekday_mon0_from_iso("2026-13-01"), None);
+        assert_eq!(weekday_mon0_from_iso("2026-12-15-01"), None);
+        assert_eq!(format_temperature(-0.4), "0°");
+        assert_eq!(format_temperature(-2.0), "\u{2212}2°");
+        assert_eq!(format_temperature(5.6), "6°");
+        assert_eq!(format_temperature(f32::NAN), "0°");
+        assert_eq!(format_temperature(-3e9), "\u{2212}999°");
+        assert_eq!(weekday_mon0_from_iso("-2147483648-01-01"), None);
+        assert_eq!(weekday_mon0_from_iso("2147483647-12-31"), None);
+        assert_eq!(UiLang::Uk.weekday_short(6), "Нд");
     }
 
     #[test]

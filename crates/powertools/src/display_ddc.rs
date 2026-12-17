@@ -1,16 +1,16 @@
 use glass_win_shell::pwsh_51_exe;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
-use std::sync::atomic::{AtomicI32, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::Instant;
 use windows::Win32::Devices::Display::{
     DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
     GetPhysicalMonitorsFromHMONITOR, SetMonitorBrightness, PHYSICAL_MONITOR,
 };
-use windows::Win32::Foundation::POINT;
-use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
+use windows::Win32::Foundation::{BOOL, HANDLE, LPARAM, RECT};
+use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -27,7 +27,8 @@ static BRIGHTNESS_BACKEND: AtomicU8 = AtomicU8::new(0);
 /// Monotonic timestamp (ms since first check, 1-based; 0 = never refreshed / invalidated).
 static LAST_REFRESH_MS: AtomicU64 = AtomicU64::new(0);
 static START_INSTANT: OnceLock<Instant> = OnceLock::new();
-static DDC_WORKER: OnceLock<(Mutex<BrightnessSlot>, Condvar)> = OnceLock::new();
+static DDC_WORKER: OnceLock<Arc<(Mutex<BrightnessSlot>, Condvar)>> = OnceLock::new();
+static POWER_DISPLAY_DDC_ENABLED: AtomicBool = AtomicBool::new(true);
 
 const REFRESH_INTERVAL_MS: u64 = 5000;
 
@@ -45,6 +46,9 @@ enum DdcCmd {
 
 impl BrightnessSlot {
     fn enqueue_level(&mut self, level: f32) {
+        if !level.is_finite() {
+            return;
+        }
         self.pending_level = Some(level.clamp(0.0, 1.0));
     }
 
@@ -77,52 +81,93 @@ fn now_millis() -> u64 {
         + 1
 }
 
-fn with_primary_physical_monitor<T>(
-    f: impl FnOnce(windows::Win32::Foundation::HANDLE) -> Option<T>,
-) -> Option<T> {
+unsafe extern "system" fn enum_monitors_proc(
+    hmon: HMONITOR,
+    _hdc: HDC,
+    _rc: *mut RECT,
+    lparam: LPARAM,
+) -> BOOL {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if lparam.0 != 0 && !hmon.is_invalid() {
+            // SAFETY: `lparam` points to the stack-owned `Vec<HMONITOR>` in `enumerate_hmonitors`.
+            let list = &mut *(lparam.0 as *mut Vec<HMONITOR>);
+            list.push(hmon);
+        }
+        BOOL(1)
+    }))
+    .unwrap_or(BOOL(0))
+}
+
+fn enumerate_hmonitors() -> Vec<HMONITOR> {
+    let mut list = Vec::new();
     unsafe {
-        let hmon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-        if hmon.is_invalid() {
-            return None;
+        let _ = EnumDisplayMonitors(
+            HDC::default(),
+            None,
+            Some(enum_monitors_proc),
+            LPARAM(&mut list as *mut Vec<HMONITOR> as isize),
+        );
+    }
+    list
+}
+
+fn for_each_physical_monitor(mut f: impl FnMut(HANDLE) -> bool) {
+    for hmon in enumerate_hmonitors() {
+        unsafe {
+            let mut count = 0u32;
+            if GetNumberOfPhysicalMonitorsFromHMONITOR(hmon, &mut count).is_err() || count == 0 {
+                continue;
+            }
+            let mut monitors = vec![PHYSICAL_MONITOR::default(); count as usize];
+            if GetPhysicalMonitorsFromHMONITOR(hmon, &mut monitors).is_err() {
+                continue;
+            }
+            let mut stop = false;
+            for pm in &monitors {
+                if !f(pm.hPhysicalMonitor) {
+                    stop = true;
+                    break;
+                }
+            }
+            let _ = DestroyPhysicalMonitors(&monitors);
+            if stop {
+                break;
+            }
         }
-        let mut count = 0u32;
-        if GetNumberOfPhysicalMonitorsFromHMONITOR(hmon, &mut count).is_err() || count == 0 {
-            return None;
-        }
-        let mut monitors = vec![PHYSICAL_MONITOR::default(); count as usize];
-        if GetPhysicalMonitorsFromHMONITOR(hmon, &mut monitors).is_err() {
-            return None;
-        }
-        let res = f(monitors[0].hPhysicalMonitor);
-        let _ = DestroyPhysicalMonitors(&monitors);
-        res
     }
 }
 
 fn read_ddc_brightness() -> Option<f32> {
-    with_primary_physical_monitor(|h| unsafe {
+    let mut found = None;
+    for_each_physical_monitor(|h| unsafe {
         let (mut min_v, mut cur_v, mut max_v) = (0u32, 0u32, 0u32);
         if GetMonitorBrightness(h, &mut min_v, &mut cur_v, &mut max_v) != 0 && max_v > min_v {
             let frac = (cur_v.saturating_sub(min_v)) as f32 / (max_v - min_v) as f32;
-            Some(frac.clamp(0.0, 1.0))
-        } else {
-            None
+            found = Some(frac.clamp(0.0, 1.0));
+            return false; // stop after first supported DDC/CI display
         }
-    })
+        true
+    });
+    found
 }
 
 fn write_ddc_brightness(level: f32) -> bool {
+    if !level.is_finite() {
+        return false;
+    }
     let clamped = level.clamp(0.0, 1.0);
-    with_primary_physical_monitor(|h| unsafe {
+    let mut any_ok = false;
+    for_each_physical_monitor(|h| unsafe {
         let (mut min_v, mut cur_v, mut max_v) = (0u32, 0u32, 0u32);
         if GetMonitorBrightness(h, &mut min_v, &mut cur_v, &mut max_v) != 0 && max_v > min_v {
             let target = min_v + ((max_v - min_v) as f32 * clamped).round() as u32;
-            Some(SetMonitorBrightness(h, target.clamp(min_v, max_v)) != 0)
-        } else {
-            None
+            if SetMonitorBrightness(h, target.clamp(min_v, max_v)) != 0 {
+                any_ok = true;
+            }
         }
-    })
-    .unwrap_or(false)
+        true // apply across all connected DDC/CI external monitors
+    });
+    any_ok
 }
 
 /// Laptop built-in panel fallback via Windows WMI (`WmiMonitorBrightness`).
@@ -143,6 +188,9 @@ fn read_wmi_brightness() -> Option<f32> {
 }
 
 fn write_wmi_brightness(level: f32) -> bool {
+    if !level.is_finite() {
+        return false;
+    }
     let pct = (level.clamp(0.0, 1.0) * 100.0).round() as u32;
     let script = format!(
         "$m = Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue | Select-Object -First 1; if ($m) {{ Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness -Arguments @{{ Timeout = [uint32]0; Brightness = [byte]{pct} }} | Out-Null }}"
@@ -156,16 +204,19 @@ fn write_wmi_brightness(level: f32) -> bool {
 }
 
 fn read_hw_brightness() -> Option<f32> {
+    let allow_ddc = POWER_DISPLAY_DDC_ENABLED.load(Ordering::Relaxed);
     let backend = BRIGHTNESS_BACKEND.load(Ordering::Relaxed);
-    if backend == 1 {
+    if backend == 1 && allow_ddc {
         return read_ddc_brightness();
     }
     if backend == 2 {
         return read_wmi_brightness();
     }
-    if let Some(v) = read_ddc_brightness() {
-        BRIGHTNESS_BACKEND.store(1, Ordering::Relaxed);
-        return Some(v);
+    if allow_ddc {
+        if let Some(v) = read_ddc_brightness() {
+            BRIGHTNESS_BACKEND.store(1, Ordering::Relaxed);
+            return Some(v);
+        }
     }
     if let Some(v) = read_wmi_brightness() {
         BRIGHTNESS_BACKEND.store(2, Ordering::Relaxed);
@@ -175,12 +226,13 @@ fn read_hw_brightness() -> Option<f32> {
 }
 
 fn write_hw_brightness(level: f32) -> bool {
+    let allow_ddc = POWER_DISPLAY_DDC_ENABLED.load(Ordering::Relaxed);
     let backend = BRIGHTNESS_BACKEND.load(Ordering::Relaxed);
     match backend {
-        1 => write_ddc_brightness(level),
+        1 if allow_ddc => write_ddc_brightness(level),
         2 => write_wmi_brightness(level),
         _ => {
-            if write_ddc_brightness(level) {
+            if allow_ddc && write_ddc_brightness(level) {
                 BRIGHTNESS_BACKEND.store(1, Ordering::Relaxed);
                 true
             } else if write_wmi_brightness(level) {
@@ -193,44 +245,52 @@ fn write_hw_brightness(level: f32) -> bool {
     }
 }
 
-fn ensure_ddc_worker() -> &'static (Mutex<BrightnessSlot>, Condvar) {
+fn ensure_ddc_worker() -> &'static Arc<(Mutex<BrightnessSlot>, Condvar)> {
     DDC_WORKER.get_or_init(|| {
+        let pair = Arc::new((Mutex::new(BrightnessSlot::default()), Condvar::new()));
+        let worker_pair = Arc::clone(&pair);
         let _ = thread::Builder::new()
             .name("glass-brightness-worker".into())
-            .spawn(|| {
-                let Some(pair) = DDC_WORKER.get() else {
-                    return;
-                };
-                loop {
-                    let cmd = {
-                        let Ok(guard) = pair.0.lock() else {
-                            break;
-                        };
-                        let Ok(mut guard) = pair.1.wait_while(guard, |slot| !slot.has_work())
-                        else {
-                            break;
-                        };
-                        guard.take_next()
+            .spawn(move || loop {
+                let cmd = {
+                    let Ok(guard) = worker_pair.0.lock() else {
+                        break;
                     };
-                    match cmd {
-                        Some(DdcCmd::Refresh) => {
-                            let res = read_hw_brightness();
-                            LAST_REFRESH_MS.store(now_millis(), Ordering::Relaxed);
-                            match res {
-                                Some(v) => CACHED_BRIGHTNESS_PERMILLE
-                                    .store((v * 1000.0).round() as i32, Ordering::Relaxed),
-                                None => CACHED_BRIGHTNESS_PERMILLE.store(-2, Ordering::Relaxed),
-                            }
+                    let Ok(mut guard) = worker_pair.1.wait_while(guard, |slot| !slot.has_work())
+                    else {
+                        break;
+                    };
+                    guard.take_next()
+                };
+                match cmd {
+                    Some(DdcCmd::Refresh) => {
+                        let res = read_hw_brightness();
+                        LAST_REFRESH_MS.store(now_millis(), Ordering::Relaxed);
+                        match res {
+                            Some(v) => CACHED_BRIGHTNESS_PERMILLE
+                                .store((v * 1000.0).round() as i32, Ordering::Relaxed),
+                            None => CACHED_BRIGHTNESS_PERMILLE.store(-2, Ordering::Relaxed),
                         }
-                        Some(DdcCmd::SetLevel(v)) => {
-                            let _ = write_hw_brightness(v);
-                        }
-                        None => {}
                     }
+                    Some(DdcCmd::SetLevel(v)) => {
+                        let _ = write_hw_brightness(v);
+                    }
+                    None => {}
                 }
             });
-        (Mutex::new(BrightnessSlot::default()), Condvar::new())
+        pair
     })
+}
+
+/// Enables or disables external monitor DDC/CI probing (laptop WMI panel brightness stays available).
+pub fn set_power_display_ddc_enabled(enabled: bool) {
+    let prev = POWER_DISPLAY_DDC_ENABLED.swap(enabled, Ordering::Relaxed);
+    if prev != enabled {
+        invalidate_brightness_cache();
+        if enabled {
+            maybe_enqueue_refresh();
+        }
+    }
 }
 
 fn maybe_enqueue_refresh() {
@@ -283,6 +343,9 @@ pub fn get_ddc_brightness() -> Option<f32> {
 /// Non-blocking brightness setter (DDC/CI for desktop monitors, WMI ACPI for laptops):
 /// updates cache immediately for 144Hz/240Hz slider UI and coalesces hardware writes asynchronously.
 pub fn set_ddc_brightness(level: f32) -> bool {
+    if !level.is_finite() {
+        return false;
+    }
     let clamped = level.clamp(0.0, 1.0);
     CACHED_BRIGHTNESS_PERMILLE.store((clamped * 1000.0).round() as i32, Ordering::Relaxed);
     LAST_REFRESH_MS.store(now_millis(), Ordering::Relaxed);

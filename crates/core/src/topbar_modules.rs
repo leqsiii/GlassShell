@@ -126,6 +126,7 @@ pub enum TopBarModuleId {
     Battery,
     Volume,
     KeyboardLayout,
+    Weather,
     ControlCenter,
     Clock,
 }
@@ -145,6 +146,7 @@ impl TopBarModuleId {
         Self::Battery,
         Self::Volume,
         Self::KeyboardLayout,
+        Self::Weather,
         Self::ControlCenter,
         Self::Clock,
     ];
@@ -164,6 +166,7 @@ impl TopBarModuleId {
             Self::Battery => "battery",
             Self::Volume => "volume",
             Self::KeyboardLayout => "keyboard_layout",
+            Self::Weather => "weather",
             Self::ControlCenter => "control_center",
             Self::Clock => "clock",
         }
@@ -185,6 +188,7 @@ impl TopBarModuleId {
             "battery" => Some(Self::Battery),
             "volume" => Some(Self::Volume),
             "keyboard_layout" => Some(Self::KeyboardLayout),
+            "weather" => Some(Self::Weather),
             "control_center" => Some(Self::ControlCenter),
             "clock" => Some(Self::Clock),
             _ => None,
@@ -210,7 +214,7 @@ impl TopBarModuleId {
             | Self::Microphone
             | Self::KeepAwake
             | Self::Bluetooth => ModuleVisibility::Contextual,
-            Self::Display | Self::Search => ModuleVisibility::Hidden,
+            Self::Display | Self::Search | Self::Weather => ModuleVisibility::Hidden,
         }
     }
 
@@ -229,6 +233,7 @@ impl TopBarModuleId {
             Self::Battery => "mod.battery",
             Self::Volume => "mod.volume",
             Self::KeyboardLayout => "mod.keyboard_layout",
+            Self::Weather => "weather.title",
             Self::ControlCenter => "mod.control_center",
             Self::Clock => "mod.clock",
         }
@@ -352,10 +357,14 @@ impl TopBarModulesConfig {
 
         // Ensure any newly introduced known modules exist with their default visibility
         let mut next_order = entries.iter().map(|e| e.order + 1).max().unwrap_or(0);
+        let mut newly_added_weather = false;
         for known in TopBarModuleId::ALL {
             let key = known.as_str();
             if !seen.contains(key) {
                 migrated = true;
+                if *known == TopBarModuleId::Weather {
+                    newly_added_weather = true;
+                }
                 entries.push(TopBarModuleEntry {
                     id: key.to_string(),
                     order: next_order,
@@ -372,6 +381,14 @@ impl TopBarModulesConfig {
             modules: entries,
         };
         cfg.normalize_order();
+        if newly_added_weather {
+            // Place newly migrated Weather module directly between KeyboardLayout and ControlCenter
+            cfg.move_module_before_or_end(
+                TopBarModuleId::Weather.as_str(),
+                TopBarZone::Right,
+                Some(TopBarModuleId::ControlCenter.as_str()),
+            );
+        }
         Ok((cfg, migrated))
     }
 
@@ -521,6 +538,20 @@ impl TopBarModulesConfig {
 
     pub fn is_clock_centered(&self) -> bool {
         self.zone_of(TopBarModuleId::Clock) == TopBarZone::Center
+    }
+
+    /// Synchronizes `Weather`'s visibility with `config.topbar.weather.enabled`.
+    pub fn sync_weather_enabled(&mut self, weather_enabled: bool) {
+        let cur = self.mode_of(TopBarModuleId::Weather);
+        if weather_enabled && cur == ModuleVisibility::Hidden {
+            self.set_mode(TopBarModuleId::Weather.as_str(), ModuleVisibility::Show);
+        } else if !weather_enabled && cur != ModuleVisibility::Hidden {
+            self.set_mode(TopBarModuleId::Weather.as_str(), ModuleVisibility::Hidden);
+        }
+    }
+
+    pub fn is_weather_enabled(&self) -> bool {
+        self.mode_of(TopBarModuleId::Weather) != ModuleVisibility::Hidden
     }
 
     pub fn move_module(&mut self, from_idx: usize, to_idx: usize) {
@@ -785,5 +816,59 @@ mod tests {
         assert_eq!(cfg.zone_of(TopBarModuleId::Clock), TopBarZone::Right);
         cfg.sync_clock_centered(true);
         assert_eq!(cfg.zone_of(TopBarModuleId::Clock), TopBarZone::Center);
+    }
+
+    #[test]
+    fn weather_module_defaults_between_keyboard_and_control_center_and_syncs() {
+        let mut cfg = TopBarModulesConfig::default_minimal();
+        let right = cfg.zone_ordered(TopBarZone::Right);
+        let kb_idx = right
+            .iter()
+            .position(|m| *m == TopBarModuleId::KeyboardLayout)
+            .unwrap();
+        let w_idx = right
+            .iter()
+            .position(|m| *m == TopBarModuleId::Weather)
+            .unwrap();
+        let cc_idx = right
+            .iter()
+            .position(|m| *m == TopBarModuleId::ControlCenter)
+            .unwrap();
+        assert_eq!(w_idx, kb_idx + 1);
+        assert_eq!(cc_idx, w_idx + 1);
+        assert!(!cfg.is_weather_enabled());
+
+        cfg.sync_weather_enabled(true);
+        assert!(cfg.is_weather_enabled());
+        assert_eq!(cfg.mode_of(TopBarModuleId::Weather), ModuleVisibility::Show);
+
+        cfg.sync_weather_enabled(false);
+        assert!(!cfg.is_weather_enabled());
+        assert_eq!(
+            cfg.mode_of(TopBarModuleId::Weather),
+            ModuleVisibility::Hidden
+        );
+
+        // Migration of older topbar_modules.json without weather places it before ControlCenter
+        let old_raw = r#"{
+          "schema_version": 2,
+          "modules": [
+            { "id": "keyboard_layout", "order": 0, "mode": "show", "zone": "right" },
+            { "id": "control_center", "order": 1, "mode": "show", "zone": "right" },
+            { "id": "clock", "order": 2, "mode": "show", "zone": "right" }
+          ]
+        }"#;
+        let (migrated_cfg, migrated) = TopBarModulesConfig::parse_and_migrate(old_raw).unwrap();
+        assert!(migrated);
+        let r2 = migrated_cfg.zone_ordered(TopBarZone::Right);
+        let m_w = r2
+            .iter()
+            .position(|m| *m == TopBarModuleId::Weather)
+            .unwrap();
+        let m_cc = r2
+            .iter()
+            .position(|m| *m == TopBarModuleId::ControlCenter)
+            .unwrap();
+        assert!(m_w < m_cc);
     }
 }

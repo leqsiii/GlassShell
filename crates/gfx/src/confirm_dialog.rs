@@ -10,7 +10,7 @@ use crate::monitor::{
 };
 use crate::popover::{force_foreground_window, ActiveModalGuard};
 use crate::surface::{FontWeight, GfxSurface, TextAlign};
-use crate::theme::{color_with_alpha, DesignTokens};
+use crate::theme::{color_with_alpha, draw_specular_rim, DesignTokens};
 use glass_core::{Spring, ThemeConfig};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -389,8 +389,6 @@ impl ConfirmDialogState {
 
             let top_c = t.surface_elevated;
             let bot_c = t.surface_glass;
-            let border_c = t.border;
-            let rim_c = t.rim;
             let text_c = color_with_alpha(t.text, 0.98);
             let muted_c = t.muted;
 
@@ -403,16 +401,6 @@ impl ConfirmDialogState {
                 return;
             };
 
-            let Ok(border_b) = self.surface.get_or_create_brush(border_c) else {
-                drop(_opacity_layer);
-                ctx.SetTransform(&Matrix3x2::identity());
-                return;
-            };
-            let Ok(rim_b) = self.surface.get_or_create_brush(rim_c) else {
-                drop(_opacity_layer);
-                ctx.SetTransform(&Matrix3x2::identity());
-                return;
-            };
             let Ok(text_b) = self.surface.get_or_create_brush(text_c) else {
                 drop(_opacity_layer);
                 ctx.SetTransform(&Matrix3x2::identity());
@@ -646,18 +634,8 @@ impl ConfirmDialogState {
                 self.rtl,
             );
 
-            // Outer border & top glass rim highlight
-            ctx.DrawRoundedRectangle(&full_rr, &border_b, 1.0, None);
-            ctx.DrawLine(
-                D2D_POINT_2F { x: radius, y: 1.6 },
-                D2D_POINT_2F {
-                    x: self.width_dip - radius,
-                    y: 1.6,
-                },
-                &rim_b,
-                1.0,
-                None,
-            );
+            // Unified Liquid Glass specular border
+            draw_specular_rim(&self.surface, body_rect, radius, t, 0.85);
 
             drop(_opacity_layer);
             ctx.SetTransform(&Matrix3x2::identity());
@@ -1060,7 +1038,7 @@ pub fn show_macos_confirm_dialog(opts: &ConfirmDialogOptions<'_>) -> bool {
                         w_px,
                         h_px,
                         rad_px,
-                        SWP_SHOWWINDOW,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
                         true,
                     );
                 } else {
@@ -1071,7 +1049,7 @@ pub fn show_macos_confirm_dialog(opts: &ConfirmDialogOptions<'_>) -> bool {
                         target_y_px + slide_y0,
                         w_px,
                         h_px,
-                        SWP_SHOWWINDOW,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
                 }
             }

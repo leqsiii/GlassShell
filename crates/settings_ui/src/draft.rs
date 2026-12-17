@@ -835,13 +835,23 @@ impl SettingsDraftManager {
                 new_c.topbar.show_battery,
             );
         }
-        push_bool!(
-            SettingsTab::Battery,
-            "bat.show_pct",
-            "bat.show_pct",
-            old_c.battery.show_percentage,
-            new_c.battery.show_percentage,
-        );
+        let old_bat_mode = old_c.battery.effective_display_mode();
+        let new_bat_mode = new_c.battery.effective_display_mode();
+        if old_bat_mode != new_bat_mode {
+            let fmt_mode = |m: glass_core::BatteryDisplayMode| match m {
+                glass_core::BatteryDisplayMode::IconAndPercent => lang.t("bat.mode_both"),
+                glass_core::BatteryDisplayMode::IconOnly => lang.t("bat.mode_icon"),
+                glass_core::BatteryDisplayMode::PercentOnly => lang.t("bat.mode_pct"),
+            };
+            items.push(DraftChangeItem {
+                tab: SettingsTab::Battery,
+                setting_id: "bat.display_mode",
+                label_key: "bat.display_mode",
+                old_value: fmt_mode(old_bat_mode).to_string(),
+                new_value: fmt_mode(new_bat_mode).to_string(),
+                requires_restart: false,
+            });
+        }
         push_bool!(
             SettingsTab::Battery,
             "bat.colorize",

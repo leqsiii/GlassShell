@@ -64,33 +64,16 @@ pub fn pretty_app_audio_name(exe_path: &str, raw_display: &str) -> String {
         if let Some(stem) = Path::new(exe_path).file_stem().and_then(|s| s.to_str()) {
             let lower = stem.to_ascii_lowercase();
             let mapped = match lower.as_str() {
-                "chrome" => Some("Google Chrome"),
-                "msedge" => Some("Microsoft Edge"),
-                "firefox" => Some("Firefox"),
-                "brave" => Some("Brave"),
-                "opera" => Some("Opera"),
-                "vivaldi" => Some("Vivaldi"),
-                "arc" => Some("Arc"),
-                "zen" => Some("Zen Browser"),
-                "yandex" | "browser" => Some("Yandex Browser"),
-                "spotify" => Some("Spotify"),
-                "discord" => Some("Discord"),
-                "telegram" => Some("Telegram"),
                 "steam" | "steamwebhelper" => Some("Steam"),
                 "vlc" => Some("VLC Media Player"),
                 "code" => Some("VS Code"),
                 "obs64" | "obs32" => Some("OBS Studio"),
                 "explorer" => Some("File Explorer"),
-                "aimp" => Some("AIMP"),
-                "foobar2000" => Some("foobar2000"),
-                "mpv" => Some("mpv"),
-                "yandexmusic" => Some("Яндекс Музыка"),
-                "applemusic" => Some("Apple Music"),
-                "musicbee" => Some("MusicBee"),
-                "potplayermini64" | "potplayermini" => Some("PotPlayer"),
                 "cs2" => Some("Counter-Strike 2"),
                 "dota2" => Some("Dota 2"),
-                _ => None,
+                _ => {
+                    crate::media_session::find_media_app_by_exe_stem(&lower).map(|p| p.display_name)
+                }
             };
             if let Some(name) = mapped {
                 return name.to_string();
@@ -261,10 +244,150 @@ pub fn list_app_audio_sessions() -> Vec<AppAudioSession> {
     list
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct MediaAudioBinding {
+    /// Target key accepted by `set_app_audio_volume` / `set_app_audio_mute`:
+    /// either `"inst:<session_instance_id>"` (specific active browser tab/stream)
+    /// or `"exe:<app.exe>"` / `"pid:<pid>"` (matched app session).
+    pub target_key: String,
+    /// Human-readable source label (e.g. `"Spotify"`, `"Google Chrome • Stream"`).
+    pub display_label: String,
+    pub volume: f32,
+    pub muted: bool,
+    pub is_specific_stream: bool,
+}
+
+#[derive(Debug, Clone)]
+struct RawAudioSession {
+    instance_id: String,
+    group_key: String,
+    name: String,
+    raw_display: String,
+    exe_path: String,
+    volume: f32,
+    muted: bool,
+    is_active: bool,
+    peak: f32,
+    is_system_sounds: bool,
+}
+
+fn list_raw_audio_sessions() -> Vec<RawAudioSession> {
+    let Ok(_com) = ComApartmentGuard::ensure_any() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let my_pid = std::process::id();
+
+    'com_scope: {
+        unsafe {
+            let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            else {
+                break 'com_scope;
+            };
+            let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) else {
+                break 'com_scope;
+            };
+            let Ok(mgr): Result<IAudioSessionManager2, _> = device.Activate(CLSCTX_ALL, None)
+            else {
+                break 'com_scope;
+            };
+            let Ok(session_enum) = mgr.GetSessionEnumerator() else {
+                break 'com_scope;
+            };
+            let Ok(count) = session_enum.GetCount() else {
+                break 'com_scope;
+            };
+
+            for i in 0..count {
+                let Ok(ctrl) = session_enum.GetSession(i) else {
+                    continue;
+                };
+                let Ok(state) = ctrl.GetState() else {
+                    continue;
+                };
+                if state == AudioSessionStateExpired {
+                    continue;
+                }
+                let Ok(ctrl2): Result<IAudioSessionControl2, _> = ctrl.cast() else {
+                    continue;
+                };
+                let Ok(vol_iface): Result<ISimpleAudioVolume, _> = ctrl.cast() else {
+                    continue;
+                };
+
+                let is_system = ctrl2.IsSystemSoundsSession() == HRESULT(0);
+                let pid = ctrl2.GetProcessId().unwrap_or(0);
+                if !is_system && pid == my_pid {
+                    continue;
+                }
+
+                let instance_id = ctrl2
+                    .GetSessionInstanceIdentifier()
+                    .ok()
+                    .and_then(|pw| {
+                        let s = pw.to_string().ok();
+                        CoTaskMemFree(Some(pw.0 as *const _));
+                        s
+                    })
+                    .unwrap_or_default();
+
+                let raw_display = ctrl
+                    .GetDisplayName()
+                    .ok()
+                    .and_then(|pw| {
+                        let s = pw.to_string().ok();
+                        CoTaskMemFree(Some(pw.0 as *const _));
+                        s
+                    })
+                    .unwrap_or_default();
+
+                let exe_path = if is_system {
+                    String::new()
+                } else {
+                    query_pid_exe_path(pid).unwrap_or_default()
+                };
+
+                let group_key = session_group_key(is_system, &exe_path, pid);
+                let name = if is_system {
+                    "System Sounds".to_string()
+                } else {
+                    pretty_app_audio_name(&exe_path, &raw_display)
+                };
+
+                let volume = vol_iface.GetMasterVolume().unwrap_or(1.0).clamp(0.0, 1.0);
+                let muted = vol_iface.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+                let is_active = state == AudioSessionStateActive;
+                let peak = ctrl
+                    .cast::<IAudioMeterInformation>()
+                    .ok()
+                    .and_then(|m| m.GetPeakValue().ok())
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0);
+
+                out.push(RawAudioSession {
+                    instance_id,
+                    group_key,
+                    name,
+                    raw_display,
+                    exe_path,
+                    volume,
+                    muted,
+                    is_active,
+                    peak,
+                    is_system_sounds: is_system,
+                });
+            }
+        }
+    }
+    out
+}
+
 fn for_each_app_audio_volume(app_key: &str, mut f: impl FnMut(&ISimpleAudioVolume)) {
     let Ok(_com) = ComApartmentGuard::ensure_any() else {
         return;
     };
+    let wanted_inst = app_key.strip_prefix("inst:");
     'com_scope: {
         unsafe {
             let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
@@ -293,14 +416,28 @@ fn for_each_app_audio_volume(app_key: &str, mut f: impl FnMut(&ISimpleAudioVolum
                 let Ok(ctrl2): Result<IAudioSessionControl2, _> = ctrl.cast() else {
                     continue;
                 };
-                let is_system = ctrl2.IsSystemSoundsSession() == HRESULT(0);
-                let pid = ctrl2.GetProcessId().unwrap_or(0);
-                let exe_path = if is_system {
-                    String::new()
+                let matched = if let Some(target_id) = wanted_inst {
+                    ctrl2
+                        .GetSessionInstanceIdentifier()
+                        .ok()
+                        .and_then(|pw| {
+                            let s = pw.to_string().ok();
+                            CoTaskMemFree(Some(pw.0 as *const _));
+                            s
+                        })
+                        .map(|id| id == target_id)
+                        .unwrap_or(false)
                 } else {
-                    query_pid_exe_path(pid).unwrap_or_default()
+                    let is_system = ctrl2.IsSystemSoundsSession() == HRESULT(0);
+                    let pid = ctrl2.GetProcessId().unwrap_or(0);
+                    let exe_path = if is_system {
+                        String::new()
+                    } else {
+                        query_pid_exe_path(pid).unwrap_or_default()
+                    };
+                    session_group_key(is_system, &exe_path, pid) == app_key
                 };
-                if session_group_key(is_system, &exe_path, pid) == app_key {
+                if matched {
                     if let Ok(vol_iface) = ctrl.cast::<ISimpleAudioVolume>() {
                         f(&vol_iface);
                     }
@@ -312,6 +449,9 @@ fn for_each_app_audio_volume(app_key: &str, mut f: impl FnMut(&ISimpleAudioVolum
 
 /// Applies volume (`0.0..=1.0`) to all Core Audio sessions matching `app_key` on the default output device.
 pub fn set_app_audio_volume(app_key: &str, volume: f32) {
+    if !volume.is_finite() {
+        return;
+    }
     let clamped = volume.clamp(0.0, 1.0);
     for_each_app_audio_volume(app_key, |vol_iface| unsafe {
         let _ = vol_iface.SetMasterVolume(clamped, std::ptr::null());
@@ -367,9 +507,42 @@ pub fn set_default_audio_output_device(device_id: &str) -> bool {
             type SetDefaultEndpointFn =
                 unsafe extern "system" fn(*mut std::ffi::c_void, PCWSTR, ERole) -> HRESULT;
 
+            struct RawComReleaseGuard {
+                ptr: *mut std::ffi::c_void,
+                release: ReleaseFn,
+            }
+            impl Drop for RawComReleaseGuard {
+                fn drop(&mut self) {
+                    // SAFETY: `ptr` is a non-null COM interface and `release` is its verified non-null
+                    // `IUnknown::Release` slot (vtable index 2).
+                    unsafe {
+                        (self.release)(self.ptr);
+                    }
+                }
+            }
+
+            // SAFETY: `CoCreateInstance` succeeded with a non-null COM `IPolicyConfig` pointer.
+            // On Windows 10/11, vtable slot 2 is `IUnknown::Release` and slot 13 is
+            // `IPolicyConfig::SetDefaultEndpoint(PCWSTR, ERole) -> HRESULT`. We explicitly check
+            // both the vtable pointer and each function slot for null before transmuting.
             let vtable = *(iface_ptr as *const *const *const std::ffi::c_void);
-            let set_default: SetDefaultEndpointFn = std::mem::transmute(*vtable.add(13));
-            let release: ReleaseFn = std::mem::transmute(*vtable.add(2));
+            if vtable.is_null() {
+                return false;
+            }
+            let raw_release = *vtable.add(2);
+            if raw_release.is_null() {
+                return false;
+            }
+            let release: ReleaseFn = std::mem::transmute(raw_release);
+            let _release_guard = RawComReleaseGuard {
+                ptr: iface_ptr,
+                release,
+            };
+            let raw_set = *vtable.add(13);
+            if raw_set.is_null() {
+                return false;
+            }
+            let set_default: SetDefaultEndpointFn = std::mem::transmute(raw_set);
 
             let mut ok = true;
             for role in [eConsole, eMultimedia, eCommunications] {
@@ -378,7 +551,6 @@ pub fn set_default_audio_output_device(device_id: &str) -> bool {
                     ok = false;
                 }
             }
-            release(iface_ptr);
             ok
         }
     }
@@ -472,6 +644,8 @@ pub fn find_audio_session_for_media_source<'a>(
     }
 
     let aliases = canonical_media_source_aliases(clean);
+    let profile = crate::media_session::find_media_app_by_source(clean);
+    let profile_name_l = profile.map(|p| p.display_name.to_lowercase());
     let src_stem = extract_source_stem(clean);
     let src_lower = clean.to_ascii_lowercase();
 
@@ -493,14 +667,25 @@ pub fn find_audio_session_for_media_source<'a>(
             .to_ascii_lowercase();
         let name_l = sess.name.to_lowercase();
 
+        let profile_match = profile
+            .map(|p| {
+                p.exe_stems.iter().any(|&s| s == key_stem || s == exe_stem)
+                    || profile_name_l
+                        .as_deref()
+                        .map(|pn| pn == name_l)
+                        .unwrap_or(false)
+            })
+            .unwrap_or(false);
+
         let mut score = 0i32;
         if !src_stem.is_empty()
             && (src_stem == key_stem || src_stem == exe_stem || src_stem == name_l)
         {
             score = 100;
-        } else if aliases
-            .iter()
-            .any(|a| *a == key_stem || *a == exe_stem || *a == name_l)
+        } else if profile_match
+            || aliases
+                .iter()
+                .any(|a| *a == key_stem || *a == exe_stem || *a == name_l)
         {
             score = 90;
         } else if (!src_stem.is_empty()
@@ -542,6 +727,173 @@ pub fn resolve_media_source_audio(source_app: &str) -> Option<AppAudioSession> {
     }
     let sessions = list_app_audio_sessions();
     find_audio_session_for_media_source(source_app, &sessions).cloned()
+}
+
+fn score_raw_session_for_source(
+    source_app: &str,
+    track_title: &str,
+    sess: &RawAudioSession,
+) -> i32 {
+    if sess.is_system_sounds {
+        return 0;
+    }
+    let clean = source_app.trim();
+    let aliases = canonical_media_source_aliases(clean);
+    let src_stem = extract_source_stem(clean);
+    let src_lower = clean.to_ascii_lowercase();
+
+    let key_stem = sess
+        .group_key
+        .strip_prefix("exe:")
+        .unwrap_or(&sess.group_key)
+        .trim_end_matches(".exe")
+        .to_ascii_lowercase();
+    let exe_stem = Path::new(&sess.exe_path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let name_l = sess.name.to_lowercase();
+
+    let mut score = 0i32;
+    if !src_stem.is_empty() && (src_stem == key_stem || src_stem == exe_stem || src_stem == name_l)
+    {
+        score = 100;
+    } else if aliases
+        .iter()
+        .any(|a| *a == key_stem || *a == exe_stem || *a == name_l)
+    {
+        score = 90;
+    } else if (!src_stem.is_empty()
+        && src_stem.len() >= 3
+        && (key_stem.contains(&src_stem)
+            || exe_stem.contains(&src_stem)
+            || name_l.contains(&src_stem)
+            || (!key_stem.is_empty() && key_stem.len() >= 3 && src_lower.contains(&key_stem))
+            || (!exe_stem.is_empty() && exe_stem.len() >= 3 && src_lower.contains(&exe_stem))))
+        || aliases
+            .iter()
+            .any(|a| key_stem.contains(a) || exe_stem.contains(a) || name_l.contains(a))
+    {
+        score = 60;
+    }
+
+    if score < 60 {
+        return 0;
+    }
+    if sess.is_active {
+        score += 20;
+    }
+    if sess.peak > 0.0005 {
+        score += 18;
+    }
+    let title_l = track_title.trim().to_lowercase();
+    if title_l.len() >= 4 && !sess.raw_display.is_empty() && !sess.raw_display.starts_with('@') {
+        let disp_l = sess.raw_display.to_lowercase();
+        if disp_l.contains(&title_l) || title_l.contains(&disp_l) {
+            score += 35;
+        }
+    }
+    score
+}
+
+fn select_media_audio_binding_from_raw(
+    source_app: &str,
+    track_title: &str,
+    is_playing: bool,
+    raw: &[RawAudioSession],
+) -> Option<MediaAudioBinding> {
+    let mut matched: Vec<(i32, &RawAudioSession)> = raw
+        .iter()
+        .filter_map(|s| {
+            let sc = score_raw_session_for_source(source_app, track_title, s);
+            if sc >= 60 {
+                Some((sc, s))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    if matched.is_empty() && is_playing {
+        // Fallback for unrecognized PWA/UWP AUMIDs ONLY when there is a single unambiguous
+        // actively audible non-system stream — never touches Master System Volume.
+        let audible: Vec<&RawAudioSession> = raw
+            .iter()
+            .filter(|s| !s.is_system_sounds && s.is_active && s.peak > 0.001)
+            .collect();
+        if audible.len() == 1 {
+            let s = audible[0];
+            let target_key = if !s.instance_id.is_empty() {
+                format!("inst:{}", s.instance_id)
+            } else {
+                s.group_key.clone()
+            };
+            return Some(MediaAudioBinding {
+                target_key,
+                display_label: s.name.clone(),
+                volume: s.volume.clamp(0.0, 1.0),
+                muted: s.muted,
+                is_specific_stream: !s.instance_id.is_empty(),
+            });
+        }
+        return None;
+    }
+
+    if matched.is_empty() {
+        return None;
+    }
+
+    matched.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| {
+                b.1.peak
+                    .partial_cmp(&a.1.peak)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| b.1.is_active.cmp(&a.1.is_active))
+    });
+
+    let best = matched[0].1;
+    let same_app_count = matched
+        .iter()
+        .filter(|(_, s)| s.group_key == best.group_key)
+        .count();
+
+    // When a browser or app exposes multiple distinct audio sessions (e.g. separate tabs/streams),
+    // bind directly to the specific active/audible session instance instead of mutating all tabs!
+    let use_instance = same_app_count > 1
+        && !best.instance_id.is_empty()
+        && (best.peak > 0.0005 || matched[0].0 > matched.get(1).map(|m| m.0).unwrap_or(0));
+
+    let (target_key, display_label, is_specific_stream) = if use_instance {
+        (
+            format!("inst:{}", best.instance_id),
+            format!("{} • Stream", best.name),
+            true,
+        )
+    } else {
+        (best.group_key.clone(), best.name.clone(), false)
+    };
+
+    Some(MediaAudioBinding {
+        target_key,
+        display_label,
+        volume: best.volume.clamp(0.0, 1.0),
+        muted: best.muted,
+        is_specific_stream,
+    })
+}
+
+/// Resolves the per-app or per-stream Core Audio target for an SMTC media session.
+/// Never falls back to Master System Volume.
+pub fn resolve_media_source_audio_binding(
+    source_app: &str,
+    track_title: &str,
+    is_playing: bool,
+) -> Option<MediaAudioBinding> {
+    let raw = list_raw_audio_sessions();
+    select_media_audio_binding_from_raw(source_app, track_title, is_playing, &raw)
 }
 
 /// Spatial Audio encoder option for the default Windows audio output endpoint.
@@ -837,5 +1189,152 @@ mod tests {
             Some("exe:chrome.exe")
         );
         assert!(find_audio_session_for_media_source("UnknownPlayerApp", &sessions).is_none());
+
+        let extra_players = vec![
+            AppAudioSession {
+                key: "exe:applemusic.exe".into(),
+                name: "Apple Music".into(),
+                exe_path: r"C:\Program Files\WindowsApps\AppleMusic\AppleMusic.exe".into(),
+                volume: 0.7,
+                muted: false,
+                is_active: true,
+                peak: 0.2,
+                is_system_sounds: false,
+            },
+            AppAudioSession {
+                key: "exe:tidal.exe".into(),
+                name: "TIDAL".into(),
+                exe_path: r"C:\Users\User\AppData\Local\TIDAL\TIDAL.exe".into(),
+                volume: 0.8,
+                muted: false,
+                is_active: true,
+                peak: 0.3,
+                is_system_sounds: false,
+            },
+            AppAudioSession {
+                key: "exe:potplayermini64.exe".into(),
+                name: "PotPlayer".into(),
+                exe_path: r"C:\Program Files\DAUM\PotPlayer\PotPlayerMini64.exe".into(),
+                volume: 0.9,
+                muted: false,
+                is_active: true,
+                peak: 0.25,
+                is_system_sounds: false,
+            },
+            AppAudioSession {
+                key: "exe:mpc-hc64.exe".into(),
+                name: "MPC-HC".into(),
+                exe_path: r"C:\Program Files\MPC-HC\mpc-hc64.exe".into(),
+                volume: 0.65,
+                muted: false,
+                is_active: true,
+                peak: 0.1,
+                is_system_sounds: false,
+            },
+            AppAudioSession {
+                key: "exe:aimp.exe".into(),
+                name: "AIMP".into(),
+                exe_path: r"C:\Program Files\AIMP\AIMP.exe".into(),
+                volume: 0.75,
+                muted: false,
+                is_active: true,
+                peak: 0.2,
+                is_system_sounds: false,
+            },
+        ];
+        assert_eq!(
+            find_audio_session_for_media_source(
+                "AppleInc.AppleMusicWin_nzyj5cx40ttqa!App",
+                &extra_players
+            )
+            .map(|s| s.key.as_str()),
+            Some("exe:applemusic.exe")
+        );
+        assert_eq!(
+            find_audio_session_for_media_source("TIDALPlayer.exe", &extra_players)
+                .map(|s| s.key.as_str()),
+            Some("exe:tidal.exe")
+        );
+        assert_eq!(
+            find_audio_session_for_media_source("PotPlayer", &extra_players)
+                .map(|s| s.key.as_str()),
+            Some("exe:potplayermini64.exe")
+        );
+        assert_eq!(
+            find_audio_session_for_media_source("mpc-hc.exe", &extra_players)
+                .map(|s| s.key.as_str()),
+            Some("exe:mpc-hc64.exe")
+        );
+        assert_eq!(
+            find_audio_session_for_media_source("AIMP5.exe", &extra_players)
+                .map(|s| s.key.as_str()),
+            Some("exe:aimp.exe")
+        );
+    }
+
+    #[test]
+    fn media_audio_binding_isolates_specific_browser_stream_and_never_falls_back_to_master() {
+        let raw = vec![
+            RawAudioSession {
+                instance_id: "edge-tab-1".into(),
+                group_key: "exe:msedge.exe".into(),
+                name: "Microsoft Edge".into(),
+                raw_display: "Idle Tab".into(),
+                exe_path: r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".into(),
+                volume: 0.90,
+                muted: false,
+                is_active: false,
+                peak: 0.0,
+                is_system_sounds: false,
+            },
+            RawAudioSession {
+                instance_id: "edge-tab-2".into(),
+                group_key: "exe:msedge.exe".into(),
+                name: "Microsoft Edge".into(),
+                raw_display: "Lofi Hip Hop Radio - YouTube".into(),
+                exe_path: r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".into(),
+                volume: 0.42,
+                muted: false,
+                is_active: true,
+                peak: 0.35,
+                is_system_sounds: false,
+            },
+            RawAudioSession {
+                instance_id: "spotify-main".into(),
+                group_key: "exe:spotify.exe".into(),
+                name: "Spotify".into(),
+                raw_display: "Spotify".into(),
+                exe_path: r"C:\Users\User\AppData\Roaming\Spotify\Spotify.exe".into(),
+                volume: 0.70,
+                muted: false,
+                is_active: true,
+                peak: 0.15,
+                is_system_sounds: false,
+            },
+        ];
+
+        // Multi-stream browser -> targets exact stream instance ("inst:edge-tab-2")
+        let edge_binding =
+            select_media_audio_binding_from_raw("MSEdge", "Lofi Hip Hop Radio", true, &raw)
+                .expect("expected specific Edge stream binding");
+        assert_eq!(edge_binding.target_key, "inst:edge-tab-2");
+        assert!(edge_binding.is_specific_stream);
+        assert!((edge_binding.volume - 0.42).abs() < 0.01);
+
+        // Single-stream standalone app -> targets Spotify session cleanly
+        let spot_binding =
+            select_media_audio_binding_from_raw("Spotify.exe", "Track Name", true, &raw)
+                .expect("expected Spotify binding");
+        assert!(
+            spot_binding.target_key == "exe:spotify.exe"
+                || spot_binding.target_key == "inst:spotify-main"
+        );
+        assert!((spot_binding.volume - 0.70).abs() < 0.01);
+
+        // Unmatched player -> strictly None (NEVER master volume)
+        assert!(
+            select_media_audio_binding_from_raw("NonExistentPlayer.exe", "Song", true, &raw)
+                .is_none()
+        );
     }
 }

@@ -1,7 +1,8 @@
 use crate::toast::show_hud_toast;
 use glass_core::UiLang;
 use glass_win_shell::{enumerate_app_windows, LocalDateTime};
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, RECT};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
@@ -9,13 +10,14 @@ use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_LWIN,
-    VK_MENU, VK_RWIN, VK_SHIFT, VK_V,
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+    VIRTUAL_KEY, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL,
+    VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, SetForegroundWindow,
-    SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SW_RESTORE, WS_EX_TOPMOST,
+    GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+    IsIconic, IsZoomed, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_RESTORE, WS_EX_TOPMOST,
 };
 
 const CF_UNICODETEXT_ID: u32 = 13;
@@ -131,80 +133,207 @@ pub fn set_awake_enabled(enabled: bool) {
     glass_win_shell::set_awake_enabled(enabled);
 }
 
+pub(crate) fn is_shell_system_class(hwnd: HWND) -> bool {
+    unsafe {
+        let mut buf = [0u16; 128];
+        let n = GetClassNameW(hwnd, &mut buf);
+        if n <= 0 {
+            return false;
+        }
+        let cls = String::from_utf16_lossy(&buf[..n as usize]);
+        matches!(
+            cls.as_str(),
+            "Progman"
+                | "WorkerW"
+                | "Shell_TrayWnd"
+                | "Shell_SecondaryTrayWnd"
+                | "Windows.UI.Core.CoreWindow"
+                | "ApplicationManager_ImmersiveShellWindow"
+                | "ForegroundStaging"
+        )
+    }
+}
+
+/// Deterministic cyclic selection across sorted window handles so repeated `Alt+\`` presses
+/// cycle through ALL open windows (`A -> B -> C -> A`) rather than ping-ponging in Z-order.
+pub(crate) fn select_next_window_hwnd(sorted_hwnds: &[isize], active_hwnd: isize) -> Option<isize> {
+    if sorted_hwnds.len() <= 1 {
+        return None;
+    }
+    let cur_idx = sorted_hwnds
+        .iter()
+        .position(|&h| h == active_hwnd)
+        .unwrap_or(0);
+    Some(sorted_hwnds[(cur_idx + 1) % sorted_hwnds.len()])
+}
+
+/// Compensates a target visible rect `(x, y, w, h)` for invisible Windows 10/11 DWM resize borders
+/// (`win_rect` vs `ext_rect` from `DWMWA_EXTENDED_FRAME_BOUNDS`) so snapped windows sit flush.
+pub(crate) fn compensate_dwm_frame_rect(
+    target: (i32, i32, i32, i32),
+    win_rect: (i32, i32, i32, i32),
+    ext_rect: (i32, i32, i32, i32),
+) -> (i32, i32, i32, i32) {
+    let pad_l = (ext_rect.0 - win_rect.0).clamp(0, 24);
+    let pad_t = (ext_rect.1 - win_rect.1).clamp(0, 24);
+    let pad_r = (win_rect.2 - ext_rect.2).clamp(0, 24);
+    let pad_b = (win_rect.3 - ext_rect.3).clamp(0, 24);
+    (
+        target.0 - pad_l,
+        target.1 - pad_t,
+        target.2 + pad_l + pad_r,
+        target.3 + pad_t + pad_b,
+    )
+}
+
 /// 3. Window Hopper (`Alt + \``): cycles through open windows belonging ONLY to the active app (macOS style).
-pub fn cycle_same_app_windows(dark_mode: bool) {
+pub fn cycle_same_app_windows(dark_mode: bool, lang: UiLang) {
     let wins = enumerate_app_windows();
-    let Some(active) = wins.iter().find(|w| w.is_active) else {
+    let fg_raw = unsafe { GetForegroundWindow().0 as isize };
+    let active = wins
+        .iter()
+        .find(|w| w.is_active)
+        .or_else(|| wins.iter().find(|w| w.hwnd == fg_raw));
+    let Some(active) = active else {
         return;
     };
-    if active.exe_path.is_empty() {
-        return;
-    }
 
-    let same_app: Vec<_> = wins
-        .iter()
-        .filter(|w| w.exe_path.eq_ignore_ascii_case(&active.exe_path))
-        .collect();
+    let mut same_app: Vec<_> = if !active.exe_path.is_empty() {
+        wins.iter()
+            .filter(|w| w.exe_path.eq_ignore_ascii_case(&active.exe_path))
+            .collect()
+    } else if !active.exe_name.is_empty() {
+        wins.iter()
+            .filter(|w| w.exe_name.eq_ignore_ascii_case(&active.exe_name))
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     if same_app.len() <= 1 {
+        show_hud_toast(lang.t("pt.hopper_single"), dark_mode);
         return;
     }
 
-    let cur_idx = same_app
-        .iter()
-        .position(|w| w.hwnd == active.hwnd)
-        .unwrap_or(0);
-    let next = same_app[(cur_idx + 1) % same_app.len()];
+    // Sort deterministically by HWND so 3+ windows cycle cleanly instead of Z-order ping-ponging.
+    same_app.sort_by_key(|w| w.hwnd);
+    let hwnds: Vec<isize> = same_app.iter().map(|w| w.hwnd).collect();
+    let Some(next_hwnd) = select_next_window_hwnd(&hwnds, active.hwnd) else {
+        return;
+    };
+    let Some(next) = same_app.iter().find(|w| w.hwnd == next_hwnd) else {
+        return;
+    };
+
     unsafe {
         let hwnd = HWND(next.hwnd as *mut _);
-        let _ = ShowWindow(hwnd, SW_RESTORE);
-        let _ = SetForegroundWindow(hwnd);
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        glass_gfx::force_foreground_window(hwnd);
     }
     let short: String = next.title.chars().take(28).collect();
     show_hud_toast(&format!("Window Hopper: {short}"), dark_mode);
 }
 
 /// 4. Plain Text Paste (`Win + Ctrl + Alt + V`): strips all rich formatting from clipboard and pastes plain text.
-pub fn paste_plain_text(dark_mode: bool) {
+pub fn paste_plain_text(dark_mode: bool, lang: UiLang) {
     let Some(plain) = read_text_from_clipboard() else {
+        show_hud_toast(lang.t("pt.plain_paste_empty"), dark_mode);
         return;
     };
+    if plain.is_empty() {
+        show_hud_toast(lang.t("pt.plain_paste_empty"), dark_mode);
+        return;
+    }
     if !copy_text_to_clipboard(&plain) {
         return;
     }
-    // Release physical Win/Alt/Shift modifiers held from the hotkey chord so the target app receives clean Ctrl+V
-    let key_up = |vk| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: vk,
-                dwFlags: KEYEVENTF_KEYUP,
-                ..Default::default()
-            },
-        },
-    };
-    let key_down = |vk| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: vk,
-                ..Default::default()
-            },
-        },
-    };
-    let inputs = [
-        key_up(VK_LWIN),
-        key_up(VK_RWIN),
-        key_up(VK_MENU),
-        key_up(VK_SHIFT),
-        key_down(VK_CONTROL),
-        key_down(VK_V),
-        key_up(VK_V),
-        key_up(VK_CONTROL),
-    ];
-    unsafe {
-        let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+    show_hud_toast(lang.t("pt.plain_paste_done"), dark_mode);
+
+    // Wait briefly off the UI thread for the user to release physical Win/Alt/V keys from the
+    // Win+Ctrl+Alt+V chord so the target app receives a clean Ctrl+V (never Win+Alt+Ctrl+V).
+    static PASTE_IN_FLIGHT: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    if PASTE_IN_FLIGHT.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
     }
-    show_hud_toast("Plain Text Paste", dark_mode);
+    if std::thread::Builder::new()
+        .name("glass-plain-paste".into())
+        .spawn(|| {
+            struct PasteGuard;
+            impl Drop for PasteGuard {
+                fn drop(&mut self) {
+                    PASTE_IN_FLIGHT.store(false, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            let _guard = PasteGuard;
+            let key_up = |vk: VIRTUAL_KEY| INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: vk,
+                        dwFlags: KEYEVENTF_KEYUP,
+                        ..Default::default()
+                    },
+                },
+            };
+            let key_down = |vk: VIRTUAL_KEY| INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: vk,
+                        ..Default::default()
+                    },
+                },
+            };
+            let is_down =
+                |vk: VIRTUAL_KEY| unsafe { (GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000) != 0 };
+
+            for _ in 0..30 {
+                if !is_down(VK_LWIN)
+                    && !is_down(VK_RWIN)
+                    && !is_down(VK_LMENU)
+                    && !is_down(VK_RMENU)
+                    && !is_down(VK_V)
+                {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+
+            let mask_vk = VIRTUAL_KEY(0xE8);
+            let release_inputs = [
+                key_down(mask_vk),
+                key_up(mask_vk),
+                key_up(VK_LWIN),
+                key_up(VK_RWIN),
+                key_up(VK_LMENU),
+                key_up(VK_RMENU),
+                key_up(VK_MENU),
+                key_up(VK_LSHIFT),
+                key_up(VK_RSHIFT),
+                key_up(VK_SHIFT),
+                key_up(VK_LCONTROL),
+                key_up(VK_RCONTROL),
+                key_up(VK_CONTROL),
+            ];
+            let paste_inputs = [
+                key_down(VK_CONTROL),
+                key_down(VK_V),
+                key_up(VK_V),
+                key_up(VK_CONTROL),
+            ];
+            unsafe {
+                let _ = SendInput(&release_inputs, std::mem::size_of::<INPUT>() as i32);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                let _ = SendInput(&paste_inputs, std::mem::size_of::<INPUT>() as i32);
+            }
+        })
+        .is_err()
+    {
+        PASTE_IN_FLIGHT.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// 5. FancyZones / Quick Window Snap zones (respecting TopBar WorkArea).
@@ -264,7 +393,7 @@ impl SnapZone {
 pub fn snap_active_window(zone: SnapZone, dark_mode: bool, lang: UiLang) {
     unsafe {
         let fg = GetForegroundWindow();
-        if fg.0.is_null() {
+        if fg.0.is_null() || is_shell_system_class(fg) {
             return;
         }
         let mut pid = 0u32;
@@ -275,9 +404,42 @@ pub fn snap_active_window(zone: SnapZone, dark_mode: bool, lang: UiLang) {
 
         let wa = glass_gfx::monitor_from_window(fg).work_rect;
 
-        let _ = ShowWindow(fg, SW_RESTORE);
-        let (x, y, w, h) = zone.compute_rect((wa.left, wa.top, wa.right, wa.bottom));
-        if SetWindowPos(fg, HWND::default(), x, y, w, h, SWP_NOZORDER).is_ok() {
+        if IsIconic(fg).as_bool() || IsZoomed(fg).as_bool() {
+            let _ = ShowWindow(fg, SW_RESTORE);
+        }
+        let target = zone.compute_rect((wa.left, wa.top, wa.right, wa.bottom));
+
+        let mut wr = RECT::default();
+        let mut er = RECT::default();
+        let (x, y, w, h) = if GetWindowRect(fg, &mut wr).is_ok()
+            && DwmGetWindowAttribute(
+                fg,
+                DWMWA_EXTENDED_FRAME_BOUNDS,
+                &mut er as *mut _ as *mut _,
+                std::mem::size_of::<RECT>() as u32,
+            )
+            .is_ok()
+        {
+            compensate_dwm_frame_rect(
+                target,
+                (wr.left, wr.top, wr.right, wr.bottom),
+                (er.left, er.top, er.right, er.bottom),
+            )
+        } else {
+            target
+        };
+
+        if SetWindowPos(
+            fg,
+            HWND::default(),
+            x,
+            y,
+            w,
+            h,
+            SWP_NOZORDER | SWP_SHOWWINDOW,
+        )
+        .is_ok()
+        {
             show_hud_toast(zone.label(lang), dark_mode);
         }
     }
@@ -351,5 +513,26 @@ mod tests {
 
         assert_eq!(decode_bounded_utf16_bytes(&[]), "");
         assert_eq!(decode_bounded_utf16_bytes(&[0x41]), "");
+    }
+
+    #[test]
+    fn window_hopper_cycles_deterministically_through_all_three_windows() {
+        let sorted = [100isize, 200, 300];
+        assert_eq!(select_next_window_hwnd(&sorted, 100), Some(200));
+        assert_eq!(select_next_window_hwnd(&sorted, 200), Some(300));
+        assert_eq!(select_next_window_hwnd(&sorted, 300), Some(100));
+        assert_eq!(select_next_window_hwnd(&[100], 100), None);
+    }
+
+    #[test]
+    fn dwm_frame_compensation_removes_invisible_resize_borders() {
+        // Typical Win10/11 window has 7px invisible left/right/bottom resize border.
+        let win = (93, 100, 907, 707);
+        let ext = (100, 100, 900, 700);
+        let target = (6, 34, 1268, 1394);
+        assert_eq!(
+            compensate_dwm_frame_rect(target, win, ext),
+            (-1, 34, 1282, 1401)
+        );
     }
 }

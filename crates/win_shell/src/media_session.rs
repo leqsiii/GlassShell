@@ -9,6 +9,7 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
+use windows::core::implement;
 use windows::Foundation::{EventRegistrationToken, TypedEventHandler};
 use windows::Media::Control::{
     CurrentSessionChangedEventArgs, GlobalSystemMediaTransportControlsSession,
@@ -24,7 +25,11 @@ use windows::Win32::Graphics::Imaging::{
     WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
     WICDecodeMetadataCacheOnLoad,
 };
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::Media::Audio::{
+    eMultimedia, eRender, IAudioSessionControl, IAudioSessionManager2, IAudioSessionNotification,
+    IAudioSessionNotification_Impl, IMMDeviceEnumerator, MMDeviceEnumerator,
+};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -92,38 +97,697 @@ pub struct MediaSessionItem {
     pub thumbnail: Option<MediaThumbnail>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaAppKind {
+    DedicatedAudio,
+    DedicatedVideo,
+    Browser,
+    Messenger,
+}
+
+/// Declarative profile for a known desktop media player, streaming client, browser, or messenger.
+/// Acts as the single source of truth for SMTC pretty names, Store AUMID matching, WASAPI fallback,
+/// Audio Mixer volume binding, window focus, and TopBar media controls menu.
+#[derive(Debug, Clone, Copy)]
+pub struct MediaAppProfile {
+    pub id: &'static str,
+    pub display_name: &'static str,
+    pub kind: MediaAppKind,
+    pub exe_stems: &'static [&'static str],
+    pub aumid_tokens: &'static [&'static str],
+    pub idle_titles: &'static [&'static str],
+    pub title_suffixes: &'static [&'static str],
+    pub artist_dash_title: bool,
+}
+
+/// Unified registry of 45+ popular desktop music players, video players, streaming apps, browsers,
+/// and messengers. More specific tokens (e.g. `yandexmusic`, `youtubemusic`) precede broader ones
+/// (`yandex`, `chrome`).
+pub static KNOWN_MEDIA_APPS: &[MediaAppProfile] = &[
+    // --- Streaming Music Clients ---
+    MediaAppProfile {
+        id: "spotify",
+        display_name: "Spotify",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &["spotify"],
+        aumid_tokens: &["spotifyab.spotifymusic", "spotify"],
+        idle_titles: &["spotify", "spotify free", "spotify premium"],
+        title_suffixes: &[" - Spotify"],
+        artist_dash_title: true,
+    },
+    MediaAppProfile {
+        id: "ytmusic",
+        display_name: "YouTube Music",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &[
+            "youtube music",
+            "youtubemusic",
+            "ytmdesktop",
+            "ytm",
+            "pear-desktop",
+        ],
+        aumid_tokens: &[
+            "com.github.th-ch.youtube-music",
+            "youtubemusic",
+            "ytmdesktop",
+            "youtube music",
+            "pear-desktop",
+        ],
+        idle_titles: &["youtube music", "ytmdesktop", "pear desktop"],
+        title_suffixes: &[" - YouTube Music", " — YouTube Music"],
+        artist_dash_title: true,
+    },
+    MediaAppProfile {
+        id: "applemusic",
+        display_name: "Apple Music",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &["applemusic", "itunes"],
+        aumid_tokens: &[
+            "appleinc.applemusicwin",
+            "applemusic",
+            "apple music",
+            "itunes",
+        ],
+        idle_titles: &["apple music", "itunes", "music"],
+        title_suffixes: &[" - Apple Music", " - iTunes"],
+        artist_dash_title: true,
+    },
+    MediaAppProfile {
+        id: "tidal",
+        display_name: "TIDAL",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &["tidal", "tidalplayer"],
+        aumid_tokens: &["tidal"],
+        idle_titles: &["tidal"],
+        title_suffixes: &[" - TIDAL", " — TIDAL"],
+        artist_dash_title: true,
+    },
+    MediaAppProfile {
+        id: "deezer",
+        display_name: "Deezer",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &["deezer"],
+        aumid_tokens: &["deezer"],
+        idle_titles: &["deezer"],
+        title_suffixes: &[" - Deezer", " — Deezer"],
+        artist_dash_title: true,
+    },
+    MediaAppProfile {
+        id: "yandexmusic",
+        display_name: "Яндекс Музыка",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &["yandexmusic", "яндекс музыка"],
+        aumid_tokens: &["yandexmusic", "yandex.music", "яндекс музыка"],
+        idle_titles: &["яндекс музыка", "yandex music"],
+        title_suffixes: &[" — Яндекс Музыка", " - Яндекс Музыка", " - Yandex Music"],
+        artist_dash_title: true,
+    },
+    MediaAppProfile {
+        id: "soundcloud",
+        display_name: "SoundCloud",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &["soundcloud"],
+        aumid_tokens: &["soundcloud"],
+        idle_titles: &["soundcloud"],
+        title_suffixes: &[" - SoundCloud", " | SoundCloud"],
+        artist_dash_title: true,
+    },
+    MediaAppProfile {
+        id: "amazonmusic",
+        display_name: "Amazon Music",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &["amazon music", "amazonmusic"],
+        aumid_tokens: &["amazonmusic", "amazon.music", "amazon music"],
+        idle_titles: &["amazon music"],
+        title_suffixes: &[" - Amazon Music"],
+        artist_dash_title: true,
+    },
+    MediaAppProfile {
+        id: "qobuz",
+        display_name: "Qobuz",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &["qobuz"],
+        aumid_tokens: &["qobuz"],
+        idle_titles: &["qobuz"],
+        title_suffixes: &[" - Qobuz"],
+        artist_dash_title: true,
+    },
+    MediaAppProfile {
+        id: "cider",
+        display_name: "Cider",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &["cider"],
+        aumid_tokens: &["cider"],
+        idle_titles: &["cider"],
+        title_suffixes: &[" - Cider", " — Cider"],
+        artist_dash_title: true,
+    },
+    MediaAppProfile {
+        id: "vkmusic",
+        display_name: "VK Music",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &["vkmusic"],
+        aumid_tokens: &["vkmusic"],
+        idle_titles: &["vk music", "vk музыка"],
+        title_suffixes: &[" - VK Music"],
+        artist_dash_title: true,
+    },
+    MediaAppProfile {
+        id: "zvuk",
+        display_name: "Звук",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &["zvuk"],
+        aumid_tokens: &["zvuk"],
+        idle_titles: &["звук", "zvuk"],
+        title_suffixes: &[" - Звук", " - Zvuk"],
+        artist_dash_title: true,
+    },
+    MediaAppProfile {
+        id: "plexamp",
+        display_name: "Plexamp",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &["plexamp", "plex", "plexhtpc"],
+        aumid_tokens: &["plexamp", "plex"],
+        idle_titles: &["plexamp", "plex"],
+        title_suffixes: &[" - Plexamp", " - Plex"],
+        artist_dash_title: true,
+    },
+    MediaAppProfile {
+        id: "jellyfin",
+        display_name: "Jellyfin",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &["jellyfinmediaplayer", "feishin", "sonixd"],
+        aumid_tokens: &["jellyfin", "feishin", "sonixd"],
+        idle_titles: &["jellyfin media player", "jellyfin", "feishin", "sonixd"],
+        title_suffixes: &[" - Jellyfin Media Player", " - Feishin"],
+        artist_dash_title: true,
+    },
+    MediaAppProfile {
+        id: "roon",
+        display_name: "Roon",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &["roon"],
+        aumid_tokens: &["roon"],
+        idle_titles: &["roon"],
+        title_suffixes: &[" - Roon"],
+        artist_dash_title: true,
+    },
+    MediaAppProfile {
+        id: "audible",
+        display_name: "Audible",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &["audible"],
+        aumid_tokens: &["audible"],
+        idle_titles: &["audible"],
+        title_suffixes: &[" - Audible"],
+        artist_dash_title: false,
+    },
+    MediaAppProfile {
+        id: "pocketcasts",
+        display_name: "Pocket Casts",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &["pocketcasts", "pocket casts"],
+        aumid_tokens: &["pocketcasts", "pocket casts"],
+        idle_titles: &["pocket casts"],
+        title_suffixes: &[" - Pocket Casts"],
+        artist_dash_title: false,
+    },
+    // --- Local Audio Players ---
+    MediaAppProfile {
+        id: "aimp",
+        display_name: "AIMP",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &["aimp", "aimp3", "aimp4", "aimp5"],
+        aumid_tokens: &["aimp"],
+        idle_titles: &["aimp"],
+        title_suffixes: &[" - AIMP"],
+        artist_dash_title: true,
+    },
+    MediaAppProfile {
+        id: "foobar2000",
+        display_name: "foobar2000",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &["foobar2000"],
+        aumid_tokens: &["foobar2000", "foobar"],
+        idle_titles: &["foobar2000"],
+        title_suffixes: &[" - foobar2000", " [foobar2000]"],
+        artist_dash_title: true,
+    },
+    MediaAppProfile {
+        id: "musicbee",
+        display_name: "MusicBee",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &["musicbee"],
+        aumid_tokens: &["musicbee"],
+        idle_titles: &["musicbee"],
+        title_suffixes: &[" - MusicBee"],
+        artist_dash_title: true,
+    },
+    MediaAppProfile {
+        id: "winamp",
+        display_name: "Winamp",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &["winamp", "wacup"],
+        aumid_tokens: &["winamp", "wacup"],
+        idle_titles: &["winamp", "wacup"],
+        title_suffixes: &[" - Winamp", " - WACUP"],
+        artist_dash_title: true,
+    },
+    MediaAppProfile {
+        id: "mediamonkey",
+        display_name: "MediaMonkey",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &["mediamonkey", "mediamonkeyengine", "mediamonkey5"],
+        aumid_tokens: &["mediamonkey"],
+        idle_titles: &["mediamonkey"],
+        title_suffixes: &[" - MediaMonkey"],
+        artist_dash_title: true,
+    },
+    MediaAppProfile {
+        id: "dopamine",
+        display_name: "Dopamine",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &["dopamine"],
+        aumid_tokens: &["dopamine"],
+        idle_titles: &["dopamine"],
+        title_suffixes: &[" - Dopamine"],
+        artist_dash_title: true,
+    },
+    MediaAppProfile {
+        id: "strawberry",
+        display_name: "Strawberry",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &["strawberry", "clementine"],
+        aumid_tokens: &["strawberry", "clementine"],
+        idle_titles: &["strawberry", "clementine"],
+        title_suffixes: &[" - Strawberry", " - Clementine"],
+        artist_dash_title: true,
+    },
+    MediaAppProfile {
+        id: "audacious",
+        display_name: "Audacious",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &["audacious"],
+        aumid_tokens: &["audacious"],
+        idle_titles: &["audacious"],
+        title_suffixes: &[" - Audacious"],
+        artist_dash_title: true,
+    },
+    MediaAppProfile {
+        id: "audirvana",
+        display_name: "Audirvana",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &["audirvana", "audirvanaorigin", "audirvanastudio"],
+        aumid_tokens: &["audirvana"],
+        idle_titles: &["audirvana", "audirvana studio", "audirvana origin"],
+        title_suffixes: &[" - Audirvana"],
+        artist_dash_title: true,
+    },
+    MediaAppProfile {
+        id: "jriver",
+        display_name: "JRiver Media Center",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &["mediacenter", "jriver"],
+        aumid_tokens: &["jriver", "mediacenter"],
+        idle_titles: &["jriver media center", "media center"],
+        title_suffixes: &[" - JRiver Media Center"],
+        artist_dash_title: true,
+    },
+    MediaAppProfile {
+        id: "windows_media_player",
+        display_name: "Windows Media Player",
+        kind: MediaAppKind::DedicatedAudio,
+        exe_stems: &["wmplayer", "microsoft.media.player", "video.ui"],
+        aumid_tokens: &[
+            "microsoft.zunemusic",
+            "microsoft.media.player",
+            "microsoft.zunevideo",
+            "wmplayer",
+        ],
+        idle_titles: &[
+            "media player",
+            "windows media player",
+            "медиапроигрыватель",
+            "медіапрогравач",
+            "groove music",
+            "movies & tv",
+        ],
+        title_suffixes: &[" - Media Player", " - Windows Media Player"],
+        artist_dash_title: false,
+    },
+    // --- Video Players ---
+    MediaAppProfile {
+        id: "vlc",
+        display_name: "VLC",
+        kind: MediaAppKind::DedicatedVideo,
+        exe_stems: &["vlc"],
+        aumid_tokens: &["vlc"],
+        idle_titles: &["vlc media player", "vlc"],
+        title_suffixes: &[" - VLC media player"],
+        artist_dash_title: false,
+    },
+    MediaAppProfile {
+        id: "mpv",
+        display_name: "mpv",
+        kind: MediaAppKind::DedicatedVideo,
+        exe_stems: &["mpv", "mpvnet"],
+        aumid_tokens: &["mpvnet", "mpv"],
+        idle_titles: &["mpv", "mpv.net"],
+        title_suffixes: &[" - mpv", " - mpv.net"],
+        artist_dash_title: false,
+    },
+    MediaAppProfile {
+        id: "potplayer",
+        display_name: "PotPlayer",
+        kind: MediaAppKind::DedicatedVideo,
+        exe_stems: &["potplayermini64", "potplayermini", "potplayer"],
+        aumid_tokens: &["potplayer"],
+        idle_titles: &["potplayer"],
+        title_suffixes: &[" - PotPlayer"],
+        artist_dash_title: false,
+    },
+    MediaAppProfile {
+        id: "mpc_hc",
+        display_name: "MPC-HC",
+        kind: MediaAppKind::DedicatedVideo,
+        exe_stems: &["mpc-hc64", "mpc-hc"],
+        aumid_tokens: &["mpc-hc"],
+        idle_titles: &["media player classic", "mpc-hc"],
+        title_suffixes: &[" - MPC-HC"],
+        artist_dash_title: false,
+    },
+    MediaAppProfile {
+        id: "mpc_be",
+        display_name: "MPC-BE",
+        kind: MediaAppKind::DedicatedVideo,
+        exe_stems: &["mpc-be64", "mpc-be"],
+        aumid_tokens: &["mpc-be"],
+        idle_titles: &["mpc-be"],
+        title_suffixes: &[" - MPC-BE"],
+        artist_dash_title: false,
+    },
+    MediaAppProfile {
+        id: "kmplayer",
+        display_name: "KMPlayer",
+        kind: MediaAppKind::DedicatedVideo,
+        exe_stems: &["kmplayer", "kmplayer64"],
+        aumid_tokens: &["kmplayer"],
+        idle_titles: &["kmplayer"],
+        title_suffixes: &[" - KMPlayer"],
+        artist_dash_title: false,
+    },
+    MediaAppProfile {
+        id: "gom",
+        display_name: "GOM Player",
+        kind: MediaAppKind::DedicatedVideo,
+        exe_stems: &["gom", "gom64"],
+        aumid_tokens: &["gomplayer"],
+        idle_titles: &["gom player"],
+        title_suffixes: &[" - GOM Player"],
+        artist_dash_title: false,
+    },
+    MediaAppProfile {
+        id: "smplayer",
+        display_name: "SMPlayer",
+        kind: MediaAppKind::DedicatedVideo,
+        exe_stems: &["smplayer", "haruna"],
+        aumid_tokens: &["smplayer", "haruna"],
+        idle_titles: &["smplayer", "haruna"],
+        title_suffixes: &[" - SMPlayer", " - Haruna"],
+        artist_dash_title: false,
+    },
+    MediaAppProfile {
+        id: "kodi",
+        display_name: "Kodi",
+        kind: MediaAppKind::DedicatedVideo,
+        exe_stems: &["kodi"],
+        aumid_tokens: &["kodi"],
+        idle_titles: &["kodi"],
+        title_suffixes: &[" - Kodi"],
+        artist_dash_title: false,
+    },
+    MediaAppProfile {
+        id: "stremio",
+        display_name: "Stremio",
+        kind: MediaAppKind::DedicatedVideo,
+        exe_stems: &["stremio", "stremio-shell-ng"],
+        aumid_tokens: &["stremio"],
+        idle_titles: &["stremio"],
+        title_suffixes: &[" - Stremio"],
+        artist_dash_title: false,
+    },
+    MediaAppProfile {
+        id: "netflix",
+        display_name: "Netflix",
+        kind: MediaAppKind::DedicatedVideo,
+        exe_stems: &["netflix"],
+        aumid_tokens: &["4df9e0f8.netflix", "netflix"],
+        idle_titles: &["netflix"],
+        title_suffixes: &[" - Netflix"],
+        artist_dash_title: false,
+    },
+    MediaAppProfile {
+        id: "primevideo",
+        display_name: "Prime Video",
+        kind: MediaAppKind::DedicatedVideo,
+        exe_stems: &["primevideo"],
+        aumid_tokens: &["amazonvideo.primevideo", "primevideo"],
+        idle_titles: &["prime video", "amazon prime video"],
+        title_suffixes: &[" - Prime Video"],
+        artist_dash_title: false,
+    },
+    MediaAppProfile {
+        id: "disneyplus",
+        display_name: "Disney+",
+        kind: MediaAppKind::DedicatedVideo,
+        exe_stems: &["disneyplus"],
+        aumid_tokens: &["disneyplus"],
+        idle_titles: &["disney+"],
+        title_suffixes: &[" - Disney+"],
+        artist_dash_title: false,
+    },
+    MediaAppProfile {
+        id: "twitch",
+        display_name: "Twitch",
+        kind: MediaAppKind::DedicatedVideo,
+        exe_stems: &["twitch"],
+        aumid_tokens: &["twitch"],
+        idle_titles: &["twitch"],
+        title_suffixes: &[" - Twitch"],
+        artist_dash_title: false,
+    },
+    // --- Browsers ---
+    MediaAppProfile {
+        id: "msedge",
+        display_name: "Microsoft Edge",
+        kind: MediaAppKind::Browser,
+        exe_stems: &["msedge"],
+        aumid_tokens: &["msedge", "microsoft.microsoftedge", "edge"],
+        idle_titles: &["new tab", "новая вкладка", "нова вкладка", "microsoft edge"],
+        title_suffixes: &[" - Personal - Microsoft\u{200B} Edge", " - Microsoft Edge"],
+        artist_dash_title: false,
+    },
+    MediaAppProfile {
+        id: "chrome",
+        display_name: "Google Chrome",
+        kind: MediaAppKind::Browser,
+        exe_stems: &["chrome", "chromium"],
+        aumid_tokens: &["chrome", "chromium"],
+        idle_titles: &["new tab", "google chrome", "chromium"],
+        title_suffixes: &[" - Google Chrome", " - Chromium"],
+        artist_dash_title: false,
+    },
+    MediaAppProfile {
+        id: "firefox",
+        display_name: "Firefox",
+        kind: MediaAppKind::Browser,
+        exe_stems: &["firefox", "floorp", "waterfox", "librewolf"],
+        aumid_tokens: &[
+            "firefox",
+            "308046b0af4a39cb",
+            "e7cf176e110c211b",
+            "floorp",
+            "waterfox",
+            "librewolf",
+        ],
+        idle_titles: &[
+            "mozilla firefox",
+            "firefox",
+            "floorp",
+            "waterfox",
+            "librewolf",
+        ],
+        title_suffixes: &[
+            " — Mozilla Firefox",
+            " - Mozilla Firefox",
+            " — Floorp",
+            " — Waterfox",
+            " — LibreWolf",
+        ],
+        artist_dash_title: false,
+    },
+    MediaAppProfile {
+        id: "brave",
+        display_name: "Brave",
+        kind: MediaAppKind::Browser,
+        exe_stems: &["brave"],
+        aumid_tokens: &["brave"],
+        idle_titles: &["new tab", "brave"],
+        title_suffixes: &[" - Brave"],
+        artist_dash_title: false,
+    },
+    MediaAppProfile {
+        id: "opera",
+        display_name: "Opera",
+        kind: MediaAppKind::Browser,
+        exe_stems: &["opera", "opera_gx"],
+        aumid_tokens: &["opera"],
+        idle_titles: &["speed dial", "opera"],
+        title_suffixes: &[" - Opera"],
+        artist_dash_title: false,
+    },
+    MediaAppProfile {
+        id: "vivaldi",
+        display_name: "Vivaldi",
+        kind: MediaAppKind::Browser,
+        exe_stems: &["vivaldi"],
+        aumid_tokens: &["vivaldi"],
+        idle_titles: &["vivaldi"],
+        title_suffixes: &[" - Vivaldi"],
+        artist_dash_title: false,
+    },
+    MediaAppProfile {
+        id: "arc",
+        display_name: "Arc",
+        kind: MediaAppKind::Browser,
+        exe_stems: &["arc"],
+        aumid_tokens: &["thebrowsercompany.arc"],
+        idle_titles: &["arc"],
+        title_suffixes: &[" - Arc"],
+        artist_dash_title: false,
+    },
+    MediaAppProfile {
+        id: "zen",
+        display_name: "Zen Browser",
+        kind: MediaAppKind::Browser,
+        exe_stems: &["zen"],
+        aumid_tokens: &["zen-browser", "zenbrowser"],
+        idle_titles: &["zen browser"],
+        title_suffixes: &[" — Zen Browser", " - Zen Browser"],
+        artist_dash_title: false,
+    },
+    MediaAppProfile {
+        id: "yandex",
+        display_name: "Yandex Browser",
+        kind: MediaAppKind::Browser,
+        exe_stems: &["yandex", "browser"],
+        aumid_tokens: &["yandex"],
+        idle_titles: &["яндекс браузер", "yandex browser"],
+        title_suffixes: &[" — Яндекс Браузер", " - Yandex Browser"],
+        artist_dash_title: false,
+    },
+    MediaAppProfile {
+        id: "thorium",
+        display_name: "Thorium",
+        kind: MediaAppKind::Browser,
+        exe_stems: &["thorium"],
+        aumid_tokens: &["thorium"],
+        idle_titles: &["thorium"],
+        title_suffixes: &[" - Thorium"],
+        artist_dash_title: false,
+    },
+    // --- Messengers ---
+    MediaAppProfile {
+        id: "telegram",
+        display_name: "Telegram",
+        kind: MediaAppKind::Messenger,
+        exe_stems: &["telegram", "ayugram", "unigram"],
+        aumid_tokens: &["telegram", "ayugram", "unigram"],
+        idle_titles: &["telegram", "ayugram", "unigram"],
+        title_suffixes: &[],
+        artist_dash_title: false,
+    },
+    MediaAppProfile {
+        id: "discord",
+        display_name: "Discord",
+        kind: MediaAppKind::Messenger,
+        exe_stems: &["discord", "vesktop", "armcord"],
+        aumid_tokens: &["discord", "vesktop", "armcord"],
+        idle_titles: &["discord", "vesktop"],
+        title_suffixes: &[" - Discord"],
+        artist_dash_title: false,
+    },
+];
+
+/// Looks up a known media app profile by executable stem (case-insensitive, with or without `.exe`).
+pub fn find_media_app_by_exe_stem(stem: &str) -> Option<&'static MediaAppProfile> {
+    let clean = stem
+        .trim()
+        .trim_end_matches(".exe")
+        .trim_end_matches(".EXE")
+        .to_ascii_lowercase();
+    if clean.is_empty() {
+        return None;
+    }
+    KNOWN_MEDIA_APPS
+        .iter()
+        .find(|p| p.exe_stems.iter().any(|&s| s == clean))
+}
+
+/// Looks up a known media app profile by SMTC `SourceAppUserModelId`, exe name, or display name.
+pub fn find_media_app_by_source(source_app: &str) -> Option<&'static MediaAppProfile> {
+    let clean = source_app.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    // 1. Exact stem match first (prevents short tokens from mis-matching exact stems)
+    let stem = clean
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(clean)
+        .trim_end_matches(".exe")
+        .trim_end_matches(".EXE")
+        .to_ascii_lowercase();
+    if let Some(p) = KNOWN_MEDIA_APPS
+        .iter()
+        .find(|p| p.exe_stems.iter().any(|&s| s == stem))
+    {
+        return Some(p);
+    }
+    // 2. Substring match against ordered AUMID tokens (specific tokens come first in KNOWN_MEDIA_APPS)
+    let lower = clean.to_ascii_lowercase();
+    KNOWN_MEDIA_APPS
+        .iter()
+        .find(|p| p.aumid_tokens.iter().any(|&tok| lower.contains(tok)))
+}
+
+/// Returns `true` if the executable stem belongs to a supported browser, messenger, or desktop media player.
+pub fn is_supported_media_exe_stem(stem: &str) -> bool {
+    find_media_app_by_exe_stem(stem).is_some()
+}
+
+/// Returns `true` if the executable stem belongs to a dedicated desktop audio or video player.
+pub fn is_dedicated_media_player_stem(stem: &str) -> bool {
+    find_media_app_by_exe_stem(stem)
+        .map(|p| {
+            matches!(
+                p.kind,
+                MediaAppKind::DedicatedAudio | MediaAppKind::DedicatedVideo
+            )
+        })
+        .unwrap_or(false)
+}
+
 impl MediaTrackInfo {
     pub fn has_track(&self) -> bool {
         !self.title.trim().is_empty()
     }
 
     pub fn pretty_source_app(&self) -> String {
-        let lower = self.source_app.to_ascii_lowercase();
-        if lower.contains("spotify") {
-            "Spotify".into()
-        } else if lower.contains("chrome") {
-            "Google Chrome".into()
-        } else if lower.contains("msedge") || lower.contains("edge") {
-            "Microsoft Edge".into()
-        } else if lower.contains("firefox") {
-            "Firefox".into()
-        } else if lower.contains("brave") {
-            "Brave".into()
-        } else if lower.contains("opera") {
-            "Opera".into()
-        } else if lower.contains("vivaldi") {
-            "Vivaldi".into()
-        } else if lower.contains("yandex") {
-            "Яндекс Музыка".into()
-        } else if lower.contains("vlc") {
-            "VLC".into()
-        } else if lower.contains("telegram") {
-            "Telegram".into()
-        } else if lower.contains("discord") {
-            "Discord".into()
-        } else if lower.contains("apple") || lower.contains("itunes") {
-            "Apple Music".into()
-        } else if !self.source_app.is_empty() {
+        if let Some(profile) = find_media_app_by_source(&self.source_app) {
+            return profile.display_name.into();
+        }
+        if !self.source_app.is_empty() {
             self.source_app
                 .trim_end_matches(".exe")
                 .trim_end_matches(".EXE")
@@ -224,31 +888,27 @@ fn resolve_media_fallback_window<'a>(
     windows: &'a [crate::windows_tracker::WindowInfo],
 ) -> Option<&'a crate::windows_tracker::WindowInfo> {
     let src_l = source_app.to_ascii_lowercase();
-    let is_browser_stem = |stem: &str| {
-        matches!(
-            stem,
-            "msedge"
-                | "chrome"
-                | "firefox"
-                | "brave"
-                | "opera"
-                | "vivaldi"
-                | "arc"
-                | "zen"
-                | "yandex"
-                | "browser"
-        )
-    };
+    let src_profile = find_media_app_by_source(source_app);
     const MEDIA_HINTS: &[&str] = &[
         "youtube",
+        "youtube music",
         "twitch",
         "kick",
         "spotify",
         "soundcloud",
-        "netflix",
-        "vimeo",
+        "deezer",
+        "tidal",
+        "apple music",
+        "яндекс музыка",
+        "yandex music",
+        "vk music",
         "vk video",
         "вк видео",
+        "музыка",
+        "bandcamp",
+        "mixcloud",
+        "netflix",
+        "vimeo",
         "rutube",
         "▶",
         "♫",
@@ -263,11 +923,12 @@ fn resolve_media_fallback_window<'a>(
         if stem.is_empty() {
             continue;
         }
+        let win_profile = find_media_app_by_exe_stem(&stem);
         let exe_matches = src_l.contains(&stem)
-            || (src_l.contains("edge") && stem == "msedge")
-            || (src_l.contains("firefox") && stem == "firefox")
-            || (src_l.contains("chrome") && stem == "chrome")
-            || (src_l.contains("yandex") && (stem == "yandex" || stem == "browser"));
+            || match (src_profile, win_profile) {
+                (Some(sp), Some(wp)) => sp.id == wp.id,
+                _ => false,
+            };
         if !exe_matches {
             continue;
         }
@@ -275,8 +936,11 @@ fn resolve_media_fallback_window<'a>(
         if tl.is_empty() {
             continue;
         }
+        let is_browser = win_profile
+            .map(|p| p.kind == MediaAppKind::Browser)
+            .unwrap_or(false);
         let mut sc = 10i32;
-        if is_browser_stem(&stem) && MEDIA_HINTS.iter().any(|kw| tl.contains(kw)) {
+        if is_browser && MEDIA_HINTS.iter().any(|kw| tl.contains(kw)) {
             sc += 50;
         }
         if w.is_active {
@@ -287,6 +951,90 @@ fn resolve_media_fallback_window<'a>(
         }
     }
     best.map(|(_, w)| w)
+}
+
+/// Parses a fallback window title (e.g. Spotify's `"Artist - Song"` or browser tab title) into
+/// `(title, artist)`. Returns `None` for idle/non-playing app titles like `"Spotify Free"`.
+pub fn parse_fallback_window_title(source_app: &str, win_title: &str) -> Option<(String, String)> {
+    let trimmed = win_title.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let tl = trimmed.to_lowercase();
+    let profile = find_media_app_by_source(source_app);
+
+    if let Some(p) = profile {
+        if p.idle_titles.iter().any(|&idle| tl == idle) {
+            return None;
+        }
+    }
+
+    let mut cleaned = trimmed;
+    if let Some(p) = profile {
+        for &suffix in p.title_suffixes {
+            if let Some(stripped) = cleaned.strip_suffix(suffix) {
+                cleaned = stripped.trim();
+                break;
+            }
+        }
+        if p.kind == MediaAppKind::Browser {
+            for site_suffix in [
+                " - YouTube Music",
+                " - YouTube",
+                " - Twitch",
+                " - SoundCloud",
+                " - VK Video",
+                " - ВКонтакте",
+            ] {
+                if let Some(stripped) = cleaned.strip_suffix(site_suffix) {
+                    if !stripped.trim().is_empty() {
+                        cleaned = stripped.trim();
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if cleaned.is_empty() {
+        return None;
+    }
+    let cleaned_l = cleaned.to_lowercase();
+    if let Some(p) = profile {
+        if p.idle_titles.iter().any(|&idle| cleaned_l == idle) {
+            return None;
+        }
+        if p.artist_dash_title {
+            if let Some((artist, title)) = cleaned
+                .split_once(" - ")
+                .or_else(|| cleaned.split_once(" — "))
+            {
+                let t = title.trim();
+                let a = artist.trim();
+                if !t.is_empty() && !a.is_empty() {
+                    return Some((t.to_string(), a.to_string()));
+                }
+            }
+        }
+    }
+
+    Some((cleaned.to_string(), String::new()))
+}
+
+/// Checks whether an SMTC `SourceAppUserModelId` (`session_id`) matches a requested `target`
+/// identifier (including Store package AUMIDs such as `SpotifyAB.SpotifyMusic_...!Spotify`
+/// matching `"Spotify.exe"` or `AppleInc.AppleMusicWin_...` matching `"AppleMusic.exe"`).
+pub fn media_source_matches(session_id: &str, target: &str) -> bool {
+    if session_id.eq_ignore_ascii_case(target) {
+        return true;
+    }
+    match (
+        find_media_app_by_source(session_id),
+        find_media_app_by_source(target),
+    ) {
+        (Some(a), Some(b)) => a.id == b.id,
+        _ => false,
+    }
 }
 
 /// Priority rank for sorting/selecting SMTC media sessions (lower = higher priority).
@@ -364,20 +1112,23 @@ fn extract_session_info(
         .map(map_winrt_repeat_mode)
         .unwrap_or(MediaRepeatMode::None);
 
-    let props = session.TryGetMediaPropertiesAsync().ok()?.get().ok()?;
-    let mut title = props
-        .Title()
+    let props = session
+        .TryGetMediaPropertiesAsync()
         .ok()
+        .and_then(|op| op.get().ok());
+    let mut title = props
+        .as_ref()
+        .and_then(|p| p.Title().ok())
         .map(|s| s.to_string())
         .unwrap_or_default();
-    let artist = props
-        .Artist()
-        .ok()
+    let mut artist = props
+        .as_ref()
+        .and_then(|p| p.Artist().ok())
         .map(|s| s.to_string())
         .unwrap_or_default();
     let album = props
-        .AlbumTitle()
-        .ok()
+        .as_ref()
+        .and_then(|p| p.AlbumTitle().ok())
         .map(|s| s.to_string())
         .unwrap_or_default();
     let source_app = session
@@ -385,6 +1136,10 @@ fn extract_session_info(
         .ok()
         .map(|s| s.to_string())
         .unwrap_or_default();
+
+    if props.is_none() && !is_playing {
+        return None;
+    }
 
     if title.trim().is_empty() {
         if !album.trim().is_empty() {
@@ -394,7 +1149,16 @@ fn extract_session_info(
         } else if is_playing {
             let wins = enumerate_app_windows();
             if let Some(w) = resolve_media_fallback_window(&source_app, &wins) {
-                title = w.title.clone();
+                if let Some((parsed_t, parsed_a)) =
+                    parse_fallback_window_title(&source_app, &w.title)
+                {
+                    title = parsed_t;
+                    if artist.trim().is_empty() {
+                        artist = parsed_a;
+                    }
+                } else {
+                    title = w.title.trim().to_string();
+                }
             } else {
                 let fallback_app = MediaTrackInfo {
                     source_app: source_app.clone(),
@@ -425,16 +1189,16 @@ fn extract_session_info(
                         let ft: FILETIME = unsafe { GetSystemTimeAsFileTime() };
                         let now_100ns =
                             ((ft.dwHighDateTime as i64) << 32) | (ft.dwLowDateTime as u32 as i64);
-                        let delta = now_100ns - last_upd.UniversalTime;
+                        let delta = now_100ns.saturating_sub(last_upd.UniversalTime);
                         if delta > 0 && delta < 12 * 3600 * 10_000_000 {
-                            pos_100ns = (pos_100ns + delta).min(end_100ns);
+                            pos_100ns = pos_100ns.saturating_add(delta).min(end_100ns);
                         }
                     }
                 }
             }
             (
-                (pos_100ns / 10_000_000) as u32,
-                (end_100ns / 10_000_000) as u32,
+                (pos_100ns / 10_000_000).clamp(0, u32::MAX as i64) as u32,
+                (end_100ns / 10_000_000).clamp(0, u32::MAX as i64) as u32,
             )
         })
         .unwrap_or((0, 0));
@@ -442,8 +1206,8 @@ fn extract_session_info(
     let thumbnail = if include_thumbnail {
         let max_px = MEDIA_ARTWORK_MAX_PX.load(Ordering::Relaxed);
         props
-            .Thumbnail()
-            .ok()
+            .as_ref()
+            .and_then(|p| p.Thumbnail().ok())
             .and_then(|tref| decode_smtc_thumbnail(&tref, max_px))
     } else {
         None
@@ -467,6 +1231,66 @@ fn extract_session_info(
     })
 }
 
+/// Fallback: discovers actively playing unmuted WASAPI audio streams (e.g. Spotify with
+/// desktop overlay / SMTC disabled, or browser streams whose SMTC session is suppressed).
+fn query_wasapi_media_fallback(existing_sources: &[String]) -> Vec<MediaSessionItem> {
+    let mut out = Vec::new();
+    let audio_sessions = crate::audio_mixer::list_app_audio_sessions();
+    let mut open_wins_cache: Option<Vec<crate::windows_tracker::WindowInfo>> = None;
+    for sess in audio_sessions {
+        if sess.is_system_sounds || !sess.is_active || sess.muted {
+            continue;
+        }
+        let stem = Path::new(&sess.exe_path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !is_supported_media_exe_stem(&stem) {
+            continue;
+        }
+        let dedicated = is_dedicated_media_player_stem(&stem);
+        if !dedicated && sess.peak <= 0.001 {
+            continue;
+        }
+        let already = existing_sources.iter().any(|src| {
+            crate::audio_mixer::find_audio_session_for_media_source(
+                src,
+                std::slice::from_ref(&sess),
+            )
+            .is_some()
+        });
+        if already {
+            continue;
+        }
+        let wins = open_wins_cache.get_or_insert_with(enumerate_app_windows);
+        if let Some(w) = resolve_media_fallback_window(&stem, wins) {
+            let Some((title, artist)) = parse_fallback_window_title(&stem, &w.title) else {
+                continue;
+            };
+            let exe_file = Path::new(&sess.exe_path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&stem)
+                .to_string();
+            out.push(MediaSessionItem {
+                info: MediaTrackInfo {
+                    title,
+                    artist,
+                    album: String::new(),
+                    is_playing: true,
+                    source_app: exe_file,
+                    position_secs: 0,
+                    duration_secs: 0,
+                    ..Default::default()
+                },
+                thumbnail: None,
+            });
+        }
+    }
+    out
+}
+
 fn query_smtc_current(
     manager: &GlobalSystemMediaTransportControlsSessionManager,
 ) -> Option<MediaTrackInfo> {
@@ -478,11 +1302,13 @@ fn query_smtc_current(
         .unwrap_or_default();
 
     let mut best: Option<(u8, MediaTrackInfo)> = None;
+    let mut smtc_sources: Vec<String> = Vec::new();
     if let Ok(sessions) = manager.GetSessions() {
         let count = sessions.Size().unwrap_or(0).min(24);
         for i in 0..count {
             if let Ok(sess) = sessions.GetAt(i) {
                 if let Some(item) = extract_session_info(&sess, false) {
+                    smtc_sources.push(item.info.source_app.clone());
                     let is_cur = !cur_source.is_empty()
                         && item.info.source_app.eq_ignore_ascii_case(&cur_source);
                     let rank = rank_media_session_priority(item.info.is_playing, is_cur);
@@ -495,10 +1321,21 @@ fn query_smtc_current(
     }
     if let Some(cs) = cur_sess {
         if let Some(item) = extract_session_info(&cs, false) {
+            smtc_sources.push(item.info.source_app.clone());
             let rank = rank_media_session_priority(item.info.is_playing, true);
             if best.as_ref().map(|(r, _)| rank < *r).unwrap_or(true) {
                 best = Some((rank, item.info));
             }
+        }
+    }
+    // If no SMTC session is actively playing, check WASAPI active audio fallback (e.g. Spotify with SMTC off)
+    let has_playing_smtc = best.as_ref().map(|(_, i)| i.is_playing).unwrap_or(false);
+    if !has_playing_smtc {
+        if let Some(fb) = query_wasapi_media_fallback(&smtc_sources)
+            .into_iter()
+            .next()
+        {
+            return Some(fb.info);
         }
     }
     best.map(|(_, info)| info)
@@ -548,78 +1385,8 @@ pub fn query_all_media_sessions_with_artwork() -> Vec<MediaSessionItem> {
             }
         }
 
-        // Fallback: surface active unmuted audio streams (e.g. YouTube in a browser whose SMTC
-        // session was suppressed or still buffering) alongside SMTC sessions!
-        let audio_sessions = crate::audio_mixer::list_app_audio_sessions();
-        let mut open_wins_cache: Option<Vec<crate::windows_tracker::WindowInfo>> = None;
-        for sess in audio_sessions {
-            if sess.is_system_sounds || !sess.is_active || sess.muted || sess.peak <= 0.001 {
-                continue;
-            }
-            let stem = Path::new(&sess.exe_path)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let supported = matches!(
-                stem.as_str(),
-                "msedge"
-                    | "chrome"
-                    | "firefox"
-                    | "brave"
-                    | "opera"
-                    | "vivaldi"
-                    | "arc"
-                    | "zen"
-                    | "yandex"
-                    | "browser"
-                    | "spotify"
-                    | "vlc"
-                    | "aimp"
-                    | "foobar2000"
-                    | "mpv"
-                    | "musicbee"
-                    | "applemusic"
-                    | "yandexmusic"
-                    | "potplayermini64"
-                    | "potplayermini"
-                    | "telegram"
-            );
-            if !supported {
-                continue;
-            }
-            let already = out.iter().any(|item| {
-                crate::audio_mixer::find_audio_session_for_media_source(
-                    &item.info.source_app,
-                    std::slice::from_ref(&sess),
-                )
-                .is_some()
-            });
-            if already {
-                continue;
-            }
-            let wins = open_wins_cache.get_or_insert_with(enumerate_app_windows);
-            if let Some(w) = resolve_media_fallback_window(&stem, wins) {
-                let exe_file = Path::new(&sess.exe_path)
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or(&stem)
-                    .to_string();
-                out.push(MediaSessionItem {
-                    info: MediaTrackInfo {
-                        title: w.title.trim().to_string(),
-                        artist: String::new(),
-                        album: String::new(),
-                        is_playing: true,
-                        source_app: exe_file,
-                        position_secs: 0,
-                        duration_secs: 0,
-                        ..Default::default()
-                    },
-                    thumbnail: None,
-                });
-            }
-        }
+        let existing_sources: Vec<String> = out.iter().map(|i| i.info.source_app.clone()).collect();
+        out.extend(query_wasapi_media_fallback(&existing_sources));
 
         out.sort_by(|a, b| {
             let a_cur =
@@ -637,32 +1404,58 @@ pub fn query_all_media_sessions_with_artwork() -> Vec<MediaSessionItem> {
 }
 
 /// Fast query returning only the primary/active SMTC session with decoded artwork thumbnail
-/// (used by Sound Flyout & Control Center for instant load).
+/// (used by Sound Flyout, Media Banner & Widgets for instant load).
 pub fn query_primary_media_with_artwork() -> Option<MediaSessionItem> {
     run_media_mta(|| {
-        let mut out = None;
+        let mut best: Option<(u8, GlobalSystemMediaTransportControlsSession)> = None;
+        let mut smtc_sources: Vec<String> = Vec::new();
         if let Some(mgr) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
             .ok()
             .and_then(|op| op.get().ok())
         {
-            if let Ok(cur) = mgr.GetCurrentSession() {
-                out = extract_session_info(&cur, true);
-            }
-            if out.is_none() {
-                if let Ok(sessions) = mgr.GetSessions() {
-                    let count = sessions.Size().unwrap_or(0).min(8);
-                    for i in 0..count {
-                        if let Ok(sess) = sessions.GetAt(i) {
-                            if let Some(item) = extract_session_info(&sess, true) {
-                                out = Some(item);
-                                break;
+            let cur_sess = mgr.GetCurrentSession().ok();
+            let cur_source = cur_sess
+                .as_ref()
+                .and_then(|s| s.SourceAppUserModelId().ok())
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+
+            if let Ok(sessions) = mgr.GetSessions() {
+                let count = sessions.Size().unwrap_or(0).min(24);
+                for i in 0..count {
+                    if let Ok(sess) = sessions.GetAt(i) {
+                        if let Some(item) = extract_session_info(&sess, false) {
+                            smtc_sources.push(item.info.source_app.clone());
+                            let is_cur = !cur_source.is_empty()
+                                && item.info.source_app.eq_ignore_ascii_case(&cur_source);
+                            let rank = rank_media_session_priority(item.info.is_playing, is_cur);
+                            if best.as_ref().map(|(r, _)| rank < *r).unwrap_or(true) {
+                                best = Some((rank, sess));
                             }
                         }
                     }
                 }
             }
+            if let Some(cs) = cur_sess {
+                if let Some(item) = extract_session_info(&cs, false) {
+                    smtc_sources.push(item.info.source_app.clone());
+                    let rank = rank_media_session_priority(item.info.is_playing, true);
+                    if best.as_ref().map(|(r, _)| rank < *r).unwrap_or(true) {
+                        best = Some((rank, cs));
+                    }
+                }
+            }
         }
-        out
+        let has_playing_smtc = best.as_ref().map(|(r, _)| *r <= 1).unwrap_or(false);
+        if !has_playing_smtc {
+            if let Some(fb) = query_wasapi_media_fallback(&smtc_sources)
+                .into_iter()
+                .next()
+            {
+                return Some(fb);
+            }
+        }
+        best.and_then(|(_, sess)| extract_session_info(&sess, true))
     })
     .flatten()
 }
@@ -687,7 +1480,7 @@ fn execute_seek_with_manager(
                         .ok()
                         .map(|s| s.to_string())
                         .unwrap_or_default();
-                    if sid.eq_ignore_ascii_case(target) {
+                    if media_source_matches(&sid, target) {
                         chosen = Some(sess);
                         break;
                     }
@@ -709,37 +1502,56 @@ fn execute_seek_with_manager(
 /// Seeks a specific SMTC media session to `position_secs` via a single coalescing
 /// latest-value background worker (zero per-drag OS thread spawns).
 pub fn seek_media_session(source_app: &str, position_secs: u32) {
+    struct SeekThreadState {
+        // Declared BEFORE `com_guard` so the WinRT COM proxy drops strictly before `CoUninitialize`.
+        cached_mgr: Option<GlobalSystemMediaTransportControlsSessionManager>,
+        com_guard: Option<ComApartmentGuard>,
+        com_inited: bool,
+    }
+    thread_local! {
+        static SEEK_STATE: std::cell::RefCell<SeekThreadState> = const {
+            std::cell::RefCell::new(SeekThreadState {
+                cached_mgr: None,
+                com_guard: None,
+                com_inited: false,
+            })
+        };
+    }
+
     let worker = MEDIA_SEEK_WORKER.get_or_init(|| {
-        let mut com_inited = false;
-        let mut com_guard: Option<ComApartmentGuard> = None;
-        let mut cached_mgr: Option<GlobalSystemMediaTransportControlsSessionManager> = None;
         glass_core::LatestValueWorker::spawn(
             "glass-media-seek",
             move |(target, pos): (String, u32)| {
-                if !com_inited {
-                    com_inited = true;
-                    com_guard = ComApartmentGuard::init_mta().ok();
-                }
-                if com_guard.is_none() {
-                    return;
-                }
-                if cached_mgr.is_none() {
-                    cached_mgr = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
-                        .ok()
-                        .and_then(|op| op.get().ok());
-                }
-                if let Some(ref mgr) = cached_mgr {
-                    if !execute_seek_with_manager(mgr, &target, pos) {
-                        // Refresh manager once on failure (e.g., media service restart).
-                        cached_mgr =
+                SEEK_STATE.with(|cell| {
+                    let Ok(mut st) = cell.try_borrow_mut() else {
+                        return;
+                    };
+                    if !st.com_inited {
+                        st.com_inited = true;
+                        st.com_guard = ComApartmentGuard::init_mta().ok();
+                    }
+                    if st.com_guard.is_none() {
+                        return;
+                    }
+                    if st.cached_mgr.is_none() {
+                        st.cached_mgr =
                             GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
                                 .ok()
                                 .and_then(|op| op.get().ok());
-                        if let Some(ref fresh_mgr) = cached_mgr {
-                            let _ = execute_seek_with_manager(fresh_mgr, &target, pos);
+                    }
+                    if let Some(ref mgr) = st.cached_mgr {
+                        if !execute_seek_with_manager(mgr, &target, pos) {
+                            // Refresh manager once on failure (e.g., media service restart).
+                            st.cached_mgr =
+                                GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
+                                    .ok()
+                                    .and_then(|op| op.get().ok());
+                            if let Some(ref fresh_mgr) = st.cached_mgr {
+                                let _ = execute_seek_with_manager(fresh_mgr, &target, pos);
+                            }
                         }
                     }
-                }
+                });
             },
         )
     });
@@ -767,7 +1579,7 @@ pub fn control_media_session(source_app: &str, cmd: MediaControlCmd) {
                                 .ok()
                                 .map(|s| s.to_string())
                                 .unwrap_or_default();
-                            if sid.eq_ignore_ascii_case(&target) {
+                            if media_source_matches(&sid, &target) {
                                 chosen = Some(sess);
                                 break;
                             }
@@ -879,20 +1691,16 @@ pub fn score_media_window_match(
 
     let mut score = 0i32;
 
-    // 1. Direct executable stem match (e.g., "msedge" in "msedge.exe", "spotify" in "Spotify.exe")
+    // 1. Direct executable stem or unified KNOWN_MEDIA_APPS profile match
     let exe_match = if !stem.is_empty() && !src_l.is_empty() {
         src_l.contains(&stem)
-            || (src_l.contains("edge") && stem == "msedge")
-            || (src_l.contains("chrome") && stem == "chrome")
-            || (src_l.contains("firefox") && stem == "firefox")
-            || (src_l.contains("brave") && stem == "brave")
-            || (src_l.contains("opera") && stem == "opera")
-            || (src_l.contains("vivaldi") && stem == "vivaldi")
-            || (src_l.contains("spotify") && stem == "spotify")
-            || (src_l.contains("telegram") && stem == "telegram")
-            || (src_l.contains("discord") && stem == "discord")
-            || (src_l.contains("vlc") && stem == "vlc")
-            || (src_l.contains("yandex") && stem.contains("yandex"))
+            || match (
+                find_media_app_by_source(source_app),
+                find_media_app_by_exe_stem(&stem),
+            ) {
+                (Some(sp), Some(wp)) => sp.id == wp.id,
+                _ => false,
+            }
     } else {
         false
     };
@@ -1000,6 +1808,7 @@ pub fn track_metadata_changed(
 struct MediaWakeState {
     stopped: bool,
     dirty: bool,
+    sessions_dirty: bool,
 }
 
 fn signal_media_wake(pair: &Arc<(Mutex<MediaWakeState>, Condvar)>) {
@@ -1009,8 +1818,33 @@ fn signal_media_wake(pair: &Arc<(Mutex<MediaWakeState>, Condvar)>) {
     }
 }
 
+fn signal_media_sessions_changed(pair: &Arc<(Mutex<MediaWakeState>, Condvar)>) {
+    if let Ok(mut st) = pair.0.lock() {
+        st.dirty = true;
+        st.sessions_dirty = true;
+        pair.1.notify_one();
+    }
+}
+
+#[implement(IAudioSessionNotification)]
+struct AudioSessionWakeNotifier {
+    wake: Arc<(Mutex<MediaWakeState>, Condvar)>,
+}
+
+impl IAudioSessionNotification_Impl for AudioSessionWakeNotifier_Impl {
+    fn OnSessionCreated(
+        &self,
+        _newsession: Option<&IAudioSessionControl>,
+    ) -> windows::core::Result<()> {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            signal_media_wake(&self.wake);
+        }));
+        Ok(())
+    }
+}
+
 struct TrackedSessionSub {
-    source_id: String,
+    _source_id: String,
     session: GlobalSystemMediaTransportControlsSession,
     props_token: Option<EventRegistrationToken>,
     playback_token: Option<EventRegistrationToken>,
@@ -1038,7 +1872,9 @@ fn subscribe_session_events(
             GlobalSystemMediaTransportControlsSession,
             MediaPropertiesChangedEventArgs,
         >::new(move |_, _| {
-            signal_media_wake(&w1);
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                signal_media_wake(&w1);
+            }));
             Ok(())
         }))
         .ok();
@@ -1048,19 +1884,22 @@ fn subscribe_session_events(
             GlobalSystemMediaTransportControlsSession,
             PlaybackInfoChangedEventArgs,
         >::new(move |_, _| {
-            signal_media_wake(&w2);
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                signal_media_wake(&w2);
+            }));
             Ok(())
         }))
         .ok();
     TrackedSessionSub {
-        source_id,
+        _source_id: source_id,
         session,
         props_token,
         playback_token,
     }
 }
 
-/// Event-driven background worker monitoring Windows System Media Transport Controls (SMTC).
+/// Event-driven background worker monitoring Windows System Media Transport Controls (SMTC)
+/// across ALL active/idle sessions plus Core Audio session notifications.
 /// Uses WinRT `CurrentSessionChanged` / `SessionsChanged` / `MediaPropertiesChanged` /
 /// `PlaybackInfoChanged` push events so idle & playing CPU usage is 0% (zero 900ms polling).
 pub struct MediaSessionService {
@@ -1076,6 +1915,7 @@ impl MediaSessionService {
             Mutex::new(MediaWakeState {
                 stopped: false,
                 dirty: true,
+                sessions_dirty: true,
             }),
             Condvar::new(),
         ));
@@ -1089,6 +1929,27 @@ impl MediaSessionService {
                     return;
                 };
                 {
+                    // Optional Core Audio session creation push notifier (wakes worker when
+                    // players like Spotify open an audio stream even if SMTC is disabled).
+                    let audio_sub: Option<(IAudioSessionManager2, IAudioSessionNotification)> =
+                        unsafe {
+                            let enumerator: Option<IMMDeviceEnumerator> =
+                                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok();
+                            enumerator
+                                .and_then(|e| e.GetDefaultAudioEndpoint(eRender, eMultimedia).ok())
+                                .and_then(|d| d.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None).ok())
+                                .and_then(|mgr| {
+                                    let notifier: IAudioSessionNotification =
+                                        AudioSessionWakeNotifier {
+                                            wake: Arc::clone(&wake_bg),
+                                        }
+                                        .into();
+                                    mgr.RegisterSessionNotification(&notifier)
+                                        .ok()
+                                        .map(|_| (mgr, notifier))
+                                })
+                        };
+
                     let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
                         .ok()
                         .and_then(|op| op.get().ok());
@@ -1101,7 +1962,11 @@ impl MediaSessionService {
                                 CurrentSessionChangedEventArgs,
                             >::new(
                                 move |_, _| {
-                                    signal_media_wake(&w_cur);
+                                    let _ = std::panic::catch_unwind(
+                                        std::panic::AssertUnwindSafe(|| {
+                                            signal_media_sessions_changed(&w_cur);
+                                        }),
+                                    );
                                     Ok(())
                                 },
                             ))
@@ -1112,17 +1977,21 @@ impl MediaSessionService {
                                 GlobalSystemMediaTransportControlsSessionManager,
                                 SessionsChangedEventArgs,
                             >::new(move |_, _| {
-                                signal_media_wake(&w_sess);
+                                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                                    || {
+                                        signal_media_sessions_changed(&w_sess);
+                                    },
+                                ));
                                 Ok(())
                             }))
                             .ok();
                         let mgr_events_ok = cur_tok.is_some() && sess_tok.is_some();
 
-                        let mut tracked: Option<TrackedSessionSub> = None;
+                        let mut tracked: Vec<TrackedSessionSub> = Vec::new();
                         let mut last: Option<MediaTrackInfo> = None;
 
                         loop {
-                            {
+                            let need_resub = {
                                 let Ok(mut st) = wake_bg.0.lock() else {
                                     break;
                                 };
@@ -1130,60 +1999,50 @@ impl MediaSessionService {
                                     break;
                                 }
                                 st.dirty = false;
-                            }
-
-                            let next = query_smtc_current(&mgr);
-
-                            // Keep session-level push event subscriptions attached to the active session.
-                            let desired_id = next
-                                .as_ref()
-                                .map(|t| t.source_app.clone())
-                                .unwrap_or_default();
-                            let need_resub = match (&tracked, desired_id.is_empty()) {
-                                (None, true) => false,
-                                (Some(sub), false) => {
-                                    !sub.source_id.eq_ignore_ascii_case(&desired_id)
-                                }
-                                _ => true,
+                                let sd = st.sessions_dirty;
+                                st.sessions_dirty = false;
+                                sd
                             };
+
+                            // Subscribe to ALL SMTC sessions (even paused/empty-title ones like
+                            // freshly launched Spotify) so PlaybackInfoChanged / MediaPropertiesChanged
+                            // always wake us immediately with 0% idle CPU.
                             if need_resub {
-                                if let Some(old) = tracked.take() {
+                                for old in tracked.drain(..) {
                                     old.unsubscribe();
                                 }
-                                if !desired_id.is_empty() {
-                                    let mut found = None;
-                                    if let Ok(sessions) = mgr.GetSessions() {
-                                        let count = sessions.Size().unwrap_or(0).min(24);
-                                        for i in 0..count {
-                                            if let Ok(s) = sessions.GetAt(i) {
-                                                let sid = s
-                                                    .SourceAppUserModelId()
-                                                    .ok()
-                                                    .map(|v| v.to_string())
-                                                    .unwrap_or_default();
-                                                if sid.eq_ignore_ascii_case(&desired_id) {
-                                                    found = Some((s, sid));
-                                                    break;
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if found.is_none() {
-                                        if let Ok(cs) = mgr.GetCurrentSession() {
-                                            let sid = cs
+                                let mut seen_ids: Vec<String> = Vec::new();
+                                if let Ok(sessions) = mgr.GetSessions() {
+                                    let count = sessions.Size().unwrap_or(0).min(24);
+                                    for i in 0..count {
+                                        if let Ok(s) = sessions.GetAt(i) {
+                                            let sid = s
                                                 .SourceAppUserModelId()
                                                 .ok()
                                                 .map(|v| v.to_string())
                                                 .unwrap_or_default();
-                                            found = Some((cs, sid));
+                                            seen_ids.push(sid.clone());
+                                            tracked.push(subscribe_session_events(
+                                                s, sid, &wake_bg,
+                                            ));
                                         }
                                     }
-                                    if let Some((sess, sid)) = found {
-                                        tracked =
-                                            Some(subscribe_session_events(sess, sid, &wake_bg));
+                                }
+                                if let Ok(cs) = mgr.GetCurrentSession() {
+                                    let sid = cs
+                                        .SourceAppUserModelId()
+                                        .ok()
+                                        .map(|v| v.to_string())
+                                        .unwrap_or_default();
+                                    let already = !sid.is_empty()
+                                        && seen_ids.iter().any(|x| x.eq_ignore_ascii_case(&sid));
+                                    if !already {
+                                        tracked.push(subscribe_session_events(cs, sid, &wake_bg));
                                     }
                                 }
                             }
+
+                            let next = query_smtc_current(&mgr);
 
                             if track_metadata_changed(&last, &next) {
                                 let track_changed = match (&last, &next) {
@@ -1210,9 +2069,8 @@ impl MediaSessionService {
                             }
 
                             let session_events_ok = tracked
-                                .as_ref()
-                                .map(|s| s.props_token.is_some() && s.playback_token.is_some())
-                                .unwrap_or(true);
+                                .iter()
+                                .all(|s| s.props_token.is_some() && s.playback_token.is_some());
                             let fully_event_driven = mgr_events_ok && session_events_ok;
 
                             let Ok(guard) = wake_bg.0.lock() else {
@@ -1235,7 +2093,7 @@ impl MediaSessionService {
                             }
                         }
 
-                        if let Some(old) = tracked.take() {
+                        for old in tracked.drain(..) {
                             old.unsubscribe();
                         }
                         if let Some(tok) = cur_tok {
@@ -1243,6 +2101,12 @@ impl MediaSessionService {
                         }
                         if let Some(tok) = sess_tok {
                             let _ = mgr.RemoveSessionsChanged(tok);
+                        }
+                    }
+
+                    if let Some((audio_mgr, notifier)) = audio_sub {
+                        unsafe {
+                            let _ = audio_mgr.UnregisterSessionNotification(&notifier);
                         }
                     }
                 }
@@ -1258,6 +2122,12 @@ impl MediaSessionService {
 
     pub fn current(&self) -> Option<MediaTrackInfo> {
         self.current.lock().ok().and_then(|g| g.clone())
+    }
+
+    /// Wakes the background monitor immediately (e.g., when a known media player window becomes
+    /// foreground or changes its title) with zero polling overhead.
+    pub fn poke(&self) {
+        signal_media_wake(&self.wake_pair);
     }
 }
 
@@ -1378,5 +2248,116 @@ mod tests {
         assert!(track_metadata_changed(&Some(base.clone()), &Some(paused)));
         assert!(track_metadata_changed(&Some(base), &None));
         assert!(!track_metadata_changed(&None, &None));
+    }
+
+    #[test]
+    fn parse_fallback_window_title_handles_spotify_vlc_and_edge() {
+        assert_eq!(
+            parse_fallback_window_title("spotify", "David Deejay, Dony - Sexy Thing"),
+            Some(("Sexy Thing".into(), "David Deejay, Dony".into()))
+        );
+        assert_eq!(
+            parse_fallback_window_title("Spotify.exe", "Spotify Free"),
+            None
+        );
+        assert_eq!(
+            parse_fallback_window_title("Spotify.exe", "Spotify Premium"),
+            None
+        );
+        assert_eq!(parse_fallback_window_title("vlc", "VLC media player"), None);
+        assert_eq!(
+            parse_fallback_window_title("vlc", "Movie.mkv - VLC media player"),
+            Some(("Movie.mkv".into(), String::new()))
+        );
+        assert_eq!(
+            parse_fallback_window_title("msedge", "Lofi Hip Hop - YouTube - Microsoft Edge"),
+            Some(("Lofi Hip Hop".into(), String::new()))
+        );
+    }
+
+    #[test]
+    fn media_source_matches_store_and_desktop_spotify_and_edge() {
+        assert!(media_source_matches(
+            "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify",
+            "Spotify.exe"
+        ));
+        assert!(media_source_matches("Spotify.exe", "spotify"));
+        assert!(media_source_matches(
+            "AppleInc.AppleMusicWin_nzyj5cx40ttqa!App",
+            "AppleMusic.exe"
+        ));
+        assert!(media_source_matches(
+            "Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic",
+            "wmplayer.exe"
+        ));
+        assert!(media_source_matches("MSEdge", "msedge.exe"));
+        assert!(!media_source_matches("Spotify.exe", "msedge.exe"));
+    }
+
+    #[test]
+    fn known_media_apps_registry_is_consistent_and_covers_popular_players() {
+        let mut ids = std::collections::HashSet::new();
+        for p in KNOWN_MEDIA_APPS {
+            assert!(ids.insert(p.id), "duplicate MediaAppProfile id: {}", p.id);
+            assert!(!p.display_name.trim().is_empty());
+            assert!(!p.exe_stems.is_empty());
+        }
+        assert!(KNOWN_MEDIA_APPS.len() >= 40);
+
+        let pretty = |src: &str| {
+            MediaTrackInfo {
+                source_app: src.into(),
+                ..Default::default()
+            }
+            .pretty_source_app()
+        };
+        assert_eq!(
+            pretty("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"),
+            "Spotify"
+        );
+        assert_eq!(
+            pretty("AppleInc.AppleMusicWin_nzyj5cx40ttqa!App"),
+            "Apple Music"
+        );
+        assert_eq!(pretty("com.github.th-ch.youtube-music"), "YouTube Music");
+        assert_eq!(pretty("TIDAL.exe"), "TIDAL");
+        assert_eq!(pretty("Deezer.exe"), "Deezer");
+        assert_eq!(pretty("YandexMusic.exe"), "Яндекс Музыка");
+        assert_eq!(pretty("AIMP.exe"), "AIMP");
+        assert_eq!(pretty("foobar2000.exe"), "foobar2000");
+        assert_eq!(pretty("MusicBee.exe"), "MusicBee");
+        assert_eq!(pretty("winamp.exe"), "Winamp");
+        assert_eq!(pretty("PotPlayerMini64.exe"), "PotPlayer");
+        assert_eq!(pretty("mpc-hc64.exe"), "MPC-HC");
+        assert_eq!(pretty("mpc-be64.exe"), "MPC-BE");
+        assert_eq!(
+            pretty("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"),
+            "Windows Media Player"
+        );
+        assert_eq!(pretty("kodi.exe"), "Kodi");
+        assert_eq!(pretty("stremio.exe"), "Stremio");
+        assert_eq!(pretty("Cider.exe"), "Cider");
+        assert_eq!(pretty("Plexamp.exe"), "Plexamp");
+
+        assert_eq!(
+            parse_fallback_window_title("tidal", "Daft Punk - Instant Crush - TIDAL"),
+            Some(("Instant Crush".into(), "Daft Punk".into()))
+        );
+        assert_eq!(
+            parse_fallback_window_title("deezer", "Kavinsky - Nightcall - Deezer"),
+            Some(("Nightcall".into(), "Kavinsky".into()))
+        );
+        assert_eq!(
+            parse_fallback_window_title("aimp", "M83 - Midnight City - AIMP"),
+            Some(("Midnight City".into(), "M83".into()))
+        );
+        assert_eq!(
+            parse_fallback_window_title("mpc-hc64", "Interstellar.mkv - MPC-HC"),
+            Some(("Interstellar.mkv".into(), String::new()))
+        );
+        assert_eq!(
+            parse_fallback_window_title("potplayermini64", "Episode 01.mp4 - PotPlayer"),
+            Some(("Episode 01.mp4".into(), String::new()))
+        );
     }
 }

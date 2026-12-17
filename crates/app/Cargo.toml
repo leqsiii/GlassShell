@@ -12,6 +12,7 @@ glass_powertools = { path = "../powertools" }
 glass_settings_ui = { path = "../settings_ui" }
 glass_spotlight = { path = "../spotlight" }
 glass_topbar = { path = "../topbar" }
+glass_widgets = { path = "../widgets" }
 glass_win_shell = { path = "../win_shell" }
 windows-core.workspace = true
 windows.workspace = true

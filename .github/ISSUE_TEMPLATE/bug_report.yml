@@ -13,7 +13,7 @@ body:
     attributes:
       label: GlassShell Version
       description: Version and storage mode (e.g. Portable or AppData).
-      placeholder: "e.g. 1.0.0 (Portable)"
+      placeholder: "e.g. 1.0.1 (Portable)"
     validations:
       required: true
   - type: input

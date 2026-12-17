@@ -12,19 +12,20 @@ use windows::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    OpenProcess, QueryFullProcessImageNameW, TerminateProcess, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
 };
 use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, ShellExecuteW, QUERY_USER_NOTIFICATION_STATE,
     QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowW, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW,
-    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SetForegroundWindow, ShowWindow,
-    ShowWindowAsync, GWL_EXSTYLE, GW_OWNER, MONITORINFOF_PRIMARY, SC_MINIMIZE, SW_FORCEMINIMIZE,
-    SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, WM_CLOSE, WM_SYSCOMMAND,
-    WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    EnumChildWindows, EnumWindows, FindWindowW, GetClassNameW, GetForegroundWindow, GetWindow,
+    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW,
+    SetForegroundWindow, ShowWindow, ShowWindowAsync, GWL_EXSTYLE, GW_OWNER, MONITORINFOF_PRIMARY,
+    SC_MINIMIZE, SW_FORCEMINIMIZE, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL,
+    WM_CLOSE, WM_SYSCOMMAND, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 #[derive(Debug, Clone)]
@@ -61,13 +62,11 @@ fn get_class_name(hwnd: HWND) -> String {
     }
 }
 
-fn get_process_exe_path(hwnd: HWND) -> Option<String> {
+fn get_pid_exe_path(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
     unsafe {
-        let mut pid: u32 = 0;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid == 0 {
-            return None;
-        }
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = vec![0u16; 1024];
         let mut size = buf.len() as u32;
@@ -83,6 +82,14 @@ fn get_process_exe_path(hwnd: HWND) -> Option<String> {
         } else {
             None
         }
+    }
+}
+
+fn get_process_exe_path(hwnd: HWND) -> Option<String> {
+    unsafe {
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        get_pid_exe_path(pid)
     }
 }
 
@@ -544,6 +551,128 @@ pub fn close_window(hwnd_val: isize) {
         if !hwnd.0.is_null() {
             let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
         }
+    }
+}
+
+/// Posts `WM_CLOSE` to every valid window handle in `hwnds`.
+pub fn close_all_windows(hwnds: &[isize]) {
+    for &hwnd in hwnds {
+        close_window(hwnd);
+    }
+}
+
+/// Returns `true` for critical Windows shell/system processes that must never be
+/// force-terminated from a Dock context menu.
+pub fn is_protected_system_process(exe_name_or_path: &str) -> bool {
+    let file_name = exe_name_or_path
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        file_name.as_str(),
+        "explorer.exe"
+            | "csrss.exe"
+            | "winlogon.exe"
+            | "lsass.exe"
+            | "dwm.exe"
+            | "svchost.exe"
+            | "smss.exe"
+            | "services.exe"
+            | "wininit.exe"
+            | "system"
+            | "ntoskrnl.exe"
+            | "sihost.exe"
+            | "ctfmon.exe"
+            | "conhost.exe"
+            | "startmenuexperiencehost.exe"
+            | "shellexperiencehost.exe"
+            | "glass_shell.exe"
+    )
+}
+
+struct UwpChildPidProbe {
+    host_pid: u32,
+    found_pid: u32,
+}
+
+unsafe extern "system" fn enum_uwp_child_pid_cb(child: HWND, lparam: LPARAM) -> BOOL {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if lparam.0 == 0 {
+            return BOOL(0);
+        }
+        // SAFETY: `lparam` points to stack-owned `UwpChildPidProbe` for the synchronous duration of `EnumChildWindows`.
+        let probe = unsafe { &mut *(lparam.0 as *mut UwpChildPidProbe) };
+        let mut child_pid: u32 = 0;
+        unsafe {
+            GetWindowThreadProcessId(child, Some(&mut child_pid));
+        }
+        if child_pid != 0 && child_pid != probe.host_pid {
+            probe.found_pid = child_pid;
+            return BOOL(0);
+        }
+        BOOL(1)
+    }))
+    .unwrap_or(BOOL(0))
+}
+
+/// Force-terminates the owning application process of `hwnd_val`, refusing to kill
+/// GlassShell itself or critical Windows system/shell processes.
+/// For UWP `ApplicationFrameHost.exe` windows, resolves the hosted child process PID first
+/// so other UWP apps remain unaffected.
+pub fn terminate_app_process(hwnd_val: isize) -> bool {
+    let hwnd = HWND(hwnd_val as *mut _);
+    if hwnd.0.is_null() {
+        return false;
+    }
+    // SAFETY: Win32 handle checks and `OpenProcess`/`TerminateProcess` with strict PID & denylist guards
+    // and immediate `CloseHandle` cleanup.
+    unsafe {
+        if !IsWindow(hwnd).as_bool() {
+            return false;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || pid == std::process::id() {
+            return false;
+        }
+        let Some(mut exe_path) = get_pid_exe_path(pid) else {
+            return false;
+        };
+        let exe_lower = exe_path
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if exe_lower == "applicationframehost.exe" {
+            let mut probe = UwpChildPidProbe {
+                host_pid: pid,
+                found_pid: 0,
+            };
+            let _ = EnumChildWindows(
+                hwnd,
+                Some(enum_uwp_child_pid_cb),
+                LPARAM(&mut probe as *mut _ as isize),
+            );
+            if probe.found_pid == 0 || probe.found_pid == std::process::id() {
+                return false;
+            }
+            pid = probe.found_pid;
+            let Some(child_exe) = get_pid_exe_path(pid) else {
+                return false;
+            };
+            exe_path = child_exe;
+        }
+        if is_protected_system_process(&exe_path) {
+            return false;
+        }
+        let Ok(handle) = OpenProcess(PROCESS_TERMINATE, false, pid) else {
+            return false;
+        };
+        let terminated = TerminateProcess(handle, 1).is_ok();
+        let _ = CloseHandle(handle);
+        terminated
     }
 }
 
@@ -1130,5 +1259,17 @@ mod tests {
         assert!(!is_matching_window_identity(
             1200, "Progman", 1200, "Progman"
         ));
+    }
+
+    #[test]
+    fn protected_system_processes_are_blocked_from_force_quit() {
+        assert!(is_protected_system_process(r"C:\Windows\explorer.exe"));
+        assert!(is_protected_system_process(r"C:\Windows\System32\dwm.exe"));
+        assert!(is_protected_system_process("CSRSS.EXE"));
+        assert!(is_protected_system_process("glass_shell.exe"));
+        assert!(!is_protected_system_process(
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+        ));
+        assert!(!is_protected_system_process("notepad.exe"));
     }
 }

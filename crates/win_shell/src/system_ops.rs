@@ -55,9 +55,9 @@ use windows::Win32::System::Power::{
     SYSTEM_BATTERY_STATE, SYSTEM_POWER_STATUS,
 };
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
-    RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE, REG_BINARY,
-    REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegFlushKey, RegOpenKeyExW,
+    RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
+    KEY_WRITE, REG_BINARY, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
 use windows::Win32::System::Shutdown::{
     ExitWindowsEx, LockWorkStation, EWX_LOGOFF, SHUTDOWN_REASON,
@@ -1102,6 +1102,50 @@ fn bump_cloudstore_timestamp(out: &mut [u8]) {
     }
 }
 
+/// Strictly increments the inner Bond `C6 14 <LEB128>` transition timestamp in-place
+/// (preserving varint byte span so inner Bond length never shifts).
+fn bump_inner_transition_timestamp(out: &mut [u8], search_from: usize) {
+    if out.len() < search_from + 4 {
+        return;
+    }
+    for i in search_from..out.len().saturating_sub(3) {
+        if out[i] == 0xC6 && out[i + 1] == 0x14 {
+            let start = i + 2;
+            let mut span = 0usize;
+            let mut val: u64 = 0;
+            let mut valid = false;
+            for k in 0..9 {
+                if start + k >= out.len() {
+                    break;
+                }
+                let b = out[start + k];
+                val |= ((b & 0x7F) as u64) << (k * 7);
+                span = k + 1;
+                if (b & 0x80) == 0 {
+                    valid = true;
+                    break;
+                }
+            }
+            if valid && span >= 1 {
+                let max_for_span = if span >= 9 {
+                    u64::MAX >> 1
+                } else {
+                    (1u64 << (span * 7)).saturating_sub(1)
+                };
+                let next_val = val.saturating_add(1).min(max_for_span);
+                for k in 0..span {
+                    let mut byte = ((next_val >> (k * 7)) & 0x7F) as u8;
+                    if k + 1 < span {
+                        byte |= 0x80;
+                    }
+                    out[start + k] = byte;
+                }
+            }
+            break;
+        }
+    }
+}
+
 pub fn parse_night_light_enabled(data: &[u8]) -> Option<bool> {
     if let Some((_, payload_start)) = find_cloudstore_inner_bond(data) {
         if payload_start + 2 <= data.len() {
@@ -1147,6 +1191,7 @@ pub fn set_night_light_blob(data: &[u8], desired_on: bool) -> Option<(Vec<u8>, b
             v
         };
         bump_cloudstore_timestamp(&mut out);
+        bump_inner_transition_timestamp(&mut out, payload_start);
         return Some((out, desired_on));
     }
 
@@ -1290,14 +1335,17 @@ fn write_cloudstore_data(subkey: PCWSTR, data: &[u8]) -> bool {
             return false;
         }
         let wrote = RegSetValueExW(hkey, w!("Data"), 0, REG_BINARY, Some(data)).is_ok();
+        if wrote {
+            let _ = RegFlushKey(hkey);
+        }
         let _ = RegCloseKey(hkey);
         wrote
     }
 }
 
-/// Returns `true` if Windows Night Light CloudStore state is present and queryable.
+/// Returns `true` if Windows Night Light is available (all Windows 10 1809+ and Windows 11 builds).
 pub fn is_night_light_supported() -> bool {
-    is_night_light_enabled().is_some()
+    get_windows_build_number() >= MIN_SUPPORTED_WINDOWS_BUILD
 }
 
 /// Reads Windows Night Light state from CloudStore registry (`Some(true/false)`, or `None` if unavailable).
@@ -1308,6 +1356,10 @@ pub fn is_night_light_enabled() -> Option<bool> {
 }
 
 fn set_night_light_enabled_locked(desired_on: bool) -> Option<bool> {
+    if desired_on && read_cloudstore_data(NIGHT_LIGHT_SETTINGS_SUBKEY).is_none() {
+        let default_settings = default_night_light_settings_blob(NIGHT_LIGHT_DEFAULT_KELVIN);
+        let _ = write_cloudstore_data(NIGHT_LIGHT_SETTINGS_SUBKEY, &default_settings);
+    }
     let buf = read_cloudstore_data(NIGHT_LIGHT_STATE_SUBKEY)
         .unwrap_or_else(default_night_light_state_blob);
     let (updated, next_state) = set_night_light_blob(&buf, desired_on)?;
@@ -2057,14 +2109,18 @@ pub fn is_autostart_enabled() -> bool {
 }
 
 pub fn set_autostart(enabled: bool) -> Result<(), String> {
+    let exe_opt = if enabled {
+        Some(std::env::current_exe().map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
     unsafe {
         let mut hkey = HKEY::default();
         RegOpenKeyExW(HKEY_CURRENT_USER, RUN_SUBKEY, 0, KEY_WRITE, &mut hkey)
             .ok()
             .map_err(|e| format!("RegOpenKeyExW failed: {e}"))?;
 
-        let result = if enabled {
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let result = if let Some(exe) = exe_opt {
             let quoted = format!("\"{}\"", exe.display());
             let wide = to_wide(&quoted);
             let bytes = std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
@@ -2911,6 +2967,72 @@ pub fn pick_import_config_path(owner: HWND) -> Option<PathBuf> {
     }
 }
 
+/// Opens the native Windows file picker for selecting an application executable or shortcut
+/// (e.g. Spotify.exe, Discord.exe, Telegram.exe) to add to Control Center or Dock.
+pub fn pick_executable_path(owner: HWND) -> Option<PathBuf> {
+    unsafe {
+        let mut buf = vec![0u16; 1024];
+        let filter: Vec<u16> =
+            "Applications (*.exe;*.lnk;*.bat;*.cmd)\0*.exe;*.lnk;*.bat;*.cmd\0All Files (*.*)\0*.*\0\0"
+                .encode_utf16()
+                .collect();
+        let title = to_wide("Select Application");
+
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: owner,
+            lpstrFilter: PCWSTR(filter.as_ptr()),
+            lpstrFile: windows::core::PWSTR(buf.as_mut_ptr()),
+            nMaxFile: buf.len() as u32,
+            lpstrTitle: PCWSTR(title.as_ptr()),
+            Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+            ..Default::default()
+        };
+
+        if GetOpenFileNameW(&mut ofn).as_bool() {
+            let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            let path = PathBuf::from(String::from_utf16_lossy(&buf[..end]));
+            if Path::new(&path).exists() {
+                return Some(path);
+            }
+        }
+        None
+    }
+}
+
+/// Opens the native Windows file picker for selecting a local photo (JPG/PNG/BMP/WebP/GIF)
+/// for the desktop Photos widget.
+pub fn pick_image_path(owner: HWND) -> Option<PathBuf> {
+    unsafe {
+        let mut buf = vec![0u16; 1024];
+        let filter: Vec<u16> =
+            "Images (*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.gif)\0*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.gif\0All Files (*.*)\0*.*\0\0"
+                .encode_utf16()
+                .collect();
+        let title = to_wide("Select Photo");
+
+        let mut ofn = OPENFILENAMEW {
+            lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+            hwndOwner: owner,
+            lpstrFilter: PCWSTR(filter.as_ptr()),
+            lpstrFile: windows::core::PWSTR(buf.as_mut_ptr()),
+            nMaxFile: buf.len() as u32,
+            lpstrTitle: PCWSTR(title.as_ptr()),
+            Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+            ..Default::default()
+        };
+
+        if GetOpenFileNameW(&mut ofn).as_bool() {
+            let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            let path = PathBuf::from(String::from_utf16_lossy(&buf[..end]));
+            if Path::new(&path).exists() {
+                return Some(path);
+            }
+        }
+        None
+    }
+}
+
 // --- Live System Telemetry for Top Finder Bar ---
 
 /// Returns the active 2-letter keyboard layout code (e.g. "EN", "RU", "UK", "DE").
@@ -3466,6 +3588,10 @@ pub fn open_battery_settings() {
     shell_exec("open", "ms-settings:powersleep", "");
 }
 
+pub fn open_control_panel_power_options() {
+    shell_exec("open", &sys32_exe("control.exe"), "powercfg.cpl");
+}
+
 pub fn open_battery_saver_settings() {
     shell_exec("open", "ms-settings:batterysaver", "");
 }
@@ -3514,16 +3640,38 @@ fn with_audio_endpoint<T>(
             let mut out = None;
             for attempt in 0..2 {
                 let enumerator = if !com.owns_apartment() {
-                    AUDIO_ENUM.with(|cell| {
-                        let mut guard = cell.borrow_mut();
+                    let (cached, old_to_drop) = AUDIO_ENUM.with(|cell| {
+                        let Ok(mut guard) = cell.try_borrow_mut() else {
+                            return (None, None);
+                        };
                         if attempt == 1 {
-                            *guard = None;
+                            (None, guard.take())
+                        } else {
+                            (guard.clone(), None)
                         }
-                        if guard.is_none() {
-                            *guard = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok();
+                    });
+                    // Drop any stale COM proxy strictly outside the `RefCell` borrow.
+                    drop(old_to_drop);
+                    if let Some(en) = cached {
+                        Some(en)
+                    } else {
+                        let created = CoCreateInstance::<_, IMMDeviceEnumerator>(
+                            &MMDeviceEnumerator,
+                            None,
+                            CLSCTX_ALL,
+                        )
+                        .ok();
+                        if let Some(ref en) = created {
+                            AUDIO_ENUM.with(|cell| {
+                                if let Ok(mut guard) = cell.try_borrow_mut() {
+                                    if guard.is_none() {
+                                        *guard = Some(en.clone());
+                                    }
+                                }
+                            });
                         }
-                        guard.clone()
-                    })
+                        created
+                    }
                 } else {
                     CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()
                 };

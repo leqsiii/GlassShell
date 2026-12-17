@@ -30,9 +30,10 @@ pub use apps_index::{
 };
 pub use audio_mixer::{
     find_audio_session_for_media_source, list_app_audio_sessions, list_spatial_audio_options,
-    pretty_app_audio_name, resolve_media_source_audio, set_app_audio_mute, set_app_audio_volume,
-    set_default_audio_input_device, set_default_audio_output_device, set_spatial_audio_format,
-    AppAudioSession, SpatialAudioOption,
+    pretty_app_audio_name, resolve_media_source_audio, resolve_media_source_audio_binding,
+    set_app_audio_mute, set_app_audio_volume, set_default_audio_input_device,
+    set_default_audio_output_device, set_spatial_audio_format, AppAudioSession, MediaAudioBinding,
+    SpatialAudioOption,
 };
 pub use bluetooth::{
     classify_bt_cod, format_bt_mac_hex, get_cached_bt_devices, has_connected_bt_device_cached,
@@ -46,10 +47,12 @@ pub use icons::{
     extract_icon_from_path, extract_recycle_bin_icon,
 };
 pub use media_session::{
-    control_media_session, control_media_session_async, focus_media_source_window,
-    media_memory_limits, query_all_media_sessions_with_artwork, query_primary_media_with_artwork,
-    seek_media_session, set_media_memory_limits, MediaControlCmd, MediaRepeatMode,
-    MediaSessionItem, MediaSessionService, MediaThumbnail, MediaTrackInfo,
+    control_media_session, control_media_session_async, find_media_app_by_exe_stem,
+    find_media_app_by_source, focus_media_source_window, is_dedicated_media_player_stem,
+    is_supported_media_exe_stem, media_memory_limits, query_all_media_sessions_with_artwork,
+    query_primary_media_with_artwork, seek_media_session, set_media_memory_limits, MediaAppKind,
+    MediaAppProfile, MediaControlCmd, MediaRepeatMode, MediaSessionItem, MediaSessionService,
+    MediaThumbnail, MediaTrackInfo, KNOWN_MEDIA_APPS,
 };
 pub use microphone::{
     is_camera_in_use, ActiveMicApp, MicrophoneActivityProvider, MicrophoneActivityService,
@@ -95,15 +98,16 @@ pub use system_ops::{
     night_light_kelvin_to_strength, night_light_strength_to_kelvin, normalize_refresh_rates,
     open_accessibility_settings, open_airplane_mode_settings, open_battery_saver_settings,
     open_battery_settings, open_camera_app, open_camera_settings, open_captions_settings,
-    open_clipboard_history, open_color_filters_settings, open_emoji_picker, open_file_location,
-    open_focus_assist, open_folder_in_explorer, open_hdr_settings, open_high_contrast_settings,
-    open_hotspot_settings, open_keyboard_settings, open_location_privacy_settings,
-    open_narrator_settings, open_night_light, open_notifications_settings, open_osk,
-    open_projection, open_recent_item, open_snipping_tool, open_url_in_browser, open_user_folder,
-    open_windows_notification_center, perform_safe_cleanup, perform_safe_cleanup_with_paths,
-    pick_export_config_path, pick_export_zip_path, pick_import_backup_path,
-    pick_import_config_path, pwsh_51_exe, remove_all_registry_entries, reveal_file_in_explorer,
-    send_ctrl_shift_vk, send_ctrl_vk, set_active_power_plan, set_autostart, set_awake_enabled,
+    open_clipboard_history, open_color_filters_settings, open_control_panel_power_options,
+    open_emoji_picker, open_file_location, open_focus_assist, open_folder_in_explorer,
+    open_hdr_settings, open_high_contrast_settings, open_hotspot_settings, open_keyboard_settings,
+    open_location_privacy_settings, open_narrator_settings, open_night_light,
+    open_notifications_settings, open_osk, open_projection, open_recent_item, open_snipping_tool,
+    open_url_in_browser, open_user_folder, open_windows_notification_center, perform_safe_cleanup,
+    perform_safe_cleanup_with_paths, pick_executable_path, pick_export_config_path,
+    pick_export_zip_path, pick_image_path, pick_import_backup_path, pick_import_config_path,
+    pwsh_51_exe, remove_all_registry_entries, reveal_file_in_explorer, send_ctrl_shift_vk,
+    send_ctrl_vk, set_active_power_plan, set_autostart, set_awake_enabled,
     set_battery_saver_threshold, set_display_refresh_rate, set_display_topology,
     set_focus_dnd_active, set_master_mic_volume, set_master_volume, set_night_light_enabled,
     set_night_light_strength, set_night_light_strength_live, set_power_mode,
@@ -137,19 +141,20 @@ pub use watchdog::{
     spawn_watchdog_for_current_process, HiddenWindowRecovery,
 };
 pub use weather::{
-    clear_weather_cache, fetch_weather_forecast, get_cached_weather, search_weather_locations,
-    store_cached_weather, wmo_code_label, wmo_code_to_icon, WeatherDay, WeatherIconKind,
-    WeatherLocation, WeatherSnapshot,
+    clear_weather_cache, fetch_weather_forecast, get_cached_weather, localize_city,
+    search_weather_locations, store_cached_weather, wmo_code_label, wmo_code_to_icon, WeatherDay,
+    WeatherIconKind, WeatherLocation, WeatherSnapshot,
 };
 pub use window_capture::{capture_window_snapshot, WindowSnapshot};
 pub use windows_tracker::{
-    activate_or_toggle_window, check_desktop_and_dock_overlap, close_window, enumerate_app_windows,
-    force_toggle_show_desktop, get_external_foreground_hwnd, get_foreground_app_name,
-    get_foreground_exe_stem, hidden_tray_count, hide_window_to_tray,
+    activate_or_toggle_window, check_desktop_and_dock_overlap, close_all_windows, close_window,
+    enumerate_app_windows, force_toggle_show_desktop, get_external_foreground_hwnd,
+    get_foreground_app_name, get_foreground_exe_stem, hidden_tray_count, hide_window_to_tray,
     is_any_window_maximized_or_overlapping_dock, is_foreground_fullscreen, is_monitor_fullscreen,
-    is_on_desktop, is_window_minimized, launch_app, list_hidden_tray_windows, open_paths_with_app,
-    restore_all_hidden_tray_windows, restore_and_focus_window, restore_window_from_tray,
-    HiddenTrayApp, WindowInfo,
+    is_on_desktop, is_protected_system_process, is_window_minimized, launch_app,
+    list_hidden_tray_windows, open_paths_with_app, restore_all_hidden_tray_windows,
+    restore_and_focus_window, restore_window_from_tray, terminate_app_process, HiddenTrayApp,
+    WindowInfo,
 };
 
 /// Releases transient `glass_win_shell` in-memory caches on shutdown or aggressive memory trim.

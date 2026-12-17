@@ -17,8 +17,9 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     BeginDeferWindowPos, CreateWindowExW, DefWindowProcW, DeferWindowPos, DestroyWindow,
     EndDeferWindowPos, LoadCursorW, RegisterClassExW, SetWindowPos, ShowWindow, HMENU, IDC_ARROW,
-    SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_ERASEBKGND, WM_PAINT,
-    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SET_WINDOW_POS_FLAGS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SW_HIDE, WM_ERASEBKGND, WM_PAINT, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -379,6 +380,7 @@ pub struct GlassBackdropWindow {
     inset_x_px: Cell<i32>,
     inset_y_px: Cell<i32>,
     blur_enabled: Cell<bool>,
+    backdrop_applied: Cell<bool>,
     dark_mode: Cell<bool>,
     last_rgn_key: Cell<(i32, i32, i32)>,
 }
@@ -435,6 +437,7 @@ impl GlassBackdropWindow {
                 inset_x_px: Cell::new(1),
                 inset_y_px: Cell::new(1),
                 blur_enabled: Cell::new(blur_enabled),
+                backdrop_applied: Cell::new(blur_enabled),
                 dark_mode: Cell::new(dark_mode),
                 last_rgn_key: Cell::new((0, 0, 0)),
             })
@@ -445,14 +448,28 @@ impl GlassBackdropWindow {
         self.blur_enabled.get()
     }
 
+    fn ensure_backdrop_applied(&self) {
+        if self.blur_enabled.get() && !self.backdrop_applied.get() {
+            apply_backdrop_ex(
+                self.hwnd,
+                BackdropStyle::BlurBehind,
+                self.dark_mode.get(),
+                true,
+            );
+            self.backdrop_applied.set(true);
+        }
+    }
+
     pub fn set_dark_mode(&self, dark_mode: bool) {
         self.dark_mode.set(dark_mode);
-        let style = if self.blur_enabled.get() {
-            BackdropStyle::BlurBehind
-        } else {
-            BackdropStyle::None
-        };
-        apply_backdrop_ex(self.hwnd, style, dark_mode, true);
+        if self.backdrop_applied.get() {
+            let style = if self.blur_enabled.get() {
+                BackdropStyle::BlurBehind
+            } else {
+                BackdropStyle::None
+            };
+            apply_backdrop_ex(self.hwnd, style, dark_mode, true);
+        }
     }
 
     /// Toggles DWM blur behind the backdrop window without destroying the companion HWND.
@@ -465,6 +482,7 @@ impl GlassBackdropWindow {
             BackdropStyle::None
         };
         apply_backdrop_ex(self.hwnd, style, dark_mode, true);
+        self.backdrop_applied.set(enabled);
         if !enabled {
             self.hide();
         }
@@ -479,6 +497,7 @@ impl GlassBackdropWindow {
         h: i32,
         radius_px: i32,
     ) -> (i32, i32, i32, i32) {
+        self.ensure_backdrop_applied();
         let dpi = unsafe { (GetDpiForWindow(content_hwnd) as f32).max(96.0) };
         let (inset_x, inset_y, needs_win10_rgn) =
             compute_backdrop_inset_for_os(radius_px, dpi, is_windows_11_or_newer());
@@ -575,6 +594,7 @@ impl GlassBackdropWindow {
             }
             return;
         }
+        self.ensure_backdrop_applied();
         let ix = self.inset_x_px.get();
         let iy = self.inset_y_px.get();
         let bx = x + ix;
@@ -601,6 +621,7 @@ impl GlassBackdropWindow {
             self.hide();
             return;
         }
+        self.ensure_backdrop_applied();
         self.inset_x_px.set(0);
         self.inset_y_px.set(0);
         unsafe {
@@ -624,6 +645,7 @@ impl GlassBackdropWindow {
             self.hide();
             return;
         }
+        self.ensure_backdrop_applied();
         let ix = self.inset_x_px.get();
         let iy = self.inset_y_px.get();
         let bx = x + ix;
@@ -638,6 +660,21 @@ impl GlassBackdropWindow {
     pub fn hide(&self) {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+        if self.backdrop_applied.replace(false) {
+            apply_backdrop_ex(self.hwnd, BackdropStyle::None, self.dark_mode.get(), false);
+            self.last_rgn_key.set((0, 0, 0));
+            unsafe {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    HWND::default(),
+                    0,
+                    0,
+                    1,
+                    1,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW,
+                );
+            }
         }
     }
 }

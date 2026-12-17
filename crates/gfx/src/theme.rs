@@ -371,12 +371,12 @@ impl DesignTokens {
 
         let radii = RadiiTokens {
             sm: 6.0,
-            md: 8.0,
-            lg: 10.0,
-            control: 8.0,
+            md: 9.0,
+            lg: 11.0,
+            control: 9.0,
             card: 12.0,
-            popover: 14.0,
-            window: 14.0,
+            popover: 16.0,
+            window: 16.0,
             pill: 999.0,
         };
 
@@ -637,12 +637,12 @@ impl DesignTokens {
                     b: 0.49,
                     a: 1.0,
                 },
-                radius_window: 14.0,
-                radius_card: 10.0,
-                radius_button: 8.5,
-                radius_popover: 14.0,
-                radius_row: 8.0,
-                radius_pill: 7.0,
+                radius_window: 16.0,
+                radius_card: 12.0,
+                radius_button: 9.0,
+                radius_popover: 16.0,
+                radius_row: 9.0,
+                radius_pill: 9.0,
                 row_height: 32.0,
                 padding: 14.0,
                 spacing: 8.0,
@@ -901,12 +901,12 @@ impl DesignTokens {
                     b: 0.11,
                     a: 1.0,
                 },
-                radius_window: 14.0,
-                radius_card: 10.0,
-                radius_button: 8.5,
-                radius_popover: 14.0,
-                radius_row: 8.0,
-                radius_pill: 7.0,
+                radius_window: 16.0,
+                radius_card: 12.0,
+                radius_button: 9.0,
+                radius_popover: 16.0,
+                radius_row: 9.0,
+                radius_pill: 9.0,
                 row_height: 32.0,
                 padding: 14.0,
                 spacing: 8.0,
@@ -1513,6 +1513,117 @@ pub fn draw_glass_compact_slider(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkyTone {
+    ClearDay,
+    ClearNight,
+    PartlyCloudy,
+    Cloudy,
+    Rain,
+    Snow,
+    Storm,
+    Fog,
+}
+
+impl SkyTone {
+    pub const ALL: &'static [SkyTone] = &[
+        SkyTone::ClearDay,
+        SkyTone::ClearNight,
+        SkyTone::PartlyCloudy,
+        SkyTone::Cloudy,
+        SkyTone::Rain,
+        SkyTone::Snow,
+        SkyTone::Storm,
+        SkyTone::Fog,
+    ];
+}
+
+pub const WEATHER_SUN: D2D1_COLOR_F = D2D1_COLOR_F {
+    r: 0.98,
+    g: 0.78,
+    b: 0.22,
+    a: 1.0,
+};
+
+pub const WEATHER_BOLT: D2D1_COLOR_F = D2D1_COLOR_F {
+    r: 0.98,
+    g: 0.76,
+    b: 0.18,
+    a: 1.0,
+};
+
+pub const WEATHER_RAIN: D2D1_COLOR_F = D2D1_COLOR_F {
+    r: 0.40,
+    g: 0.72,
+    b: 1.0,
+    a: 1.0,
+};
+
+/// Returns `(top, bottom)` gradient colors for a macOS Weather-style sky card.
+pub fn sky_gradient(tone: SkyTone) -> (D2D1_COLOR_F, D2D1_COLOR_F) {
+    let c = |r, g, b| D2D1_COLOR_F { r, g, b, a: 1.0 };
+    match tone {
+        SkyTone::ClearDay => (c(0.16, 0.45, 0.86), c(0.28, 0.54, 0.88)),
+        SkyTone::ClearNight => (c(0.05, 0.09, 0.22), c(0.14, 0.20, 0.40)),
+        SkyTone::PartlyCloudy => (c(0.22, 0.44, 0.76), c(0.36, 0.52, 0.76)),
+        SkyTone::Cloudy => (c(0.30, 0.37, 0.48), c(0.42, 0.49, 0.60)),
+        SkyTone::Rain => (c(0.22, 0.29, 0.40), c(0.34, 0.42, 0.54)),
+        SkyTone::Snow => (c(0.30, 0.40, 0.55), c(0.40, 0.50, 0.64)),
+        SkyTone::Storm => (c(0.15, 0.16, 0.26), c(0.29, 0.30, 0.44)),
+        SkyTone::Fog => (c(0.33, 0.38, 0.45), c(0.43, 0.48, 0.55)),
+    }
+}
+
+/// Maps a temperature in Celsius to the Apple Weather spectrum color (cool indigo -> cyan -> mint -> amber -> orange -> red).
+pub fn temperature_color(celsius: f32) -> D2D1_COLOR_F {
+    const STOPS: [(f32, [f32; 3]); 6] = [
+        (-15.0, [0.36, 0.48, 0.98]),
+        (-5.0, [0.30, 0.70, 1.0]),
+        (5.0, [0.35, 0.85, 0.75]),
+        (15.0, [0.98, 0.84, 0.30]),
+        (25.0, [1.0, 0.58, 0.22]),
+        (35.0, [0.98, 0.30, 0.25]),
+    ];
+    if !celsius.is_finite() {
+        let s = STOPS[2].1;
+        return D2D1_COLOR_F {
+            r: s[0],
+            g: s[1],
+            b: s[2],
+            a: 1.0,
+        };
+    }
+    if celsius <= STOPS[0].0 {
+        let s = STOPS[0].1;
+        return D2D1_COLOR_F {
+            r: s[0],
+            g: s[1],
+            b: s[2],
+            a: 1.0,
+        };
+    }
+    for w in STOPS.windows(2) {
+        let (t0, c0) = w[0];
+        let (t1, c1) = w[1];
+        if celsius <= t1 {
+            let f = ((celsius - t0) / (t1 - t0)).clamp(0.0, 1.0);
+            return D2D1_COLOR_F {
+                r: c0[0] + (c1[0] - c0[0]) * f,
+                g: c0[1] + (c1[1] - c0[1]) * f,
+                b: c0[2] + (c1[2] - c0[2]) * f,
+                a: 1.0,
+            };
+        }
+    }
+    let s = STOPS[STOPS.len() - 1].1;
+    D2D1_COLOR_F {
+        r: s[0],
+        g: s[1],
+        b: s[2],
+        a: 1.0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1524,9 +1635,9 @@ mod tests {
         cfg.dark_mode = true;
         let dark_tokens = DesignTokens::from_theme(&cfg);
         assert!(dark_tokens.dark);
-        assert_eq!(dark_tokens.radius_popover, 14.0);
-        assert_eq!(dark_tokens.radius_row, 8.0);
-        assert_eq!(dark_tokens.radius_pill, 7.0);
+        assert_eq!(dark_tokens.radius_popover, 16.0);
+        assert_eq!(dark_tokens.radius_row, 9.0);
+        assert_eq!(dark_tokens.radius_pill, 9.0);
         assert_eq!(dark_tokens.row_height, 32.0);
         assert_eq!(dark_tokens.padding, 14.0);
         assert_eq!(dark_tokens.spacing, 8.0);
@@ -1678,5 +1789,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn sky_gradients_meet_large_text_contrast_against_white() {
+        let white = D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+        };
+        for &tone in SkyTone::ALL {
+            let (top, bot) = sky_gradient(tone);
+            let cr_top = contrast_ratio(white, top);
+            let cr_bot = contrast_ratio(white, bot);
+            assert!(
+                cr_top >= 3.0,
+                "SkyTone::{tone:?} top contrast too low: {cr_top:.2}"
+            );
+            assert!(
+                cr_bot >= 3.0,
+                "SkyTone::{tone:?} bottom contrast too low: {cr_bot:.2}"
+            );
+        }
+        let nan_col = temperature_color(f32::NAN);
+        let five_col = temperature_color(5.0);
+        assert!((nan_col.r - five_col.r).abs() < 1e-5);
+        assert!((nan_col.g - five_col.g).abs() < 1e-5);
+        assert!((nan_col.b - five_col.b).abs() < 1e-5);
     }
 }

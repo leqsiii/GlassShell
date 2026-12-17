@@ -209,6 +209,16 @@ fn sanitize_restored_paths(cfg: &mut AppConfig) {
     cfg.general
         .launchpad_pinned_apps
         .retain(|p| is_safe_restored_path(p));
+    cfg.control_center.custom_apps.retain(|a| {
+        is_safe_restored_path(&a.path)
+            && !a.args.contains('\0')
+            && !a.args.chars().any(|c| c.is_control())
+    });
+    for w in &mut cfg.widgets.items {
+        if !w.photo_path.is_empty() && !is_safe_restored_path(&w.photo_path) {
+            w.photo_path.clear();
+        }
+    }
 }
 
 pub fn merge_restored_config(
@@ -345,10 +355,12 @@ fn parse_glass_backup_ts(name: &str) -> Option<u64> {
     if !name.starts_with(PREFIX) || name.len() <= PREFIX.len() + 4 {
         return None;
     }
-    let (without_ext, ext) = name.split_at(name.len() - 4);
-    if !ext.eq_ignore_ascii_case(".zip") {
+    let bytes = name.as_bytes();
+    if !bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".zip") {
         return None;
     }
+    // SAFETY: verified the final 4 bytes are ASCII `.zip`, so `len - 4` is a UTF-8 char boundary.
+    let without_ext = &name[..name.len() - 4];
     let mid = &without_ext[PREFIX.len()..];
     let (before_ts, ts_str) = mid.rsplit_once('-')?;
     if ts_str.is_empty() || !ts_str.bytes().all(|b| b.is_ascii_digit()) {
@@ -551,6 +563,58 @@ mod tests {
         assert_eq!(
             merged_sys.general.launchpad_pinned_apps,
             vec![r"C:\Windows\notepad.exe".to_string()]
+        );
+
+        let mut imported_v101 = AppConfig::default();
+        imported_v101.control_center.custom_apps = vec![
+            crate::config::ControlCenterAppTile {
+                name: "Safe".to_string(),
+                path: r"C:\Windows\notepad.exe".to_string(),
+                args: "--flag".to_string(),
+            },
+            crate::config::ControlCenterAppTile {
+                name: "UncApp".to_string(),
+                path: r"\\evil\share\tool.exe".to_string(),
+                args: String::new(),
+            },
+            crate::config::ControlCenterAppTile {
+                name: "CtrlArg".to_string(),
+                path: r"C:\Windows\notepad.exe".to_string(),
+                args: "a\nb".to_string(),
+            },
+        ];
+        let mut w_safe = crate::widgets::WidgetInstance::new(
+            1,
+            crate::widgets::WidgetKind::Photos,
+            crate::widgets::WidgetSize::Small,
+            10.0,
+            10.0,
+        );
+        w_safe.photo_path = r"C:\Users\Public\Pictures\ok.png".to_string();
+        let mut w_evil = crate::widgets::WidgetInstance::new(
+            2,
+            crate::widgets::WidgetKind::Photos,
+            crate::widgets::WidgetSize::Small,
+            20.0,
+            20.0,
+        );
+        w_evil.photo_path = r"\\attacker\share\ntlm.png".to_string();
+        imported_v101.widgets.items = vec![w_safe, w_evil];
+        let merged_v101 = merge_restored_config(&current, &imported_v101, BackupCategory::All);
+        assert_eq!(merged_v101.control_center.custom_apps.len(), 1);
+        assert_eq!(merged_v101.control_center.custom_apps[0].name, "Safe");
+        assert_eq!(
+            merged_v101.widgets.items[0].photo_path,
+            r"C:\Users\Public\Pictures\ok.png"
+        );
+        assert!(merged_v101.widgets.items[1].photo_path.is_empty());
+
+        // Non-ASCII filenames starting with "GlassShell-v" must never panic on UTF-8 boundary.
+        assert_eq!(parse_glass_backup_ts("GlassShell-v1-резерв"), None);
+        assert_eq!(parse_glass_backup_ts("GlassShell-v1.0.1-бекап.zip"), None);
+        assert_eq!(
+            parse_glass_backup_ts("GlassShell-v1.0.1-auto-1700000000.zip"),
+            Some(1700000000)
         );
     }
 }

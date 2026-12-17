@@ -1,9 +1,9 @@
 use glass_core::{DockConfig, ThemeConfig};
 use glass_gfx::{
     apply_backdrop_ex, apply_rounded_window_region, clamp_popup_rect_in_work_area,
-    color_with_alpha, dpi_from_wm_dpichanged, draw_specular_rim, is_windows_11_or_newer,
-    monitor_from_point, BackdropStyle, DesignTokens, FontWeight, GfxSurface, PopupAlignX,
-    PopupAlignY, TextAlign,
+    color_with_alpha, compute_backdrop_inset_for_os, dpi_from_wm_dpichanged, draw_specular_rim,
+    is_windows_11_or_newer, monitor_from_point, BackdropStyle, DesignTokens, FontWeight,
+    GfxSurface, PopupAlignX, PopupAlignY, TextAlign,
 };
 use glass_win_shell::{
     activate_or_toggle_window, close_window, media_next, media_play_pause, media_prev, WindowInfo,
@@ -17,8 +17,10 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D_POINT_2F, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
+    D2D1_PRIMITIVE_BLEND_COPY, D2D1_PRIMITIVE_BLEND_SOURCE_OVER, D2D1_ROUNDED_RECT,
 };
+use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 use windows::Win32::Graphics::Dwm::{
     DwmQueryThumbnailSourceSize, DwmRegisterThumbnail, DwmUnregisterThumbnail,
     DwmUpdateThumbnailProperties, DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY,
@@ -152,9 +154,9 @@ pub fn compute_strip_layout(
     let visible_count = count.min(max_vis);
     let has_scroll = count > visible_count;
 
-    let gap = if compact { 7.0 } else { 10.0 };
-    let pad_x = if compact { 6.0 } else { 8.0 };
-    let pad_y = if compact { 6.0 } else { 8.0 };
+    let gap = if compact { 7.0 } else { 9.0 };
+    let pad_x = if compact { 6.0 } else { 7.0 };
+    let pad_y = if compact { 6.0 } else { 7.0 };
     let nav_w = if has_scroll { 26.0 } else { 0.0 };
     let hdr_h = if compact { 23.0 } else { 27.0 };
 
@@ -202,10 +204,20 @@ enum HoverTarget {
     ScrollRight,
 }
 
+struct CachedPreviewFonts {
+    gfx_gen: u64,
+    scale_q: u16,
+    compact: bool,
+    title_font: IDWriteTextFormat,
+    nav_font: IDWriteTextFormat,
+    badge_font: IDWriteTextFormat,
+}
+
 struct PreviewStripState {
     thumb_hwnd: HWND,
     overlay_hwnd: HWND,
     surface: Option<GfxSurface>,
+    cached_fonts: RefCell<Option<CachedPreviewFonts>>,
     dpi: f32,
     theme: ThemeConfig,
     media_controls_enabled: bool,
@@ -215,6 +227,7 @@ struct PreviewStripState {
     hide_delay_ms: u32,
     windows: Vec<WindowInfo>,
     thumbs: Vec<isize>,
+    thumb_rects_dip: Vec<Option<D2D_RECT_F>>,
     scroll_offset: usize,
     layout: StripLayout,
     win_rect_px: (i32, i32, i32, i32),
@@ -337,7 +350,20 @@ impl PreviewStripState {
         &self.windows[start..end]
     }
 
+    fn card_radius(&self) -> f32 {
+        if self.compact_mode {
+            10.0
+        } else {
+            11.0
+        }
+    }
+
+    fn tray_radius(&self) -> f32 {
+        (self.card_radius() + self.layout.pad_x).max(16.0)
+    }
+
     fn unregister_all_thumbs(&mut self) {
+        self.thumb_rects_dip.clear();
         unsafe {
             for h in self.thumbs.drain(..) {
                 if h != 0 {
@@ -403,10 +429,21 @@ impl PreviewStripState {
             let _ = surface.resize(w_px as u32, h_px as u32, self.dpi);
         }
         self.visible = true;
-        self.render_overlay();
 
-        let tokens = DesignTokens::from_theme(&self.theme);
-        let rad_px = dip_to_px(tokens.radius_window, self.dpi);
+        let tray_rad = self.tray_radius();
+        let rad_px = dip_to_px(tray_rad, self.dpi);
+        let is_win11 = is_windows_11_or_newer();
+        let (raw_inset_x, raw_inset_y, needs_win10_rgn) =
+            compute_backdrop_inset_for_os(rad_px, self.dpi, is_win11);
+        let max_inset_x = dip_to_px(self.layout.pad_x - 1.0, self.dpi).max(0);
+        let max_inset_y = dip_to_px(self.layout.pad_y - 1.0, self.dpi).max(0);
+        let bd_inset_x = raw_inset_x.min(max_inset_x);
+        let bd_inset_y = raw_inset_y.min(max_inset_y);
+        let thumb_x_px = x_px + bd_inset_x;
+        let thumb_y_px = y_px + bd_inset_y;
+        let thumb_w_px = (w_px - bd_inset_x * 2).max(16);
+        let thumb_h_px = (h_px - bd_inset_y * 2).max(16);
+
         apply_backdrop_ex(
             self.thumb_hwnd,
             if self.theme.blur_enabled {
@@ -432,46 +469,62 @@ impl PreviewStripState {
             let _ = SetWindowPos(
                 self.thumb_hwnd,
                 self.overlay_hwnd,
-                x_px,
-                y_px,
-                w_px,
-                h_px,
+                thumb_x_px,
+                thumb_y_px,
+                thumb_w_px,
+                thumb_h_px,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
         }
-        if !is_windows_11_or_newer() {
-            apply_rounded_window_region(self.thumb_hwnd, w_px, h_px, rad_px);
+        if needs_win10_rgn {
+            apply_rounded_window_region(self.thumb_hwnd, thumb_w_px, thumb_h_px, rad_px);
         }
 
-        // Register one live hardware DWM Thumbnail per visible card, fitted cleanly below the frosted header bar
+        // Register one live hardware DWM Thumbnail per visible card, fitted cleanly below the frosted header bar.
+        // Record each fitted rect in overlay DIP coordinates BEFORE painting overlay so rounded masks align 1:1.
         let hdr_h = self.header_height();
         let slice_len = self.visible_slice().len();
+        self.thumb_rects_dip.reserve(slice_len);
         for slot in 0..slice_len {
             let win = &self.windows[self.scroll_offset + slot];
             let win_hwnd = win.hwnd;
             let opacity = if win.is_minimized { 215 } else { 255 };
             let cr = self.card_rect(slot);
-            let box_l = dip_to_px(cr.left + 2.0, self.dpi);
-            let box_t = dip_to_px(cr.top + hdr_h + 1.5, self.dpi);
-            let box_r = dip_to_px(cr.right - 2.0, self.dpi);
-            let box_b = dip_to_px(cr.bottom - 2.0, self.dpi);
+            let box_l = dip_to_px(cr.left + 1.0, self.dpi);
+            let box_t = dip_to_px(cr.top + hdr_h, self.dpi);
+            let box_r = dip_to_px(cr.right - 1.0, self.dpi);
+            let box_b = dip_to_px(cr.bottom - 1.0, self.dpi);
             unsafe {
                 if let Ok(thumb) = DwmRegisterThumbnail(self.thumb_hwnd, HWND(win_hwnd as *mut _)) {
-                    let dst = Self::fit_thumb_rect(thumb, box_l, box_t, box_r, box_b);
+                    let dst_overlay = Self::fit_thumb_rect(thumb, box_l, box_t, box_r, box_b);
+                    let dst_thumb = RECT {
+                        left: (dst_overlay.left - bd_inset_x).max(0),
+                        top: (dst_overlay.top - bd_inset_y).max(0),
+                        right: (dst_overlay.right - bd_inset_x).max(1),
+                        bottom: (dst_overlay.bottom - bd_inset_y).max(1),
+                    };
                     let props = DWM_THUMBNAIL_PROPERTIES {
                         dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_VISIBLE | DWM_TNP_OPACITY,
-                        rcDestination: dst,
+                        rcDestination: dst_thumb,
                         opacity,
                         fVisible: true.into(),
                         ..Default::default()
                     };
                     let _ = DwmUpdateThumbnailProperties(thumb, &props);
                     self.thumbs.push(thumb);
+                    self.thumb_rects_dip.push(Some(D2D_RECT_F {
+                        left: px_to_dip(dst_overlay.left, self.dpi),
+                        top: px_to_dip(dst_overlay.top, self.dpi),
+                        right: px_to_dip(dst_overlay.right, self.dpi),
+                        bottom: px_to_dip(dst_overlay.bottom, self.dpi),
+                    }));
                 } else {
                     self.thumbs.push(0);
+                    self.thumb_rects_dip.push(None);
                 }
             }
         }
+        self.render_overlay();
     }
 
     unsafe fn fit_thumb_rect(thumb: isize, box_l: i32, box_t: i32, box_r: i32, box_b: i32) -> RECT {
@@ -551,7 +604,11 @@ impl PreviewStripState {
         let tokens = DesignTokens::from_theme(&self.theme);
         let frame = surface.begin_frame_guard();
 
+        let tray_rad = self.tray_radius();
+        let card_rad = self.card_radius();
+
         unsafe {
+            ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             let tray_rect = D2D_RECT_F {
                 left: 0.0,
                 top: 0.0,
@@ -562,28 +619,28 @@ impl PreviewStripState {
                 tokens.surface_elevated,
                 if self.theme.blur_enabled {
                     if tokens.dark {
-                        0.42
+                        0.48
                     } else {
-                        0.54
+                        0.58
                     }
                 } else if tokens.dark {
-                    0.88
+                    0.90
                 } else {
-                    0.92
+                    0.94
                 },
             );
             let tray_bot_c = color_with_alpha(
                 tokens.surface_glass,
                 if self.theme.blur_enabled {
                     if tokens.dark {
-                        0.34
+                        0.40
                     } else {
-                        0.46
+                        0.50
                     }
                 } else if tokens.dark {
-                    0.84
+                    0.86
                 } else {
-                    0.88
+                    0.90
                 },
             );
             let tray_rr = D2D1_ROUNDED_RECT {
@@ -593,8 +650,8 @@ impl PreviewStripState {
                     right: self.layout.total_w - 0.5,
                     bottom: self.layout.total_h - 0.5,
                 },
-                radiusX: tokens.radius_window,
-                radiusY: tokens.radius_window,
+                radiusX: tray_rad,
+                radiusY: tray_rad,
             };
             if let Ok(tray_gb) = surface.get_or_create_vertical_gradient(
                 tray_top_c,
@@ -610,11 +667,11 @@ impl PreviewStripState {
             let Ok(rim_idle) = surface.get_or_create_brush(tokens.border) else {
                 return;
             };
-            let Ok(rim_active) = surface.get_or_create_brush(color_with_alpha(tokens.accent, 0.92))
+            let Ok(rim_active) = surface.get_or_create_brush(color_with_alpha(tokens.accent, 0.94))
             else {
                 return;
             };
-            let Ok(rim_hover) = surface.get_or_create_brush(color_with_alpha(tokens.text, 0.42))
+            let Ok(rim_hover) = surface.get_or_create_brush(color_with_alpha(tokens.text, 0.46))
             else {
                 return;
             };
@@ -630,10 +687,25 @@ impl PreviewStripState {
                 return;
             };
             let Ok(well_b) = surface.get_or_create_brush(D2D1_COLOR_F {
-                r: if tokens.dark { 0.03 } else { 0.90 },
-                g: if tokens.dark { 0.04 } else { 0.92 },
-                b: if tokens.dark { 0.07 } else { 0.96 },
-                a: if tokens.dark { 0.18 } else { 0.14 },
+                r: if tokens.dark { 0.05 } else { 0.90 },
+                g: if tokens.dark { 0.06 } else { 0.92 },
+                b: if tokens.dark { 0.09 } else { 0.95 },
+                a: if tokens.dark { 0.72 } else { 0.68 },
+            }) else {
+                return;
+            };
+            // Opaque spandrel mask matching the frosted card bezel so square 90-degree
+            // DWM thumbnail corners never poke past the rounded preview outline.
+            let Ok(corner_mask_b) =
+                surface.get_or_create_brush(color_with_alpha(tokens.surface_glass, 0.985))
+            else {
+                return;
+            };
+            let Ok(clear_b) = surface.get_or_create_brush(D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
             }) else {
                 return;
             };
@@ -684,38 +756,74 @@ impl PreviewStripState {
             };
 
             let scale = tokens.typography.secondary / 12.5;
-            let title_size = (if self.compact_mode { 11.0 } else { 11.8 }) * scale;
-            let Ok(title_font) =
-                surface.create_font_ex(title_size, FontWeight::Medium, TextAlign::Leading, false)
-            else {
-                return;
-            };
-            let Ok(nav_font) = surface.create_font_ex(
-                13.5 * scale,
-                FontWeight::SemiBold,
-                TextAlign::Center,
-                false,
-            ) else {
-                return;
-            };
-            let Ok(badge_font) =
-                surface.create_font_ex(10.8 * scale, FontWeight::Medium, TextAlign::Center, false)
-            else {
-                return;
+            let scale_q = (scale * 100.0).round() as u16;
+            let gfx_gen = surface.generation();
+            let (title_font, nav_font, badge_font) = {
+                let Ok(mut slot) = self.cached_fonts.try_borrow_mut() else {
+                    return;
+                };
+                let need = slot
+                    .as_ref()
+                    .map(|f| {
+                        f.gfx_gen != gfx_gen
+                            || f.scale_q != scale_q
+                            || f.compact != self.compact_mode
+                    })
+                    .unwrap_or(true);
+                if need {
+                    let title_size = (if self.compact_mode { 11.0 } else { 11.8 }) * scale;
+                    let (Ok(tf), Ok(nf), Ok(bf)) = (
+                        surface.create_font_ex(
+                            title_size,
+                            FontWeight::Medium,
+                            TextAlign::Leading,
+                            false,
+                        ),
+                        surface.create_font_ex(
+                            13.5 * scale,
+                            FontWeight::SemiBold,
+                            TextAlign::Center,
+                            false,
+                        ),
+                        surface.create_font_ex(
+                            10.8 * scale,
+                            FontWeight::Medium,
+                            TextAlign::Center,
+                            false,
+                        ),
+                    ) else {
+                        return;
+                    };
+                    *slot = Some(CachedPreviewFonts {
+                        gfx_gen,
+                        scale_q,
+                        compact: self.compact_mode,
+                        title_font: tf,
+                        nav_font: nf,
+                        badge_font: bf,
+                    });
+                }
+                let Some(ref cf) = *slot else {
+                    return;
+                };
+                (
+                    cf.title_font.clone(),
+                    cf.nav_font.clone(),
+                    cf.badge_font.clone(),
+                )
             };
 
             let hdr_h = self.header_height();
-            let card_rad = 10.0_f32;
             let hdr_top_c =
-                color_with_alpha(tokens.card_top, if tokens.dark { 0.84 } else { 0.90 });
+                color_with_alpha(tokens.card_top, if tokens.dark { 0.90 } else { 0.94 });
             let hdr_bot_c = color_with_alpha(
                 tokens.surface_elevated,
-                if tokens.dark { 0.78 } else { 0.86 },
+                if tokens.dark { 0.86 } else { 0.90 },
             );
 
             let slice = self.visible_slice();
             for (slot, win) in slice.iter().enumerate() {
-                let raw_cr = self.card_rect(slot);
+                let cr = self.card_rect(slot);
                 let is_card_hovered = matches!(
                     self.hover,
                     HoverTarget::Card(s)
@@ -727,22 +835,12 @@ impl PreviewStripState {
                 );
                 let is_card_pressed = self.pressed == HoverTarget::Card(slot)
                     && self.hover == HoverTarget::Card(slot);
-                let press_in = if is_card_pressed && tokens.motion.enabled {
-                    1.2
-                } else {
-                    0.0
-                };
-                let cr = D2D_RECT_F {
-                    left: raw_cr.left + press_in,
-                    top: raw_cr.top + press_in,
-                    right: raw_cr.right - press_in,
-                    bottom: raw_cr.bottom - press_in,
-                };
                 let rr = D2D1_ROUNDED_RECT {
                     rect: cr,
                     radiusX: card_rad,
                     radiusY: card_rad,
                 };
+                let inner_vp_rad = (card_rad - 1.0).max(5.5);
 
                 // Soft card elevation shadow
                 ctx.FillRoundedRectangle(
@@ -762,6 +860,44 @@ impl PreviewStripState {
                 // Subtle viewport well behind letterboxed thumbnails
                 ctx.FillRoundedRectangle(&rr, &well_b);
 
+                // Mask sharp 90-degree corners of the live DWM thumbnail behind overlay_hwnd,
+                // then punch a crisp transparent rounded cutout so the thumbnail shows with zero veil
+                // and exact concentric rounded corners matching the card outline.
+                if let Some(Some(td)) = self.thumb_rects_dip.get(slot).copied() {
+                    let vp_clip = D2D_RECT_F {
+                        left: cr.left + 0.8,
+                        top: cr.top + hdr_h,
+                        right: cr.right - 0.8,
+                        bottom: cr.bottom - 0.8,
+                    };
+                    ctx.PushAxisAlignedClip(&vp_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    // Cover the thumbnail bounding box with opaque bezel color to hide square corners
+                    ctx.FillRectangle(&td, &corner_mask_b);
+
+                    let tw = (td.right - td.left).max(1.0);
+                    let th = (td.bottom - td.top).max(1.0);
+                    let t_rad = inner_vp_rad.min(tw * 0.25).min(th * 0.25);
+                    let flush_top = td.top <= cr.top + hdr_h + 1.5;
+                    let cutout_rr = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: td.left.max(vp_clip.left),
+                            top: if flush_top {
+                                vp_clip.top - t_rad
+                            } else {
+                                td.top.max(vp_clip.top)
+                            },
+                            right: td.right.min(vp_clip.right),
+                            bottom: td.bottom.min(vp_clip.bottom),
+                        },
+                        radiusX: t_rad,
+                        radiusY: t_rad,
+                    };
+                    ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+                    ctx.FillRoundedRectangle(&cutout_rr, &clear_b);
+                    ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+                    ctx.PopAxisAlignedClip();
+                }
+
                 // Clean frosted liquid-glass header bar clipped to the top rounded corners of the card
                 ctx.PushAxisAlignedClip(
                     &D2D_RECT_F {
@@ -770,7 +906,7 @@ impl PreviewStripState {
                         right: cr.right,
                         bottom: cr.top + hdr_h,
                     },
-                    windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 );
                 if let Ok(hdr_gb) = surface.get_or_create_vertical_gradient(
                     hdr_top_c,
@@ -781,6 +917,9 @@ impl PreviewStripState {
                     ctx.FillRoundedRectangle(&rr, &hdr_gb);
                 } else {
                     ctx.FillRoundedRectangle(&rr, &nav_bg);
+                }
+                if is_card_pressed {
+                    ctx.FillRoundedRectangle(&rr, &pill_press);
                 }
                 ctx.PopAxisAlignedClip();
                 ctx.DrawLine(
@@ -927,12 +1066,22 @@ impl PreviewStripState {
                     );
                 }
 
-                // 1.0 DIP vertical-gradient specular rim + active/hover ring on each preview card
+                // 1.0 DIP vertical-gradient specular rim + active/hover ring hugging the exact card shape
+                let border_rr = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: cr.left + 0.65,
+                        top: cr.top + 0.65,
+                        right: cr.right - 0.65,
+                        bottom: cr.bottom - 0.65,
+                    },
+                    radiusX: (card_rad - 0.4).max(4.0),
+                    radiusY: (card_rad - 0.4).max(4.0),
+                };
                 draw_specular_rim(surface, cr, card_rad, &tokens, 1.0);
                 if win.is_active {
-                    ctx.DrawRoundedRectangle(&rr, &rim_active, 1.35, None);
+                    ctx.DrawRoundedRectangle(&border_rr, &rim_active, 1.4, None);
                 } else if is_card_hovered {
-                    ctx.DrawRoundedRectangle(&rr, &rim_hover, 1.15, None);
+                    ctx.DrawRoundedRectangle(&border_rr, &rim_hover, 1.15, None);
                 }
 
                 let show_media =
@@ -1107,7 +1256,7 @@ impl PreviewStripState {
             }
 
             // Outer 1.0 DIP vertical-gradient specular rim around the frosted preview shelf
-            draw_specular_rim(surface, tray_rect, tokens.radius_window, &tokens, 1.0);
+            draw_specular_rim(surface, tray_rect, tray_rad, &tokens, 1.0);
         }
 
         let _ = frame.finish_immediate(surface);
@@ -1136,13 +1285,21 @@ impl PreviewStripState {
         self.pressed = HoverTarget::None;
         self.tracking_mouse = false;
         if self.visible {
+            apply_backdrop_ex(
+                self.thumb_hwnd,
+                BackdropStyle::None,
+                self.theme.dark_mode,
+                false,
+            );
             unsafe {
                 let _ = KillTimer(self.overlay_hwnd, TIMER_LEAVE_CHECK);
                 let _ = ShowWindow(self.overlay_hwnd, SW_HIDE);
                 let _ = ShowWindow(self.thumb_hwnd, SW_HIDE);
+                let _ = SetWindowPos(self.thumb_hwnd, HWND::default(), 0, 0, 1, 1, SWP_NOACTIVATE);
             }
             self.visible = false;
         }
+        self.cached_fonts.get_mut().take();
         if self.surface.is_some() {
             self.surface = None;
             glass_gfx::trim_gpu_memory();
@@ -1508,6 +1665,7 @@ impl DwmPreviewPopup {
                     thumb_hwnd,
                     overlay_hwnd,
                     surface: None,
+                    cached_fonts: RefCell::new(None),
                     dpi,
                     theme: theme.clone(),
                     media_controls_enabled: cfg.preview_media_controls,
@@ -1517,6 +1675,7 @@ impl DwmPreviewPopup {
                     hide_delay_ms: cfg.preview_hide_delay_ms,
                     windows: Vec::new(),
                     thumbs: Vec::new(),
+                    thumb_rects_dip: Vec::new(),
                     scroll_offset: 0,
                     layout,
                     win_rect_px: (0, 0, 0, 0),

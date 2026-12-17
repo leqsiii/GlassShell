@@ -189,14 +189,15 @@ pub fn show_hud_toast(message: &str, dark_mode: bool) {
 }
 
 pub fn destroy_hud_toast() {
-    TOAST.with(|cell| {
-        if let Ok(mut guard) = cell.try_borrow_mut() {
-            if let Some(st) = guard.take() {
-                unsafe {
-                    let _ = KillTimer(st.hwnd, TIMER_TOAST_HIDE);
-                    let _ = DestroyWindow(st.hwnd);
-                }
-            }
+    let taken = TOAST.with(|cell| cell.try_borrow_mut().ok().and_then(|mut g| g.take()));
+    if let Some(mut st) = taken {
+        let hwnd = st.hwnd;
+        // Drop DirectComposition/DXGI surface strictly before destroying the underlying HWND.
+        st.surface = None;
+        drop(st);
+        unsafe {
+            let _ = KillTimer(hwnd, TIMER_TOAST_HIDE);
+            let _ = DestroyWindow(hwnd);
         }
-    });
+    }
 }

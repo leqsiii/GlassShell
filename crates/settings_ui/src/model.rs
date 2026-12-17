@@ -2,9 +2,9 @@ use glass_core::backup::{BackupCategory, LocalBackupEntry};
 use glass_core::footprint::InstallationManifest;
 use glass_core::updater::{ReleaseInfo, UpdateCheckResult, UpdateHistoryEntry};
 use glass_core::{
-    AppConfig, DockMonitorMode, LogLevel, ModuleVisibility, PerformanceProfile, Spring, ThemeMode,
-    TopBarModuleId, TopBarModulesConfig, TopBarMonitorMode, TopBarZone, UiDensity, UiLang,
-    UpdateChannel,
+    AppConfig, BatteryDisplayMode, DockMonitorMode, LogLevel, ModuleVisibility, PerformanceProfile,
+    Spring, ThemeMode, TopBarModuleId, TopBarModulesConfig, TopBarMonitorMode, TopBarZone,
+    UiDensity, UiLang, UpdateChannel,
 };
 use glass_gfx::{FontWeight, GfxSurface, GlassBackdropWindow, MotionTokens, TextAlign};
 use glass_win_shell::{BatteryDetails, HardwareProfile, PowerMode, StagedUpdate};
@@ -140,6 +140,7 @@ impl SettingsTab {
 pub enum SettingsOutcome {
     Closed(AppConfig),
     EnterTopBarEditMode(AppConfig),
+    OpenWidgetGallery(AppConfig),
     CleanUninstall { delete_exe: bool },
     InstallStagedUpdate(StagedUpdate),
 }
@@ -353,6 +354,10 @@ pub enum ControlAction {
     ToggleSpotlight,
     ToggleLaunchpad,
     ToggleConfirmDestructive,
+    ToggleWidgetsEnabled,
+    ToggleWidgetsLocked,
+    ToggleWidgetsHideFullscreen,
+    OpenWidgetGallery,
     OpenDataDir,
     ResetDefaults,
     // Dock
@@ -412,7 +417,7 @@ pub enum ControlAction {
     ToggleHardwareAccel,
     TogglePauseHidden,
     // Battery
-    ToggleBatPercentage,
+    SetBatDisplayMode(BatteryDisplayMode),
     ToggleBatColorize,
     ToggleBatReduceEffects,
     SetPowerMode(PowerMode),
@@ -531,6 +536,11 @@ pub struct SettingsState {
     pub font_cache: RefCell<(u64, HashMap<(u16, u8, u8, bool, bool), IDWriteTextFormat>)>,
     pub sidebar_pill_y: Spring,
     pub sidebar_pill_initialized: bool,
+    pub open_spring: Spring,
+    pub tab_transition_spring: Spring,
+    pub tab_transition_dir: f32,
+    pub scroll_spring: Spring,
+    pub sidebar_scroll_spring: Spring,
     pub footer_actions_spring: Spring,
     pub seg_springs: RefCell<HashMap<&'static str, Spring>>,
     pub toggle_springs: RefCell<HashMap<&'static str, Spring>>,
@@ -564,6 +574,7 @@ pub struct SettingsState {
     pub scrollbar_rect: Option<D2D_RECT_F>,
     pub dragging_scrollbar: Option<(f32, f32)>,
     pub hover_pos: Option<(f32, f32)>,
+    pub pressed_pos: Option<(f32, f32)>,
     pub hovered_target: HoverTarget,
     pub tracking_mouse: bool,
     pub controls: Vec<HitControl>,
@@ -581,6 +592,7 @@ pub struct SettingsState {
     pub dragging_preview_module: Option<PreviewModuleDrag>,
     pub status_msg: String,
     pub enter_topbar_edit_requested: bool,
+    pub open_widget_gallery_requested: bool,
     pub uninstall_requested: bool,
     pub staged_install: Option<StagedUpdate>,
     pub closed: bool,
@@ -652,6 +664,70 @@ impl SettingsState {
         MotionTokens::from_config(&self.config.animations, self.hardware.os_reduced_motion)
     }
 
+    pub fn tab_visual_index(tab: SettingsTab) -> usize {
+        let mut idx = 0usize;
+        for &group in SidebarGroup::ALL {
+            for &t in group.tabs() {
+                if t == tab {
+                    return idx;
+                }
+                idx += 1;
+            }
+        }
+        0
+    }
+
+    /// Triggers a crisp macOS Sequoia crossfade + directional glide when switching tabs.
+    pub fn start_tab_transition(&mut self, from: SettingsTab, to: SettingsTab) {
+        if from == to {
+            return;
+        }
+        let motion = self.motion_tokens();
+        let from_i = Self::tab_visual_index(from);
+        let to_i = Self::tab_visual_index(to);
+        self.tab_transition_dir = if to_i >= from_i { 1.0 } else { -1.0 };
+        if !motion.enabled {
+            self.tab_transition_spring.snap(1.0);
+        } else {
+            self.tab_transition_spring.config = motion.snappy_spring;
+            self.tab_transition_spring.snap(0.0);
+            self.tab_transition_spring.set_target(1.0);
+        }
+    }
+
+    /// Immediately sets the main scroll position and settles `scroll_spring` (for drags/jumps/tab changes).
+    pub fn snap_scroll(&mut self, y: f32) {
+        let clamped = y.clamp(0.0, self.max_scroll.max(0.0));
+        self.scroll_y = clamped;
+        self.scroll_spring.snap(clamped);
+    }
+
+    /// Animates the main content viewport toward `target` (snapping immediately under Reduced Motion).
+    pub fn set_scroll_target(&mut self, target: f32) {
+        let clamped = target.clamp(0.0, self.max_scroll.max(0.0));
+        let motion = self.motion_tokens();
+        if !motion.enabled {
+            self.scroll_y = clamped;
+            self.scroll_spring.snap(clamped);
+        } else {
+            self.scroll_spring.config = motion.layout_spring;
+            self.scroll_spring.set_target(clamped);
+        }
+    }
+
+    /// Animates the sidebar viewport toward `target` (snapping immediately under Reduced Motion).
+    pub fn set_sidebar_scroll_target(&mut self, target: f32) {
+        let clamped = target.clamp(0.0, self.sidebar_max_scroll.max(0.0));
+        let motion = self.motion_tokens();
+        if !motion.enabled {
+            self.sidebar_scroll_y = clamped;
+            self.sidebar_scroll_spring.snap(clamped);
+        } else {
+            self.sidebar_scroll_spring.config = motion.layout_spring;
+            self.sidebar_scroll_spring.set_target(clamped);
+        }
+    }
+
     /// Synchronizes a segmented-control pill spring keyed by `id` and returns the current
     /// interpolated segment position (`0.0..(count - 1)`). Initializes settled on first sight.
     pub fn sync_seg_spring(&self, id: &'static str, selected: usize) -> f32 {
@@ -701,6 +777,18 @@ impl SettingsState {
         if !self.motion_tokens().enabled {
             return false;
         }
+        if !self.open_spring.is_settled() {
+            return true;
+        }
+        if !self.tab_transition_spring.is_settled() {
+            return true;
+        }
+        if !self.scroll_spring.is_settled() {
+            return true;
+        }
+        if !self.sidebar_scroll_spring.is_settled() {
+            return true;
+        }
         if self.sidebar_pill_initialized && !self.sidebar_pill_y.is_settled() {
             return true;
         }
@@ -725,6 +813,34 @@ impl SettingsState {
     pub fn step_animations(&mut self, dt: f32) -> bool {
         let motion = self.motion_tokens();
         let mut active = false;
+        self.open_spring.config = motion.open_spring;
+        if motion.step_spring(&mut self.open_spring, dt) {
+            active = true;
+        }
+        self.tab_transition_spring.config = motion.snappy_spring;
+        if motion.step_spring(&mut self.tab_transition_spring, dt) {
+            active = true;
+        }
+        if !self.scroll_spring.is_settled() {
+            self.scroll_spring.config = motion.layout_spring;
+            if motion.step_spring(&mut self.scroll_spring, dt) {
+                active = true;
+            }
+            self.scroll_y = self
+                .scroll_spring
+                .value
+                .clamp(0.0, self.max_scroll.max(0.0));
+        }
+        if !self.sidebar_scroll_spring.is_settled() {
+            self.sidebar_scroll_spring.config = motion.layout_spring;
+            if motion.step_spring(&mut self.sidebar_scroll_spring, dt) {
+                active = true;
+            }
+            self.sidebar_scroll_y = self
+                .sidebar_scroll_spring
+                .value
+                .clamp(0.0, self.sidebar_max_scroll.max(0.0));
+        }
         if self.sidebar_pill_initialized {
             self.sidebar_pill_y.config = motion.layout_spring;
             if motion.step_spring(&mut self.sidebar_pill_y, dt) {

@@ -21,8 +21,11 @@ pub fn classify_coinit_hr(hr: HRESULT) -> Result<bool, HRESULT> {
 }
 
 /// RAII guard for COM apartment initialization on the current thread.
+/// Intentionally `!Send + !Sync` because `CoUninitialize` must run on the exact thread
+/// that called `CoInitializeEx`.
 pub struct ComApartmentGuard {
     should_uninit: bool,
+    _not_send_sync: std::marker::PhantomData<*mut ()>,
 }
 
 impl ComApartmentGuard {
@@ -35,6 +38,7 @@ impl ComApartmentGuard {
         if hr == S_OK || hr == S_FALSE {
             Ok(Self {
                 should_uninit: true,
+                _not_send_sync: std::marker::PhantomData,
             })
         } else {
             Err(hr)
@@ -50,6 +54,7 @@ impl ComApartmentGuard {
         if hr == S_OK || hr == S_FALSE {
             Ok(Self {
                 should_uninit: true,
+                _not_send_sync: std::marker::PhantomData,
             })
         } else {
             Err(hr)
@@ -63,7 +68,10 @@ impl ComApartmentGuard {
     pub fn ensure_any() -> Result<Self, HRESULT> {
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let should_uninit = classify_coinit_hr(hr)?;
-        Ok(Self { should_uninit })
+        Ok(Self {
+            should_uninit,
+            _not_send_sync: std::marker::PhantomData,
+        })
     }
 
     /// Ensures COM is initialized on the current thread, preferring STA (`COINIT_APARTMENTTHREADED`),
@@ -75,7 +83,10 @@ impl ComApartmentGuard {
     pub fn ensure_sta() -> Result<Self, HRESULT> {
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let should_uninit = classify_coinit_hr(hr)?;
-        Ok(Self { should_uninit })
+        Ok(Self {
+            should_uninit,
+            _not_send_sync: std::marker::PhantomData,
+        })
     }
 
     /// Returns `true` if this guard owns a `CoInitializeEx` reference and will call

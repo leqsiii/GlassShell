@@ -1,5 +1,6 @@
 use crate::meta::{DEFAULT_REPO_NAME, DEFAULT_REPO_OWNER};
 use crate::paths::{self, expand_portable_path, normalize_portable_path};
+use crate::widgets::WidgetsConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -382,18 +383,209 @@ pub struct AppConfig {
     pub updates: UpdateConfig,
     #[serde(default)]
     pub backup: BackupConfig,
+    #[serde(default)]
+    pub control_center: ControlCenterConfig,
+    #[serde(default)]
+    pub widgets: WidgetsConfig,
+}
+
+pub const DEFAULT_CONTROL_CENTER_TILES: &[&str] = &[
+    "wifi",
+    "bluetooth",
+    "studio",
+    "airplane",
+    "accessibility",
+    "energy_saver",
+    "night_light",
+    "focus_dnd",
+    "hotspot",
+    "projection",
+    "theme",
+    "awake",
+];
+
+/// Custom application shortcut tile shown inside Control Center (launched directly by `.exe`/`.lnk`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlCenterAppTile {
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub args: String,
+}
+
+/// User-customizable Control Center layout & quick-launch apps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlCenterConfig {
+    #[serde(default = "default_cc_tile_order")]
+    pub tile_order: Vec<String>,
+    #[serde(default)]
+    pub hidden_tiles: Vec<String>,
+    #[serde(default)]
+    pub custom_apps: Vec<ControlCenterAppTile>,
+    #[serde(default = "default_true")]
+    pub show_media_card: bool,
+    #[serde(default = "default_true")]
+    pub show_brightness_slider: bool,
+    #[serde(default = "default_true")]
+    pub show_volume_slider: bool,
+}
+
+fn default_cc_tile_order() -> Vec<String> {
+    DEFAULT_CONTROL_CENTER_TILES
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
+impl Default for ControlCenterConfig {
+    fn default() -> Self {
+        Self {
+            tile_order: default_cc_tile_order(),
+            hidden_tiles: Vec::new(),
+            custom_apps: Vec::new(),
+            show_media_card: true,
+            show_brightness_slider: true,
+            show_volume_slider: true,
+        }
+    }
+}
+
+impl ControlCenterConfig {
+    pub fn normalized_tile_order(&self) -> Vec<String> {
+        let mut out = Vec::with_capacity(DEFAULT_CONTROL_CENTER_TILES.len());
+        for id in &self.tile_order {
+            if DEFAULT_CONTROL_CENTER_TILES.contains(&id.as_str())
+                && !out.iter().any(|existing: &String| existing == id)
+            {
+                out.push(id.clone());
+            }
+        }
+        for &id in DEFAULT_CONTROL_CENTER_TILES {
+            if !out.iter().any(|existing| existing == id) {
+                out.push(id.to_string());
+            }
+        }
+        out
+    }
+
+    pub fn visible_tiles(&self) -> Vec<String> {
+        self.normalized_tile_order()
+            .into_iter()
+            .filter(|id| !self.hidden_tiles.iter().any(|h| h == id))
+            .collect()
+    }
+
+    pub fn is_tile_hidden(&self, id: &str) -> bool {
+        self.hidden_tiles.iter().any(|h| h == id)
+    }
+
+    pub fn toggle_tile_visibility(&mut self, id: &str) {
+        if !DEFAULT_CONTROL_CENTER_TILES.contains(&id) {
+            return;
+        }
+        if let Some(pos) = self.hidden_tiles.iter().position(|h| h == id) {
+            self.hidden_tiles.remove(pos);
+        } else {
+            // Keep at least 1 control visible so the grid is never empty.
+            if self.visible_tiles().len() > 1 {
+                self.hidden_tiles.push(id.to_string());
+            }
+        }
+    }
+
+    pub fn move_tile(&mut self, id: &str, delta: isize) {
+        let mut order = self.normalized_tile_order();
+        let Some(idx) = order.iter().position(|t| t == id) else {
+            return;
+        };
+        let next = (idx as isize + delta).clamp(0, order.len().saturating_sub(1) as isize) as usize;
+        if next != idx {
+            let item = order.remove(idx);
+            order.insert(next, item);
+            self.tile_order = order;
+        }
+    }
+
+    pub fn add_custom_app(&mut self, name: String, path: String, args: String) -> bool {
+        let clean_path = path.trim();
+        if clean_path.is_empty() || self.custom_apps.len() >= 16 {
+            return false;
+        }
+        if self
+            .custom_apps
+            .iter()
+            .any(|a| a.path.eq_ignore_ascii_case(clean_path))
+        {
+            return false;
+        }
+        let clean_name = if name.trim().is_empty() {
+            Path::new(clean_path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("App")
+                .to_string()
+        } else {
+            name.trim().to_string()
+        };
+        self.custom_apps.push(ControlCenterAppTile {
+            name: clean_name,
+            path: clean_path.to_string(),
+            args,
+        });
+        true
+    }
+
+    pub fn validate_and_clamp(&mut self) {
+        self.tile_order = self.normalized_tile_order();
+        self.hidden_tiles
+            .retain(|id| DEFAULT_CONTROL_CENTER_TILES.contains(&id.as_str()));
+        if self.visible_tiles().is_empty() {
+            self.hidden_tiles.clear();
+        }
+        self.custom_apps.retain(|a| !a.path.trim().is_empty());
+        if self.custom_apps.len() > 16 {
+            self.custom_apps.truncate(16);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BatteryDisplayMode {
+    IconAndPercent,
+    IconOnly,
+    PercentOnly,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BatteryConfig {
     #[serde(default = "default_true")]
     pub show_percentage: bool,
+    #[serde(default)]
+    pub display_mode: Option<BatteryDisplayMode>,
     #[serde(default = "default_true")]
     pub colorize_icon: bool,
     #[serde(default = "default_low_battery_alert_pct")]
     pub low_battery_alert_pct: u8,
     #[serde(default)]
     pub reduce_effects_on_battery_saver: bool,
+}
+
+impl BatteryConfig {
+    /// Resolves the active TopBar battery display mode, preserving legacy
+    /// `show_percentage = false` configs as `IconOnly`.
+    pub fn effective_display_mode(&self) -> BatteryDisplayMode {
+        self.display_mode.unwrap_or(if self.show_percentage {
+            BatteryDisplayMode::IconAndPercent
+        } else {
+            BatteryDisplayMode::IconOnly
+        })
+    }
+
+    pub fn set_display_mode(&mut self, mode: BatteryDisplayMode) {
+        self.display_mode = Some(mode);
+        self.show_percentage = mode != BatteryDisplayMode::IconOnly;
+    }
 }
 
 fn default_low_battery_alert_pct() -> u8 {
@@ -404,6 +596,7 @@ impl Default for BatteryConfig {
     fn default() -> Self {
         Self {
             show_percentage: true,
+            display_mode: Some(BatteryDisplayMode::IconAndPercent),
             colorize_icon: true,
             low_battery_alert_pct: default_low_battery_alert_pct(),
             reduce_effects_on_battery_saver: false,
@@ -642,8 +835,26 @@ pub struct DockConfig {
     pub pinned_apps: Vec<PinnedApp>,
 }
 
+/// A saved city entry shared between TopBar Weather and Desktop Weather widgets.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedWeatherCity {
+    pub name: String,
+    #[serde(default)]
+    pub subtitle: String,
+    pub latitude: f64,
+    pub longitude: f64,
+    #[serde(default)]
+    pub name_lang: String,
+}
+
+impl SavedWeatherCity {
+    pub fn matches_coords(&self, lat: f64, lon: f64) -> bool {
+        (self.latitude - lat).abs() < 0.05 && (self.longitude - lon).abs() < 0.05
+    }
+}
+
 /// Optional Weather widget settings (strictly opt-in, OFF by default, zero geolocation).
-/// Uses the free Open-Meteo international weather & geocoding API for a user-chosen city/village.
+/// Uses the free Open-Meteo international weather & geocoding API for user-chosen cities/villages.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct WeatherConfig {
     #[serde(default)]
@@ -660,6 +871,209 @@ pub struct WeatherConfig {
     pub has_coords: bool,
     #[serde(default)]
     pub use_fahrenheit: bool,
+    #[serde(default)]
+    pub saved_cities: Vec<SavedWeatherCity>,
+}
+
+impl WeatherConfig {
+    pub const MAX_SAVED_CITIES: usize = 8;
+
+    /// Ensures `saved_cities` and primary TopBar city fields stay valid, deduplicated, and synced.
+    pub fn ensure_synced(&mut self) {
+        let mut deduped: Vec<SavedWeatherCity> = Vec::with_capacity(self.saved_cities.len());
+        for mut city in self.saved_cities.drain(..) {
+            city.name = city.name.trim().to_string();
+            city.subtitle = city.subtitle.trim().to_string();
+            if city.name.is_empty() || !city.latitude.is_finite() || !city.longitude.is_finite() {
+                continue;
+            }
+            city.latitude = city.latitude.clamp(-90.0, 90.0);
+            city.longitude = city.longitude.clamp(-180.0, 180.0);
+            if city.name.chars().count() > 64 {
+                city.name = city.name.chars().take(64).collect();
+            }
+            if city.subtitle.chars().count() > 96 {
+                city.subtitle = city.subtitle.chars().take(96).collect();
+            }
+            let dup = deduped.iter().any(|c| {
+                c.matches_coords(city.latitude, city.longitude)
+                    || c.name.eq_ignore_ascii_case(&city.name)
+            });
+            if !dup {
+                deduped.push(city);
+                if deduped.len() >= Self::MAX_SAVED_CITIES {
+                    break;
+                }
+            }
+        }
+        self.saved_cities = deduped;
+
+        let primary_valid = self.has_coords
+            && !self.city_name.trim().is_empty()
+            && self.latitude.is_finite()
+            && self.longitude.is_finite();
+        if primary_valid {
+            self.city_name = self.city_name.trim().to_string();
+            self.city_subtitle = self.city_subtitle.trim().to_string();
+            let exists = self
+                .saved_cities
+                .iter()
+                .any(|c| c.matches_coords(self.latitude, self.longitude));
+            if !exists {
+                if self.saved_cities.len() >= Self::MAX_SAVED_CITIES {
+                    self.saved_cities.pop();
+                }
+                self.saved_cities.insert(
+                    0,
+                    SavedWeatherCity {
+                        name: self.city_name.clone(),
+                        subtitle: self.city_subtitle.clone(),
+                        latitude: self.latitude,
+                        longitude: self.longitude,
+                        name_lang: String::new(),
+                    },
+                );
+            }
+        } else if let Some(first) = self.saved_cities.first().cloned() {
+            self.city_name = first.name;
+            self.city_subtitle = first.subtitle;
+            self.latitude = first.latitude;
+            self.longitude = first.longitude;
+            self.has_coords = true;
+        }
+    }
+
+    pub fn is_primary_city(&self, city: &SavedWeatherCity) -> bool {
+        self.has_coords && city.matches_coords(self.latitude, self.longitude)
+    }
+
+    /// Adds a city to `saved_cities` (or updates an existing match) and optionally makes it the primary TopBar city.
+    pub fn add_or_select_city(&mut self, city: SavedWeatherCity, set_primary: bool) {
+        if city.name.trim().is_empty() || !city.latitude.is_finite() || !city.longitude.is_finite()
+        {
+            return;
+        }
+        if let Some(existing) = self
+            .saved_cities
+            .iter_mut()
+            .find(|c| c.matches_coords(city.latitude, city.longitude))
+        {
+            existing.name = city.name.clone();
+            existing.subtitle = city.subtitle.clone();
+            existing.name_lang = city.name_lang.clone();
+        } else {
+            if self.saved_cities.len() >= Self::MAX_SAVED_CITIES {
+                self.saved_cities.pop();
+            }
+            self.saved_cities.push(city.clone());
+        }
+        if set_primary || !self.has_coords {
+            self.enabled = true;
+            self.city_name = city.name;
+            self.city_subtitle = city.subtitle;
+            self.latitude = city.latitude;
+            self.longitude = city.longitude;
+            self.has_coords = true;
+        }
+        self.ensure_synced();
+    }
+
+    /// Switches the primary city displayed in the TopBar to `saved_cities[idx]`.
+    pub fn select_saved_city(&mut self, idx: usize) -> bool {
+        let Some(city) = self.saved_cities.get(idx).cloned() else {
+            return false;
+        };
+        self.enabled = true;
+        self.city_name = city.name;
+        self.city_subtitle = city.subtitle;
+        self.latitude = city.latitude;
+        self.longitude = city.longitude;
+        self.has_coords = true;
+        true
+    }
+
+    /// Removes `saved_cities[idx]`. If it was the primary TopBar city, promotes the first remaining city.
+    pub fn remove_saved_city(&mut self, idx: usize) -> bool {
+        if idx >= self.saved_cities.len() {
+            return false;
+        }
+        let removed = self.saved_cities.remove(idx);
+        if self.is_primary_city(&removed) {
+            if let Some(next) = self.saved_cities.first().cloned() {
+                self.city_name = next.name;
+                self.city_subtitle = next.subtitle;
+                self.latitude = next.latitude;
+                self.longitude = next.longitude;
+                self.has_coords = true;
+            } else {
+                self.city_name.clear();
+                self.city_subtitle.clear();
+                self.latitude = 0.0;
+                self.longitude = 0.0;
+                self.has_coords = false;
+            }
+        }
+        true
+    }
+
+    /// Returns `(name, latitude, longitude)` for saved cities whose `name_lang != lang_code`.
+    pub fn cities_needing_localization(&self, lang_code: &str) -> Vec<(String, f64, f64)> {
+        self.saved_cities
+            .iter()
+            .filter(|c| c.name_lang != lang_code)
+            .map(|c| (c.name.clone(), c.latitude, c.longitude))
+            .collect()
+    }
+
+    /// Applies a localized city name/subtitle (if found) and records `name_lang = lang_code`.
+    /// Returns `true` if any field changed.
+    pub fn apply_localized_city(
+        &mut self,
+        lat: f64,
+        lon: f64,
+        name: Option<(&str, &str)>,
+        lang_code: &str,
+    ) -> bool {
+        let Some(idx) = self
+            .saved_cities
+            .iter()
+            .position(|c| c.matches_coords(lat, lon))
+        else {
+            return false;
+        };
+        let is_primary = self.is_primary_city(&self.saved_cities[idx]);
+        let mut changed = false;
+        if let Some((new_name, new_sub)) = name {
+            let trimmed_name = new_name.trim();
+            let trimmed_sub = new_sub.trim();
+            if !trimmed_name.is_empty() {
+                if self.saved_cities[idx].name != trimmed_name {
+                    self.saved_cities[idx].name = trimmed_name.to_string();
+                    changed = true;
+                }
+                if self.saved_cities[idx].subtitle != trimmed_sub {
+                    self.saved_cities[idx].subtitle = trimmed_sub.to_string();
+                    changed = true;
+                }
+                if is_primary {
+                    if self.city_name != trimmed_name {
+                        self.city_name = trimmed_name.to_string();
+                        changed = true;
+                    }
+                    if self.city_subtitle != trimmed_sub {
+                        self.city_subtitle = trimmed_sub.to_string();
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if self.saved_cities[idx].name_lang != lang_code {
+            self.saved_cities[idx].name_lang = lang_code.to_string();
+            changed = true;
+        }
+        self.ensure_synced();
+        changed
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1028,6 +1442,8 @@ impl Default for AppConfig {
             privacy: PrivacyConfig::default(),
             updates: UpdateConfig::default(),
             backup: BackupConfig::default(),
+            control_center: ControlCenterConfig::default(),
+            widgets: WidgetsConfig::default(),
         }
     }
 }
@@ -1048,6 +1464,8 @@ pub struct ConfigChangeSet {
     pub privacy: bool,
     pub updates: bool,
     pub backup: bool,
+    pub control_center: bool,
+    pub widgets: bool,
     pub restart_required: bool,
 }
 
@@ -1067,6 +1485,8 @@ impl ConfigChangeSet {
             || self.privacy
             || self.updates
             || self.backup
+            || self.control_center
+            || self.widgets
     }
 
     pub fn affects_dock(&self) -> bool {
@@ -1082,6 +1502,8 @@ impl ConfigChangeSet {
     pub fn affects_topbar(&self) -> bool {
         self.topbar
             || self.topbar_modules
+            || self.control_center
+            || self.powertools
             || self.theme
             || self.animations
             || self.performance
@@ -1089,6 +1511,16 @@ impl ConfigChangeSet {
             || self.battery
             || self.media
             || self.notifications
+    }
+
+    pub fn affects_widgets(&self) -> bool {
+        self.widgets
+            || self.topbar
+            || self.theme
+            || self.animations
+            || self.performance
+            || self.general
+            || self.battery
     }
 }
 
@@ -1117,6 +1549,8 @@ impl AppConfig {
             privacy: self.privacy != other.privacy,
             updates: self.updates != other.updates,
             backup: self.backup != other.backup,
+            control_center: self.control_center != other.control_center,
+            widgets: self.widgets != other.widgets,
             restart_required: self.performance.hardware_acceleration
                 != other.performance.hardware_acceleration,
         }
@@ -1231,6 +1665,9 @@ impl AppConfig {
         self.battery.low_battery_alert_pct = self.battery.low_battery_alert_pct.min(50);
         self.powertools.light_switch_day_hour = self.powertools.light_switch_day_hour.min(23);
         self.powertools.light_switch_night_hour = self.powertools.light_switch_night_hour.min(23);
+        self.topbar.weather.ensure_synced();
+        self.control_center.validate_and_clamp();
+        self.widgets.validate_and_clamp();
     }
 
     pub fn normalize_paths_for_export(&self, exe_dir: Option<&Path>) -> Self {
@@ -1245,6 +1682,14 @@ impl AppConfig {
         }
         for lp in &mut cloned.general.launchpad_pinned_apps {
             *lp = normalize_portable_path(lp, exe_dir);
+        }
+        for app in &mut cloned.control_center.custom_apps {
+            app.path = normalize_portable_path(&app.path, exe_dir);
+        }
+        for w in &mut cloned.widgets.items {
+            if !w.photo_path.is_empty() {
+                w.photo_path = normalize_portable_path(&w.photo_path, exe_dir);
+            }
         }
         if !cloned.backup.custom_backup_dir.is_empty() {
             cloned.backup.custom_backup_dir =
@@ -1264,6 +1709,14 @@ impl AppConfig {
         }
         for lp in &mut self.general.launchpad_pinned_apps {
             *lp = expand_portable_path(lp, exe_dir);
+        }
+        for app in &mut self.control_center.custom_apps {
+            app.path = expand_portable_path(&app.path, exe_dir);
+        }
+        for w in &mut self.widgets.items {
+            if !w.photo_path.is_empty() {
+                w.photo_path = expand_portable_path(&w.photo_path, exe_dir);
+            }
         }
         if !self.backup.custom_backup_dir.is_empty() {
             self.backup.custom_backup_dir =
@@ -1562,6 +2015,13 @@ clock_centered = true
         assert!(diff_gpu.restart_required);
         assert!(diff_gpu.affects_dock());
         assert!(diff_gpu.affects_topbar());
+
+        let mut pt_changed = base.clone();
+        pt_changed.powertools.awake = !base.powertools.awake;
+        let diff_pt = base.diff(&pt_changed);
+        assert!(diff_pt.powertools);
+        assert!(diff_pt.affects_topbar());
+        assert!(!diff_pt.restart_required);
     }
 
     #[test]
@@ -1724,5 +2184,139 @@ intensity = nan
         let mut fixed_next = fixed_dark.clone();
         assert!(!fixed_next.theme.sync_system_dark_mode(false));
         assert!(!fixed_dark.diff(&fixed_next).any());
+    }
+
+    #[test]
+    fn control_center_and_widgets_config_roundtrip_and_diff() {
+        let mut cfg = AppConfig::default();
+        cfg.control_center.hidden_tiles.push("hotspot".into());
+        cfg.control_center.hidden_tiles.push("invalid_tile".into());
+        cfg.control_center.custom_apps.push(ControlCenterAppTile {
+            name: "Spotify".into(),
+            path: r"C:\Apps\Spotify.exe".into(),
+            args: String::new(),
+        });
+        let id = cfg.widgets.add_widget(
+            crate::WidgetKind::Clock,
+            crate::WidgetSize::MediumHorizontal,
+        );
+        assert!(id > 0);
+        assert_eq!(cfg.widgets.items[0].kind, crate::WidgetKind::Clock);
+        assert_eq!(
+            cfg.widgets.items[0].size,
+            crate::WidgetSize::MediumHorizontal
+        );
+
+        let toml_text = toml::to_string_pretty(&cfg).expect("serialize");
+        let (parsed, _) = AppConfig::parse_and_migrate(&toml_text, None).expect("parse");
+        assert_eq!(
+            parsed.control_center.hidden_tiles,
+            vec!["hotspot".to_string()]
+        );
+        assert_eq!(parsed.control_center.custom_apps.len(), 1);
+        assert_eq!(parsed.control_center.custom_apps[0].name, "Spotify");
+        assert_eq!(parsed.widgets.items.len(), 1);
+        assert_eq!(
+            parsed.widgets.items[0].size,
+            crate::WidgetSize::MediumHorizontal
+        );
+
+        let default_cfg = AppConfig::default();
+        let diff = default_cfg.diff(&parsed);
+        assert!(diff.affects_widgets());
+        assert!(diff.affects_topbar());
+    }
+
+    #[test]
+    fn weather_config_multi_city_sync_select_and_remove() {
+        let mut wcfg = WeatherConfig {
+            enabled: true,
+            city_name: "Lviv".into(),
+            city_subtitle: "Ukraine".into(),
+            latitude: 49.8397,
+            longitude: 24.0297,
+            has_coords: true,
+            use_fahrenheit: false,
+            saved_cities: Vec::new(),
+        };
+        wcfg.ensure_synced();
+        assert_eq!(wcfg.saved_cities.len(), 1);
+        assert!(wcfg.is_primary_city(&wcfg.saved_cities[0]));
+
+        // Add Kyiv without stealing TopBar active city
+        wcfg.add_or_select_city(
+            SavedWeatherCity {
+                name: "Kyiv".into(),
+                subtitle: "Ukraine".into(),
+                latitude: 50.4501,
+                longitude: 30.5234,
+                name_lang: "en".into(),
+            },
+            false,
+        );
+        assert_eq!(wcfg.saved_cities.len(), 2);
+        assert_eq!(wcfg.city_name, "Lviv");
+
+        // Switch primary to Kyiv
+        assert!(wcfg.select_saved_city(1));
+        assert_eq!(wcfg.city_name, "Kyiv");
+        assert!(wcfg.is_primary_city(&wcfg.saved_cities[1]));
+
+        // Removing the active city automatically promotes the next saved city
+        assert!(wcfg.remove_saved_city(1));
+        assert_eq!(wcfg.saved_cities.len(), 1);
+        assert_eq!(wcfg.city_name, "Lviv");
+    }
+
+    #[test]
+    fn weather_config_localization_helpers() {
+        let mut wcfg = WeatherConfig {
+            enabled: true,
+            city_name: "Lviv".into(),
+            city_subtitle: "Lviv Oblast, Ukraine".into(),
+            latitude: 49.8397,
+            longitude: 24.0297,
+            has_coords: true,
+            use_fahrenheit: false,
+            saved_cities: vec![
+                SavedWeatherCity {
+                    name: "Lviv".into(),
+                    subtitle: "Lviv Oblast, Ukraine".into(),
+                    latitude: 49.8397,
+                    longitude: 24.0297,
+                    name_lang: String::new(),
+                },
+                SavedWeatherCity {
+                    name: "Умань".into(),
+                    subtitle: "Черкаська область, Україна".into(),
+                    latitude: 48.7487,
+                    longitude: 30.2218,
+                    name_lang: "uk".into(),
+                },
+            ],
+        };
+        let need = wcfg.cities_needing_localization("uk");
+        assert_eq!(need.len(), 1);
+        assert_eq!(need[0].0, "Lviv");
+
+        assert!(wcfg.apply_localized_city(
+            49.8397,
+            24.0297,
+            Some(("Львів", "Львівська область, Україна")),
+            "uk",
+        ));
+        assert_eq!(wcfg.city_name, "Львів");
+        assert_eq!(wcfg.city_subtitle, "Львівська область, Україна");
+        assert_eq!(wcfg.saved_cities[0].name, "Львів");
+        assert_eq!(wcfg.saved_cities[0].name_lang, "uk");
+        assert!(wcfg.cities_needing_localization("uk").is_empty());
+
+        // Calling again with identical values returns false
+        assert!(!wcfg.apply_localized_city(
+            49.8397,
+            24.0297,
+            Some(("Львів", "Львівська область, Україна")),
+            "uk",
+        ));
     }
 }

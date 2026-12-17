@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::Mutex;
 use windows::core::{
@@ -28,7 +29,9 @@ use windows::Win32::System::WinRT::{
 use windows::Win32::UI::Controls::MARGINS;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
-    CompositionEffectSourceParameter, CompositionRoundedRectangleGeometry, Compositor, SpriteVisual,
+    CompositionBackdropBrush, CompositionEffectBrush, CompositionEffectFactory,
+    CompositionEffectSourceParameter, CompositionGeometricClip,
+    CompositionRoundedRectangleGeometry, Compositor, SpriteVisual,
 };
 
 const GRAPHICS_EFFECT_PROPERTY_MAPPING_DIRECT: u32 = 1;
@@ -55,7 +58,11 @@ impl GaussianBlurEffect {
         let source = CompositionEffectSourceParameter::Create(&HSTRING::from("backdrop"))?;
         Ok(Self {
             name: Mutex::new(HSTRING::from("GlassBlur")),
-            blur_amount: blur_amount.clamp(0.0, 100.0),
+            blur_amount: if blur_amount.is_finite() {
+                blur_amount.clamp(0.0, 100.0)
+            } else {
+                0.0
+            },
             source,
         })
     }
@@ -166,7 +173,11 @@ impl IGraphicsEffectD2D1Interop_Impl for GaussianBlurEffect_Impl {
 
     unsafe fn GetSource(&self, index: u32, source: *mut *mut c_void) -> HRESULT {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-            if source.is_null() || index != 0 {
+            if source.is_null() {
+                return E_INVALIDARG;
+            }
+            *source = std::ptr::null_mut();
+            if index != 0 {
                 return E_INVALIDARG;
             }
             match self.source.cast::<IGraphicsEffectSource>() {
@@ -195,42 +206,73 @@ impl IGraphicsEffectD2D1Interop_Impl for GaussianBlurEffect_Impl {
 struct CompRuntime {
     _dq_controller: Option<DispatcherQueueController>,
     compositor: Compositor,
+    effect_factories: HashMap<u32, CompositionEffectFactory>,
 }
 
 thread_local! {
     static COMP_RUNTIME: RefCell<Option<CompRuntime>> = const { RefCell::new(None) };
 }
 
-fn acquire_compositor() -> Result<Compositor> {
+fn blur_sigma_cache_key(blur_sigma: f32) -> u32 {
+    let clamped = if blur_sigma.is_finite() {
+        blur_sigma.clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    (clamped * 10.0).round() as u32
+}
+
+fn acquire_compositor_and_factory(
+    blur_sigma: f32,
+) -> Result<(Compositor, CompositionEffectFactory)> {
+    let clamped_sigma = if blur_sigma.is_finite() {
+        blur_sigma.clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    let key = blur_sigma_cache_key(clamped_sigma);
     COMP_RUNTIME.with(|cell| {
         let mut slot = cell.borrow_mut();
-        if let Some(ref rt) = *slot {
-            return Ok(rt.compositor.clone());
-        }
-        let dq_controller = unsafe {
-            let opts = DispatcherQueueOptions {
-                dwSize: std::mem::size_of::<DispatcherQueueOptions>() as u32,
-                threadType: DQTYPE_THREAD_CURRENT,
-                apartmentType: DQTAT_COM_NONE,
+        if slot.is_none() {
+            let dq_controller = unsafe {
+                let opts = DispatcherQueueOptions {
+                    dwSize: std::mem::size_of::<DispatcherQueueOptions>() as u32,
+                    threadType: DQTYPE_THREAD_CURRENT,
+                    apartmentType: DQTAT_COM_NONE,
+                };
+                // On Windows 10/11 a thread may already have a DispatcherQueue; fall back cleanly.
+                CreateDispatcherQueueController(opts).ok()
             };
-            // On Windows 10/11 a thread may already have a DispatcherQueue; fall back cleanly.
-            CreateDispatcherQueueController(opts).ok()
-        };
-        let compositor = Compositor::new()?;
-        let out = compositor.clone();
-        *slot = Some(CompRuntime {
-            _dq_controller: dq_controller,
-            compositor,
-        });
-        Ok(out)
+            let compositor = Compositor::new()?;
+            *slot = Some(CompRuntime {
+                _dq_controller: dq_controller,
+                compositor,
+                effect_factories: HashMap::new(),
+            });
+        }
+        let rt = slot.as_mut().expect("CompRuntime initialized above");
+        if let Some(factory) = rt.effect_factories.get(&key) {
+            return Ok((rt.compositor.clone(), factory.clone()));
+        }
+        let effect_impl = GaussianBlurEffect::new(clamped_sigma)?;
+        let effect: IGraphicsEffect = effect_impl.into();
+        let factory = rt.compositor.CreateEffectFactory(&effect)?;
+        rt.effect_factories.insert(key, factory.clone());
+        Ok((rt.compositor.clone(), factory))
     })
 }
 
-/// Releases the thread-local WinRT `Compositor` and `DispatcherQueueController` before `OleUninitialize`.
+/// Releases the thread-local WinRT `Compositor`, cached effect factories, and `DispatcherQueueController`
+/// before `OleUninitialize`.
 pub fn shutdown_composition_blur() {
     COMP_RUNTIME.with(|cell| {
         if let Ok(mut slot) = cell.try_borrow_mut() {
-            *slot = None;
+            if let Some(mut rt) = slot.take() {
+                for (_, factory) in rt.effect_factories.drain() {
+                    let _ = factory.Close();
+                }
+                let _ = rt.compositor.Close();
+            }
         }
     });
 }
@@ -238,9 +280,12 @@ pub fn shutdown_composition_blur() {
 /// Hardware-composited Windows 11 `Windows.UI.Composition` Gaussian blur backdrop clipped to
 /// an arbitrary-radius `CompositionRoundedRectangleGeometry` (`SetClip`).
 pub struct RoundedBlurBackdrop {
-    _target: DesktopWindowTarget,
+    target: DesktopWindowTarget,
     visual: SpriteVisual,
     geom: CompositionRoundedRectangleGeometry,
+    clip: CompositionGeometricClip,
+    brush: CompositionEffectBrush,
+    host_backdrop: CompositionBackdropBrush,
     visible: bool,
     last_rect: (f32, f32, f32, f32, f32),
 }
@@ -265,13 +310,10 @@ impl RoundedBlurBackdrop {
             )?;
         }
 
-        let compositor = acquire_compositor()?;
+        let (compositor, factory) = acquire_compositor_and_factory(blur_sigma)?;
         let interop: ICompositorDesktopInterop = compositor.cast()?;
         let target = unsafe { interop.CreateDesktopWindowTarget(hwnd, false)? };
 
-        let effect_impl = GaussianBlurEffect::new(blur_sigma)?;
-        let effect: IGraphicsEffect = effect_impl.into();
-        let factory = compositor.CreateEffectFactory(&effect)?;
         let brush = factory.CreateBrush()?;
         let host_backdrop = compositor.CreateHostBackdropBrush()?;
         brush.SetSourceParameter(&HSTRING::from("backdrop"), &host_backdrop)?;
@@ -285,9 +327,12 @@ impl RoundedBlurBackdrop {
         target.SetRoot(&visual)?;
 
         Ok(Self {
-            _target: target,
+            target,
             visual,
             geom,
+            clip,
+            brush,
+            host_backdrop,
             visible: false,
             last_rect: (0.0, 0.0, 0.0, 0.0, 0.0),
         })
@@ -333,7 +378,14 @@ impl Drop for RoundedBlurBackdrop {
         let _ = self.visual.SetIsVisible(false);
         let _ = self.visual.SetClip(None);
         let _ = self.visual.SetBrush(None);
-        let _ = self._target.SetRoot(None);
+        let _ = self.target.SetRoot(None);
+        let _ = self.clip.SetGeometry(None);
+        let _ = self.brush.Close();
+        let _ = self.host_backdrop.Close();
+        let _ = self.clip.Close();
+        let _ = self.geom.Close();
+        let _ = self.visual.Close();
+        let _ = self.target.Close();
     }
 }
 

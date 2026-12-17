@@ -1,7 +1,9 @@
+use crate::toast::show_hud_toast_themed;
+use crate::window_tools::copy_text_to_clipboard;
 use glass_core::{ThemeConfig, UiLang};
 use glass_gfx::{
-    color_with_alpha, monitor_from_cursor, ActiveModalGuard, DesignTokens, FontWeight, GfxSurface,
-    TextAlign,
+    color_with_alpha, force_foreground_window, monitor_from_cursor, ActiveModalGuard, DesignTokens,
+    FontWeight, GfxSurface, TextAlign,
 };
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,29 +11,37 @@ use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ROUNDED_RECT};
+use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, SetCapture, VK_C, VK_CONTROL, VK_ESCAPE, VK_RETURN,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
-    PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetWindowPos, ShowWindow,
-    TranslateMessage, HMENU, HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOW, WM_CLOSE,
-    WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WNDCLASSEXW,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    LoadCursorW, PostQuitMessage, RegisterClassExW, SetCursor, SetWindowPos, ShowWindow,
+    TranslateMessage, HMENU, HWND_TOPMOST, IDC_CROSS, MSG, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOW,
+    WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 struct RulerState {
     surface: GfxSurface,
+    f_pill: IDWriteTextFormat,
     tokens: DesignTokens,
-    rtl: bool,
     dpi: f32,
     origin_x: i32,
     origin_y: i32,
     sw_dip: f32,
     sh_dip: f32,
     cursor_px: POINT,
+    dragging: bool,
     drag_start_px: Option<POINT>,
+    drag_end_px: Option<POINT>,
     hint_label: &'static str,
+    copied_measure: Option<String>,
     closed: bool,
+    destroyed: bool,
 }
 
 thread_local! {
@@ -41,13 +51,22 @@ thread_local! {
 static RULER_OPEN: AtomicBool = AtomicBool::new(false);
 
 impl RulerState {
+    fn active_box(&self) -> Option<(POINT, POINT)> {
+        let start = self.drag_start_px?;
+        let end = if self.dragging {
+            self.cursor_px
+        } else {
+            self.drag_end_px.unwrap_or(self.cursor_px)
+        };
+        Some((start, end))
+    }
+
     fn render(&self) {
         let ctx = &self.surface.d2d_ctx;
         let mx = (self.cursor_px.x - self.origin_x) as f32 * 96.0 / self.dpi;
         let my = (self.cursor_px.y - self.origin_y) as f32 * 96.0 / self.dpi;
 
         let tokens = &self.tokens;
-        let ts = tokens.text_scale.clamp(0.8, 1.4);
         let frame = self.surface.begin_frame_guard();
         unsafe {
             let Ok(dim_b) = self.surface.get_or_create_brush(D2D1_COLOR_F {
@@ -80,14 +99,6 @@ impl RulerState {
                 return;
             };
             let Ok(txt_b) = self.surface.get_or_create_brush(tokens.text) else {
-                return;
-            };
-            let Ok(font) = self.surface.create_font_ex(
-                12.5 * ts,
-                FontWeight::Medium,
-                TextAlign::Center,
-                self.rtl,
-            ) else {
                 return;
             };
 
@@ -123,22 +134,28 @@ impl RulerState {
                 None,
             );
 
-            let label = if let Some(start) = self.drag_start_px {
+            let label = if let Some((start, end)) = self.active_box() {
                 let sx = (start.x - self.origin_x) as f32 * 96.0 / self.dpi;
                 let sy = (start.y - self.origin_y) as f32 * 96.0 / self.dpi;
+                let ex = (end.x - self.origin_x) as f32 * 96.0 / self.dpi;
+                let ey = (end.y - self.origin_y) as f32 * 96.0 / self.dpi;
                 let rect = D2D_RECT_F {
-                    left: sx.min(mx),
-                    top: sy.min(my),
-                    right: sx.max(mx),
-                    bottom: sy.max(my),
+                    left: sx.min(ex),
+                    top: sy.min(ey),
+                    right: sx.max(ex),
+                    bottom: sy.max(ey),
                 };
                 ctx.FillRectangle(&rect, &fill_b);
                 ctx.DrawRectangle(&rect, &accent_b, 1.4, None);
 
-                let dx_px = (self.cursor_px.x - start.x).abs();
-                let dy_px = (self.cursor_px.y - start.y).abs();
+                let dx_px = (end.x - start.x).abs();
+                let dy_px = (end.y - start.y).abs();
                 let diag = ((dx_px * dx_px + dy_px * dy_px) as f32).sqrt().round() as i32;
-                format!("{dx_px} × {dy_px} px  (d = {diag} px)")
+                if self.dragging {
+                    format!("{dx_px} × {dy_px} px  (d = {diag} px)")
+                } else {
+                    format!("{dx_px} × {dy_px} px  (d = {diag} px)  •  Enter / Ctrl+C")
+                }
             } else {
                 format!(
                     "X: {}  Y: {} px  •  {}",
@@ -146,7 +163,8 @@ impl RulerState {
                 )
             };
 
-            let pw = (label.chars().count() as f32 * 7.2 + 24.0).clamp(150.0, 420.0);
+            let measured_w = self.surface.measure_text_width(&label, &self.f_pill);
+            let pw = (measured_w + 28.0).clamp(150.0, 480.0);
             let ph = 30.0;
             let px = (mx + 14.0).min(self.sw_dip - pw - 10.0).max(10.0);
             let py = (my + 14.0).min(self.sh_dip - ph - 10.0).max(10.0);
@@ -167,14 +185,14 @@ impl RulerState {
             let lw: Vec<u16> = label.encode_utf16().collect();
             ctx.DrawText(
                 &lw,
-                &font,
+                &self.f_pill,
                 &prect,
                 &txt_b,
                 D2D1_DRAW_TEXT_OPTIONS_NONE,
                 windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
             );
         }
-        let _ = frame.finish(&self.surface);
+        let _ = frame.finish_immediate(&self.surface);
     }
 }
 
@@ -192,14 +210,23 @@ unsafe extern "system" fn ruler_wnd_proc(
 
 unsafe fn ruler_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        WM_SETCURSOR => {
+            if let Ok(cur) = LoadCursorW(None, IDC_CROSS) {
+                let _ = SetCursor(cur);
+            }
+            LRESULT(1)
+        }
         WM_LBUTTONDOWN => {
+            SetCapture(hwnd);
             RULER.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         let mut pt = POINT::default();
                         let _ = GetCursorPos(&mut pt);
                         st.cursor_px = pt;
+                        st.dragging = true;
                         st.drag_start_px = Some(pt);
+                        st.drag_end_px = Some(pt);
                         st.render();
                     }
                 }
@@ -214,6 +241,9 @@ unsafe fn ruler_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                         let _ = GetCursorPos(&mut pt);
                         if pt.x != st.cursor_px.x || pt.y != st.cursor_px.y {
                             st.cursor_px = pt;
+                            if st.dragging {
+                                st.drag_end_px = Some(pt);
+                            }
                             st.render();
                         }
                     }
@@ -222,12 +252,38 @@ unsafe fn ruler_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             LRESULT(0)
         }
         WM_LBUTTONUP => {
+            let _ = ReleaseCapture();
             RULER.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
-                        if st.drag_start_px.take().is_some() {
+                        if st.dragging {
+                            let mut pt = POINT::default();
+                            let _ = GetCursorPos(&mut pt);
+                            st.cursor_px = pt;
+                            st.dragging = false;
+                            // Keep measured box visible if user dragged at least 2 px; otherwise clear.
+                            let keep = st
+                                .drag_start_px
+                                .map(|s| (pt.x - s.x).abs() >= 2 || (pt.y - s.y).abs() >= 2)
+                                .unwrap_or(false);
+                            if keep {
+                                st.drag_end_px = Some(pt);
+                            } else {
+                                st.drag_start_px = None;
+                                st.drag_end_px = None;
+                            }
                             st.render();
                         }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            RULER.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        st.dragging = false;
                     }
                 }
             });
@@ -244,7 +300,9 @@ unsafe fn ruler_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             LRESULT(0)
         }
         WM_KEYDOWN => {
-            if wparam.0 as u16 == VK_ESCAPE.0 {
+            let vk = wparam.0 as u16;
+            let ctrl_down = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+            if vk == VK_ESCAPE.0 {
                 RULER.with(|c| {
                     if let Ok(mut guard) = c.try_borrow_mut() {
                         if let Some(st) = guard.as_mut() {
@@ -252,14 +310,40 @@ unsafe fn ruler_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                         }
                     }
                 });
+            } else if vk == VK_RETURN.0 || (ctrl_down && vk == VK_C.0) {
+                RULER.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            let text = if let Some((s, e)) = st.active_box() {
+                                format!("{} × {} px", (e.x - s.x).abs(), (e.y - s.y).abs())
+                            } else {
+                                format!("{}, {} px", st.cursor_px.x, st.cursor_px.y)
+                            };
+                            copy_text_to_clipboard(&text);
+                            st.copied_measure = Some(text);
+                            st.closed = true;
+                        }
+                    }
+                });
             }
             LRESULT(0)
         }
-        WM_CLOSE | WM_DESTROY => {
+        WM_CLOSE => {
             RULER.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         st.closed = true;
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            RULER.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        st.closed = true;
+                        st.destroyed = true;
                     }
                 }
             });
@@ -298,6 +382,7 @@ pub fn show_screen_ruler_themed(theme: &ThemeConfig, lang: UiLang) {
                     cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                     lpfnWndProc: Some(ruler_wnd_proc),
                     hInstance: hinstance.into(),
+                    hCursor: LoadCursorW(None, IDC_CROSS).unwrap_or_default(),
                     lpszClassName: w!("GlassShellScreenRuler"),
                     ..Default::default()
                 };
@@ -344,28 +429,45 @@ pub fn show_screen_ruler_themed(theme: &ThemeConfig, lang: UiLang) {
             return;
         };
 
+        let ts = tokens.text_scale.clamp(0.8, 1.4);
+        let Ok(f_pill) = surface.create_font_ex(
+            12.5 * ts,
+            FontWeight::Medium,
+            TextAlign::Center,
+            lang.is_rtl(),
+        ) else {
+            drop(surface);
+            let _ = DestroyWindow(hwnd);
+            glass_gfx::trim_gpu_memory();
+            return;
+        };
+
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         let st = RulerState {
             surface,
+            f_pill,
             tokens,
-            rtl: lang.is_rtl(),
             dpi,
             origin_x: ox,
             origin_y: oy,
             sw_dip: sw as f32 * 96.0 / dpi,
             sh_dip: sh as f32 * 96.0 / dpi,
             cursor_px: pt,
+            dragging: false,
             drag_start_px: None,
+            drag_end_px: None,
             hint_label: lang.t("pt.ruler_hint"),
+            copied_measure: None,
             closed: false,
+            destroyed: false,
         };
         st.render();
         RULER.with(|c| *c.borrow_mut() = Some(st));
         let _modal_guard = ActiveModalGuard::register(hwnd);
 
         let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(hwnd);
+        force_foreground_window(hwnd);
 
         let mut msg = MSG::default();
         loop {
@@ -390,12 +492,21 @@ pub fn show_screen_ruler_themed(theme: &ThemeConfig, lang: UiLang) {
             DispatchMessageW(&msg);
         }
 
-        RULER.with(|c| {
-            if let Ok(mut g) = c.try_borrow_mut() {
-                *g = None;
-            }
+        let (copied, already_destroyed) = RULER.with(|c| {
+            c.try_borrow_mut()
+                .ok()
+                .and_then(|mut g| g.take())
+                .map(|s| (s.copied_measure, s.destroyed))
+                .unwrap_or((None, false))
         });
-        let _ = DestroyWindow(hwnd);
+        if !already_destroyed {
+            let _ = DestroyWindow(hwnd);
+        }
         glass_gfx::trim_gpu_memory();
+
+        if let Some(text) = copied {
+            let prefix = lang.t("pt.color_copied");
+            show_hud_toast_themed(&format!("{prefix} {text}"), theme);
+        }
     }
 }

@@ -969,11 +969,7 @@ pub fn show_about_window_themed(theme: &ThemeConfig, lang: UiLang) {
         };
         ABOUT_REG.with(|reg| {
             if !*reg.borrow() {
-                let app_icon = LoadIconW(
-                    hinstance,
-                    windows::core::PCWSTR(std::ptr::dangling::<u16>()),
-                )
-                .unwrap_or_default();
+                let app_icon = LoadIconW(hinstance, glass_gfx::APP_ICON_RES_ID).unwrap_or_default();
                 let wc = WNDCLASSEXW {
                     cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                     lpfnWndProc: Some(about_wnd_proc),

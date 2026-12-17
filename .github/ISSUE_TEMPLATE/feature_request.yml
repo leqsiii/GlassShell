@@ -16,6 +16,7 @@ body:
         - TopBar & System Tray
         - Bottom Dock & Window Previews
         - Control Center & Flyouts
+        - Desktop Widgets
         - Settings Center
         - Spotlight / Launchpad
         - PowerTools

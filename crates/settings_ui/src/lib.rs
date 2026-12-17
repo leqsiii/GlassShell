@@ -44,7 +44,8 @@ use glass_gfx::{
     draw_vec_mirror, draw_vec_mixer_sliders, draw_vec_refresh, draw_vec_sun, draw_vec_theme,
     force_foreground_window, measure_apply_bar_rects, monitor_from_cursor,
     wait_for_vblank_or_fallback, ActiveModalGuard, ApplyBarLabels, ApplyBarState, ButtonVariant,
-    ControlState, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, TextAlign,
+    ControlState, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, MotionTokens,
+    TextAlign,
 };
 use glass_win_shell::{
     check_for_updates_sync, detect_hardware_capabilities, detect_os_lang,
@@ -62,6 +63,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 use windows::core::w;
+use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
@@ -457,6 +459,7 @@ impl SettingsState {
         self.config.topbar.show_search_button = on(TopBarModuleId::Search);
         self.config.topbar.show_control_center = on(TopBarModuleId::ControlCenter);
         self.config.topbar.clock_centered = self.topbar_modules.is_clock_centered();
+        self.config.topbar.weather.enabled = on(TopBarModuleId::Weather);
         self.config.media.show_in_topbar = on(TopBarModuleId::MediaPlayer);
         self.on_draft_mutated();
     }
@@ -522,7 +525,7 @@ impl SettingsState {
         let jump_scroll = self.render_pass();
         if let Some(target_abs_y) = jump_scroll {
             self.pending_scroll_to_setting = None;
-            self.scroll_y = (target_abs_y - 18.0).clamp(0.0, self.max_scroll);
+            self.snap_scroll((target_abs_y - 18.0).clamp(0.0, self.max_scroll));
             let _ = self.render_pass();
         } else if self.pending_scroll_to_setting.is_some() {
             self.pending_scroll_to_setting = None;
@@ -551,21 +554,51 @@ impl SettingsState {
         let sep_x = if rtl { side_x0 } else { side_x1 };
 
         let frame = self.surface.begin_frame_guard();
+        let full_bounds = D2D_RECT_F {
+            left: 0.0,
+            top: 0.0,
+            right: self.w,
+            bottom: self.h,
+        };
+        let open_t = self.open_spring.value.clamp(0.0, 1.0);
+        let _open_layer = self.surface.push_opacity_layer(open_t, full_bounds);
         let jump_target_y = unsafe {
             let ctx = &self.surface.d2d_ctx;
+            let mut root_prev_xform = Matrix3x2::identity();
+            let has_open_offset = open_t < 0.999;
+            if has_open_offset {
+                ctx.GetTransform(&mut root_prev_xform);
+                let dy = 8.0 * (1.0 - open_t);
+                ctx.SetTransform(&(Matrix3x2::translation(0.0, dy) * root_prev_xform));
+            }
             let Ok(bg_b) = self.surface.get_or_create_brush(tokens.bg_primary) else {
+                if has_open_offset {
+                    ctx.SetTransform(&root_prev_xform);
+                }
                 return None;
             };
             let Ok(side_b) = self.surface.get_or_create_brush(tokens.sidebar_backdrop) else {
+                if has_open_offset {
+                    ctx.SetTransform(&root_prev_xform);
+                }
                 return None;
             };
             let Ok(border_b) = self.surface.get_or_create_brush(tokens.border) else {
+                if has_open_offset {
+                    ctx.SetTransform(&root_prev_xform);
+                }
                 return None;
             };
             let Ok(div_b) = self.surface.get_or_create_brush(tokens.divider) else {
+                if has_open_offset {
+                    ctx.SetTransform(&root_prev_xform);
+                }
                 return None;
             };
             let Ok(hover_b) = self.surface.get_or_create_brush(tokens.surface_hover) else {
+                if has_open_offset {
+                    ctx.SetTransform(&root_prev_xform);
+                }
                 return None;
             };
 
@@ -945,7 +978,30 @@ impl SettingsState {
                                         && hy <= r.bottom.min(side_list_bottom)
                                 })
                                 .unwrap_or(false);
-                        if hov {
+                        let pressed_row = !active
+                            && self
+                                .pressed_pos
+                                .map(|(px, py)| {
+                                    px >= r.left
+                                        && px <= r.right
+                                        && py >= r.top.max(side_list_top)
+                                        && py <= r.bottom.min(side_list_bottom)
+                                })
+                                .unwrap_or(false);
+                        if pressed_row {
+                            let rr = D2D1_ROUNDED_RECT {
+                                rect: r,
+                                radiusX: tokens.radii.control,
+                                radiusY: tokens.radii.control,
+                            };
+                            let press_c = color_with_alpha(
+                                tokens.surface_hover,
+                                (tokens.surface_hover.a * 1.65).min(0.45),
+                            );
+                            if let Ok(pb) = self.surface.get_or_create_brush(press_c) {
+                                ctx.FillRoundedRectangle(&rr, &pb);
+                            }
+                        } else if hov {
                             let rr = D2D1_ROUNDED_RECT {
                                 rect: r,
                                 radiusX: tokens.radii.control,
@@ -1021,16 +1077,11 @@ impl SettingsState {
             self.sidebar_max_scroll = (side_total_h - side_vis_h).max(0.0);
             self.sidebar_scroll_y = self.sidebar_scroll_y.clamp(0.0, self.sidebar_max_scroll);
 
-            // Right content header: page title + short description
+            // Right content header: minimalist macOS Sequoia page title (no redundant subtitle)
             let page_title = if searching {
                 lang.t("settings.search_results")
             } else {
                 self.tab.label(lang)
-            };
-            let page_desc = if searching {
-                lang.t("set.search_hint")
-            } else {
-                self.tab.description(lang)
             };
             draw_line(
                 &self.surface,
@@ -1041,26 +1092,11 @@ impl SettingsState {
                 rtl,
                 D2D_RECT_F {
                     left: cx0,
-                    top: 14.0,
+                    top: 12.0,
                     right: cx1,
-                    bottom: 42.0,
+                    bottom: HEADER_H - 10.0,
                 },
                 tokens.text,
-            );
-            draw_line(
-                &self.surface,
-                page_desc,
-                tokens.typography.secondary,
-                FontWeight::Regular,
-                TextAlign::Leading,
-                rtl,
-                D2D_RECT_F {
-                    left: cx0,
-                    top: 42.0,
-                    right: cx1,
-                    bottom: HEADER_H - 6.0,
-                },
-                tokens.text_secondary,
             );
             ctx.DrawLine(
                 D2D_POINT_2F {
@@ -1088,6 +1124,16 @@ impl SettingsState {
             };
             ctx.PushAxisAlignedClip(&clip_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
+            let tab_t = self.tab_transition_spring.value.clamp(0.0, 1.0);
+            let mut tab_prev_xform = Matrix3x2::identity();
+            let has_tab_slide = tab_t < 0.999;
+            if has_tab_slide {
+                ctx.GetTransform(&mut tab_prev_xform);
+                let slide_y = 7.0 * self.tab_transition_dir * (1.0 - tab_t);
+                ctx.SetTransform(&(Matrix3x2::translation(0.0, slide_y) * tab_prev_xform));
+            }
+            let tab_layer = self.surface.push_opacity_layer(tab_t, clip_rect);
+
             let mut controls = Vec::new();
             let mut sliders = Vec::new();
             let mut module_row_rects = Vec::new();
@@ -1106,9 +1152,16 @@ impl SettingsState {
                 slider_offset,
                 focused_target,
             );
+            drop(tab_layer);
+            if has_tab_slide {
+                ctx.SetTransform(&tab_prev_xform);
+            }
 
             self.max_scroll = (res.content_h - res.visible_h).max(0.0);
             self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll);
+            if self.scroll_spring.target > self.max_scroll {
+                self.scroll_spring.set_target(self.max_scroll);
+            }
 
             ctx.PopAxisAlignedClip();
 
@@ -1165,8 +1218,8 @@ impl SettingsState {
 
             // Interactive vertical scrollbar thumb
             if self.max_scroll > 1.0 {
-                let bar_h =
-                    (res.visible_h * (res.visible_h / res.content_h)).clamp(28.0, res.visible_h);
+                let bar_h = (res.visible_h * (res.visible_h / res.content_h))
+                    .clamp(28.0_f32.min(res.visible_h.max(1.0)), res.visible_h.max(1.0));
                 let frac = self.scroll_y / self.max_scroll;
                 let bar_top = CONTENT_TOP + (res.visible_h - bar_h) * frac;
                 let bar_r = if rtl {
@@ -1274,6 +1327,11 @@ impl SettingsState {
                     .map(|(hx, hy)| hx >= r.left && hx <= r.right && hy >= r.top && hy <= r.bottom)
                     .unwrap_or(false)
             };
+            let pt_pressed = |r: D2D_RECT_F| {
+                self.pressed_pos
+                    .map(|(px, py)| px >= r.left && px <= r.right && py >= r.top && py <= r.bottom)
+                    .unwrap_or(false)
+            };
 
             let discard_ctrl_idx = self.controls.len();
             let apply_ctrl_idx = discard_ctrl_idx + 1;
@@ -1288,17 +1346,17 @@ impl SettingsState {
                 },
                 ControlState {
                     hovered: can_act && pt_in(est_discard),
+                    pressed: can_act && pt_pressed(est_discard),
                     focused: can_act
                         && matches!(focused_target, Some(FocusTarget::Control(fi)) if fi == discard_ctrl_idx),
                     disabled: !can_act,
-                    ..ControlState::normal()
                 },
                 ControlState {
                     hovered: can_act && pt_in(est_apply),
+                    pressed: can_act && pt_pressed(est_apply),
                     focused: can_act
                         && matches!(focused_target, Some(FocusTarget::Control(fi)) if fi == apply_ctrl_idx),
                     disabled: !can_act,
-                    ..ControlState::normal()
                 },
                 self.footer_actions_spring.value,
                 &tokens,
@@ -1728,11 +1786,15 @@ impl SettingsState {
                 self.controls = modal_ctrls;
             }
 
+            if has_open_offset {
+                ctx.SetTransform(&root_prev_xform);
+            }
             res.scroll_target_y
         };
+        drop(_open_layer);
 
         self.rebuild_focus_targets();
-        let _ = frame.finish(&self.surface);
+        let _ = frame.finish_immediate(&self.surface);
         jump_target_y
     }
 
@@ -1765,8 +1827,9 @@ impl SettingsState {
                 self.highlighted_setting = None;
             }
             ControlAction::SelectTab(t) => {
+                let prev_tab = self.tab;
                 self.tab = t;
-                self.scroll_y = 0.0;
+                self.snap_scroll(0.0);
                 self.search_query.clear();
                 self.search_focused = false;
                 self.search_selected_idx = 0;
@@ -1775,6 +1838,7 @@ impl SettingsState {
                 self.lang_dropdown_open = false;
                 self.focus_idx = None;
                 self.reset_tab_control_springs();
+                self.start_tab_transition(prev_tab, t);
                 if t == SettingsTab::Battery {
                     self.refresh_battery_preserve_draft();
                 } else if t == SettingsTab::FootprintCleanup {
@@ -1786,8 +1850,9 @@ impl SettingsState {
                 }
             }
             ControlAction::JumpToSetting(t, setting_id) => {
+                let prev_tab = self.tab;
                 self.tab = t;
-                self.scroll_y = 0.0;
+                self.snap_scroll(0.0);
                 self.search_query.clear();
                 self.search_focused = false;
                 self.search_selected_idx = 0;
@@ -1797,6 +1862,7 @@ impl SettingsState {
                 self.lang_dropdown_open = false;
                 self.focus_idx = None;
                 self.reset_tab_control_springs();
+                self.start_tab_transition(prev_tab, t);
                 if t == SettingsTab::Battery {
                     self.refresh_battery_preserve_draft();
                 } else if t == SettingsTab::FootprintCleanup {
@@ -1881,6 +1947,25 @@ impl SettingsState {
                 self.config.general.confirm_destructive_actions =
                     !self.config.general.confirm_destructive_actions;
                 self.on_draft_mutated();
+            }
+            ControlAction::ToggleWidgetsEnabled => {
+                self.config.widgets.enabled = !self.config.widgets.enabled;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleWidgetsLocked => {
+                self.config.widgets.locked = !self.config.widgets.locked;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleWidgetsHideFullscreen => {
+                self.config.widgets.hide_in_fullscreen = !self.config.widgets.hide_in_fullscreen;
+                self.on_draft_mutated();
+            }
+            ControlAction::OpenWidgetGallery => {
+                let _ = self.config.save();
+                let (cfg, diff) = self.sync_committed_from_current();
+                live_notify = Some((cfg, diff));
+                self.open_widget_gallery_requested = true;
+                self.closed = true;
             }
             ControlAction::OpenDataDir => {
                 open_folder_in_explorer(&paths::current_paths().data_dir);
@@ -2013,6 +2098,8 @@ impl SettingsState {
             }
             ControlAction::ToggleWeatherWidget => {
                 self.config.topbar.weather.enabled = !self.config.topbar.weather.enabled;
+                self.topbar_modules
+                    .sync_weather_enabled(self.config.topbar.weather.enabled);
                 self.on_draft_mutated();
             }
             ControlAction::ToggleWeatherFahrenheit => {
@@ -2145,8 +2232,8 @@ impl SettingsState {
                 self.on_draft_mutated();
             }
             // Battery
-            ControlAction::ToggleBatPercentage => {
-                self.config.battery.show_percentage = !self.config.battery.show_percentage;
+            ControlAction::SetBatDisplayMode(mode) => {
+                self.config.battery.set_display_mode(mode);
                 self.on_draft_mutated();
             }
             ControlAction::ToggleBatColorize => {
@@ -2693,6 +2780,7 @@ fn handle_settings_lbuttonup_safe(x: i32, y: i32) {
     SET_ST.with(|c| {
         if let Ok(mut guard) = c.try_borrow_mut() {
             if let Some(st) = guard.as_mut() {
+                let had_pressed = st.pressed_pos.take().is_some();
                 if st.dragging_scrollbar.take().is_some() {
                     st.render();
                     return;
@@ -2757,6 +2845,8 @@ fn handle_settings_lbuttonup_safe(x: i32, y: i32) {
                 let owner = st.hwnd;
                 if let Some(def) = st.handle_click(xd, yd) {
                     deferred = Some((def, owner));
+                } else if had_pressed {
+                    st.render();
                 }
             }
         }
@@ -2875,6 +2965,20 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             let on_close = if rtl { xd >= st.w - 38.0 } else { xd <= 38.0 };
                             if !on_close {
                                 drag_window = true;
+                            } else {
+                                st.pressed_pos = Some((xd, yd));
+                                st.render();
+                            }
+                        } else {
+                            let hit_ctrl = st.controls.iter().any(|c| {
+                                xd >= c.rect.left
+                                    && xd <= c.rect.right
+                                    && yd >= c.rect.top
+                                    && yd <= c.rect.bottom
+                            });
+                            if hit_ctrl {
+                                st.pressed_pos = Some((xd, yd));
+                                st.render();
                             }
                         }
                     }
@@ -2921,7 +3025,7 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             let next_scroll = (start_scroll + dy * (st.max_scroll / track_span))
                                 .clamp(0.0, st.max_scroll);
                             if (next_scroll - st.scroll_y).abs() > 0.05 {
-                                st.scroll_y = next_scroll;
+                                st.snap_scroll(next_scroll);
                                 st.render();
                             }
                         } else if let Some((kind, left, right)) = st.dragging_slider {
@@ -2977,7 +3081,8 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     if let Some(st) = guard.as_mut() {
                         st.tracking_mouse = false;
                         st.hover_pos = None;
-                        if st.hovered_target != HoverTarget::None {
+                        let had_pressed = st.pressed_pos.take().is_some();
+                        if st.hovered_target != HoverTarget::None || had_pressed {
                             st.hovered_target = HoverTarget::None;
                             st.render();
                         }
@@ -2998,11 +3103,13 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         st.dragging_scrollbar = None;
+                        let had_pressed = st.pressed_pos.take().is_some();
                         if let Some((kind, _, _)) = st.dragging_slider.take() {
                             commit_slider_side_effects(st, kind);
                         }
                         if st.dragging_preview_module.take().is_some()
                             || st.dragging_module.take().is_some()
+                            || had_pressed
                         {
                             st.render();
                         }
@@ -3028,12 +3135,20 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             })
                             .unwrap_or(false);
                         if in_sidebar && st.sidebar_max_scroll > 0.0 {
-                            st.sidebar_scroll_y = (st.sidebar_scroll_y - delta as f32 * 0.4)
-                                .clamp(0.0, st.sidebar_max_scroll);
+                            let base = if st.sidebar_scroll_spring.is_settled() {
+                                st.sidebar_scroll_y
+                            } else {
+                                st.sidebar_scroll_spring.target
+                            };
+                            st.set_sidebar_scroll_target(base - delta as f32 * 0.45);
                             st.render();
                         } else if st.max_scroll > 0.0 {
-                            st.scroll_y =
-                                (st.scroll_y - delta as f32 * 0.45).clamp(0.0, st.max_scroll);
+                            let base = if st.scroll_spring.is_settled() {
+                                st.scroll_y
+                            } else {
+                                st.scroll_spring.target
+                            };
+                            st.set_scroll_target(base - delta as f32 * 0.55);
                             st.render();
                         }
                     }
@@ -3269,12 +3384,18 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     if vk == VK_PRIOR.0 || vk == VK_NEXT.0 || vk == VK_HOME.0 || vk == VK_END.0 {
                         if st.max_scroll > 0.0 {
                             let page = (st.h - CONTENT_BOTTOM_PAD - CONTENT_TOP - 40.0).max(80.0);
-                            st.scroll_y = match vk {
-                                x if x == VK_PRIOR.0 => (st.scroll_y - page).max(0.0),
-                                x if x == VK_NEXT.0 => (st.scroll_y + page).min(st.max_scroll),
+                            let base = if st.scroll_spring.is_settled() {
+                                st.scroll_y
+                            } else {
+                                st.scroll_spring.target
+                            };
+                            let target = match vk {
+                                x if x == VK_PRIOR.0 => (base - page).max(0.0),
+                                x if x == VK_NEXT.0 => (base + page).min(st.max_scroll),
                                 x if x == VK_HOME.0 => 0.0,
                                 _ => st.max_scroll,
                             };
+                            st.set_scroll_target(target);
                             st.render();
                         }
                         return;
@@ -3533,7 +3654,7 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                 );
                             }
                             let _ = st.surface.resize(w_px as u32, h_px as u32, new_dpi);
-                            st.font_cache.borrow_mut().1.clear();
+                            st.font_cache.get_mut().1.clear();
                             st.render();
                         }
                     }
@@ -3642,7 +3763,7 @@ where
             if !*reg.borrow() {
                 let app_icon = windows::Win32::UI::WindowsAndMessaging::LoadIconW(
                     hinstance,
-                    windows::core::PCWSTR(std::ptr::dangling::<u16>()),
+                    glass_gfx::APP_ICON_RES_ID,
                 )
                 .unwrap_or_default();
                 let wc = WNDCLASSEXW {
@@ -3728,12 +3849,30 @@ where
         let local_backups = list_local_backups(&initial);
         let update_history = load_update_history();
         let battery = get_battery_details();
-        let topbar_modules = TopBarModulesConfig::load_or_create();
+        let mut initial = initial;
+        let mut topbar_modules = TopBarModulesConfig::load_or_create();
+        initial.topbar.clock_centered = topbar_modules.is_clock_centered();
+        if initial.topbar.weather.enabled != topbar_modules.is_weather_enabled() {
+            if topbar_modules.is_weather_enabled() {
+                initial.topbar.weather.enabled = true;
+            } else {
+                topbar_modules.sync_weather_enabled(true);
+            }
+        }
         let committed_snapshot = SettingsSnapshot {
             config: initial.clone(),
             topbar_modules: topbar_modules.clone(),
             system: SystemDraft::from_state(autostart_enabled, &battery),
         };
+
+        let hardware = detect_hardware_capabilities();
+        let initial_motion =
+            MotionTokens::from_config(&initial.animations, hardware.os_reduced_motion);
+        let mut open_spring = Spring::new(
+            if initial_motion.enabled { 0.0 } else { 1.0 },
+            initial_motion.open_spring,
+        );
+        open_spring.set_target(1.0);
 
         let mut st = SettingsState {
             hwnd,
@@ -3742,6 +3881,11 @@ where
             font_cache: RefCell::new((0, HashMap::new())),
             sidebar_pill_y: Spring::new(0.0, SpringConfig::MACOS_SLIDE),
             sidebar_pill_initialized: false,
+            open_spring,
+            tab_transition_spring: Spring::new(1.0, SpringConfig::NORMALIZED_SNAPPY),
+            tab_transition_dir: 1.0,
+            scroll_spring: Spring::new(0.0, SpringConfig::MACOS_SLIDE),
+            sidebar_scroll_spring: Spring::new(0.0, SpringConfig::MACOS_SLIDE),
             footer_actions_spring: Spring::new(0.0, SpringConfig::NORMALIZED_SNAPPY),
             seg_springs: RefCell::new(HashMap::new()),
             toggle_springs: RefCell::new(HashMap::new()),
@@ -3751,7 +3895,7 @@ where
             battery,
             draft_mgr: SettingsDraftManager::new(committed_snapshot),
             battery_report_busy: false,
-            hardware: detect_hardware_capabilities(),
+            hardware,
             manifest,
             local_backups,
             update_history,
@@ -3775,6 +3919,7 @@ where
             scrollbar_rect: None,
             dragging_scrollbar: None,
             hover_pos: None,
+            pressed_pos: None,
             hovered_target: HoverTarget::None,
             tracking_mouse: false,
             controls: Vec::new(),
@@ -3796,6 +3941,7 @@ where
             dragging_preview_module: None,
             status_msg: String::new(),
             enter_topbar_edit_requested: false,
+            open_widget_gallery_requested: false,
             uninstall_requested: false,
             staged_install: None,
             closed: false,
@@ -3880,6 +4026,8 @@ where
                     SettingsOutcome::CleanUninstall { delete_exe: false }
                 } else if st.enter_topbar_edit_requested {
                     SettingsOutcome::EnterTopBarEditMode(st.draft_mgr.committed.config)
+                } else if st.open_widget_gallery_requested {
+                    SettingsOutcome::OpenWidgetGallery(st.draft_mgr.committed.config)
                 } else {
                     SettingsOutcome::Closed(st.draft_mgr.committed.config)
                 }
@@ -4090,6 +4238,11 @@ mod tests {
             font_cache: RefCell::new((0, HashMap::new())),
             sidebar_pill_y: Spring::new(0.0, SpringConfig::MACOS_SLIDE),
             sidebar_pill_initialized: false,
+            open_spring: Spring::new(1.0, SpringConfig::NORMALIZED_SNAPPY),
+            tab_transition_spring: Spring::new(1.0, SpringConfig::NORMALIZED_SNAPPY),
+            tab_transition_dir: 1.0,
+            scroll_spring: Spring::new(0.0, SpringConfig::MACOS_SLIDE),
+            sidebar_scroll_spring: Spring::new(0.0, SpringConfig::MACOS_SLIDE),
             footer_actions_spring: Spring::new(0.0, SpringConfig::NORMALIZED_SNAPPY),
             seg_springs: RefCell::new(HashMap::new()),
             toggle_springs: RefCell::new(HashMap::new()),
@@ -4167,6 +4320,7 @@ mod tests {
             scrollbar_rect: None,
             dragging_scrollbar: None,
             hover_pos: None,
+            pressed_pos: None,
             hovered_target: HoverTarget::None,
             tracking_mouse: false,
             controls: Vec::new(),
@@ -4188,6 +4342,7 @@ mod tests {
             dragging_preview_module: None,
             status_msg: String::new(),
             enter_topbar_edit_requested: false,
+            open_widget_gallery_requested: false,
             uninstall_requested: false,
             staged_install: None,
             closed: false,
@@ -4254,21 +4409,27 @@ mod tests {
             }
         }
 
-        // Verify sidebar, segmented, toggle, and footer springs converge to idle (0% CPU)
+        // Verify entrance, tab transition, scroll, sidebar, segmented, toggle, and footer springs converge to idle (0% CPU)
         st.config.animations.enabled = true;
         st.config.animations.reduced_motion = false;
+        st.open_spring.snap(0.0);
+        st.open_spring.set_target(1.0);
         st.tab = SettingsTab::General;
         st.render();
-        st.tab = SettingsTab::Appearance;
+        st.start_tab_transition(SettingsTab::General, SettingsTab::TopBar);
+        st.tab = SettingsTab::TopBar;
         st.render();
-        let _ = st.sync_seg_spring("app.theme_mode", 0);
-        let _ = st.sync_seg_spring("app.theme_mode", 2);
-        let _ = st.sync_toggle_spring("app.blur", false);
-        let _ = st.sync_toggle_spring("app.blur", true);
+        let scroll_goal = st.max_scroll.min(120.0);
+        assert!(scroll_goal > 20.0, "TopBar tab should be scrollable");
+        st.set_scroll_target(scroll_goal);
+        let _ = st.sync_seg_spring("tb.monitor_target", 0);
+        let _ = st.sync_seg_spring("tb.monitor_target", 1);
+        let _ = st.sync_toggle_spring("tb.clock_24h", false);
+        let _ = st.sync_toggle_spring("tb.clock_24h", true);
         st.draft_mgr.apply_state = ApplyBarState::Dirty { count: 1 };
         st.render();
         assert!(st.has_active_animations());
-        for _ in 0..180 {
+        for _ in 0..240 {
             if !st.step_animations(1.0 / 60.0) {
                 break;
             }
@@ -4277,13 +4438,20 @@ mod tests {
             !st.has_active_animations(),
             "settings springs must settle cleanly to preserve 0% idle CPU"
         );
+        assert!((st.open_spring.value - 1.0).abs() < 0.02);
+        assert!((st.tab_transition_spring.value - 1.0).abs() < 0.02);
+        assert!((st.scroll_y - scroll_goal).abs() < 1.0);
         assert!(st.surface.brush_cache_len() <= 64);
 
         // Verify Reduced Motion snaps immediately in 0 frames
         st.config.animations.reduced_motion = true;
+        st.start_tab_transition(SettingsTab::Appearance, SettingsTab::UpdatesAbout);
+        st.set_scroll_target(0.0);
         st.tab = SettingsTab::UpdatesAbout;
         st.render();
         assert!(!st.has_active_animations());
+        assert!((st.tab_transition_spring.value - 1.0).abs() < 0.001);
+        assert!(st.scroll_y.abs() < 0.001);
 
         drop(st);
         glass_gfx::shutdown_shared_gfx();

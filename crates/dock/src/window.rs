@@ -11,12 +11,13 @@ use glass_gfx::{
 };
 use glass_win_shell::{
     activate_or_toggle_window, capture_window_snapshot, check_desktop_and_dock_overlap,
-    close_window, enforce_taskbar_hidden, enumerate_app_windows, enumerate_monitors,
-    get_battery_status_full, handle_end_session_window_msg, hide_window_to_tray,
-    is_any_window_maximized_or_overlapping_dock, is_foreground_fullscreen, is_on_desktop,
-    launch_app, open_paths_with_app, open_recycle_bin, open_start_menu, resolve_dropped_path,
-    restore_and_focus_window, restore_taskbar, MonitorDescriptor, TaskbarGuard, WinXAction,
-    WindowInfo,
+    close_all_windows, close_window, enforce_taskbar_hidden, enumerate_app_windows,
+    enumerate_monitors, get_battery_status_full, handle_end_session_window_msg,
+    hide_window_to_tray, is_any_window_maximized_or_overlapping_dock, is_foreground_fullscreen,
+    is_on_desktop, is_protected_system_process, launch_app, launch_app_as_admin,
+    open_file_location, open_paths_with_app, open_recycle_bin, open_start_menu,
+    resolve_dropped_path, restore_and_focus_window, restore_taskbar, terminate_app_process,
+    MonitorDescriptor, TaskbarGuard, WinXAction, WindowInfo,
 };
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -36,17 +37,17 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos,
-    GetWindow, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, RegisterWindowMessageW, SetCursor, SetLayeredWindowAttributes, SetTimer,
-    SetWindowPos, ShowWindow, CW_USEDEFAULT, GW_HWNDNEXT, HMENU, HTCLIENT, HWND_TOPMOST, IDC_ARROW,
-    IDI_APPLICATION, LWA_ALPHA, MSGFLT_ALLOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WINDOWPOS, WM_APP, WM_CANCELMODE,
-    WM_CAPTURECHANGED, WM_COPYDATA, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES,
-    WM_ENDSESSION, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE,
-    WM_PAINT, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE,
-    WM_TIMER, WM_USER, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    GetWindow, IsWindow, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, PostMessageW,
+    PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetCursor,
+    SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow, CW_USEDEFAULT, GW_HWNDNEXT,
+    HMENU, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDI_APPLICATION, LWA_ALPHA, MSGFLT_ALLOW,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
+    SW_SHOWNOACTIVATE, WINDOWPOS, WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_COPYDATA,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_ENDSESSION, WM_ERASEBKGND,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_POWERBROADCAST,
+    WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER, WM_USER,
+    WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 pub const WM_APP_WINDOWS_CHANGED: u32 = WM_APP + 1;
@@ -132,12 +133,53 @@ const CMD_REMOVE_SEARCH: usize = 1011;
 const CMD_HIDE_TO_TRAY: usize = 1012;
 const CMD_ADD_SEPARATOR: usize = 1013;
 const CMD_REMOVE_SEPARATOR: usize = 1014;
+const CMD_OPEN_LOCATION: usize = 1015;
+const CMD_RUN_AS_ADMIN: usize = 1016;
+const CMD_CLOSE_ALL_WINS: usize = 1017;
+const CMD_FORCE_QUIT: usize = 1018;
+const CMD_OPEN_DOCK_SETTINGS: usize = 1019;
+const CMD_TOGGLE_MAGNIFICATION: usize = 1020;
+const CMD_OPEN_WIDGETS: usize = 1021;
+const CMD_SHOW_DESKTOP: usize = 1022;
+
+fn dock_item_executable_path(item: &crate::model::DockItem) -> Option<String> {
+    let candidate = match &item.kind {
+        DockItemKind::Pinned { path, .. } if !path.is_empty() => Some(path.clone()),
+        DockItemKind::RunningApp { exe_path } if !exe_path.is_empty() => Some(exe_path.clone()),
+        DockItemKind::MinimizedWindow { exe_path, .. } if !exe_path.is_empty() => {
+            Some(exe_path.clone())
+        }
+        _ => None,
+    };
+    candidate.or_else(|| {
+        item.windows
+            .iter()
+            .find(|w| !w.exe_path.is_empty())
+            .map(|w| w.exe_path.clone())
+    })
+}
+
+fn dock_item_has_real_file_path(item: &crate::model::DockItem) -> bool {
+    dock_item_executable_path(item).is_some_and(|p| !p.is_empty() && !p.starts_with("shell:"))
+}
+
+fn dock_item_can_force_quit(item: &crate::model::DockItem) -> bool {
+    if item.primary_hwnd().is_none() {
+        return false;
+    }
+    match dock_item_executable_path(item) {
+        Some(p) if !p.starts_with("shell:") => !is_protected_system_process(&p),
+        _ => true,
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum DockAction {
     OpenLaunchpad,
     OpenSpotlight,
     OpenSettings,
+    OpenDockSettings,
+    OpenWidgetGallery,
     ExportBackup,
     ImportBackup,
     RestartApp,
@@ -240,6 +282,7 @@ struct DockHostState {
     dock_window_visible: bool,
     backdrop_shown: bool,
     backdrop_recreate_pending: bool,
+    backdrop_recreate_force: bool,
     battery_saver_active: bool,
     reveal_timer_armed: bool,
     watchdog_armed: bool,
@@ -318,8 +361,8 @@ impl DockHostState {
     }
 
     /// Dynamically adapts Dock, Backdrop, Edge Trigger, and Preview whenever monitor layout,
-    /// configured target monitor, resolution, or DPI scaling changes.
-    fn recompute_display_metrics(&mut self, force: bool) {
+    /// configured target monitor, resolution, or DPI scaling changes. Returns `true` when changed.
+    fn recompute_display_metrics(&mut self, force: bool) -> bool {
         let mon = resolve_dock_monitor(&self.model.config.dock);
         let screen_w = mon.width().max(320);
         let screen_h = mon.height().max(240);
@@ -330,7 +373,7 @@ impl DockHostState {
             || screen_h != self.screen_h_px
             || (dpi - self.dpi).abs() > 0.5;
         if !changed {
-            return;
+            return false;
         }
 
         self.monitor_rect = mon.rect;
@@ -359,6 +402,7 @@ impl DockHostState {
         }
         self.sync_overlay_bounds(self.is_expanded);
         self.refresh_windows_inner(true);
+        true
     }
 
     /// Keeps `dock_hwnd` at a FIXED full expanded height so hovering/unhovering NEVER resizes
@@ -595,10 +639,11 @@ impl DockHostState {
                 let _ = KillTimer(self.dock_hwnd, TIMER_BACKDROP_SETTLE_ID);
             }
             self.backdrop_recreate_pending = false;
+            self.backdrop_recreate_force = false;
         }
     }
 
-    fn schedule_backdrop_recreate(&mut self, delay_ms: u32) {
+    fn schedule_backdrop_zorder_settle(&mut self, delay_ms: u32) {
         if self.model.config.dock.enabled
             && !self.model.is_fullscreen_hidden
             && self.effective_blur_enabled()
@@ -608,6 +653,39 @@ impl DockHostState {
                 let _ = SetTimer(self.dock_hwnd, TIMER_BACKDROP_SETTLE_ID, delay_ms, None);
             }
         }
+    }
+
+    fn schedule_backdrop_recreate(&mut self, delay_ms: u32) {
+        if self.model.config.dock.enabled
+            && !self.model.is_fullscreen_hidden
+            && self.effective_blur_enabled()
+        {
+            self.backdrop_recreate_pending = true;
+            self.backdrop_recreate_force = true;
+            unsafe {
+                let _ = SetTimer(self.dock_hwnd, TIMER_BACKDROP_SETTLE_ID, delay_ms, None);
+            }
+        }
+    }
+
+    fn settle_backdrop_window(&mut self, force_recreate: bool) {
+        if !self.is_backdrop_active()
+            || self.overlay_w_px <= 0
+            || self.overlay_h_px <= 0
+            || self.last_pill_rect_dip.2 <= 1.0
+            || self.last_pill_rect_dip.3 <= 1.0
+        {
+            return;
+        }
+        let backdrop_valid =
+            !self.backdrop_hwnd.0.is_null() && unsafe { IsWindow(self.backdrop_hwnd).as_bool() };
+        if self.composition_blur.is_some() && !force_recreate && backdrop_valid {
+            // Avoid destroying and recreating WinRT Composition targets/brushes on ordinary
+            // window transitions or Dock clicks (which leaks/churns GPU shader & visual memory).
+            self.ensure_backdrop_below_dock();
+            return;
+        }
+        self.recreate_backdrop_window();
     }
 
     fn recreate_backdrop_window(&mut self) {
@@ -1369,7 +1447,7 @@ impl DockHostState {
             || fs_changed
             || hide_changed;
         if desktop_transition {
-            self.schedule_backdrop_recreate(380);
+            self.schedule_backdrop_zorder_settle(380);
         }
     }
 
@@ -1397,7 +1475,7 @@ impl DockHostState {
             self.on_desktop = on_desk;
             self.has_maximized_or_overlapping = max_cov;
             self.evaluate_auto_hide();
-            self.schedule_backdrop_recreate(380);
+            self.schedule_backdrop_zorder_settle(380);
         }
     }
 
@@ -1601,7 +1679,7 @@ impl DockHostState {
                 DockItemKind::RecycleBin => open_recycle_bin(),
                 DockItemKind::MinimizedWindow { hwnd, .. } => {
                     activate_or_toggle_window(*hwnd);
-                    self.schedule_backdrop_recreate(380);
+                    self.schedule_backdrop_zorder_settle(380);
                 }
                 DockItemKind::Pinned { path, args } => {
                     if let Some(hwnd) = item.primary_hwnd() {
@@ -1612,7 +1690,7 @@ impl DockHostState {
                     } else {
                         launch_app(path, args);
                     }
-                    self.schedule_backdrop_recreate(380);
+                    self.schedule_backdrop_zorder_settle(380);
                 }
                 DockItemKind::RunningApp { .. } => {
                     if let Some(hwnd) = item.primary_hwnd() {
@@ -1620,7 +1698,7 @@ impl DockHostState {
                             self.capture_minimized_thumb_if_enabled(hwnd);
                         }
                         activate_or_toggle_window(hwnd);
-                        self.schedule_backdrop_recreate(380);
+                        self.schedule_backdrop_zorder_settle(380);
                     }
                 }
                 DockItemKind::Separator | DockItemKind::UserSeparator { .. } => {}
@@ -2015,6 +2093,7 @@ impl DockHostState {
         if let Some(ref item) = hit_item {
             match &item.kind {
                 DockItemKind::Pinned { .. } => {
+                    let has_real_path = dock_item_has_real_file_path(item);
                     if item.is_running() {
                         entries.push(PopoverEntry::Item {
                             id: CMD_ACTIVATE,
@@ -2032,22 +2111,66 @@ impl DockHostState {
                             danger: false,
                         });
                         entries.push(PopoverEntry::Separator);
+                        if has_real_path {
+                            entries.push(PopoverEntry::Item {
+                                id: CMD_OPEN_LOCATION,
+                                label: lang.t("lp.open_location").into(),
+                                danger: false,
+                            });
+                            entries.push(PopoverEntry::Item {
+                                id: CMD_RUN_AS_ADMIN,
+                                label: lang.t("lp.run_admin").into(),
+                                danger: false,
+                            });
+                        }
                         entries.push(PopoverEntry::Item {
                             id: CMD_PIN_TOGGLE,
                             label: lang.t("dock.remove_from_dock").into(),
                             danger: false,
                         });
-                        entries.push(PopoverEntry::Item {
-                            id: CMD_CLOSE_WIN,
-                            label: lang.t("dock.close_window").into(),
-                            danger: true,
-                        });
+                        entries.push(PopoverEntry::Separator);
+                        if item.windows.len() > 1 {
+                            entries.push(PopoverEntry::Item {
+                                id: CMD_CLOSE_ALL_WINS,
+                                label: format!(
+                                    "{} ({})",
+                                    lang.t("dock.close_all_windows"),
+                                    item.windows.len()
+                                ),
+                                danger: false,
+                            });
+                        } else {
+                            entries.push(PopoverEntry::Item {
+                                id: CMD_CLOSE_WIN,
+                                label: lang.t("dock.close_window").into(),
+                                danger: false,
+                            });
+                        }
+                        if dock_item_can_force_quit(item) {
+                            entries.push(PopoverEntry::Item {
+                                id: CMD_FORCE_QUIT,
+                                label: lang.t("dock.force_quit").into(),
+                                danger: true,
+                            });
+                        }
                     } else {
                         entries.push(PopoverEntry::Item {
                             id: CMD_LAUNCH_NEW,
                             label: lang.t("common.open_verb").into(),
                             danger: false,
                         });
+                        if has_real_path {
+                            entries.push(PopoverEntry::Item {
+                                id: CMD_RUN_AS_ADMIN,
+                                label: lang.t("lp.run_admin").into(),
+                                danger: false,
+                            });
+                            entries.push(PopoverEntry::Item {
+                                id: CMD_OPEN_LOCATION,
+                                label: lang.t("lp.open_location").into(),
+                                danger: false,
+                            });
+                        }
                         entries.push(PopoverEntry::Separator);
                         entries.push(PopoverEntry::Item {
                             id: CMD_PIN_TOGGLE,
@@ -2058,30 +2181,71 @@ impl DockHostState {
                     return (anchor_x, anchor_y, theme, false, hit_item, entries);
                 }
                 DockItemKind::RunningApp { .. } => {
+                    let has_real_path = dock_item_has_real_file_path(item);
                     entries.push(PopoverEntry::Item {
                         id: CMD_ACTIVATE,
                         label: lang.t("dock.show_minimize").into(),
                         danger: false,
                     });
+                    if dock_item_executable_path(item).is_some() {
+                        entries.push(PopoverEntry::Item {
+                            id: CMD_LAUNCH_NEW,
+                            label: lang.t("dock.new_window").into(),
+                            danger: false,
+                        });
+                    }
                     entries.push(PopoverEntry::Item {
                         id: CMD_HIDE_TO_TRAY,
                         label: lang.t("dock.hide_to_tray").into(),
                         danger: false,
                     });
+                    entries.push(PopoverEntry::Separator);
+                    if has_real_path {
+                        entries.push(PopoverEntry::Item {
+                            id: CMD_OPEN_LOCATION,
+                            label: lang.t("lp.open_location").into(),
+                            danger: false,
+                        });
+                        entries.push(PopoverEntry::Item {
+                            id: CMD_RUN_AS_ADMIN,
+                            label: lang.t("lp.run_admin").into(),
+                            danger: false,
+                        });
+                    }
                     entries.push(PopoverEntry::Item {
                         id: CMD_PIN_TOGGLE,
                         label: lang.t("dock.keep_in_dock").into(),
                         danger: false,
                     });
                     entries.push(PopoverEntry::Separator);
-                    entries.push(PopoverEntry::Item {
-                        id: CMD_CLOSE_WIN,
-                        label: lang.t("dock.close_window").into(),
-                        danger: true,
-                    });
+                    if item.windows.len() > 1 {
+                        entries.push(PopoverEntry::Item {
+                            id: CMD_CLOSE_ALL_WINS,
+                            label: format!(
+                                "{} ({})",
+                                lang.t("dock.close_all_windows"),
+                                item.windows.len()
+                            ),
+                            danger: false,
+                        });
+                    } else {
+                        entries.push(PopoverEntry::Item {
+                            id: CMD_CLOSE_WIN,
+                            label: lang.t("dock.close_window").into(),
+                            danger: false,
+                        });
+                    }
+                    if dock_item_can_force_quit(item) {
+                        entries.push(PopoverEntry::Item {
+                            id: CMD_FORCE_QUIT,
+                            label: lang.t("dock.force_quit").into(),
+                            danger: true,
+                        });
+                    }
                     return (anchor_x, anchor_y, theme, false, hit_item, entries);
                 }
                 DockItemKind::MinimizedWindow { .. } => {
+                    let has_real_path = dock_item_has_real_file_path(item);
                     entries.push(PopoverEntry::Item {
                         id: CMD_ACTIVATE,
                         label: lang.t("dock.restore_window").into(),
@@ -2092,12 +2256,27 @@ impl DockHostState {
                         label: lang.t("dock.hide_to_tray").into(),
                         danger: false,
                     });
+                    if has_real_path {
+                        entries.push(PopoverEntry::Separator);
+                        entries.push(PopoverEntry::Item {
+                            id: CMD_OPEN_LOCATION,
+                            label: lang.t("lp.open_location").into(),
+                            danger: false,
+                        });
+                    }
                     entries.push(PopoverEntry::Separator);
                     entries.push(PopoverEntry::Item {
                         id: CMD_CLOSE_WIN,
                         label: lang.t("dock.close_window").into(),
-                        danger: true,
+                        danger: false,
                     });
+                    if dock_item_can_force_quit(item) {
+                        entries.push(PopoverEntry::Item {
+                            id: CMD_FORCE_QUIT,
+                            label: lang.t("dock.force_quit").into(),
+                            danger: true,
+                        });
+                    }
                     return (anchor_x, anchor_y, theme, false, hit_item, entries);
                 }
                 DockItemKind::Search => {
@@ -2140,12 +2319,7 @@ impl DockHostState {
             }
         }
 
-        // Empty Dock background menu: strictly essential everyday Dock actions only
-        entries.push(PopoverEntry::Item {
-            id: CMD_OPEN_SETTINGS,
-            label: lang.t("dock.settings_menu").into(),
-            danger: false,
-        });
+        // Empty Dock background menu: logical groups (Dock -> Workspace -> System)
         let auto_hide_on = self.model.config.dock.auto_hide;
         let ah_lbl = if auto_hide_on {
             format!("✓  {}", lang.t("dock_cfg.auto_hide"))
@@ -2157,9 +2331,36 @@ impl DockHostState {
             label: ah_lbl,
             danger: false,
         });
+        let mag_on = self.model.config.dock.max_icon_size > self.model.config.dock.icon_size + 1.0;
+        let mag_lbl = if mag_on {
+            format!("✓  {}", lang.t("dock_cfg.magnification"))
+        } else {
+            lang.t("dock_cfg.magnification").to_string()
+        };
+        entries.push(PopoverEntry::Item {
+            id: CMD_TOGGLE_MAGNIFICATION,
+            label: mag_lbl,
+            danger: false,
+        });
         entries.push(PopoverEntry::Item {
             id: CMD_ADD_SEPARATOR,
             label: lang.t("dock.add_sep").into(),
+            danger: false,
+        });
+        entries.push(PopoverEntry::Item {
+            id: CMD_OPEN_DOCK_SETTINGS,
+            label: lang.t("dock.dock_settings").into(),
+            danger: false,
+        });
+        entries.push(PopoverEntry::Separator);
+        entries.push(PopoverEntry::Item {
+            id: CMD_OPEN_WIDGETS,
+            label: lang.t("widgets.menu_open").into(),
+            danger: false,
+        });
+        entries.push(PopoverEntry::Item {
+            id: CMD_SHOW_DESKTOP,
+            label: lang.t("dock.show_desktop").into(),
             danger: false,
         });
         entries.push(PopoverEntry::Separator);
@@ -2171,6 +2372,11 @@ impl DockHostState {
                 lang.t("dock.hide_taskbar")
             }
             .into(),
+            danger: false,
+        });
+        entries.push(PopoverEntry::Item {
+            id: CMD_OPEN_SETTINGS,
+            label: lang.t("dock.settings_menu").into(),
             danger: false,
         });
 
@@ -2228,8 +2434,27 @@ impl DockHostState {
             }
             CMD_LAUNCH_NEW => {
                 if let Some(item) = hit_item {
-                    if let DockItemKind::Pinned { path, args } = item.kind {
-                        launch_app(&path, &args);
+                    match &item.kind {
+                        DockItemKind::Pinned { path, args } => launch_app(path, args),
+                        _ => {
+                            if let Some(exe) = dock_item_executable_path(&item) {
+                                launch_app(&exe, "");
+                            }
+                        }
+                    }
+                }
+            }
+            CMD_OPEN_LOCATION => {
+                if let Some(item) = hit_item {
+                    if let Some(path) = dock_item_executable_path(&item) {
+                        open_file_location(&path);
+                    }
+                }
+            }
+            CMD_RUN_AS_ADMIN => {
+                if let Some(item) = hit_item {
+                    if let Some(path) = dock_item_executable_path(&item) {
+                        launch_app_as_admin(&path);
                     }
                 }
             }
@@ -2256,6 +2481,21 @@ impl DockHostState {
                 if let Some(item) = hit_item {
                     if let Some(hwnd) = item.primary_hwnd() {
                         close_window(hwnd);
+                    }
+                }
+            }
+            CMD_CLOSE_ALL_WINS => {
+                if let Some(item) = hit_item {
+                    let hwnds: Vec<isize> = item.windows.iter().map(|w| w.hwnd).collect();
+                    close_all_windows(&hwnds);
+                }
+            }
+            CMD_FORCE_QUIT => {
+                if let Some(item) = hit_item {
+                    if let Some(hwnd) = item.primary_hwnd() {
+                        if terminate_app_process(hwnd) {
+                            self.refresh_windows_inner(true);
+                        }
                     }
                 }
             }
@@ -2301,6 +2541,24 @@ impl DockHostState {
                 }
             }
             CMD_OPEN_SETTINGS => (self.action_callback)(DockAction::OpenSettings),
+            CMD_OPEN_DOCK_SETTINGS => (self.action_callback)(DockAction::OpenDockSettings),
+            CMD_OPEN_WIDGETS => (self.action_callback)(DockAction::OpenWidgetGallery),
+            CMD_SHOW_DESKTOP => WinXAction::ShowDesktop.execute(),
+            CMD_TOGGLE_MAGNIFICATION => {
+                let icon_sz = self.model.config.dock.icon_size;
+                let mag_on = self.model.config.dock.max_icon_size > icon_sz + 1.0;
+                self.model.config.dock.max_icon_size = if mag_on {
+                    icon_sz
+                } else {
+                    (icon_sz * 1.48)
+                        .round()
+                        .clamp(icon_sz + 12.0, (icon_sz + 12.0).max(128.0))
+                };
+                let _ = self.model.config.save();
+                let cfg = self.model.config.clone();
+                self.render_step();
+                (self.action_callback)(DockAction::ConfigChanged(cfg));
+            }
             CMD_OPEN_SPOTLIGHT => (self.action_callback)(DockAction::OpenSpotlight),
             CMD_OPEN_LAUNCHPAD => (self.action_callback)(DockAction::OpenLaunchpad),
             CMD_TOGGLE_TASKBAR => {
@@ -2885,7 +3143,8 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                     if let Ok(mut guard) = cell.try_borrow_mut() {
                         if let Some(host) = guard.as_mut() {
                             host.backdrop_recreate_pending = false;
-                            host.recreate_backdrop_window();
+                            let force_recreate = std::mem::take(&mut host.backdrop_recreate_force);
+                            host.settle_backdrop_window(force_recreate);
                         }
                     }
                 });
@@ -3025,12 +3284,27 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             });
             LRESULT(0)
         }
-        WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+        WM_DISPLAYCHANGE => {
             HOST.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(host) = guard.as_mut() {
                         host.recompute_display_metrics(true);
                         host.schedule_backdrop_recreate(260);
+                        if host.taskbar_guard.is_hidden() {
+                            enforce_taskbar_hidden();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_SETTINGCHANGE => {
+            HOST.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(host) = guard.as_mut() {
+                        if host.recompute_display_metrics(false) {
+                            host.schedule_backdrop_recreate(260);
+                        }
                         if host.taskbar_guard.is_hidden() {
                             enforce_taskbar_hidden();
                         }
@@ -3190,7 +3464,7 @@ impl DockController {
 
             let app_icon = windows::Win32::UI::WindowsAndMessaging::LoadIconW(
                 hinstance,
-                windows::core::PCWSTR(std::ptr::dangling::<u16>()),
+                glass_gfx::APP_ICON_RES_ID,
             )
             .unwrap_or_default();
             let dock_class = WNDCLASSEXW {
@@ -3382,6 +3656,7 @@ impl DockController {
                 dock_window_visible: false,
                 backdrop_shown: false,
                 backdrop_recreate_pending: false,
+                backdrop_recreate_force: false,
                 battery_saver_active,
                 reveal_timer_armed: false,
                 watchdog_armed: false,

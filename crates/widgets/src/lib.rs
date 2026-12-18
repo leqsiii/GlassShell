@@ -1,6 +1,8 @@
 pub mod gallery;
+pub mod grid_overlay;
 pub mod manager;
 pub mod note_editor;
+pub mod pinned_thumb;
 pub mod renderer;
 pub mod settings_modal;
 pub mod state;

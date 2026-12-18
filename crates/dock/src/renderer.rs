@@ -307,17 +307,24 @@ impl DockRenderer {
         metrics: &DockLayoutMetrics,
         notify_hwnd: HWND,
         notify_msg: u32,
+        effective_blur: bool,
     ) -> Result<()> {
         self.ensure_icons_loaded(surface, model, notify_hwnd, notify_msg);
 
         let ctx = &surface.d2d_ctx;
         let theme = &model.config.theme;
-        let tokens = DesignTokens::from_theme(theme);
-        let radius = model
-            .config
-            .dock
-            .corner_radius
-            .min(metrics.pill_height * 0.48);
+        let tokens = DesignTokens::from_theme_with_system(
+            theme,
+            &model.config.animations,
+            theme.dark_mode,
+            false,
+            !effective_blur,
+        );
+        let radius = tokens.radii.for_dock(
+            theme.dock_sync_radius,
+            model.config.dock.corner_radius,
+            metrics.pill_height,
+        );
         let now = model
             .items
             .iter()
@@ -341,7 +348,7 @@ impl DockRenderer {
             };
 
             // Clean translucent pill without heavy multi-layer outer drop shadows
-            let fill_alpha = if theme.blur_enabled {
+            let fill_alpha = if effective_blur {
                 (theme.glass_opacity * 0.20).clamp(0.06, 0.30)
             } else {
                 (theme.glass_opacity * 0.68).clamp(0.16, 0.74)

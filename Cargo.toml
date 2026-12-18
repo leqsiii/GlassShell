@@ -24,6 +24,7 @@ toml = "0.8"
 windows-core = "0.58"
 windows = { version = "0.58", features = [
     "implement",
+    "ApplicationModel",
     "Devices_Radios",
     "Foundation",
     "Foundation_Collections",
@@ -39,6 +40,8 @@ windows = { version = "0.58", features = [
     "UI_Composition",
     "UI_Composition_Desktop",
     "UI_Composition_Effects",
+    "UI_Notifications",
+    "UI_Notifications_Management",
     "Win32_Devices_Bluetooth",
     "Win32_Devices_Display",
     "Win32_Foundation",

@@ -170,9 +170,11 @@ pub struct MetricsTokens {
     pub card_padding: f32,
 }
 
-/// Centralized corner radius hierarchy in DIP.
+/// Centralized concentric corner radius hierarchy in DIP (scaled by `ThemeConfig::effective_radius_scale`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RadiiTokens {
+    pub scale: f32,
+    pub xs: f32,
     pub sm: f32,
     pub md: f32,
     pub lg: f32,
@@ -180,7 +182,31 @@ pub struct RadiiTokens {
     pub card: f32,
     pub popover: f32,
     pub window: f32,
+    pub widget_sm: f32,
+    pub widget_md: f32,
+    pub widget_lg: f32,
     pub pill: f32,
+}
+
+impl RadiiTokens {
+    /// Computes the macOS concentric inner corner radius for a child inset by `inset` DIP
+    /// inside a container with `outer` radius.
+    #[inline]
+    pub fn inner(&self, outer: f32, inset: f32) -> f32 {
+        (outer - inset).clamp(2.0, outer.max(2.0))
+    }
+
+    /// Resolves the Dock pill corner radius: either synced to the ecosystem scale or using
+    /// the user's independent `dock_corner_radius` slider value.
+    #[inline]
+    pub fn for_dock(&self, sync_with_ecosystem: bool, independent_dip: f32, pill_h: f32) -> f32 {
+        let raw = if sync_with_ecosystem {
+            24.0 * self.scale
+        } else {
+            independent_dip
+        };
+        raw.clamp(0.0, (pill_h * 0.48).max(4.0))
+    }
 }
 
 /// Centralized glass, blur, shadow, and focus effect tokens.
@@ -369,21 +395,27 @@ impl DesignTokens {
             card_padding: (14.0 * density_scale).clamp(10.0, 18.0),
         };
 
+        let r_scale = theme.effective_radius_scale();
         let radii = RadiiTokens {
-            sm: 6.0,
-            md: 9.0,
-            lg: 11.0,
-            control: 9.0,
-            card: 12.0,
-            popover: 16.0,
-            window: 16.0,
+            scale: r_scale,
+            xs: (4.0 * r_scale).clamp(2.0, 8.0),
+            sm: (6.0 * r_scale).clamp(3.0, 12.0),
+            md: (9.0 * r_scale).clamp(4.0, 16.0),
+            lg: (11.0 * r_scale).clamp(5.0, 18.0),
+            control: (9.0 * r_scale).clamp(4.0, 16.0),
+            card: (12.0 * r_scale).clamp(5.0, 20.0),
+            popover: (16.0 * r_scale).clamp(6.0, 26.0),
+            window: (16.0 * r_scale).clamp(6.0, 26.0),
+            widget_sm: (20.0 * r_scale).clamp(8.0, 30.0),
+            widget_md: (22.0 * r_scale).clamp(9.0, 32.0),
+            widget_lg: (24.0 * r_scale).clamp(10.0, 34.0),
             pill: 999.0,
         };
 
         let effects = EffectTokens {
             glass_opacity,
             border_opacity,
-            blur_enabled: theme.blur_enabled,
+            blur_enabled: blur_active,
             reduced_effects,
             shadow_opacity: if dark { 0.22 } else { 0.12 },
             blur_sigma: if blur_active { 22.0 } else { 0.0 },
@@ -637,12 +669,12 @@ impl DesignTokens {
                     b: 0.49,
                     a: 1.0,
                 },
-                radius_window: 16.0,
-                radius_card: 12.0,
-                radius_button: 9.0,
-                radius_popover: 16.0,
-                radius_row: 9.0,
-                radius_pill: 9.0,
+                radius_window: radii.window,
+                radius_card: radii.card,
+                radius_button: radii.control,
+                radius_popover: radii.popover,
+                radius_row: radii.md,
+                radius_pill: radii.md,
                 row_height: 32.0,
                 padding: 14.0,
                 spacing: 8.0,
@@ -901,12 +933,12 @@ impl DesignTokens {
                     b: 0.11,
                     a: 1.0,
                 },
-                radius_window: 16.0,
-                radius_card: 12.0,
-                radius_button: 9.0,
-                radius_popover: 16.0,
-                radius_row: 9.0,
-                radius_pill: 9.0,
+                radius_window: radii.window,
+                radius_card: radii.card,
+                radius_button: radii.control,
+                radius_popover: radii.popover,
+                radius_row: radii.md,
+                radius_pill: radii.md,
                 row_height: 32.0,
                 padding: 14.0,
                 spacing: 8.0,
@@ -1817,5 +1849,24 @@ mod tests {
         assert!((nan_col.r - five_col.r).abs() < 1e-5);
         assert!((nan_col.g - five_col.g).abs() < 1e-5);
         assert!((nan_col.b - five_col.b).abs() < 1e-5);
+    }
+
+    #[test]
+    fn ecosystem_corner_presets_scale_radii_consistently_and_concentric() {
+        let mut cfg = ThemeConfig::default();
+        cfg.set_corner_preset(glass_core::CornerPreset::Sharp);
+        let sharp = DesignTokens::from_theme(&cfg);
+        cfg.set_corner_preset(glass_core::CornerPreset::MacOS);
+        let macos = DesignTokens::from_theme(&cfg);
+        cfg.set_corner_preset(glass_core::CornerPreset::Liquid);
+        let liquid = DesignTokens::from_theme(&cfg);
+
+        assert!(sharp.radii.window < macos.radii.window);
+        assert!(macos.radii.window < liquid.radii.window);
+        assert_eq!(sharp.radius_popover, sharp.radii.popover);
+        assert_eq!(liquid.radius_card, liquid.radii.card);
+        assert_eq!(macos.radii.inner(22.0, 10.0), 12.0);
+        assert_eq!(macos.radii.for_dock(false, 14.0, 64.0), 14.0);
+        assert_eq!(sharp.radii.for_dock(true, 14.0, 64.0), 12.0);
     }
 }

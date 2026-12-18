@@ -257,7 +257,7 @@ impl MediaBanner {
             return;
         }
         let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0005, 0.03);
+        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0002, 0.03);
         self.last_frame = now;
 
         if !self.hiding && !self.hovered && now >= self.dismiss_at {

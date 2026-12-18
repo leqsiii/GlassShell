@@ -237,6 +237,171 @@ pub fn draw_inset_group(surface: &GfxSurface, rect: D2D_RECT_F, tokens: &DesignT
     draw_specular_rim(surface, rect, radius, tokens, a);
 }
 
+/// Elevation & material tier for unified GlassShell surfaces across every crate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GlassSurfaceLevel {
+    /// Persistent shell chrome (Dock capsule, TopBar strip).
+    Chrome,
+    /// Transient floating surfaces (Flyouts, Context Menus, Spotlight, Toasts, Notification banners).
+    Floating,
+    /// Content containers (Desktop Widgets, Control Center cards, Inset groups).
+    Card,
+    /// Sub-cards, interactive tiles, and compact nested glass chips.
+    Control,
+}
+
+/// Renders a unified ecosystem glass surface using `DesignTokens` (respecting dark/light theme,
+/// `glass_opacity`, Energy Saver / `blur_enabled` frost fallback, soft offset ambient shadow,
+/// top specular sheen, and 1.0 DIP vertical specular rim).
+pub fn draw_glass_surface(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    radius: f32,
+    level: GlassSurfaceLevel,
+    tokens: &DesignTokens,
+    alpha: f32,
+) {
+    let a = alpha.clamp(0.0, 1.0);
+    if a <= 0.004 || rect.bottom <= rect.top || rect.right <= rect.left {
+        return;
+    }
+    let h = rect.bottom - rect.top;
+    let r = radius.clamp(0.0, (h * 0.5).max(0.0));
+    let rr = D2D1_ROUNDED_RECT {
+        rect,
+        radiusX: r,
+        radiusY: r,
+    };
+    let blur_on = tokens.effects.blur_enabled;
+    let (sh_mult, sh_dy, top_c, bot_c, sheen_a) = match level {
+        GlassSurfaceLevel::Chrome => (
+            0.0,
+            0.0,
+            color_with_alpha(
+                tokens.card_top,
+                if blur_on { 0.85 } else { 0.98 },
+            ),
+            color_with_alpha(
+                tokens.surface_glass,
+                if blur_on {
+                    if tokens.dark { 0.34 } else { 0.44 }
+                } else {
+                    0.96
+                },
+            ),
+            if tokens.dark { 0.065 } else { 0.14 },
+        ),
+        GlassSurfaceLevel::Floating => (
+            if tokens.dark { 0.72 } else { 0.46 },
+            3.0,
+            color_with_alpha(
+                tokens.surface_elevated,
+                if blur_on {
+                    if tokens.dark { 0.76 } else { 0.82 }
+                } else {
+                    0.97
+                },
+            ),
+            color_with_alpha(
+                tokens.popover_bg,
+                if blur_on {
+                    if tokens.dark { 0.70 } else { 0.78 }
+                } else {
+                    0.97
+                },
+            ),
+            if tokens.dark { 0.08 } else { 0.16 },
+        ),
+        GlassSurfaceLevel::Card => (
+            if tokens.dark { 0.48 } else { 0.30 },
+            1.8,
+            color_with_alpha(tokens.inset_group_top, if blur_on { 1.0 } else { 1.0 }),
+            color_with_alpha(
+                tokens.inset_group_bg,
+                if blur_on { 1.0 } else { 1.0 },
+            ),
+            if tokens.dark { 0.05 } else { 0.10 },
+        ),
+        GlassSurfaceLevel::Control => (
+            if tokens.dark { 0.28 } else { 0.18 },
+            1.0,
+            color_with_alpha(tokens.seg_pill_top, 1.0),
+            color_with_alpha(tokens.pill_glass_bg, 1.0),
+            if tokens.dark { 0.04 } else { 0.08 },
+        ),
+    };
+
+    let ctx = &surface.d2d_ctx;
+    unsafe {
+        if sh_mult > 0.0 {
+            let sh_a = (tokens.effects.shadow_opacity * sh_mult * a).clamp(0.0, 0.42);
+            if sh_a > 0.004 {
+                if let Ok(sh_b) = surface.get_or_create_brush(D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: sh_a,
+                }) {
+                    ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: rect.left - 0.5,
+                                top: rect.top + sh_dy * 0.5,
+                                right: rect.right + 0.5,
+                                bottom: rect.bottom + sh_dy,
+                            },
+                            radiusX: (r + 0.5).max(1.0),
+                            radiusY: (r + 0.5).max(1.0),
+                        },
+                        &sh_b,
+                    );
+                }
+            }
+        }
+        let tc = color_with_alpha(top_c, a);
+        let bc = color_with_alpha(bot_c, a);
+        if let Ok(grad) = surface.get_or_create_vertical_gradient(tc, bc, rect.top, rect.bottom) {
+            ctx.FillRoundedRectangle(&rr, &grad);
+        } else if let Ok(fb) = surface.get_or_create_brush(bc) {
+            ctx.FillRoundedRectangle(&rr, &fb);
+        }
+        if sheen_a > 0.0 && h >= 18.0 {
+            let sheen_bot = rect.top + (h * 0.36).clamp(6.0, 44.0);
+            if let Ok(sb) = surface.get_or_create_vertical_gradient(
+                D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: sheen_a * a,
+                },
+                D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.0,
+                },
+                rect.top + 0.8,
+                sheen_bot,
+            ) {
+                ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: rect.left + 1.2,
+                            top: rect.top + 0.8,
+                            right: (rect.right - 1.2).max(rect.left + 1.2),
+                            bottom: sheen_bot,
+                        },
+                        radiusX: tokens.radii.inner(r, 1.0),
+                        radiusY: tokens.radii.inner(r, 1.0),
+                    },
+                    &sb,
+                );
+            }
+        }
+    }
+    draw_specular_rim(surface, rect, r, tokens, a);
+}
+
 /// Draws an indented translucent hairline divider inside an Inset Grouped List container.
 pub fn draw_inset_row_divider(
     surface: &GfxSurface,

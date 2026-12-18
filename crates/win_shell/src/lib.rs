@@ -7,8 +7,10 @@ pub mod global_menu;
 pub mod icons;
 pub mod media_session;
 pub mod microphone;
+pub mod notification_bridge;
 pub mod providers;
 pub mod shortcut;
+pub mod spaces_win;
 pub mod system_info;
 pub mod system_ops;
 pub mod taskbar;
@@ -58,6 +60,11 @@ pub use microphone::{
     is_camera_in_use, ActiveMicApp, MicrophoneActivityProvider, MicrophoneActivityService,
     MicrophoneUsageState,
 };
+pub use notification_bridge::{
+    current_notification_bridge_status, latest_notifications_snapshot,
+    register_sparse_package_identity, unregister_sparse_package_identity, CapturedNotification,
+    NotificationBridgeService, NotificationBridgeStatus,
+};
 pub use providers::{
     AudioProvider, BatteryProvider, BluetoothProvider, MediaProvider, MicrophoneProvider,
     NotificationProvider, PowerProvider, WifiProvider, Win32AudioProvider, Win32BatteryProvider,
@@ -80,7 +87,7 @@ pub use system_info::{
 };
 pub use system_ops::{
     apply_battery_recommendation, clean_uninstall, copy_text_to_clipboard,
-    detect_hardware_capabilities, diagnose_autostart_status, empty_recycle_bin,
+    detect_device_preset_input, detect_hardware_capabilities, diagnose_autostart_status, empty_recycle_bin,
     evaluate_battery_recommendations, execute_hibernate, execute_sign_out, focus_and_send_shortcut,
     generate_and_open_battery_report, get_active_power_mode, get_battery_details,
     get_battery_hardware_info, get_battery_hardware_info_blocking, get_battery_health_percent,
@@ -104,7 +111,7 @@ pub use system_ops::{
     open_location_privacy_settings, open_narrator_settings, open_night_light,
     open_notifications_settings, open_osk, open_projection, open_recent_item, open_snipping_tool,
     open_url_in_browser, open_user_folder, open_windows_notification_center,
-    parse_autostart_exe_path, paths_match_exe, perform_safe_cleanup,
+    parse_autostart_exe_path, parse_energy_saver_broadcast, paths_match_exe, perform_safe_cleanup,
     perform_safe_cleanup_with_paths, pick_executable_path, pick_export_config_path,
     pick_export_zip_path, pick_image_path, pick_import_backup_path, pick_import_config_path,
     pwsh_51_exe, remove_all_registry_entries, reveal_file_in_explorer, send_ctrl_shift_vk,
@@ -119,9 +126,10 @@ pub use system_ops::{
     toggle_master_mic_mute, toggle_master_mute, toggle_narrator, toggle_night_light, toggle_osk,
     AutostartStatus, BatteryDetails, BatteryHardwareInfo, BatteryRecommendation, CleanupOptions,
     CleanupReport, DisplayModeInfo, DisplayTopology, HardwareProfile, LocalDateTime, PowerMode,
-    PowerPlanEntry, RecentItem, SystemSpecs, UninstallReport, WinXAction,
+    PowerPlanEntry, PowerSettingNotifyGuard, RecentItem, SystemSpecs, UninstallReport, WinXAction,
     MIN_SUPPORTED_WINDOWS_BUILD,
 };
+pub use spaces_win::{capture_current_space, restore_space_layout_async};
 pub use taskbar::{
     classify_end_session_message, emergency_restore_shell, enforce_taskbar_hidden,
     enforce_taskbar_hidden_for_hwnd, find_real_explorer_tray_hwnd, force_restore_taskbar,

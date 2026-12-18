@@ -1,15 +1,18 @@
 use crate::gallery::{show_widget_gallery, widget_size_label};
+use crate::grid_overlay::{compute_smart_snap, WidgetGuideOverlay, WidgetRectDip};
 use crate::note_editor::show_note_editor;
+use crate::pinned_thumb::PinnedThumbHost;
 use crate::renderer::{clear_widget_font_cache, render_widget, WidgetRenderContext};
 use crate::settings_modal::{show_widget_settings_modal_live, WidgetSettingsFollowUp};
 use crate::state::{
     clock_bg_timer_badge_rect, collect_sibling_images, decode_image_bounded, format_timer_hms,
-    hit_test_widget_ex, query_battery_snapshot, rect_contains, ClockRuntimeState, WidgetHitAction,
+    hit_test_widget_ex, query_battery_snapshot, rect_contains, CalcRuntimeState, ClockRuntimeState,
+    WidgetHitAction, CALC_KEYS,
 };
 use crate::timer_input::show_custom_timer_dialog;
 use glass_core::{
-    AppConfig, ClockWidgetMode, UiLang, WidgetCapacityStatus, WidgetInstance, WidgetKind,
-    WidgetSize,
+    toggle_note_checklist_line, AppConfig, ClockWidgetMode, UiLang, WidgetCapacityStatus,
+    WidgetInstance, WidgetKind, WidgetSize,
 };
 use glass_gfx::{
     dpi_from_wm_dpichanged, is_windows_11_or_newer, monitor_from_point,
@@ -17,9 +20,12 @@ use glass_gfx::{
     PopoverAnchor, PopoverEntry, RoundedBlurBackdrop,
 };
 use glass_win_shell::{
-    detect_os_lang, fetch_weather_forecast, get_cached_weather, open_battery_settings,
-    open_windows_notification_center, pick_image_path, query_primary_media_with_artwork,
-    store_cached_weather, BatteryDetails, LocalDateTime, MediaTrackInfo, WeatherSnapshot,
+    control_media_session_async, copy_text_to_clipboard, detect_os_lang, enumerate_app_windows,
+    fetch_weather_forecast, get_cached_weather, is_energy_saver_effective, open_battery_settings,
+    open_windows_notification_center, parse_energy_saver_broadcast, pick_image_path,
+    query_primary_media_with_artwork, restore_and_focus_window, store_cached_weather,
+    BatteryDetails, LocalDateTime, MediaControlCmd, MediaTrackInfo, PowerSettingNotifyGuard,
+    WeatherSnapshot,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -38,11 +44,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowRect, IsWindow,
     IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, SetCursor, SetTimer,
     SetWindowPos, SetWindowTextW, ShowWindow, HMENU, HTCLIENT, HWND_BOTTOM, HWND_MESSAGE,
-    IDC_ARROW, IDC_SIZEALL, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    HWND_TOPMOST, IDC_ARROW, IDC_SIZEALL, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
     SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WINDOWPOS, WM_APP, WM_CAPTURECHANGED,
-    WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSEXW,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 const WM_APP_WIDGET_WEATHER_READY: u32 = WM_APP + 131;
@@ -63,9 +69,12 @@ const CMD_PHOTO_NEXT: usize = 221;
 const CMD_WEATHER_REFRESH: usize = 230;
 const CMD_BAT_SETTINGS: usize = 240;
 const CMD_NOTIF_CENTER: usize = 250;
+const CMD_PIN_PICK: usize = 260;
+const CMD_PIN_TOPMOST: usize = 261;
 const CMD_OPEN_GALLERY: usize = 301;
 const CMD_TOGGLE_LOCK: usize = 302;
 const CMD_REMOVE_WIDGET: usize = 303;
+const CMD_PIN_WIN_BASE: usize = 1000;
 
 #[link(name = "user32")]
 extern "system" {
@@ -117,24 +126,39 @@ struct LiveWidget {
     photo_loaded_path: String,
     photo_bitmap: Option<IconBitmap>,
     photo_last_advance: Instant,
+    cal_month_offset: i32,
+    calc_state: CalcRuntimeState,
+    pinned_thumb: Option<PinnedThumbHost>,
+    pin_active: bool,
+    topmost: bool,
 }
 
 impl LiveWidget {
+    fn z_after(&self) -> HWND {
+        if self.topmost {
+            HWND_TOPMOST
+        } else {
+            HWND_BOTTOM
+        }
+    }
+
     fn sync_backdrop(&mut self, radius_dip: f32, visible: bool) {
+        let effective_vis = visible && !self.pin_active;
         let rad_px = (radius_dip * self.dpi / 96.0).round();
+        let z_after = self.z_after();
         match &mut self.backdrop {
             WidgetBackdrop::Win11(rb) => {
-                if visible {
+                if effective_vis {
                     rb.update_pill(0.0, 0.0, self.w_px as f32, self.h_px as f32, rad_px);
                 } else {
                     rb.set_visible(false);
                 }
             }
             WidgetBackdrop::Win10(bd) => {
-                if visible {
+                if effective_vis {
                     bd.sync_pair_rounded(
                         self.hwnd,
-                        HWND_BOTTOM,
+                        z_after,
                         self.x_px,
                         self.y_px,
                         self.w_px,
@@ -151,7 +175,41 @@ impl LiveWidget {
         }
     }
 
+    fn sync_pinned_thumb(&mut self, inst: &WidgetInstance, radius_dip: f32, visible: bool) {
+        if inst.kind != WidgetKind::PinnedWindow {
+            self.pin_active = false;
+            self.topmost = false;
+            return;
+        }
+        self.topmost = inst.pinned_topmost;
+        if self.pinned_thumb.is_none() {
+            self.pinned_thumb = PinnedThumbHost::new();
+        }
+        let rad_px = (radius_dip * self.dpi / 96.0).round() as i32;
+        self.pin_active = self
+            .pinned_thumb
+            .as_mut()
+            .map(|p| {
+                p.sync_live(
+                    self.hwnd,
+                    &inst.pinned_exe_path,
+                    &inst.pinned_title_hint,
+                    self.x_px,
+                    self.y_px,
+                    self.w_px,
+                    self.h_px,
+                    rad_px,
+                    self.topmost,
+                    visible,
+                )
+            })
+            .unwrap_or(false);
+    }
+
     fn hide_window(&mut self) {
+        if let Some(ref mut p) = self.pinned_thumb {
+            p.hide();
+        }
         match &mut self.backdrop {
             WidgetBackdrop::Win11(rb) => rb.set_visible(false),
             WidgetBackdrop::Win10(bd) => bd.hide(),
@@ -163,10 +221,11 @@ impl LiveWidget {
     }
 
     fn show_window(&mut self, radius_dip: f32, blur_enabled: bool) {
+        let z_after = self.z_after();
         unsafe {
             let _ = SetWindowPos(
                 self.hwnd,
-                HWND_BOTTOM,
+                z_after,
                 self.x_px,
                 self.y_px,
                 self.w_px,
@@ -233,11 +292,14 @@ fn weather_key(lat: f64, lon: f64, use_f: bool) -> WeatherKey {
 
 struct WidgetsHost {
     coord_hwnd: HWND,
+    _power_notify: Option<PowerSettingNotifyGuard>,
+    energy_saver_active: bool,
     config: AppConfig,
     tokens: DesignTokens,
     lang: UiLang,
     fullscreen_hidden: bool,
     live: HashMap<isize, LiveWidget>,
+    guide_overlay: Option<WidgetGuideOverlay>,
     now: LocalDateTime,
     battery: BatteryDetails,
     cached_media: Option<MediaTrackInfo>,
@@ -268,6 +330,11 @@ enum DeferredModal {
     },
     PhotoPicker {
         widget_id: u64,
+    },
+    PinPickWindow {
+        widget_id: u64,
+        screen_x: i32,
+        screen_y: i32,
     },
     OpenGallery,
     OpenBatterySettings,
@@ -311,10 +378,6 @@ fn resolve_widget_rect_px(inst: &WidgetInstance, hint_dpi: f32) -> (i32, i32, i3
         (mon.work_rect.bottom - h_px).max(mon.work_rect.top),
     );
     (x_px, y_px, w_px, h_px, dpi)
-}
-
-fn snap_dip(v: f32) -> f32 {
-    (v / 12.0).round() * 12.0
 }
 
 fn hit_test_live_widget(
@@ -463,12 +526,10 @@ impl WidgetsHost {
     }
 
     fn trigger_weather_fetch(&mut self, force: bool) {
-        let has_weather_consumer = self
-            .config
-            .widgets
-            .items
-            .iter()
-            .any(|w| matches!(w.kind, WidgetKind::Weather | WidgetKind::Notifications));
+        let has_weather_consumer = self.config.widgets.items.iter().any(|w| {
+            matches!(w.kind, WidgetKind::Weather | WidgetKind::Notifications)
+                || (w.kind == WidgetKind::Stack && w.stack_items.contains(&WidgetKind::Weather))
+        });
         if !has_weather_consumer {
             return;
         }
@@ -660,12 +721,14 @@ impl WidgetsHost {
                     if inst.kind == WidgetKind::Photos {
                         lw.load_photo_if_needed(&inst.photo_path);
                     }
+                    let w_rad = inst.size.corner_radius_for(self.tokens.radii.scale);
+                    lw.sync_pinned_thumb(inst, w_rad, visible);
                     if visible {
                         let already_visible = unsafe { IsWindowVisible(lw.hwnd).as_bool() };
                         if size_changed || pos_changed || !already_visible {
-                            lw.show_window(inst.size.corner_radius_dip(), blur_enabled);
+                            lw.show_window(w_rad, blur_enabled);
                         } else {
-                            lw.sync_backdrop(inst.size.corner_radius_dip(), blur_enabled);
+                            lw.sync_backdrop(w_rad, blur_enabled);
                         }
                     } else {
                         lw.hide_window();
@@ -675,9 +738,12 @@ impl WidgetsHost {
                 if inst.kind == WidgetKind::Photos {
                     lw.load_photo_if_needed(&inst.photo_path);
                 }
+                let w_rad = inst.size.corner_radius_for(self.tokens.radii.scale);
                 let raw = lw.hwnd.0 as isize;
                 if visible {
-                    lw.show_window(inst.size.corner_radius_dip(), blur_enabled);
+                    lw.show_window(w_rad, blur_enabled);
+                    lw.sync_pinned_thumb(inst, w_rad, true);
+                    lw.sync_backdrop(w_rad, blur_enabled);
                 } else {
                     lw.hide_window();
                 }
@@ -698,12 +764,11 @@ impl WidgetsHost {
     }
 
     fn trigger_media_fetch(&self) {
-        let needs_media = self
-            .config
-            .widgets
-            .items
-            .iter()
-            .any(|w| w.kind == WidgetKind::Notifications && w.notif_show_media);
+        let needs_media = self.config.widgets.items.iter().any(|w| {
+            w.kind == WidgetKind::Media
+                || (w.kind == WidgetKind::Notifications && w.notif_show_media)
+                || (w.kind == WidgetKind::Stack && w.stack_items.contains(&WidgetKind::Media))
+        });
         if !needs_media || MEDIA_FETCH_IN_FLIGHT.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -819,6 +884,15 @@ impl WidgetsHost {
                 photo_loaded_path: String::new(),
                 photo_bitmap: None,
                 photo_last_advance: Instant::now(),
+                cal_month_offset: 0,
+                calc_state: CalcRuntimeState::default(),
+                pinned_thumb: if inst.kind == WidgetKind::PinnedWindow {
+                    PinnedThumbHost::new()
+                } else {
+                    None
+                },
+                pin_active: false,
+                topmost: inst.kind == WidgetKind::PinnedWindow && inst.pinned_topmost,
             })
         }
     }
@@ -872,6 +946,7 @@ impl WidgetsHost {
             width: lw.w_dip,
             height: lw.h_dip,
             opacity: self.config.widgets.opacity,
+            cal_month_offset: lw.cal_month_offset,
             hovered: lw.hovered,
             hovered_action: lw.hovered_action,
             dragging: lw.dragging,
@@ -888,6 +963,8 @@ impl WidgetsHost {
             multi_city_weather: &multi_city_weather,
             photo_bitmap: lw.photo_bitmap.as_ref(),
             photo_count: lw.photo_files.len(),
+            calc_state: &lw.calc_state,
+            pin_active: lw.pin_active,
         };
         render_widget(&lw.surface, &rc);
     }
@@ -990,6 +1067,152 @@ impl WidgetsHost {
             }
             WidgetHitAction::BatteryOpenSettings => DeferredModal::OpenBatterySettings,
             WidgetHitAction::NotificationsOpenCenter => DeferredModal::OpenNotificationCenter,
+            WidgetHitAction::NoteToggleCheck(line_idx) => {
+                let updated = self
+                    .widget_instance(widget_id)
+                    .and_then(|inst| toggle_note_checklist_line(&inst.note_text, line_idx));
+                if let Some(new_text) = updated {
+                    if let Some(inst) = self.widget_instance_mut(widget_id) {
+                        inst.note_text = new_text;
+                    }
+                    self.emit_config_changed();
+                    self.render_widget_by_hwnd(hwnd_raw);
+                }
+                DeferredModal::None
+            }
+            WidgetHitAction::CalendarPrevMonth => {
+                if let Some(lw) = self.live.get_mut(&hwnd_raw) {
+                    lw.cal_month_offset = (lw.cal_month_offset - 1).clamp(-120, 120);
+                }
+                self.render_widget_by_hwnd(hwnd_raw);
+                DeferredModal::None
+            }
+            WidgetHitAction::CalendarNextMonth => {
+                if let Some(lw) = self.live.get_mut(&hwnd_raw) {
+                    lw.cal_month_offset = (lw.cal_month_offset + 1).clamp(-120, 120);
+                }
+                self.render_widget_by_hwnd(hwnd_raw);
+                DeferredModal::None
+            }
+            WidgetHitAction::CalendarToday => {
+                if let Some(lw) = self.live.get_mut(&hwnd_raw) {
+                    lw.cal_month_offset = 0;
+                }
+                self.render_widget_by_hwnd(hwnd_raw);
+                DeferredModal::None
+            }
+            WidgetHitAction::MediaPrev => {
+                let src = self
+                    .cached_media
+                    .as_ref()
+                    .map(|m| m.source_app.as_str())
+                    .unwrap_or("");
+                control_media_session_async(src, MediaControlCmd::Previous);
+                DeferredModal::None
+            }
+            WidgetHitAction::MediaPlayPause => {
+                let src = self
+                    .cached_media
+                    .as_ref()
+                    .map(|m| m.source_app.as_str())
+                    .unwrap_or("");
+                control_media_session_async(src, MediaControlCmd::TogglePlayPause);
+                DeferredModal::None
+            }
+            WidgetHitAction::MediaNext => {
+                let src = self
+                    .cached_media
+                    .as_ref()
+                    .map(|m| m.source_app.as_str())
+                    .unwrap_or("");
+                control_media_session_async(src, MediaControlCmd::Next);
+                DeferredModal::None
+            }
+            WidgetHitAction::StackPrev => {
+                if let Some(inst) = self.widget_instance_mut(widget_id) {
+                    if !inst.stack_items.is_empty() {
+                        let len = inst.stack_items.len();
+                        inst.stack_index = (inst.stack_index + len - 1) % len;
+                    }
+                }
+                self.emit_config_changed();
+                self.render_widget_by_hwnd(hwnd_raw);
+                DeferredModal::None
+            }
+            WidgetHitAction::StackNext => {
+                if let Some(inst) = self.widget_instance_mut(widget_id) {
+                    if !inst.stack_items.is_empty() {
+                        inst.stack_index = (inst.stack_index + 1) % inst.stack_items.len();
+                    }
+                }
+                self.emit_config_changed();
+                self.render_widget_by_hwnd(hwnd_raw);
+                DeferredModal::None
+            }
+            WidgetHitAction::CalcKey(idx) => {
+                if let Some(key) = CALC_KEYS.get(idx as usize).copied() {
+                    if let Some(lw) = self.live.get_mut(&hwnd_raw) {
+                        lw.calc_state.press_key(key);
+                    }
+                    self.render_widget_by_hwnd(hwnd_raw);
+                }
+                DeferredModal::None
+            }
+            WidgetHitAction::CalcCopyResult => {
+                if let Some(lw) = self.live.get_mut(&hwnd_raw) {
+                    let val = lw.calc_state.display.clone();
+                    if !val.is_empty() && copy_text_to_clipboard(&val) {
+                        lw.calc_state.copied_at = Some(Instant::now());
+                    }
+                }
+                self.render_widget_by_hwnd(hwnd_raw);
+                DeferredModal::None
+            }
+            WidgetHitAction::PinPickWindow => {
+                let mut cur = POINT::default();
+                unsafe {
+                    let _ = GetCursorPos(&mut cur);
+                }
+                DeferredModal::PinPickWindow {
+                    widget_id,
+                    screen_x: cur.x,
+                    screen_y: cur.y,
+                }
+            }
+            WidgetHitAction::PinFocusWindow => {
+                let src = self
+                    .live
+                    .get(&hwnd_raw)
+                    .and_then(|lw| lw.pinned_thumb.as_ref())
+                    .map(|p| p.active_source_hwnd())
+                    .unwrap_or(0);
+                if src != 0 {
+                    restore_and_focus_window(src);
+                }
+                DeferredModal::None
+            }
+            WidgetHitAction::PinToggleTopmost => {
+                if let Some(inst) = self.widget_instance_mut(widget_id) {
+                    inst.pinned_topmost = !inst.pinned_topmost;
+                }
+                self.reconcile_windows();
+                self.emit_config_changed();
+                DeferredModal::None
+            }
+            WidgetHitAction::ResizeNext => {
+                if !self.config.widgets.locked {
+                    if let Some(inst) = self.widget_instance_mut(widget_id) {
+                        let cur_idx = WidgetSize::ALL
+                            .iter()
+                            .position(|&s| s == inst.size)
+                            .unwrap_or(0);
+                        inst.size = WidgetSize::ALL[(cur_idx + 1) % WidgetSize::ALL.len()];
+                    }
+                    self.reconcile_windows();
+                    self.emit_config_changed();
+                }
+                DeferredModal::None
+            }
         }
     }
 
@@ -1008,6 +1231,7 @@ impl WidgetsHost {
                 self.slow_timer_active = false;
             }
         }
+        self.guide_overlay = None;
         let entries: Vec<(isize, LiveWidget)> = self.live.drain().collect();
         for (_, lw) in entries {
             let hwnd = lw.hwnd;
@@ -1251,6 +1475,74 @@ fn execute_deferred_modal(modal: DeferredModal) {
                 });
             }
         }
+        DeferredModal::PinPickWindow {
+            widget_id,
+            screen_x,
+            screen_y,
+        } => {
+            let meta = WIDGETS_HOST.with(|c| {
+                c.try_borrow()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|h| (h.lang, h.config.theme.clone())))
+            });
+            let Some((lang, theme)) = meta else {
+                return;
+            };
+            let wins = enumerate_app_windows();
+            let mut entries = Vec::with_capacity(wins.len().min(24));
+            let picked_wins: Vec<_> = wins.into_iter().take(24).collect();
+            for (i, win) in picked_wins.iter().enumerate() {
+                let title = if win.title.trim().is_empty() {
+                    std::path::Path::new(&win.exe_path)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("App")
+                        .to_string()
+                } else {
+                    let mut s: String = win.title.chars().take(46).collect();
+                    if win.title.chars().count() > 46 {
+                        s.push('…');
+                    }
+                    s
+                };
+                entries.push(PopoverEntry::Item {
+                    id: CMD_PIN_WIN_BASE + i,
+                    label: title,
+                    danger: false,
+                });
+            }
+            if entries.is_empty() {
+                return;
+            }
+            let Some(cmd) = show_glass_popover_themed_rtl(
+                screen_x,
+                screen_y,
+                PopoverAnchor::BelowTopBar,
+                &theme,
+                lang.is_rtl(),
+                entries,
+            ) else {
+                return;
+            };
+            if cmd >= CMD_PIN_WIN_BASE {
+                if let Some(chosen) = picked_wins.get(cmd - CMD_PIN_WIN_BASE) {
+                    let exe_path = chosen.exe_path.clone();
+                    let title_hint = chosen.title.chars().take(40).collect::<String>();
+                    WIDGETS_HOST.with(|c| {
+                        if let Ok(mut g) = c.try_borrow_mut() {
+                            if let Some(host) = g.as_mut() {
+                                if let Some(inst) = host.widget_instance_mut(widget_id) {
+                                    inst.pinned_exe_path = exe_path;
+                                    inst.pinned_title_hint = title_hint;
+                                }
+                                host.reconcile_windows();
+                                host.emit_config_changed();
+                            }
+                        }
+                    });
+                }
+            }
+        }
         DeferredModal::ContextMenu {
             widget_id,
             screen_x,
@@ -1364,7 +1656,24 @@ fn execute_deferred_modal(modal: DeferredModal) {
                     });
                     entries.push(PopoverEntry::Separator);
                 }
-                WidgetKind::Calendar => {}
+                WidgetKind::PinnedWindow => {
+                    entries.push(PopoverEntry::Item {
+                        id: CMD_PIN_PICK,
+                        label: lang.t("widgets.pick_window").to_string(),
+                        danger: false,
+                    });
+                    let mark = if inst.pinned_topmost { "✓ " } else { "   " };
+                    entries.push(PopoverEntry::Item {
+                        id: CMD_PIN_TOPMOST,
+                        label: format!("{mark}{}", lang.t("widgets.pin_topmost")),
+                        danger: false,
+                    });
+                    entries.push(PopoverEntry::Separator);
+                }
+                WidgetKind::Calendar
+                | WidgetKind::Media
+                | WidgetKind::Stack
+                | WidgetKind::Calculator => {}
             }
             entries.push(PopoverEntry::Item {
                 id: CMD_OPEN_GALLERY,
@@ -1450,6 +1759,19 @@ fn execute_deferred_modal(modal: DeferredModal) {
                     }
                     CMD_BAT_SETTINGS => DeferredModal::OpenBatterySettings,
                     CMD_NOTIF_CENTER => DeferredModal::OpenNotificationCenter,
+                    CMD_PIN_PICK => DeferredModal::PinPickWindow {
+                        widget_id,
+                        screen_x,
+                        screen_y,
+                    },
+                    CMD_PIN_TOPMOST => {
+                        if let Some(w) = host.widget_instance_mut(widget_id) {
+                            w.pinned_topmost = !w.pinned_topmost;
+                        }
+                        host.reconcile_windows();
+                        host.emit_config_changed();
+                        DeferredModal::None
+                    }
                     CMD_OPEN_GALLERY => DeferredModal::OpenGallery,
                     CMD_TOGGLE_LOCK => {
                         host.config.widgets.locked = !host.config.widgets.locked;
@@ -1542,6 +1864,36 @@ unsafe extern "system" fn coord_wnd_proc(
 
 unsafe fn coord_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        WM_POWERBROADCAST => {
+            let parsed = parse_energy_saver_broadcast(wparam.0, lparam.0);
+            WIDGETS_HOST.with(|c| {
+                if let Ok(mut g) = c.try_borrow_mut() {
+                    if let Some(host) = g.as_mut() {
+                        let next = parsed.unwrap_or_else(|| {
+                            if host.config.battery.reduce_effects_on_battery_saver {
+                                is_energy_saver_effective()
+                            } else {
+                                false
+                            }
+                        });
+                        if next != host.energy_saver_active {
+                            host.energy_saver_active = next;
+                            let eff_blur = host.config.effective_blur(next);
+                            host.tokens = DesignTokens::from_theme_with_system(
+                                &host.config.theme,
+                                &host.config.animations,
+                                host.config.theme.dark_mode,
+                                false,
+                                !eff_blur,
+                            );
+                            host.reconcile_windows();
+                            host.render_all();
+                        }
+                    }
+                }
+            });
+            LRESULT(1)
+        }
         WM_APP_WIDGET_WEATHER_READY => {
             let batch: Vec<(WeatherKey, WeatherSnapshot)> = PENDING_WEATHER_BATCH
                 .lock()
@@ -1576,7 +1928,13 @@ unsafe fn coord_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                                     .iter()
                                     .filter(|(_, lw)| {
                                         host.config.widgets.items.iter().any(|w| {
-                                            w.id == lw.id && w.kind == WidgetKind::Notifications
+                                            w.id == lw.id
+                                                && (matches!(
+                                                    w.kind,
+                                                    WidgetKind::Notifications | WidgetKind::Media
+                                                ) || (w.kind == WidgetKind::Stack
+                                                    && w.stack_items
+                                                        .contains(&WidgetKind::Media)))
                                         })
                                     })
                                     .map(|(&raw, _)| raw)
@@ -1714,6 +2072,41 @@ unsafe fn coord_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                                     host.render_widget_by_hwnd(raw);
                                 }
                             }
+                            let pin_ids: Vec<(isize, u64)> = host
+                                .live
+                                .iter()
+                                .filter(|(_, lw)| lw.pinned_thumb.is_some())
+                                .map(|(&raw, lw)| (raw, lw.id))
+                                .collect();
+                            for (raw, wid) in pin_ids {
+                                if let Some(inst) = host
+                                    .config
+                                    .widgets
+                                    .items
+                                    .iter()
+                                    .find(|w| w.id == wid)
+                                    .cloned()
+                                {
+                                    let rad = inst.size.corner_radius_for(host.tokens.radii.scale);
+                                    let changed = host
+                                        .live
+                                        .get_mut(&raw)
+                                        .map(|lw| {
+                                            let prev = lw.pin_active;
+                                            lw.sync_pinned_thumb(&inst, rad, true);
+                                            if prev != lw.pin_active {
+                                                lw.sync_backdrop(rad, host.tokens.effects.blur_enabled);
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        })
+                                        .unwrap_or(false);
+                                    if changed {
+                                        host.render_widget_by_hwnd(raw);
+                                    }
+                                }
+                            }
                             host.trigger_weather_fetch(false);
                             host.trigger_media_fetch();
                         }
@@ -1746,12 +2139,25 @@ unsafe fn widget_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
     match msg {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_WINDOWPOSCHANGING => {
-            // Keep desktop widgets pinned to the bottom desktop z-order behind normal app windows.
+            // Keep desktop widgets pinned to the bottom desktop z-order unless a PinnedWindow opts into topmost.
             if lparam.0 != 0 {
                 let wp = &mut *(lparam.0 as *mut WINDOWPOS);
                 wp.flags |= SWP_NOACTIVATE;
                 if (wp.flags.0 & SWP_NOZORDER.0) == 0 {
-                    wp.hwndInsertAfter = HWND_BOTTOM;
+                    // Preserve caller's hwndInsertAfter when re-entrant from our own SetWindowPos.
+                    let z_override = WIDGETS_HOST.with(|c| {
+                        c.try_borrow().ok().and_then(|g| {
+                            let lw = g.as_ref()?.live.get(&raw)?;
+                            Some(if lw.topmost {
+                                HWND_TOPMOST
+                            } else {
+                                HWND_BOTTOM
+                            })
+                        })
+                    });
+                    if let Some(z) = z_override {
+                        wp.hwndInsertAfter = z;
+                    }
                 }
             }
             LRESULT(0)
@@ -1782,7 +2188,7 @@ unsafe fn widget_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                     .items
                                     .iter()
                                     .find(|w| w.id == lw.id)
-                                    .map(|w| w.size.corner_radius_dip())
+                                    .map(|w| w.size.corner_radius_for(host.tokens.radii.scale))
                                     .unwrap_or(22.0);
                                 lw.dpi = new_dpi;
                                 lw.x_px = r.left;
@@ -1831,10 +2237,85 @@ unsafe fn widget_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                         lw.drag_moved = true;
                                     }
                                     if lw.drag_moved {
-                                        let nx = lw.drag_start_win.x + dx;
-                                        let ny = lw.drag_start_win.y + dy;
-                                        lw.x_px = nx;
-                                        lw.y_px = ny;
+                                        let nx_raw = lw.drag_start_win.x + dx;
+                                        let ny_raw = lw.drag_start_win.y + dy;
+                                        let center = POINT {
+                                            x: nx_raw + lw.w_px / 2,
+                                            y: ny_raw + lw.h_px / 2,
+                                        };
+                                        let mon = monitor_from_point(center);
+                                        let scale = (mon.dpi / 96.0).max(0.75);
+                                        let work_w_dip =
+                                            (mon.work_rect.right - mon.work_rect.left) as f32 / scale;
+                                        let work_h_dip =
+                                            (mon.work_rect.bottom - mon.work_rect.top) as f32 / scale;
+                                        let raw_x_dip = (nx_raw - mon.work_rect.left) as f32 / scale;
+                                        let raw_y_dip = (ny_raw - mon.work_rect.top) as f32 / scale;
+                                        let my_id = lw.id;
+                                        let w_dip = lw.w_dip;
+                                        let h_dip = lw.h_dip;
+                                        let others: Vec<WidgetRectDip> = host
+                                            .live
+                                            .values()
+                                            .filter(|o| o.id != my_id)
+                                            .map(|o| {
+                                                WidgetRectDip::from_xywh(
+                                                    (o.x_px - mon.work_rect.left) as f32 / scale,
+                                                    (o.y_px - mon.work_rect.top) as f32 / scale,
+                                                    o.w_dip,
+                                                    o.h_dip,
+                                                )
+                                            })
+                                            .collect();
+                                        let snap = compute_smart_snap(
+                                            raw_x_dip,
+                                            raw_y_dip,
+                                            w_dip,
+                                            h_dip,
+                                            &others,
+                                            work_w_dip,
+                                            work_h_dip,
+                                            host.config.widgets.grid_size_dip,
+                                            host.config.widgets.snap_to_grid,
+                                        );
+                                        let nx = mon.work_rect.left + (snap.x_dip * scale).round() as i32;
+                                        let ny = mon.work_rect.top + (snap.y_dip * scale).round() as i32;
+                                        if let Some(lw_m) = host.live.get_mut(&raw) {
+                                            lw_m.x_px = nx;
+                                            lw_m.y_px = ny;
+                                        }
+                                        if host.config.widgets.show_grid_overlay {
+                                            let rad = host
+                                                .config
+                                                .widgets
+                                                .items
+                                                .iter()
+                                                .find(|w| w.id == my_id)
+                                                .map(|w| {
+                                                    w.size.corner_radius_for(host.tokens.radii.scale)
+                                                })
+                                                .unwrap_or(22.0);
+                                            if host.guide_overlay.is_none() {
+                                                host.guide_overlay = WidgetGuideOverlay::new();
+                                            }
+                                            if let Some(ref mut ov) = host.guide_overlay {
+                                                ov.render_guides(
+                                                    mon.work_rect,
+                                                    mon.dpi,
+                                                    WidgetRectDip::from_xywh(
+                                                        snap.x_dip,
+                                                        snap.y_dip,
+                                                        w_dip,
+                                                        h_dip,
+                                                    ),
+                                                    rad,
+                                                    &snap,
+                                                    host.config.widgets.grid_size_dip,
+                                                    host.config.widgets.snap_to_grid,
+                                                    &host.tokens,
+                                                );
+                                            }
+                                        }
                                         deferred_move = Some((nx, ny));
                                     }
                                 }
@@ -1862,32 +2343,44 @@ unsafe fn widget_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 }
             });
             if let Some((nx, ny)) = deferred_move {
-                let _ = SetWindowPos(hwnd, HWND_BOTTOM, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+                let z_after = WIDGETS_HOST.with(|c| {
+                    c.try_borrow()
+                        .ok()
+                        .and_then(|g| g.as_ref()?.live.get(&raw).map(|lw| lw.z_after()))
+                        .unwrap_or(HWND_BOTTOM)
+                });
+                let _ = SetWindowPos(hwnd, z_after, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
                 WIDGETS_HOST.with(|c| {
                     if let Ok(mut g) = c.try_borrow_mut() {
                         if let Some(host) = g.as_mut() {
-                            if let Some(lw) = host.live.get_mut(&raw) {
-                                let rad = host
-                                    .config
-                                    .widgets
-                                    .items
-                                    .iter()
-                                    .find(|w| w.id == lw.id)
-                                    .map(|w| w.size.corner_radius_dip())
-                                    .unwrap_or(22.0);
-                                if let WidgetBackdrop::Win10(ref bd) = lw.backdrop {
-                                    let rad_px = (rad * lw.dpi / 96.0).round() as i32;
-                                    bd.sync_pair_rounded(
-                                        hwnd,
-                                        HWND_BOTTOM,
-                                        nx,
-                                        ny,
-                                        lw.w_px,
-                                        lw.h_px,
-                                        rad_px,
-                                        SWP_NOACTIVATE,
-                                        host.tokens.effects.blur_enabled,
-                                    );
+                            if let Some(inst) = host
+                                .live
+                                .get(&raw)
+                                .and_then(|lw| host.widget_instance(lw.id).cloned())
+                            {
+                                let rad = inst.size.corner_radius_for(host.tokens.radii.scale);
+                                let visible = host.is_visible();
+                                let blur_en = host.tokens.effects.blur_enabled;
+                                if let Some(lw) = host.live.get_mut(&raw) {
+                                    if inst.kind == WidgetKind::PinnedWindow {
+                                        lw.sync_pinned_thumb(&inst, rad, visible);
+                                    }
+                                    if let WidgetBackdrop::Win10(ref bd) = lw.backdrop {
+                                        if !lw.pin_active {
+                                            let rad_px = (rad * lw.dpi / 96.0).round() as i32;
+                                            bd.sync_pair_rounded(
+                                                hwnd,
+                                                lw.z_after(),
+                                                nx,
+                                                ny,
+                                                lw.w_px,
+                                                lw.h_px,
+                                                rad_px,
+                                                SWP_NOACTIVATE,
+                                                blur_en,
+                                            );
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1992,27 +2485,22 @@ unsafe fn widget_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                         lw.dragging = false;
                         lw.drag_moved = false;
                         if moved {
+                            if let Some(ref mut ov) = host.guide_overlay {
+                                ov.hide_and_release();
+                            }
                             let center = POINT {
                                 x: lw.x_px + lw.w_px / 2,
                                 y: lw.y_px + lw.h_px / 2,
                             };
                             let mon = monitor_from_point(center);
-                            let rel_x_dip =
-                                snap_dip((lw.x_px - mon.work_rect.left) as f32 * 96.0 / mon.dpi);
-                            let rel_y_dip =
-                                snap_dip((lw.y_px - mon.work_rect.top) as f32 * 96.0 / mon.dpi);
-                            let snapped_x = (mon.work_rect.left
-                                + (rel_x_dip * mon.dpi / 96.0).round() as i32)
-                                .clamp(
-                                    mon.work_rect.left,
-                                    (mon.work_rect.right - lw.w_px).max(mon.work_rect.left),
-                                );
-                            let snapped_y = (mon.work_rect.top
-                                + (rel_y_dip * mon.dpi / 96.0).round() as i32)
-                                .clamp(
-                                    mon.work_rect.top,
-                                    (mon.work_rect.bottom - lw.h_px).max(mon.work_rect.top),
-                                );
+                            let snapped_x = lw.x_px.clamp(
+                                mon.work_rect.left,
+                                (mon.work_rect.right - lw.w_px).max(mon.work_rect.left),
+                            );
+                            let snapped_y = lw.y_px.clamp(
+                                mon.work_rect.top,
+                                (mon.work_rect.bottom - lw.h_px).max(mon.work_rect.top),
+                            );
                             lw.x_px = snapped_x;
                             lw.y_px = snapped_y;
                             let final_x_dip = snapped_x as f32 * 96.0 / mon.dpi;
@@ -2023,12 +2511,20 @@ unsafe fn widget_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                 .items
                                 .iter()
                                 .find(|w| w.id == widget_id)
-                                .map(|w| w.size.corner_radius_dip())
+                                .map(|w| w.size.corner_radius_for(host.tokens.radii.scale))
                                 .unwrap_or(22.0);
                             lw.show_window(rad, host.tokens.effects.blur_enabled);
                             if let Some(inst) = host.widget_instance_mut(widget_id) {
                                 inst.x_dip = final_x_dip;
                                 inst.y_dip = final_y_dip;
+                            }
+                            if let Some(inst) = host.widget_instance(widget_id).cloned() {
+                                if inst.kind == WidgetKind::PinnedWindow {
+                                    let visible = host.is_visible();
+                                    if let Some(lw_m) = host.live.get_mut(&raw) {
+                                        lw_m.sync_pinned_thumb(&inst, rad, visible);
+                                    }
+                                }
                             }
                             host.emit_config_changed();
                         } else if let Some(inst) = host.widget_instance(widget_id) {
@@ -2085,10 +2581,42 @@ unsafe fn widget_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             }
             LRESULT(0)
         }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) as i16) as i32;
+            WIDGETS_HOST.with(|c| {
+                if let Ok(mut g) = c.try_borrow_mut() {
+                    if let Some(host) = g.as_mut() {
+                        let wid = host.live.get(&raw).map(|lw| lw.id);
+                        if let Some(wid) = wid {
+                            let mut changed = false;
+                            if let Some(inst) = host.widget_instance_mut(wid) {
+                                if inst.kind == WidgetKind::Stack && inst.stack_items.len() > 1 {
+                                    let len = inst.stack_items.len();
+                                    inst.stack_index = if delta < 0 {
+                                        (inst.stack_index + 1) % len
+                                    } else {
+                                        (inst.stack_index + len - 1) % len
+                                    };
+                                    changed = true;
+                                }
+                            }
+                            if changed {
+                                host.emit_config_changed();
+                                host.render_widget_by_hwnd(raw);
+                            }
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
         WM_CAPTURECHANGED => {
             WIDGETS_HOST.with(|c| {
                 if let Ok(mut g) = c.try_borrow_mut() {
                     if let Some(host) = g.as_mut() {
+                        if let Some(ref mut ov) = host.guide_overlay {
+                            ov.hide_and_release();
+                        }
                         let mut saved_pos = None;
                         if let Some(lw) = host.live.get_mut(&raw) {
                             let was_drag = lw.dragging;
@@ -2168,15 +2696,31 @@ impl WidgetsController {
                 None,
             )?;
 
-            let tokens = DesignTokens::from_theme(&config.theme);
+            let power_notify = PowerSettingNotifyGuard::register_energy_saver(coord_hwnd);
+            let energy_saver_active = if config.battery.reduce_effects_on_battery_saver {
+                is_energy_saver_effective()
+            } else {
+                false
+            };
+            let eff_blur = config.effective_blur(energy_saver_active);
+            let tokens = DesignTokens::from_theme_with_system(
+                &config.theme,
+                &config.animations,
+                config.theme.dark_mode,
+                false,
+                !eff_blur,
+            );
             let lang = resolve_lang(&config);
             let mut host = WidgetsHost {
                 coord_hwnd,
+                _power_notify: power_notify,
+                energy_saver_active,
                 config,
                 tokens,
                 lang,
                 fullscreen_hidden: false,
                 live: HashMap::new(),
+                guide_overlay: None,
                 now: LocalDateTime::now(),
                 battery: query_battery_snapshot(),
                 cached_media: None,
@@ -2205,7 +2749,19 @@ impl WidgetsController {
                             != config.topbar.weather.use_fahrenheit
                         || host.config.topbar.weather.saved_cities
                             != config.topbar.weather.saved_cities;
-                    host.tokens = DesignTokens::from_theme(&config.theme);
+                    host.energy_saver_active = if config.battery.reduce_effects_on_battery_saver {
+                        is_energy_saver_effective()
+                    } else {
+                        false
+                    };
+                    let eff_blur = config.effective_blur(host.energy_saver_active);
+                    host.tokens = DesignTokens::from_theme_with_system(
+                        &config.theme,
+                        &config.animations,
+                        config.theme.dark_mode,
+                        false,
+                        !eff_blur,
+                    );
                     host.lang = resolve_lang(&config);
                     host.config = config;
                     host.reconcile_windows();
@@ -2232,6 +2788,31 @@ impl WidgetsController {
 
     pub fn open_gallery(&self) {
         open_widget_gallery_modal();
+    }
+
+    pub fn refresh_notifications(&self) {
+        WIDGETS_HOST.with(|c| {
+            if let Ok(g) = c.try_borrow() {
+                if let Some(host) = g.as_ref() {
+                    let targets: Vec<isize> = host
+                        .live
+                        .iter()
+                        .filter(|(_, lw)| {
+                            host.config.widgets.items.iter().any(|w| {
+                                w.id == lw.id
+                                    && (w.kind == WidgetKind::Notifications
+                                        || (w.kind == WidgetKind::Stack
+                                            && w.stack_items.contains(&WidgetKind::Notifications)))
+                            })
+                        })
+                        .map(|(&raw, _)| raw)
+                        .collect();
+                    for raw in targets {
+                        host.render_widget_by_hwnd(raw);
+                    }
+                }
+            }
+        });
     }
 }
 

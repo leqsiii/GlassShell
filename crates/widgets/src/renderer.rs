@@ -2,15 +2,18 @@ use crate::settings_modal::note_accent_color;
 use crate::state::{
     clock_bg_timer_badge_rect, clock_timer_edit_rect, collect_notification_items,
     format_ms_stopwatch, format_remaining_duration, format_timer_short, is_weekend_col, month_name,
-    short_weekday_from_iso, weekday_initials, weekday_name_mon0, widget_action_rects_ex,
-    widget_settings_gear_rect, CalendarGrid, ClockRuntimeState, WidgetHitAction,
+    parse_note_checklist_line, shift_year_month, short_weekday_from_iso, weekday_initials,
+    weekday_name_mon0, widget_action_rects_ex, widget_settings_gear_rect, CalcRuntimeState,
+    CalendarGrid, ClockRuntimeState, WidgetHitAction, CALC_KEYS,
 };
 use glass_core::{ClockTheme, ClockWidgetMode, UiLang, WidgetInstance, WidgetKind, WidgetSize};
 use glass_gfx::{
     color_with_alpha, contrasting_text_on, draw_liquid_glass_card, draw_specular_rim,
-    draw_vec_bolt, draw_vec_chevron_left, draw_vec_chevron_right, draw_vec_gear, draw_vec_moon,
-    draw_vec_refresh, draw_vec_sun, sky_gradient, temperature_color, DesignTokens, FontWeight,
-    GfxSurface, IconBitmap, SkyTone, TextAlign, WEATHER_BOLT, WEATHER_RAIN, WEATHER_SUN,
+    draw_vec_bolt, draw_vec_check, draw_vec_chevron_left, draw_vec_chevron_right, draw_vec_gear,
+    draw_vec_media_next, draw_vec_media_pause, draw_vec_media_play, draw_vec_media_prev,
+    draw_vec_moon, draw_vec_music_note, draw_vec_refresh, draw_vec_sun, sky_gradient,
+    temperature_color, DesignTokens, FontWeight, GfxSurface, IconBitmap, SkyTone, TextAlign,
+    WEATHER_BOLT, WEATHER_RAIN, WEATHER_SUN,
 };
 use glass_win_shell::{
     BatteryDetails, LocalDateTime, MediaTrackInfo, PowerMode, WeatherIconKind, WeatherSnapshot,
@@ -158,6 +161,7 @@ pub struct WidgetRenderContext<'a> {
     pub width: f32,
     pub height: f32,
     pub opacity: f32,
+    pub cal_month_offset: i32,
     pub hovered: bool,
     pub hovered_action: Option<WidgetHitAction>,
     pub dragging: bool,
@@ -167,6 +171,8 @@ pub struct WidgetRenderContext<'a> {
     pub now: &'a LocalDateTime,
     pub clock_24h: bool,
     pub clock_state: &'a ClockRuntimeState,
+    pub calc_state: &'a CalcRuntimeState,
+    pub pin_active: bool,
     pub battery: &'a BatteryDetails,
     pub media: Option<&'a MediaTrackInfo>,
     pub weather: Option<&'a WeatherSnapshot>,
@@ -183,7 +189,7 @@ pub fn render_widget(surface: &GfxSurface, rc: &WidgetRenderContext<'_>) {
     let Some(fonts) = acquire_fonts(surface, t, rtl) else {
         return;
     };
-    let radius = rc.instance.size.corner_radius_dip();
+    let radius = rc.instance.size.corner_radius_for(t.radii.scale);
     let full = D2D_RECT_F {
         left: 0.5,
         top: 0.5,
@@ -194,8 +200,12 @@ pub fn render_widget(surface: &GfxSurface, rc: &WidgetRenderContext<'_>) {
     let frame = surface.begin_frame_guard();
     unsafe {
         let ctx = &surface.d2d_ctx;
-        // Base Liquid Glass card surface (Photos draws edge-to-edge on top of base)
-        draw_liquid_glass_card(surface, full, radius, t, rc.hovered && !rc.locked, false, a);
+        // Base Liquid Glass card surface (Photos draws edge-to-edge; active PinnedWindow keeps center clear for live DWM thumbnail)
+        if rc.instance.kind == WidgetKind::PinnedWindow && rc.pin_active {
+            draw_specular_rim(surface, full, radius, t, if rc.hovered { 0.85 * a } else { 0.55 * a });
+        } else {
+            draw_liquid_glass_card(surface, full, radius, t, rc.hovered && !rc.locked, false, a);
+        }
 
         match rc.instance.kind {
             WidgetKind::Clock => draw_clock_widget(surface, rc, &fonts, a),
@@ -205,6 +215,47 @@ pub fn render_widget(surface: &GfxSurface, rc: &WidgetRenderContext<'_>) {
             WidgetKind::Notes => draw_notes_widget(surface, rc, &fonts, a, radius),
             WidgetKind::Photos => draw_photos_widget(surface, rc, &fonts, a, radius),
             WidgetKind::Notifications => draw_notifications_widget(surface, rc, &fonts, a),
+            WidgetKind::Media => draw_media_widget(surface, rc, &fonts, a),
+            WidgetKind::Stack => draw_stack_widget(surface, rc, &fonts, a, radius),
+            WidgetKind::Calculator => draw_calculator_widget(surface, rc, &fonts, a),
+            WidgetKind::PinnedWindow => draw_pinned_window_widget(surface, rc, &fonts, a),
+        }
+
+        // Subtle bottom-right hover resize grip (when unlocked)
+        if rc.hovered && !rc.dragging && !rc.locked && !rc.instance.size.is_compact() {
+            let grip_c = if rc.hovered_action == Some(WidgetHitAction::ResizeNext) {
+                color_with_alpha(t.accent, 0.92 * a)
+            } else {
+                color_with_alpha(t.text_secondary, 0.42 * a)
+            };
+            if let Ok(gb) = surface.get_or_create_brush(grip_c) {
+                ctx.DrawLine(
+                    D2D_POINT_2F {
+                        x: rc.width - 14.0,
+                        y: rc.height - 6.0,
+                    },
+                    D2D_POINT_2F {
+                        x: rc.width - 6.0,
+                        y: rc.height - 14.0,
+                    },
+                    &gb,
+                    1.3,
+                    None,
+                );
+                ctx.DrawLine(
+                    D2D_POINT_2F {
+                        x: rc.width - 9.5,
+                        y: rc.height - 6.0,
+                    },
+                    D2D_POINT_2F {
+                        x: rc.width - 6.0,
+                        y: rc.height - 9.5,
+                    },
+                    &gb,
+                    1.3,
+                    None,
+                );
+            }
         }
 
         // Universal subtle hover Settings Gear in top-right corner of EVERY widget
@@ -1536,7 +1587,22 @@ unsafe fn draw_calendar_widget(
     let h = rc.height;
     let sunday_first = rc.instance.calendar_sunday_first;
     let hi_weekends = rc.instance.calendar_highlight_weekends;
-    let grid = CalendarGrid::from_local_with_start(rc.now, sunday_first);
+    let (view_y, view_m) = shift_year_month(
+        rc.now.year as i32,
+        rc.now.month as u32,
+        rc.cal_month_offset,
+    );
+    let highlight_today = rc.cal_month_offset == 0;
+    let grid = CalendarGrid::new_with_start(
+        view_y,
+        view_m,
+        if highlight_today {
+            rc.now.day as u32
+        } else {
+            0
+        },
+        sunday_first,
+    );
     let m_name = month_name(grid.month, rc.lang);
     let wd_name = weekday_name_mon0(grid.weekday_mon0, rc.lang);
     let text_c = color_with_alpha(t.text, 0.98 * a);
@@ -1630,7 +1696,7 @@ unsafe fn draw_calendar_widget(
                         right: area.left + (col + 1) as f32 * col_w,
                         bottom: rows_top + (row + 1) as f32 * row_h,
                     };
-                    let is_today = day == grid.today;
+                    let is_today = grid.today > 0 && day == grid.today;
                     if is_today {
                         let rad = (col_w.min(row_h) * 0.44).clamp(7.5, 16.0);
                         if let Ok(rb) = surface.get_or_create_brush(red_c) {
@@ -2066,7 +2132,7 @@ unsafe fn draw_weather_widget(
                 0.5,
                 h - 0.5,
             ) {
-                let rad = rc.instance.size.corner_radius_dip();
+                let rad = rc.instance.size.corner_radius_for(t.radii.scale);
                 surface.d2d_ctx.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: D2D_RECT_F {
@@ -3269,7 +3335,97 @@ unsafe fn draw_notes_widget(
     } else {
         rc.instance.note_text.as_str()
     };
-    if let Ok(bb) = surface.get_or_create_brush(if rc.instance.note_text.trim().is_empty() {
+    let has_checklist = rc
+        .instance
+        .note_text
+        .lines()
+        .any(|l| parse_note_checklist_line(l).is_some());
+    if has_checklist && !rc.instance.size.is_compact() {
+        let row_h = 22.0;
+        let mut y = hdr_h + 8.0;
+        for (idx, line) in rc.instance.note_text.lines().enumerate() {
+            if y + row_h > h - 10.0 {
+                break;
+            }
+            if let Some((checked, label)) = parse_note_checklist_line(line) {
+                let box_sz = 14.0;
+                let bx = pad;
+                let by = y + (row_h - box_sz) * 0.5;
+                let br = D2D_RECT_F {
+                    left: bx,
+                    top: by,
+                    right: bx + box_sz,
+                    bottom: by + box_sz,
+                };
+                let br_rr = D2D1_ROUNDED_RECT {
+                    rect: br,
+                    radiusX: t.radii.xs,
+                    radiusY: t.radii.xs,
+                };
+                let hov_row = rc.hovered_action == Some(WidgetHitAction::NoteToggleCheck(idx));
+                if checked {
+                    if let Ok(ab) = surface.get_or_create_brush(color_with_alpha(t.accent, 0.94 * a))
+                    {
+                        surface.d2d_ctx.FillRoundedRectangle(&br_rr, &ab);
+                    }
+                    let _ = draw_vec_check(
+                        surface,
+                        bx + box_sz * 0.5,
+                        by + box_sz * 0.5,
+                        9.5,
+                        contrasting_text_on(t.accent),
+                    );
+                } else {
+                    if let Ok(bg) = surface.get_or_create_brush(color_with_alpha(
+                        if hov_row {
+                            t.surface_hover
+                        } else {
+                            t.pill_glass_bg
+                        },
+                        a,
+                    )) {
+                        surface.d2d_ctx.FillRoundedRectangle(&br_rr, &bg);
+                    }
+                    if let Ok(bb) = surface.get_or_create_brush(color_with_alpha(
+                        if hov_row { t.accent } else { t.border },
+                        0.92 * a,
+                    )) {
+                        surface.d2d_ctx.DrawRoundedRectangle(&br_rr, &bb, 1.1, None);
+                    }
+                }
+                draw_text_str(
+                    surface,
+                    label,
+                    &fonts.body,
+                    D2D_RECT_F {
+                        left: pad + box_sz + 8.0,
+                        top: y,
+                        right: w - pad,
+                        bottom: y + row_h,
+                    },
+                    if checked {
+                        color_with_alpha(t.muted, 0.85 * a)
+                    } else {
+                        text_c
+                    },
+                );
+            } else if !line.trim().is_empty() {
+                draw_text_str(
+                    surface,
+                    line,
+                    &fonts.body,
+                    D2D_RECT_F {
+                        left: pad,
+                        top: y,
+                        right: w - pad,
+                        bottom: y + row_h,
+                    },
+                    text_c,
+                );
+            }
+            y += row_h;
+        }
+    } else if let Ok(bb) = surface.get_or_create_brush(if rc.instance.note_text.trim().is_empty() {
         sec_c
     } else {
         text_c
@@ -3290,6 +3446,240 @@ unsafe fn draw_notes_widget(
             },
             &base_brush,
         );
+    }
+}
+
+// =========================================================================
+// 8. MEDIA WIDGET (Liquid Glass Now Playing + interactive SMTC controls)
+// =========================================================================
+unsafe fn draw_media_widget(
+    surface: &GfxSurface,
+    rc: &WidgetRenderContext<'_>,
+    fonts: &WidgetFonts,
+    a: f32,
+) {
+    let t = rc.tokens;
+    let w = rc.width;
+    let h = rc.height;
+    let pad = if rc.instance.size.is_compact() {
+        10.0
+    } else {
+        14.0
+    };
+    let text_c = color_with_alpha(t.text, 0.98 * a);
+    let sec_c = color_with_alpha(t.text_secondary, 0.88 * a);
+    let ctx = &surface.d2d_ctx;
+
+    // Subtle ambient accent wash
+    if let Ok(gb) = surface.get_or_create_vertical_gradient(
+        color_with_alpha(t.accent, if t.dark { 0.22 * a } else { 0.14 * a }),
+        color_with_alpha(t.accent, 0.0),
+        0.5,
+        h * 0.65,
+    ) {
+        let rad = rc.instance.size.corner_radius_for(t.radii.scale);
+        ctx.FillRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: 0.5,
+                    top: 0.5,
+                    right: w - 0.5,
+                    bottom: h - 0.5,
+                },
+                radiusX: rad,
+                radiusY: rad,
+            },
+            &gb,
+        );
+    }
+
+    let track = rc.media.filter(|m| m.has_track());
+    let art_sz = if rc.instance.size.is_compact() {
+        34.0
+    } else {
+        52.0
+    };
+    let art_r = D2D_RECT_F {
+        left: pad,
+        top: pad,
+        right: pad + art_sz,
+        bottom: pad + art_sz,
+    };
+    if let Ok(ab) = surface.get_or_create_brush(color_with_alpha(t.accent_soft, 0.9 * a)) {
+        ctx.FillRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: art_r,
+                radiusX: t.radii.control,
+                radiusY: t.radii.control,
+            },
+            &ab,
+        );
+    }
+    let _ = draw_vec_music_note(
+        surface,
+        (art_r.left + art_r.right) * 0.5,
+        (art_r.top + art_r.bottom) * 0.5,
+        art_sz * 0.42,
+        t.accent,
+    );
+
+    if let Some(m) = track {
+        let title = if m.title.trim().is_empty() {
+            m.pretty_source_app()
+        } else {
+            m.title.clone()
+        };
+        let sub = if m.artist.trim().is_empty() {
+            m.pretty_source_app()
+        } else {
+            m.artist.clone()
+        };
+        draw_text_str(
+            surface,
+            &title,
+            if rc.instance.size.is_compact() {
+                &fonts.sub
+            } else {
+                &fonts.title
+            },
+            D2D_RECT_F {
+                left: art_r.right + 10.0,
+                top: pad + 2.0,
+                right: w - pad - 24.0,
+                bottom: pad + 26.0,
+            },
+            text_c,
+        );
+        draw_text_str(
+            surface,
+            &sub,
+            &fonts.sub,
+            D2D_RECT_F {
+                left: art_r.right + 10.0,
+                top: pad + 26.0,
+                right: w - pad,
+                bottom: pad + 46.0,
+            },
+            sec_c,
+        );
+    } else {
+        draw_text_str(
+            surface,
+            rc.lang.t("widgets.no_media"),
+            &fonts.title,
+            D2D_RECT_F {
+                left: art_r.right + 10.0,
+                top: pad + 12.0,
+                right: w - pad - 24.0,
+                bottom: pad + 38.0,
+            },
+            sec_c,
+        );
+    }
+
+    // Interactive transport controls pill row
+    let cy = (h - pad - 18.0).max(h * 0.5 + 8.0);
+    let cx = w * 0.5;
+    let is_playing = track.map(|m| m.is_playing).unwrap_or(false);
+    let draw_btn_pill = |bcx: f32, act: WidgetHitAction, primary: bool| {
+        let hov = rc.hovered_action == Some(act);
+        let rad = if primary { 16.0 } else { 14.0 };
+        let bg = if primary {
+            color_with_alpha(if hov { t.accent_hover } else { t.accent }, 0.92 * a)
+        } else if hov {
+            color_with_alpha(t.surface_hover, 0.95 * a)
+        } else {
+            color_with_alpha(t.pill_glass_bg, 0.78 * a)
+        };
+        if let Ok(b) = surface.get_or_create_brush(bg) {
+            ctx.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: bcx, y: cy },
+                    radiusX: rad,
+                    radiusY: rad,
+                },
+                &b,
+            );
+        }
+        if primary {
+            contrasting_text_on(t.accent)
+        } else {
+            text_c
+        }
+    };
+
+    let c_prev = draw_btn_pill(cx - 34.0, WidgetHitAction::MediaPrev, false);
+    let _ = draw_vec_media_prev(surface, cx - 34.0, cy, 12.0, c_prev);
+    let c_play = draw_btn_pill(cx, WidgetHitAction::MediaPlayPause, true);
+    if is_playing {
+        let _ = draw_vec_media_pause(surface, cx, cy, 13.0, c_play);
+    } else {
+        let _ = draw_vec_media_play(surface, cx + 1.0, cy, 13.0, c_play);
+    }
+    let c_next = draw_btn_pill(cx + 34.0, WidgetHitAction::MediaNext, false);
+    let _ = draw_vec_media_next(surface, cx + 34.0, cy, 12.0, c_next);
+}
+
+// =========================================================================
+// 9. SMART STACK WIDGET (Scroll wheel / pagination dots between children)
+// =========================================================================
+unsafe fn draw_stack_widget(
+    surface: &GfxSurface,
+    rc: &WidgetRenderContext<'_>,
+    fonts: &WidgetFonts,
+    a: f32,
+    radius: f32,
+) {
+    let items = &rc.instance.stack_items;
+    let len = items.len();
+    let idx = if len == 0 {
+        0
+    } else {
+        rc.instance.stack_index % len
+    };
+    let active_kind = items.get(idx).copied().unwrap_or(WidgetKind::Clock);
+    match active_kind {
+        WidgetKind::Clock => draw_clock_widget(surface, rc, fonts, a),
+        WidgetKind::Calendar => draw_calendar_widget(surface, rc, fonts, a),
+        WidgetKind::Weather => draw_weather_widget(surface, rc, fonts, a),
+        WidgetKind::Battery => draw_battery_widget(surface, rc, fonts, a),
+        WidgetKind::Notes => draw_notes_widget(surface, rc, fonts, a, radius),
+        WidgetKind::Photos => draw_photos_widget(surface, rc, fonts, a, radius),
+        WidgetKind::Notifications => draw_notifications_widget(surface, rc, fonts, a),
+        WidgetKind::Media => draw_media_widget(surface, rc, fonts, a),
+        WidgetKind::Stack => draw_clock_widget(surface, rc, fonts, a),
+        WidgetKind::Calculator => draw_calculator_widget(surface, rc, fonts, a),
+        WidgetKind::PinnedWindow => draw_pinned_window_widget(surface, rc, fonts, a),
+    }
+
+    // Minimal macOS right-edge vertical pagination indicator dots
+    if len > 1 {
+        let t = rc.tokens;
+        let dot_x = rc.width - 7.5;
+        let spacing = 8.0;
+        let total_h = (len - 1) as f32 * spacing;
+        let start_y = rc.height * 0.5 - total_h * 0.5;
+        for i in 0..len {
+            let is_cur = i == idx;
+            let col = if is_cur {
+                color_with_alpha(t.accent, 0.96 * a)
+            } else {
+                color_with_alpha(t.text_secondary, (if rc.hovered { 0.55 } else { 0.28 }) * a)
+            };
+            if let Ok(db) = surface.get_or_create_brush(col) {
+                surface.d2d_ctx.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F {
+                            x: dot_x,
+                            y: start_y + i as f32 * spacing,
+                        },
+                        radiusX: if is_cur { 2.6 } else { 1.9 },
+                        radiusY: if is_cur { 2.6 } else { 1.9 },
+                    },
+                    &db,
+                );
+            }
+        }
     }
 }
 
@@ -3643,5 +4033,226 @@ unsafe fn draw_notifications_widget(
             t,
             a,
         );
+    }
+}
+
+// =========================================================================
+// 10. NATIVE CALCULATOR WIDGET (Liquid Glass keypad + history + click-to-copy)
+// =========================================================================
+unsafe fn draw_calculator_widget(
+    surface: &GfxSurface,
+    rc: &WidgetRenderContext<'_>,
+    fonts: &WidgetFonts,
+    a: f32,
+) {
+    let t = rc.tokens;
+    let w = rc.width;
+    let h = rc.height;
+    let pad = if rc.instance.size.is_compact() {
+        10.0
+    } else {
+        14.0
+    };
+    let disp_h = if h >= 260.0 { 72.0 } else { 42.0 };
+    let text_c = color_with_alpha(t.text, 0.98 * a);
+    let sec_c = color_with_alpha(t.text_secondary, 0.85 * a);
+    let ctx = &surface.d2d_ctx;
+
+    // Expression / history line
+    if !rc.calc_state.history.is_empty() && h >= 260.0 {
+        draw_text_str(
+            surface,
+            &rc.calc_state.history,
+            &fonts.sub_trailing,
+            D2D_RECT_F {
+                left: pad,
+                top: pad,
+                right: w - pad - 24.0,
+                bottom: pad + 20.0,
+            },
+            sec_c,
+        );
+    }
+    // Main numeric readout (click copies result!)
+    let copied = rc
+        .calc_state
+        .copied_at
+        .map(|ts| ts.elapsed().as_millis() < 900)
+        .unwrap_or(false);
+    draw_text_str(
+        surface,
+        if copied { "Copied" } else { &rc.calc_state.display },
+        if h >= 260.0 {
+            &fonts.hero_center
+        } else {
+            &fonts.title_center
+        },
+        D2D_RECT_F {
+            left: pad,
+            top: pad + if h >= 260.0 { 22.0 } else { 4.0 },
+            right: w - pad,
+            bottom: pad + disp_h,
+        },
+        if copied { t.accent } else { text_c },
+    );
+
+    // Keypad buttons
+    for (act, r) in widget_action_rects_ex(rc.instance, w, h, rc.hovered) {
+        if let WidgetHitAction::CalcKey(idx) = act {
+            let key = CALC_KEYS.get(idx as usize).copied().unwrap_or("");
+            let is_op = matches!(key, "÷" | "×" | "−" | "+" | "=");
+            let is_top = matches!(key, "C" | "⌫" | "%");
+            let hov = rc.hovered_action == Some(act);
+            let bg = if key == "=" {
+                color_with_alpha(if hov { t.accent_hover } else { t.accent }, 0.94 * a)
+            } else if is_op {
+                color_with_alpha(
+                    if hov { t.accent_hover } else { t.accent_soft },
+                    if hov { 0.92 * a } else { 0.85 * a },
+                )
+            } else if is_top {
+                color_with_alpha(
+                    if hov {
+                        t.surface_hover
+                    } else {
+                        t.surface_idle
+                    },
+                    0.95 * a,
+                )
+            } else {
+                color_with_alpha(
+                    if hov {
+                        t.surface_hover
+                    } else {
+                        t.pill_glass_bg
+                    },
+                    0.92 * a,
+                )
+            };
+            let key_r = t.radii.control.min((r.bottom - r.top) * 0.44);
+            if let Ok(kb) = surface.get_or_create_brush(bg) {
+                ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: r,
+                        radiusX: key_r,
+                        radiusY: key_r,
+                    },
+                    &kb,
+                );
+            }
+            if is_op || hov {
+                draw_specular_rim(surface, r, key_r, t, 0.55 * a);
+            }
+            let fg = if key == "=" || (is_op && hov) {
+                contrasting_text_on(t.accent)
+            } else if is_op {
+                t.accent
+            } else {
+                text_c
+            };
+            draw_text_str(surface, key, &fonts.body_center, r, fg);
+        }
+    }
+}
+
+// =========================================================================
+// 11. PINNED LIVE WINDOW WIDGET (Rounded DWM Thumbnail overlay frame)
+// =========================================================================
+unsafe fn draw_pinned_window_widget(
+    surface: &GfxSurface,
+    rc: &WidgetRenderContext<'_>,
+    fonts: &WidgetFonts,
+    a: f32,
+) {
+    let t = rc.tokens;
+    let w = rc.width;
+    let h = rc.height;
+    let pad = 12.0;
+    let text_c = color_with_alpha(t.text, 0.96 * a);
+    let sec_c = color_with_alpha(t.text_secondary, 0.86 * a);
+
+    // Header bar over the live DWM thumbnail (shown on hover so resting view stays clean)
+    if rc.pin_active && rc.hovered {
+        let hdr_bg = color_with_alpha(t.bg_primary, 0.72 * a);
+        if let Ok(hb) = surface.get_or_create_brush(hdr_bg) {
+            surface.d2d_ctx.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: 1.0,
+                        top: 1.0,
+                        right: w - 1.0,
+                        bottom: 34.0,
+                    },
+                    radiusX: t.radii.sm,
+                    radiusY: t.radii.sm,
+                },
+                &hb,
+            );
+        }
+    }
+
+    let label = if !rc.instance.pinned_title_hint.trim().is_empty() {
+        rc.instance.pinned_title_hint.as_str()
+    } else if !rc.instance.pinned_exe_path.trim().is_empty() {
+        std::path::Path::new(&rc.instance.pinned_exe_path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Pinned App")
+    } else {
+        rc.lang.t("widgets.kind_pinned_window")
+    };
+
+    if rc.hovered || !rc.pin_active {
+        draw_text_str(
+            surface,
+            label,
+            &fonts.sub,
+            D2D_RECT_F {
+                left: pad,
+                top: 8.0,
+                right: w - 68.0,
+                bottom: 28.0,
+            },
+            text_c,
+        );
+    }
+
+    if rc.hovered {
+        if let Some((_, tr)) = widget_action_rects_ex(rc.instance, w, h, true)
+            .into_iter()
+            .find(|(act, _)| *act == WidgetHitAction::PinToggleTopmost)
+        {
+            draw_text_str(
+                surface,
+                if rc.instance.pinned_topmost { "●" } else { "○" },
+                &fonts.micro_center,
+                tr,
+                if rc.instance.pinned_topmost {
+                    t.accent
+                } else {
+                    sec_c
+                },
+            );
+        }
+    }
+
+    if !rc.pin_active {
+        if let Some((_, br)) = widget_action_rects_ex(rc.instance, w, h, rc.hovered)
+            .into_iter()
+            .find(|(act, _)| *act == WidgetHitAction::PinPickWindow)
+        {
+            if br.top > 30.0 {
+                draw_pill_btn(
+                    surface,
+                    br,
+                    rc.lang.t("widgets.pick_window"),
+                    &fonts.micro_center,
+                    true,
+                    rc.hovered_action == Some(WidgetHitAction::PinPickWindow),
+                    t,
+                    a,
+                );
+            }
+        }
     }
 }

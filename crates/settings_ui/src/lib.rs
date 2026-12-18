@@ -1,10 +1,12 @@
 pub mod about;
 pub mod draft;
+pub mod first_run;
 pub mod model;
 pub mod search;
 pub mod tabs;
 
 pub use about::{show_about_window, show_about_window_themed};
+pub use first_run::show_first_run_setup;
 pub use model::{SettingsOutcome, SettingsTab};
 
 use crate::draft::{
@@ -185,6 +187,7 @@ enum DeferredAction {
     ExportDiagnostics(AppConfig),
     ExportManifest(glass_core::footprint::InstallationManifest),
     ResetDefaults,
+    RunFirstRunSetup,
     CleanUninstall,
     NotifyLive(AppConfig, ConfigChangeSet),
 }
@@ -209,6 +212,9 @@ fn draw_sidebar_tab_icon(
         }
         SettingsTab::TopBar => {
             let _ = draw_vec_control_center(surface, cx, cy, size, color);
+        }
+        SettingsTab::Spaces => {
+            let _ = draw_vec_mirror(surface, cx, cy, size, color);
         }
         SettingsTab::Appearance => {
             let _ = draw_vec_theme(surface, cx, cy, size, color);
@@ -1984,12 +1990,19 @@ impl SettingsState {
             ControlAction::OpenDataDir => {
                 open_folder_in_explorer(&paths::current_paths().data_dir);
             }
+            ControlAction::RunFirstRunSetup => {
+                return Some(DeferredAction::RunFirstRunSetup);
+            }
             ControlAction::ResetDefaults => {
                 return Some(DeferredAction::ResetDefaults);
             }
             // Dock
             ControlAction::ToggleHideTaskbar => {
                 self.config.dock.hide_windows_taskbar = !self.config.dock.hide_windows_taskbar;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleDockEnabled => {
+                self.config.dock.enabled = !self.config.dock.enabled;
                 self.on_draft_mutated();
             }
             ControlAction::ToggleAutoHide => {
@@ -2086,6 +2099,11 @@ impl SettingsState {
             }
             ControlAction::ToggleGlobalMenu => {
                 self.config.topbar.show_global_menu = !self.config.topbar.show_global_menu;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleGlassIsland => {
+                self.config.topbar.glass_island_enabled =
+                    !self.config.topbar.glass_island_enabled;
                 self.on_draft_mutated();
             }
             ControlAction::ToggleSystemTray => {
@@ -2213,6 +2231,14 @@ impl SettingsState {
             }
             ControlAction::SetUiDensity(d) => {
                 self.config.theme.ui_density = d;
+                self.on_draft_mutated();
+            }
+            ControlAction::SetCornerPreset(preset) => {
+                self.config.theme.set_corner_preset(preset);
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleDockSyncRadius => {
+                self.config.theme.dock_sync_radius = !self.config.theme.dock_sync_radius;
                 self.on_draft_mutated();
             }
             ControlAction::ToggleBlur => {
@@ -2351,6 +2377,77 @@ impl SettingsState {
                 self.config.notifications.sounds_enabled =
                     !self.config.notifications.sounds_enabled;
                 self.on_draft_mutated();
+            }
+            ControlAction::ToggleWinNotifBridge => {
+                self.config.notifications.windows_bridge_enabled =
+                    !self.config.notifications.windows_bridge_enabled;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleWinNotifBanners => {
+                self.config.notifications.show_windows_banners =
+                    !self.config.notifications.show_windows_banners;
+                self.on_draft_mutated();
+            }
+            ControlAction::SetNotifBannerPosition(pos) => {
+                self.config.notifications.banner_position = pos;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleLayoutFlash => {
+                self.config.notifications.layout_flash_enabled =
+                    !self.config.notifications.layout_flash_enabled;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleLayoutAlwaysOnTop => {
+                self.config.notifications.layout_always_on_top =
+                    !self.config.notifications.layout_always_on_top;
+                self.on_draft_mutated();
+            }
+            ControlAction::CaptureSpace => {
+                let id = self.spaces_store.next_id;
+                self.spaces_store.next_id = self.spaces_store.next_id.saturating_add(1);
+                let profile =
+                    glass_win_shell::capture_current_space(id, format!("Space {id}"));
+                self.spaces_store.spaces.push(profile);
+                let _ = self.spaces_store.save_atomic();
+                self.render();
+            }
+            ControlAction::RestoreSpace(id) => {
+                if let Some(space) = self
+                    .spaces_store
+                    .spaces
+                    .iter()
+                    .find(|s| s.id == id)
+                    .cloned()
+                {
+                    glass_win_shell::restore_space_layout_async(space);
+                }
+            }
+            ControlAction::ApplySpacePreset(id, preset) => {
+                if let Some(space) = self.spaces_store.spaces.iter_mut().find(|s| s.id == id) {
+                    space.apply_preset(preset);
+                    let _ = self.spaces_store.save_atomic();
+                    self.render();
+                }
+            }
+            ControlAction::DeleteSpace(id) => {
+                self.spaces_store.spaces.retain(|s| s.id != id);
+                let _ = self.spaces_store.save_atomic();
+                self.render();
+            }
+            ControlAction::RegisterNotifIdentity => {
+                match glass_win_shell::register_sparse_package_identity() {
+                    Ok(msg) | Err(msg) => self.status_msg = msg,
+                }
+                self.render();
+            }
+            ControlAction::UnregisterNotifIdentity => {
+                match glass_win_shell::unregister_sparse_package_identity() {
+                    Ok(msg) | Err(msg) => self.status_msg = msg,
+                }
+                self.render();
+            }
+            ControlAction::OpenWinNotifSettings => {
+                glass_win_shell::open_notifications_settings();
             }
             ControlAction::SetLogLevel(lvl) => {
                 self.config.privacy.log_level = lvl;
@@ -2659,6 +2756,33 @@ fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
                 if let Some((applied_cfg, diff)) = live {
                     notify_apply_cb(&applied_cfg, &diff);
                 }
+            }
+        }
+        DeferredAction::RunFirstRunSetup => {
+            let snap = SET_ST.with(|c| {
+                c.try_borrow()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|s| (s.config.theme.clone(), s.config.general.language.clone())))
+            });
+            if let Some((theme, lang_code)) = snap {
+                let input = glass_win_shell::detect_device_preset_input();
+                let def = glass_core::FirstRunPresetSelection::from_device(&input);
+                let lang = detect_os_lang(&lang_code);
+                let chosen = show_first_run_setup(&theme, lang, &input, &def);
+                SET_ST.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            glass_core::apply_first_run_preset(
+                                &mut st.config,
+                                &mut st.topbar_modules,
+                                &chosen,
+                                &input,
+                            );
+                            let _ = st.topbar_modules.save_atomic();
+                            st.on_draft_mutated();
+                        }
+                    }
+                });
             }
         }
         DeferredAction::ExportDiagnostics(cfg) => {
@@ -4016,6 +4140,7 @@ where
             kb_nav: false,
             dragging_slider: None,
             topbar_modules,
+            spaces_store: glass_core::SpacesStore::load(),
             selected_module_idx: None,
             dragging_module: None,
             module_row_rects: Vec::new(),
@@ -4071,7 +4196,7 @@ where
                                 .last_anim_tick
                                 .map(|prev| now.duration_since(prev).as_secs_f32())
                                 .unwrap_or(1.0 / 60.0)
-                                .clamp(0.0005, 0.05);
+                                .clamp(0.0002, 0.05);
                             st.last_anim_tick = Some(now);
                             st.step_animations(dt);
                             st.render();
@@ -4420,6 +4545,7 @@ mod tests {
             kb_nav: false,
             dragging_slider: None,
             topbar_modules: TopBarModulesConfig::default_minimal(),
+            spaces_store: glass_core::SpacesStore::default(),
             selected_module_idx: None,
             dragging_module: None,
             module_row_rects: Vec::new(),

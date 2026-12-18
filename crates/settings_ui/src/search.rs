@@ -171,6 +171,14 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         keywords: "dock reveal edge delay поява край екрана",
     },
     SearchEntry {
+        id: "dock.enable",
+        tab: SettingsTab::Dock,
+        title_key: "dock_cfg.enable",
+        fallback_title: None,
+        desc_key: "dock_cfg.enable_desc",
+        keywords: "dock enable disable hide turn off remove show док отключить выключить скрыть вимкнути",
+    },
+    SearchEntry {
         id: "dock.auto_hide",
         tab: SettingsTab::Dock,
         title_key: "dock_cfg.auto_hide",
@@ -330,7 +338,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         title_key: "tb_cfg.enable",
         fallback_title: None,
         desc_key: "tb_cfg.enable_desc",
-        keywords: "topbar enable show верхня панель",
+        keywords: "topbar enable disable hide turn off show верхня панель отключить выключить вимкнути",
     },
     SearchEntry {
         id: "topbar.corner_strip",
@@ -429,6 +437,22 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         keywords:
             "topbar monitor display screen all monitors multi-monitor монитор дисплей экран монітор",
     },
+    SearchEntry {
+        id: "island.enable",
+        tab: SettingsTab::TopBar,
+        title_key: "island.enable",
+        fallback_title: None,
+        desc_key: "island.enable_desc",
+        keywords: "glass island dynamic island pill notch media уведомления островок айленд",
+    },
+    SearchEntry {
+        id: "spaces.title",
+        tab: SettingsTab::Spaces,
+        title_key: "spaces.title",
+        fallback_title: None,
+        desc_key: "spaces.save_current",
+        keywords: "spaces biomes grid layout windows workspace сетка окна пространства",
+    },
     // Appearance
     SearchEntry {
         id: "app.theme_mode",
@@ -469,6 +493,30 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         fallback_title: None,
         desc_key: "app_cfg.opacity_desc",
         keywords: "glass opacity transparency прозорість скло",
+    },
+    SearchEntry {
+        id: "app.corner_preset",
+        tab: SettingsTab::Appearance,
+        title_key: "app_cfg.corner_preset",
+        fallback_title: None,
+        desc_key: "app_cfg.radius_scale_desc",
+        keywords: "corner style preset macos sharp liquid rounded скругления углы стиль",
+    },
+    SearchEntry {
+        id: "app.radius_scale",
+        tab: SettingsTab::Appearance,
+        title_key: "app_cfg.radius_scale",
+        fallback_title: None,
+        desc_key: "app_cfg.radius_scale_desc",
+        keywords: "roundness ecosystem corner radius scale скругление экосистема радиус",
+    },
+    SearchEntry {
+        id: "app.dock_sync_radius",
+        tab: SettingsTab::Appearance,
+        title_key: "app_cfg.dock_sync_radius",
+        fallback_title: None,
+        desc_key: "app_cfg.dock_sync_radius_desc",
+        keywords: "sync dock corner radius синхронизация углы док",
     },
     SearchEntry {
         id: "app.corner_radius",
@@ -748,6 +796,30 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         keywords: "notifications sounds audio звуки",
     },
     SearchEntry {
+        id: "notif.bridge_enable",
+        tab: SettingsTab::NotificationsPrivacy,
+        title_key: "notif.bridge_enable",
+        fallback_title: None,
+        desc_key: "notif.bridge_desc",
+        keywords: "windows notifications bridge intercept toast уведомления перехват",
+    },
+    SearchEntry {
+        id: "notif.bridge_banners",
+        tab: SettingsTab::NotificationsPrivacy,
+        title_key: "notif.bridge_banners",
+        fallback_title: None,
+        desc_key: "notif.bridge_banners_desc",
+        keywords: "glass banner toast notifications баннеры уведомления",
+    },
+    SearchEntry {
+        id: "notif.banner_pos",
+        tab: SettingsTab::NotificationsPrivacy,
+        title_key: "notif.banner_pos",
+        fallback_title: None,
+        desc_key: "notif.bridge_banners_desc",
+        keywords: "banner position top right bottom center позиция банера",
+    },
+    SearchEntry {
         id: "priv.log_level",
         tab: SettingsTab::NotificationsPrivacy,
         title_key: "priv.log_level",
@@ -770,6 +842,22 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         fallback_title: None,
         desc_key: "tab.notifications_desc",
         keywords: "export diagnostics zip redacted діагностика",
+    },
+    SearchEntry {
+        id: "layout.flash_enable",
+        tab: SettingsTab::NotificationsPrivacy,
+        title_key: "layout.flash_enable",
+        fallback_title: None,
+        desc_key: "layout.flash_desc",
+        keywords: "keyboard layout indicator en ru uk language switch раскладка клавиатуры мова",
+    },
+    SearchEntry {
+        id: "layout.always_on_top",
+        tab: SettingsTab::NotificationsPrivacy,
+        title_key: "layout.always_on_top",
+        fallback_title: None,
+        desc_key: "layout.always_on_top_desc",
+        keywords: "keyboard layout always on top click through поверх окон раскладка",
     },
     // Backup & Restore
     SearchEntry {

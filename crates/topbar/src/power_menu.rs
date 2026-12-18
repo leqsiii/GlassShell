@@ -224,7 +224,7 @@ impl PowerMenuState {
 
     fn step_frame(&mut self) {
         let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0005, 0.02);
+        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0002, 0.02);
         self.last_frame = now;
 
         let motion = self.tokens.motion;

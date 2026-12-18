@@ -460,6 +460,13 @@ impl SettingsDraftManager {
         );
         push_bool!(
             SettingsTab::Dock,
+            "dock.enable",
+            "dock_cfg.enable",
+            old_c.dock.enabled,
+            new_c.dock.enabled,
+        );
+        push_bool!(
+            SettingsTab::Dock,
             "dock.auto_hide",
             "dock_cfg.auto_hide",
             old_c.dock.auto_hide,
@@ -656,6 +663,13 @@ impl SettingsDraftManager {
             old_c.topbar.show_global_menu,
             new_c.topbar.show_global_menu,
         );
+        push_bool!(
+            SettingsTab::TopBar,
+            "island.enable",
+            "island.enable",
+            old_c.topbar.glass_island_enabled,
+            new_c.topbar.glass_island_enabled,
+        );
         push_slider!(
             SettingsTab::TopBar,
             "topbar.height",
@@ -710,6 +724,20 @@ impl SettingsDraftManager {
             "app_cfg.opacity",
             SliderKind::GlassOpacity,
             old_c.theme.glass_opacity != new_c.theme.glass_opacity,
+        );
+        push_slider!(
+            SettingsTab::Appearance,
+            "app.radius_scale",
+            "app_cfg.radius_scale",
+            SliderKind::RadiusScale,
+            old_c.theme.effective_radius_scale() != new_c.theme.effective_radius_scale(),
+        );
+        push_bool!(
+            SettingsTab::Appearance,
+            "app.dock_sync_radius",
+            "app_cfg.dock_sync_radius",
+            old_c.theme.dock_sync_radius,
+            new_c.theme.dock_sync_radius,
         );
         push_slider!(
             SettingsTab::Appearance,
@@ -982,6 +1010,30 @@ impl SettingsDraftManager {
             old_c.notifications.sounds_enabled,
             new_c.notifications.sounds_enabled,
         );
+        push_bool!(
+            SettingsTab::NotificationsPrivacy,
+            "notif.bridge_enable",
+            "notif.bridge_enable",
+            old_c.notifications.windows_bridge_enabled,
+            new_c.notifications.windows_bridge_enabled,
+        );
+        push_bool!(
+            SettingsTab::NotificationsPrivacy,
+            "notif.bridge_banners",
+            "notif.bridge_banners",
+            old_c.notifications.show_windows_banners,
+            new_c.notifications.show_windows_banners,
+        );
+        if old_c.notifications.banner_position != new_c.notifications.banner_position {
+            items.push(DraftChangeItem {
+                tab: SettingsTab::NotificationsPrivacy,
+                setting_id: "notif.banner_pos",
+                label_key: "notif.banner_pos",
+                old_value: format!("{:?}", old_c.notifications.banner_position),
+                new_value: format!("{:?}", new_c.notifications.banner_position),
+                requires_restart: false,
+            });
+        }
         if old_c.privacy.log_level != new_c.privacy.log_level {
             items.push(DraftChangeItem {
                 tab: SettingsTab::NotificationsPrivacy,
@@ -998,6 +1050,20 @@ impl SettingsDraftManager {
             "priv.diag_mode",
             old_c.privacy.diagnostic_mode,
             new_c.privacy.diagnostic_mode,
+        );
+        push_bool!(
+            SettingsTab::NotificationsPrivacy,
+            "layout.flash_enable",
+            "layout.flash_enable",
+            old_c.notifications.layout_flash_enabled,
+            new_c.notifications.layout_flash_enabled,
+        );
+        push_bool!(
+            SettingsTab::NotificationsPrivacy,
+            "layout.always_on_top",
+            "layout.always_on_top",
+            old_c.notifications.layout_always_on_top,
+            new_c.notifications.layout_always_on_top,
         );
 
         // Backup

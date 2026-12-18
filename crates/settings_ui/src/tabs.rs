@@ -13,8 +13,9 @@ use glass_core::meta::{has_release_signing_public_key, APP_NAME, APP_VERSION, GI
 use glass_core::paths;
 use glass_core::updater::UpdateCheckResult;
 use glass_core::{
-    AppConfig, BatteryDisplayMode, DockMonitorMode, LogLevel, ModuleVisibility, PerformanceProfile,
-    ThemeMode, TopBarModuleId, TopBarMonitorMode, TopBarZone, UiDensity, UiLang, UpdateChannel,
+    AppConfig, BatteryDisplayMode, CornerPreset, DockMonitorMode, LogLevel, ModuleVisibility,
+    NotificationBannerPosition, PerformanceProfile, SpaceGridPreset, ThemeMode, TopBarModuleId,
+    TopBarMonitorMode, TopBarZone, UiDensity, UiLang, UpdateChannel,
 };
 use glass_gfx::{
     color_with_alpha, draw_button, draw_dropdown, draw_empty_state, draw_focus_ring,
@@ -908,6 +909,7 @@ pub fn render_tab_content(
             &mut preview_chip_rects,
             &mut y,
         ),
+        SettingsTab::Spaces => render_spaces(&mut p, controls, &mut y),
         SettingsTab::Appearance => render_appearance(&mut p, controls, sliders, &mut y),
         SettingsTab::Animations => render_animations(&mut p, controls, sliders, &mut y),
         SettingsTab::Performance => render_performance(&mut p, controls, sliders, &mut y),
@@ -1335,6 +1337,11 @@ fn render_general(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f32) 
                 ButtonVariant::Secondary,
             ),
             (
+                p.lang.t("setup.rerun"),
+                ControlAction::RunFirstRunSetup,
+                ButtonVariant::Secondary,
+            ),
+            (
                 p.lang.t("common.reset_defaults"),
                 ControlAction::ResetDefaults,
                 ButtonVariant::Danger,
@@ -1450,7 +1457,18 @@ fn render_dock(
     g2.end(p, y);
 
     section_heading(p, y, p.lang.t("set.sec_behavior"));
-    let mut g3 = InsetGroup::begin(p, *y, th * 10.0);
+    let mut g3 = InsetGroup::begin(p, *y, th * 11.0);
+    group_toggle_row(
+        &mut g3,
+        p,
+        y,
+        "dock.enable",
+        p.lang.t("dock_cfg.enable"),
+        p.lang.t("dock_cfg.enable_desc"),
+        cfg.dock.enabled,
+        ControlAction::ToggleDockEnabled,
+        controls,
+    );
     group_toggle_row(
         &mut g3,
         p,
@@ -2616,7 +2634,7 @@ fn render_topbar(
     let sh = slider_row_h(p.tokens);
 
     section_heading(p, y, p.lang.t("tb_cfg.section"));
-    let mut tb_grp = InsetGroup::begin(p, *y, th * 6.0 + sh);
+    let mut tb_grp = InsetGroup::begin(p, *y, th * 7.0 + sh);
     group_toggle_row(
         &mut tb_grp,
         p,
@@ -2681,6 +2699,17 @@ fn render_topbar(
         p.lang.t("tb_cfg.global_menu_desc"),
         cfg.topbar.show_global_menu,
         ControlAction::ToggleGlobalMenu,
+        controls,
+    );
+    group_toggle_row(
+        &mut tb_grp,
+        p,
+        y,
+        "island.enable",
+        p.lang.t("island.enable"),
+        p.lang.t("island.enable_desc"),
+        cfg.topbar.glass_island_enabled,
+        ControlAction::ToggleGlassIsland,
         controls,
     );
     group_slider_row(
@@ -2989,7 +3018,7 @@ fn render_appearance(
     let bat = &p.st.battery;
     let th = toggle_row_h(p.tokens);
     let sh = slider_row_h(p.tokens);
-    let mut g2 = InsetGroup::begin(p, *y, th + sh * 3.0);
+    let mut g2 = InsetGroup::begin(p, *y, th * 2.0 + sh * 4.0 + labeled_seg_row_h(p.tokens));
     group_toggle_row(
         &mut g2,
         p,
@@ -3012,6 +3041,61 @@ fn render_appearance(
         cfg,
         bat,
         sliders,
+    );
+    let active_preset =
+        CornerPreset::from_scale(cfg.theme.effective_radius_scale()).unwrap_or(cfg.theme.corner_preset);
+    group_segmented_row(
+        &mut g2,
+        p,
+        y,
+        Some("app.corner_preset"),
+        Some(p.lang.t("app_cfg.corner_preset")),
+        &[
+            (
+                p.lang.t("app_cfg.corner_sharp"),
+                active_preset == CornerPreset::Sharp,
+                ControlAction::SetCornerPreset(CornerPreset::Sharp),
+            ),
+            (
+                p.lang.t("app_cfg.corner_balanced"),
+                active_preset == CornerPreset::Balanced,
+                ControlAction::SetCornerPreset(CornerPreset::Balanced),
+            ),
+            (
+                p.lang.t("app_cfg.corner_macos"),
+                active_preset == CornerPreset::MacOS,
+                ControlAction::SetCornerPreset(CornerPreset::MacOS),
+            ),
+            (
+                p.lang.t("app_cfg.corner_liquid"),
+                active_preset == CornerPreset::Liquid,
+                ControlAction::SetCornerPreset(CornerPreset::Liquid),
+            ),
+        ],
+        controls,
+    );
+    group_slider_row(
+        &mut g2,
+        p,
+        y,
+        "app.radius_scale",
+        p.lang.t("app_cfg.radius_scale"),
+        p.lang.t("app_cfg.radius_scale_desc"),
+        SliderKind::RadiusScale,
+        cfg,
+        bat,
+        sliders,
+    );
+    group_toggle_row(
+        &mut g2,
+        p,
+        y,
+        "app.dock_sync_radius",
+        p.lang.t("app_cfg.dock_sync_radius"),
+        p.lang.t("app_cfg.dock_sync_radius_desc"),
+        cfg.theme.dock_sync_radius,
+        ControlAction::ToggleDockSyncRadius,
+        controls,
     );
     group_slider_row(
         &mut g2,
@@ -3543,7 +3627,7 @@ fn render_notifications_privacy(p: &mut PageCtx, controls: &mut Vec<HitControl>,
     let th = toggle_row_h(p.tokens);
 
     section_heading(p, y, p.lang.t("cal.notifications_title"));
-    let mut g1 = InsetGroup::begin(p, *y, th * 5.0);
+    let mut g1 = InsetGroup::begin(p, *y, th * 9.0 + labeled_seg_row_h(p.tokens));
     group_toggle_row(
         &mut g1,
         p,
@@ -3599,7 +3683,98 @@ fn render_notifications_privacy(p: &mut PageCtx, controls: &mut Vec<HitControl>,
         ControlAction::ToggleSounds,
         controls,
     );
+    group_toggle_row(
+        &mut g1,
+        p,
+        y,
+        "notif.bridge_enable",
+        p.lang.t("notif.bridge_enable"),
+        p.lang.t("notif.bridge_desc"),
+        cfg.notifications.windows_bridge_enabled,
+        ControlAction::ToggleWinNotifBridge,
+        controls,
+    );
+    group_toggle_row(
+        &mut g1,
+        p,
+        y,
+        "notif.bridge_banners",
+        p.lang.t("notif.bridge_banners"),
+        p.lang.t("notif.bridge_banners_desc"),
+        cfg.notifications.show_windows_banners,
+        ControlAction::ToggleWinNotifBanners,
+        controls,
+    );
+    group_toggle_row(
+        &mut g1,
+        p,
+        y,
+        "layout.flash_enable",
+        p.lang.t("layout.flash_enable"),
+        p.lang.t("layout.flash_desc"),
+        cfg.notifications.layout_flash_enabled,
+        ControlAction::ToggleLayoutFlash,
+        controls,
+    );
+    group_toggle_row(
+        &mut g1,
+        p,
+        y,
+        "layout.always_on_top",
+        p.lang.t("layout.always_on_top"),
+        p.lang.t("layout.always_on_top_desc"),
+        cfg.notifications.layout_always_on_top,
+        ControlAction::ToggleLayoutAlwaysOnTop,
+        controls,
+    );
+    group_segmented_row(
+        &mut g1,
+        p,
+        y,
+        Some("notif.banner_pos"),
+        Some(p.lang.t("notif.banner_pos")),
+        &[
+            (
+                p.lang.t("notif.pos_top_right"),
+                cfg.notifications.banner_position == NotificationBannerPosition::TopRight,
+                ControlAction::SetNotifBannerPosition(NotificationBannerPosition::TopRight),
+            ),
+            (
+                p.lang.t("notif.pos_bottom_center"),
+                cfg.notifications.banner_position == NotificationBannerPosition::BottomCenter,
+                ControlAction::SetNotifBannerPosition(NotificationBannerPosition::BottomCenter),
+            ),
+        ],
+        controls,
+    );
     g1.end(p, y);
+
+    let id_avail = glass_win_shell::is_user_notification_listener_available();
+    button_row(
+        p,
+        y,
+        &[
+            (
+                if id_avail {
+                    p.lang.t("notif.identity_unregister")
+                } else {
+                    p.lang.t("notif.identity_register")
+                },
+                if id_avail {
+                    ControlAction::UnregisterNotifIdentity
+                } else {
+                    ControlAction::RegisterNotifIdentity
+                },
+                ButtonVariant::Secondary,
+            ),
+            (
+                p.lang.t("notif.open_win_settings"),
+                ControlAction::OpenWinNotifSettings,
+                ButtonVariant::Secondary,
+            ),
+        ],
+        controls,
+    );
 
     section_heading(p, y, p.lang.t("priv.section"));
     let ll = cfg.privacy.log_level;
@@ -4724,4 +4899,267 @@ fn render_updates_about(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut
         true,
     );
     abt_grp.end(p, y);
+}
+
+fn render_spaces(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f32) {
+    let _ = p.note_setting_y("spaces.title", *y);
+    section_heading(p, y, p.lang.t("spaces.title"));
+
+    button_row(
+        p,
+        y,
+        &[(
+            p.lang.t("spaces.save_current"),
+            ControlAction::CaptureSpace,
+            ButtonVariant::Primary,
+        )],
+        controls,
+    );
+
+    if p.st.spaces_store.spaces.is_empty() {
+        let er = D2D_RECT_F {
+            left: p.cx0,
+            top: *y + 8.0,
+            right: p.cx1,
+            bottom: *y + 108.0,
+        };
+        if p.is_visible(er) {
+            draw_empty_state(
+                &p.st.surface,
+                er,
+                p.lang.t("spaces.title"),
+                Some(p.lang.t("spaces.save_current")),
+                p.tokens,
+                1.0,
+                p.rtl,
+            );
+        }
+        *y += 120.0;
+        return;
+    }
+
+    let spaces_snapshot = p.st.spaces_store.spaces.clone();
+    let card_h = 104.0;
+    let pv_w = 96.0;
+    let pv_h = 60.0;
+    for space in spaces_snapshot {
+        let card = D2D_RECT_F {
+            left: p.cx0,
+            top: *y,
+            right: p.cx1,
+            bottom: *y + card_h,
+        };
+        if p.is_visible(card) {
+            draw_inset_group(&p.st.surface, card, p.tokens, 1.0);
+            let pv_rect = if p.rtl {
+                D2D_RECT_F {
+                    left: card.right - 14.0 - pv_w,
+                    top: card.top + 14.0,
+                    right: card.right - 14.0,
+                    bottom: card.top + 14.0 + pv_h,
+                }
+            } else {
+                D2D_RECT_F {
+                    left: card.left + 14.0,
+                    top: card.top + 14.0,
+                    right: card.left + 14.0 + pv_w,
+                    bottom: card.top + 14.0 + pv_h,
+                }
+            };
+            unsafe {
+                let ctx = &p.st.surface.d2d_ctx;
+                if let Ok(bg) = p.st.surface.get_or_create_brush(p.tokens.surface_idle) {
+                    ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: pv_rect,
+                            radiusX: p.tokens.radii.sm,
+                            radiusY: p.tokens.radii.sm,
+                        },
+                        &bg,
+                    );
+                }
+                for slot in &space.slots {
+                    let sr = D2D_RECT_F {
+                        left: pv_rect.left + 4.0 + slot.x * (pv_w - 8.0),
+                        top: pv_rect.top + 4.0 + slot.y * (pv_h - 8.0),
+                        right: pv_rect.left + 4.0 + (slot.x + slot.w) * (pv_w - 8.0),
+                        bottom: pv_rect.top + 4.0 + (slot.y + slot.h) * (pv_h - 8.0),
+                    };
+                    if let Ok(fb) = p
+                        .st
+                        .surface
+                        .get_or_create_brush(color_with_alpha(p.tokens.accent_soft, 0.90))
+                    {
+                        ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: sr,
+                                radiusX: 3.0,
+                                radiusY: 3.0,
+                            },
+                            &fb,
+                        );
+                    }
+                    if let Ok(sb) = p
+                        .st
+                        .surface
+                        .get_or_create_brush(color_with_alpha(p.tokens.accent, 0.78))
+                    {
+                        ctx.DrawRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: sr,
+                                radiusX: 3.0,
+                                radiusY: 3.0,
+                            },
+                            &sb,
+                            1.0,
+                            None,
+                        );
+                    }
+                }
+                draw_specular_rim(&p.st.surface, pv_rect, p.tokens.radii.sm, p.tokens, 0.5);
+
+                let text_l = if p.rtl {
+                    card.left + 14.0
+                } else {
+                    pv_rect.right + 14.0
+                };
+                let text_r = if p.rtl {
+                    pv_rect.left - 14.0
+                } else {
+                    card.right - 14.0
+                };
+                if let (Some(tf), Ok(tb)) = (
+                    p.st.cached_font(
+                        p.tokens.typography.body,
+                        FontWeight::SemiBold,
+                        TextAlign::Leading,
+                        p.rtl,
+                    ),
+                    p.st.surface.get_or_create_brush(p.tokens.text),
+                ) {
+                    let nw: Vec<u16> = space.name.encode_utf16().collect();
+                    ctx.DrawText(
+                        &nw,
+                        &tf,
+                        &D2D_RECT_F {
+                            left: text_l,
+                            top: card.top + 14.0,
+                            right: text_r,
+                            bottom: card.top + 36.0,
+                        },
+                        &tb,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
+                let sub = format!("{} win", space.slots.len());
+                if let (Some(sf), Ok(sb)) = (
+                    p.st.cached_font(
+                        p.tokens.typography.caption,
+                        FontWeight::Regular,
+                        TextAlign::Leading,
+                        p.rtl,
+                    ),
+                    p.st.surface.get_or_create_brush(p.tokens.text_secondary),
+                ) {
+                    let sw: Vec<u16> = sub.encode_utf16().collect();
+                    ctx.DrawText(
+                        &sw,
+                        &sf,
+                        &D2D_RECT_F {
+                            left: text_l,
+                            top: card.top + 36.0,
+                            right: text_r,
+                            bottom: card.top + 54.0,
+                        },
+                        &sb,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
+
+                // Inline action buttons along bottom of card
+                let btn_y = card.bottom - 36.0;
+                let btn_h = 26.0;
+                let btns: [(&str, ControlAction, ButtonVariant, f32); 5] = [
+                    (
+                        p.lang.t("spaces.restore"),
+                        ControlAction::RestoreSpace(space.id),
+                        ButtonVariant::Primary,
+                        92.0,
+                    ),
+                    (
+                        "50/50",
+                        ControlAction::ApplySpacePreset(space.id, SpaceGridPreset::Split5050),
+                        ButtonVariant::Secondary,
+                        56.0,
+                    ),
+                    (
+                        "3×",
+                        ControlAction::ApplySpacePreset(space.id, SpaceGridPreset::ThreeColumns),
+                        ButtonVariant::Secondary,
+                        42.0,
+                    ),
+                    (
+                        "65/35",
+                        ControlAction::ApplySpacePreset(space.id, SpaceGridPreset::MainAndSide),
+                        ButtonVariant::Secondary,
+                        56.0,
+                    ),
+                    (
+                        p.lang.t("common.delete"),
+                        ControlAction::DeleteSpace(space.id),
+                        ButtonVariant::Danger,
+                        72.0,
+                    ),
+                ];
+                let mut cur_x = if p.rtl { text_r } else { text_l };
+                for (lbl, act, var, bw) in btns {
+                    let br = if p.rtl {
+                        let r = D2D_RECT_F {
+                            left: cur_x - bw,
+                            top: btn_y,
+                            right: cur_x,
+                            bottom: btn_y + btn_h,
+                        };
+                        cur_x -= bw + 6.0;
+                        r
+                    } else {
+                        let r = D2D_RECT_F {
+                            left: cur_x,
+                            top: btn_y,
+                            right: cur_x + bw,
+                            bottom: btn_y + btn_h,
+                        };
+                        cur_x += bw + 6.0;
+                        r
+                    };
+                    let hov = p.is_hovered(br);
+                    draw_button(
+                        &p.st.surface,
+                        br,
+                        lbl,
+                        var,
+                        ControlState {
+                            hovered: hov,
+                            pressed: p.is_pressed(br),
+                            focused: p.is_ctrl_focused(controls.len()),
+                            ..ControlState::normal()
+                        },
+                        p.tokens,
+                        1.0,
+                        p.rtl,
+                    );
+                    if br.bottom > CONTENT_TOP && br.top < p.view_bottom {
+                        controls.push(HitControl {
+                            rect: clip_ctrl_rect(br, p.view_bottom),
+                            action: act,
+                            focusable: true,
+                        });
+                    }
+                }
+            }
+        }
+        *y += card_h + p.tokens.space.sm;
+    }
 }

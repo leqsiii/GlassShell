@@ -1159,6 +1159,7 @@ fn compute_layout(
             ));
             y += 48.0;
         }
+        WidgetKind::Media | WidgetKind::Stack | WidgetKind::Calculator | WidgetKind::PinnedWindow => {}
     }
 
     WsLayout {
@@ -1394,7 +1395,7 @@ impl SettingsModalState {
 
     fn step_frame(&mut self) {
         let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0005, 0.025);
+        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0002, 0.025);
         self.last_frame = now;
 
         let m = self.tokens.motion;

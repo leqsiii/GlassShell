@@ -231,6 +231,14 @@ impl AnimationConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationBannerPosition {
+    #[default]
+    TopRight,
+    BottomCenter,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotificationConfig {
     #[serde(default = "default_true")]
@@ -243,6 +251,22 @@ pub struct NotificationConfig {
     pub battery_alerts: bool,
     #[serde(default = "default_true")]
     pub media_toast: bool,
+    /// Opt-in Windows Notification Bridge (`UserNotificationListener`, requires optional sparse package identity).
+    #[serde(default)]
+    pub windows_bridge_enabled: bool,
+    /// Shows incoming bridged Windows notifications as GlassShell Liquid Glass banners.
+    #[serde(default = "default_true")]
+    pub show_windows_banners: bool,
+    #[serde(default)]
+    pub banner_position: NotificationBannerPosition,
+    /// Shows a brief layout pill (`EN`/`RU`/`UK`) inside Glass Island (or beside banners when Island is off).
+    #[serde(default = "default_true")]
+    pub layout_flash_enabled: bool,
+    /// Keeps a compact click-through (`WS_EX_TRANSPARENT`) layout badge above all normal windows.
+    #[serde(default)]
+    pub layout_always_on_top: bool,
+    #[serde(default = "default_true")]
+    pub layout_hide_fullscreen: bool,
 }
 
 impl Default for NotificationConfig {
@@ -253,6 +277,12 @@ impl Default for NotificationConfig {
             sounds_enabled: false,
             battery_alerts: true,
             media_toast: true,
+            windows_bridge_enabled: false,
+            show_windows_banners: true,
+            banner_position: NotificationBannerPosition::TopRight,
+            layout_flash_enabled: true,
+            layout_always_on_top: false,
+            layout_hide_fullscreen: true,
         }
     }
 }
@@ -694,6 +724,8 @@ pub struct GeneralConfig {
     pub confirm_destructive_actions: bool,
     #[serde(default)]
     pub launchpad_pinned_apps: Vec<String>,
+    #[serde(default)]
+    pub first_run_preset_applied: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -1118,6 +1150,9 @@ pub struct TopBarConfig {
     pub show_clock: bool,
     #[serde(default)]
     pub clock_centered: bool,
+    /// Opt-in adaptive floating hub ("Glass Island") at top-center for media, layout, and notifications.
+    #[serde(default)]
+    pub glass_island_enabled: bool,
     #[serde(default = "default_true")]
     pub show_desktop_strip: bool,
     #[serde(default = "default_clock_format")]
@@ -1161,6 +1196,43 @@ impl PinnedApp {
     }
 }
 
+/// Ecosystem-wide corner radius preset shared across panels, popovers, widgets, menus, and modals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CornerPreset {
+    Sharp,
+    Balanced,
+    #[default]
+    MacOS,
+    Liquid,
+}
+
+impl CornerPreset {
+    pub const ALL: &'static [CornerPreset] =
+        &[Self::Sharp, Self::Balanced, Self::MacOS, Self::Liquid];
+
+    /// Radius multiplier applied to all semantic `RadiiTokens` values.
+    pub fn radius_scale(self) -> f32 {
+        match self {
+            Self::Sharp => 0.50,
+            Self::Balanced => 0.78,
+            Self::MacOS => 1.00,
+            Self::Liquid => 1.25,
+        }
+    }
+
+    pub fn from_scale(scale: f32) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|p| (p.radius_scale() - scale).abs() <= 0.03)
+    }
+}
+
+fn default_radius_scale() -> f32 {
+    1.0
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ThemeConfig {
     #[serde(default = "default_true")]
@@ -1179,9 +1251,26 @@ pub struct ThemeConfig {
     pub ui_density: UiDensity,
     #[serde(default = "default_text_scale")]
     pub text_scale: f32,
+    #[serde(default)]
+    pub corner_preset: CornerPreset,
+    #[serde(default = "default_radius_scale")]
+    pub radius_scale: f32,
+    /// When `true`, the Dock pill radius tracks the ecosystem corner scale;
+    /// when `false` (default), `dock.corner_radius` stays independently customizable.
+    #[serde(default)]
+    pub dock_sync_radius: bool,
 }
 
 impl ThemeConfig {
+    pub fn effective_radius_scale(&self) -> f32 {
+        clamp_finite_f32(self.radius_scale, 0.40, 1.50, default_radius_scale())
+    }
+
+    pub fn set_corner_preset(&mut self, preset: CornerPreset) {
+        self.corner_preset = preset;
+        self.radius_scale = preset.radius_scale();
+    }
+
     pub fn resolved_mode(&self) -> ThemeMode {
         self.mode.unwrap_or(if self.dark_mode {
             ThemeMode::Dark
@@ -1332,6 +1421,7 @@ impl Default for GeneralConfig {
             launchpad_enabled: true,
             confirm_destructive_actions: true,
             launchpad_pinned_apps: Vec::new(),
+            first_run_preset_applied: false,
         }
     }
 }
@@ -1402,6 +1492,7 @@ impl Default for TopBarConfig {
             show_control_center: true,
             show_clock: true,
             clock_centered: false,
+            glass_island_enabled: false,
             show_desktop_strip: true,
             clock_format: default_clock_format(),
             clock_24h: true,
@@ -1424,6 +1515,9 @@ impl Default for ThemeConfig {
             accent_color: default_accent_color(),
             ui_density: UiDensity::Comfortable,
             text_scale: default_text_scale(),
+            corner_preset: CornerPreset::MacOS,
+            radius_scale: default_radius_scale(),
+            dock_sync_radius: false,
         }
     }
 }
@@ -1536,6 +1630,17 @@ pub struct MigrationReport {
 }
 
 impl AppConfig {
+    /// Returns whether glass blur should be active right now, combining the user's
+    /// `theme.blur_enabled` preference, the active `PerformanceProfile`, and the
+    /// optional `battery.reduce_effects_on_battery_saver` override.
+    pub fn effective_blur(&self, energy_saver_active: bool) -> bool {
+        let disable_for_saver =
+            self.battery.reduce_effects_on_battery_saver && energy_saver_active;
+        self.performance
+            .profile
+            .effective_blur(self.theme.blur_enabled, disable_for_saver)
+    }
+
     pub fn diff(&self, other: &AppConfig) -> ConfigChangeSet {
         ConfigChangeSet {
             general: self.general != other.general,
@@ -1639,6 +1744,8 @@ impl AppConfig {
         );
         self.theme.text_scale =
             clamp_finite_f32(self.theme.text_scale, 0.85, 1.25, default_text_scale());
+        self.theme.radius_scale =
+            clamp_finite_f32(self.theme.radius_scale, 0.40, 1.50, default_radius_scale());
         let def_accent = default_accent_color();
         for (c, def) in self.theme.accent_color.iter_mut().zip(def_accent) {
             *c = clamp_finite_f32(*c, 0.0, 1.0, def);
@@ -1728,24 +1835,30 @@ impl AppConfig {
     }
 
     pub fn load_or_create() -> Self {
+        Self::load_or_create_with_status().0
+    }
+
+    /// Loads config or creates defaults, returning `(config, is_first_run)`.
+    /// `is_first_run` is `true` ONLY when neither `config.toml` nor its backup existed on disk.
+    pub fn load_or_create_with_status() -> (Self, bool) {
         let _ = paths::ensure_portable_dirs();
         let path = Self::config_path();
         if let Ok((cfg, migration)) = Self::load_and_migrate_from_path(&path) {
             if migration.is_some() {
                 let _ = cfg.save();
             }
-            return cfg;
+            return (cfg, false);
         }
         // Fallback to automatic rolling backup if main config was corrupted
         let bak = Self::backup_path();
         if let Ok((cfg, _)) = Self::load_and_migrate_from_path(&bak) {
             let _ = cfg.save();
-            return cfg;
+            return (cfg, false);
         }
         let mut cfg = Self::default();
         cfg.validate_and_clamp();
         let _ = cfg.save();
-        cfg
+        (cfg, true)
     }
 
     pub fn load_from_path(path: &Path) -> Result<Self, String> {
@@ -1956,6 +2069,34 @@ clock_centered = true
         );
         assert!(!PerformanceProfile::LowResource.allow_live_previews(true));
         assert!(PerformanceProfile::Balanced.allow_live_previews(true));
+    }
+
+    #[test]
+    fn app_config_effective_blur_respects_energy_saver_direction() {
+        let mut cfg = AppConfig::default();
+        cfg.theme.blur_enabled = true;
+        cfg.performance.profile = PerformanceProfile::Balanced;
+        cfg.battery.reduce_effects_on_battery_saver = false;
+        assert!(cfg.effective_blur(false));
+        assert!(cfg.effective_blur(true));
+
+        cfg.battery.reduce_effects_on_battery_saver = true;
+        assert!(
+            cfg.effective_blur(false),
+            "with Energy Saver OFF, blur MUST stay ON even when reduce_effects_on_battery_saver is enabled"
+        );
+        assert!(
+            !cfg.effective_blur(true),
+            "with Energy Saver ON, blur MUST turn OFF when reduce_effects_on_battery_saver is enabled"
+        );
+
+        cfg.theme.blur_enabled = false;
+        assert!(!cfg.effective_blur(false));
+        assert!(!cfg.effective_blur(true));
+
+        cfg.theme.blur_enabled = true;
+        cfg.performance.profile = PerformanceProfile::LowResource;
+        assert!(!cfg.effective_blur(false));
     }
 
     #[test]

@@ -10,6 +10,10 @@ pub enum WidgetKind {
     Notes,
     Photos,
     Notifications,
+    Media,
+    Stack,
+    Calculator,
+    PinnedWindow,
 }
 
 impl WidgetKind {
@@ -21,6 +25,10 @@ impl WidgetKind {
         Self::Notes,
         Self::Photos,
         Self::Notifications,
+        Self::Media,
+        Self::Stack,
+        Self::Calculator,
+        Self::PinnedWindow,
     ];
 
     pub fn id(self) -> &'static str {
@@ -32,6 +40,10 @@ impl WidgetKind {
             Self::Notes => "notes",
             Self::Photos => "photos",
             Self::Notifications => "notifications",
+            Self::Media => "media",
+            Self::Stack => "stack",
+            Self::Calculator => "calculator",
+            Self::PinnedWindow => "pinned_window",
         }
     }
 
@@ -44,6 +56,10 @@ impl WidgetKind {
             Self::Notes => WidgetSize::MediumHorizontal,
             Self::Photos => WidgetSize::Large,
             Self::Notifications => WidgetSize::MediumVertical,
+            Self::Media => WidgetSize::MediumHorizontal,
+            Self::Stack => WidgetSize::Small,
+            Self::Calculator => WidgetSize::MediumVertical,
+            Self::PinnedWindow => WidgetSize::MediumHorizontal,
         }
     }
 
@@ -52,8 +68,12 @@ impl WidgetKind {
         match self {
             Self::Battery => 1,
             Self::Notifications => 1,
+            Self::Media => 1,
+            Self::Calculator => 2,
             Self::Calendar => 2,
+            Self::Stack => 2,
             Self::Clock => 3,
+            Self::PinnedWindow => 3,
             Self::Weather => 4,
             Self::Photos => 4,
             Self::Notes => 6,
@@ -178,11 +198,22 @@ impl WidgetSize {
 
     /// Liquid Glass outer corner radius in DIP matching the macOS 27 widget family.
     pub fn corner_radius_dip(self) -> f32 {
-        match self {
+        self.corner_radius_for(1.0)
+    }
+
+    /// Ecosystem-scaled outer corner radius in DIP driven by `ThemeConfig::effective_radius_scale`.
+    pub fn corner_radius_for(self, radius_scale: f32) -> f32 {
+        let s = if radius_scale.is_finite() {
+            radius_scale.clamp(0.40, 1.50)
+        } else {
+            1.0
+        };
+        let base = match self {
             Self::Mini => 20.0,
             Self::Small | Self::MediumHorizontal | Self::MediumVertical => 22.0,
             Self::Large | Self::ExtraLarge => 24.0,
-        }
+        };
+        (base * s).clamp(6.0, 34.0)
     }
 
     pub fn short_grid_label(self) -> &'static str {
@@ -291,6 +322,54 @@ pub struct WidgetInstance {
     pub notif_show_battery: bool,
     #[serde(default = "default_true_flag")]
     pub notif_show_weather: bool,
+    #[serde(default = "default_stack_items")]
+    pub stack_items: Vec<WidgetKind>,
+    #[serde(default)]
+    pub stack_index: usize,
+    #[serde(default)]
+    pub pinned_exe_path: String,
+    #[serde(default)]
+    pub pinned_title_hint: String,
+    #[serde(default)]
+    pub pinned_topmost: bool,
+}
+
+fn default_stack_items() -> Vec<WidgetKind> {
+    vec![
+        WidgetKind::Clock,
+        WidgetKind::Weather,
+        WidgetKind::Battery,
+        WidgetKind::Calendar,
+    ]
+}
+
+/// Toggles a Markdown-style checklist prefix (`[ ]` <-> `[x]`, `- [ ]` <-> `- [x]`) on `line_idx`.
+pub fn toggle_note_checklist_line(text: &str, line_idx: usize) -> Option<String> {
+    let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
+    let line = lines.get_mut(line_idx)?;
+    let leading_ws_len = line.len() - line.trim_start().len();
+    let (indent, rest) = line.split_at(leading_ws_len);
+    let updated = if let Some(after) = rest.strip_prefix("- [ ] ") {
+        format!("{indent}- [x] {after}")
+    } else if let Some(after) = rest.strip_prefix("- [x] ").or_else(|| rest.strip_prefix("- [X] ")) {
+        format!("{indent}- [ ] {after}")
+    } else if let Some(after) = rest.strip_prefix("[ ] ") {
+        format!("{indent}[x] {after}")
+    } else if let Some(after) = rest.strip_prefix("[x] ").or_else(|| rest.strip_prefix("[X] ")) {
+        format!("{indent}[ ] {after}")
+    } else if rest == "- [ ]" {
+        format!("{indent}- [x]")
+    } else if rest == "- [x]" || rest == "- [X]" {
+        format!("{indent}- [ ]")
+    } else if rest == "[ ]" {
+        format!("{indent}[x]")
+    } else if rest == "[x]" || rest == "[X]" {
+        format!("{indent}[ ]")
+    } else {
+        return None;
+    };
+    *line = updated;
+    Some(lines.join("\n"))
 }
 
 fn default_true_flag() -> bool {
@@ -350,6 +429,11 @@ impl WidgetInstance {
             notif_show_media: true,
             notif_show_battery: true,
             notif_show_weather: true,
+            stack_items: default_stack_items(),
+            stack_index: 0,
+            pinned_exe_path: String::new(),
+            pinned_title_hint: String::new(),
+            pinned_topmost: false,
         }
     }
 }
@@ -362,12 +446,22 @@ pub struct WidgetsConfig {
     pub locked: bool,
     #[serde(default = "default_widgets_enabled")]
     pub hide_in_fullscreen: bool,
+    #[serde(default = "default_widgets_enabled")]
+    pub snap_to_grid: bool,
+    #[serde(default = "default_grid_size_dip")]
+    pub grid_size_dip: f32,
+    #[serde(default = "default_widgets_enabled")]
+    pub show_grid_overlay: bool,
     #[serde(default = "default_widget_opacity")]
     pub opacity: f32,
     #[serde(default = "default_next_id")]
     pub next_id: u64,
     #[serde(default)]
     pub items: Vec<WidgetInstance>,
+}
+
+fn default_grid_size_dip() -> f32 {
+    12.0
 }
 
 fn default_widgets_enabled() -> bool {
@@ -386,6 +480,9 @@ impl Default for WidgetsConfig {
             enabled: true,
             locked: false,
             hide_in_fullscreen: true,
+            snap_to_grid: true,
+            grid_size_dip: default_grid_size_dip(),
+            show_grid_overlay: true,
             opacity: default_widget_opacity(),
             next_id: 1,
             items: Vec::new(),
@@ -535,6 +632,11 @@ impl WidgetsConfig {
     }
 
     pub fn validate_and_clamp(&mut self) {
+        if !self.grid_size_dip.is_finite() {
+            self.grid_size_dip = default_grid_size_dip();
+        } else {
+            self.grid_size_dip = self.grid_size_dip.clamp(8.0, 32.0);
+        }
         if !self.opacity.is_finite() {
             self.opacity = 1.0;
         } else {
@@ -582,6 +684,11 @@ impl WidgetsConfig {
                 w.weather_lat_override = None;
                 w.weather_lon_override = None;
             }
+            w.stack_items.retain(|k| *k != WidgetKind::Stack);
+            if w.stack_items.is_empty() {
+                w.stack_items = default_stack_items();
+            }
+            w.stack_index %= w.stack_items.len();
         }
         self.next_id = max_id;
     }
@@ -605,6 +712,18 @@ mod tests {
         assert!(vh > vw && (vw - sw).abs() < 0.01);
         assert!((lw - hw).abs() < 0.01 && (lh - vh).abs() < 0.01);
         assert!(xw > lw && (xh - lh).abs() < 0.01);
+    }
+
+    #[test]
+    fn note_checklist_toggles_lines_cleanly() {
+        let src = "Shopping\n- [ ] Milk\n[x] Bread\n  - [ ] Eggs";
+        let t1 = toggle_note_checklist_line(src, 1).expect("line 1 should toggle");
+        assert!(t1.contains("- [x] Milk"));
+        let t2 = toggle_note_checklist_line(&t1, 2).expect("line 2 should toggle");
+        assert!(t2.contains("[ ] Bread"));
+        let t3 = toggle_note_checklist_line(&t2, 3).expect("line 3 should toggle");
+        assert!(t3.contains("  - [x] Eggs"));
+        assert!(toggle_note_checklist_line(src, 0).is_none());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 pub mod backup;
 pub mod cache;
+pub mod calc;
 pub mod coalesce;
 pub mod config;
 pub mod diagnostics;
@@ -11,7 +12,9 @@ pub mod json;
 pub mod logging;
 pub mod meta;
 pub mod paths;
+pub mod preset;
 pub mod semver;
+pub mod spaces;
 pub mod spring;
 pub mod topbar_modules;
 pub mod updater;
@@ -19,15 +22,17 @@ pub mod widgets;
 pub mod zip_store;
 
 pub use cache::BoundedLruCache;
+pub use calc::{eval_calc_input, eval_math_expression, format_calc_number};
 pub use coalesce::{should_allow_event, EventThrottle, LatestValueWorker};
 pub use config::{
     resolve_dock_monitor_index, resolve_topbar_primary_index, topbar_uses_secondary_monitors,
     AnimationConfig, AppConfig, BackupConfig, BatteryConfig, BatteryDisplayMode, ConfigChangeSet,
-    ControlCenterAppTile, ControlCenterConfig, DockConfig, DockMonitorMode, GeneralConfig,
-    LogLevel, MediaConfig, MemoryBudget, MigrationReport, NotificationConfig, PerformanceConfig,
-    PerformanceProfile, PinnedApp, PowerToolsConfig, PrivacyConfig, SavedWeatherCity, ThemeConfig,
-    ThemeMode, TopBarConfig, TopBarMonitorMode, UiDensity, UpdateChannel, UpdateConfig,
-    WeatherConfig, CONFIG_SCHEMA_VERSION, DEFAULT_CONTROL_CENTER_TILES,
+    ControlCenterAppTile, ControlCenterConfig, CornerPreset, DockConfig, DockMonitorMode,
+    GeneralConfig, LogLevel, MediaConfig, MemoryBudget, MigrationReport,
+    NotificationBannerPosition, NotificationConfig, PerformanceConfig, PerformanceProfile, PinnedApp, PowerToolsConfig, PrivacyConfig,
+    SavedWeatherCity, ThemeConfig, ThemeMode, TopBarConfig, TopBarMonitorMode, UiDensity,
+    UpdateChannel, UpdateConfig, WeatherConfig, CONFIG_SCHEMA_VERSION,
+    DEFAULT_CONTROL_CENTER_TILES,
 };
 pub use i18n::{format_temperature, weekday_mon0_from_iso, UiLang};
 pub use meta::{
@@ -36,13 +41,17 @@ pub use meta::{
     GITHUB_FEATURE_REQUEST_URL, GITHUB_ISSUES_URL, GITHUB_RELEASES_URL, GITHUB_REPO_URL,
     PORTABLE_ARCH, PORTABLE_MARKER_FILE, RELEASE_SIGNING_PUBLIC_KEY_B64,
 };
+pub use preset::{
+    apply_first_run_preset, DeviceKind, DevicePresetInput, FirstRunPresetSelection,
+};
 pub use semver::SemVer;
+pub use spaces::{SpaceGridPreset, SpaceProfile, SpaceWindowSlot, SpacesStore};
 pub use spring::{Spring, SpringConfig};
 pub use topbar_modules::{
     ModuleVisibility, TopBarModuleEntry, TopBarModuleId, TopBarModulesConfig, TopBarZone,
     TOPBAR_MODULES_SCHEMA_VERSION,
 };
 pub use widgets::{
-    ClockTheme, ClockWidgetMode, NoteAccent, WidgetCapacityStatus, WidgetInstance, WidgetKind,
-    WidgetSize, WidgetsConfig,
+    toggle_note_checklist_line, ClockTheme, ClockWidgetMode, NoteAccent, WidgetCapacityStatus,
+    WidgetInstance, WidgetKind, WidgetSize, WidgetsConfig,
 };

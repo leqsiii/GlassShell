@@ -220,6 +220,7 @@ struct PreviewStripState {
     cached_fonts: RefCell<Option<CachedPreviewFonts>>,
     dpi: f32,
     theme: ThemeConfig,
+    effective_blur: bool,
     media_controls_enabled: bool,
     card_size_cfg: f32,
     compact_mode: bool,
@@ -351,15 +352,14 @@ impl PreviewStripState {
     }
 
     fn card_radius(&self) -> f32 {
-        if self.compact_mode {
-            10.0
-        } else {
-            11.0
-        }
+        let s = self.theme.effective_radius_scale();
+        let base = if self.compact_mode { 10.0 } else { 11.0 };
+        (base * s).clamp(4.0, 18.0)
     }
 
     fn tray_radius(&self) -> f32 {
-        (self.card_radius() + self.layout.pad_x).max(16.0)
+        let s = self.theme.effective_radius_scale();
+        (self.card_radius() + self.layout.pad_x).max(16.0 * s)
     }
 
     fn unregister_all_thumbs(&mut self) {
@@ -446,7 +446,7 @@ impl PreviewStripState {
 
         apply_backdrop_ex(
             self.thumb_hwnd,
-            if self.theme.blur_enabled {
+            if self.effective_blur {
                 BackdropStyle::BlurBehind
             } else {
                 BackdropStyle::None
@@ -601,7 +601,13 @@ impl PreviewStripState {
             return;
         };
         let ctx = &surface.d2d_ctx;
-        let tokens = DesignTokens::from_theme(&self.theme);
+        let tokens = DesignTokens::from_theme_with_system(
+            &self.theme,
+            &glass_core::AnimationConfig::default(),
+            self.theme.dark_mode,
+            false,
+            !self.effective_blur,
+        );
         let frame = surface.begin_frame_guard();
 
         let tray_rad = self.tray_radius();
@@ -617,7 +623,7 @@ impl PreviewStripState {
             };
             let tray_top_c = color_with_alpha(
                 tokens.surface_elevated,
-                if self.theme.blur_enabled {
+                if self.effective_blur {
                     if tokens.dark {
                         0.48
                     } else {
@@ -631,7 +637,7 @@ impl PreviewStripState {
             );
             let tray_bot_c = color_with_alpha(
                 tokens.surface_glass,
-                if self.theme.blur_enabled {
+                if self.effective_blur {
                     if tokens.dark {
                         0.40
                     } else {
@@ -1120,8 +1126,8 @@ impl PreviewStripState {
                                     right: hr.right - in_pad,
                                     bottom: hr.bottom - in_pad,
                                 },
-                                radiusX: 12.0,
-                                radiusY: 12.0,
+                                radiusX: tokens.radii.card,
+                                radiusY: tokens.radii.card,
                             },
                             if hi_pressed { &pill_press } else { &pill_hi },
                         );
@@ -1178,8 +1184,8 @@ impl PreviewStripState {
                     let lr = self.scroll_left_rect();
                     let lrr = D2D1_ROUNDED_RECT {
                         rect: lr,
-                        radiusX: 7.0,
-                        radiusY: 7.0,
+                        radiusX: tokens.radii.sm,
+                        radiusY: tokens.radii.sm,
                     };
                     let hov = matches!(self.hover, HoverTarget::ScrollLeft);
                     let pr = self.pressed == HoverTarget::ScrollLeft && hov;
@@ -1193,7 +1199,7 @@ impl PreviewStripState {
                             &nav_bg
                         },
                     );
-                    draw_specular_rim(surface, lr, 7.0, &tokens, 0.85);
+                    draw_specular_rim(surface, lr, tokens.radii.sm, &tokens, 0.85);
                     let lw: Vec<u16> = "‹".encode_utf16().collect();
                     ctx.DrawText(
                         &lw,
@@ -1208,8 +1214,8 @@ impl PreviewStripState {
                     let rr_nav = self.scroll_right_rect();
                     let rrr = D2D1_ROUNDED_RECT {
                         rect: rr_nav,
-                        radiusX: 7.0,
-                        radiusY: 7.0,
+                        radiusX: tokens.radii.sm,
+                        radiusY: tokens.radii.sm,
                     };
                     let hov = matches!(self.hover, HoverTarget::ScrollRight);
                     let pr = self.pressed == HoverTarget::ScrollRight && hov;
@@ -1668,6 +1674,7 @@ impl DwmPreviewPopup {
                     cached_fonts: RefCell::new(None),
                     dpi,
                     theme: theme.clone(),
+                    effective_blur: theme.blur_enabled,
                     media_controls_enabled: cfg.preview_media_controls,
                     card_size_cfg: cfg.preview_card_size,
                     compact_mode: cfg.preview_compact_mode,
@@ -1705,9 +1712,18 @@ impl DwmPreviewPopup {
     }
 
     pub fn update_settings_themed(&self, cfg: &DockConfig, theme: &ThemeConfig) {
+        self.update_settings_themed_ex(cfg, theme, theme.blur_enabled);
+    }
+
+    pub fn update_settings_themed_ex(
+        &self,
+        cfg: &DockConfig,
+        theme: &ThemeConfig,
+        effective_blur: bool,
+    ) {
         apply_backdrop_ex(
             self.thumb_hwnd,
-            if theme.blur_enabled {
+            if effective_blur {
                 BackdropStyle::BlurBehind
             } else {
                 BackdropStyle::None
@@ -1719,6 +1735,7 @@ impl DwmPreviewPopup {
             if let Ok(mut guard) = c.try_borrow_mut() {
                 if let Some(st) = guard.as_mut() {
                     st.theme = theme.clone();
+                    st.effective_blur = effective_blur;
                     st.media_controls_enabled = cfg.preview_media_controls;
                     st.card_size_cfg = cfg.preview_card_size;
                     st.compact_mode = cfg.preview_compact_mode;

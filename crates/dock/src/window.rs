@@ -12,12 +12,13 @@ use glass_gfx::{
 use glass_win_shell::{
     activate_or_toggle_window, capture_window_snapshot, check_desktop_and_dock_overlap,
     close_all_windows, close_window, enforce_taskbar_hidden, enumerate_app_windows,
-    enumerate_monitors, get_battery_status_full, handle_end_session_window_msg,
-    hide_window_to_tray, is_any_window_maximized_or_overlapping_dock, is_foreground_fullscreen,
-    is_on_desktop, is_protected_system_process, launch_app, launch_app_as_admin,
-    open_file_location, open_paths_with_app, open_recycle_bin, open_start_menu,
-    resolve_dropped_path, restore_and_focus_window, restore_taskbar, terminate_app_process,
-    BottomAppBarGuard, MonitorDescriptor, TaskbarGuard, WinXAction, WindowInfo,
+    enumerate_monitors, handle_end_session_window_msg, hide_window_to_tray,
+    is_any_window_maximized_or_overlapping_dock, is_energy_saver_effective,
+    is_foreground_fullscreen, is_on_desktop, is_protected_system_process, launch_app,
+    launch_app_as_admin, open_file_location, open_paths_with_app, open_recycle_bin,
+    open_start_menu, parse_energy_saver_broadcast, resolve_dropped_path, restore_and_focus_window,
+    restore_taskbar, terminate_app_process, BottomAppBarGuard, MonitorDescriptor,
+    PowerSettingNotifyGuard, TaskbarGuard, WinXAction, WindowInfo,
 };
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -141,6 +142,7 @@ const CMD_OPEN_DOCK_SETTINGS: usize = 1019;
 const CMD_TOGGLE_MAGNIFICATION: usize = 1020;
 const CMD_OPEN_WIDGETS: usize = 1021;
 const CMD_SHOW_DESKTOP: usize = 1022;
+const CMD_DISABLE_DOCK: usize = 1023;
 
 fn dock_item_executable_path(item: &crate::model::DockItem) -> Option<String> {
     let candidate = match &item.kind {
@@ -261,6 +263,7 @@ struct DockHostState {
     preview: Option<DwmPreviewPopup>,
     taskbar_guard: TaskbarGuard,
     bottom_appbar: Option<BottomAppBarGuard>,
+    _power_notify: Option<PowerSettingNotifyGuard>,
     action_callback: Box<dyn FnMut(DockAction)>,
     dpi: f32,
     monitor_rect: RECT,
@@ -481,12 +484,14 @@ impl DockHostState {
             let canvas_w = px_to_dip(new_w_px, self.dpi);
             let canvas_h = px_to_dip(new_h_px, self.dpi);
             let (_, metrics) = self.model.update_and_layout(0.001, canvas_w, canvas_h);
+            let effective_blur = self.effective_blur_enabled();
             if let Err(e) = self.renderer.draw(
                 &self.surface,
                 &self.model,
                 &metrics,
                 self.dock_hwnd,
                 WM_APP_DOCK_ICON_READY,
+                effective_blur,
             ) {
                 if self
                     .surface
@@ -600,22 +605,71 @@ impl DockHostState {
 
     fn refresh_battery_saver_state(&mut self) -> bool {
         let next = if self.model.config.battery.reduce_effects_on_battery_saver {
-            get_battery_status_full()
-                .map(|(_, charging, saver)| saver && !charging)
-                .unwrap_or(false)
+            is_energy_saver_effective()
         } else {
             false
         };
+        self.set_battery_saver_active(next)
+    }
+
+    fn set_battery_saver_active(&mut self, next: bool) -> bool {
+        let old_blur = self.effective_blur_enabled();
         let changed = next != self.battery_saver_active;
         self.battery_saver_active = next;
+        if changed {
+            let new_blur = self.effective_blur_enabled();
+            if new_blur != old_blur {
+                self.apply_blur_backdrop_transition(new_blur, self.model.config.theme.dark_mode);
+                if let Some(ref p) = self.preview {
+                    p.update_settings_themed_ex(
+                        &self.model.config.dock,
+                        &self.model.config.theme,
+                        new_blur,
+                    );
+                }
+            }
+        }
         changed
     }
 
+    fn apply_blur_backdrop_transition(&mut self, blur: bool, dark: bool) {
+        if self.composition_blur.is_none() {
+            apply_backdrop_ex(
+                self.backdrop_hwnd,
+                if blur {
+                    BackdropStyle::BlurBehind
+                } else {
+                    BackdropStyle::None
+                },
+                dark,
+                true,
+            );
+            unsafe {
+                if blur
+                    && self.model.config.dock.enabled
+                    && !self.model.is_fullscreen_hidden
+                    && !self.dock_slid_hidden
+                {
+                    let _ = ShowWindow(self.backdrop_hwnd, SW_SHOWNOACTIVATE);
+                } else {
+                    let _ = ShowWindow(self.backdrop_hwnd, SW_HIDE);
+                    self.backdrop_shown = false;
+                }
+            }
+        } else if !blur {
+            if let Some(ref mut cb) = self.composition_blur {
+                cb.set_visible(false);
+            }
+            self.backdrop_shown = false;
+            self.cancel_backdrop_recreate();
+        }
+        self.last_pill_rect_px = (0, 0, 0, 0);
+        self.last_pill_radius_px = 0;
+        self.needs_render = true;
+    }
+
     fn effective_blur_enabled(&self) -> bool {
-        self.model.config.performance.profile.effective_blur(
-            self.model.config.theme.blur_enabled,
-            self.battery_saver_active,
-        )
+        self.model.config.effective_blur(self.battery_saver_active)
     }
 
     fn is_backdrop_active(&self) -> bool {
@@ -760,7 +814,7 @@ impl DockHostState {
                 };
                 let (x_px, y_px, w_px, h_px, r_px) = compute_backdrop_pill_px(
                     self.last_pill_rect_dip,
-                    self.model.config.dock.corner_radius,
+                    self.effective_dock_radius_dip(self.last_pill_rect_dip.3),
                     self.dpi,
                 );
                 new_cb.update_pill(x_px, y_px, w_px, h_px, r_px);
@@ -796,6 +850,15 @@ impl DockHostState {
                 let _ = InvalidateRect(self.backdrop_hwnd, None, false);
             }
         }
+    }
+
+    fn effective_dock_radius_dip(&self, pill_h_dip: f32) -> f32 {
+        let raw = if self.model.config.theme.dock_sync_radius {
+            24.0 * self.model.config.theme.effective_radius_scale()
+        } else {
+            self.model.config.dock.corner_radius
+        };
+        raw.clamp(0.0, (pill_h_dip * 0.48).max(4.0))
     }
 
     fn sync_backdrop_window(
@@ -849,7 +912,7 @@ impl DockHostState {
         }
 
         let h = visible_h;
-        let radius_dip = self.model.config.dock.corner_radius.min(pill_h_dip * 0.48);
+        let radius_dip = self.effective_dock_radius_dip(pill_h_dip);
         if let Some(ref mut cb) = self.composition_blur {
             if !self.backdrop_shown {
                 self.backdrop_shown = true;
@@ -874,11 +937,8 @@ impl DockHostState {
                     );
                 }
             }
-            let (x_px, y_px, w_px, h_px, r_px) = compute_backdrop_pill_px(
-                self.last_pill_rect_dip,
-                self.model.config.dock.corner_radius,
-                self.dpi,
-            );
+            let (x_px, y_px, w_px, h_px, r_px) =
+                compute_backdrop_pill_px(self.last_pill_rect_dip, radius_dip, self.dpi);
             cb.update_pill(x_px, y_px, w_px, h_px, r_px);
             self.ensure_backdrop_below_dock();
             return;
@@ -1237,12 +1297,14 @@ impl DockHostState {
                     let canvas_w = px_to_dip(self.overlay_w_px, self.dpi);
                     let canvas_h = px_to_dip(self.overlay_h_px, self.dpi);
                     let (_, metrics) = self.model.update_and_layout(0.001, canvas_w, canvas_h);
+                    let effective_blur = self.effective_blur_enabled();
                     if let Err(e) = self.renderer.draw(
                         &self.surface,
                         &self.model,
                         &metrics,
                         self.dock_hwnd,
                         WM_APP_DOCK_ICON_READY,
+                        effective_blur,
                     ) {
                         if self
                             .surface
@@ -1323,7 +1385,7 @@ impl DockHostState {
         }
 
         let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0005, 0.045);
+        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0002, 0.045);
         self.last_frame = now;
 
         let canvas_w = px_to_dip(self.overlay_w_px, self.dpi);
@@ -1331,12 +1393,14 @@ impl DockHostState {
 
         let (still_animating, metrics) = self.model.update_and_layout(dt, canvas_w, canvas_h);
 
+        let effective_blur = self.effective_blur_enabled();
         if let Err(e) = self.renderer.draw(
             &self.surface,
             &self.model,
             &metrics,
             self.dock_hwnd,
             WM_APP_DOCK_ICON_READY,
+            effective_blur,
         ) {
             if self
                 .surface
@@ -1621,7 +1685,10 @@ impl DockHostState {
             self.last_pill_rect_px = (0, 0, 0, 0);
             self.last_hit_rgn_px = None;
         }
-        if old_hide != cfg.dock.hide_windows_taskbar {
+        if !cfg.dock.enabled {
+            // Never strand Windows taskbar hidden when the user disables GlassShell Dock.
+            self.taskbar_guard.set_hidden(false);
+        } else if old_hide != cfg.dock.hide_windows_taskbar || !old_enabled {
             self.taskbar_guard.set_hidden(cfg.dock.hide_windows_taskbar);
         }
         self.model.visible_slide.config = glass_core::SpringConfig::scaled_slide(
@@ -1653,7 +1720,7 @@ impl DockHostState {
             self.backdrop_shown = false;
         }
         if let Some(ref p) = self.preview {
-            p.update_settings_themed(&self.model.config.dock, &self.model.config.theme);
+            p.update_settings_themed_ex(&self.model.config.dock, &self.model.config.theme, blur);
         }
         if backdrop_dirty {
             unsafe {
@@ -2412,6 +2479,11 @@ impl DockHostState {
             label: lang.t("dock.settings_menu").into(),
             danger: false,
         });
+        entries.push(PopoverEntry::Item {
+            id: CMD_DISABLE_DOCK,
+            label: lang.t("dock.disable_dock").into(),
+            danger: false,
+        });
 
         (anchor_x, anchor_y, theme, false, hit_item, entries)
     }
@@ -2574,6 +2646,13 @@ impl DockHostState {
                 }
             }
             CMD_OPEN_SETTINGS => (self.action_callback)(DockAction::OpenSettings),
+            CMD_DISABLE_DOCK => {
+                self.model.config.dock.enabled = false;
+                let _ = self.model.config.save();
+                let cfg = self.model.config.clone();
+                self.apply_config(cfg.clone());
+                (self.action_callback)(DockAction::ConfigChanged(cfg));
+            }
             CMD_OPEN_DOCK_SETTINGS => (self.action_callback)(DockAction::OpenDockSettings),
             CMD_OPEN_WIDGETS => (self.action_callback)(DockAction::OpenWidgetGallery),
             CMD_SHOW_DESKTOP => WinXAction::ShowDesktop.execute(),
@@ -3359,10 +3438,23 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             LRESULT(0)
         }
         WM_POWERBROADCAST => {
+            let parsed = parse_energy_saver_broadcast(wparam.0, lparam.0);
             HOST.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(host) = guard.as_mut() {
-                        if host.refresh_battery_saver_state() {
+                        let changed = match parsed {
+                            Some(saver) => {
+                                let effective = host
+                                    .model
+                                    .config
+                                    .battery
+                                    .reduce_effects_on_battery_saver
+                                    && saver;
+                                host.set_battery_saver_active(effective)
+                            }
+                            None => host.refresh_battery_saver_state(),
+                        };
+                        if changed {
                             host.mark_animating();
                         }
                     }
@@ -3623,19 +3715,21 @@ impl DockController {
             )?);
 
             let dpi = (mon.dpi as f32).max(96.0);
-            let hide_tb = config.dock.hide_windows_taskbar;
+            let hide_tb = config.dock.enabled && config.dock.hide_windows_taskbar;
             let dark = config.theme.dark_mode;
             let taskbar_guard = TaskbarGuard::new(hide_tb);
 
             let battery_saver_active = if config.battery.reduce_effects_on_battery_saver {
-                get_battery_status_full()
-                    .map(|(_, charging, saver)| saver && !charging)
-                    .unwrap_or(false)
+                is_energy_saver_effective()
             } else {
                 false
             };
+            let initial_blur = config.effective_blur(battery_saver_active);
 
             let preview = DwmPreviewPopup::new_themed(&config.dock, &config.theme);
+            if let Some(ref p) = preview {
+                p.update_settings_themed_ex(&config.dock, &config.theme, initial_blur);
+            }
             let _dark = dark;
             let surface = GfxSurface::new_with_options(
                 dock_guard.hwnd(),
@@ -3647,6 +3741,7 @@ impl DockController {
             let edge_trigger_hwnd = edge_trigger_guard.take();
             let backdrop_hwnd = backdrop_guard.take();
             let dock_hwnd = dock_guard.take();
+            let power_notify = PowerSettingNotifyGuard::register_energy_saver(dock_hwnd);
             let model = DockModel::new(config);
             let renderer = DockRenderer::new();
 
@@ -3661,6 +3756,7 @@ impl DockController {
                 preview,
                 taskbar_guard,
                 bottom_appbar: None,
+                _power_notify: power_notify,
                 action_callback,
                 dpi,
                 monitor_rect: mon.rect,

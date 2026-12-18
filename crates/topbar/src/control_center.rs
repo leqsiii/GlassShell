@@ -2344,7 +2344,7 @@ impl ControlCenterState {
 
     fn step_frame(&mut self) {
         let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0005, 0.05);
+        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0002, 0.05);
         self.last_frame = now;
 
         let motion = self.tokens.motion;
@@ -3638,8 +3638,8 @@ impl ControlCenterState {
                         ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
                                 rect: back_r,
-                                radiusX: 7.0,
-                                radiusY: 7.0,
+                                radiusX: t.radii.sm,
+                                radiusY: t.radii.sm,
                             },
                             &bb,
                         );
@@ -3685,8 +3685,8 @@ impl ControlCenterState {
                         ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
                                 rect: reset_r,
-                                radiusX: 10.0,
-                                radiusY: 10.0,
+                                radiusX: t.radii.control,
+                                radiusY: t.radii.control,
                             },
                             &rb,
                         );
@@ -3990,8 +3990,8 @@ impl ControlCenterState {
                         ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
                                 rect: back_r,
-                                radiusX: 7.0,
-                                radiusY: 7.0,
+                                radiusX: t.radii.sm,
+                                radiusY: t.radii.sm,
                             },
                             &bb,
                         );

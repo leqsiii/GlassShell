@@ -589,7 +589,7 @@ impl LaunchpadState {
             let _ = self.pull_ready_icons_from_cache();
         }
         let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0005, 0.05);
+        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0002, 0.05);
         self.last_frame = now;
 
         let motion = self.tokens.motion;
@@ -1096,8 +1096,8 @@ impl LaunchpadState {
                                 ctx.FillRoundedRectangle(
                                     &D2D1_ROUNDED_RECT {
                                         rect: hov_rect,
-                                        radiusX: 16.0,
-                                        radiusY: 16.0,
+                                        radiusX: tokens.radii.popover,
+                                        radiusY: tokens.radii.popover,
                                     },
                                     &hb,
                                 );
@@ -1105,7 +1105,7 @@ impl LaunchpadState {
                             draw_specular_rim(
                                 &self.surface,
                                 hov_rect,
-                                16.0,
+                                tokens.radii.popover,
                                 tokens,
                                 0.55 * open_t * hover_t,
                             );

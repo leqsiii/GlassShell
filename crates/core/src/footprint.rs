@@ -222,6 +222,43 @@ pub fn collect_system_footprint(
         });
     }
 
+    // Optional sparse package identity manifest (only created when user enables Windows Notification Bridge)
+    let id_dir = p.data_dir.join("identity");
+    entries.push(FootprintEntry {
+        name: "Data/identity (Notification Bridge)".to_string(),
+        location: id_dir.display().to_string(),
+        kind: FootprintKind::Directory,
+        purpose: "Optional sparse package manifest for Windows UserNotificationListener bridge"
+            .to_string(),
+        required: false,
+        optional: true,
+        user_enabled: id_dir.exists(),
+        removable: true,
+        ownership: OwnershipStatus::ConfirmedOwned,
+        size_bytes: dir_size_bytes(&id_dir),
+        exists: id_dir.exists(),
+    });
+
+    // Optional Spaces app-grid layouts file (created only when user saves a Space)
+    let spaces_file = p.data_dir.join("spaces.toml");
+    entries.push(FootprintEntry {
+        name: "Data/spaces.toml (Spaces Grid)".to_string(),
+        location: spaces_file.display().to_string(),
+        kind: FootprintKind::ConfigFile,
+        purpose: "User-saved app window grid layouts (Spaces)".to_string(),
+        required: false,
+        optional: true,
+        user_enabled: spaces_file.exists(),
+        removable: true,
+        ownership: OwnershipStatus::ConfirmedOwned,
+        size_bytes: if spaces_file.exists() {
+            dir_size_bytes(&spaces_file)
+        } else {
+            0
+        },
+        exists: spaces_file.exists(),
+    });
+
     // Verified Windows Registry integration (opt-in only)
     entries.push(FootprintEntry {
         name: "Windows Autostart (Run\\GlassShell)".to_string(),

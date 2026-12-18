@@ -116,7 +116,9 @@ impl Spring {
             && self.velocity.abs() <= self.config.epsilon * 2.0
     }
 
-    /// Semi-implicit Euler integration with sub-stepping for stability on any refresh rate (60..360+ Hz).
+    /// Exact closed-form analytical damped harmonic oscillator integration in `f64` precision.
+    /// Mathematically frame-rate-invariant across ANY refresh rate (60, 120, 240, 360, 480, 540, 720+ Hz)
+    /// with zero substep drift, matching iOS/macOS `CASpringAnimation` physics.
     /// Returns `true` if still animating, `false` once settled.
     pub fn step(&mut self, dt: f32) -> bool {
         if self.is_settled() {
@@ -125,19 +127,56 @@ impl Spring {
             return false;
         }
 
-        // Clamp dt to avoid explosions after sleep/pause
-        let clamped_dt = dt.clamp(0.0005, 0.05);
-        // Substep to max 4ms so spring stays rock-solid even if a frame drops
-        let steps = ((clamped_dt / 0.004).ceil() as u32).max(1);
-        let sub_dt = clamped_dt / steps as f32;
+        // Support up to ~5000 Hz frame intervals while guarding against sleep/pause spikes.
+        let t = (dt as f64).clamp(0.0002, 0.05);
+        let mass = (self.config.mass as f64).max(1e-4);
+        let k = (self.config.stiffness as f64).max(1e-4);
+        let c = (self.config.damping as f64).max(0.0);
+        let target = self.target as f64;
+        let x0 = self.value as f64 - target;
+        let v0 = self.velocity as f64;
 
-        for _ in 0..steps {
-            let displacement = self.value - self.target;
-            let spring_force = -self.config.stiffness * displacement;
-            let damping_force = -self.config.damping * self.velocity;
-            let accel = (spring_force + damping_force) / self.config.mass;
-            self.velocity += accel * sub_dt;
-            self.value += self.velocity * sub_dt;
+        let omega_n = (k / mass).sqrt();
+        let zeta = c / (2.0 * (k * mass).sqrt());
+
+        let (x, v) = if zeta < 1.0 - 1e-6 {
+            // Underdamped (smooth macOS bounce / soft spring tail)
+            let omega_d = omega_n * (1.0 - zeta * zeta).sqrt();
+            let decay = (-zeta * omega_n * t).exp();
+            let cos_t = (omega_d * t).cos();
+            let sin_t = (omega_d * t).sin();
+            let b = (v0 + zeta * omega_n * x0) / omega_d;
+            let pos = decay * (x0 * cos_t + b * sin_t);
+            let vel = decay
+                * ((-zeta * omega_n * x0 + b * omega_d) * cos_t
+                    - (x0 * omega_d + zeta * omega_n * b) * sin_t);
+            (pos, vel)
+        } else if zeta <= 1.0 + 1e-6 {
+            // Critically damped (fastest possible zero-overshoot convergence)
+            let decay = (-omega_n * t).exp();
+            let coeff = v0 + omega_n * x0;
+            let pos = decay * (x0 + coeff * t);
+            let vel = decay * (v0 - omega_n * coeff * t);
+            (pos, vel)
+        } else {
+            // Overdamped
+            let root = (zeta * zeta - 1.0).sqrt();
+            let r1 = -omega_n * (zeta - root);
+            let r2 = -omega_n * (zeta + root);
+            let c2 = (v0 - r1 * x0) / (r2 - r1);
+            let c1 = x0 - c2;
+            let e1 = (r1 * t).exp();
+            let e2 = (r2 * t).exp();
+            (c1 * e1 + c2 * e2, c1 * r1 * e1 + c2 * r2 * e2)
+        };
+
+        if x.is_finite() && v.is_finite() {
+            self.value = (target + x) as f32;
+            self.velocity = v as f32;
+        } else {
+            self.value = self.target;
+            self.velocity = 0.0;
+            return false;
         }
 
         if self.is_settled() {
@@ -231,6 +270,46 @@ mod tests {
             assert!(s.is_settled(), "did not settle in {steps} steps");
             assert!(monotonic_near_end);
             assert!((s.value - 1.0).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn analytical_spring_is_identical_across_60_240_720hz() {
+        for cfg in [
+            SpringConfig::MACOS_MAGNIFY,
+            SpringConfig::MACOS_BOUNCE,
+            SpringConfig::MACOS_SLIDE,
+            SpringConfig::NORMALIZED_SMOOTH,
+        ] {
+            let mut s60 = Spring::new(0.0, cfg);
+            let mut s240 = Spring::new(0.0, cfg);
+            let mut s720 = Spring::new(0.0, cfg);
+            s60.set_target(100.0);
+            s240.set_target(100.0);
+            s720.set_target(100.0);
+
+            // Simulate exact 0.25s elapsed time at 60 Hz, 240 Hz, and 720 Hz
+            for _ in 0..15 {
+                s60.step(1.0 / 60.0);
+            }
+            for _ in 0..60 {
+                s240.step(1.0 / 240.0);
+            }
+            for _ in 0..180 {
+                s720.step(1.0 / 720.0);
+            }
+            assert!(
+                (s60.value - s720.value).abs() < 0.02,
+                "60 vs 720 Hz drift too large for {cfg:?}: {} vs {}",
+                s60.value,
+                s720.value
+            );
+            assert!(
+                (s240.value - s720.value).abs() < 0.02,
+                "240 vs 720 Hz drift too large for {cfg:?}: {} vs {}",
+                s240.value,
+                s720.value
+            );
         }
     }
 }

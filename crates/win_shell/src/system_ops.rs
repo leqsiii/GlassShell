@@ -2522,6 +2522,35 @@ pub fn detect_hardware_capabilities() -> HardwareProfile {
     }
 }
 
+/// Probes real hardware capabilities in <5 ms (zero PowerShell, zero Location prompt)
+/// to build a safe, device-tailored first-run preset.
+pub fn detect_device_preset_input() -> glass_core::DevicePresetInput {
+    let hw = detect_hardware_capabilities();
+    let has_battery = unsafe {
+        let mut sps = SYSTEM_POWER_STATUS::default();
+        GetSystemPowerStatus(&mut sps).is_ok()
+            && sps.BatteryFlag != 255
+            && (sps.BatteryFlag & 128) == 0
+    };
+    let has_wifi = crate::get_network_summary_no_location().has_wifi_adapter;
+    let has_bluetooth = crate::query_bluetooth_radio_state().0;
+    let keyboard_layout_count = crate::list_installed_keyboard_layouts(0).len().max(1);
+    let monitor_count = crate::enumerate_monitors().len().max(1);
+    glass_core::DevicePresetInput {
+        has_battery,
+        has_wifi,
+        has_bluetooth,
+        keyboard_layout_count,
+        monitor_count,
+        logical_cores: hw.logical_cores,
+        total_ram_mb: hw.total_ram_mb,
+        is_software_warp_only: hw.is_software_warp_only,
+        os_dark_theme: hw.os_dark_theme,
+        os_reduced_motion: hw.os_reduced_motion,
+        gpu_name: hw.gpu_name,
+    }
+}
+
 pub fn open_folder_in_explorer(path: &Path) {
     let target = if path.is_file() {
         path.parent().unwrap_or(path)
@@ -3466,6 +3495,92 @@ pub fn is_energy_saver_effective() -> bool {
         return true;
     }
     query_native_dc_value(&GUID_SUB_ENERGYSAVER, &GUID_ESBATTTHRESHOLD) == Some(100)
+}
+
+/// Windows `GUID_POWER_SAVING_STATUS` (`{E00958C0-C213-4ACE-AC77-FECCED2EEEA5}`).
+pub const GUID_POWER_SAVING_STATUS: GUID =
+    GUID::from_u128(0xE00958C0_C213_4ACE_AC77_FECCED2EEEA5);
+
+/// RAII registration for Windows `PBT_POWERSETTINGCHANGE` Energy Saver notifications on an `HWND`.
+/// Delivers zero-polling `WM_POWERBROADCAST` events when Energy Saver turns on or off.
+pub struct PowerSettingNotifyGuard(*mut std::ffi::c_void);
+
+impl PowerSettingNotifyGuard {
+    pub fn register_energy_saver(hwnd: HWND) -> Option<Self> {
+        if hwnd.0.is_null() {
+            return None;
+        }
+        // SAFETY: user32.dll is already loaded in every GUI process; RegisterPowerSettingNotification
+        // takes a valid HWND and a `'static` GUID pointer and returns an opaque handle freed via
+        // UnregisterPowerSettingNotification in `Drop`.
+        unsafe {
+            let hmod = GetModuleHandleW(w!("user32.dll")).ok()?;
+            let proc = GetProcAddress(hmod, s!("RegisterPowerSettingNotification"))?;
+            type FnReg = unsafe extern "system" fn(HWND, *const GUID, u32) -> *mut std::ffi::c_void;
+            let f: FnReg = std::mem::transmute(proc);
+            const DEVICE_NOTIFY_WINDOW_HANDLE: u32 = 0;
+            let handle = f(hwnd, &GUID_POWER_SAVING_STATUS, DEVICE_NOTIFY_WINDOW_HANDLE);
+            if handle.is_null() {
+                None
+            } else {
+                Some(Self(handle))
+            }
+        }
+    }
+}
+
+impl Drop for PowerSettingNotifyGuard {
+    fn drop(&mut self) {
+        if self.0.is_null() {
+            return;
+        }
+        // SAFETY: `self.0` was returned by `RegisterPowerSettingNotification` and is freed once.
+        unsafe {
+            if let Ok(hmod) = GetModuleHandleW(w!("user32.dll")) {
+                if let Some(proc) = GetProcAddress(hmod, s!("UnregisterPowerSettingNotification")) {
+                    type FnUnreg = unsafe extern "system" fn(*mut std::ffi::c_void) -> i32;
+                    let f: FnUnreg = std::mem::transmute(proc);
+                    let _ = f(self.0);
+                }
+            }
+        }
+        self.0 = std::ptr::null_mut();
+    }
+}
+
+/// Parses a `WM_POWERBROADCAST` message. When `wparam == PBT_POWERSETTINGCHANGE` for
+/// `GUID_POWER_SAVING_STATUS`, returns `Some(enabled)` from the event payload without extra OS calls.
+pub fn parse_energy_saver_broadcast(wparam: usize, lparam: isize) -> Option<bool> {
+    const PBT_POWERSETTINGCHANGE: usize = 0x8013;
+    if wparam != PBT_POWERSETTINGCHANGE || lparam == 0 {
+        return None;
+    }
+    #[repr(C)]
+    struct PowerBroadcastSettingHead {
+        power_setting: GUID,
+        data_length: u32,
+        data: [u8; 4],
+    }
+    // SAFETY: Windows passes a pointer to `POWERBROADCAST_SETTING` in `lparam` for
+    // `PBT_POWERSETTINGCHANGE`; we read header fields unaligned and verify `data_length`.
+    unsafe {
+        let ptr = lparam as *const PowerBroadcastSettingHead;
+        let guid = std::ptr::read_unaligned(std::ptr::addr_of!((*ptr).power_setting));
+        if guid != GUID_POWER_SAVING_STATUS {
+            return None;
+        }
+        let len = std::ptr::read_unaligned(std::ptr::addr_of!((*ptr).data_length));
+        if len >= 4 {
+            let bytes = std::ptr::read_unaligned(std::ptr::addr_of!((*ptr).data));
+            let val = u32::from_ne_bytes(bytes);
+            Some(val != 0)
+        } else if len >= 1 {
+            let b = std::ptr::read_unaligned(std::ptr::addr_of!((*ptr).data) as *const u8);
+            Some(b != 0)
+        } else {
+            None
+        }
+    }
 }
 
 pub fn get_active_power_mode() -> PowerMode {

@@ -44,16 +44,17 @@ use glass_win_shell::{
     get_external_foreground_hwnd, get_foreground_app_name, get_foreground_exe_stem,
     get_keyboard_layout_code, get_master_mic_volume, get_master_volume,
     handle_end_session_window_msg, has_connected_bt_device_cached, hidden_tray_count,
-    hide_window_to_tray, is_foreground_fullscreen, is_light_color, is_monitor_fullscreen,
-    list_audio_output_devices, list_recent_items, open_battery_settings, open_clipboard_history,
-    open_emoji_picker, open_recent_item, open_snipping_tool, open_user_folder,
-    restore_all_hidden_tray_windows, sample_window_top_color, set_bluetooth_radio_enabled,
-    set_default_audio_output_device, set_master_mic_volume, set_master_volume,
-    set_tray_maint_interval_ms, set_wifi_radio_enabled, snap_window_left, snap_window_right,
-    toggle_master_mic_mute, toggle_master_mute, GlobalMenuItem, GlobalMenuService, LocalDateTime,
-    MediaControlCmd, MediaSessionService, MediaTrackInfo, MicrophoneActivityService,
-    MicrophoneUsageState, MonitorDescriptor, SystemTrayMirror, TopAppBarGuard, TrayAppIcon,
-    TrayIconKey, TrayMouseEvent, WinXAction,
+    hide_window_to_tray, is_energy_saver_effective, is_foreground_fullscreen, is_light_color,
+    is_monitor_fullscreen, list_audio_output_devices, list_recent_items, open_battery_settings,
+    open_clipboard_history, open_emoji_picker, open_recent_item, open_snipping_tool,
+    open_user_folder, parse_energy_saver_broadcast, restore_all_hidden_tray_windows,
+    sample_window_top_color, set_bluetooth_radio_enabled, set_default_audio_output_device,
+    set_master_mic_volume, set_master_volume, set_tray_maint_interval_ms, set_wifi_radio_enabled,
+    snap_window_left, snap_window_right, toggle_master_mic_mute, toggle_master_mute,
+    GlobalMenuItem, GlobalMenuService, LocalDateTime, MediaControlCmd, MediaSessionService,
+    MediaTrackInfo, MicrophoneActivityService, MicrophoneUsageState, MonitorDescriptor,
+    PowerSettingNotifyGuard, SystemTrayMirror, TopAppBarGuard, TrayAppIcon, TrayIconKey,
+    TrayMouseEvent, WinXAction,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -81,9 +82,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_MINIMIZE, SW_RESTORE, WM_APP, WM_CAPTURECHANGED, WM_DISPLAYCHANGE, WM_DPICHANGED,
     WM_ENDSESSION, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
-    WM_PAINT, WM_QUERYENDSESSION, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE,
-    WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WM_PAINT, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const TIMER_TELEMETRY_ID: usize = 42;
@@ -175,6 +176,7 @@ const SYS_RECENT_ITEMS: usize = 3015;
 const SYS_POWER_MENU: usize = 3018;
 const SYS_SPOTLIGHT: usize = 3019;
 const SYS_WIDGETS: usize = 3020;
+const SYS_DISABLE_TOPBAR: usize = 3021;
 const TOP_TOGGLE_CLOCK_POS: usize = 3101;
 const TOP_TOGGLE_GLOBAL_MENU: usize = 3102;
 const TOP_TOGGLE_TRAY: usize = 3103;
@@ -640,6 +642,8 @@ struct TopBarState {
     modules_cfg: TopBarModulesConfig,
     lang: UiLang,
     appbar_guard: Option<TopAppBarGuard>,
+    _power_notify: Option<PowerSettingNotifyGuard>,
+    energy_saver_active: bool,
     global_menu: GlobalMenuService,
     tray_mirror: SystemTrayMirror,
     media_svc: MediaSessionService,
@@ -953,18 +957,38 @@ impl TopBarState {
     }
 
     fn effective_blur_enabled(&self) -> bool {
-        let mut saver_active = false;
-        if self.config.battery.reduce_effects_on_battery_saver {
-            if let Some((_, charging, saver)) = self.telemetry.battery {
-                if saver && !charging {
-                    saver_active = true;
-                }
+        self.config.effective_blur(self.energy_saver_active)
+    }
+
+    fn refresh_energy_saver_state(&mut self, override_state: Option<bool>) -> bool {
+        let next = override_state.unwrap_or_else(|| {
+            if self.config.battery.reduce_effects_on_battery_saver {
+                is_energy_saver_effective()
+            } else {
+                false
             }
+        });
+        let old_blur = self.effective_blur_enabled();
+        let changed = next != self.energy_saver_active;
+        self.energy_saver_active = next;
+        let new_blur = self.effective_blur_enabled();
+        if new_blur != old_blur {
+            apply_backdrop_ex(
+                self.backdrop_hwnd,
+                if new_blur {
+                    BackdropStyle::Acrylic
+                } else {
+                    BackdropStyle::None
+                },
+                self.config.theme.dark_mode,
+                false,
+            );
+            self.sync_backdrop_visibility();
+            self.sync_secondary_monitors(false);
+            self.update_palette_targets(false);
+            self.render();
         }
-        self.config
-            .performance
-            .profile
-            .effective_blur(self.config.theme.blur_enabled, saver_active)
+        changed
     }
 
     fn mark_animating(&mut self) {
@@ -1160,7 +1184,7 @@ impl TopBarState {
             return;
         }
         let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0005, 0.045);
+        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0002, 0.045);
         self.last_frame = now;
 
         let motion = glass_gfx::global_motion();
@@ -5262,7 +5286,11 @@ impl TopBarState {
             }
         }
         if force || next != self.telemetry {
+            let battery_changed = next.battery != self.telemetry.battery;
             self.telemetry = next;
+            if battery_changed && self.config.battery.reduce_effects_on_battery_saver {
+                let _ = self.refresh_energy_saver_state(None);
+            }
             self.update_palette_targets(false);
             self.render();
         } else if self.sync_secondary_bars_fullscreen() {
@@ -5336,6 +5364,11 @@ impl TopBarState {
         self.tray_mirror
             .set_pin_overrides(cfg.topbar.tray_pin_overrides.clone());
         self.config = cfg;
+        self.energy_saver_active = if self.config.battery.reduce_effects_on_battery_saver {
+            is_energy_saver_effective()
+        } else {
+            false
+        };
         let blur = self.effective_blur_enabled();
         if telem_ms != old_telem_ms {
             unsafe {
@@ -5418,6 +5451,8 @@ impl TopBarState {
                 dark,
                 false,
             );
+            self.sync_backdrop_visibility();
+            self.update_palette_targets(false);
         }
         self.sync_secondary_monitors(true);
         self.refresh_telemetry(true, true);
@@ -6655,6 +6690,11 @@ fn dispatch_topbar_click_target(target: ClickTarget) {
                     danger: false,
                 },
                 PopoverEntry::Item {
+                    id: SYS_DISABLE_TOPBAR,
+                    label: lang.t("tb_cfg.disable_topbar").into(),
+                    danger: false,
+                },
+                PopoverEntry::Item {
                     id: SYS_WIDGETS,
                     label: lang.t("widgets.menu_open").into(),
                     danger: false,
@@ -6821,6 +6861,13 @@ fn dispatch_topbar_click_target(target: ClickTarget) {
                                 match cmd {
                                     SYS_ABOUT => (st.callback)(TopBarAction::OpenAbout),
                                     SYS_SETTINGS => (st.callback)(TopBarAction::OpenSettings),
+                                    SYS_DISABLE_TOPBAR => {
+                                        st.config.topbar.enabled = false;
+                                        let _ = st.config.save();
+                                        let cfg = st.config.clone();
+                                        st.apply_config(cfg.clone());
+                                        (st.callback)(TopBarAction::ConfigChanged(cfg));
+                                    }
                                     SYS_WIDGETS => (st.callback)(TopBarAction::OpenWidgetGallery),
                                     SYS_SPOTLIGHT => (st.callback)(TopBarAction::OpenSpotlight),
                                     SYS_RELOAD_UI => {
@@ -8343,6 +8390,11 @@ fn handle_topbar_rclick_safe(x_px: i32) {
             danger: false,
         },
         PopoverEntry::Item {
+            id: SYS_DISABLE_TOPBAR,
+            label: lang.t("tb_cfg.disable_topbar").into(),
+            danger: false,
+        },
+        PopoverEntry::Item {
             id: SYS_RESTART_APP,
             label: lang.t("dock.restart_app").into(),
             danger: false,
@@ -8367,6 +8419,13 @@ fn handle_topbar_rclick_safe(x_px: i32) {
                             TOP_CUSTOMIZE_TOPBAR => st.enter_edit_mode(),
                             TOP_EDIT_MODULES => (st.callback)(TopBarAction::OpenTopBarSettings),
                             SYS_SETTINGS => (st.callback)(TopBarAction::OpenSettings),
+                            SYS_DISABLE_TOPBAR => {
+                                st.config.topbar.enabled = false;
+                                let _ = st.config.save();
+                                let cfg = st.config.clone();
+                                st.apply_config(cfg.clone());
+                                (st.callback)(TopBarAction::ConfigChanged(cfg));
+                            }
                             SYS_SPOTLIGHT => (st.callback)(TopBarAction::OpenSpotlight),
                             SYS_WIDGETS => (st.callback)(TopBarAction::OpenWidgetGallery),
                             SYS_EXPORT => (st.callback)(TopBarAction::ExportBackup),
@@ -9523,28 +9582,46 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             enum MediaBannerAction {
                 Show(MediaTrackInfo, i32, ThemeConfig),
                 Sync(MediaTrackInfo),
+                ClearIsland,
                 None,
             }
             let action = TOPBAR.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         st.refresh_telemetry(false, false);
-                        if !st.is_fullscreen_hidden {
-                            if let Some(ref track) = st.telemetry.media {
-                                if track_changed
-                                    && st.config.notifications.enabled
-                                    && st.config.notifications.media_toast
-                                    && st.config.media.show_track_toast
-                                    && track.has_track()
-                                    && track.is_playing
-                                {
-                                    return MediaBannerAction::Show(
-                                        track.clone(),
-                                        dip_to_px(st.height_dip + 8.0, st.dpi),
-                                        st.config.theme.clone(),
+                        let island_on = st.config.topbar.glass_island_enabled;
+                        match st.telemetry.media {
+                            Some(ref track) if track.has_track() => {
+                                if island_on {
+                                    glass_powertools::glass_island_update_media(
+                                        Some(track.title.clone()),
+                                        track.artist.clone(),
+                                        track.source_app.clone(),
+                                        track.is_playing,
+                                        track_changed,
                                     );
-                                } else {
-                                    return MediaBannerAction::Sync(track.clone());
+                                }
+                                if !st.is_fullscreen_hidden {
+                                    if !island_on
+                                        && track_changed
+                                        && st.config.notifications.enabled
+                                        && st.config.notifications.media_toast
+                                        && st.config.media.show_track_toast
+                                        && track.is_playing
+                                    {
+                                        return MediaBannerAction::Show(
+                                            track.clone(),
+                                            dip_to_px(st.height_dip + 8.0, st.dpi),
+                                            st.config.theme.clone(),
+                                        );
+                                    } else {
+                                        return MediaBannerAction::Sync(track.clone());
+                                    }
+                                }
+                            }
+                            _ => {
+                                if island_on {
+                                    return MediaBannerAction::ClearIsland;
                                 }
                             }
                         }
@@ -9558,6 +9635,15 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 }
                 MediaBannerAction::Sync(track) => {
                     update_media_banner_state(&track);
+                }
+                MediaBannerAction::ClearIsland => {
+                    glass_powertools::glass_island_update_media(
+                        None,
+                        String::new(),
+                        String::new(),
+                        false,
+                        false,
+                    );
                 }
                 MediaBannerAction::None => {}
             }
@@ -9690,6 +9776,17 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 }
             }
             LRESULT(0)
+        }
+        WM_POWERBROADCAST => {
+            let parsed = parse_energy_saver_broadcast(wparam.0, lparam.0);
+            TOPBAR.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        let _ = st.refresh_energy_saver_state(parsed);
+                    }
+                }
+            });
+            LRESULT(1)
         }
         WM_QUERYENDSESSION | WM_ENDSESSION => {
             LRESULT(handle_end_session_window_msg(msg, wparam.0).unwrap_or(0))
@@ -10073,9 +10170,15 @@ impl TopBarController {
             let height_px = dip_to_px(height_dip, dpi).max(20);
             let width_dip = screen_w_px as f32 * 96.0 / dpi;
 
+            let initial_saver = if config.battery.reduce_effects_on_battery_saver {
+                is_energy_saver_effective()
+            } else {
+                false
+            };
+            let initial_blur = config.effective_blur(initial_saver);
             apply_backdrop_ex(
                 backdrop_hwnd,
-                if config.theme.blur_enabled {
+                if initial_blur {
                     BackdropStyle::Acrylic
                 } else {
                     BackdropStyle::None
@@ -10118,6 +10221,7 @@ impl TopBarController {
             let surface = GfxSurface::new(bar_hwnd, screen_w_px as u32, height_px as u32, dpi)?;
             let bar_hwnd = bar_guard.take();
             let backdrop_hwnd = backdrop_guard.take();
+            let power_notify = PowerSettingNotifyGuard::register_energy_saver(bar_hwnd);
             let global_menu =
                 GlobalMenuService::start(bar_hwnd.0 as isize, WM_APP_TOPBAR_ASYNC_UPDATE);
             let tray_mirror = SystemTrayMirror::start(
@@ -10184,6 +10288,8 @@ impl TopBarController {
                 modules_cfg,
                 lang,
                 appbar_guard,
+                _power_notify: power_notify,
+                energy_saver_active: initial_saver,
                 global_menu,
                 tray_mirror,
                 media_svc,

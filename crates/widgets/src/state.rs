@@ -1,7 +1,8 @@
 use glass_core::{ClockWidgetMode, UiLang, WidgetInstance, WidgetKind};
 use glass_win_shell::{
     get_battery_details, is_focus_dnd_active, is_user_notification_listener_available,
-    BatteryDetails, LocalDateTime, MediaTrackInfo, PowerMode, WeatherSnapshot,
+    latest_notifications_snapshot, BatteryDetails, LocalDateTime, MediaTrackInfo, PowerMode,
+    WeatherSnapshot,
 };
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -34,6 +35,167 @@ pub enum WidgetHitAction {
     WeatherRefresh,
     BatteryOpenSettings,
     NotificationsOpenCenter,
+    NoteToggleCheck(usize),
+    CalendarPrevMonth,
+    CalendarNextMonth,
+    CalendarToday,
+    MediaPrev,
+    MediaPlayPause,
+    MediaNext,
+    StackPrev,
+    StackNext,
+    CalcKey(u8),
+    CalcCopyResult,
+    PinPickWindow,
+    PinFocusWindow,
+    PinToggleTopmost,
+    ResizeNext,
+}
+
+pub const CALC_KEYS: [&str; 20] = [
+    "C", "⌫", "%", "÷", "7", "8", "9", "×", "4", "5", "6", "−", "1", "2", "3", "+", "±", "0", ".",
+    "=",
+];
+
+#[derive(Debug, Clone)]
+pub struct CalcRuntimeState {
+    pub expr: String,
+    pub display: String,
+    pub history: String,
+    pub just_evaluated: bool,
+    pub copied_at: Option<Instant>,
+}
+
+impl Default for CalcRuntimeState {
+    fn default() -> Self {
+        Self {
+            expr: String::new(),
+            display: "0".to_string(),
+            history: String::new(),
+            just_evaluated: false,
+            copied_at: None,
+        }
+    }
+}
+
+impl CalcRuntimeState {
+    pub fn press_key(&mut self, key: &str) {
+        match key {
+            "C" => {
+                self.expr.clear();
+                self.display = "0".to_string();
+                self.history.clear();
+                self.just_evaluated = false;
+            }
+            "⌫" => {
+                if self.just_evaluated {
+                    self.expr.clear();
+                    self.display = "0".to_string();
+                    self.just_evaluated = false;
+                } else {
+                    self.expr.pop();
+                    self.display = if self.expr.is_empty() {
+                        "0".to_string()
+                    } else {
+                        self.expr.clone()
+                    };
+                }
+            }
+            "=" => {
+                let candidate = if self.expr.is_empty() {
+                    self.display.clone()
+                } else {
+                    self.expr.clone()
+                };
+                if let Some(val) = glass_core::eval_calc_input(&candidate) {
+                    let fmt = glass_core::format_calc_number(val);
+                    self.history = format!("{candidate} =");
+                    self.display = fmt.clone();
+                    self.expr = fmt;
+                    self.just_evaluated = true;
+                } else {
+                    self.display = "Error".to_string();
+                    self.just_evaluated = true;
+                }
+            }
+            "%" => {
+                if let Some(val) = glass_core::eval_calc_input(if self.expr.is_empty() {
+                    &self.display
+                } else {
+                    &self.expr
+                }) {
+                    let fmt = glass_core::format_calc_number(val * 0.01);
+                    self.display = fmt.clone();
+                    self.expr = fmt;
+                    self.just_evaluated = true;
+                }
+            }
+            "±" => {
+                if let Some(val) = glass_core::eval_calc_input(if self.expr.is_empty() {
+                    &self.display
+                } else {
+                    &self.expr
+                }) {
+                    let fmt = glass_core::format_calc_number(-val);
+                    self.display = fmt.clone();
+                    self.expr = fmt;
+                }
+            }
+            op @ ("+" | "−" | "×" | "÷") => {
+                self.just_evaluated = false;
+                if self.expr.is_empty() {
+                    self.expr = self.display.clone();
+                }
+                if self
+                    .expr
+                    .ends_with(['+', '−', '×', '÷', '*', '/', '-'])
+                {
+                    self.expr.pop();
+                }
+                self.expr.push_str(op);
+                self.display = self.expr.clone();
+            }
+            digit => {
+                if self.just_evaluated {
+                    self.expr.clear();
+                    self.just_evaluated = false;
+                }
+                if self.expr.len() < 48 {
+                    self.expr.push_str(digit);
+                    self.display = self.expr.clone();
+                }
+            }
+        }
+    }
+}
+
+/// Shifts `(year, month)` by `delta_months` (handles year wrap cleanly).
+pub fn shift_year_month(year: i32, month: u32, delta_months: i32) -> (i32, u32) {
+    let total = year * 12 + (month.clamp(1, 12) as i32 - 1) + delta_months;
+    let ny = total.div_euclid(12);
+    let nm = (total.rem_euclid(12) + 1) as u32;
+    (ny, nm)
+}
+
+/// Parses a Markdown-style checklist line (`[ ] `, `[x] `, `- [ ] `, `- [x] `).
+/// Returns `Some((checked, label))` if the line is a checklist item.
+pub fn parse_note_checklist_line(line: &str) -> Option<(bool, &str)> {
+    let rest = line.trim_start();
+    if let Some(after) = rest.strip_prefix("- [ ] ") {
+        Some((false, after))
+    } else if let Some(after) = rest.strip_prefix("- [x] ").or_else(|| rest.strip_prefix("- [X] ")) {
+        Some((true, after))
+    } else if let Some(after) = rest.strip_prefix("[ ] ") {
+        Some((false, after))
+    } else if let Some(after) = rest.strip_prefix("[x] ").or_else(|| rest.strip_prefix("[X] ")) {
+        Some((true, after))
+    } else if rest == "- [ ]" || rest == "[ ]" {
+        Some((false, ""))
+    } else if rest == "- [x]" || rest == "- [X]" || rest == "[x]" || rest == "[X]" {
+        Some((true, ""))
+    } else {
+        None
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -565,7 +727,17 @@ pub fn collect_notification_items(
     city: &str,
     media: Option<&MediaTrackInfo>,
 ) -> Vec<NotificationCardItem> {
-    let mut items = Vec::with_capacity(5);
+    let mut items = Vec::with_capacity(8);
+    // Real intercepted Windows notifications (populated only when opt-in bridge is active)
+    for n in latest_notifications_snapshot().into_iter().take(4) {
+        items.push(NotificationCardItem {
+            source: n.app_name,
+            title: n.title,
+            subtitle: n.body,
+            badge: "Win".to_string(),
+            accent_tone: 1,
+        });
+    }
     if inst.notif_show_focus && is_focus_dnd_active() {
         items.push(NotificationCardItem {
             source: lang.t("cc.focus_dnd").to_string(),
@@ -1094,6 +1266,27 @@ pub fn widget_action_rects_ex(
                         bottom: 34.0,
                     },
                 ));
+                // Interactive checklist line hitboxes directly on the desktop card
+                let hdr_h = 36.0;
+                let row_h = 22.0;
+                let mut y = hdr_h + 8.0;
+                for (line_idx, line) in inst.note_text.lines().enumerate() {
+                    if y + row_h > h - 10.0 {
+                        break;
+                    }
+                    if parse_note_checklist_line(line).is_some() {
+                        out.push((
+                            WidgetHitAction::NoteToggleCheck(line_idx),
+                            D2D_RECT_F {
+                                left: pad,
+                                top: y,
+                                right: w - pad,
+                                bottom: y + row_h,
+                            },
+                        ));
+                    }
+                    y += row_h;
+                }
             }
         }
         WidgetKind::Photos => {
@@ -1167,7 +1360,186 @@ pub fn widget_action_rects_ex(
                 },
             ));
         }
-        WidgetKind::Calendar => {}
+        WidgetKind::Calendar => {
+            if !inst.size.is_compact() && hovered {
+                // Header month navigation: ‹ Today ›
+                out.push((
+                    WidgetHitAction::CalendarPrevMonth,
+                    D2D_RECT_F {
+                        left: pad - 2.0,
+                        top: pad - 4.0,
+                        right: pad + 18.0,
+                        bottom: pad + 18.0,
+                    },
+                ));
+                out.push((
+                    WidgetHitAction::CalendarNextMonth,
+                    D2D_RECT_F {
+                        left: w - 58.0,
+                        top: pad - 4.0,
+                        right: w - 38.0,
+                        bottom: pad + 18.0,
+                    },
+                ));
+                out.push((
+                    WidgetHitAction::CalendarToday,
+                    D2D_RECT_F {
+                        left: pad + 20.0,
+                        top: pad - 4.0,
+                        right: w - 60.0,
+                        bottom: pad + 18.0,
+                    },
+                ));
+            }
+        }
+        WidgetKind::Media => {
+            let cy = (h - pad - 18.0).max(h * 0.5 + 8.0);
+            let btn_sz = 28.0;
+            let cx = w * 0.5;
+            out.push((
+                WidgetHitAction::MediaPrev,
+                D2D_RECT_F {
+                    left: cx - 50.0,
+                    top: cy - btn_sz * 0.5,
+                    right: cx - 18.0,
+                    bottom: cy + btn_sz * 0.5,
+                },
+            ));
+            out.push((
+                WidgetHitAction::MediaPlayPause,
+                D2D_RECT_F {
+                    left: cx - 16.0,
+                    top: cy - btn_sz * 0.5,
+                    right: cx + 16.0,
+                    bottom: cy + btn_sz * 0.5,
+                },
+            ));
+            out.push((
+                WidgetHitAction::MediaNext,
+                D2D_RECT_F {
+                    left: cx + 18.0,
+                    top: cy - btn_sz * 0.5,
+                    right: cx + 50.0,
+                    bottom: cy + btn_sz * 0.5,
+                },
+            ));
+        }
+        WidgetKind::Stack => {
+            // Subtle right-edge pagination click zones for Smart Stack flipping
+            if hovered {
+                out.push((
+                    WidgetHitAction::StackPrev,
+                    D2D_RECT_F {
+                        left: w - 22.0,
+                        top: h * 0.5 - 32.0,
+                        right: w - 2.0,
+                        bottom: h * 0.5,
+                    },
+                ));
+                out.push((
+                    WidgetHitAction::StackNext,
+                    D2D_RECT_F {
+                        left: w - 22.0,
+                        top: h * 0.5,
+                        right: w - 2.0,
+                        bottom: h * 0.5 + 32.0,
+                    },
+                ));
+            }
+        }
+        WidgetKind::Calculator => {
+            let disp_h = if h >= 260.0 { 72.0 } else { 42.0 };
+            out.push((
+                WidgetHitAction::CalcCopyResult,
+                D2D_RECT_F {
+                    left: pad,
+                    top: pad,
+                    right: w - pad - if hovered { 26.0 } else { 0.0 },
+                    bottom: pad + disp_h,
+                },
+            ));
+            let grid_top = pad + disp_h + 8.0;
+            let grid_h = (h - grid_top - pad).max(40.0);
+            let grid_w = (w - pad * 2.0).max(40.0);
+            let gap = 6.0;
+            let cell_w = (grid_w - gap * 3.0) / 4.0;
+            let cell_h = (grid_h - gap * 4.0) / 5.0;
+            if cell_w >= 14.0 && cell_h >= 12.0 {
+                for idx in 0..20usize {
+                    let r = (idx / 4) as f32;
+                    let c = (idx % 4) as f32;
+                    let x0 = pad + c * (cell_w + gap);
+                    let y0 = grid_top + r * (cell_h + gap);
+                    out.push((
+                        WidgetHitAction::CalcKey(idx as u8),
+                        D2D_RECT_F {
+                            left: x0,
+                            top: y0,
+                            right: x0 + cell_w,
+                            bottom: y0 + cell_h,
+                        },
+                    ));
+                }
+            }
+        }
+        WidgetKind::PinnedWindow => {
+            if hovered {
+                out.push((
+                    WidgetHitAction::PinPickWindow,
+                    D2D_RECT_F {
+                        left: pad,
+                        top: 8.0,
+                        right: pad + 78.0,
+                        bottom: 30.0,
+                    },
+                ));
+                out.push((
+                    WidgetHitAction::PinToggleTopmost,
+                    D2D_RECT_F {
+                        left: w - 62.0,
+                        top: 10.0,
+                        right: w - 38.0,
+                        bottom: 34.0,
+                    },
+                ));
+            }
+            if !inst.pinned_exe_path.trim().is_empty() {
+                out.push((
+                    WidgetHitAction::PinFocusWindow,
+                    D2D_RECT_F {
+                        left: pad,
+                        top: 36.0,
+                        right: w - pad,
+                        bottom: h - pad,
+                    },
+                ));
+            } else {
+                let bw = (w - 28.0).clamp(96.0, 160.0);
+                let bx = (w - bw) * 0.5;
+                let by = (h * 0.5 + 4.0).min(h - 36.0);
+                out.push((
+                    WidgetHitAction::PinPickWindow,
+                    D2D_RECT_F {
+                        left: bx,
+                        top: by,
+                        right: bx + bw,
+                        bottom: (by + 28.0).min(h - 8.0),
+                    },
+                ));
+            }
+        }
+    }
+    // Bottom-right subtle resize grip cycles widget sizes smoothly on hover
+    if hovered && !inst.size.is_compact() {
+        out.push((
+            WidgetHitAction::ResizeNext,
+            D2D_RECT_F {
+                left: w - 22.0,
+                top: h - 22.0,
+                right: w - 4.0,
+                bottom: h - 4.0,
+            },
+        ));
     }
     out
 }

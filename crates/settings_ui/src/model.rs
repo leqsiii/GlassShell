@@ -2,9 +2,10 @@ use glass_core::backup::{BackupCategory, LocalBackupEntry};
 use glass_core::footprint::InstallationManifest;
 use glass_core::updater::{ReleaseInfo, UpdateCheckResult, UpdateHistoryEntry};
 use glass_core::{
-    AppConfig, BatteryDisplayMode, DockMonitorMode, LogLevel, ModuleVisibility, PerformanceProfile,
-    Spring, ThemeMode, TopBarModuleId, TopBarModulesConfig, TopBarMonitorMode, TopBarZone,
-    UiDensity, UiLang, UpdateChannel,
+    AppConfig, BatteryDisplayMode, CornerPreset, DockMonitorMode, LogLevel, ModuleVisibility,
+    NotificationBannerPosition, PerformanceProfile, SpaceGridPreset, SpacesStore, Spring,
+    ThemeMode, TopBarModuleId, TopBarModulesConfig, TopBarMonitorMode, TopBarZone, UiDensity,
+    UiLang, UpdateChannel,
 };
 use glass_gfx::{FontWeight, GfxSurface, GlassBackdropWindow, MotionTokens, TextAlign};
 use glass_win_shell::{BatteryDetails, HardwareProfile, PowerMode, StagedUpdate};
@@ -22,6 +23,7 @@ pub enum SettingsTab {
     Dock,
     Previews,
     TopBar,
+    Spaces,
     Appearance,
     Animations,
     Performance,
@@ -65,6 +67,7 @@ impl SidebarGroup {
                 SettingsTab::Dock,
                 SettingsTab::Previews,
                 SettingsTab::TopBar,
+                SettingsTab::Spaces,
             ],
             Self::Appearance => &[SettingsTab::Appearance, SettingsTab::Animations],
             Self::System => &[
@@ -88,6 +91,7 @@ impl SettingsTab {
         Self::Dock,
         Self::Previews,
         Self::TopBar,
+        Self::Spaces,
         Self::Appearance,
         Self::Animations,
         Self::Performance,
@@ -105,6 +109,7 @@ impl SettingsTab {
             Self::Dock => lang.t("tab.dock"),
             Self::Previews => lang.t("tab.previews"),
             Self::TopBar => lang.t("tab.topbar"),
+            Self::Spaces => lang.t("tab.spaces"),
             Self::Appearance => lang.t("tab.appearance"),
             Self::Animations => lang.t("tab.animations"),
             Self::Performance => lang.t("tab.performance"),
@@ -123,6 +128,7 @@ impl SettingsTab {
             Self::Dock => lang.t("tab.dock_desc"),
             Self::Previews => lang.t("tab.previews_desc"),
             Self::TopBar => lang.t("tab.topbar_desc"),
+            Self::Spaces => lang.t("spaces.title"),
             Self::Appearance => lang.t("tab.appearance_desc"),
             Self::Animations => lang.t("tab.animations_desc"),
             Self::Performance => lang.t("tab.performance_desc"),
@@ -160,6 +166,7 @@ pub enum SliderKind {
     PreviewHideDelay,
     TopBarHeight,
     GlassOpacity,
+    RadiusScale,
     DockCornerRadius,
     TextScale,
     AnimIntensity,
@@ -187,6 +194,7 @@ impl SliderKind {
             Self::PreviewHideDelay => (60.0, 800.0),
             Self::TopBarHeight => (22.0, 44.0),
             Self::GlassOpacity => (0.15, 0.95),
+            Self::RadiusScale => (0.40, 1.50),
             Self::DockCornerRadius => (8.0, 32.0),
             Self::TextScale => (0.85, 1.25),
             Self::AnimIntensity => (0.25, 1.5),
@@ -214,6 +222,7 @@ impl SliderKind {
             Self::PreviewHideDelay => cfg.dock.preview_hide_delay_ms as f32,
             Self::TopBarHeight => cfg.topbar.height,
             Self::GlassOpacity => cfg.theme.glass_opacity,
+            Self::RadiusScale => cfg.theme.effective_radius_scale(),
             Self::DockCornerRadius => cfg.dock.corner_radius,
             Self::TextScale => cfg.theme.text_scale,
             Self::AnimIntensity => cfg.animations.intensity,
@@ -256,6 +265,13 @@ impl SliderKind {
             }
             Self::TopBarHeight => cfg.topbar.height = v.round(),
             Self::GlassOpacity => cfg.theme.glass_opacity = (v * 20.0).round() / 20.0,
+            Self::RadiusScale => {
+                let s = (v * 20.0).round() / 20.0;
+                cfg.theme.radius_scale = s;
+                if let Some(p) = CornerPreset::from_scale(s) {
+                    cfg.theme.corner_preset = p;
+                }
+            }
             Self::DockCornerRadius => cfg.dock.corner_radius = v.round(),
             Self::TextScale => cfg.theme.text_scale = (v * 20.0).round() / 20.0,
             Self::AnimIntensity => cfg.animations.intensity = (v * 20.0).round() / 20.0,
@@ -292,6 +308,7 @@ impl SliderKind {
             Self::PreviewHideDelay => format!("{} ms", cfg.dock.preview_hide_delay_ms),
             Self::TopBarHeight => format!("{:.0} px", cfg.topbar.height),
             Self::GlassOpacity => format!("{:.0}%", cfg.theme.glass_opacity * 100.0),
+            Self::RadiusScale => format!("{:.0}%", cfg.theme.effective_radius_scale() * 100.0),
             Self::DockCornerRadius => format!("{:.0} px", cfg.dock.corner_radius),
             Self::TextScale => format!("{:.0}%", cfg.theme.text_scale * 100.0),
             Self::AnimIntensity => format!("{:.2}x", cfg.animations.intensity),
@@ -359,8 +376,10 @@ pub enum ControlAction {
     ToggleWidgetsHideFullscreen,
     OpenWidgetGallery,
     OpenDataDir,
+    RunFirstRunSetup,
     ResetDefaults,
     // Dock
+    ToggleDockEnabled,
     ToggleHideTaskbar,
     ToggleAutoHide,
     ToggleAutoHideMax,
@@ -386,6 +405,7 @@ pub enum ControlAction {
     ToggleMediaInTopBar,
     ToggleMediaToast,
     ToggleGlobalMenu,
+    ToggleGlassIsland,
     ToggleSystemTray,
     ToggleClock,
     ToggleClockCentered,
@@ -408,6 +428,8 @@ pub enum ControlAction {
     SetThemeMode(ThemeMode),
     SetAccentColor([f32; 4]),
     SetUiDensity(UiDensity),
+    SetCornerPreset(CornerPreset),
+    ToggleDockSyncRadius,
     ToggleBlur,
     // Animations
     ToggleAnimations,
@@ -440,6 +462,19 @@ pub enum ControlAction {
     ToggleUpdateNotifs,
     ToggleBatteryAlerts,
     ToggleSounds,
+    ToggleWinNotifBridge,
+    ToggleWinNotifBanners,
+    SetNotifBannerPosition(NotificationBannerPosition),
+    ToggleLayoutFlash,
+    ToggleLayoutAlwaysOnTop,
+    RegisterNotifIdentity,
+    UnregisterNotifIdentity,
+    OpenWinNotifSettings,
+    // Spaces Grid
+    CaptureSpace,
+    RestoreSpace(u64),
+    ApplySpacePreset(u64, SpaceGridPreset),
+    DeleteSpace(u64),
     SetLogLevel(LogLevel),
     ToggleDiagnosticMode,
     ExportDiagnostics,
@@ -588,6 +623,7 @@ pub struct SettingsState {
     pub kb_nav: bool,
     pub dragging_slider: Option<(SliderKind, f32, f32)>,
     pub topbar_modules: TopBarModulesConfig,
+    pub spaces_store: SpacesStore,
     pub selected_module_idx: Option<usize>,
     pub dragging_module: Option<(usize, f32)>,
     pub module_row_rects: Vec<(usize, D2D_RECT_F)>,

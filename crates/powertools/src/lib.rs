@@ -1,6 +1,9 @@
 pub mod color_picker;
 pub mod display_ddc;
+pub mod glass_island;
 pub mod grab_move;
+pub mod layout_indicator;
+pub mod notif_banner;
 pub mod screen_ruler;
 pub mod toast;
 pub mod window_tools;
@@ -10,7 +13,20 @@ pub use display_ddc::{
     get_ddc_brightness, get_ddc_brightness_state, invalidate_brightness_cache, set_ddc_brightness,
     set_power_display_ddc_enabled, BrightnessState,
 };
+pub use glass_island::{
+    apply_glass_island_config, destroy_glass_island, glass_island_flash_layout,
+    glass_island_set_fullscreen_hidden, glass_island_show_notification, glass_island_show_toast,
+    glass_island_update_media, is_glass_island_animating, is_glass_island_enabled,
+    set_glass_island_notification_callback, set_glass_island_wake_hwnd, step_glass_island_frame,
+};
 pub use grab_move::set_grab_move_enabled;
+pub use layout_indicator::{
+    apply_layout_indicator_config, destroy_layout_indicator, schedule_layout_check,
+    set_layout_indicator_fullscreen_hidden, LayoutIndicatorConfig, WM_APP_CHECK_LAYOUT,
+};
+pub use notif_banner::{
+    destroy_notification_banners, set_notification_banner_callbacks, show_notification_banner,
+};
 pub use screen_ruler::{show_screen_ruler, show_screen_ruler_themed};
 pub use toast::{
     destroy_hud_toast, show_hud_toast, show_hud_toast_themed, show_update_toast_themed,

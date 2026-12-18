@@ -267,7 +267,7 @@ impl NoteEditorState {
 
     fn step_frame(&mut self) {
         let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0005, 0.05);
+        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0002, 0.05);
         self.last_frame = now;
         let m = self.tokens.motion;
         let a1 = m.step_spring(&mut self.open_spring, dt);
@@ -504,8 +504,8 @@ impl NoteEditorState {
                 let br = body_rect();
                 let br_rr = D2D1_ROUNDED_RECT {
                     rect: br,
-                    radiusX: 12.0,
-                    radiusY: 12.0,
+                    radiusX: t.radii.card,
+                    radiusY: t.radii.card,
                 };
                 ctx.FillRoundedRectangle(&br_rr, &ib);
                 if self.focus_body && self.select_all && !self.body.is_empty() {
@@ -556,8 +556,8 @@ impl NoteEditorState {
                 };
                 let cr_rr = D2D1_ROUNDED_RECT {
                     rect: cr,
-                    radiusX: 10.0,
-                    radiusY: 10.0,
+                    radiusX: t.radii.control,
+                    radiusY: t.radii.control,
                 };
                 if let Ok(cb) =
                     self.surface
@@ -569,7 +569,7 @@ impl NoteEditorState {
                 {
                     ctx.FillRoundedRectangle(&cr_rr, &cb);
                 }
-                draw_specular_rim(&self.surface, cr, 10.0, t, 0.75 * open_t);
+                draw_specular_rim(&self.surface, cr, t.radii.control, t, 0.75 * open_t);
                 let cw: Vec<u16> = self.lang.t("common.cancel").encode_utf16().collect();
                 ctx.DrawText(
                     &cw,
@@ -588,8 +588,8 @@ impl NoteEditorState {
                 };
                 let sr_rr = D2D1_ROUNDED_RECT {
                     rect: sr,
-                    radiusX: 10.0,
-                    radiusY: 10.0,
+                    radiusX: t.radii.control,
+                    radiusY: t.radii.control,
                 };
                 let save_col = if self.hovered == Some(NoteHit::SaveBtn) {
                     color_with_alpha(t.accent, open_t)

@@ -135,7 +135,7 @@ impl MotionTokens {
         if diff.abs() <= 0.001 {
             return (target, false);
         }
-        let clamped_dt = dt.clamp(0.0005, 0.05);
+        let clamped_dt = dt.clamp(0.0002, 0.05);
         // tau = duration / 3 reaches ~95% at `duration_ms` smoothly at any refresh rate.
         let tau = (duration_ms / 1000.0 / 3.0).max(0.005);
         let alpha = 1.0 - (-clamped_dt / tau).exp();

@@ -32,9 +32,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-const GAL_W: f32 = 640.0;
-const GAL_H: f32 = 476.0;
-const SIDEBAR_W: f32 = 178.0;
+const GAL_W: f32 = 668.0;
+const GAL_H: f32 = 556.0;
+const SIDEBAR_W: f32 = 186.0;
 
 #[derive(Debug, Clone, Default)]
 pub struct WidgetGalleryOutcome {
@@ -50,6 +50,8 @@ enum GalHit {
     AddBtn,
     ToggleLock,
     ToggleHideFullscreen,
+    ToggleSnapGrid,
+    ToggleGridGuides,
     ClearAll,
     DoneBtn,
 }
@@ -108,6 +110,10 @@ pub fn widget_kind_label(kind: WidgetKind, lang: UiLang) -> &'static str {
         WidgetKind::Notes => lang.t("widgets.kind_notes"),
         WidgetKind::Photos => lang.t("widgets.kind_photos"),
         WidgetKind::Notifications => lang.t("widgets.kind_notifications"),
+        WidgetKind::Media => lang.t("widgets.kind_media"),
+        WidgetKind::Stack => lang.t("widgets.kind_stack"),
+        WidgetKind::Calculator => lang.t("widgets.kind_calculator"),
+        WidgetKind::PinnedWindow => lang.t("widgets.kind_pinned_window"),
     }
 }
 
@@ -131,6 +137,10 @@ fn kind_desc(kind: WidgetKind, lang: UiLang) -> &'static str {
         WidgetKind::Notes => lang.t("widgets.desc_notes"),
         WidgetKind::Photos => lang.t("widgets.desc_photos"),
         WidgetKind::Notifications => lang.t("widgets.desc_notifications"),
+        WidgetKind::Media => lang.t("widgets.desc_media"),
+        WidgetKind::Stack => lang.t("widgets.desc_stack"),
+        WidgetKind::Calculator => lang.t("widgets.desc_calculator"),
+        WidgetKind::PinnedWindow => lang.t("widgets.desc_pinned_window"),
     }
 }
 
@@ -147,8 +157,8 @@ fn gallery_hit_rects() -> Vec<(GalHit, D2D_RECT_F)> {
         },
     ));
 
-    // Left sidebar kind buttons
-    let mut y = 62.0;
+    // Left sidebar kind buttons (all 11 widget kinds)
+    let mut y = 58.0;
     for (idx, _) in WidgetKind::ALL.iter().enumerate() {
         out.push((
             GalHit::Kind(idx),
@@ -156,10 +166,10 @@ fn gallery_hit_rects() -> Vec<(GalHit, D2D_RECT_F)> {
                 left: 16.0,
                 top: y,
                 right: SIDEBAR_W - 10.0,
-                bottom: y + 36.0,
+                bottom: y + 32.0,
             },
         ));
-        y += 42.0;
+        y += 36.0;
     }
 
     // Right 3x2 grid of all 6 size/orientation cards
@@ -193,6 +203,27 @@ fn gallery_hit_rects() -> Vec<(GalHit, D2D_RECT_F)> {
             top: gy + card_h * 2.0 + gap + 18.0,
             right: GAL_W - 20.0,
             bottom: gy + card_h * 2.0 + gap + 56.0,
+        },
+    ));
+
+    // Grid snapping & alignment guide management pills above footer
+    let gy_mgmt = GAL_H - 86.0;
+    out.push((
+        GalHit::ToggleSnapGrid,
+        D2D_RECT_F {
+            left: gx,
+            top: gy_mgmt,
+            right: gx + 172.0,
+            bottom: gy_mgmt + 28.0,
+        },
+    ));
+    out.push((
+        GalHit::ToggleGridGuides,
+        D2D_RECT_F {
+            left: gx + 182.0,
+            top: gy_mgmt,
+            right: gx + 362.0,
+            bottom: gy_mgmt + 28.0,
         },
     ));
 
@@ -319,7 +350,7 @@ impl GalleryState {
 
     fn step_frame(&mut self) {
         let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0005, 0.05);
+        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0002, 0.05);
         self.last_frame = now;
         let m = self.tokens.motion;
         let a1 = m.step_spring(&mut self.open_spring, dt);
@@ -588,14 +619,20 @@ impl GalleryState {
                                 ctx.FillRoundedRectangle(
                                     &D2D1_ROUNDED_RECT {
                                         rect: r,
-                                        radiusX: 10.0,
-                                        radiusY: 10.0,
+                                        radiusX: t.radii.control,
+                                        radiusY: t.radii.control,
                                     },
                                     &bb,
                                 );
                             }
                             if sel || hov {
-                                draw_specular_rim(&self.surface, r, 10.0, t, 0.75 * open_t);
+                                draw_specular_rim(
+                                    &self.surface,
+                                    r,
+                                    t.radii.control,
+                                    t,
+                                    0.75 * open_t,
+                                );
                             }
                             let lw: Vec<u16> =
                                 widget_kind_label(kind, self.lang).encode_utf16().collect();
@@ -616,13 +653,21 @@ impl GalleryState {
                         GalHit::Size(idx) => {
                             let sz = WidgetSize::ALL[idx];
                             let sel = sz == self.selected_size;
-                            draw_liquid_glass_card(&self.surface, r, 14.0, t, hov, false, open_t);
+                            draw_liquid_glass_card(
+                                &self.surface,
+                                r,
+                                t.radii.card,
+                                t,
+                                hov,
+                                false,
+                                open_t,
+                            );
                             if sel {
                                 ctx.DrawRoundedRectangle(
                                     &D2D1_ROUNDED_RECT {
                                         rect: r,
-                                        radiusX: 14.0,
-                                        radiusY: 14.0,
+                                        radiusX: t.radii.card,
+                                        radiusY: t.radii.card,
                                     },
                                     &ab,
                                     2.0,
@@ -703,8 +748,8 @@ impl GalleryState {
                                 ctx.FillRoundedRectangle(
                                     &D2D1_ROUNDED_RECT {
                                         rect: r,
-                                        radiusX: 12.0,
-                                        radiusY: 12.0,
+                                        radiusX: t.radii.card,
+                                        radiusY: t.radii.card,
                                     },
                                     &bb,
                                 );
@@ -740,11 +785,15 @@ impl GalleryState {
                         }
                         GalHit::ToggleLock
                         | GalHit::ToggleHideFullscreen
+                        | GalHit::ToggleSnapGrid
+                        | GalHit::ToggleGridGuides
                         | GalHit::ClearAll
                         | GalHit::DoneBtn => {
                             let active = match hit {
                                 GalHit::ToggleLock => self.cfg.locked,
                                 GalHit::ToggleHideFullscreen => self.cfg.hide_in_fullscreen,
+                                GalHit::ToggleSnapGrid => self.cfg.snap_to_grid,
+                                GalHit::ToggleGridGuides => self.cfg.show_grid_overlay,
                                 _ => false,
                             };
                             let danger = hit == GalHit::ClearAll;
@@ -761,13 +810,13 @@ impl GalleryState {
                                 ctx.FillRoundedRectangle(
                                     &D2D1_ROUNDED_RECT {
                                         rect: r,
-                                        radiusX: 10.0,
-                                        radiusY: 10.0,
+                                        radiusX: t.radii.control,
+                                        radiusY: t.radii.control,
                                     },
                                     &bb,
                                 );
                             }
-                            draw_specular_rim(&self.surface, r, 10.0, t, 0.75 * open_t);
+                            draw_specular_rim(&self.surface, r, t.radii.control, t, 0.75 * open_t);
                             let lbl = match hit {
                                 GalHit::ToggleLock => {
                                     if self.cfg.locked {
@@ -781,6 +830,20 @@ impl GalleryState {
                                         format!("✓ {}", self.lang.t("widgets.hide_fullscreen"))
                                     } else {
                                         self.lang.t("widgets.hide_fullscreen").to_string()
+                                    }
+                                }
+                                GalHit::ToggleSnapGrid => {
+                                    if self.cfg.snap_to_grid {
+                                        format!("✓ {}", self.lang.t("widgets.snap_grid"))
+                                    } else {
+                                        self.lang.t("widgets.snap_grid").to_string()
+                                    }
+                                }
+                                GalHit::ToggleGridGuides => {
+                                    if self.cfg.show_grid_overlay {
+                                        format!("✓ {}", self.lang.t("widgets.grid_guides"))
+                                    } else {
+                                        self.lang.t("widgets.grid_guides").to_string()
                                     }
                                 }
                                 GalHit::ClearAll => self.lang.t("widgets.clear_all").to_string(),
@@ -1097,6 +1160,14 @@ unsafe fn gal_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
                                     st.cfg.hide_in_fullscreen = !st.cfg.hide_in_fullscreen;
                                     st.render();
                                 }
+                                GalHit::ToggleSnapGrid => {
+                                    st.cfg.snap_to_grid = !st.cfg.snap_to_grid;
+                                    st.render();
+                                }
+                                GalHit::ToggleGridGuides => {
+                                    st.cfg.show_grid_overlay = !st.cfg.show_grid_overlay;
+                                    st.render();
+                                }
                                 GalHit::ClearAll => {
                                     st.cfg.items.clear();
                                     st.added.clear();
@@ -1399,7 +1470,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gallery_covers_all_7_kinds_and_all_6_sizes() {
+    fn gallery_covers_all_9_kinds_and_all_6_sizes() {
         let rects = gallery_hit_rects();
         let kind_count = rects
             .iter()
@@ -1409,7 +1480,9 @@ mod tests {
             .iter()
             .filter(|(h, _)| matches!(h, GalHit::Size(_)))
             .count();
-        assert_eq!(kind_count, 7);
-        assert_eq!(size_count, 6);
+        assert_eq!(kind_count, WidgetKind::ALL.len());
+        assert_eq!(size_count, WidgetSize::ALL.len());
+        assert!(rects.iter().any(|(h, _)| *h == GalHit::ToggleSnapGrid));
+        assert!(rects.iter().any(|(h, _)| *h == GalHit::ToggleGridGuides));
     }
 }

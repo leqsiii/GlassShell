@@ -459,7 +459,7 @@ impl PopoverState {
 
     fn step_frame(&mut self) {
         let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0005, 0.018);
+        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0002, 0.018);
         self.last_frame = now;
 
         let still = self.tokens.motion.step_spring(&mut self.open_spring, dt);

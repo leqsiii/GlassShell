@@ -18,6 +18,7 @@ pub mod spaces;
 pub mod spring;
 pub mod topbar_modules;
 pub mod updater;
+pub mod whats_new;
 pub mod widgets;
 pub mod zip_store;
 
@@ -51,6 +52,7 @@ pub use topbar_modules::{
     ModuleVisibility, TopBarModuleEntry, TopBarModuleId, TopBarModulesConfig, TopBarZone,
     TOPBAR_MODULES_SCHEMA_VERSION,
 };
+pub use whats_new::{should_show_whats_new_popup, FeatureHighlight, CURRENT_HIGHLIGHTS};
 pub use widgets::{
     toggle_note_checklist_line, ClockTheme, ClockWidgetMode, NoteAccent, WidgetCapacityStatus,
     WidgetInstance, WidgetKind, WidgetSize, WidgetsConfig,

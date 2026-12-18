@@ -14,6 +14,7 @@ use glass_gfx::{
 };
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -28,7 +29,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TR
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, KillTimer, LoadCursorW, RegisterClassExW,
     SetTimer, SetWindowPos, ShowWindow, HMENU, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SW_HIDE, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_TIMER, WNDCLASSEXW,
+    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_TIMER, WNDCLASSEXW,
     WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -62,13 +63,13 @@ struct BannerHost {
     hovered_idx: Option<usize>,
     hover_close_idx: Option<usize>,
     tracking_mouse: bool,
-    on_click: Option<Box<dyn Fn(u32) + Send + Sync>>,
-    on_dismiss: Option<Box<dyn Fn(u32) + Send + Sync>>,
 }
 
 thread_local! {
     static BANNER_HOST: RefCell<Option<BannerHost>> = const { RefCell::new(None) };
     static BANNER_REG: RefCell<bool> = const { RefCell::new(false) };
+    static BANNER_ON_CLICK: RefCell<Option<Arc<dyn Fn(u32) + Send + Sync>>> = const { RefCell::new(None) };
+    static BANNER_ON_DISMISS: RefCell<Option<Arc<dyn Fn(u32) + Send + Sync>>> = const { RefCell::new(None) };
 }
 
 fn card_rect(idx: usize) -> D2D_RECT_F {
@@ -297,10 +298,20 @@ fn layout_and_show(st: &mut BannerHost) {
     let h_px = (st.h_dip * scale).round().max(1.0) as i32;
     let m_px = (BANNER_MARGIN_DIP * scale).round() as i32;
     let work = mon.work_rect;
+    let extra_top_px = if work.top <= mon.rect.top + 2 {
+        (crate::glass_island::glass_island_top_clearance() * scale).round() as i32
+    } else {
+        0
+    };
     let (x_px, y_px) = match st.position {
-        NotificationBannerPosition::TopRight => {
-            ((work.right - w_px - m_px).max(work.left), work.top + m_px)
-        }
+        NotificationBannerPosition::TopRight => (
+            (work.right - w_px - m_px).max(work.left),
+            work.top + m_px + extra_top_px,
+        ),
+        NotificationBannerPosition::TopCenter => (
+            work.left + (work.right - work.left - w_px) / 2,
+            work.top + m_px + extra_top_px,
+        ),
         NotificationBannerPosition::BottomCenter => (
             work.left + (work.right - work.left - w_px) / 2,
             (work.bottom - h_px - m_px - (72.0 * scale).round() as i32).max(work.top),
@@ -323,6 +334,7 @@ fn layout_and_show(st: &mut BannerHost) {
             h_px,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
+        let _ = ShowWindow(st.hwnd, SW_SHOWNOACTIVATE);
         let _ = SetTimer(st.hwnd, TIMER_BANNER_TICK, 500, None);
     }
     render_banners(st);
@@ -412,9 +424,7 @@ unsafe extern "system" fn banner_wnd_proc(
             WM_LBUTTONDOWN => {
                 let px = (lparam.0 & 0xFFFF) as i16 as f32;
                 let py = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
-                let mut click_cb = None;
-                let mut dismiss_cb = None;
-                let mut clicked_id = 0u32;
+                let mut pending_cb: Option<(bool, u32)> = None;
                 BANNER_HOST.with(|cell| {
                     if let Ok(mut g) = cell.try_borrow_mut() {
                         if let Some(st) = g.as_mut() {
@@ -426,19 +436,7 @@ unsafe extern "system" fn banner_wnd_proc(
                                 if point_in(r, x, y) {
                                     let is_close = point_in(close_rect(r, st.rtl), x, y);
                                     if let Some(removed) = st.items.remove(i) {
-                                        clicked_id = removed.id;
-                                        if is_close {
-                                            dismiss_cb = st.on_dismiss.as_ref().map(|f| {
-                                                f(clicked_id);
-                                                ()
-                                            });
-                                        } else {
-                                            click_cb = st.on_click.as_ref().map(|f| {
-                                                f(clicked_id);
-                                                ()
-                                            });
-                                        }
-                                        let _ = (click_cb.take(), dismiss_cb.take());
+                                        pending_cb = Some((is_close, removed.id));
                                     }
                                     layout_and_show(st);
                                     break;
@@ -447,6 +445,16 @@ unsafe extern "system" fn banner_wnd_proc(
                         }
                     }
                 });
+                if let Some((is_close, clicked_id)) = pending_cb {
+                    let cb = if is_close {
+                        BANNER_ON_DISMISS.with(|c| c.try_borrow().ok().and_then(|g| g.clone()))
+                    } else {
+                        BANNER_ON_CLICK.with(|c| c.try_borrow().ok().and_then(|g| g.clone()))
+                    };
+                    if let Some(f) = cb {
+                        f(clicked_id);
+                    }
+                }
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -459,12 +467,14 @@ pub fn set_notification_banner_callbacks(
     on_click: Box<dyn Fn(u32) + Send + Sync>,
     on_dismiss: Box<dyn Fn(u32) + Send + Sync>,
 ) {
-    BANNER_HOST.with(|cell| {
-        if let Ok(mut g) = cell.try_borrow_mut() {
-            if let Some(st) = g.as_mut() {
-                st.on_click = Some(on_click);
-                st.on_dismiss = Some(on_dismiss);
-            }
+    BANNER_ON_CLICK.with(|c| {
+        if let Ok(mut g) = c.try_borrow_mut() {
+            *g = Some(Arc::from(on_click));
+        }
+    });
+    BANNER_ON_DISMISS.with(|c| {
+        if let Ok(mut g) = c.try_borrow_mut() {
+            *g = Some(Arc::from(on_dismiss));
         }
     });
 }
@@ -537,8 +547,6 @@ pub fn show_notification_banner(
                     hovered_idx: None,
                     hover_close_idx: None,
                     tracking_mouse: false,
-                    on_click: None,
-                    on_dismiss: None,
                 });
             }
             if let Some(st) = g.as_mut() {

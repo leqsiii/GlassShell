@@ -14,10 +14,13 @@ pub use display_ddc::{
     set_power_display_ddc_enabled, BrightnessState,
 };
 pub use glass_island::{
-    apply_glass_island_config, destroy_glass_island, glass_island_flash_layout,
-    glass_island_set_fullscreen_hidden, glass_island_show_notification, glass_island_show_toast,
+    apply_glass_island_config, destroy_glass_island, drain_glass_island_events,
+    get_glass_island_timer_snapshot, glass_island_flash_layout, glass_island_set_fullscreen_hidden,
+    glass_island_show_notification, glass_island_show_toast, glass_island_top_clearance,
     glass_island_update_media, is_glass_island_animating, is_glass_island_enabled,
-    set_glass_island_notification_callback, set_glass_island_wake_hwnd, step_glass_island_frame,
+    register_glass_island_topbar_hwnd, set_glass_island_notification_callback,
+    set_glass_island_timer_snapshot, set_glass_island_top_clearance, set_glass_island_wake_hwnd,
+    step_glass_island_frame, IslandEvent, IslandTimerSnapshot, WM_APP_ISLAND_EVENT,
 };
 pub use grab_move::set_grab_move_enabled;
 pub use layout_indicator::{

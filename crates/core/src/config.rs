@@ -236,6 +236,7 @@ impl AnimationConfig {
 pub enum NotificationBannerPosition {
     #[default]
     TopRight,
+    TopCenter,
     BottomCenter,
 }
 
@@ -726,6 +727,8 @@ pub struct GeneralConfig {
     pub launchpad_pinned_apps: Vec<String>,
     #[serde(default)]
     pub first_run_preset_applied: bool,
+    #[serde(default)]
+    pub last_seen_whats_new_version: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -1422,6 +1425,7 @@ impl Default for GeneralConfig {
             confirm_destructive_actions: true,
             launchpad_pinned_apps: Vec::new(),
             first_run_preset_applied: false,
+            last_seen_whats_new_version: String::new(),
         }
     }
 }

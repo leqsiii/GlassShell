@@ -88,10 +88,20 @@ fn play_timer_finished_chime() {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WidgetTimerSnapshot {
+    pub is_stopwatch: bool,
+    pub running: bool,
+    pub finished: bool,
+    pub display_secs: u32,
+    pub total_secs: u32,
+}
+
 #[derive(Debug, Clone)]
 pub enum WidgetsAction {
     ConfigChanged(AppConfig),
     TimerFinished(String),
+    TimerSnapshot(Option<WidgetTimerSnapshot>),
 }
 
 enum WidgetBackdrop {
@@ -1996,6 +2006,36 @@ unsafe fn coord_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                                     (host.callback)(WidgetsAction::TimerFinished(msg));
                                 }
                             }
+                            let active_timer = host.live.values().find_map(|lw| {
+                                let inst = host
+                                    .config
+                                    .widgets
+                                    .items
+                                    .iter()
+                                    .find(|w| w.id == lw.id && w.kind == WidgetKind::Clock)?;
+                                if !lw.clock_state.has_background_activity()
+                                    && !lw.clock_state.timer_finished
+                                {
+                                    return None;
+                                }
+                                let is_sw = inst.clock_mode == ClockWidgetMode::Stopwatch
+                                    && !lw.clock_state.timer_running
+                                    && !lw.clock_state.timer_finished;
+                                let display_secs = if is_sw {
+                                    (lw.clock_state.sw_elapsed_ms / 1_000) as u32
+                                } else {
+                                    (lw.clock_state.timer_remaining_ms / 1_000) as u32
+                                };
+                                Some(WidgetTimerSnapshot {
+                                    is_stopwatch: is_sw,
+                                    running: lw.clock_state.timer_running
+                                        || lw.clock_state.sw_running,
+                                    finished: lw.clock_state.timer_finished,
+                                    display_secs,
+                                    total_secs: lw.clock_state.timer_total_secs,
+                                })
+                            });
+                            (host.callback)(WidgetsAction::TimerSnapshot(active_timer));
                             return;
                         }
                         if !host.is_visible() {

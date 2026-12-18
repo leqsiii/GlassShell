@@ -35,7 +35,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, IsWindow, KillTimer,
     PostMessageW, RegisterClassExW, SetTimer, SetWindowPos, SetWindowsHookExW, ShowWindow,
     UnhookWindowsHookEx, HHOOK, HMENU, HWND_TOPMOST, KBDLLHOOKSTRUCT, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SW_HIDE, WH_KEYBOARD_LL, WM_APP, WM_KEYUP, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW,
+    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WH_KEYBOARD_LL, WM_APP, WM_KEYUP, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW,
     WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -241,7 +241,12 @@ impl LayoutIndicatorHost {
         let h_px = (PILL_H_DIP * scale).round().max(1.0) as i32;
         let margin_px = (EDGE_MARGIN_DIP * scale).round() as i32;
 
-        // Place neatly beside notification banners (never colliding with them).
+        // Place neatly at the selected corner (never colliding with banners or TopBar).
+        let extra_top_px = if mon.work_rect.top <= mon.rect.top + 2 {
+            (crate::glass_island::glass_island_top_clearance() * scale).round() as i32
+        } else {
+            0
+        };
         let (x_px, y_px) = match self.cfg.banner_position {
             NotificationBannerPosition::TopRight => {
                 let x = if self.cfg.rtl {
@@ -252,7 +257,13 @@ impl LayoutIndicatorHost {
                     (mon.work_rect.right - (BANNER_CLEAR_TOP_DIP * scale).round() as i32 - w_px)
                         .max(mon.work_rect.left + margin_px)
                 };
-                let y = mon.work_rect.top + (10.0 * scale).round() as i32;
+                let y = mon.work_rect.top + (10.0 * scale).round() as i32 + extra_top_px;
+                (x, y)
+            }
+            NotificationBannerPosition::TopCenter => {
+                let work_w = mon.work_rect.right - mon.work_rect.left;
+                let x = mon.work_rect.left + (work_w - w_px) / 2;
+                let y = mon.work_rect.top + (10.0 * scale).round() as i32 + extra_top_px;
                 (x, y)
             }
             NotificationBannerPosition::BottomCenter => {
@@ -278,6 +289,7 @@ impl LayoutIndicatorHost {
                 h_px,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
+            let _ = ShowWindow(self.pill_hwnd, SW_SHOWNOACTIVATE);
         }
 
         let Some(ref surface) = self.surface else {
@@ -341,7 +353,7 @@ impl LayoutIndicatorHost {
                 );
             }
         }
-        let _ = frame;
+        let _ = frame.finish_immediate(surface);
     }
 
     fn sync_hook(&mut self) {

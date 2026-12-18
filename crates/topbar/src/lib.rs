@@ -3,6 +3,7 @@ pub mod control_center;
 pub mod edit_tray_logic;
 pub mod flyouts;
 pub mod media_banner;
+pub mod notch_island;
 pub mod popover_manager;
 pub mod power_menu;
 pub mod tray_tooltip;

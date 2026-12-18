@@ -104,6 +104,97 @@ fn normalize_exe_key(path: &str) -> String {
     normalize_app_key(path)
 }
 
+fn alnum_lower(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn exe_stem_from_key(key: &str) -> String {
+    let fname = Path::new(key)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(key);
+    fname.strip_suffix(".exe").unwrap_or(fname).to_string()
+}
+
+/// Extracts `<target>.exe` from Squirrel/launcher args like `--processStart Discord.exe`.
+fn extract_process_start_exe(args: &str) -> Option<String> {
+    let mut parts = args.split_whitespace();
+    while let Some(tok) = parts.next() {
+        let low = tok.to_ascii_lowercase();
+        if low == "--processstart" || low == "--process-start" {
+            if let Some(next) = parts.next() {
+                let exe = next.trim_matches('"').trim().to_ascii_lowercase();
+                if exe.ends_with(".exe") {
+                    return Some(normalize_exe_key(&exe));
+                }
+            }
+        } else if let Some(val) = low
+            .strip_prefix("--processstart=")
+            .or_else(|| low.strip_prefix("--process-start="))
+        {
+            let exe = val.trim_matches('"').trim();
+            if exe.ends_with(".exe") {
+                return Some(normalize_exe_key(exe));
+            }
+        }
+    }
+    None
+}
+
+/// Resolves whether a live window group matches an existing `PinnedApp` entry —
+/// handles `.exe`, Squirrel `Update.exe --processStart`, `.lnk` shortcuts, and
+/// `shell:AppsFolder\` UWP/Store AUMIDs without merging unrelated apps.
+fn pinned_matches_group(pinned: &PinnedApp, group_key: &str, sample: &WindowInfo) -> bool {
+    let norm_path = normalize_exe_key(&pinned.path);
+    if norm_path == group_key {
+        return true;
+    }
+    if let Some(target_exe) = extract_process_start_exe(&pinned.args) {
+        if target_exe == group_key {
+            return true;
+        }
+    }
+    if let Some(ref ic) = pinned.icon_path {
+        let ic_low = ic.trim().to_ascii_lowercase();
+        if ic_low.ends_with(".exe") && normalize_exe_key(&ic_low) == group_key {
+            return true;
+        }
+    }
+
+    let low_path = pinned.path.trim().to_ascii_lowercase();
+    let is_shortcut_or_aumid = low_path.ends_with(".lnk")
+        || low_path.ends_with(".appref-ms")
+        || low_path.starts_with("shell:appsfolder\\");
+    if is_shortcut_or_aumid {
+        let g_stem = alnum_lower(&exe_stem_from_key(group_key));
+        let w_name = alnum_lower(&sample.exe_name);
+        let p_name = alnum_lower(&pinned.name);
+        if g_stem.len() >= 3 && (p_name == g_stem || (!w_name.is_empty() && p_name == w_name)) {
+            return true;
+        }
+        if low_path.ends_with(".lnk") {
+            let l_stem = Path::new(&low_path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(alnum_lower)
+                .unwrap_or_default();
+            if g_stem.len() >= 3 && l_stem == g_stem {
+                return true;
+            }
+        }
+        if low_path.starts_with("shell:appsfolder\\") && g_stem.len() >= 4 {
+            let aumid_alnum = alnum_lower(&low_path["shell:appsfolder\\".len()..]);
+            if aumid_alnum.contains(&g_stem) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 impl DockModel {
     pub fn new(config: AppConfig) -> Self {
         let slide_cfg = SpringConfig::scaled_slide(config.dock.slide_speed);
@@ -287,10 +378,30 @@ impl DockModel {
                 });
                 continue;
             }
-            let norm = normalize_exe_key(&pinned.path);
+            let norm = extract_process_start_exe(&pinned.args)
+                .unwrap_or_else(|| normalize_exe_key(&pinned.path));
             let id = format!("pinned:{}", norm);
-            let windows = groups.get(&norm).cloned().unwrap_or_default();
-            consumed_keys.insert(norm.clone(), true);
+            let mut windows = Vec::new();
+            if let Some(ws) = groups.get(&norm) {
+                windows = ws.clone();
+                consumed_keys.insert(norm.clone(), true);
+            } else {
+                // Match legacy/Launchpad .lnk, Squirrel Update.exe, or Store shell:AppsFolder\ pins
+                let matched_key = group_order.iter().find(|k| {
+                    !consumed_keys.contains_key(*k)
+                        && groups
+                            .get(*k)
+                            .and_then(|ws| ws.first())
+                            .map(|sample| pinned_matches_group(pinned, k, sample))
+                            .unwrap_or(false)
+                });
+                if let Some(mk) = matched_key {
+                    if let Some(ws) = groups.get(mk) {
+                        windows = ws.clone();
+                        consumed_keys.insert(mk.clone(), true);
+                    }
+                }
+            }
 
             let (size_spring, bounce_spring) = make_springs(&id);
             new_items.push(DockItem {
@@ -1243,5 +1354,94 @@ mod tests {
         assert!(model.move_pinned_item(1, 0));
         assert_eq!(model.config.dock.pinned_apps[0].name, "Steam");
         assert_eq!(model.config.dock.pinned_apps[1].name, "Edge");
+    }
+
+    #[test]
+    fn pinned_shortcuts_aumids_and_squirrel_merge_without_duplicates() {
+        let mut cfg = AppConfig::default();
+        cfg.dock.show_start_button = false;
+        cfg.dock.show_launchpad_button = false;
+        cfg.dock.show_search_button = false;
+        cfg.dock.show_right_section = false;
+        cfg.dock.pinned_apps = vec![
+            PinnedApp {
+                name: "Telegram".into(),
+                path: r"C:\Users\u\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Telegram Desktop\Telegram.lnk".into(),
+                args: String::new(),
+                icon_path: None,
+            },
+            PinnedApp {
+                name: "Antigravity".into(),
+                path: r"shell:AppsFolder\Google.Antigravity_abc!Antigravity.App".into(),
+                args: String::new(),
+                icon_path: None,
+            },
+            PinnedApp {
+                name: "Discord".into(),
+                path: r"C:\Users\u\AppData\Local\Discord\Update.exe".into(),
+                args: "--processStart Discord.exe".into(),
+                icon_path: None,
+            },
+            PinnedApp {
+                name: "Code".into(),
+                path: r"C:\Apps\Code.exe".into(),
+                args: String::new(),
+                icon_path: None,
+            },
+        ];
+        let mut model = DockModel::new(cfg);
+        let live = vec![
+            WindowInfo {
+                hwnd: 1,
+                title: "Telegram".into(),
+                exe_path: r"C:\Users\u\AppData\Roaming\Telegram Desktop\Telegram.exe".into(),
+                exe_name: "Telegram".into(),
+                is_minimized: false,
+                is_active: false,
+            },
+            WindowInfo {
+                hwnd: 2,
+                title: "Antigravity".into(),
+                exe_path: r"C:\Program Files\Antigravity\Antigravity.exe".into(),
+                exe_name: "Antigravity".into(),
+                is_minimized: false,
+                is_active: true,
+            },
+            WindowInfo {
+                hwnd: 3,
+                title: "Discord".into(),
+                exe_path: r"C:\Users\u\AppData\Local\Discord\app-1.0.9\Discord.exe".into(),
+                exe_name: "Discord".into(),
+                is_minimized: false,
+                is_active: false,
+            },
+            // Must NOT merge with pinned Code.exe!
+            WindowInfo {
+                hwnd: 4,
+                title: "Codex".into(),
+                exe_path: r"C:\Apps\Codex.exe".into(),
+                exe_name: "Codex".into(),
+                is_minimized: false,
+                is_active: false,
+            },
+        ];
+        model.sync_windows(&live);
+
+        let tg = model.items.iter().find(|it| it.label == "Telegram").unwrap();
+        let ag = model.items.iter().find(|it| it.label == "Antigravity").unwrap();
+        let dc = model.items.iter().find(|it| it.label == "Discord").unwrap();
+        let cd = model.items.iter().find(|it| it.label == "Code").unwrap();
+        assert_eq!(tg.windows.len(), 1);
+        assert_eq!(ag.windows.len(), 1);
+        assert_eq!(dc.windows.len(), 1);
+        assert!(cd.windows.is_empty());
+        // Only Codex should sit in unpinned running section!
+        let running: Vec<_> = model
+            .items
+            .iter()
+            .filter(|it| matches!(it.kind, DockItemKind::RunningApp { .. }))
+            .collect();
+        assert_eq!(running.len(), 1);
+        assert_eq!(running[0].label, "Codex");
     }
 }

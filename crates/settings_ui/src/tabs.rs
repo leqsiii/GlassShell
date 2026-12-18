@@ -15,7 +15,7 @@ use glass_core::updater::UpdateCheckResult;
 use glass_core::{
     AppConfig, BatteryDisplayMode, CornerPreset, DockMonitorMode, LogLevel, ModuleVisibility,
     NotificationBannerPosition, PerformanceProfile, SpaceGridPreset, ThemeMode, TopBarModuleId,
-    TopBarMonitorMode, TopBarZone, UiDensity, UiLang, UpdateChannel,
+    TopBarMonitorMode, TopBarZone, UiDensity, UiLang, UpdateChannel, CURRENT_HIGHLIGHTS,
 };
 use glass_gfx::{
     color_with_alpha, draw_button, draw_dropdown, draw_empty_state, draw_focus_ring,
@@ -410,6 +410,109 @@ fn group_info_row(
                 sub_r,
                 p.tokens.text_secondary,
             );
+        }
+    }
+    *y += h;
+}
+
+fn group_toggle_row_new(
+    grp: &mut InsetGroup,
+    p: &mut PageCtx,
+    y: &mut f32,
+    setting_id: &'static str,
+    title: &str,
+    desc: &str,
+    on: bool,
+    action: ControlAction,
+    ctrls: &mut Vec<HitControl>,
+) {
+    let h = toggle_row_h(p.tokens);
+    let row = D2D_RECT_F {
+        left: p.cx0,
+        top: *y,
+        right: p.cx1,
+        bottom: *y + h,
+    };
+    let jumped = p.note_setting_y(setting_id, *y);
+    let toggle_progress = p.st.sync_toggle_spring(setting_id, on);
+    let new_lbl = p.lang.t("common.new");
+    let badge_w = measure_badge_w(p, new_lbl);
+    grp.divider_if_needed(p, *y);
+    if p.is_visible(row) {
+        let hovered = p.is_hovered(row);
+        let focused = p.is_ctrl_focused(ctrls.len());
+        grp.draw_row_highlight(p, row, hovered, jumped, false);
+        let slot = draw_settings_row(
+            &p.st.surface,
+            row,
+            title,
+            Some(desc),
+            44.0 + badge_w + 10.0,
+            ControlState {
+                hovered: false,
+                focused,
+                ..ControlState::normal()
+            },
+            p.tokens,
+            1.0,
+            p.rtl,
+        );
+        let badge_h = 16.0;
+        let badge_y = (row.top + row.bottom - badge_h) * 0.5;
+        let (toggle_slot, badge_r) = if p.rtl {
+            (
+                D2D_RECT_F {
+                    right: slot.left + 44.0,
+                    ..slot
+                },
+                D2D_RECT_F {
+                    left: slot.right - badge_w,
+                    top: badge_y,
+                    right: slot.right,
+                    bottom: badge_y + badge_h,
+                },
+            )
+        } else {
+            (
+                D2D_RECT_F {
+                    left: slot.right - 44.0,
+                    ..slot
+                },
+                D2D_RECT_F {
+                    left: slot.left,
+                    top: badge_y,
+                    right: slot.left + badge_w,
+                    bottom: badge_y + badge_h,
+                },
+            )
+        };
+        draw_mini_badge(
+            &p.st.surface,
+            badge_r,
+            new_lbl,
+            StatusTone::Accent,
+            p.tokens,
+            1.0,
+            p.rtl,
+        );
+        draw_toggle(
+            &p.st.surface,
+            toggle_slot,
+            toggle_progress,
+            ControlState {
+                hovered,
+                pressed: p.is_pressed(row),
+                ..ControlState::normal()
+            },
+            p.tokens,
+            1.0,
+        );
+        if row.bottom > CONTENT_TOP && row.top < p.view_bottom {
+            ctrls.push(HitControl {
+                rect: clip_ctrl_rect(row, p.view_bottom),
+                action,
+                focusable: true,
+            });
         }
     }
     *y += h;
@@ -1217,6 +1320,9 @@ fn render_general(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f32) 
         }
         *y += 4.0;
     }
+
+    // Reusable What's New card (reads CURRENT_HIGHLIGHTS so future updates auto-populate)
+    render_whats_new_card(p, controls, y);
 
     section_heading(p, y, p.lang.t("set.sec_startup_shell"));
     let th = toggle_row_h(p.tokens);
@@ -2701,7 +2807,7 @@ fn render_topbar(
         ControlAction::ToggleGlobalMenu,
         controls,
     );
-    group_toggle_row(
+    group_toggle_row_new(
         &mut tb_grp,
         p,
         y,
@@ -3705,7 +3811,7 @@ fn render_notifications_privacy(p: &mut PageCtx, controls: &mut Vec<HitControl>,
         ControlAction::ToggleWinNotifBanners,
         controls,
     );
-    group_toggle_row(
+    group_toggle_row_new(
         &mut g1,
         p,
         y,
@@ -3738,6 +3844,11 @@ fn render_notifications_privacy(p: &mut PageCtx, controls: &mut Vec<HitControl>,
                 p.lang.t("notif.pos_top_right"),
                 cfg.notifications.banner_position == NotificationBannerPosition::TopRight,
                 ControlAction::SetNotifBannerPosition(NotificationBannerPosition::TopRight),
+            ),
+            (
+                p.lang.t("notif.pos_top_center"),
+                cfg.notifications.banner_position == NotificationBannerPosition::TopCenter,
+                ControlAction::SetNotifBannerPosition(NotificationBannerPosition::TopCenter),
             ),
             (
                 p.lang.t("notif.pos_bottom_center"),
@@ -4901,40 +5012,488 @@ fn render_updates_about(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut
     abt_grp.end(p, y);
 }
 
+fn render_whats_new_card(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f32) {
+    let hdr_h = 34.0;
+    let row_h = 42.0;
+    let new_lbl = p.lang.t("common.new");
+    let badge_w = measure_badge_w(p, new_lbl);
+    let ver_lbl = format!("v{APP_VERSION}");
+    let total_h = hdr_h + CURRENT_HIGHLIGHTS.len() as f32 * row_h;
+
+    section_heading(p, y, p.lang.t("wn.title"));
+    let mut grp = InsetGroup::begin(p, *y, total_h);
+
+    // Top action bar: version pill + button to reopen popup
+    let hdr_row = D2D_RECT_F {
+        left: p.cx0,
+        top: *y,
+        right: p.cx1,
+        bottom: *y + hdr_h,
+    };
+    if p.is_visible(hdr_row) {
+        let ver_w = measure_badge_w(p, &ver_lbl);
+        let btn_w = 104.0;
+        let (ver_r, btn_r) = if p.rtl {
+            (
+                D2D_RECT_F {
+                    left: hdr_row.right - 14.0 - ver_w,
+                    top: hdr_row.top + 8.0,
+                    right: hdr_row.right - 14.0,
+                    bottom: hdr_row.top + 26.0,
+                },
+                D2D_RECT_F {
+                    left: hdr_row.left + 12.0,
+                    top: hdr_row.top + 5.0,
+                    right: hdr_row.left + 12.0 + btn_w,
+                    bottom: hdr_row.top + 29.0,
+                },
+            )
+        } else {
+            (
+                D2D_RECT_F {
+                    left: hdr_row.left + 14.0,
+                    top: hdr_row.top + 8.0,
+                    right: hdr_row.left + 14.0 + ver_w,
+                    bottom: hdr_row.top + 26.0,
+                },
+                D2D_RECT_F {
+                    left: hdr_row.right - 12.0 - btn_w,
+                    top: hdr_row.top + 5.0,
+                    right: hdr_row.right - 12.0,
+                    bottom: hdr_row.top + 29.0,
+                },
+            )
+        };
+        draw_mini_badge(
+            &p.st.surface,
+            ver_r,
+            &ver_lbl,
+            StatusTone::Accent,
+            p.tokens,
+            1.0,
+            p.rtl,
+        );
+        draw_button(
+            &p.st.surface,
+            btn_r,
+            p.lang.t("common.open_verb"),
+            ButtonVariant::Secondary,
+            ControlState {
+                hovered: p.is_hovered(btn_r),
+                pressed: p.is_pressed(btn_r),
+                focused: p.is_ctrl_focused(controls.len()),
+                ..ControlState::normal()
+            },
+            p.tokens,
+            1.0,
+            p.rtl,
+        );
+        if btn_r.bottom > CONTENT_TOP && btn_r.top < p.view_bottom {
+            controls.push(HitControl {
+                rect: clip_ctrl_rect(btn_r, p.view_bottom),
+                action: ControlAction::OpenWhatsNewPopup,
+                focusable: true,
+            });
+        }
+    }
+    *y += hdr_h;
+
+    for item in CURRENT_HIGHLIGHTS {
+        let row = D2D_RECT_F {
+            left: p.cx0,
+            top: *y,
+            right: p.cx1,
+            bottom: *y + row_h,
+        };
+        grp.divider_if_needed(p, *y);
+        if p.is_visible(row) {
+            let hov = p.is_hovered(row);
+            grp.draw_row_highlight(p, row, hov, false, false);
+            let pad = 14.0;
+            let (text_l, text_r, badge_r) = if p.rtl {
+                (
+                    row.left + pad + badge_w + 8.0,
+                    row.right - pad,
+                    D2D_RECT_F {
+                        left: row.left + pad,
+                        top: row.top + 7.0,
+                        right: row.left + pad + badge_w,
+                        bottom: row.top + 23.0,
+                    },
+                )
+            } else {
+                (
+                    row.left + pad,
+                    row.right - pad - badge_w - 8.0,
+                    D2D_RECT_F {
+                        left: row.right - pad - badge_w,
+                        top: row.top + 7.0,
+                        right: row.right - pad,
+                        bottom: row.top + 23.0,
+                    },
+                )
+            };
+            draw_text_line(
+                p.st,
+                p.lang.t(item.title_key),
+                p.tokens.typography.secondary,
+                FontWeight::SemiBold,
+                TextAlign::Leading,
+                p.rtl,
+                D2D_RECT_F {
+                    left: text_l,
+                    top: row.top + 5.0,
+                    right: text_r,
+                    bottom: row.top + 22.0,
+                },
+                p.tokens.text,
+            );
+            draw_text_line(
+                p.st,
+                p.lang.t(item.desc_key),
+                p.tokens.typography.caption,
+                FontWeight::Regular,
+                TextAlign::Leading,
+                p.rtl,
+                D2D_RECT_F {
+                    left: row.left + pad,
+                    top: row.top + 22.0,
+                    right: row.right - pad,
+                    bottom: row.bottom - 4.0,
+                },
+                p.tokens.text_secondary,
+            );
+            if item.is_new {
+                draw_mini_badge(
+                    &p.st.surface,
+                    badge_r,
+                    new_lbl,
+                    StatusTone::Accent,
+                    p.tokens,
+                    1.0,
+                    p.rtl,
+                );
+            }
+            if row.bottom > CONTENT_TOP && row.top < p.view_bottom {
+                controls.push(HitControl {
+                    rect: clip_ctrl_rect(row, p.view_bottom),
+                    action: ControlAction::SelectTab(crate::whats_new_modal::tab_from_id(
+                        item.target_tab_id,
+                    )),
+                    focusable: true,
+                });
+            }
+        }
+        *y += row_h;
+    }
+    grp.end(p, y);
+}
+
+fn draw_preset_wireframe(
+    p: &PageCtx,
+    rect: D2D_RECT_F,
+    preset: SpaceGridPreset,
+) {
+    let boxes: &[(f32, f32, f32, f32)] = match preset {
+        SpaceGridPreset::Split5050 => &[(0.0, 0.0, 0.48, 1.0), (0.52, 0.0, 0.48, 1.0)],
+        SpaceGridPreset::ThreeColumns => &[
+            (0.0, 0.0, 0.31, 1.0),
+            (0.345, 0.0, 0.31, 1.0),
+            (0.69, 0.0, 0.31, 1.0),
+        ],
+        SpaceGridPreset::MainAndSide => &[
+            (0.0, 0.0, 0.62, 1.0),
+            (0.66, 0.0, 0.34, 0.47),
+            (0.66, 0.53, 0.34, 0.47),
+        ],
+    };
+    let w = (rect.right - rect.left - 8.0).max(1.0);
+    let h = (rect.bottom - rect.top - 8.0).max(1.0);
+    unsafe {
+        let ctx = &p.st.surface.d2d_ctx;
+        if let Ok(bg) = p.st.surface.get_or_create_brush(p.tokens.surface_idle) {
+            ctx.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect,
+                    radiusX: p.tokens.radii.sm,
+                    radiusY: p.tokens.radii.sm,
+                },
+                &bg,
+            );
+        }
+        for &(bx, by, bw, bh) in boxes {
+            let sr = D2D_RECT_F {
+                left: rect.left + 4.0 + bx * w,
+                top: rect.top + 4.0 + by * h,
+                right: rect.left + 4.0 + (bx + bw) * w,
+                bottom: rect.top + 4.0 + (by + bh) * h,
+            };
+            if let Ok(fb) = p
+                .st
+                .surface
+                .get_or_create_brush(color_with_alpha(p.tokens.accent_soft, 0.90))
+            {
+                ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: sr,
+                        radiusX: 2.5,
+                        radiusY: 2.5,
+                    },
+                    &fb,
+                );
+            }
+            if let Ok(sb) = p
+                .st
+                .surface
+                .get_or_create_brush(color_with_alpha(p.tokens.accent, 0.78))
+            {
+                ctx.DrawRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: sr,
+                        radiusX: 2.5,
+                        radiusY: 2.5,
+                    },
+                    &sb,
+                    1.0,
+                    None,
+                );
+            }
+        }
+        draw_specular_rim(&p.st.surface, rect, p.tokens.radii.sm, p.tokens, 0.45);
+    }
+}
+
 fn render_spaces(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f32) {
     let _ = p.note_setting_y("spaces.title", *y);
-    section_heading(p, y, p.lang.t("spaces.title"));
 
-    button_row(
-        p,
-        y,
-        &[(
+    // Compact action bar: normal-width Save button + circular (i) How-to-Use toggle
+    let bar_h = 34.0;
+    let info_sz = 32.0;
+    let save_w = 216.0_f32.min((p.cx1 - p.cx0 - info_sz - 12.0).max(120.0));
+    let (save_r, info_r) = if p.rtl {
+        (
+            D2D_RECT_F {
+                left: p.cx1 - save_w,
+                top: *y,
+                right: p.cx1,
+                bottom: *y + bar_h,
+            },
+            D2D_RECT_F {
+                left: p.cx1 - save_w - 8.0 - info_sz,
+                top: *y + 1.0,
+                right: p.cx1 - save_w - 8.0,
+                bottom: *y + 1.0 + info_sz,
+            },
+        )
+    } else {
+        (
+            D2D_RECT_F {
+                left: p.cx0,
+                top: *y,
+                right: p.cx0 + save_w,
+                bottom: *y + bar_h,
+            },
+            D2D_RECT_F {
+                left: p.cx0 + save_w + 8.0,
+                top: *y + 1.0,
+                right: p.cx0 + save_w + 8.0 + info_sz,
+                bottom: *y + 1.0 + info_sz,
+            },
+        )
+    };
+    if p.is_visible(save_r) {
+        draw_button(
+            &p.st.surface,
+            save_r,
             p.lang.t("spaces.save_current"),
-            ControlAction::CaptureSpace,
             ButtonVariant::Primary,
-        )],
-        controls,
-    );
+            ControlState {
+                hovered: p.is_hovered(save_r),
+                pressed: p.is_pressed(save_r),
+                focused: p.is_ctrl_focused(controls.len()),
+                ..ControlState::normal()
+            },
+            p.tokens,
+            1.0,
+            p.rtl,
+        );
+        if save_r.bottom > CONTENT_TOP && save_r.top < p.view_bottom {
+            controls.push(HitControl {
+                rect: clip_ctrl_rect(save_r, p.view_bottom),
+                action: ControlAction::CaptureSpace,
+                focusable: true,
+            });
+        }
+        draw_button(
+            &p.st.surface,
+            info_r,
+            "i",
+            if p.st.spaces_info_open {
+                ButtonVariant::Primary
+            } else {
+                ButtonVariant::Secondary
+            },
+            ControlState {
+                hovered: p.is_hovered(info_r),
+                pressed: p.is_pressed(info_r),
+                focused: p.is_ctrl_focused(controls.len()),
+                ..ControlState::normal()
+            },
+            p.tokens,
+            1.0,
+            p.rtl,
+        );
+        if info_r.bottom > CONTENT_TOP && info_r.top < p.view_bottom {
+            controls.push(HitControl {
+                rect: clip_ctrl_rect(info_r, p.view_bottom),
+                action: ControlAction::ToggleSpacesInfo,
+                focusable: true,
+            });
+        }
+    }
+    *y += bar_h + p.tokens.space.sm;
 
+    // Collapsible How-to-Use guide card toggled by (i)
+    if p.st.spaces_info_open {
+        let guide_h = 104.0;
+        let gr = D2D_RECT_F {
+            left: p.cx0,
+            top: *y,
+            right: p.cx1,
+            bottom: *y + guide_h,
+        };
+        if p.is_visible(gr) {
+            draw_inset_group(&p.st.surface, gr, p.tokens, 1.0);
+            draw_text_line(
+                p.st,
+                p.lang.t("spaces.info_title"),
+                p.tokens.typography.secondary,
+                FontWeight::SemiBold,
+                TextAlign::Leading,
+                p.rtl,
+                D2D_RECT_F {
+                    left: gr.left + 14.0,
+                    top: gr.top + 10.0,
+                    right: gr.right - 14.0,
+                    bottom: gr.top + 30.0,
+                },
+                p.tokens.accent,
+            );
+            draw_text_line(
+                p.st,
+                p.lang.t("spaces.info_body"),
+                p.tokens.typography.caption,
+                FontWeight::Regular,
+                TextAlign::Leading,
+                p.rtl,
+                D2D_RECT_F {
+                    left: gr.left + 14.0,
+                    top: gr.top + 32.0,
+                    right: gr.right - 14.0,
+                    bottom: gr.bottom - 10.0,
+                },
+                p.tokens.text_secondary,
+            );
+        }
+        *y += guide_h + p.tokens.space.sm;
+    }
+
+    // 3-column Quick Templates with miniature monitor wireframes
+    section_heading(p, y, p.lang.t("spaces.templates"));
+    let gap = 10.0;
+    let total_w = (p.cx1 - p.cx0).max(120.0);
+    let col_w = (total_w - gap * 2.0) / 3.0;
+    let tpl_h = 84.0;
+    let templates: [(SpaceGridPreset, &str); 3] = [
+        (SpaceGridPreset::Split5050, "50 / 50"),
+        (SpaceGridPreset::ThreeColumns, "3×"),
+        (SpaceGridPreset::MainAndSide, "65 / 35"),
+    ];
+    for (idx, (preset, label)) in templates.iter().enumerate() {
+        let i = if p.rtl { 2 - idx } else { idx } as f32;
+        let card = D2D_RECT_F {
+            left: p.cx0 + i * (col_w + gap),
+            top: *y,
+            right: p.cx0 + i * (col_w + gap) + col_w,
+            bottom: *y + tpl_h,
+        };
+        if p.is_visible(card) {
+            draw_inset_group(&p.st.surface, card, p.tokens, 1.0);
+            let hov = p.is_hovered(card);
+            if hov {
+                unsafe {
+                    if let Ok(hb) = p.st.surface.get_or_create_brush(p.tokens.surface_hover) {
+                        p.st.surface.d2d_ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: card,
+                                radiusX: p.tokens.radii.card,
+                                radiusY: p.tokens.radii.card,
+                            },
+                            &hb,
+                        );
+                    }
+                }
+            }
+            let pv = D2D_RECT_F {
+                left: card.left + 12.0,
+                top: card.top + 10.0,
+                right: card.right - 12.0,
+                bottom: card.bottom - 28.0,
+            };
+            draw_preset_wireframe(p, pv, *preset);
+            draw_text_line(
+                p.st,
+                label,
+                p.tokens.typography.caption,
+                FontWeight::SemiBold,
+                TextAlign::Center,
+                p.rtl,
+                D2D_RECT_F {
+                    left: card.left + 6.0,
+                    top: card.bottom - 24.0,
+                    right: card.right - 6.0,
+                    bottom: card.bottom - 6.0,
+                },
+                if hov { p.tokens.accent } else { p.tokens.text },
+            );
+            if card.bottom > CONTENT_TOP && card.top < p.view_bottom {
+                controls.push(HitControl {
+                    rect: clip_ctrl_rect(card, p.view_bottom),
+                    action: ControlAction::CreateSpaceFromPreset(*preset),
+                    focusable: true,
+                });
+            }
+        }
+    }
+    *y += tpl_h + p.tokens.space.md;
+
+    section_heading(p, y, p.lang.t("spaces.saved"));
     if p.st.spaces_store.spaces.is_empty() {
         let er = D2D_RECT_F {
             left: p.cx0,
-            top: *y + 8.0,
+            top: *y,
             right: p.cx1,
-            bottom: *y + 108.0,
+            bottom: *y + 76.0,
         };
         if p.is_visible(er) {
-            draw_empty_state(
-                &p.st.surface,
-                er,
-                p.lang.t("spaces.title"),
-                Some(p.lang.t("spaces.save_current")),
-                p.tokens,
-                1.0,
+            draw_inset_group(&p.st.surface, er, p.tokens, 1.0);
+            draw_text_line(
+                p.st,
+                p.lang.t("spaces.empty_hint"),
+                p.tokens.typography.secondary,
+                FontWeight::Regular,
+                TextAlign::Center,
                 p.rtl,
+                D2D_RECT_F {
+                    left: er.left + 20.0,
+                    top: er.top + 16.0,
+                    right: er.right - 20.0,
+                    bottom: er.bottom - 16.0,
+                },
+                p.tokens.text_secondary,
             );
         }
-        *y += 120.0;
+        *y += 88.0;
         return;
     }
 
@@ -5052,7 +5611,24 @@ fn render_spaces(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f32) {
                         DWRITE_MEASURING_MODE_NATURAL,
                     );
                 }
-                let sub = format!("{} win", space.slots.len());
+                let mut stems: Vec<String> = Vec::new();
+                for slot in &space.slots {
+                    let stem = std::path::Path::new(&slot.exe_path)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("app");
+                    if stems.len() < 4 {
+                        stems.push(stem.to_string());
+                    }
+                }
+                let sub = if stems.is_empty() {
+                    "0 win".to_string()
+                } else if space.slots.len() > 4 {
+                    format!("{}  +{}", stems.join(" · "), space.slots.len() - 4)
+                } else {
+                    stems.join(" · ")
+                };
                 if let (Some(sf), Ok(sb)) = (
                     p.st.cached_font(
                         p.tokens.typography.caption,

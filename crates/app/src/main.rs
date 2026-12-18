@@ -18,7 +18,8 @@ use glass_powertools::{
     destroy_layout_indicator, destroy_notification_banners, dispatch_hotkey_with_config,
     glass_island_set_fullscreen_hidden, glass_island_show_notification, glass_island_show_toast,
     is_glass_island_animating, schedule_layout_check, set_glass_island_notification_callback,
-    set_glass_island_wake_hwnd, set_layout_indicator_fullscreen_hidden,
+    set_glass_island_top_clearance, set_glass_island_wake_hwnd,
+    set_layout_indicator_fullscreen_hidden,
     set_notification_banner_callbacks, show_hud_toast_themed, show_notification_banner,
     show_update_toast_themed, step_glass_island_frame, LayoutIndicatorConfig, PowerToolsManager,
     WM_APP_POWERTOOL_HOTKEY,
@@ -632,6 +633,11 @@ fn apply_shell_config_diff(
         }
     }
     let lang = detect_os_lang(&current.general.language);
+    set_glass_island_top_clearance(if current.topbar.enabled && !current.topbar.reserve_work_area {
+        current.topbar.height
+    } else {
+        0.0
+    });
     apply_glass_island_config(
         current.topbar.glass_island_enabled,
         &current.theme,
@@ -899,8 +905,23 @@ fn main() {
         );
         let mut mods = glass_core::TopBarModulesConfig::load_or_create();
         glass_core::apply_first_run_preset(&mut config, &mut mods, &chosen, &input);
+        config.general.last_seen_whats_new_version = APP_VERSION.to_string();
         let _ = mods.save_atomic();
         let _ = config.save();
+    } else if glass_core::should_show_whats_new_popup(
+        is_first_run,
+        &config.general.last_seen_whats_new_version,
+        APP_VERSION,
+    ) {
+        let os_dark_init = is_windows_dark_theme_enabled();
+        let _ = config.theme.sync_system_dark_mode(os_dark_init);
+        let lang = detect_os_lang(&config.general.language);
+        let jump_tab = glass_settings_ui::show_whats_new_modal(&config.theme, lang);
+        config.general.last_seen_whats_new_version = APP_VERSION.to_string();
+        let _ = config.save();
+        if let Some(tab) = jump_tab {
+            push_cmd(ShellCommand::OpenSettingsTab(tab));
+        }
     }
     set_log_level(if config.privacy.diagnostic_mode {
         LogLevel::Debug
@@ -1052,6 +1073,17 @@ fn main() {
         Box::new(|act| match act {
             WidgetsAction::ConfigChanged(cfg) => push_cmd(ShellCommand::ApplyConfig(cfg)),
             WidgetsAction::TimerFinished(msg) => push_cmd(ShellCommand::ShowTimerToast(msg)),
+            WidgetsAction::TimerSnapshot(snap) => {
+                glass_powertools::set_glass_island_timer_snapshot(snap.map(|t| {
+                    glass_powertools::IslandTimerSnapshot {
+                        is_stopwatch: t.is_stopwatch,
+                        running: t.running,
+                        finished: t.finished,
+                        display_secs: t.display_secs,
+                        total_secs: t.total_secs,
+                    }
+                }));
+            }
         }),
     )
     .ok();
@@ -1075,6 +1107,11 @@ fn main() {
     {
         let lang = detect_os_lang(&config.general.language);
         set_glass_island_wake_hwnd(session_hwnd.0 as isize);
+        set_glass_island_top_clearance(if config.topbar.enabled && !config.topbar.reserve_work_area {
+            config.topbar.height
+        } else {
+            0.0
+        });
         apply_glass_island_config(
             config.topbar.glass_island_enabled,
             &config.theme,
@@ -1315,27 +1352,52 @@ fn main() {
                             }
                             match res.dock_action {
                                 LaunchpadOutcome::PinToDock { name, path } => {
-                                    let exists = config
-                                        .dock
-                                        .pinned_apps
-                                        .iter()
-                                        .any(|p| p.path.eq_ignore_ascii_case(&path));
+                                    let resolved = glass_win_shell::resolve_dropped_path(&path);
+                                    let (pin_name, pin_path, pin_args, pin_icon) =
+                                        if let Some(item) = resolved {
+                                            (
+                                                if name.trim().is_empty() {
+                                                    item.name
+                                                } else {
+                                                    name
+                                                },
+                                                item.path,
+                                                item.args,
+                                                item.icon_path,
+                                            )
+                                        } else {
+                                            (name, path, String::new(), None)
+                                        };
+                                    let exists = config.dock.pinned_apps.iter().any(|p| {
+                                        p.path.eq_ignore_ascii_case(&pin_path)
+                                            || (!pin_path.is_empty()
+                                                && std::path::Path::new(&p.path)
+                                                    .file_name()
+                                                    .zip(std::path::Path::new(&pin_path).file_name())
+                                                    .map(|(a, b)| a.eq_ignore_ascii_case(b))
+                                                    .unwrap_or(false))
+                                    });
                                     if !exists {
                                         config.dock.pinned_apps.push(PinnedApp {
-                                            name,
-                                            path,
-                                            args: String::new(),
-                                            icon_path: None,
+                                            name: pin_name,
+                                            path: pin_path,
+                                            args: pin_args,
+                                            icon_path: pin_icon,
                                         });
                                         let _ = config.save();
                                         dock.apply_config(config.clone());
                                     }
                                 }
                                 LaunchpadOutcome::UnpinFromDock { path } => {
-                                    config
-                                        .dock
-                                        .pinned_apps
-                                        .retain(|p| !p.path.eq_ignore_ascii_case(&path));
+                                    let resolved_path = glass_win_shell::resolve_dropped_path(&path)
+                                        .map(|r| r.path);
+                                    config.dock.pinned_apps.retain(|p| {
+                                        !p.path.eq_ignore_ascii_case(&path)
+                                            && resolved_path
+                                                .as_deref()
+                                                .map(|rp| !p.path.eq_ignore_ascii_case(rp))
+                                                .unwrap_or(true)
+                                    });
                                     let _ = config.save();
                                     dock.apply_config(config.clone());
                                 }

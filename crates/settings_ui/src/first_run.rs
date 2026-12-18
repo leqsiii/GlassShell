@@ -364,7 +364,7 @@ fn render_first_run(st: &mut FirstRunState) {
         st.hits.push((skip_r, HitId::Skip));
         st.hits.push((apply_r, HitId::Apply));
     }
-    let _ = frame;
+    let _ = frame.finish_immediate(surface);
 }
 
 unsafe extern "system" fn fr_wnd_proc(

@@ -9,4 +9,4 @@ pub mod state;
 pub mod timer_input;
 
 pub use gallery::{show_widget_gallery, WidgetGalleryOutcome};
-pub use manager::{shutdown_widgets_caches, WidgetsAction, WidgetsController};
+pub use manager::{shutdown_widgets_caches, WidgetTimerSnapshot, WidgetsAction, WidgetsController};

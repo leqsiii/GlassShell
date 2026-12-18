@@ -4,10 +4,12 @@ pub mod first_run;
 pub mod model;
 pub mod search;
 pub mod tabs;
+pub mod whats_new_modal;
 
 pub use about::{show_about_window, show_about_window_themed};
 pub use first_run::show_first_run_setup;
 pub use model::{SettingsOutcome, SettingsTab};
+pub use whats_new_modal::{show_whats_new_modal, tab_from_id};
 
 use crate::draft::{
     execute_apply_transaction, ApplyBackend, ApplyWorkerResult, SettingsDraftManager,
@@ -40,14 +42,14 @@ use glass_core::{
 };
 use glass_gfx::{
     color_with_alpha, dpi_from_wm_dpichanged, draw_apply_changes_bar_animated, draw_button,
-    draw_floating_glass_pill, draw_focus_ring, draw_inset_row_divider, draw_search_field,
-    draw_specular_rim, draw_vec_balance, draw_vec_battery_glyph, draw_vec_bolt,
+    draw_floating_glass_pill, draw_focus_ring, draw_inset_row_divider, draw_mini_badge,
+    draw_search_field, draw_specular_rim, draw_vec_balance, draw_vec_battery_glyph, draw_vec_bolt,
     draw_vec_control_center, draw_vec_display, draw_vec_dock_glyph, draw_vec_gear, draw_vec_lock,
     draw_vec_mirror, draw_vec_mixer_sliders, draw_vec_refresh, draw_vec_sun, draw_vec_theme,
     force_foreground_window, measure_apply_bar_rects, monitor_from_cursor,
     wait_for_vblank_or_fallback, ActiveModalGuard, ApplyBarLabels, ApplyBarState, ButtonVariant,
     ControlState, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, MotionTokens,
-    TextAlign,
+    StatusTone, TextAlign,
 };
 use glass_win_shell::{
     check_for_updates_sync, detect_hardware_capabilities, detect_os_lang,
@@ -188,6 +190,7 @@ enum DeferredAction {
     ExportManifest(glass_core::footprint::InstallationManifest),
     ResetDefaults,
     RunFirstRunSetup,
+    ShowWhatsNewPopup,
     CleanUninstall,
     NotifyLive(AppConfig, ConfigChangeSet),
 }
@@ -1040,9 +1043,10 @@ impl SettingsState {
                         let icon_cy = (r.top + r.bottom) * 0.5;
                         draw_sidebar_tab_icon(&self.surface, tab, icon_cx, icon_cy, 13.5, icon_col);
 
+                        let badge_pad = if tab == SettingsTab::Spaces { 44.0 } else { 0.0 };
                         let lbl_r = if rtl {
                             D2D_RECT_F {
-                                left: r.left + 8.0,
+                                left: r.left + 8.0 + badge_pad,
                                 top: r.top,
                                 right: r.right - 38.0,
                                 bottom: r.bottom,
@@ -1051,7 +1055,7 @@ impl SettingsState {
                             D2D_RECT_F {
                                 left: r.left + 38.0,
                                 top: r.top,
-                                right: r.right - 8.0,
+                                right: r.right - 8.0 - badge_pad,
                                 bottom: r.bottom,
                             }
                         };
@@ -1069,6 +1073,34 @@ impl SettingsState {
                             lbl_r,
                             tokens.text,
                         );
+                        if tab == SettingsTab::Spaces {
+                            let badge_h = 16.0;
+                            let badge_y = (r.top + r.bottom - badge_h) * 0.5;
+                            let br = if rtl {
+                                D2D_RECT_F {
+                                    left: r.left + 8.0,
+                                    top: badge_y,
+                                    right: r.left + 44.0,
+                                    bottom: badge_y + badge_h,
+                                }
+                            } else {
+                                D2D_RECT_F {
+                                    left: r.right - 44.0,
+                                    top: badge_y,
+                                    right: r.right - 8.0,
+                                    bottom: badge_y + badge_h,
+                                }
+                            };
+                            draw_mini_badge(
+                                &self.surface,
+                                br,
+                                lang.t("common.new"),
+                                StatusTone::Accent,
+                                &tokens,
+                                1.0,
+                                rtl,
+                            );
+                        }
 
                         let ctrl_idx = self.controls.len();
                         if matches!(focused_target, Some(FocusTarget::Control(fi)) if fi == ctrl_idx)
@@ -2402,11 +2434,32 @@ impl SettingsState {
                     !self.config.notifications.layout_always_on_top;
                 self.on_draft_mutated();
             }
+            ControlAction::ToggleSpacesInfo => {
+                self.spaces_info_open = !self.spaces_info_open;
+                self.render();
+            }
+            ControlAction::OpenWhatsNewPopup => {
+                return Some(DeferredAction::ShowWhatsNewPopup);
+            }
             ControlAction::CaptureSpace => {
                 let id = self.spaces_store.next_id;
                 self.spaces_store.next_id = self.spaces_store.next_id.saturating_add(1);
                 let profile =
                     glass_win_shell::capture_current_space(id, format!("Space {id}"));
+                self.spaces_store.spaces.push(profile);
+                let _ = self.spaces_store.save_atomic();
+                self.render();
+            }
+            ControlAction::CreateSpaceFromPreset(preset) => {
+                let id = self.spaces_store.next_id;
+                self.spaces_store.next_id = self.spaces_store.next_id.saturating_add(1);
+                let label = match preset {
+                    glass_core::SpaceGridPreset::Split5050 => format!("Space {id} · 50/50"),
+                    glass_core::SpaceGridPreset::ThreeColumns => format!("Space {id} · 3×"),
+                    glass_core::SpaceGridPreset::MainAndSide => format!("Space {id} · 65/35"),
+                };
+                let mut profile = glass_win_shell::capture_current_space(id, label);
+                profile.apply_preset(preset);
                 self.spaces_store.spaces.push(profile);
                 let _ = self.spaces_store.save_atomic();
                 self.render();
@@ -2783,6 +2836,36 @@ fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
                         }
                     }
                 });
+            }
+        }
+        DeferredAction::ShowWhatsNewPopup => {
+            let snap = SET_ST.with(|c| {
+                c.try_borrow().ok().and_then(|g| {
+                    g.as_ref()
+                        .map(|s| (s.config.theme.clone(), s.config.general.language.clone()))
+                })
+            });
+            if let Some((theme, lang_code)) = snap {
+                let lang = detect_os_lang(&lang_code);
+                let jump = show_whats_new_modal(&theme, lang);
+                if let Some(tab) = jump {
+                    SET_ST.with(|c| {
+                        if let Ok(mut guard) = c.try_borrow_mut() {
+                            if let Some(st) = guard.as_mut() {
+                                let prev = st.tab;
+                                st.tab = tab;
+                                st.snap_scroll(0.0);
+                                st.search_query.clear();
+                                st.search_focused = false;
+                                st.highlighted_setting = None;
+                                st.focus_idx = None;
+                                st.reset_tab_control_springs();
+                                st.start_tab_transition(prev, tab);
+                                st.render();
+                            }
+                        }
+                    });
+                }
             }
         }
         DeferredAction::ExportDiagnostics(cfg) => {
@@ -4120,6 +4203,7 @@ where
             highlighted_setting: None,
             pending_scroll_to_setting: None,
             lang_dropdown_open: false,
+            spaces_info_open: false,
             dpi,
             w: w_dip,
             h: h_dip,
@@ -4525,6 +4609,7 @@ mod tests {
             highlighted_setting: None,
             pending_scroll_to_setting: None,
             lang_dropdown_open: false,
+            spaces_info_open: false,
             dpi: 96.0,
             w: 920.0,
             h: 650.0,

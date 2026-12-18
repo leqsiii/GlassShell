@@ -20,8 +20,8 @@ pub mod window_capture;
 pub mod windows_tracker;
 
 pub use appbar::{
-    enumerate_monitors, restore_all_monitor_work_areas, unregister_all_appbars, MonitorDescriptor,
-    MonitorWorkAreaSnapshot, TopAppBarGuard,
+    enumerate_monitors, restore_all_monitor_work_areas, unregister_all_appbars, BottomAppBarGuard,
+    MonitorDescriptor, MonitorWorkAreaSnapshot, TopAppBarGuard,
 };
 pub use apps_index::{
     get_cached_installed_apps, get_cached_installed_apps_with_rev, is_apps_scan_in_progress,
@@ -80,10 +80,10 @@ pub use system_info::{
 };
 pub use system_ops::{
     apply_battery_recommendation, clean_uninstall, copy_text_to_clipboard,
-    detect_hardware_capabilities, empty_recycle_bin, evaluate_battery_recommendations,
-    execute_hibernate, execute_sign_out, focus_and_send_shortcut, generate_and_open_battery_report,
-    get_active_power_mode, get_battery_details, get_battery_hardware_info,
-    get_battery_hardware_info_blocking, get_battery_health_percent,
+    detect_hardware_capabilities, diagnose_autostart_status, empty_recycle_bin,
+    evaluate_battery_recommendations, execute_hibernate, execute_sign_out, focus_and_send_shortcut,
+    generate_and_open_battery_report, get_active_power_mode, get_battery_details,
+    get_battery_hardware_info, get_battery_hardware_info_blocking, get_battery_health_percent,
     get_battery_health_percent_blocking, get_battery_info, get_battery_status_full,
     get_current_display_info, get_display_topology, get_keyboard_layout_code,
     get_master_mic_volume, get_master_volume, get_night_light_strength, get_primary_hdr_state,
@@ -92,7 +92,7 @@ pub use system_ops::{
     is_focus_dnd_supported, is_hibernate_supported, is_high_contrast_enabled,
     is_live_captions_running, is_magnifier_running, is_narrator_running, is_night_light_enabled,
     is_night_light_supported, is_os_reduced_motion_enabled, is_osk_running,
-    is_owned_autostart_value, is_user_notification_listener_available,
+    is_owned_autostart_value, is_startup_approved_enabled, is_user_notification_listener_available,
     is_windows_dark_theme_enabled, launch_app_as_admin, launch_magnifier, list_power_plans,
     list_recent_items, localized_month_name, media_next, media_play_pause, media_prev,
     night_light_kelvin_to_strength, night_light_strength_to_kelvin, normalize_refresh_rates,
@@ -103,7 +103,8 @@ pub use system_ops::{
     open_hdr_settings, open_high_contrast_settings, open_hotspot_settings, open_keyboard_settings,
     open_location_privacy_settings, open_narrator_settings, open_night_light,
     open_notifications_settings, open_osk, open_projection, open_recent_item, open_snipping_tool,
-    open_url_in_browser, open_user_folder, open_windows_notification_center, perform_safe_cleanup,
+    open_url_in_browser, open_user_folder, open_windows_notification_center,
+    parse_autostart_exe_path, paths_match_exe, perform_safe_cleanup,
     perform_safe_cleanup_with_paths, pick_executable_path, pick_export_config_path,
     pick_export_zip_path, pick_image_path, pick_import_backup_path, pick_import_config_path,
     pwsh_51_exe, remove_all_registry_entries, reveal_file_in_explorer, send_ctrl_shift_vk,
@@ -116,16 +117,18 @@ pub use system_ops::{
     snap_window_right, switch_keyboard_layout, sys32_exe, toggle_color_filters,
     toggle_energy_saver, toggle_high_contrast, toggle_live_captions, toggle_magnifier,
     toggle_master_mic_mute, toggle_master_mute, toggle_narrator, toggle_night_light, toggle_osk,
-    BatteryDetails, BatteryHardwareInfo, BatteryRecommendation, CleanupOptions, CleanupReport,
-    DisplayModeInfo, DisplayTopology, HardwareProfile, LocalDateTime, PowerMode, PowerPlanEntry,
-    RecentItem, SystemSpecs, UninstallReport, WinXAction, MIN_SUPPORTED_WINDOWS_BUILD,
+    AutostartStatus, BatteryDetails, BatteryHardwareInfo, BatteryRecommendation, CleanupOptions,
+    CleanupReport, DisplayModeInfo, DisplayTopology, HardwareProfile, LocalDateTime, PowerMode,
+    PowerPlanEntry, RecentItem, SystemSpecs, UninstallReport, WinXAction,
+    MIN_SUPPORTED_WINDOWS_BUILD,
 };
 pub use taskbar::{
     classify_end_session_message, emergency_restore_shell, enforce_taskbar_hidden,
     enforce_taskbar_hidden_for_hwnd, find_real_explorer_tray_hwnd, force_restore_taskbar,
     handle_end_session_window_msg, hide_taskbar, is_real_explorer_taskbar_hwnd, is_taskbar_hidden,
     is_valid_monitor_work_area, open_recycle_bin, open_start_menu, reset_primary_work_area,
-    restore_taskbar, EndSessionAction, TaskbarGuard,
+    restore_taskbar, restore_taskbar_autohide, wait_for_explorer_shell_ready, EndSessionAction,
+    TaskbarGuard,
 };
 pub use tray_reader::{
     set_tray_maint_interval_ms, SystemTrayMirror, TrayAppIcon, TrayIconKey, TrayMouseEvent,

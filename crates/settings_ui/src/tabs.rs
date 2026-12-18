@@ -1450,7 +1450,7 @@ fn render_dock(
     g2.end(p, y);
 
     section_heading(p, y, p.lang.t("set.sec_behavior"));
-    let mut g3 = InsetGroup::begin(p, *y, th * 9.0);
+    let mut g3 = InsetGroup::begin(p, *y, th * 10.0);
     group_toggle_row(
         &mut g3,
         p,
@@ -1482,6 +1482,17 @@ fn render_dock(
         p.lang.t("dock_cfg.show_desktop_desc"),
         cfg.dock.always_show_on_desktop,
         ControlAction::ToggleAlwaysOnDesktop,
+        controls,
+    );
+    group_toggle_row(
+        &mut g3,
+        p,
+        y,
+        "dock.reserve_work_area",
+        p.lang.t("dock_cfg.reserve_work_area"),
+        p.lang.t("dock_cfg.reserve_work_area_desc"),
+        cfg.dock.reserve_work_area,
+        ControlAction::ToggleDockReserveWorkArea,
         controls,
     );
     group_toggle_row(
@@ -4355,12 +4366,19 @@ fn render_updates_about(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut
                 bottom: *y + 24.0,
             };
             if p.is_visible(prog_r) {
-                draw_progress_indicator(&p.st.surface, prog_r, None, 0.8, p.tokens, 1.0);
+                draw_progress_indicator(
+                    &p.st.surface,
+                    prog_r,
+                    None,
+                    p.st.upd_spinner_phase,
+                    p.tokens,
+                    1.0,
+                );
             }
             *y += 30.0;
         }
-        UpdateUiStatus::Downloading { downloaded, total } if *total > 0 => {
-            let frac = (*downloaded as f32 / *total as f32).clamp(0.0, 1.0);
+        UpdateUiStatus::Downloading { total, .. } if *total > 0 => {
+            let frac = p.st.upd_progress_spring.value.clamp(0.0, 1.0);
             let prog_r = D2D_RECT_F {
                 left: p.cx0,
                 top: *y + 2.0,
@@ -4371,6 +4389,84 @@ fn render_updates_about(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut
                 draw_progress_indicator(&p.st.surface, prog_r, Some(frac), 0.0, p.tokens, 1.0);
             }
             *y += 16.0;
+        }
+        UpdateUiStatus::Downloading { .. } => {
+            let prog_r = D2D_RECT_F {
+                left: p.cx0,
+                top: *y + 2.0,
+                right: p.cx1,
+                bottom: *y + 8.0,
+            };
+            if p.is_visible(prog_r) {
+                let track_w = (prog_r.right - prog_r.left).max(1.0);
+                let h = (prog_r.bottom - prog_r.top).max(4.0);
+                let seg_w = (track_w * 0.28).max(36.0);
+                let t = (p.st.upd_spinner_phase / std::f32::consts::TAU).clamp(0.0, 1.0);
+                let slide = 0.5 - 0.5 * (t * std::f32::consts::TAU).cos();
+                let seg_left = prog_r.left + (track_w - seg_w) * slide;
+                let seg_r = D2D_RECT_F {
+                    left: seg_left,
+                    top: prog_r.top,
+                    right: seg_left + seg_w,
+                    bottom: prog_r.bottom,
+                };
+                let r = h * 0.5;
+                unsafe {
+                    if let Ok(tb) = p.st.surface.get_or_create_brush(p.tokens.surface_idle) {
+                        p.st.surface.d2d_ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: prog_r,
+                                radiusX: r,
+                                radiusY: r,
+                            },
+                            &tb,
+                        );
+                    }
+                    if let Ok(ab) = p.st.surface.get_or_create_brush(p.tokens.accent) {
+                        p.st.surface.d2d_ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: seg_r,
+                                radiusX: r,
+                                radiusY: r,
+                            },
+                            &ab,
+                        );
+                    }
+                }
+            }
+            *y += 16.0;
+        }
+        UpdateUiStatus::ReadyToInstall(_) => {
+            let badge_txt = p.lang.t("upd.ready");
+            let bw = measure_badge_w(p, badge_txt);
+            let badge_r = if p.rtl {
+                D2D_RECT_F {
+                    left: p.cx1 - bw,
+                    top: *y,
+                    right: p.cx1,
+                    bottom: *y + 20.0,
+                }
+            } else {
+                D2D_RECT_F {
+                    left: p.cx0,
+                    top: *y,
+                    right: p.cx0 + bw,
+                    bottom: *y + 20.0,
+                }
+            };
+            if p.is_visible(badge_r) {
+                let enter_a = p.st.upd_card_enter_spring.value.clamp(0.0, 1.0);
+                draw_mini_badge(
+                    &p.st.surface,
+                    badge_r,
+                    badge_txt,
+                    StatusTone::Success,
+                    p.tokens,
+                    enter_a,
+                    p.rtl,
+                );
+            }
+            *y += 28.0;
         }
         _ => {}
     }
@@ -4400,6 +4496,8 @@ fn render_updates_about(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut
     );
 
     if let Some(rel) = p.st.latest_release.clone() {
+        let enter_p = p.st.upd_card_enter_spring.value.clamp(0.0, 1.0);
+        *y += (1.0 - enter_p) * 6.0;
         let preview_lines: Vec<&str> = rel
             .notes
             .lines()
@@ -4423,12 +4521,17 @@ fn render_updates_about(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut
             );
             notes_grp.end(p, y);
         }
+        let primary_upd_lbl = if matches!(p.st.update_status, UpdateUiStatus::ReadyToInstall(_)) {
+            p.lang.t("upd.restart_install")
+        } else {
+            p.lang.t("updates.download_install")
+        };
         button_row(
             p,
             y,
             &[
                 (
-                    p.lang.t("updates.download_install"),
+                    primary_upd_lbl,
                     ControlAction::DownloadAndStageUpdate,
                     ButtonVariant::Primary,
                 ),

@@ -3,10 +3,12 @@ use std::fs;
 use std::path::PathBuf;
 
 /// Generates the minimalist, recognizable GlassShell multi-resolution icon (16..256px)
-/// and embeds it as Win32 `RT_GROUP_ICON` (#1) + `RT_ICON` resources directly into `glass_shell.exe`
-/// so Task Manager, Processes, Explorer, Start shortcuts, and window titlebars all show it natively.
+/// plus standard Win32 `RT_VERSION` (`VS_VERSION_INFO`) and `RT_MANIFEST` resources, and embeds
+/// them directly into `glass_shell.exe` with zero external tools (GNU + MSVC parity).
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rerun-if-changed=../../Cargo.toml");
 
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     if target_os != "windows" {
@@ -24,10 +26,14 @@ fn main() {
     let ico_bytes = build_ico_file(&dibs);
     let _ = fs::write(out_dir.join("glassshell.ico"), &ico_bytes);
 
+    let pkg_version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "1.0.0".into());
+    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_else(|_| "x86_64".into());
+    let version_info = build_vs_version_info(&pkg_version);
+    let manifest_xml = build_app_manifest(&pkg_version, &target_arch);
+
     // Emit a standard PE/COFF .o object containing the .rsrc section (works with both
     // x86_64-pc-windows-gnu ld AND x86_64-pc-windows-msvc link.exe with zero external tools).
-    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_else(|_| "x86_64".into());
-    let obj_bytes = build_coff_rsrc_obj(&dibs, &target_arch);
+    let obj_bytes = build_coff_rsrc_obj(&dibs, &version_info, &manifest_xml, &target_arch);
     let obj_path = out_dir.join("glassshell_icon.o");
     fs::write(&obj_path, &obj_bytes).expect("write glassshell_icon.o");
 
@@ -295,10 +301,200 @@ fn push_dir_entry(buf: &mut Vec<u8>, id: u32, offset: u32, is_subdir: bool) {
     buf.extend_from_slice(&val.to_le_bytes());
 }
 
+fn parse_version_quad(version: &str) -> (u16, u16, u16, u16) {
+    let base = version.split('-').next().unwrap_or(version);
+    let mut parts = base.split('.').filter_map(|p| p.parse::<u16>().ok());
+    (
+        parts.next().unwrap_or(1),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+fn push_utf16_nul(buf: &mut Vec<u8>, s: &str) {
+    for unit in s.encode_utf16().chain(std::iter::once(0)) {
+        buf.extend_from_slice(&unit.to_le_bytes());
+    }
+}
+
+fn pad4(buf: &mut Vec<u8>) {
+    while !buf.len().is_multiple_of(4) {
+        buf.push(0);
+    }
+}
+
+fn patch_u16_le(buf: &mut [u8], offset: usize, value: u16) {
+    let bytes = value.to_le_bytes();
+    buf[offset] = bytes[0];
+    buf[offset + 1] = bytes[1];
+}
+
+/// Builds a spec-compliant Win32 `VS_VERSIONINFO` (`RT_VERSION` #1) binary payload
+/// using the workspace version from `Cargo.toml`.
+fn build_vs_version_info(version: &str) -> Vec<u8> {
+    let (maj, min, pat, bld) = parse_version_quad(version);
+    let file_ver_str = format!("{maj}.{min}.{pat}.{bld}");
+    let mut buf = Vec::with_capacity(1024);
+
+    // VS_VERSIONINFO header
+    let root_start = buf.len();
+    buf.extend_from_slice(&0u16.to_le_bytes()); // wLength (patched below)
+    buf.extend_from_slice(&52u16.to_le_bytes()); // wValueLength (sizeof VS_FIXEDFILEINFO)
+    buf.extend_from_slice(&0u16.to_le_bytes()); // wType = binary
+    push_utf16_nul(&mut buf, "VS_VERSION_INFO");
+    pad4(&mut buf);
+
+    // VS_FIXEDFILEINFO (52 bytes)
+    let file_ms = ((maj as u32) << 16) | (min as u32);
+    let file_ls = ((pat as u32) << 16) | (bld as u32);
+    buf.extend_from_slice(&0xFEEF_04BDu32.to_le_bytes()); // dwSignature
+    buf.extend_from_slice(&0x0001_0000u32.to_le_bytes()); // dwStrucVersion
+    buf.extend_from_slice(&file_ms.to_le_bytes()); // dwFileVersionMS
+    buf.extend_from_slice(&file_ls.to_le_bytes()); // dwFileVersionLS
+    buf.extend_from_slice(&file_ms.to_le_bytes()); // dwProductVersionMS
+    buf.extend_from_slice(&file_ls.to_le_bytes()); // dwProductVersionLS
+    buf.extend_from_slice(&0x0000_003Fu32.to_le_bytes()); // dwFileFlagsMask (VS_FFI_FILEFLAGSMASK)
+    buf.extend_from_slice(&0u32.to_le_bytes()); // dwFileFlags
+    buf.extend_from_slice(&0x0004_0004u32.to_le_bytes()); // dwFileOS (VOS_NT_WINDOWS32)
+    buf.extend_from_slice(&0x0000_0001u32.to_le_bytes()); // dwFileType (VFT_APP)
+    buf.extend_from_slice(&0u32.to_le_bytes()); // dwFileSubtype
+    buf.extend_from_slice(&0u32.to_le_bytes()); // dwFileDateMS
+    buf.extend_from_slice(&0u32.to_le_bytes()); // dwFileDateLS
+    pad4(&mut buf);
+
+    // StringFileInfo
+    let sfi_start = buf.len();
+    buf.extend_from_slice(&0u16.to_le_bytes()); // wLength
+    buf.extend_from_slice(&0u16.to_le_bytes()); // wValueLength
+    buf.extend_from_slice(&1u16.to_le_bytes()); // wType = text
+    push_utf16_nul(&mut buf, "StringFileInfo");
+    pad4(&mut buf);
+
+    // StringTable (040904B0 = en-US, Unicode UTF-16)
+    let st_start = buf.len();
+    buf.extend_from_slice(&0u16.to_le_bytes()); // wLength
+    buf.extend_from_slice(&0u16.to_le_bytes()); // wValueLength
+    buf.extend_from_slice(&1u16.to_le_bytes()); // wType = text
+    push_utf16_nul(&mut buf, "040904B0");
+    pad4(&mut buf);
+
+    let entries: &[(&str, &str)] = &[
+        ("CompanyName", "leqsiii"),
+        ("FileDescription", "GlassShell Desktop Shell"),
+        ("FileVersion", &file_ver_str),
+        ("InternalName", "glass_shell"),
+        ("LegalCopyright", "Copyright (c) 2026 leqsiii. MIT License."),
+        ("OriginalFilename", "glass_shell.exe"),
+        ("ProductName", "GlassShell"),
+        ("ProductVersion", version),
+        (
+            "Comments",
+            "Native portable Windows 10/11 desktop shell (https://github.com/leqsiii/GlassShell)",
+        ),
+    ];
+
+    for (idx, &(k, v)) in entries.iter().enumerate() {
+        let entry_start = buf.len();
+        let val_u16_len = v.encode_utf16().count() + 1;
+        buf.extend_from_slice(&0u16.to_le_bytes()); // wLength
+        buf.extend_from_slice(&(val_u16_len as u16).to_le_bytes()); // wValueLength in WORDs
+        buf.extend_from_slice(&1u16.to_le_bytes()); // wType = text
+        push_utf16_nul(&mut buf, k);
+        pad4(&mut buf);
+        push_utf16_nul(&mut buf, v);
+        let entry_len = (buf.len() - entry_start) as u16;
+        patch_u16_le(&mut buf, entry_start, entry_len);
+        if idx + 1 < entries.len() {
+            pad4(&mut buf);
+        }
+    }
+
+    let st_len = (buf.len() - st_start) as u16;
+    patch_u16_le(&mut buf, st_start, st_len);
+    let sfi_len = (buf.len() - sfi_start) as u16;
+    patch_u16_le(&mut buf, sfi_start, sfi_len);
+    pad4(&mut buf);
+
+    // VarFileInfo
+    let vfi_start = buf.len();
+    buf.extend_from_slice(&0u16.to_le_bytes()); // wLength
+    buf.extend_from_slice(&0u16.to_le_bytes()); // wValueLength
+    buf.extend_from_slice(&1u16.to_le_bytes()); // wType = text
+    push_utf16_nul(&mut buf, "VarFileInfo");
+    pad4(&mut buf);
+
+    let var_start = buf.len();
+    buf.extend_from_slice(&0u16.to_le_bytes()); // wLength
+    buf.extend_from_slice(&4u16.to_le_bytes()); // wValueLength (4 bytes)
+    buf.extend_from_slice(&0u16.to_le_bytes()); // wType = binary
+    push_utf16_nul(&mut buf, "Translation");
+    pad4(&mut buf);
+    buf.extend_from_slice(&0x0409u16.to_le_bytes()); // LANG_ENGLISH / SUBLANG_ENGLISH_US
+    buf.extend_from_slice(&0x04B0u16.to_le_bytes()); // CP_UNICODE (1200)
+    let var_len = (buf.len() - var_start) as u16;
+    patch_u16_le(&mut buf, var_start, var_len);
+    let vfi_len = (buf.len() - vfi_start) as u16;
+    patch_u16_le(&mut buf, vfi_start, vfi_len);
+
+    let root_len = (buf.len() - root_start) as u16;
+    patch_u16_le(&mut buf, root_start, root_len);
+    buf
+}
+
+/// Builds a standard Win32 application manifest (`RT_MANIFEST` #1) declaring `asInvoker`,
+/// Windows 10/11 compatibility, PerMonitorV2 DPI awareness, and long-path support.
+fn build_app_manifest(version: &str, target_arch: &str) -> Vec<u8> {
+    let (maj, min, pat, bld) = parse_version_quad(version);
+    let manifest_arch = match target_arch {
+        "aarch64" => "arm64",
+        "x86" => "x86",
+        _ => "amd64",
+    };
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity
+    version="{maj}.{min}.{pat}.{bld}"
+    processorArchitecture="{manifest_arch}"
+    name="leqsiii.GlassShell"
+    type="win32"/>
+  <description>GlassShell native portable desktop shell for Windows 10 and 11</description>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}}"/>
+    </application>
+  </compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+    </windowsSettings>
+  </application>
+</assembly>
+"#
+    );
+    xml.into_bytes()
+}
+
 /// Builds a spec-compliant PE/COFF object file (`.o`) containing a `.rsrc` section with
-/// `RT_ICON` (#1..=#N) and `RT_GROUP_ICON` (#1), compatible with GNU `ld` and MSVC `link.exe`.
-fn build_coff_rsrc_obj(dibs: &[(u32, Vec<u8>)], target_arch: &str) -> Vec<u8> {
+/// `RT_ICON` (#1..=#N), `RT_GROUP_ICON` (#1), `RT_VERSION` (#1), and `RT_MANIFEST` (#1),
+/// compatible with both GNU `ld` and MSVC `link.exe`.
+fn build_coff_rsrc_obj(
+    dibs: &[(u32, Vec<u8>)],
+    version_info: &[u8],
+    manifest_xml: &[u8],
+    target_arch: &str,
+) -> Vec<u8> {
     let n = dibs.len();
+    let total_leaves = n + 3; // n icons + group icon + version info + manifest
 
     // Build RT_GROUP_ICON (#1) payload
     let mut grp = Vec::with_capacity(6 + n * 14);
@@ -318,35 +514,46 @@ fn build_coff_rsrc_obj(dibs: &[(u32, Vec<u8>)], target_arch: &str) -> Vec<u8> {
     }
 
     // Calculate deterministic offsets inside `.rsrc`
-    // Level 1 (Root): 16 + 2*8 = 32 bytes (Type 3 = RT_ICON, Type 14 = RT_GROUP_ICON)
-    let off_l2_icons = 32u32;
+    // Level 1 (Root): 16 + 4*8 = 48 bytes (sorted: Type 3, 14, 16, 24)
+    let off_l2_icons = 48u32;
     let l2_icons_sz = 16u32 + (n as u32) * 8;
     let off_l2_group = off_l2_icons + l2_icons_sz;
-    let l2_group_sz = 16u32 + 8;
+    let l2_single_sz = 16u32 + 8;
+    let off_l2_version = off_l2_group + l2_single_sz;
+    let off_l2_manifest = off_l2_version + l2_single_sz;
 
-    // Level 3 (Language dirs): (n + 1) dirs, each 16 + 8 = 24 bytes
-    let off_l3_base = off_l2_group + l2_group_sz;
+    // Level 3 (Language dirs): total_leaves dirs, each 16 + 8 = 24 bytes
+    let off_l3_base = off_l2_manifest + l2_single_sz;
     let l3_dir_sz = 24u32;
-    let off_data_entries = off_l3_base + ((n as u32 + 1) * l3_dir_sz);
+    let off_data_entries = off_l3_base + (total_leaves as u32 * l3_dir_sz);
     let data_entry_sz = 16u32;
-    let off_raw_data_base = off_data_entries + ((n as u32 + 1) * data_entry_sz);
+    let off_raw_data_base = off_data_entries + (total_leaves as u32 * data_entry_sz);
 
     // Precompute raw payload offsets (4-byte aligned)
-    let mut raw_offsets: Vec<u32> = Vec::with_capacity(n + 1);
-    let mut cur_raw = off_raw_data_base;
+    let mut payloads: Vec<(&[u8], u32)> = Vec::with_capacity(total_leaves);
     for (_, dib) in dibs {
-        raw_offsets.push(cur_raw);
-        cur_raw += ((dib.len() as u32) + 3) & !3;
+        payloads.push((dib.as_slice(), 0));
     }
-    raw_offsets.push(cur_raw); // group icon
+    payloads.push((grp.as_slice(), 0));
+    payloads.push((version_info, 0));
+    payloads.push((manifest_xml, 65001)); // UTF-8
+
+    let mut raw_offsets: Vec<u32> = Vec::with_capacity(total_leaves);
+    let mut cur_raw = off_raw_data_base;
+    for &(data, _) in &payloads {
+        raw_offsets.push(cur_raw);
+        cur_raw += ((data.len() as u32) + 3) & !3;
+    }
 
     let mut rsrc = Vec::new();
-    let mut reloc_vaddrs: Vec<u32> = Vec::with_capacity(n + 1);
+    let mut reloc_vaddrs: Vec<u32> = Vec::with_capacity(total_leaves);
 
-    // Level 1: Root directory (Types 3, 14)
-    push_dir_header(&mut rsrc, 2);
+    // Level 1: Root directory (Types 3 = RT_ICON, 14 = RT_GROUP_ICON, 16 = RT_VERSION, 24 = RT_MANIFEST)
+    push_dir_header(&mut rsrc, 4);
     push_dir_entry(&mut rsrc, 3, off_l2_icons, true);
     push_dir_entry(&mut rsrc, 14, off_l2_group, true);
+    push_dir_entry(&mut rsrc, 16, off_l2_version, true);
+    push_dir_entry(&mut rsrc, 24, off_l2_manifest, true);
 
     // Level 2: RT_ICON entries (IDs 1..=n)
     debug_assert_eq!(rsrc.len() as u32, off_l2_icons);
@@ -365,9 +572,29 @@ fn build_coff_rsrc_obj(dibs: &[(u32, Vec<u8>)], target_arch: &str) -> Vec<u8> {
     push_dir_header(&mut rsrc, 1);
     push_dir_entry(&mut rsrc, 1, off_l3_base + (n as u32) * l3_dir_sz, true);
 
+    // Level 2: RT_VERSION entry (ID 1)
+    debug_assert_eq!(rsrc.len() as u32, off_l2_version);
+    push_dir_header(&mut rsrc, 1);
+    push_dir_entry(
+        &mut rsrc,
+        1,
+        off_l3_base + ((n + 1) as u32) * l3_dir_sz,
+        true,
+    );
+
+    // Level 2: RT_MANIFEST entry (ID 1)
+    debug_assert_eq!(rsrc.len() as u32, off_l2_manifest);
+    push_dir_header(&mut rsrc, 1);
+    push_dir_entry(
+        &mut rsrc,
+        1,
+        off_l3_base + ((n + 2) as u32) * l3_dir_sz,
+        true,
+    );
+
     // Level 3: Language directories (0x0409 en-US) -> IMAGE_RESOURCE_DATA_ENTRY
     debug_assert_eq!(rsrc.len() as u32, off_l3_base);
-    for i in 0..=n {
+    for i in 0..total_leaves {
         push_dir_header(&mut rsrc, 1);
         push_dir_entry(
             &mut rsrc,
@@ -379,30 +606,19 @@ fn build_coff_rsrc_obj(dibs: &[(u32, Vec<u8>)], target_arch: &str) -> Vec<u8> {
 
     // IMAGE_RESOURCE_DATA_ENTRY table (each OffsetToData needs an ADDR32NB relocation to `.rsrc`)
     debug_assert_eq!(rsrc.len() as u32, off_data_entries);
-    for (i, (_, dib)) in dibs.iter().enumerate() {
+    for (i, &(data, codepage)) in payloads.iter().enumerate() {
         reloc_vaddrs.push(rsrc.len() as u32);
         rsrc.extend_from_slice(&raw_offsets[i].to_le_bytes()); // OffsetToData
-        rsrc.extend_from_slice(&(dib.len() as u32).to_le_bytes()); // Size
-        rsrc.extend_from_slice(&0u32.to_le_bytes()); // CodePage
+        rsrc.extend_from_slice(&(data.len() as u32).to_le_bytes()); // Size
+        rsrc.extend_from_slice(&codepage.to_le_bytes()); // CodePage
         rsrc.extend_from_slice(&0u32.to_le_bytes()); // Reserved
     }
-    reloc_vaddrs.push(rsrc.len() as u32);
-    rsrc.extend_from_slice(&raw_offsets[n].to_le_bytes());
-    rsrc.extend_from_slice(&(grp.len() as u32).to_le_bytes());
-    rsrc.extend_from_slice(&0u32.to_le_bytes());
-    rsrc.extend_from_slice(&0u32.to_le_bytes());
 
-    // Raw icon payloads (4-byte aligned)
+    // Raw payloads (4-byte aligned)
     debug_assert_eq!(rsrc.len() as u32, off_raw_data_base);
-    for (_, dib) in dibs {
-        rsrc.extend_from_slice(dib);
-        while rsrc.len() % 4 != 0 {
-            rsrc.push(0);
-        }
-    }
-    rsrc.extend_from_slice(&grp);
-    while rsrc.len() % 4 != 0 {
-        rsrc.push(0);
+    for &(data, _) in &payloads {
+        rsrc.extend_from_slice(data);
+        pad4(&mut rsrc);
     }
 
     let (machine, reloc_type): (u16, u16) = match target_arch {

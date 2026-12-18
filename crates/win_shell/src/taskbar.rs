@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI8, AtomicIsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows::core::{w, PCWSTR};
@@ -7,7 +7,7 @@ use windows::Win32::Graphics::Gdi::{
     CreateRectRgn, DeleteObject, GetWindowRgnBox, SetWindowRgn, GDI_REGION_TYPE, HRGN, NULLREGION,
 };
 use windows::Win32::UI::Shell::{
-    SHAppBarMessage, ShellExecuteW, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA,
+    SHAppBarMessage, ShellExecuteW, ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetClassNameW, GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId,
@@ -119,8 +119,81 @@ impl EnforceThrottleState {
 static TASKBAR_HIDDEN: AtomicBool = AtomicBool::new(false);
 static SESSION_END_RESTORED: AtomicBool = AtomicBool::new(false);
 static CACHED_PRIMARY_TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
+/// Original Explorer `ABS_AUTOHIDE` state before GlassShell hid the taskbar:
+/// `-1` = not captured yet, `0` = was NOT auto-hidden, `1` = was already auto-hidden.
+static ORIGINAL_TASKBAR_AUTOHIDE: AtomicI8 = AtomicI8::new(-1);
 static ORIGINAL_SHELL_STATE: OnceLock<Mutex<Option<OriginalShellState>>> = OnceLock::new();
 static ENFORCE_THROTTLE: OnceLock<Mutex<EnforceThrottleState>> = OnceLock::new();
+
+/// Computes the next `SHAppBarMessage(ABM_SETSTATE)` bitfield toggling only `ABS_AUTOHIDE`.
+pub fn compute_taskbar_autohide_state(current_state: usize, enable_autohide: bool) -> usize {
+    if enable_autohide {
+        current_state | (ABS_AUTOHIDE as usize)
+    } else {
+        current_state & !(ABS_AUTOHIDE as usize)
+    }
+}
+
+fn get_explorer_taskbar_autohide_state() -> (usize, bool) {
+    unsafe {
+        let mut abd = APPBARDATA {
+            cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+            ..Default::default()
+        };
+        let state = SHAppBarMessage(ABM_GETSTATE, &mut abd);
+        (state, (state & (ABS_AUTOHIDE as usize)) != 0)
+    }
+}
+
+fn set_explorer_taskbar_autohide(enable: bool) {
+    let (cur, is_on) = get_explorer_taskbar_autohide_state();
+    if is_on == enable {
+        return;
+    }
+    let next = compute_taskbar_autohide_state(cur, enable);
+    unsafe {
+        let mut abd = APPBARDATA {
+            cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+            lParam: LPARAM(next as isize),
+            ..Default::default()
+        };
+        SHAppBarMessage(ABM_SETSTATE, &mut abd);
+    }
+}
+
+/// Restores Explorer's `ABS_AUTOHIDE` bit explicitly (used by `--watchdog` and `force_restore_taskbar`).
+pub fn restore_taskbar_autohide(was_autohide: bool) {
+    set_explorer_taskbar_autohide(was_autohide);
+    ORIGINAL_TASKBAR_AUTOHIDE.store(-1, Ordering::SeqCst);
+}
+
+fn capture_and_enable_taskbar_autohide() -> Option<bool> {
+    let (_, cur_autohide) = get_explorer_taskbar_autohide_state();
+    let prev = ORIGINAL_TASKBAR_AUTOHIDE.compare_exchange(
+        -1,
+        if cur_autohide { 1 } else { 0 },
+        Ordering::SeqCst,
+        Ordering::SeqCst,
+    );
+    let orig = match prev {
+        Ok(_) => cur_autohide,
+        Err(v) => v == 1,
+    };
+    crate::watchdog::update_recovery_taskbar_autohide(orig);
+    if !cur_autohide {
+        set_explorer_taskbar_autohide(true);
+    }
+    Some(orig)
+}
+
+fn restore_captured_taskbar_autohide() {
+    let prev = ORIGINAL_TASKBAR_AUTOHIDE.swap(-1, Ordering::SeqCst);
+    if prev == 0 {
+        set_explorer_taskbar_autohide(false);
+    } else if prev == 1 {
+        set_explorer_taskbar_autohide(true);
+    }
+}
 
 fn lock_recover_try<T>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
     match m.try_lock() {
@@ -182,10 +255,12 @@ fn capture_original_shell_state(tray_hwnd: HWND) {
                 taskbar_was_visible,
             });
             if let Some(wa) = captured_work {
+                let (_, was_ah) = get_explorer_taskbar_autohide_state();
                 crate::watchdog::update_recovery_shell_state(
                     [wa.left, wa.top, wa.right, wa.bottom],
                     [screen_w, screen_h],
                     taskbar_was_visible,
+                    Some(was_ah),
                 );
             }
         }
@@ -263,6 +338,26 @@ pub fn is_explorer_taskbar_class_name(name: &[u16]) -> bool {
 /// Returns true while GlassShell is actively keeping the Windows taskbar hidden.
 pub fn is_taskbar_hidden() -> bool {
     TASKBAR_HIDDEN.load(Ordering::Relaxed)
+}
+
+/// Waits for Windows Explorer's real `Shell_TrayWnd` to appear during early logon startup
+/// so `TrayReader`, `TopAppBarGuard`, and taskbar hiding never race ahead of `explorer.exe`.
+/// Returns immediately (<0.1 ms) when Explorer is already running.
+pub fn wait_for_explorer_shell_ready(timeout_ms: u32) -> bool {
+    if find_real_explorer_tray_hwnd().is_some() {
+        return true;
+    }
+    let start = std::time::Instant::now();
+    let deadline = std::time::Duration::from_millis(timeout_ms as u64);
+    while start.elapsed() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        if find_real_explorer_tray_hwnd().is_some() {
+            // Give Explorer a short window to finish registering its AppBar & tray subsystems.
+            std::thread::sleep(std::time::Duration::from_millis(350));
+            return true;
+        }
+    }
+    false
 }
 
 /// Finds Windows Explorer's real `Shell_TrayWnd`, skipping any in-process proxy window
@@ -412,6 +507,10 @@ pub fn hide_taskbar() {
     if let Some(hwnd) = find_real_explorer_tray_hwnd() {
         capture_original_shell_state(hwnd);
     }
+    // Switch Explorer taskbar to ABS_AUTOHIDE so Windows releases the dead 40-48 px bottom strip
+    // while keeping the taskbar hidden with SW_HIDE + empty HRGN (original state is restored on
+    // exit, panic, session end, or watchdog crash recovery).
+    let _ = capture_and_enable_taskbar_autohide();
     for_each_real_explorer_taskbar_hwnd(|hwnd| hide_single_taskbar_hwnd(hwnd, false));
 }
 
@@ -478,6 +577,7 @@ pub fn force_restore_taskbar() {
             }
         }
     });
+    restore_captured_taskbar_autohide();
 }
 
 /// Restores all hidden tray windows, Windows taskbars, and all monitor WorkAreas,
@@ -642,6 +742,19 @@ mod tests {
             1920,
             1080
         ));
+    }
+
+    #[test]
+    fn taskbar_autohide_state_toggles_only_autohide_bit() {
+        assert_eq!(
+            compute_taskbar_autohide_state(0, true),
+            ABS_AUTOHIDE as usize
+        );
+        assert_eq!(
+            compute_taskbar_autohide_state(0x02 | (ABS_AUTOHIDE as usize), false),
+            0x02
+        );
+        assert_eq!(compute_taskbar_autohide_state(0x02, false), 0x02);
     }
 
     #[test]

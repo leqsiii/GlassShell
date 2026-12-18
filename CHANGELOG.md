@@ -2,6 +2,19 @@
 
 All notable changes to GlassShell are documented in this file.
 
+## [1.0.2] - 2026-12-18
+
+### Fixed
+- **Windows Startup / Autostart Reliability** (`glass_win_shell::system_ops`, `glass_win_shell::taskbar`, `glass_app`): fixed false-positive Autostart toggle states and logon race conditions. `is_autostart_enabled()` / `diagnose_autostart_status()` now verify `HKCU\...\Explorer\StartupApproved\Run`, confirm the registered executable exists on disk, and verify it matches the running `glass_shell.exe`. Enabling Autostart clears Task Manager disables, writes `--autostart`, and on Windows logon GlassShell waits cleanly for Explorer's real `Shell_TrayWnd` before registering its tray proxy, AppBar, or hiding the Windows taskbar. Clean uninstall also removes `StartupApproved\Run\GlassShell`.
+- **Phantom Bottom Space When Dock Auto-Hides** (`glass_win_shell::taskbar`, `glass_win_shell::watchdog`, `glass_win_shell::appbar`): fixed the leftover ~40–48 px reserved strip at the bottom of the screen caused by Explorer's hidden non-auto-hide taskbar. GlassShell now temporarily enables `ABS_AUTOHIDE` while hiding the taskbar (keeping `SW_HIDE` + empty `HRGN` so it never pops up on hover), records the original `ABS_AUTOHIDE` flag in memory and the `--watchdog` crash-recovery file, and reliably restores it on exit, toggle-off, panic, session end, or crash recovery.
+- **Frozen Update Spinner & Hidden Indeterminate Progress** (`glass_settings_ui`, `glass_app`): fixed the hardcoded `0.8` phase spinner in Settings → Updates & About, woke the animation loop while checking or downloading updates, added spring-smoothed progress bars and a sliding indeterminate bar when `Content-Length` is omitted, transitioned the staged update button cleanly to **Restart & Install** with a **Ready to install** badge, and respected Reduced Motion and zero-idle CPU sleep once settled.
+
+### Added & Improved
+- **Standard Windows PE Metadata & Application Manifest** (`crates/app/build.rs`): embedded spec-compliant `RT_VERSION` (`VS_VERSION_INFO` synced from `Cargo.toml`) and `RT_MANIFEST` (`asInvoker`, Windows 10/11 `supportedOS`, `PerMonitorV2` DPI awareness, `longPathAware`) directly via the COFF `.rsrc` builder (zero external tools, GNU + MSVC parity) to improve Windows metadata legitimacy and reduce `Defender !ml` false positives.
+- **Pinned Dock Bottom Space Reservation** (`glass_core::config`, `glass_win_shell::appbar`, `glass_dock`, `glass_settings_ui`): added `BottomAppBarGuard` (`ABE_BOTTOM`) and a localized **Reserve bottom screen space** toggle (`dock.reserve_work_area`, default `true`) that reserves the Dock's exact resting height *only* when both auto-hide options are disabled (`!auto_hide && !auto_hide_maximized`), keeping hover-mode Docks zero-overhead and flicker-free.
+- **Clickable Startup Update Notification & Retry** (`glass_powertools::toast`, `glass_settings_ui`, `glass_app`): replaced the brief 1.3 s click-through startup toast with a macOS-style clickable top-corner glass banner (9 s duration, pauses on hover, frees GPU surface on dismiss) that opens Settings → Updates & About with the discovered `ReleaseInfo` preloaded. Added polite boot-time retry delays (`4 s` → `20 s` → `60 s`) when offline at login.
+- **25-Language Localization**: added translations across all 25 supported languages for `upd.restart_install`, `upd.view_update`, `upd.ready`, `dock_cfg.reserve_work_area`, and `dock_cfg.reserve_work_area_desc`.
+
 ## [1.0.1] - 2026-12-17
 
 ### Fixed

@@ -366,6 +366,7 @@ pub enum ControlAction {
     ToggleAutoHideMax,
     ToggleAlwaysOnDesktop,
     ToggleAutoHideFs,
+    ToggleDockReserveWorkArea,
     ToggleStartBtn,
     ToggleLaunchpadBtn,
     ToggleCalendarAndMin,
@@ -542,6 +543,9 @@ pub struct SettingsState {
     pub scroll_spring: Spring,
     pub sidebar_scroll_spring: Spring,
     pub footer_actions_spring: Spring,
+    pub upd_spinner_phase: f32,
+    pub upd_progress_spring: Spring,
+    pub upd_card_enter_spring: Spring,
     pub seg_springs: RefCell<HashMap<&'static str, Spring>>,
     pub toggle_springs: RefCell<HashMap<&'static str, Spring>>,
     pub last_anim_tick: Option<Instant>,
@@ -795,6 +799,17 @@ impl SettingsState {
         if !self.footer_actions_spring.is_settled() {
             return true;
         }
+        if matches!(self.update_status, UpdateUiStatus::Checking) {
+            return true;
+        }
+        if let UpdateUiStatus::Downloading { total, .. } = &self.update_status {
+            if *total == 0 || !self.upd_progress_spring.is_settled() {
+                return true;
+            }
+        }
+        if !self.upd_card_enter_spring.is_settled() {
+            return true;
+        }
         if let Ok(map) = self.seg_springs.try_borrow() {
             if map.values().any(|s| !s.is_settled()) {
                 return true;
@@ -849,6 +864,30 @@ impl SettingsState {
         }
         self.footer_actions_spring.config = motion.snappy_spring;
         if motion.step_spring(&mut self.footer_actions_spring, dt) {
+            active = true;
+        }
+        if matches!(self.update_status, UpdateUiStatus::Checking) {
+            if motion.enabled {
+                self.upd_spinner_phase =
+                    (self.upd_spinner_phase + dt * 5.2).rem_euclid(std::f32::consts::TAU);
+                active = true;
+            }
+        } else if let UpdateUiStatus::Downloading { total, .. } = &self.update_status {
+            if *total == 0 {
+                if motion.enabled {
+                    self.upd_spinner_phase =
+                        (self.upd_spinner_phase + dt * 4.2).rem_euclid(std::f32::consts::TAU);
+                    active = true;
+                }
+            } else {
+                self.upd_progress_spring.config = motion.layout_spring;
+                if motion.step_spring(&mut self.upd_progress_spring, dt) {
+                    active = true;
+                }
+            }
+        }
+        self.upd_card_enter_spring.config = motion.snappy_spring;
+        if motion.step_spring(&mut self.upd_card_enter_spring, dt) {
             active = true;
         }
         if let Ok(mut map) = self.seg_springs.try_borrow_mut() {

@@ -12,7 +12,9 @@ pub use display_ddc::{
 };
 pub use grab_move::set_grab_move_enabled;
 pub use screen_ruler::{show_screen_ruler, show_screen_ruler_themed};
-pub use toast::{destroy_hud_toast, show_hud_toast, show_hud_toast_themed};
+pub use toast::{
+    destroy_hud_toast, show_hud_toast, show_hud_toast_themed, show_update_toast_themed,
+};
 pub use window_tools::{
     cycle_same_app_windows, is_awake_enabled, light_switch_current_dark,
     light_switch_should_be_dark, paste_plain_text, set_awake_enabled, snap_active_window,

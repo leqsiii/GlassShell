@@ -793,6 +793,8 @@ pub struct DockConfig {
     pub auto_hide: bool,
     #[serde(default = "default_true")]
     pub always_show_on_desktop: bool,
+    #[serde(default = "default_true")]
+    pub reserve_work_area: bool,
     #[serde(default = "default_slide_speed")]
     pub slide_speed: f32,
     #[serde(default = "default_auto_hide_delay_ms")]
@@ -1353,6 +1355,7 @@ impl Default for DockConfig {
             auto_hide_maximized: true,
             auto_hide: true,
             always_show_on_desktop: true,
+            reserve_work_area: true,
             slide_speed: default_slide_speed(),
             auto_hide_delay_ms: default_auto_hide_delay_ms(),
             reveal_delay_ms: default_reveal_delay_ms(),

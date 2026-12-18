@@ -17,7 +17,7 @@ use glass_win_shell::{
     is_on_desktop, is_protected_system_process, launch_app, launch_app_as_admin,
     open_file_location, open_paths_with_app, open_recycle_bin, open_start_menu,
     resolve_dropped_path, restore_and_focus_window, restore_taskbar, terminate_app_process,
-    MonitorDescriptor, TaskbarGuard, WinXAction, WindowInfo,
+    BottomAppBarGuard, MonitorDescriptor, TaskbarGuard, WinXAction, WindowInfo,
 };
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -243,6 +243,13 @@ fn resolve_dock_monitor(cfg: &DockConfig) -> MonitorDescriptor {
     monitors[idx]
 }
 
+/// Bottom work-area reservation is only active when the Dock is genuinely pinned (always visible).
+/// In auto-hide or smart-hide-on-overlap modes it stays disabled so maximized windows use the full
+/// screen and never flicker/relayout on hover.
+pub fn should_dock_reserve_work_area(cfg: &DockConfig) -> bool {
+    cfg.enabled && cfg.reserve_work_area && !cfg.auto_hide && !cfg.auto_hide_maximized
+}
+
 struct DockHostState {
     dock_hwnd: HWND,
     backdrop_hwnd: HWND,
@@ -253,6 +260,7 @@ struct DockHostState {
     renderer: DockRenderer,
     preview: Option<DwmPreviewPopup>,
     taskbar_guard: TaskbarGuard,
+    bottom_appbar: Option<BottomAppBarGuard>,
     action_callback: Box<dyn FnMut(DockAction)>,
     dpi: f32,
     monitor_rect: RECT,
@@ -313,6 +321,29 @@ fn px_to_dip(px: i32, dpi: f32) -> f32 {
 }
 
 impl DockHostState {
+    fn resting_reserved_height_px(&self) -> i32 {
+        let cfg = &self.model.config.dock;
+        let h_dip = (cfg.icon_size + cfg.padding_y * 2.0 + cfg.bottom_margin).max(24.0);
+        dip_to_px(h_dip, self.dpi).max(24)
+    }
+
+    fn sync_bottom_appbar(&mut self) {
+        if should_dock_reserve_work_area(&self.model.config.dock) {
+            let h_px = self.resting_reserved_height_px();
+            if let Some(ref mut guard) = self.bottom_appbar {
+                guard.update_rect(self.monitor_rect, h_px);
+            } else {
+                self.bottom_appbar = Some(BottomAppBarGuard::register_on_rect(
+                    self.dock_hwnd,
+                    self.monitor_rect,
+                    h_px,
+                ));
+            }
+        } else {
+            self.bottom_appbar = None;
+        }
+    }
+
     fn prune_caches_now(&mut self) {
         let active_keys: Vec<String> = self
             .model
@@ -401,6 +432,7 @@ impl DockHostState {
             self.arm_edge_trigger(true);
         }
         self.sync_overlay_bounds(self.is_expanded);
+        self.sync_bottom_appbar();
         self.refresh_windows_inner(true);
         true
     }
@@ -1651,6 +1683,7 @@ impl DockHostState {
             self.recompute_display_metrics(true);
             self.schedule_backdrop_recreate(180);
         } else {
+            self.sync_bottom_appbar();
             self.refresh_windows_inner(true);
         }
     }
@@ -3627,6 +3660,7 @@ impl DockController {
                 renderer,
                 preview,
                 taskbar_guard,
+                bottom_appbar: None,
                 action_callback,
                 dpi,
                 monitor_rect: mon.rect,
@@ -3676,6 +3710,7 @@ impl DockController {
 
             state.refresh_windows();
             state.sync_overlay_bounds(false);
+            state.sync_bottom_appbar();
 
             if !state.dock_slid_hidden && !state.model.is_fullscreen_hidden {
                 state.dock_window_visible = true;
@@ -3818,6 +3853,31 @@ impl Drop for DockController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dock_reserves_work_area_only_when_pinned_visible() {
+        let mut cfg = DockConfig::default();
+        // Default has auto_hide=true & auto_hide_maximized=true -> no bottom reservation.
+        assert!(!should_dock_reserve_work_area(&cfg));
+
+        // Turning off only auto_hide while auto_hide_maximized stays on -> still no reservation.
+        cfg.auto_hide = false;
+        assert!(!should_dock_reserve_work_area(&cfg));
+
+        // Pinned visible with reserve_work_area=true -> reserve exact resting height.
+        cfg.auto_hide_maximized = false;
+        cfg.reserve_work_area = true;
+        assert!(should_dock_reserve_work_area(&cfg));
+
+        // Explicit opt-out -> no reservation.
+        cfg.reserve_work_area = false;
+        assert!(!should_dock_reserve_work_area(&cfg));
+
+        // Disabled dock -> no reservation.
+        cfg.reserve_work_area = true;
+        cfg.enabled = false;
+        assert!(!should_dock_reserve_work_area(&cfg));
+    }
 
     #[test]
     fn compute_backdrop_pill_px_scales_and_clamps_radius() {

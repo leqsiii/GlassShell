@@ -92,6 +92,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const RUN_SUBKEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
+const STARTUP_APPROVED_RUN_SUBKEY: PCWSTR =
+    w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run");
 const RUN_VALUE_NAME: PCWSTR = w!("GlassShell");
 const APP_REG_SUBKEY: PCWSTR = w!(r"Software\GlassShell");
 
@@ -2096,16 +2098,158 @@ pub fn send_ctrl_shift_vk(vk: u16) {
 
 // --- Autostart Registry Management ---
 
-pub fn is_autostart_enabled() -> bool {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AutostartStatus {
+    Disabled,
+    Enabled,
+    DisabledByTaskManager,
+    PathMissing(String),
+    PathMismatch { registered: String, current: String },
+}
+
+/// Extracts the executable path from a Windows `HKCU\...\Run` command line,
+/// supporting both quoted (`"C:\Dir Name\app.exe" --flag`) and unquoted forms.
+pub fn parse_autostart_exe_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let exe_str = if let Some(rest) = trimmed.strip_prefix('"') {
+        let end = rest.find('"')?;
+        &rest[..end]
+    } else {
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(pos) = lower.find(".exe") {
+            &trimmed[..pos + 4]
+        } else {
+            trimmed.split_whitespace().next()?
+        }
+    };
+    let exe_str = exe_str.trim();
+    (!exe_str.is_empty()).then(|| PathBuf::from(exe_str))
+}
+
+/// Evaluates a Windows `StartupApproved\Run` `REG_BINARY` blob.
+/// Missing/empty blobs mean enabled; even first byte (`0x02`, `0x06`, `0x00`) = enabled,
+/// odd first byte (`0x03`, `0x01`, `0x07`, ...) = disabled in Task Manager / Settings.
+pub fn is_startup_approved_enabled(bytes: &[u8]) -> bool {
+    bytes.is_empty() || (bytes[0] & 1) == 0
+}
+
+fn normalize_win_path_key(p: &Path) -> String {
+    let raw = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let s = raw.to_string_lossy();
+    let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    stripped.replace('/', "\\").to_ascii_lowercase()
+}
+
+pub fn paths_match_exe(registered: &Path, current: &Path) -> bool {
+    normalize_win_path_key(registered) == normalize_win_path_key(current)
+}
+
+fn read_startup_approved_enabled() -> bool {
     unsafe {
         let mut hkey = HKEY::default();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_SUBKEY, 0, KEY_READ, &mut hkey).is_err() {
-            return false;
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            STARTUP_APPROVED_RUN_SUBKEY,
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+        .is_err()
+        {
+            return true;
         }
-        let exists = RegQueryValueExW(hkey, RUN_VALUE_NAME, None, None, None, None).is_ok();
+        let mut buf = [0u8; 32];
+        let mut sz = buf.len() as u32;
+        let ok = RegQueryValueExW(
+            hkey,
+            RUN_VALUE_NAME,
+            None,
+            None,
+            Some(buf.as_mut_ptr()),
+            Some(&mut sz),
+        )
+        .is_ok();
         let _ = RegCloseKey(hkey);
-        exists
+        if ok {
+            let len = (sz as usize).min(buf.len());
+            is_startup_approved_enabled(&buf[..len])
+        } else {
+            true
+        }
     }
+}
+
+fn write_startup_approved_state(enabled: bool) {
+    unsafe {
+        let mut hkey = HKEY::default();
+        if enabled {
+            let mut disp = Default::default();
+            if RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                STARTUP_APPROVED_RUN_SUBKEY,
+                0,
+                None,
+                REG_OPTION_NON_VOLATILE,
+                KEY_WRITE,
+                None,
+                &mut hkey,
+                Some(&mut disp),
+            )
+            .is_ok()
+            {
+                let blob: [u8; 12] = [0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+                let _ = RegSetValueExW(hkey, RUN_VALUE_NAME, 0, REG_BINARY, Some(&blob));
+                let _ = RegCloseKey(hkey);
+            }
+        } else if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            STARTUP_APPROVED_RUN_SUBKEY,
+            0,
+            KEY_WRITE,
+            &mut hkey,
+        )
+        .is_ok()
+        {
+            let _ = RegDeleteValueW(hkey, RUN_VALUE_NAME);
+            let _ = RegCloseKey(hkey);
+        }
+    }
+}
+
+/// Inspects `HKCU\...\Run\GlassShell`, `StartupApproved\Run`, file existence, and path match
+/// against the running executable so the UI never shows a false-positive enabled state.
+pub fn diagnose_autostart_status() -> AutostartStatus {
+    let Some(raw) = read_run_autostart_value() else {
+        return AutostartStatus::Disabled;
+    };
+    if !is_owned_autostart_value(&raw) {
+        return AutostartStatus::Disabled;
+    }
+    let Some(reg_path) = parse_autostart_exe_path(&raw) else {
+        return AutostartStatus::PathMissing(raw);
+    };
+    if !reg_path.exists() {
+        return AutostartStatus::PathMissing(reg_path.display().to_string());
+    }
+    if let Ok(cur_exe) = std::env::current_exe() {
+        if !paths_match_exe(&reg_path, &cur_exe) {
+            return AutostartStatus::PathMismatch {
+                registered: reg_path.display().to_string(),
+                current: cur_exe.display().to_string(),
+            };
+        }
+    }
+    if !read_startup_approved_enabled() {
+        return AutostartStatus::DisabledByTaskManager;
+    }
+    AutostartStatus::Enabled
+}
+
+pub fn is_autostart_enabled() -> bool {
+    matches!(diagnose_autostart_status(), AutostartStatus::Enabled)
 }
 
 pub fn set_autostart(enabled: bool) -> Result<(), String> {
@@ -2121,8 +2265,8 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
             .map_err(|e| format!("RegOpenKeyExW failed: {e}"))?;
 
         let result = if let Some(exe) = exe_opt {
-            let quoted = format!("\"{}\"", exe.display());
-            let wide = to_wide(&quoted);
+            let cmdline = format!("\"{}\" --autostart", exe.display());
+            let wide = to_wide(&cmdline);
             let bytes = std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
             RegSetValueExW(hkey, RUN_VALUE_NAME, 0, REG_SZ, Some(bytes))
                 .ok()
@@ -2133,6 +2277,9 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
         };
 
         let _ = RegCloseKey(hkey);
+        if result.is_ok() {
+            write_startup_approved_state(enabled);
+        }
         result
     }
 }
@@ -2184,6 +2331,7 @@ pub fn remove_all_registry_entries() {
                     let _ = RegDeleteValueW(hkey, RUN_VALUE_NAME);
                     let _ = RegCloseKey(hkey);
                 }
+                write_startup_approved_state(false);
             }
         }
         let _ = RegDeleteTreeW(HKEY_CURRENT_USER, APP_REG_SUBKEY);
@@ -4628,6 +4776,38 @@ Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)
         assert!(!is_owned_autostart_value(""));
         assert!(!is_owned_autostart_value(
             r#""C:\Program Files\OtherApp\other.exe""#
+        ));
+    }
+
+    #[test]
+    fn parses_autostart_paths_and_startup_approved_flags() {
+        assert_eq!(
+            parse_autostart_exe_path(r#""C:\My Tools\GlassShell\glass_shell.exe" --autostart"#),
+            Some(PathBuf::from(r"C:\My Tools\GlassShell\glass_shell.exe"))
+        );
+        assert_eq!(
+            parse_autostart_exe_path(r"D:\Portable\glass_shell.exe --autostart"),
+            Some(PathBuf::from(r"D:\Portable\glass_shell.exe"))
+        );
+        assert_eq!(
+            parse_autostart_exe_path(r"D:\Dir With Spaces\GLASS_SHELL.EXE --portable"),
+            Some(PathBuf::from(r"D:\Dir With Spaces\GLASS_SHELL.EXE"))
+        );
+        assert_eq!(parse_autostart_exe_path("   "), None);
+
+        assert!(is_startup_approved_enabled(&[]));
+        assert!(is_startup_approved_enabled(&[0x02, 0, 0, 0]));
+        assert!(is_startup_approved_enabled(&[0x06, 0, 0, 0]));
+        assert!(!is_startup_approved_enabled(&[0x03, 0, 0, 0]));
+        assert!(!is_startup_approved_enabled(&[0x01, 0, 0, 0]));
+
+        assert!(paths_match_exe(
+            Path::new(r"C:\Tools\GlassShell\glass_shell.exe"),
+            Path::new(r"c:\tools\glassshell\GLASS_SHELL.EXE")
+        ));
+        assert!(!paths_match_exe(
+            Path::new(r"C:\Old\glass_shell.exe"),
+            Path::new(r"C:\New\glass_shell.exe")
         ));
     }
 

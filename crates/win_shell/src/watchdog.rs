@@ -29,6 +29,7 @@ pub struct CrashRecoveryState {
     pub work_area: Option<[i32; 4]>,
     pub screen: Option<[i32; 2]>,
     pub taskbar_visible: Option<bool>,
+    pub taskbar_was_autohide: Option<bool>,
     pub monitor_work_areas: Vec<MonitorWorkAreaSnapshot>,
     pub hidden_windows: Vec<HiddenWindowRecovery>,
 }
@@ -53,6 +54,9 @@ pub fn serialize_recovery_state(state: &CrashRecoveryState) -> String {
     }
     if let Some(vis) = state.taskbar_visible {
         out.push_str(&format!("taskbar_visible={}\n", if vis { 1 } else { 0 }));
+    }
+    if let Some(ah) = state.taskbar_was_autohide {
+        out.push_str(&format!("taskbar_autohide={}\n", if ah { 1 } else { 0 }));
     }
     for snap in &state.monitor_work_areas {
         let [ml, mt, mr, mb] = snap.monitor_rect;
@@ -118,6 +122,13 @@ pub fn parse_recovery_state(text: &str) -> CrashRecoveryState {
                     _ => None,
                 };
             }
+            "taskbar_autohide" => {
+                st.taskbar_was_autohide = match v.trim() {
+                    "1" | "true" => Some(true),
+                    "0" | "false" => Some(false),
+                    _ => None,
+                };
+            }
             "monitor_work_area" => {
                 if let Some((mon_s, work_s)) = v.split_once('|') {
                     if let (Some(monitor_rect), Some(work_area)) =
@@ -175,12 +186,29 @@ fn persist_recovery_snapshot(state: &CrashRecoveryState) {
     }
 }
 
-pub fn update_recovery_shell_state(work_area: [i32; 4], screen: [i32; 2], taskbar_visible: bool) {
+pub fn update_recovery_shell_state(
+    work_area: [i32; 4],
+    screen: [i32; 2],
+    taskbar_visible: bool,
+    taskbar_was_autohide: Option<bool>,
+) {
     if let Ok(mut guard) = recovery_store().lock() {
         guard.work_area = Some(work_area);
         guard.screen = Some(screen);
         guard.taskbar_visible = Some(taskbar_visible);
+        if taskbar_was_autohide.is_some() {
+            guard.taskbar_was_autohide = taskbar_was_autohide;
+        }
         persist_recovery_snapshot(&guard);
+    }
+}
+
+pub fn update_recovery_taskbar_autohide(was_autohide: bool) {
+    if let Ok(mut guard) = recovery_store().lock() {
+        if guard.taskbar_was_autohide.is_none() {
+            guard.taskbar_was_autohide = Some(was_autohide);
+            persist_recovery_snapshot(&guard);
+        }
     }
 }
 
@@ -224,6 +252,11 @@ fn perform_crash_recovery_for_pid(target_pid: u32) {
         }
     }
 
+    if let Some(ref rec) = saved {
+        if let Some(was_ah) = rec.taskbar_was_autohide {
+            crate::taskbar::restore_taskbar_autohide(was_ah);
+        }
+    }
     force_restore_taskbar();
 
     let mut primary_work_area_restored = false;
@@ -334,6 +367,7 @@ mod tests {
             work_area: Some([0, 0, 1920, 1032]),
             screen: Some([1920, 1080]),
             taskbar_visible: Some(true),
+            taskbar_was_autohide: Some(false),
             monitor_work_areas: vec![
                 MonitorWorkAreaSnapshot {
                     monitor_rect: [0, 0, 1920, 1080],

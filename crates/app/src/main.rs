@@ -14,10 +14,12 @@ use glass_core::{
 use glass_dock::{DockAction, DockController};
 use glass_launchpad::{show_launchpad_themed, LaunchpadOutcome};
 use glass_powertools::{
-    dispatch_hotkey_with_config, show_hud_toast_themed, PowerToolsManager, WM_APP_POWERTOOL_HOTKEY,
+    dispatch_hotkey_with_config, show_hud_toast_themed, show_update_toast_themed,
+    PowerToolsManager, WM_APP_POWERTOOL_HOTKEY,
 };
 use glass_settings_ui::{
-    show_about_window_themed, show_settings_window_with_apply, SettingsOutcome, SettingsTab,
+    set_discovered_update, show_about_window_themed, show_settings_window_with_apply,
+    SettingsOutcome, SettingsTab,
 };
 use glass_spotlight::{
     close_spotlight_if_open, is_spotlight_open, show_spotlight_themed, SpotlightOutcome,
@@ -26,15 +28,17 @@ use glass_topbar::{TopBarAction, TopBarController};
 use glass_widgets::{WidgetsAction, WidgetsController};
 use glass_win_shell::{
     apply_staged_update_cli_with_options, check_for_updates_sync, clean_uninstall,
-    cleanup_recovery_state_for_current_process, detect_os_lang, emergency_restore_shell,
-    enforce_taskbar_hidden, enforce_taskbar_hidden_for_hwnd, force_restore_taskbar,
-    get_system_specs, get_windows_build_number, handle_end_session_window_msg,
-    is_autostart_enabled, is_foreground_fullscreen, is_os_reduced_motion_enabled,
-    is_real_explorer_taskbar_hwnd, is_taskbar_hidden, is_windows_dark_theme_enabled,
-    launch_staged_updater, open_url_in_browser, pick_export_zip_path, pick_import_backup_path,
-    prewarm_installed_apps_async, restore_all_hidden_tray_windows, restore_all_monitor_work_areas,
-    reveal_file_in_explorer, run_watchdog_loop, set_tray_maint_interval_ms,
-    shutdown_audio_thread_locals, spawn_watchdog_for_current_process, MIN_SUPPORTED_WINDOWS_BUILD,
+    cleanup_recovery_state_for_current_process, detect_os_lang, diagnose_autostart_status,
+    emergency_restore_shell, enforce_taskbar_hidden, enforce_taskbar_hidden_for_hwnd,
+    force_restore_taskbar, get_system_specs, get_windows_build_number,
+    handle_end_session_window_msg, is_autostart_enabled, is_foreground_fullscreen,
+    is_os_reduced_motion_enabled, is_real_explorer_taskbar_hwnd, is_taskbar_hidden,
+    is_windows_dark_theme_enabled, launch_staged_updater, open_url_in_browser,
+    pick_export_zip_path, pick_import_backup_path, prewarm_installed_apps_async,
+    restore_all_hidden_tray_windows, restore_all_monitor_work_areas, reveal_file_in_explorer,
+    run_watchdog_loop, set_tray_maint_interval_ms, shutdown_audio_thread_locals,
+    spawn_watchdog_for_current_process, wait_for_explorer_shell_ready, AutostartStatus,
+    MIN_SUPPORTED_WINDOWS_BUILD,
 };
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -126,7 +130,7 @@ thread_local! {
 
 static LAST_LOC_EVENT_MS: AtomicU64 = AtomicU64::new(0);
 static OBJ_LIFECYCLE_THROTTLE: EventThrottle = EventThrottle::new(100);
-static STARTUP_UPDATE_TOAST: Mutex<Option<String>> = Mutex::new(None);
+static STARTUP_UPDATE_TOAST: Mutex<Option<glass_core::updater::ReleaseInfo>> = Mutex::new(None);
 static MAIN_WAKE_HWND: AtomicIsize = AtomicIsize::new(0);
 static PENDING_BG_TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -868,11 +872,49 @@ fn main() {
     }
 
     // Refresh System Footprint manifest (never mutate saved config.animations.reduced_motion from OS state)
-    let manifest = collect_system_footprint(is_autostart_enabled(), None);
+    let autostart_status = diagnose_autostart_status();
+    match &autostart_status {
+        AutostartStatus::DisabledByTaskManager => log_msg(
+            LogLevel::Warn,
+            "autostart",
+            "HKCU\\Run entry exists, but Windows StartupApproved\\Run has disabled it in Task Manager.",
+        ),
+        AutostartStatus::PathMissing(p) => log_msg(
+            LogLevel::Warn,
+            "autostart",
+            &format!("HKCU\\Run entry points to missing executable: {p}"),
+        ),
+        AutostartStatus::PathMismatch {
+            registered,
+            current,
+        } => log_msg(
+            LogLevel::Warn,
+            "autostart",
+            &format!(
+                "HKCU\\Run entry points to a different copy ({registered}) than current exe ({current}). Re-toggle Autostart in Settings to update it."
+            ),
+        ),
+        _ => {}
+    }
+    let manifest = collect_system_footprint(autostart_status == AutostartStatus::Enabled, None);
     let _ = save_manifest(&manifest);
 
     // Sync performance budgets, hardware acceleration, and tray maintenance interval
     sync_performance_runtime(&config);
+
+    // Wait for Explorer's real Shell_TrayWnd before creating our tray proxy, AppBar, or hiding taskbar.
+    // Returns immediately (<0.1 ms) when Explorer is already up; prevents logon startup race conditions.
+    let is_autostart_launch = args.iter().any(|a| a == "--autostart");
+    let wait_ms = if is_autostart_launch { 15_000 } else { 4_000 };
+    if !wait_for_explorer_shell_ready(wait_ms) {
+        log_msg(
+            LogLevel::Warn,
+            "startup",
+            &format!(
+                "Explorer Shell_TrayWnd not detected within {wait_ms} ms; continuing startup."
+            ),
+        );
+    }
 
     // Pre-warm application index (disk cache + background scan) so Launchpad & Spotlight open instantly
     prewarm_installed_apps_async();
@@ -973,16 +1015,26 @@ fn main() {
         }
     }
 
-    // Non-blocking background update check on startup
+    // Non-blocking background update check on startup with polite network retry after boot
     if config.updates.updates_enabled && config.updates.auto_check {
         let upd_cfg = config.updates.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(3));
-            if let UpdateCheckResult::UpdateAvailable(rel) = check_for_updates_sync(&upd_cfg) {
-                if let Ok(mut g) = STARTUP_UPDATE_TOAST.lock() {
-                    *g = Some(format!("GlassShell v{} available", rel.version));
+            for delay_secs in [4u64, 20, 60] {
+                std::thread::sleep(std::time::Duration::from_secs(delay_secs));
+                match check_for_updates_sync(&upd_cfg) {
+                    UpdateCheckResult::UpdateAvailable(rel) => {
+                        set_discovered_update(Some(rel.clone()));
+                        if let Ok(mut g) = STARTUP_UPDATE_TOAST.lock() {
+                            *g = Some(rel);
+                        }
+                        wake_main_loop();
+                        return;
+                    }
+                    UpdateCheckResult::OfflineOrError(_) => continue,
+                    UpdateCheckResult::UpToDate { .. }
+                    | UpdateCheckResult::Skipped(_)
+                    | UpdateCheckResult::Disabled => return,
                 }
-                wake_main_loop();
             }
         });
     }
@@ -1067,9 +1119,21 @@ fn main() {
 
         loop {
             if let Ok(mut g) = STARTUP_UPDATE_TOAST.try_lock() {
-                if let Some(toast_txt) = g.take() {
+                if let Some(rel) = g.take() {
                     if config.notifications.enabled && config.notifications.update_notifications {
-                        show_hud_toast_themed(&toast_txt, &config.theme);
+                        let lang = detect_os_lang(&config.general.language);
+                        let title =
+                            format!("{APP_NAME} v{} — {}", rel.version, lang.t("upd.available"));
+                        show_update_toast_themed(
+                            &title,
+                            lang.t("upd.view_update"),
+                            &config.theme,
+                            lang.is_rtl(),
+                            Box::new(|| {
+                                push_cmd(ShellCommand::OpenSettingsTab(SettingsTab::UpdatesAbout));
+                                wake_main_loop();
+                            }),
+                        );
                     }
                 }
             }

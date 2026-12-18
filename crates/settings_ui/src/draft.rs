@@ -481,6 +481,13 @@ impl SettingsDraftManager {
         );
         push_bool!(
             SettingsTab::Dock,
+            "dock.reserve_work_area",
+            "dock_cfg.reserve_work_area",
+            old_c.dock.reserve_work_area,
+            new_c.dock.reserve_work_area,
+        );
+        push_bool!(
+            SettingsTab::Dock,
             "dock.hide_taskbar",
             "dock.hide_taskbar",
             old_c.dock.hide_windows_taskbar,

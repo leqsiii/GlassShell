@@ -31,7 +31,7 @@ use glass_core::meta::{
     GITHUB_FEATURE_REQUEST_URL, GITHUB_RELEASES_URL,
 };
 use glass_core::paths;
-use glass_core::updater::{load_update_history, UpdateCheckResult};
+use glass_core::updater::{load_update_history, ReleaseInfo, UpdateCheckResult};
 use glass_core::{
     AppConfig, ConfigChangeSet, LogLevel, ModuleVisibility, Spring, SpringConfig, TopBarModuleId,
     TopBarModulesConfig, TopBarZone, UiLang,
@@ -99,6 +99,20 @@ static UPD_PROGRESS_MAILBOX: Mutex<Option<(u64, u64)>> = Mutex::new(None);
 static UPD_STAGE_MAILBOX: Mutex<Option<Result<StagedUpdate, String>>> = Mutex::new(None);
 static APPLY_RESULT_MAILBOX: Mutex<Option<ApplyWorkerResult>> = Mutex::new(None);
 static BATTERY_REPORT_MAILBOX: Mutex<Option<Option<std::path::PathBuf>>> = Mutex::new(None);
+static DISCOVERED_UPDATE: Mutex<Option<ReleaseInfo>> = Mutex::new(None);
+
+/// Stores a newly discovered release (e.g. from the background startup update check) so opening
+/// Settings Center immediately displays it instead of resetting to `Idle`.
+pub fn set_discovered_update(release: Option<ReleaseInfo>) {
+    if let Ok(mut g) = DISCOVERED_UPDATE.lock() {
+        *g = release;
+    }
+}
+
+/// Returns the cached release discovered by the background update check, if any.
+pub fn get_discovered_update() -> Option<ReleaseInfo> {
+    DISCOVERED_UPDATE.lock().ok().and_then(|g| g.clone())
+}
 
 struct ScopedApplyCb {
     data: *mut (),
@@ -1994,6 +2008,10 @@ impl SettingsState {
                 self.config.dock.auto_hide_fullscreen = !self.config.dock.auto_hide_fullscreen;
                 self.on_draft_mutated();
             }
+            ControlAction::ToggleDockReserveWorkArea => {
+                self.config.dock.reserve_work_area = !self.config.dock.reserve_work_area;
+                self.on_draft_mutated();
+            }
             ControlAction::ToggleStartBtn => {
                 self.config.dock.show_start_button = !self.config.dock.show_start_button;
                 self.on_draft_mutated();
@@ -2478,6 +2496,8 @@ impl SettingsState {
                     UpdateUiStatus::Checking | UpdateUiStatus::Downloading { .. }
                 ) {
                     self.update_status = UpdateUiStatus::Checking;
+                    self.upd_spinner_phase = 0.0;
+                    self.last_anim_tick = Some(Instant::now());
                     let upd_cfg = self.config.updates.clone();
                     let hwnd_raw = self.hwnd.0 as isize;
                     std::thread::spawn(move || {
@@ -2507,6 +2527,9 @@ impl SettingsState {
                             downloaded: 0,
                             total: 0,
                         };
+                        self.upd_spinner_phase = 0.0;
+                        self.upd_progress_spring.snap(0.0);
+                        self.last_anim_tick = Some(Instant::now());
                         let cfg_clone = self.config.clone();
                         let hwnd_raw = self.hwnd.0 as isize;
                         std::thread::spawn(move || {
@@ -2544,6 +2567,7 @@ impl SettingsState {
                     self.draft_mgr.committed.config.updates.skipped_version =
                         rel.version.to_string();
                     let _ = self.draft_mgr.committed.config.save();
+                    set_discovered_update(None);
                     self.status_msg = format!("v{} — {}", rel.version, lang.t("upd.skip_version"));
                 }
             }
@@ -3499,10 +3523,27 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 SET_ST.with(|c| {
                     if let Ok(mut guard) = c.try_borrow_mut() {
                         if let Some(st) = guard.as_mut() {
-                            if let UpdateCheckResult::UpdateAvailable(ref rel)
-                            | UpdateCheckResult::Skipped(ref rel) = res
-                            {
-                                st.latest_release = Some(rel.clone());
+                            match &res {
+                                UpdateCheckResult::UpdateAvailable(rel) => {
+                                    set_discovered_update(Some(rel.clone()));
+                                    st.latest_release = Some(rel.clone());
+                                    if st.motion_tokens().enabled {
+                                        st.upd_card_enter_spring.snap(0.0);
+                                        st.upd_card_enter_spring.set_target(1.0);
+                                    } else {
+                                        st.upd_card_enter_spring.snap(1.0);
+                                    }
+                                }
+                                UpdateCheckResult::Skipped(rel) => {
+                                    set_discovered_update(None);
+                                    st.latest_release = Some(rel.clone());
+                                }
+                                UpdateCheckResult::UpToDate { .. }
+                                | UpdateCheckResult::Disabled => {
+                                    set_discovered_update(None);
+                                    st.latest_release = None;
+                                }
+                                UpdateCheckResult::OfflineOrError(_) => {}
                             }
                             st.update_status = UpdateUiStatus::Result(res);
                             st.render();
@@ -3518,6 +3559,14 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 SET_ST.with(|c| {
                     if let Ok(mut guard) = c.try_borrow_mut() {
                         if let Some(st) = guard.as_mut() {
+                            if total > 0 {
+                                let frac = (downloaded as f32 / total as f32).clamp(0.0, 1.0);
+                                if st.motion_tokens().enabled {
+                                    st.upd_progress_spring.set_target(frac);
+                                } else {
+                                    st.upd_progress_spring.snap(frac);
+                                }
+                            }
                             st.update_status = UpdateUiStatus::Downloading { downloaded, total };
                             st.render();
                         }
@@ -3535,9 +3584,16 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             let lang = detect_os_lang(&st.config.general.language);
                             match res {
                                 Ok(staged) => {
+                                    st.upd_progress_spring.snap(1.0);
+                                    if st.motion_tokens().enabled {
+                                        st.upd_card_enter_spring.snap(0.0);
+                                        st.upd_card_enter_spring.set_target(1.0);
+                                    } else {
+                                        st.upd_card_enter_spring.snap(1.0);
+                                    }
                                     st.staged_install = Some(staged.clone());
                                     st.update_status = UpdateUiStatus::ReadyToInstall(staged);
-                                    st.status_msg = lang.t("updates.download_install").into();
+                                    st.status_msg = lang.t("upd.ready").into();
                                 }
                                 Err(e) => {
                                     st.update_status = UpdateUiStatus::Error(e.clone());
@@ -3874,6 +3930,34 @@ where
         );
         open_spring.set_target(1.0);
 
+        let cached_release = get_discovered_update();
+        let (init_upd_status, init_latest_rel, mut upd_card_enter_spring) =
+            if let Some(rel) = cached_release {
+                let mut sp = Spring::new(
+                    if initial_motion.enabled && initial_tab == SettingsTab::UpdatesAbout {
+                        0.0
+                    } else {
+                        1.0
+                    },
+                    initial_motion.snappy_spring,
+                );
+                sp.set_target(1.0);
+                (
+                    UpdateUiStatus::Result(UpdateCheckResult::UpdateAvailable(rel.clone())),
+                    Some(rel),
+                    sp,
+                )
+            } else {
+                (
+                    UpdateUiStatus::Idle,
+                    None,
+                    Spring::new(1.0, initial_motion.snappy_spring),
+                )
+            };
+        if !initial_motion.enabled {
+            upd_card_enter_spring.snap(1.0);
+        }
+
         let mut st = SettingsState {
             hwnd,
             backdrop,
@@ -3887,6 +3971,9 @@ where
             scroll_spring: Spring::new(0.0, SpringConfig::MACOS_SLIDE),
             sidebar_scroll_spring: Spring::new(0.0, SpringConfig::MACOS_SLIDE),
             footer_actions_spring: Spring::new(0.0, SpringConfig::NORMALIZED_SNAPPY),
+            upd_spinner_phase: 0.0,
+            upd_progress_spring: Spring::new(0.0, initial_motion.layout_spring),
+            upd_card_enter_spring,
             seg_springs: RefCell::new(HashMap::new()),
             toggle_springs: RefCell::new(HashMap::new()),
             last_anim_tick: None,
@@ -3900,8 +3987,8 @@ where
             local_backups,
             update_history,
             restore_category: BackupCategory::All,
-            update_status: UpdateUiStatus::Idle,
-            latest_release: None,
+            update_status: init_upd_status,
+            latest_release: init_latest_rel,
             tab: initial_tab,
             search_query: String::new(),
             search_focused: false,
@@ -4244,6 +4331,9 @@ mod tests {
             scroll_spring: Spring::new(0.0, SpringConfig::MACOS_SLIDE),
             sidebar_scroll_spring: Spring::new(0.0, SpringConfig::MACOS_SLIDE),
             footer_actions_spring: Spring::new(0.0, SpringConfig::NORMALIZED_SNAPPY),
+            upd_spinner_phase: 0.0,
+            upd_progress_spring: Spring::new(0.0, SpringConfig::MACOS_SLIDE),
+            upd_card_enter_spring: Spring::new(1.0, SpringConfig::NORMALIZED_SNAPPY),
             seg_springs: RefCell::new(HashMap::new()),
             toggle_springs: RefCell::new(HashMap::new()),
             last_anim_tick: None,

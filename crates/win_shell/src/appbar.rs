@@ -6,7 +6,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::{
-    SHAppBarMessage, ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA,
+    SHAppBarMessage, ABE_BOTTOM, ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SystemParametersInfoW, MONITORINFOF_PRIMARY, SM_CXSCREEN, SM_CYSCREEN,
@@ -216,14 +216,16 @@ pub fn restore_work_areas_from_snapshots(snapshots: &[MonitorWorkAreaSnapshot]) 
 }
 
 /// Unregisters all active AppBars and restores WorkAreas across ALL monitors where AppBars
-/// were registered, falling back to `reset_primary_work_area()` if primary was not snapshotted.
+/// were registered, falling back to `reset_primary_work_area()` if primary was not snapshotted
+/// or if Explorer's primary taskbar is currently visible and non-auto-hidden (so a snapshot taken
+/// while GlassShell temporarily enabled `ABS_AUTOHIDE` never covers the restored taskbar).
 pub fn restore_all_monitor_work_areas() {
     unregister_all_appbars();
     let snapshots: Vec<MonitorWorkAreaSnapshot> = lock_recover_try(snapshot_store())
         .map(|mut g| std::mem::take(&mut *g))
         .unwrap_or_default();
     let primary_restored = restore_work_areas_from_snapshots(&snapshots);
-    if !primary_restored {
+    if !primary_restored || !crate::taskbar::is_taskbar_hidden() {
         crate::taskbar::reset_primary_work_area();
     }
 }
@@ -387,6 +389,92 @@ impl TopAppBarGuard {
 }
 
 impl Drop for TopAppBarGuard {
+    fn drop(&mut self) {
+        self.unregister();
+    }
+}
+
+/// Reserves the bottom edge of a monitor for a pinned (non-auto-hiding) GlassShell Dock
+/// so maximized windows sit cleanly above it without overlap.
+pub struct BottomAppBarGuard {
+    hwnd: HWND,
+    registered: bool,
+    last_monitor_rect: Option<RECT>,
+    last_height_px: i32,
+}
+
+impl BottomAppBarGuard {
+    pub fn register_on_rect(hwnd: HWND, monitor_rect: RECT, height_px: i32) -> Self {
+        let mut guard = Self {
+            hwnd,
+            registered: false,
+            last_monitor_rect: None,
+            last_height_px: 0,
+        };
+        guard.update_rect(monitor_rect, height_px);
+        guard
+    }
+
+    pub fn update_rect(&mut self, monitor_rect: RECT, height_px: i32) {
+        let h = height_px.max(24);
+        if self.registered
+            && self.last_monitor_rect == Some(monitor_rect)
+            && self.last_height_px == h
+        {
+            return;
+        }
+        if !self.registered || self.last_monitor_rect != Some(monitor_rect) {
+            capture_monitor_work_area_for_rect(monitor_rect);
+        }
+        unsafe {
+            let mut abd = APPBARDATA {
+                cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+                hWnd: self.hwnd,
+                uEdge: ABE_BOTTOM,
+                rc: RECT {
+                    left: monitor_rect.left,
+                    top: monitor_rect.bottom - h,
+                    right: monitor_rect.right,
+                    bottom: monitor_rect.bottom,
+                },
+                ..Default::default()
+            };
+
+            if !self.registered {
+                SHAppBarMessage(ABM_NEW, &mut abd);
+                self.registered = true;
+                track_registered_appbar_hwnd(self.hwnd);
+            }
+            SHAppBarMessage(ABM_QUERYPOS, &mut abd);
+            abd.rc.left = monitor_rect.left;
+            abd.rc.right = monitor_rect.right;
+            abd.rc.top = abd.rc.bottom - h;
+            SHAppBarMessage(ABM_SETPOS, &mut abd);
+            self.last_monitor_rect = Some(monitor_rect);
+            self.last_height_px = h;
+        }
+        crate::taskbar::enforce_taskbar_hidden();
+    }
+
+    pub fn unregister(&mut self) {
+        if self.registered {
+            unsafe {
+                let mut abd = APPBARDATA {
+                    cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+                    hWnd: self.hwnd,
+                    ..Default::default()
+                };
+                SHAppBarMessage(ABM_REMOVE, &mut abd);
+            }
+            untrack_registered_appbar_hwnd(self.hwnd);
+            self.registered = false;
+            self.last_monitor_rect = None;
+            self.last_height_px = 0;
+        }
+    }
+}
+
+impl Drop for BottomAppBarGuard {
     fn drop(&mut self) {
         self.unregister();
     }

@@ -195,6 +195,14 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         keywords: "dock desktop wallpaper робочий стіл",
     },
     SearchEntry {
+        id: "dock.reserve_work_area",
+        tab: SettingsTab::Dock,
+        title_key: "dock_cfg.reserve_work_area",
+        fallback_title: None,
+        desc_key: "dock_cfg.reserve_work_area_desc",
+        keywords: "dock reserve space work area bottom maximized резервувати місце область",
+    },
+    SearchEntry {
         id: "dock.hide_taskbar",
         tab: SettingsTab::Dock,
         title_key: "dock.hide_taskbar",

@@ -1,6 +1,7 @@
 pub mod appbar;
 pub mod apps_index;
 pub mod audio_mixer;
+pub mod audio_viz;
 pub mod bluetooth;
 pub mod com_guard;
 pub mod global_menu;
@@ -36,6 +37,9 @@ pub use audio_mixer::{
     set_app_audio_mute, set_app_audio_volume, set_default_audio_input_device,
     set_default_audio_output_device, set_spatial_audio_format, AppAudioSession, MediaAudioBinding,
     SpatialAudioOption,
+};
+pub use audio_viz::{
+    audio_viz_beat_pulse, audio_viz_levels, audio_viz_set_active, audio_viz_shutdown,
 };
 pub use bluetooth::{
     classify_bt_cod, format_bt_mac_hex, get_cached_bt_devices, has_connected_bt_device_cached,

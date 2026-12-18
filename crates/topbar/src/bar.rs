@@ -13,7 +13,7 @@ use crate::flyouts::{
 use crate::media_banner::{
     destroy_media_banner, hide_media_banner, show_media_banner_themed, update_media_banner_state,
 };
-use crate::notch_island::NotchIsland;
+use crate::notch_island::{NotchActionResult, NotchIsland, NOTCH_MAX_EXT_DIP};
 use crate::popover_manager::{PopoverId, PopoverManager, HOVER_INTENT_MS};
 use crate::power_menu::show_power_menu;
 use crate::tray_tooltip::{destroy_tray_tooltip, hide_tray_tooltip, show_tray_tooltip_themed};
@@ -39,7 +39,8 @@ use glass_powertools::{
     get_ddc_brightness, is_awake_enabled, set_ddc_brightness, show_hud_toast_themed,
 };
 use glass_win_shell::{
-    close_window, control_media_session_async, detect_os_lang, empty_recycle_bin,
+    audio_viz_set_active, close_window, control_media_session_async, detect_os_lang,
+    empty_recycle_bin,
     enumerate_monitors, extract_icon_from_path, focus_and_send_shortcut, force_toggle_show_desktop,
     get_battery_status_full, get_cached_bluetooth_on, get_cached_network_state,
     get_external_foreground_hwnd, get_foreground_app_name, get_foreground_exe_stem,
@@ -705,9 +706,14 @@ struct TopBarState {
     // Seamless TopBar-integrated Glass Island (MacBook-style concave Notch)
     notch: NotchIsland,
     last_notch_win_h_px: i32,
+    notch_consumed_down: bool,
+    notch_inline_anchor_x_dip: f32,
+    notch_center_left_dip: f32,
+    notch_center_right_dip: f32,
+    last_audio_viz_on: bool,
 }
 
-static PENDING_NOTCH_ART: std::sync::Mutex<Option<(String, u32, u32, Vec<u8>)>> =
+static PENDING_NOTCH_ART: std::sync::Mutex<Option<(String, Option<(u32, u32, Vec<u8>)>)>> =
     std::sync::Mutex::new(None);
 static NOTCH_ART_IN_FLIGHT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
@@ -1187,6 +1193,29 @@ impl TopBarState {
         }
     }
 
+    fn sync_audio_viz(&mut self) {
+        let playing = self
+            .telemetry
+            .media
+            .as_ref()
+            .map(|m| m.is_playing && m.has_track())
+            .unwrap_or(false);
+        let want = self.config.topbar.glass_island_enabled
+            && self.config.topbar.enabled
+            && !self.edit_mode
+            && !self.bar_window_hidden
+            && !self.is_fullscreen_hidden
+            && !glass_gfx::global_motion().reduced_motion
+            && playing;
+        if want != self.last_audio_viz_on {
+            self.last_audio_viz_on = want;
+            audio_viz_set_active(want);
+            if want {
+                self.mark_animating();
+            }
+        }
+    }
+
     fn sync_notch_geometry(&mut self) {
         let bar_h_px = dip_to_px(self.height_dip, self.dpi).max(20);
         let enabled = self.config.topbar.glass_island_enabled && !self.edit_mode;
@@ -1194,7 +1223,8 @@ impl TopBarState {
             if self.notch.current_ext_h_dip() > 0.0 || self.notch.last_applied_rgn.is_some() {
                 self.notch.collapse_to_resting();
                 self.notch.ext_h.snap(0.0);
-                self.notch.sync_window_rgn(self.bar_hwnd, self.screen_w_px, bar_h_px, self.dpi);
+                self.notch
+                    .sync_window_rgn(self.bar_hwnd, self.screen_w_px, bar_h_px, self.dpi);
             }
             if self.last_notch_win_h_px != 0 && self.last_notch_win_h_px != bar_h_px {
                 self.last_notch_win_h_px = bar_h_px;
@@ -1209,39 +1239,35 @@ impl TopBarState {
                         self.monitor_rect.top + self.last_slide_px,
                         self.screen_w_px,
                         bar_h_px,
-                        SWP_NOACTIVATE,
+                        SWP_NOACTIVATE | SWP_NOREDRAW,
                     );
                 }
             }
             return;
         }
-        let max_ext = self
-            .notch
-            .current_ext_h_dip()
-            .max(self.notch.ext_h.target.max(0.0));
-        let want_win_h_px = if max_ext <= 0.5 {
-            bar_h_px
+        // Keep swapchain at full Expanded height while ANY notch view is open or animating:
+        // eliminates mid-spring swapchain resize flashes/stutters, while HRGN keeps left/right
+        // tabs 100% click-through at every frame.
+        let want_win_h_px = if self.notch.is_open_or_pending() {
+            dip_to_px(self.height_dip + NOTCH_MAX_EXT_DIP + 10.0, self.dpi).max(bar_h_px)
         } else {
-            dip_to_px(self.height_dip + max_ext + 10.0, self.dpi).max(bar_h_px)
+            bar_h_px
         };
         if want_win_h_px != self.last_notch_win_h_px {
-            // Keep swapchain steady across animations (only grow for target view or shrink at rest).
-            if want_win_h_px > self.last_notch_win_h_px || max_ext <= 0.5 {
-                self.last_notch_win_h_px = want_win_h_px;
-                let _ = self
-                    .surface
-                    .resize(self.screen_w_px.max(1) as u32, want_win_h_px as u32, self.dpi);
-                unsafe {
-                    let _ = SetWindowPos(
-                        self.bar_hwnd,
-                        HWND_TOPMOST,
-                        self.monitor_rect.left,
-                        self.monitor_rect.top + self.last_slide_px,
-                        self.screen_w_px,
-                        want_win_h_px,
-                        SWP_NOACTIVATE,
-                    );
-                }
+            self.last_notch_win_h_px = want_win_h_px;
+            let _ = self
+                .surface
+                .resize(self.screen_w_px.max(1) as u32, want_win_h_px as u32, self.dpi);
+            unsafe {
+                let _ = SetWindowPos(
+                    self.bar_hwnd,
+                    HWND_TOPMOST,
+                    self.monitor_rect.left,
+                    self.monitor_rect.top + self.last_slide_px,
+                    self.screen_w_px,
+                    want_win_h_px,
+                    SWP_NOACTIVATE | SWP_NOREDRAW,
+                );
             }
         }
         self.notch
@@ -1259,7 +1285,7 @@ impl TopBarState {
             return;
         }
         let key = format!("{}|{}", m.title, m.artist);
-        if key == self.notch.last_art_key
+        if !self.notch.can_fetch_artwork(&key)
             || NOTCH_ART_IN_FLIGHT.swap(true, std::sync::atomic::Ordering::SeqCst)
         {
             return;
@@ -1273,22 +1299,20 @@ impl TopBarState {
                 }
             }
             let _g = Guard;
-            if let Some(item) = glass_win_shell::query_primary_media_with_artwork() {
-                if let Some((w, h, bgra)) = item.thumbnail {
-                    if let Ok(mut slot) = PENDING_NOTCH_ART.lock() {
-                        *slot = Some((key, w, h, bgra));
-                    }
-                    unsafe {
-                        let hw = HWND(hwnd_raw as *mut _);
-                        if windows::Win32::UI::WindowsAndMessaging::IsWindow(hw).as_bool() {
-                            let _ = PostMessageW(
-                                hw,
-                                glass_powertools::WM_APP_ISLAND_EVENT,
-                                WPARAM(0),
-                                LPARAM(0),
-                            );
-                        }
-                    }
+            let thumb = glass_win_shell::query_primary_media_with_artwork()
+                .and_then(|item| item.thumbnail);
+            if let Ok(mut slot) = PENDING_NOTCH_ART.lock() {
+                *slot = Some((key, thumb));
+            }
+            unsafe {
+                let hw = HWND(hwnd_raw as *mut _);
+                if windows::Win32::UI::WindowsAndMessaging::IsWindow(hw).as_bool() {
+                    let _ = PostMessageW(
+                        hw,
+                        glass_powertools::WM_APP_ISLAND_EVENT,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
                 }
             }
         });
@@ -1355,6 +1379,7 @@ impl TopBarState {
         if (self.slide_y.value - prev_slide).abs() > 0.01 {
             self.sync_window_slide_pos();
         }
+        self.sync_audio_viz();
         if self.config.topbar.glass_island_enabled && !self.edit_mode {
             let media_playing = self
                 .telemetry
@@ -3152,8 +3177,12 @@ impl TopBarState {
             }
 
             // --- CENTER ZONE ---
+            self.notch_center_left_dip = w * 0.5 - 64.0 * s;
+            self.notch_center_right_dip = w * 0.5 + 64.0 * s;
+            self.notch_inline_anchor_x_dip = w * 0.5 + 72.0 * s;
             if has_center {
                 let mut cx = center_group_left;
+                let mut group_end = center_group_left;
                 for (mod_id, item_w) in &center_items {
                     match *mod_id {
                         TopBarModuleId::Clock => {
@@ -3537,8 +3566,12 @@ impl TopBarState {
                         }
                         TopBarModuleId::SystemTray => {}
                     }
+                    group_end = cx + *item_w;
                     cx += *item_w + center_gap;
                 }
+                self.notch_center_left_dip = center_group_left - 4.0 * s;
+                self.notch_center_right_dip = group_end + 4.0 * s;
+                self.notch_inline_anchor_x_dip = group_end + 8.0 * s;
             }
 
             // --- RIGHT SIDE (right-to-left, airy macOS 27 optical spacing scaled by `s`) ---
@@ -4766,14 +4799,30 @@ impl TopBarState {
             let media_ref = self.telemetry.media.as_ref();
             let mut ind_tok = DesignTokens::from_theme(&self.config.theme);
             ind_tok.dark = !light_surface;
+            let eq_bar_accent = {
+                let dr = (self.cur_bg[0] - ind_tok.accent.r).abs();
+                let dg = (self.cur_bg[1] - ind_tok.accent.g).abs();
+                let db = (self.cur_bg[2] - ind_tok.accent.b).abs();
+                if self.cur_bg[3] > 0.45 && (dr + dg + db) < 0.70 {
+                    let lum = 0.2126 * self.cur_bg[0] + 0.7152 * self.cur_bg[1] + 0.0722 * self.cur_bg[2];
+                    if lum > 0.52 {
+                        D2D1_COLOR_F { r: 0.08, g: 0.09, b: 0.12, a: 0.96 }
+                    } else {
+                        D2D1_COLOR_F { r: 0.98, g: 0.99, b: 1.0, a: 0.96 }
+                    }
+                } else {
+                    color_with_alpha(ind_tok.accent, 0.96)
+                }
+            };
             self.notch.draw_inline_indicators(
                 &self.surface,
-                w * 0.5 + 108.0 * s,
+                self.notch_inline_anchor_x_dip,
                 h,
                 media_ref,
                 &self.telemetry.mic_usage,
                 timer_snap.as_ref(),
                 &ind_tok,
+                eq_bar_accent,
             );
             self.notch.render_notch_dropdown(
                 &self.surface,
@@ -5453,6 +5502,17 @@ impl TopBarState {
         if force || next != self.telemetry {
             let battery_changed = next.battery != self.telemetry.battery;
             self.telemetry = next;
+            self.sync_audio_viz();
+            if self.config.topbar.glass_island_enabled
+                && self
+                    .telemetry
+                    .media
+                    .as_ref()
+                    .map(|m| m.has_track())
+                    .unwrap_or(false)
+            {
+                self.trigger_notch_artwork_fetch();
+            }
             if battery_changed && self.config.battery.reduce_effects_on_battery_saver {
                 let _ = self.refresh_energy_saver_state(None);
             }
@@ -6712,6 +6772,15 @@ fn handle_topbar_click_safe_ex(x_px: i32, from_hover_switch: bool) {
         let popover_id = zone_to_popover_id(&zone_kind);
         let opens_popup = popover_id.is_some();
         if opens_popup {
+            // Always tuck Glass Island away before opening any TopBar flyout so popups never
+            // overlap an open notch.
+            if st.notch.is_open_or_pending() {
+                st.notch.collapse_to_resting();
+                st.notch.ext_h.snap(0.0);
+                st.notch.width.snap(220.0);
+                st.notch.content_alpha.snap(0.0);
+                st.sync_notch_geometry();
+            }
             if let Some(pid) = popover_id {
                 st.popover_mgr.begin_open(pid);
             }
@@ -6780,6 +6849,15 @@ fn handle_secondary_topbar_click_safe(
         let popover_id = zone_to_popover_id(&zone_kind);
         let opens_popup = popover_id.is_some();
         if opens_popup {
+            // Always tuck Glass Island away before opening any TopBar flyout so popups never
+            // overlap an open notch.
+            if st.notch.is_open_or_pending() {
+                st.notch.collapse_to_resting();
+                st.notch.ext_h.snap(0.0);
+                st.notch.width.snap(220.0);
+                st.notch.content_alpha.snap(0.0);
+                st.sync_notch_geometry();
+            }
             if let Some(pid) = popover_id {
                 st.popover_mgr.begin_open(pid);
             }
@@ -8848,18 +8926,18 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                         // 1b. Integrated Glass Island hover peek & button highlight
                         if st.config.topbar.glass_island_enabled && !st.edit_mode {
                             let in_notch = st.notch.point_in_notch(x_dip, y_dip, st.height_dip);
+                            let in_inline =
+                                st.notch.point_in_inline_indicators(x_dip, y_dip, st.height_dip);
+                            let over_weather = st.zones.iter().any(|z| {
+                                x_dip >= z.left
+                                    && x_dip <= z.right
+                                    && matches!(z.kind, HitZoneKind::Weather)
+                            });
                             let in_center = y_dip <= st.height_dip
-                                && x_dip >= st.width_dip * 0.5 - 115.0
-                                && x_dip <= st.width_dip * 0.5 + 115.0;
-                            let has_media = st
-                                .telemetry
-                                .media
-                                .as_ref()
-                                .map(|m| m.has_track())
-                                .unwrap_or(false);
-                            let has_timer =
-                                glass_powertools::get_glass_island_timer_snapshot().is_some();
-                            let toggled = st.notch.set_hovered(in_notch || in_center, has_media, has_timer);
+                                && !over_weather
+                                && x_dip >= st.notch_center_left_dip
+                                && x_dip <= st.notch_center_right_dip;
+                            let toggled = st.notch.set_hovered(in_notch || in_inline || in_center);
                             let next_act = if in_notch {
                                 st.notch.hit_test(x_dip, y_dip)
                             } else {
@@ -8867,11 +8945,18 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                             };
                             let act_changed = next_act != st.notch.hover_action;
                             st.notch.hover_action = next_act;
+                            if toggled && st.notch.hovered {
+                                st.trigger_notch_artwork_fetch();
+                            }
+                            if in_notch {
+                                st.hovered_zone_bounds = None;
+                                st.hover_alpha.set_target(0.0);
+                            }
                             if toggled || act_changed {
                                 st.mark_animating();
                                 st.render();
                             }
-                            if in_notch {
+                            if in_notch || in_inline {
                                 return;
                             }
                         }
@@ -9129,15 +9214,7 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                     if let Some(st) = guard.as_mut() {
                         st.tracking_mouse = false;
                         if st.config.topbar.glass_island_enabled && !st.edit_mode {
-                            let has_media = st
-                                .telemetry
-                                .media
-                                .as_ref()
-                                .map(|m| m.has_track())
-                                .unwrap_or(false);
-                            let has_timer =
-                                glass_powertools::get_glass_island_timer_snapshot().is_some();
-                            if st.notch.set_hovered(false, has_media, has_timer) {
+                            if st.notch.set_hovered(false) {
                                 st.mark_animating();
                                 st.render();
                             }
@@ -9189,41 +9266,72 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             let mut need_capture = false;
             let mut handled_edit = false;
+            let mut open_cal_from_notch: Option<(i32, i32, UiLang, ThemeConfig)> = None;
             TOPBAR.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         let x_dip = x_px as f32 * 96.0 / st.dpi;
                         let y_dip = y_px as f32 * 96.0 / st.dpi;
+                        st.notch_consumed_down = false;
                         if st.config.topbar.glass_island_enabled && !st.edit_mode {
-                            if st.notch.point_in_notch(x_dip, y_dip, st.height_dip) {
+                            let in_notch = st.notch.point_in_notch(x_dip, y_dip, st.height_dip);
+                            let in_inline =
+                                st.notch.point_in_inline_indicators(x_dip, y_dip, st.height_dip);
+                            let over_weather = st.zones.iter().any(|z| {
+                                x_dip >= z.left
+                                    && x_dip <= z.right
+                                    && matches!(z.kind, HitZoneKind::Weather)
+                            });
+                            let over_clock = st.zones.iter().any(|z| {
+                                x_dip >= z.left
+                                    && x_dip <= z.right
+                                    && matches!(z.kind, HitZoneKind::Clock)
+                            });
+                            if in_notch {
+                                st.pressed_armed = false;
+                                st.pressed_zone_bounds = None;
+                                st.pressed_origin_bounds = None;
+                                st.notch_consumed_down = true;
                                 if let Some(act) = st.notch.hit_test(x_dip, y_dip) {
+                                    st.notch.pressed_action = Some(act);
                                     let media_clone = st.telemetry.media.clone();
-                                    let need_redraw =
-                                        st.notch.execute_action(act, media_clone.as_ref());
-                                    if need_redraw {
-                                        st.mark_animating();
-                                        st.render();
+                                    match st.notch.execute_action(act, media_clone.as_ref()) {
+                                        NotchActionResult::OpenCalendar => {
+                                            st.sync_notch_geometry();
+                                            let ax = st.monitor_rect.left
+                                                + dip_to_px(st.width_dip * 0.5, st.dpi);
+                                            let ay = st.monitor_rect.top
+                                                + dip_to_px(st.height_dip + 4.0, st.dpi);
+                                            open_cal_from_notch = Some((
+                                                ax,
+                                                ay,
+                                                st.lang,
+                                                st.config.theme.clone(),
+                                            ));
+                                        }
+                                        NotchActionResult::Redraw | NotchActionResult::None => {
+                                            st.trigger_notch_artwork_fetch();
+                                            st.mark_animating();
+                                            st.render();
+                                        }
                                     }
                                     handled_edit = true;
                                     return;
                                 }
-                            } else if y_dip <= st.height_dip
-                                && x_dip >= st.width_dip * 0.5 - 95.0
-                                && x_dip <= st.width_dip * 0.5 + 95.0
-                            {
-                                let over_weather = st.zones.iter().any(|z| {
-                                    x_dip >= z.left
-                                        && x_dip <= z.right
-                                        && matches!(z.kind, HitZoneKind::Weather)
-                                });
-                                if !over_weather {
-                                    st.notch.toggle_expand();
-                                    st.trigger_notch_artwork_fetch();
-                                    st.mark_animating();
-                                    st.render();
-                                    handled_edit = true;
-                                    return;
-                                }
+                                st.render();
+                                handled_edit = true;
+                                return;
+                            } else if (in_inline || over_clock) && !over_weather && y_dip <= st.height_dip {
+                                st.pressed_armed = false;
+                                st.pressed_zone_bounds = None;
+                                st.pressed_origin_bounds = None;
+                                st.notch_consumed_down = true;
+                                st.notch.toggle_expand();
+                                st.trigger_notch_artwork_fetch();
+                                st.mark_animating();
+                                st.render();
+                                handled_edit = true;
+                                return;
                             }
                         }
                         if st.edit_mode {
@@ -9311,6 +9419,11 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                     }
                 }
             });
+            if let Some((ax, ay, lang, theme)) = open_cal_from_notch {
+                let _ = dismiss_active_modal();
+                let _ = show_calendar_flyout(ax, ay, lang, &theme);
+                return LRESULT(0);
+            }
             if handled_edit {
                 if need_capture {
                     let _ = SetCapture(hwnd);
@@ -9518,6 +9631,14 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             TOPBAR.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
+                        if st.notch_consumed_down {
+                            st.notch_consumed_down = false;
+                            if st.notch.pressed_action.take().is_some() {
+                                st.render();
+                            }
+                            handled_edit = true;
+                            return;
+                        }
                         if st.edit_mode {
                             handled_edit = true;
                             if let Some(drag) = st.edit_drag.take() {
@@ -9805,8 +9926,15 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         let mut changed = false;
-                        if let Some((k, w, h, bgra)) = pending_art {
-                            st.notch.update_artwork(&st.surface, k, w, h, &bgra);
+                        if let Some((k, thumb_opt)) = pending_art {
+                            match thumb_opt {
+                                Some((w, h, bgra)) => {
+                                    st.notch.update_artwork(&st.surface, k, w, h, &bgra);
+                                }
+                                None => {
+                                    st.notch.note_artwork_miss(k);
+                                }
+                            }
                             changed = true;
                         }
                         if st.config.topbar.glass_island_enabled {
@@ -10622,6 +10750,11 @@ impl TopBarController {
                 last_frame: Instant::now(),
                 notch: NotchIsland::new(),
                 last_notch_win_h_px: 0,
+                notch_consumed_down: false,
+                notch_inline_anchor_x_dip: 0.0,
+                notch_center_left_dip: 0.0,
+                notch_center_right_dip: 0.0,
+                last_audio_viz_on: false,
             };
             state.update_palette_targets(true);
             state.sync_secondary_monitors(true);
@@ -10704,6 +10837,7 @@ impl TopBarController {
 
 impl Drop for TopBarController {
     fn drop(&mut self) {
+        audio_viz_set_active(false);
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_TELEMETRY_ID);
             let _ = KillTimer(self.hwnd, TIMER_ADAPTIVE_SETTLE_ID);

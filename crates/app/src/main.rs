@@ -818,6 +818,7 @@ fn shutdown_ui_caches_and_gfx() {
     destroy_layout_indicator();
     destroy_glass_island();
     destroy_notification_banners();
+    glass_win_shell::audio_viz_shutdown();
     glass_win_shell::clear_win_shell_caches();
     glass_gfx::shutdown_shared_gfx();
 }

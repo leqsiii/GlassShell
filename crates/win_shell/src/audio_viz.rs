@@ -14,14 +14,12 @@ use windows::Win32::Media::Audio::{
     WAVEFORMATEX,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
+use windows::Win32::System::Threading::{
+    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+};
 
-const SAMPLE_BUF_LEN: usize = 1024;
-const BAND_PROBES_HZ: [[f32; 3]; 4] = [
-    [52.0, 74.0, 102.0],      // Sub-bass / kick
-    [150.0, 220.0, 320.0],    // Bass / warmth
-    [550.0, 900.0, 1450.0],   // Vocals / mids
-    [2400.0, 4200.0, 6800.0], // Presence / treble
-];
+const SAMPLE_BUF_LEN: usize = 256;
+const BAND_FREQS_HZ: [f32; 4] = [65.0, 185.0, 880.0, 3200.0];
 const NOISE_GATE_RAW: f32 = 0.0015;
 const AGC_FLOOR: f32 = 0.012;
 const WAVE_FORMAT_PCM_TAG: u16 = 1;
@@ -299,42 +297,37 @@ fn read_mono_sample(frame: &[u8], ch: usize, kind: SampleKind) -> f32 {
     }
 }
 
-/// Computes normalized 4-band Hann-windowed Goertzel magnitudes across 3 sub-frequency probes
-/// per band using a precomputed Hann table (zero `cos()` per sample!).
-pub(crate) fn compute_4band_energy(samples: &[f32; SAMPLE_BUF_LEN], sample_rate: f32) -> [f32; 4] {
+/// Computes normalized 4-band Hann-windowed Goertzel magnitudes directly over the circular
+/// `ring` buffer (zero heap/stack copy, bitmask wrap, precomputed 1 KB Hann table).
+pub(crate) fn compute_4band_energy(
+    ring: &[f32; SAMPLE_BUF_LEN],
+    ring_pos: usize,
+    sample_rate: f32,
+) -> [f32; 4] {
     let n = SAMPLE_BUF_LEN as f32;
+    let mask = SAMPLE_BUF_LEN - 1;
     let sr = sample_rate.max(8_000.0);
     let win = hann_window();
     let mut out = [0.0_f32; 4];
-    for (bi, probes) in BAND_PROBES_HZ.iter().enumerate() {
-        let mut max_mag = 0.0_f32;
-        let mut sum_sq = 0.0_f32;
-        for &freq in probes {
-            let f = freq.min(sr * 0.45);
-            let omega = std::f32::consts::TAU * f / sr;
-            let coeff = 2.0 * omega.cos();
-            let mut s1 = 0.0_f32;
-            let mut s2 = 0.0_f32;
-            for i in 0..SAMPLE_BUF_LEN {
-                let s0 = samples[i] * win[i] + coeff * s1 - s2;
-                s2 = s1;
-                s1 = s0;
-            }
-            let power = (s1 * s1 + s2 * s2 - coeff * s1 * s2).max(0.0);
-            let mag = power.sqrt() / (n * 0.25);
-            if mag > max_mag {
-                max_mag = mag;
-            }
-            sum_sq += mag * mag;
+    for (bi, &freq) in BAND_FREQS_HZ.iter().enumerate() {
+        let f = freq.min(sr * 0.45);
+        let omega = std::f32::consts::TAU * f / sr;
+        let coeff = 2.0 * omega.cos();
+        let mut s1 = 0.0_f32;
+        let mut s2 = 0.0_f32;
+        for (i, &w) in win.iter().enumerate() {
+            let s0 = ring[(ring_pos + i) & mask] * w + coeff * s1 - s2;
+            s2 = s1;
+            s1 = s0;
         }
-        let rms_mag = (sum_sq / probes.len() as f32).sqrt();
+        let power = (s1 * s1 + s2 * s2 - coeff * s1 * s2).max(0.0);
         let weight = match bi {
             0 => 1.0,
             1 => 1.35,
             2 => 2.25,
             _ => 3.4,
         };
-        out[bi] = (max_mag * 0.72 + rms_mag * 0.28) * weight;
+        out[bi] = (power.sqrt() / (n * 0.25)) * weight;
     }
     out
 }
@@ -355,6 +348,11 @@ fn wait_interruptible(dur: Duration) -> bool {
 }
 
 fn viz_worker_main() {
+    // SAFETY: Lowers priority of this dedicated background DSP worker thread only so Windows
+    // prefers efficiency cores and minimal power draw.
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    }
     let Ok(_com) = ComApartmentGuard::init_mta() else {
         return;
     };
@@ -413,15 +411,28 @@ fn run_capture_session() -> windows::core::Result<()> {
             ));
         };
 
-        // Pass 0 so WASAPI chooses the endpoint's safe minimum buffer (handles BT/HDMI drivers).
-        audio_client.Initialize(
-            AUDCLNT_SHAREMODE_SHARED,
-            AUDCLNT_STREAMFLAGS_LOOPBACK,
-            0,
-            0,
-            pwfx,
-            None,
-        )?;
+        // Request a 100 ms shared-mode buffer so a 48 ms sleep never drops packets; fall back to 0
+        // if a Bluetooth/HDMI driver rejects an explicit duration.
+        if audio_client
+            .Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_LOOPBACK,
+                1_000_000,
+                0,
+                pwfx,
+                None,
+            )
+            .is_err()
+        {
+            audio_client.Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_LOOPBACK,
+                0,
+                0,
+                pwfx,
+                None,
+            )?;
+        }
         let capture: IAudioCaptureClient = audio_client.GetService()?;
         audio_client.Start()?;
 
@@ -435,9 +446,9 @@ fn run_capture_session() -> windows::core::Result<()> {
         }
         let _stop_guard = StopClient(&audio_client);
 
-        // Decimate ultra-high sample rates (96/192 kHz) down near 48 kHz so 1024 samples
-        // always cleanly resolves 68 Hz vs 175 Hz without extra FFT overhead.
-        let stride_frames = (sample_rate / 48_000).max(1) as usize;
+        // Decimate down to ~12 kHz so a tiny 256-sample Goertzel window keeps ~47 Hz bin width
+        // (matching 1024 @ 48 kHz) at ~12x lower CPU and 4x smaller memory footprint.
+        let stride_frames = (sample_rate / 12_000).max(1) as usize;
         let effective_sr = sample_rate as f32 / stride_frames as f32;
 
         let mut ring = [0.0_f32; SAMPLE_BUF_LEN];
@@ -453,6 +464,7 @@ fn run_capture_session() -> windows::core::Result<()> {
         while ACTIVE_SIGNAL.load(Ordering::Acquire) {
             let mut packet_len = capture.GetNextPacketSize()?;
             let mut any_packet = false;
+            let mut any_non_silent = false;
             while packet_len > 0 {
                 let mut data_ptr: *mut u8 = std::ptr::null_mut();
                 let mut frames_read = 0u32;
@@ -492,6 +504,7 @@ fn run_capture_session() -> windows::core::Result<()> {
                             got_audio_once = true;
                             RUNNING_REAL_CAPTURE.store(true, Ordering::Release);
                         }
+                        any_non_silent = true;
                         last_packet_at = Instant::now();
                     }
                     any_packet = true;
@@ -514,38 +527,37 @@ fn run_capture_session() -> windows::core::Result<()> {
                 }
             }
 
-            if any_packet && got_audio_once && ACTIVE_SIGNAL.load(Ordering::Acquire) {
-                let mut ordered = [0.0_f32; SAMPLE_BUF_LEN];
-                let first = SAMPLE_BUF_LEN - ring_pos;
-                ordered[..first].copy_from_slice(&ring[ring_pos..]);
-                ordered[first..].copy_from_slice(&ring[..ring_pos]);
-
-                let raw = compute_4band_energy(&ordered, effective_sr);
+            if any_packet
+                && any_non_silent
+                && got_audio_once
+                && ACTIVE_SIGNAL.load(Ordering::Acquire)
+            {
+                let raw = compute_4band_energy(&ring, ring_pos, effective_sr);
                 let max_raw = raw.iter().copied().fold(0.0_f32, f32::max);
                 if max_raw < NOISE_GATE_RAW {
-                    agc_peak = (agc_peak * 0.965).max(AGC_FLOOR);
+                    agc_peak = (agc_peak * 0.90).max(AGC_FLOOR);
                     for i in 0..4 {
-                        smoothed[i] *= 0.76;
+                        smoothed[i] *= 0.62;
                         if smoothed[i] < 0.012 {
                             smoothed[i] = 0.0;
                         }
                         store_f32(&LEVELS[i], smoothed[i]);
                     }
                     prev_bass = smoothed[0] * 0.65 + smoothed[1] * 0.35;
-                    pulse = (pulse * 0.80).clamp(0.0, 1.0);
+                    pulse = (pulse * 0.72).clamp(0.0, 1.0);
                     store_f32(&BEAT_PULSE, pulse);
                 } else {
                     if max_raw > agc_peak {
                         agc_peak = max_raw;
                     } else {
-                        agc_peak = (agc_peak * 0.965).max(AGC_FLOOR);
+                        agc_peak = (agc_peak * 0.90).max(AGC_FLOOR);
                     }
                     for i in 0..4 {
                         let norm = (raw[i] / agc_peak).clamp(0.0, 1.0).powf(0.62);
                         let next = if norm > smoothed[i] {
-                            smoothed[i] + (norm - smoothed[i]) * 0.84
+                            smoothed[i] + (norm - smoothed[i]) * 0.86
                         } else {
-                            smoothed[i] * 0.72 + norm * 0.28
+                            smoothed[i] * 0.62 + norm * 0.38
                         };
                         smoothed[i] = if next < 0.012 { 0.0 } else { next };
                         store_f32(&LEVELS[i], smoothed[i]);
@@ -556,23 +568,23 @@ fn run_capture_session() -> windows::core::Result<()> {
                     pulse = if transient > 0.055 {
                         (pulse.max(transient * 2.8)).clamp(0.0, 1.0)
                     } else {
-                        (pulse * 0.80).clamp(0.0, 1.0)
+                        (pulse * 0.72).clamp(0.0, 1.0)
                     };
                     store_f32(&BEAT_PULSE, pulse);
                 }
             } else if ACTIVE_SIGNAL.load(Ordering::Acquire) {
                 for i in 0..4 {
-                    smoothed[i] *= 0.80;
-                    if smoothed[i] < 0.01 {
+                    smoothed[i] *= 0.62;
+                    if smoothed[i] < 0.012 {
                         smoothed[i] = 0.0;
                     }
                     store_f32(&LEVELS[i], smoothed[i]);
                 }
-                pulse *= 0.82;
+                pulse *= 0.72;
                 store_f32(&BEAT_PULSE, pulse);
             }
 
-            if !wait_interruptible(Duration::from_millis(12)) {
+            if !wait_interruptible(Duration::from_millis(48)) {
                 break;
             }
         }
@@ -596,13 +608,13 @@ mod tests {
     #[test]
     fn goertzel_separates_silence_and_band_frequencies() {
         let silence = [0.0_f32; SAMPLE_BUF_LEN];
-        let e_sil = compute_4band_energy(&silence, 48_000.0);
+        let e_sil = compute_4band_energy(&silence, 0, 12_000.0);
         assert!(e_sil.iter().all(|&v| v == 0.0));
 
-        let kick = compute_4band_energy(&make_sine(68.0, 48_000.0), 48_000.0);
-        let bass = compute_4band_energy(&make_sine(175.0, 48_000.0), 48_000.0);
-        let mid = compute_4band_energy(&make_sine(850.0, 48_000.0), 48_000.0);
-        let high = compute_4band_energy(&make_sine(3_400.0, 48_000.0), 48_000.0);
+        let kick = compute_4band_energy(&make_sine(65.0, 12_000.0), 0, 12_000.0);
+        let bass = compute_4band_energy(&make_sine(185.0, 12_000.0), 0, 12_000.0);
+        let mid = compute_4band_energy(&make_sine(880.0, 12_000.0), 0, 12_000.0);
+        let high = compute_4band_energy(&make_sine(3_200.0, 12_000.0), 0, 12_000.0);
 
         assert!(kick[0] > kick[1] && kick[0] > kick[2] && kick[0] > kick[3]);
         assert!(bass[1] > bass[0] && bass[1] > bass[2] && bass[1] > bass[3]);
@@ -613,18 +625,18 @@ mod tests {
     #[test]
     fn goertzel_responds_to_quiet_signal_and_rejects_silence() {
         let silence = [0.0_f32; SAMPLE_BUF_LEN];
-        let e_sil = compute_4band_energy(&silence, 48_000.0);
+        let e_sil = compute_4band_energy(&silence, 0, 12_000.0);
         let max_sil = e_sil.iter().copied().fold(0.0_f32, f32::max);
         assert!(max_sil < NOISE_GATE_RAW);
 
-        let mut quiet = make_sine(220.0, 48_000.0);
+        let mut quiet = make_sine(185.0, 12_000.0);
         for s in &mut quiet {
             *s *= 0.03;
         }
-        let e_quiet = compute_4band_energy(&quiet, 48_000.0);
+        let e_quiet = compute_4band_energy(&quiet, 64, 12_000.0);
         assert!(
             e_quiet[1] > NOISE_GATE_RAW * 5.0,
-            "expected quiet 220 Hz sine well above noise gate, got {:?}",
+            "expected quiet 185 Hz sine well above noise gate, got {:?}",
             e_quiet
         );
     }

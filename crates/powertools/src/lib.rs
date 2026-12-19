@@ -53,9 +53,10 @@ pub use toast::{
     destroy_hud_toast, show_hud_toast, show_hud_toast_themed, show_update_toast_themed,
 };
 pub use window_tools::{
-    cycle_same_app_windows, is_awake_enabled, light_switch_current_dark,
-    light_switch_should_be_dark, paste_plain_text, set_awake_enabled, snap_active_window,
-    toggle_always_on_top, SnapZone,
+    center_active_window, cycle_same_app_windows, forget_centered_window, is_awake_enabled,
+    is_center_window_enabled, light_switch_current_dark, light_switch_should_be_dark,
+    maybe_auto_center_window, paste_plain_text, set_awake_enabled, set_center_window_enabled,
+    snap_active_window, toggle_always_on_top, SnapZone,
 };
 
 use glass_core::{PowerToolsConfig, ThemeConfig, UiLang};
@@ -86,6 +87,7 @@ const HK_COLOR_PICKER: i32 = 9102;
 const HK_WINDOW_HOPPER: i32 = 9103;
 const HK_PLAIN_PASTE: i32 = 9104;
 const HK_SCREEN_RULER: i32 = 9105;
+const HK_CENTER_WINDOW: i32 = 9106;
 const HK_SNAP_LEFT: i32 = 9110;
 const HK_SNAP_RIGHT: i32 = 9111;
 const HK_SNAP_UP: i32 = 9112;
@@ -396,6 +398,9 @@ impl PowerToolsManager {
         // 3.6 Optional Quick Look Space preview hook (0 threads/hooks when OFF)
         set_quick_look_enabled(cfg.quick_look, self.target_hwnd);
 
+        // 3.7 Optional Center Window auto-centering tracker (0 overhead when OFF)
+        set_center_window_enabled(cfg.center_window);
+
         // 4. Hotkey-driven utilities (registered ONLY when enabled!)
         if cfg.always_on_top {
             self.reg_hk(HK_ALWAYS_ON_TOP, MOD_WIN | MOD_CONTROL, VK_T.0 as u32, None);
@@ -421,6 +426,14 @@ impl PowerToolsManager {
         }
         if cfg.screen_ruler {
             self.reg_hk(HK_SCREEN_RULER, MOD_WIN | MOD_SHIFT, VK_M.0 as u32, None);
+        }
+        if cfg.center_window {
+            self.reg_hk(
+                HK_CENTER_WINDOW,
+                MOD_WIN | MOD_CONTROL | MOD_ALT,
+                VK_C.0 as u32,
+                None,
+            );
         }
         if cfg.fancy_zones {
             let m = MOD_WIN | MOD_ALT;
@@ -500,6 +513,10 @@ pub fn dispatch_hotkey_with_config(
             show_screen_ruler_themed(theme, lang);
             true
         }
+        HK_CENTER_WINDOW if cfg.center_window => {
+            center_active_window(theme.dark_mode, lang);
+            true
+        }
         HK_SNAP_LEFT if cfg.fancy_zones => {
             snap_active_window(SnapZone::LeftHalf, theme.dark_mode, lang);
             true
@@ -541,6 +558,7 @@ impl Drop for PowerToolsManager {
         self.unregister_all();
         set_awake_enabled(false);
         set_grab_move_enabled(false);
+        set_center_window_enabled(false);
         glass_win_shell::set_clipboard_history_enabled(false);
         destroy_quick_look();
         destroy_hud_toast();

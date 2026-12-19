@@ -1250,6 +1250,13 @@ impl SettingsDraftManager {
             old_c.powertools.quick_look,
             new_c.powertools.quick_look,
         );
+        push_bool!(
+            SettingsTab::PowerTools,
+            "pt.center_window",
+            "pt_cfg.center_window_title",
+            old_c.powertools.center_window,
+            new_c.powertools.center_window,
+        );
 
         // Notifications & Privacy
         push_bool!(

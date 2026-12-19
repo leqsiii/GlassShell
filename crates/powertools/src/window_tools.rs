@@ -2,9 +2,11 @@ use crate::toast::show_hud_toast;
 use glass_core::UiLang;
 use glass_win_shell::{
     enumerate_app_windows, is_hwnd_eligible_for_placement, is_shell_system_window_class,
-    place_visible_window_verified, LocalDateTime,
+    place_visible_window_verified, query_visible_window_rect, LocalDateTime,
 };
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
@@ -19,8 +21,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic,
-    SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE,
-    SW_RESTORE, WS_EX_TOPMOST,
+    IsWindow, IsWindowVisible, IsZoomed, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_NOTOPMOST,
+    HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SW_RESTORE, WS_EX_TOPMOST,
 };
 
 const CF_UNICODETEXT_ID: u32 = 13;
@@ -419,6 +421,202 @@ pub fn snap_active_window(zone: SnapZone, dark_mode: bool, lang: UiLang) {
         });
 }
 
+/// 7. Center Window: keeps natural size and centers inside the monitor work area.
+pub fn compute_centered_window_rect(
+    win_rect: (i32, i32, i32, i32),
+    work_rect: (i32, i32, i32, i32),
+) -> (i32, i32, i32, i32) {
+    let (wl, wt, wr, wb) = work_rect;
+    let ww = (wr - wl).max(100);
+    let wh = (wb - wt).max(100);
+    let raw_w = (win_rect.2 - win_rect.0).max(120);
+    let raw_h = (win_rect.3 - win_rect.1).max(80);
+    let w = raw_w.clamp(120.min(ww), ww);
+    let h = raw_h.clamp(80.min(wh), wh);
+    let x = wl + (ww - w) / 2;
+    let y = wt + (wh - h) / 2;
+    (x, y, w, h)
+}
+
+fn is_already_centered(
+    win_rect: (i32, i32, i32, i32),
+    target: (i32, i32, i32, i32),
+    tol: i32,
+) -> bool {
+    let w = win_rect.2 - win_rect.0;
+    let h = win_rect.3 - win_rect.1;
+    (win_rect.0 - target.0).abs() <= tol
+        && (win_rect.1 - target.1).abs() <= tol
+        && (w - target.2).abs() <= tol
+        && (h - target.3).abs() <= tol
+}
+
+fn should_skip_auto_center_size(win_w: i32, win_h: i32, mon_w: i32, mon_h: i32) -> bool {
+    if win_w < 240 || win_h < 160 {
+        return true;
+    }
+    win_w >= mon_w - 16 && win_h >= mon_h - 16
+}
+
+const MAX_SEEN_CENTERED: usize = 512;
+static CENTER_WINDOW_ENABLED: AtomicBool = AtomicBool::new(false);
+static CENTER_GENERATION: AtomicU64 = AtomicU64::new(0);
+static SEEN_CENTERED: OnceLock<Mutex<VecDeque<(isize, u32)>>> = OnceLock::new();
+
+fn seen_centered() -> &'static Mutex<VecDeque<(isize, u32)>> {
+    SEEN_CENTERED.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+pub fn is_center_window_enabled() -> bool {
+    CENTER_WINDOW_ENABLED.load(Ordering::Relaxed)
+}
+
+pub fn set_center_window_enabled(enabled: bool) {
+    let was = CENTER_WINDOW_ENABLED.swap(enabled, Ordering::AcqRel);
+    if !enabled {
+        if let Ok(mut q) = seen_centered().lock() {
+            q.clear();
+        }
+        return;
+    }
+    if !was {
+        // Seed currently open windows so turning Center Window on does not jump existing layout.
+        let existing = enumerate_app_windows();
+        let mut seeded = Vec::with_capacity(existing.len());
+        for win in existing {
+            let mut pid = 0u32;
+            // SAFETY: Read-only Win32 query writing to a stack-allocated `u32`.
+            unsafe {
+                GetWindowThreadProcessId(HWND(win.hwnd as *mut _), Some(&mut pid));
+            }
+            if pid != 0 {
+                seeded.push((win.hwnd, pid));
+            }
+        }
+        if let Ok(mut q) = seen_centered().lock() {
+            q.clear();
+            for item in seeded {
+                if q.len() >= MAX_SEEN_CENTERED {
+                    q.pop_front();
+                }
+                q.push_back(item);
+            }
+        }
+    }
+}
+
+pub fn forget_centered_window(hwnd_val: isize) {
+    if hwnd_val == 0 {
+        return;
+    }
+    if let Ok(mut q) = seen_centered().lock() {
+        q.retain(|&(h, _)| h != hwnd_val);
+    }
+}
+
+/// Centers the active foreground window inside its monitor's work area while preserving its size.
+pub fn center_active_window(dark_mode: bool, lang: UiLang) {
+    // SAFETY: Read-only Win32 queries on the foreground window; cross-process placement runs
+    // asynchronously on a worker thread.
+    let (fg_raw, target, vis_rect) = unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() || is_shell_system_class(fg) || !is_hwnd_eligible_for_placement(fg, true)
+        {
+            return;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        if pid == 0 || pid == std::process::id() {
+            return;
+        }
+        let Some(vis_rect) = query_visible_window_rect(fg, true) else {
+            return;
+        };
+        let wa = glass_gfx::monitor_from_window(fg).work_rect;
+        let target = compute_centered_window_rect(vis_rect, (wa.left, wa.top, wa.right, wa.bottom));
+        (fg.0 as isize, target, vis_rect)
+    };
+
+    glass_win_shell::trigger_haptic(glass_win_shell::HapticCue::Snap);
+    show_hud_toast(lang.t("pt.window_centered"), dark_mode);
+    if is_already_centered(vis_rect, target, 1) {
+        return;
+    }
+    let my_gen = CENTER_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+    let _ = std::thread::Builder::new()
+        .name("glass-center-window".into())
+        .spawn(move || {
+            let _ = place_visible_window_verified(fg_raw, target, || {
+                CENTER_GENERATION.load(Ordering::Acquire) != my_gen
+            });
+        });
+}
+
+/// Auto-centers a newly shown top-level application window once (never fights user drags).
+pub fn maybe_auto_center_window(hwnd: HWND) {
+    if !is_center_window_enabled() || hwnd.0.is_null() {
+        return;
+    }
+    let (hwnd_raw, target) = unsafe {
+        if !IsWindow(hwnd).as_bool()
+            || !IsWindowVisible(hwnd).as_bool()
+            || IsIconic(hwnd).as_bool()
+            || IsZoomed(hwnd).as_bool()
+            || is_shell_system_class(hwnd)
+            || !is_hwnd_eligible_for_placement(hwnd, false)
+        {
+            return;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || pid == std::process::id() {
+            return;
+        }
+        let hwnd_raw = hwnd.0 as isize;
+        let already_seen = match seen_centered().lock() {
+            Ok(mut q) => {
+                if q.iter().any(|&(h, p)| h == hwnd_raw && p == pid) {
+                    true
+                } else {
+                    q.retain(|&(h, _)| h != hwnd_raw);
+                    if q.len() >= MAX_SEEN_CENTERED {
+                        q.pop_front();
+                    }
+                    q.push_back((hwnd_raw, pid));
+                    false
+                }
+            }
+            Err(_) => return,
+        };
+        if already_seen {
+            return;
+        }
+        let Some(vis_rect) = query_visible_window_rect(hwnd, false) else {
+            return;
+        };
+        let mon = glass_gfx::monitor_from_window(hwnd);
+        let mon_w = (mon.rect.right - mon.rect.left).max(100);
+        let mon_h = (mon.rect.bottom - mon.rect.top).max(100);
+        let win_w = vis_rect.2 - vis_rect.0;
+        let win_h = vis_rect.3 - vis_rect.1;
+        if should_skip_auto_center_size(win_w, win_h, mon_w, mon_h) {
+            return;
+        }
+        let wa = mon.work_rect;
+        let target = compute_centered_window_rect(vis_rect, (wa.left, wa.top, wa.right, wa.bottom));
+        if is_already_centered(vis_rect, target, 2) {
+            return;
+        }
+        (hwnd_raw, target)
+    };
+
+    let _ = std::thread::Builder::new()
+        .name("glass-auto-center".into())
+        .spawn(move || {
+            let _ = place_visible_window_verified(hwnd_raw, target, || !is_center_window_enabled());
+        });
+}
+
 /// 6. Light Switch: returns desired `dark_mode` (`true` = dark, `false` = light) for a given hour.
 pub fn light_switch_should_be_dark(hour: u8, day_start: u8, night_start: u8) -> bool {
     let d = day_start % 24;
@@ -508,5 +706,45 @@ mod tests {
             compensate_dwm_frame_rect(target, win, ext),
             (-1, 34, 1282, 1401)
         );
+    }
+
+    #[test]
+    fn center_window_preserves_size_clamps_oversized_and_supports_negative_monitors() {
+        // Standard window preserved & centered on primary monitor with TopBar inset
+        let work = (0, 28, 2560, 1440);
+        assert_eq!(
+            compute_centered_window_rect((40, 60, 1040, 760), work),
+            (780, 384, 1000, 700)
+        );
+        // Oversized window clamped cleanly to work area bounds
+        assert_eq!(
+            compute_centered_window_rect((0, 0, 3000, 2000), work),
+            (0, 28, 2560, 1412)
+        );
+        // Negative-origin secondary monitor
+        let left_mon = (-1920, 0, 0, 1040);
+        assert_eq!(
+            compute_centered_window_rect((-1800, 100, -1000, 700), left_mon),
+            (-1360, 220, 800, 600)
+        );
+    }
+
+    #[test]
+    fn auto_center_size_filter_skips_splashes_and_fullscreen_games() {
+        assert!(should_skip_auto_center_size(120, 120, 1920, 1080));
+        assert!(should_skip_auto_center_size(400, 100, 1920, 1080));
+        assert!(should_skip_auto_center_size(1920, 1080, 1920, 1080));
+        assert!(should_skip_auto_center_size(1910, 1070, 1920, 1080));
+        assert!(!should_skip_auto_center_size(1000, 700, 1920, 1080));
+        assert!(is_already_centered(
+            (781, 385, 1781, 1085),
+            (780, 384, 1000, 700),
+            2
+        ));
+        assert!(!is_already_centered(
+            (100, 100, 1100, 800),
+            (780, 384, 1000, 700),
+            2
+        ));
     }
 }

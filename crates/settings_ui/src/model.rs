@@ -477,6 +477,7 @@ pub enum ControlAction {
     TogglePtGrabMove,
     TogglePtClipboardHistory,
     TogglePtQuickLook,
+    TogglePtCenterWindow,
     ClearClipboardHistory,
     // Notifications & Privacy
     ToggleNotifications,

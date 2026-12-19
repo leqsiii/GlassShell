@@ -3862,7 +3862,7 @@ fn render_powertools(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f3
     let pt = &p.st.config.powertools;
     let th = toggle_row_h(p.tokens);
     section_heading(p, y, p.lang.t("set.sec_utilities"));
-    let mut grp = InsetGroup::begin(p, *y, th * 12.0);
+    let mut grp = InsetGroup::begin(p, *y, th * 13.0);
     group_toggle_row(
         &mut grp,
         p,
@@ -3993,6 +3993,17 @@ fn render_powertools(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f3
         p.lang.t("pt_cfg.quick_look_desc"),
         pt.quick_look,
         ControlAction::TogglePtQuickLook,
+        controls,
+    );
+    group_toggle_row_new(
+        &mut grp,
+        p,
+        y,
+        "pt.center_window",
+        p.lang.t("pt_cfg.center_window_title"),
+        p.lang.t("pt_cfg.center_window_desc"),
+        pt.center_window,
+        ControlAction::TogglePtCenterWindow,
         controls,
     );
     grp.end(p, y);

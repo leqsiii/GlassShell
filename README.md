@@ -30,13 +30,38 @@ Built for users who want deep desktop customization, fluid 60–360 Hz spring ph
 
 ## Screenshots
 
-| Desktop Overview (TopBar + Dock + Liquid Glass) | 3-Zone TopBar Edit Mode & Smooth System Tray |
+| Desktop Overview (TopBar + Dock + Liquid Glass) | Control Center (Carousel, Sliders & Live Equalizer) |
 | :---: | :---: |
-| ![Desktop Overview](docs/screenshots/desktop-overview.png) | ![TopBar Edit Mode and System Tray](docs/screenshots/topbar-edit-tray.png) |
+| ![Desktop Overview](docs/screenshots/desktop-overview.jpg) | ![Control Center](docs/screenshots/control-center.jpg) |
 
-| Inset Grouped Settings Center (14 Tabs) | Control Center & Launchpad |
+| Inset Grouped Settings Center (14 Tabs) | Dock & Liquid Glass Context Menu |
 | :---: | :---: |
-| ![Settings Center](docs/screenshots/settings-center.png) | ![Control Center and Launchpad](docs/screenshots/control-center-launchpad.png) |
+| ![Settings Center](docs/screenshots/settings-center.jpg) | ![Dock Context Menu](docs/screenshots/dock-context-menu.jpg) |
+
+<details>
+<summary><b>More screenshots (TopBar Edit Mode, Media, Spotlight, Launchpad, Quick Look OCR, Widgets, About)</b></summary>
+
+| 3-Zone TopBar Edit Mode | Media Player Popover & Equalizer |
+| :---: | :---: |
+| ![TopBar Edit Mode](docs/screenshots/topbar-edit-mode.png) | ![Media Popover](docs/screenshots/media-popover.png) |
+
+| Spotlight Search (`Alt + Space`) | Quick Look (`Space`) with Offline OCR |
+| :---: | :---: |
+| ![Spotlight](docs/screenshots/spotlight.jpg) | ![Quick Look OCR](docs/screenshots/quick-look-ocr.jpg) |
+
+| Fullscreen Launchpad | Desktop Widgets & Snap-to-Grid Guides |
+| :---: | :---: |
+| ![Launchpad](docs/screenshots/launchpad.jpg) | ![Widget Snap Grid](docs/screenshots/widget-snap-grid.jpg) |
+
+| Media Banner | Desktop Right-Click Shortcut |
+| :---: | :---: |
+| ![Media Banner](docs/screenshots/media-banner.png) | ![Desktop Context Menu](docs/screenshots/desktop-context-menu.png) |
+
+| About This PC & Diagnostics |
+| :---: |
+| ![About This PC](docs/screenshots/about-this-pc.jpg) |
+
+</details>
 
 ---
 
@@ -61,10 +86,10 @@ Built for users who want deep desktop customization, fluid 60–360 Hz spring ph
 - **Live DWM Window Previews:** Hover running apps for real-time DWM thumbnails with inline media playback controls and one-click window switching.
 - **Multi-Monitor, Taskbar Options & Fullscreen Game Aware:** Place Dock and TopBar on the Primary monitor, a specific monitor, or All monitors; customize native Windows Taskbar behavior when Dock is disabled; Per-Monitor DPI v2 support and instant fullscreen game auto-hide.
 
-### Spotlight, Launchpad & 12 Built-In PowerTools
+### Spotlight, Launchpad & 13 Built-In PowerTools
 - **Spotlight (`Alt + Space`):** Instant launcher for installed apps, open windows, inline math calculator, optional DPAPI-encrypted clipboard history (`cb`), web search, and GlassShell commands (`Settings`, `Updates`, `Backup`, `Report a Bug`, `Export Diagnostics`, `Footprint`).
 - **Launchpad:** Fullscreen paginated app grid with live search, quick pinning, and click-empty-space dismissal.
-- **12 Optional PowerTools (All OFF by Default = 0% Overhead):** Always On Top, Awake (prevent sleep), Color Picker, Window Hopper, Plain Text Paste, Light Switch, Screen Ruler, Window Snap Zones & interactive **Spaces Grid** desktop editor (`Shift`+drag snapping), Power Display (DDC/CI brightness), Grab & Move, **Encrypted Clipboard History** (DPAPI `CurrentUser`, excludes password-manager formats), and **Quick Look (`Space`)** with offline `Windows.Media.Ocr`.
+- **13 Optional PowerTools (All OFF by Default = 0% Overhead):** Always On Top, Awake (prevent sleep), Color Picker, Window Hopper, Plain Text Paste, Light Switch, Screen Ruler, Window Snap Zones & interactive **Spaces Grid** desktop editor (`Shift`+drag snapping), Power Display (DDC/CI brightness), Grab & Move, **Encrypted Clipboard History** (DPAPI `CurrentUser`, excludes password-manager formats), **Quick Look (`Space`)** with offline `Windows.Media.Ocr`, and **Center Window (`Win + Ctrl + Alt + C` + auto-center newly opened windows)**.
 
 ### Settings Center, Portable Backups & Transparency
 - **14-Tab Inset Grouped Settings Center:** 4 sidebar groups with live cross-category search, VisionOS-inspired translucent liquid glass with optical specular sheen, live OS Dark/Light `WM_SETTINGCHANGE` sync, Windows **High Contrast** & **Reduced Transparency** support, 8 accent presets, UI Density, Text Scale, Reduced Motion, Force-Pad Touchpad Haptics, and **Performance Profiles** (`Low Resource` / `Balanced` / `High Quality`).

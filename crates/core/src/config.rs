@@ -714,6 +714,8 @@ pub struct PowerToolsConfig {
     pub clipboard_history: bool,
     #[serde(default)]
     pub quick_look: bool,
+    #[serde(default)]
+    pub center_window: bool,
 }
 
 fn default_day_hour() -> u8 {
@@ -740,6 +742,7 @@ impl Default for PowerToolsConfig {
             grab_and_move: false,
             clipboard_history: false,
             quick_look: false,
+            center_window: false,
         }
     }
 }

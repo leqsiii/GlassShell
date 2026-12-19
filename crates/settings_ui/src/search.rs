@@ -787,6 +787,14 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         keywords: "powertools quick look space preview ocr image text предпросмотр перегляд",
     },
     SearchEntry {
+        id: "pt.center_window",
+        tab: SettingsTab::PowerTools,
+        title_key: "pt_cfg.center_window_title",
+        fallback_title: None,
+        desc_key: "pt_cfg.center_window_desc",
+        keywords: "powertools center window auto center align middle screen центр окна центрувати вікно",
+    },
+    SearchEntry {
         id: "pt.clear_clipboard",
         tab: SettingsTab::PowerTools,
         title_key: "spot.cmd_clear_clipboard",

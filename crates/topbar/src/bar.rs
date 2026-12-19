@@ -92,6 +92,8 @@ const TIMER_ADAPTIVE_SETTLE_ID: usize = 43;
 const TIMER_ADAPTIVE_SETTLE2_ID: usize = 44;
 const TIMER_HOVER_SWITCH_ID: usize = 45;
 const TIMER_NOTCH_REVERT_ID: usize = 46;
+const TIMER_EQ_TICK_ID: usize = 47;
+const EQ_TICK_INTERVAL_MS: u32 = 55;
 const WM_APP_TOPBAR_ASYNC_UPDATE: u32 = WM_APP + 10;
 const WM_APP_MEDIA_UPDATE: u32 = WM_APP + 11;
 const WM_APP_DEFERRED_LCLICK: u32 = WM_APP + 12;
@@ -710,6 +712,7 @@ struct TopBarState {
     notch_center_left_dip: f32,
     notch_center_right_dip: f32,
     last_audio_viz_on: bool,
+    last_drawn_eq: [f32; 4],
     eq_phase: f32,
 }
 
@@ -1314,8 +1317,16 @@ impl TopBarState {
         if want != self.last_audio_viz_on {
             self.last_audio_viz_on = want;
             audio_viz_set_active(want);
-            if want {
-                self.mark_animating();
+            unsafe {
+                if want {
+                    let _ = SetTimer(self.bar_hwnd, TIMER_EQ_TICK_ID, EQ_TICK_INTERVAL_MS, None);
+                } else {
+                    let _ = KillTimer(self.bar_hwnd, TIMER_EQ_TICK_ID);
+                    self.last_drawn_eq = [0.0; 4];
+                    if !self.bar_window_hidden && !self.animating {
+                        self.render();
+                    }
+                }
             }
         }
     }
@@ -1503,7 +1514,6 @@ impl TopBarState {
         self.sync_audio_viz();
         if self.last_audio_viz_on {
             self.eq_phase = (self.eq_phase + dt * 8.5) % std::f32::consts::TAU;
-            still = true;
         }
         if self.config.topbar.glass_island_enabled
             && !self.edit_mode
@@ -6243,6 +6253,8 @@ impl TopBarState {
                 if !enabled {
                     let _ = KillTimer(self.bar_hwnd, TIMER_TELEMETRY_ID);
                     let _ = KillTimer(self.bar_hwnd, TIMER_NOTCH_REVERT_ID);
+                    let _ = KillTimer(self.bar_hwnd, TIMER_EQ_TICK_ID);
+                    self.last_drawn_eq = [0.0; 4];
                     self.notch.snap_collapsed();
                     self.notch.sync_window_rgn(
                         self.bar_hwnd,
@@ -10869,6 +10881,44 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                         }
                     }
                 });
+            } else if wparam.0 == TIMER_EQ_TICK_ID {
+                TOPBAR.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            if !st.last_audio_viz_on
+                                || st.bar_window_hidden
+                                || st.is_fullscreen_hidden
+                                || st.edit_mode
+                            {
+                                let _ = KillTimer(hwnd, TIMER_EQ_TICK_ID);
+                                return;
+                            }
+                            if st.animating {
+                                return;
+                            }
+                            let (levels, real_cap) = audio_viz_levels();
+                            st.eq_phase = (st.eq_phase
+                                + (EQ_TICK_INTERVAL_MS as f32 / 1000.0) * 8.5)
+                                % std::f32::consts::TAU;
+                            let notch_changed = if st.config.topbar.glass_island_enabled {
+                                let motion = glass_gfx::global_motion();
+                                st.notch.step_eq(
+                                    EQ_TICK_INTERVAL_MS as f32 / 1000.0,
+                                    motion.reduced_motion,
+                                    true,
+                                )
+                            } else {
+                                false
+                            };
+                            let bars_changed = !real_cap
+                                || (0..4).any(|i| (levels[i] - st.last_drawn_eq[i]).abs() >= 0.015);
+                            if bars_changed || notch_changed {
+                                st.last_drawn_eq = levels;
+                                st.render();
+                            }
+                        }
+                    }
+                });
             } else if wparam.0 == TIMER_HOVER_SWITCH_ID {
                 let _ = KillTimer(hwnd, TIMER_HOVER_SWITCH_ID);
                 let switch_ax = TOPBAR.with(|c| {
@@ -11489,6 +11539,7 @@ impl TopBarController {
                 notch_center_left_dip: 0.0,
                 notch_center_right_dip: 0.0,
                 last_audio_viz_on: false,
+                last_drawn_eq: [0.0; 4],
                 eq_phase: 0.0,
             };
             state.update_palette_targets(true);
@@ -11580,6 +11631,7 @@ impl Drop for TopBarController {
             let _ = KillTimer(self.hwnd, TIMER_ADAPTIVE_SETTLE2_ID);
             let _ = KillTimer(self.hwnd, TIMER_HOVER_SWITCH_ID);
             let _ = KillTimer(self.hwnd, TIMER_NOTCH_REVERT_ID);
+            let _ = KillTimer(self.hwnd, TIMER_EQ_TICK_ID);
         }
         TOPBAR.with(|c| {
             if let Ok(mut g) = c.try_borrow_mut() {

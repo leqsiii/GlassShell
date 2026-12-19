@@ -2514,6 +2514,10 @@ impl SettingsState {
                 self.config.powertools.quick_look = !self.config.powertools.quick_look;
                 self.on_draft_mutated();
             }
+            ControlAction::TogglePtCenterWindow => {
+                self.config.powertools.center_window = !self.config.powertools.center_window;
+                self.on_draft_mutated();
+            }
             ControlAction::ClearClipboardHistory => {
                 if self.config.general.confirm_destructive_actions {
                     return Some(DeferredAction::ClearClipboardHistoryConfirmed);

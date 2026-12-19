@@ -106,8 +106,8 @@ pub use shortcut::{resolve_dropped_path, ResolvedDropItem};
 pub use spaces_win::{
     capture_current_space, classify_window_eligibility, is_hwnd_eligible_for_placement,
     is_shell_system_window_class, place_visible_window_verified, place_window_verified,
-    read_window_filter_facts, restore_space_layout_async, PlaceWindowOutcome, WindowFilterDecision,
-    WindowFilterFacts,
+    query_visible_window_rect, read_window_filter_facts, restore_space_layout_async,
+    PlaceWindowOutcome, WindowFilterDecision, WindowFilterFacts,
 };
 pub use system_info::{
     activate_keyboard_layout, build_wpa_profile_xml, connect_wifi_network,

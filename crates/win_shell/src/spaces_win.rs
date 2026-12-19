@@ -20,13 +20,13 @@ use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassLongPtrW, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, SendMessageTimeoutW,
-    SetWindowPos, ShowWindowAsync, CS_SAVEBITS, GCL_STYLE, GWL_EXSTYLE, GWL_STYLE, GW_OWNER,
-    SMTO_ABORTIFHUNG, SMTO_BLOCK, SMTO_NOTIMEOUTIFNOTHUNG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_RESTORE, WM_NULL, WS_CAPTION, WS_CHILD,
-    WS_EX_APPWINDOW, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
-    WS_THICKFRAME,
+    GetClassLongPtrW, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowPlacement,
+    GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+    SendMessageTimeoutW, SetWindowPos, ShowWindowAsync, CS_SAVEBITS, GCL_STYLE, GWL_EXSTYLE,
+    GWL_STYLE, GW_OWNER, SMTO_ABORTIFHUNG, SMTO_BLOCK, SMTO_NOTIMEOUTIFNOTHUNG, SWP_ASYNCWINDOWPOS,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_RESTORE, WINDOWPLACEMENT, WM_NULL,
+    WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_POPUP, WS_THICKFRAME,
 };
 
 static RESTORE_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -384,6 +384,38 @@ where
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Returns the visible bounding rect `(left, top, right, bottom)` for `hwnd`.
+/// When `use_normal_if_zoomed` is `true` and the window is maximized, returns its restored
+/// `rcNormalPosition` so centering un-maximizes to the window's natural size.
+pub fn query_visible_window_rect(
+    hwnd: HWND,
+    use_normal_if_zoomed: bool,
+) -> Option<(i32, i32, i32, i32)> {
+    if hwnd.0.is_null() {
+        return None;
+    }
+    // SAFETY: `IsWindow`, `IsZoomed`, and `GetWindowPlacement` operate on valid stack memory
+    // with initialized `length`.
+    unsafe {
+        if !IsWindow(hwnd).as_bool() {
+            return None;
+        }
+        if use_normal_if_zoomed && IsZoomed(hwnd).as_bool() {
+            let mut wp = WINDOWPLACEMENT {
+                length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                ..Default::default()
+            };
+            if GetWindowPlacement(hwnd, &mut wp).is_ok() {
+                let r = wp.rcNormalPosition;
+                if r.right > r.left && r.bottom > r.top {
+                    return Some((r.left, r.top, r.right, r.bottom));
+                }
+            }
+        }
+    }
+    visible_frame_and_insets(hwnd).map(|(r, _)| (r.left, r.top, r.right, r.bottom))
 }
 
 /// Un-maximizes / un-minimizes if needed (`ShowWindowAsync(SW_RESTORE)`), computes DWM extended

@@ -16,9 +16,10 @@ use glass_launchpad::{show_launchpad_themed, LaunchpadOutcome};
 use glass_powertools::{
     apply_glass_island_config, apply_layout_indicator_config, destroy_glass_island,
     destroy_layout_indicator, destroy_notification_banners, destroy_quick_look,
-    destroy_spaces_snap, dispatch_hotkey_with_config, glass_island_set_fullscreen_hidden,
-    glass_island_show_notification, glass_island_show_toast, handle_quick_look_ready,
-    handle_quick_look_space_trigger, schedule_layout_check, set_glass_island_notification_callback,
+    destroy_spaces_snap, dispatch_hotkey_with_config, forget_centered_window,
+    glass_island_set_fullscreen_hidden, glass_island_show_notification, glass_island_show_toast,
+    handle_quick_look_ready, handle_quick_look_space_trigger, is_center_window_enabled,
+    maybe_auto_center_window, schedule_layout_check, set_glass_island_notification_callback,
     set_glass_island_top_clearance, set_layout_indicator_fullscreen_hidden,
     set_notification_banner_callbacks, set_notification_banner_fullscreen_hidden,
     show_hud_toast_themed, show_notification_banner, show_spaces_grid_editor,
@@ -116,6 +117,8 @@ enum ShellCommand {
     WindowDragStart(isize),
     WindowDragEnd(isize),
     InspectToastHwnd(isize),
+    AutoCenterCandidate(isize),
+    ForgetCenteredWindow(isize),
     NotificationsUpdated,
     DismissBridgedNotification(u32),
     OpenLaunchpad,
@@ -271,6 +274,15 @@ unsafe fn win_event_callback_inner(
             enforce_taskbar_hidden_for_hwnd(hwnd);
             return;
         }
+        if event == EVENT_OBJECT_DESTROY && is_center_window_enabled() {
+            CMD_QUEUE.with(|q| {
+                if let Ok(mut q) = q.try_borrow_mut() {
+                    if q.len() < 64 {
+                        q.push_back(ShellCommand::ForgetCenteredWindow(hwnd.0 as isize));
+                    }
+                }
+            });
+        }
         if matches!(event, EVENT_OBJECT_CREATE | EVENT_OBJECT_DESTROY)
             && !OBJ_LIFECYCLE_THROTTLE.allow(now_millis())
         {
@@ -280,6 +292,17 @@ unsafe fn win_event_callback_inner(
             event,
             EVENT_OBJECT_SHOW | EVENT_OBJECT_HIDE | EVENT_OBJECT_CLOAKED | EVENT_OBJECT_UNCLOAKED
         ) {
+            if matches!(event, EVENT_OBJECT_SHOW | EVENT_OBJECT_UNCLOAKED)
+                && is_center_window_enabled()
+            {
+                CMD_QUEUE.with(|q| {
+                    if let Ok(mut q) = q.try_borrow_mut() {
+                        if q.len() < 64 {
+                            q.push_back(ShellCommand::AutoCenterCandidate(hwnd.0 as isize));
+                        }
+                    }
+                });
+            }
             if matches!(event, EVENT_OBJECT_SHOW | EVENT_OBJECT_UNCLOAKED)
                 && NOTIF_BRIDGE_ACTIVE.load(Ordering::Relaxed)
             {
@@ -1825,6 +1848,14 @@ fn main() {
                                 SpotlightOutcome::None => {}
                             }
                         }
+                    }
+                    ShellCommand::AutoCenterCandidate(raw) => {
+                        if !session_locked && !display_off && config.powertools.center_window {
+                            maybe_auto_center_window(HWND(raw as *mut _));
+                        }
+                    }
+                    ShellCommand::ForgetCenteredWindow(raw) => {
+                        forget_centered_window(raw);
                     }
                     ShellCommand::InspectToastHwnd(h) => {
                         if !session_locked && !display_off && config.notifications.enabled {

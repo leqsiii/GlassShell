@@ -651,6 +651,58 @@ impl NotchIsland {
         self.content_alpha.set_target(ta);
     }
 
+    /// Steps the 4-bar equalizer and beat pulse independently of the TopBar spring loop.
+    /// Returns `true` only when any bar or beat pulse actually changed visibly (`>= 0.015`).
+    pub fn step_eq(&mut self, dt: f32, reduced_motion: bool, media_playing: bool) -> bool {
+        let mut changed = false;
+        if media_playing && !reduced_motion {
+            let (levels, real_capture) = audio_viz_levels();
+            let raw_pulse = audio_viz_beat_pulse();
+            let atk = 1.0 - (-dt * 42.0).exp();
+            let rel = 1.0 - (-dt * 16.0).exp();
+            let p_k = 1.0 - (-dt * 18.0).exp();
+            if real_capture {
+                let next_pulse = self.beat_pulse + (raw_pulse - self.beat_pulse) * p_k;
+                if (next_pulse - self.beat_pulse).abs() >= 0.015 {
+                    changed = true;
+                }
+                self.beat_pulse = next_pulse;
+                for (bar, &lvl) in self.eq_bars.iter_mut().zip(levels.iter()) {
+                    let target = lvl.clamp(0.0, 1.0);
+                    let k = if target > *bar { atk } else { rel };
+                    let next = *bar + (target - *bar) * k;
+                    if (next - *bar).abs() >= 0.015 {
+                        changed = true;
+                    }
+                    *bar = next;
+                }
+            } else {
+                self.eq_phase = (self.eq_phase + dt * 5.2).rem_euclid(std::f32::consts::TAU);
+                for (i, bar) in self.eq_bars.iter_mut().enumerate() {
+                    let next = 0.22 + 0.22 * ((self.eq_phase + i as f32 * 1.15).sin() * 0.5 + 0.5);
+                    if (next - *bar).abs() >= 0.015 {
+                        changed = true;
+                    }
+                    *bar = next;
+                }
+                self.beat_pulse *= (-dt * 12.0).exp();
+            }
+        } else {
+            let k = 1.0 - (-dt * 18.0).exp();
+            for bar in &mut self.eq_bars {
+                let target = 0.20;
+                if (*bar - target).abs() > 0.015 {
+                    *bar += (target - *bar) * k;
+                    changed = true;
+                } else {
+                    *bar = target;
+                }
+            }
+            self.beat_pulse = 0.0;
+        }
+        changed
+    }
+
     pub fn step(&mut self, dt: f32, reduced_motion: bool, media_playing: bool) -> bool {
         let _ = self.check_deadlines();
         let mut active = false;
@@ -670,45 +722,11 @@ impl NotchIsland {
             }
         }
 
-        // Frame-rate-independent exponential smoothing (identical dynamics at 60–360+ Hz).
-        if media_playing && !reduced_motion {
-            let (levels, real_capture) = audio_viz_levels();
-            let raw_pulse = audio_viz_beat_pulse();
-            let atk = 1.0 - (-dt * 42.0).exp();
-            let rel = 1.0 - (-dt * 16.0).exp();
-            let p_k = 1.0 - (-dt * 18.0).exp();
-            if real_capture {
-                self.beat_pulse += (raw_pulse - self.beat_pulse) * p_k;
-                for i in 0..4 {
-                    let target = levels[i].clamp(0.0, 1.0);
-                    let k = if target > self.eq_bars[i] { atk } else { rel };
-                    self.eq_bars[i] += (target - self.eq_bars[i]) * k;
-                }
-            } else {
-                self.eq_phase = (self.eq_phase + dt * 5.2).rem_euclid(std::f32::consts::TAU);
-                for i in 0..4 {
-                    self.eq_bars[i] =
-                        0.22 + 0.22 * ((self.eq_phase + i as f32 * 1.15).sin() * 0.5 + 0.5);
-                }
-                self.beat_pulse *= (-dt * 12.0).exp();
-            }
+        // Keep equalizer responsive during Notch transitions without waking the 360 Hz DwmFlush
+        // loop when the Notch structure itself is idle (TIMER_EQ_TICK_ID drives steady playback).
+        let eq_changed = self.step_eq(dt, reduced_motion, media_playing);
+        if !media_playing && eq_changed {
             active = true;
-        } else {
-            let k = 1.0 - (-dt * 18.0).exp();
-            let mut settling = false;
-            for bar in &mut self.eq_bars {
-                let target = 0.20;
-                if (*bar - target).abs() > 0.015 {
-                    *bar += (target - *bar) * k;
-                    settling = true;
-                } else {
-                    *bar = target;
-                }
-            }
-            self.beat_pulse = 0.0;
-            if settling {
-                active = true;
-            }
         }
 
         active

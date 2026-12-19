@@ -1,6 +1,7 @@
 //! Privacy-first optional Weather client powered by Open-Meteo (free, zero API key, zero geolocation).
 //! Makes ZERO network requests unless the user explicitly enables the Weather widget and picks a city/village.
 
+use crate::net_guard::validate_host_public_dns;
 use glass_core::json::parse_json;
 use glass_core::meta::user_agent;
 use glass_core::UiLang;
@@ -10,7 +11,8 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WinHttpSetOption, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE,
+    WinHttpSetOption, WinHttpSetTimeouts, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+    WINHTTP_DISABLE_COOKIES, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_DISABLE_FEATURE,
     WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
     WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
 };
@@ -162,6 +164,8 @@ fn winhttp_get_open_meteo(host: &str, path_and_query: &str) -> Result<String, St
     if host != "api.open-meteo.com" && host != "geocoding-api.open-meteo.com" {
         return Err("Host not allowlisted".into());
     }
+    // Block DNS/hosts overrides pointing allowlisted domains at private, loopback, link-local, or CGNAT IPs.
+    validate_host_public_dns(host, 443)?;
     // SAFETY: All WinHTTP handles are owned and closed on every exit path via `WinHttpHandleGuard`;
     // wide strings remain alive across the synchronous calls that read them.
     unsafe {
@@ -201,6 +205,15 @@ fn winhttp_get_open_meteo(host: &str, path_and_query: &str) -> Result<String, St
         }
         let _req_g = WinHttpHandleGuard(req);
 
+        // Disable automatic cookies so weather requests never persist or transmit cookies.
+        let disable_bytes = WINHTTP_DISABLE_COOKIES.to_ne_bytes();
+        WinHttpSetOption(
+            Some(req as *const std::ffi::c_void),
+            WINHTTP_OPTION_DISABLE_FEATURE,
+            Some(&disable_bytes),
+        )
+        .map_err(|_| "Failed to disable WinHTTP cookies".to_string())?;
+
         // Never follow redirects automatically so 3xx responses cannot bypass the host allowlist.
         let policy_bytes = WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes();
         WinHttpSetOption(
@@ -226,6 +239,9 @@ fn winhttp_get_open_meteo(host: &str, path_and_query: &str) -> Result<String, St
             std::ptr::null_mut(),
         )
         .map_err(|_| "Failed to query HTTP status".to_string())?;
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            return Err(format!("Blocked unexpected weather redirect HTTP {status}"));
+        }
         if status != 200 {
             return Err(format!("Weather service returned HTTP {status}"));
         }

@@ -43,7 +43,8 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
     DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
 };
-use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::Dwm::{DwmFlush, DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
+use windows::Win32::System::Performance::QueryPerformanceFrequency;
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
@@ -78,10 +79,74 @@ static NEXT_GFX_GEN: AtomicU64 = AtomicU64::new(1);
 static TRIM_CLOCK_EPOCH: OnceLock<Instant> = OnceLock::new();
 static LAST_WORKING_SET_TRIM_MS: AtomicU64 = AtomicU64::new(0);
 
-/// Tracks `DwmFlush()` health so animation loops fall back to a ~16 ms sleep
-/// instead of spinning at 100% CPU when DWM is unavailable (lock screen, RDP, headless).
+const DWM_INTERVAL_CACHE_TTL: Duration = Duration::from_secs(2);
+const DEFAULT_VSYNC_INTERVAL: Duration = Duration::from_micros(16_666);
+const MIN_VALID_VSYNC_INTERVAL_US: u128 = 1_000;
+const MAX_VALID_VSYNC_INTERVAL_US: u128 = 100_000;
+
+/// Computes a sanitized display refresh interval from DWM composition timing metrics.
+///
+/// Rejects zero or sub-1ms QPC refresh periods (seen on broken/virtualized timers) and
+/// values slower than 10 Hz, falling back to `rateRefresh` and then `16_666 us` (60 Hz).
+pub fn compute_vsync_interval_from_dwm(
+    qpc_refresh_period: u64,
+    qpc_freq: u64,
+    rate_num: u32,
+    rate_den: u32,
+) -> Duration {
+    if qpc_refresh_period > 0 && qpc_freq > 0 {
+        let micros = (qpc_refresh_period as u128)
+            .saturating_mul(1_000_000)
+            .checked_div(qpc_freq as u128);
+        if let Some(us) = micros {
+            if (MIN_VALID_VSYNC_INTERVAL_US..=MAX_VALID_VSYNC_INTERVAL_US).contains(&us) {
+                return Duration::from_micros(us as u64);
+            }
+        }
+    }
+    if rate_num > 0 && rate_den > 0 {
+        let micros = (rate_den as u128)
+            .saturating_mul(1_000_000)
+            .checked_div(rate_num as u128);
+        if let Some(us) = micros {
+            if (MIN_VALID_VSYNC_INTERVAL_US..=MAX_VALID_VSYNC_INTERVAL_US).contains(&us) {
+                return Duration::from_micros(us as u64);
+            }
+        }
+    }
+    DEFAULT_VSYNC_INTERVAL
+}
+
+fn query_dwm_vsync_interval() -> Duration {
+    let mut timing = DWM_TIMING_INFO {
+        cbSize: std::mem::size_of::<DWM_TIMING_INFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: Passing `HWND::default()` (NULL) is required on Windows 8+ and `timing`
+    // is a properly initialized stack struct with `cbSize` set to its exact byte size.
+    let dwm_ok = unsafe { DwmGetCompositionTimingInfo(HWND::default(), &mut timing).is_ok() };
+    if !dwm_ok {
+        return DEFAULT_VSYNC_INTERVAL;
+    }
+    let mut freq: i64 = 0;
+    // SAFETY: `freq` is a valid aligned stack `i64` out-parameter.
+    let qpc_ok = unsafe { QueryPerformanceFrequency(&mut freq).is_ok() };
+    let qpc_freq = if qpc_ok && freq > 0 { freq as u64 } else { 0 };
+    compute_vsync_interval_from_dwm(
+        timing.qpcRefreshPeriod,
+        qpc_freq,
+        timing.rateRefresh.uiNumerator,
+        timing.rateRefresh.uiDenominator,
+    )
+}
+
+/// Tracks `DwmFlush()` health and caches the active monitor refresh interval so animation
+/// loops adaptively sleep for one VBlank period instead of spinning at 100% CPU when DWM
+/// is unavailable (lock screen, RDP, headless) or returning instantaneously.
 pub struct DwmFramePacer {
     fast_ok_streak: u8,
+    cached_interval: Duration,
+    last_interval_probe: Option<Instant>,
 }
 
 impl Default for DwmFramePacer {
@@ -92,10 +157,14 @@ impl Default for DwmFramePacer {
 
 impl DwmFramePacer {
     pub const fn new() -> Self {
-        Self { fast_ok_streak: 0 }
+        Self {
+            fast_ok_streak: 0,
+            cached_interval: DEFAULT_VSYNC_INTERVAL,
+            last_interval_probe: None,
+        }
     }
 
-    /// Returns `true` when the caller should sleep ~16 ms after `DwmFlush()`.
+    /// Returns `true` when the caller should sleep for one refresh interval after `DwmFlush()`.
     pub fn should_sleep_fallback(&mut self, dwm_ok: bool, elapsed: Duration) -> bool {
         if !dwm_ok {
             self.fast_ok_streak = 0;
@@ -108,25 +177,54 @@ impl DwmFramePacer {
         self.fast_ok_streak = 0;
         false
     }
+
+    /// Returns the cached refresh interval, refreshing via `probe` at most once per 2 seconds.
+    pub fn fallback_interval_with<F>(&mut self, now: Instant, probe: F) -> Duration
+    where
+        F: FnOnce() -> Duration,
+    {
+        let expired = self
+            .last_interval_probe
+            .map(|t| now.saturating_duration_since(t) >= DWM_INTERVAL_CACHE_TTL)
+            .unwrap_or(true);
+        if expired {
+            let probed = probe();
+            self.cached_interval = if probed.as_micros() >= MIN_VALID_VSYNC_INTERVAL_US
+                && probed.as_micros() <= MAX_VALID_VSYNC_INTERVAL_US
+            {
+                probed
+            } else {
+                DEFAULT_VSYNC_INTERVAL
+            };
+            self.last_interval_probe = Some(now);
+        }
+        self.cached_interval
+    }
 }
 
 thread_local! {
     static DWM_PACER: RefCell<DwmFramePacer> = const { RefCell::new(DwmFramePacer::new()) };
 }
 
-/// Waits for the next DWM VBlank composition frame, sleeping ~16 ms when DWM is
-/// unavailable or returns instantaneously in a broken-VSync session.
+/// Waits for the next DWM VBlank composition frame, sleeping for the cached DWM refresh
+/// interval (2 s TTL, `16_666 us` fallback) when DWM is unavailable or spins instantaneously.
 pub fn wait_for_vblank_or_fallback() {
     let start = Instant::now();
     // SAFETY: `DwmFlush` takes no pointers and is safe to call on any thread.
     let res = unsafe { DwmFlush() };
-    let need_sleep = DWM_PACER.with(|cell| {
-        cell.try_borrow_mut()
-            .map(|mut p| p.should_sleep_fallback(res.is_ok(), start.elapsed()))
-            .unwrap_or(res.is_err())
+    let elapsed = start.elapsed();
+    let sleep_dur = DWM_PACER.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut p) => {
+            if p.should_sleep_fallback(res.is_ok(), elapsed) {
+                Some(p.fallback_interval_with(Instant::now(), query_dwm_vsync_interval))
+            } else {
+                None
+            }
+        }
+        Err(_) => res.is_err().then_some(DEFAULT_VSYNC_INTERVAL),
     });
-    if need_sleep {
-        std::thread::sleep(Duration::from_millis(16));
+    if let Some(dur) = sleep_dur {
+        std::thread::sleep(dur);
     }
 }
 
@@ -1930,6 +2028,61 @@ pub(crate) mod tests {
             validate_icon_bitmap_buffer(u32::MAX, 2, usize::MAX),
             Err(E_INVALIDARG)
         );
+    }
+
+    #[test]
+    fn dwm_vsync_interval_handles_high_refresh_and_bad_qpc() {
+        // 10 MHz QPC (standard Windows 10/11 frequency)
+        let qpc_freq = 10_000_000u64;
+        assert_eq!(
+            compute_vsync_interval_from_dwm(166_667, qpc_freq, 60, 1),
+            Duration::from_micros(16_666)
+        );
+        assert_eq!(
+            compute_vsync_interval_from_dwm(83_333, qpc_freq, 120, 1),
+            Duration::from_micros(8_333)
+        );
+        assert_eq!(
+            compute_vsync_interval_from_dwm(41_667, qpc_freq, 240, 1),
+            Duration::from_micros(4_166)
+        );
+        assert_eq!(
+            compute_vsync_interval_from_dwm(27_778, qpc_freq, 360, 1),
+            Duration::from_micros(2_777)
+        );
+        // Buggy sub-1ms QPC period falls back to rateRefresh, then 16_666 us.
+        assert_eq!(
+            compute_vsync_interval_from_dwm(500, qpc_freq, 144, 1),
+            Duration::from_micros(6_944)
+        );
+        assert_eq!(
+            compute_vsync_interval_from_dwm(500, qpc_freq, 0, 0),
+            DEFAULT_VSYNC_INTERVAL
+        );
+        assert_eq!(
+            compute_vsync_interval_from_dwm(0, 0, 0, 1),
+            DEFAULT_VSYNC_INTERVAL
+        );
+        // Cache respects 2-second TTL and rejects out-of-range probes.
+        let mut pacer = DwmFramePacer::new();
+        let t0 = Instant::now();
+        let mut probes = 0usize;
+        let d1 = pacer.fallback_interval_with(t0, || {
+            probes += 1;
+            Duration::from_micros(4_166)
+        });
+        let d2 = pacer.fallback_interval_with(t0 + Duration::from_millis(500), || {
+            probes += 1;
+            Duration::from_micros(8_333)
+        });
+        assert_eq!(probes, 1);
+        assert_eq!(d1, d2);
+        let d3 = pacer.fallback_interval_with(t0 + Duration::from_secs(2), || {
+            probes += 1;
+            Duration::from_micros(100) // invalid < 1ms -> default
+        });
+        assert_eq!(probes, 2);
+        assert_eq!(d3, DEFAULT_VSYNC_INTERVAL);
     }
 
     #[test]

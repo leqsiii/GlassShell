@@ -7,7 +7,8 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D_POINT_2F, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1Brush, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
+    ID2D1Brush, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
+    D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 
@@ -1735,6 +1736,135 @@ pub fn draw_button(
         }
     }
 
+    draw_single_line(
+        surface,
+        label,
+        tokens.typography.body,
+        FontWeight::SemiBold,
+        TextAlign::Center,
+        rtl,
+        draw_r,
+        color_with_alpha(fg, a),
+    );
+
+    if state.focused && !state.disabled {
+        draw_focus_ring(surface, draw_r, tokens.radii.control, tokens, a);
+    }
+}
+
+/// Draws a Hold-to-Confirm action button with an RTL-aware clipped progress fill.
+/// Uses `tokens.danger` fill for `ButtonVariant::Danger` and `tokens.accent` otherwise, keeping
+/// foreground contrast legible across Dark/Light themes and respecting `progress` in `[0.0, 1.0]`.
+pub fn draw_hold_to_confirm_button(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    label: &str,
+    variant: ButtonVariant,
+    state: ControlState,
+    progress: f32,
+    tokens: &DesignTokens,
+    alpha: f32,
+    rtl: bool,
+) {
+    let a = alpha.clamp(0.0, 1.0) * if state.disabled { 0.52 } else { 1.0 };
+    let p = if progress.is_nan() {
+        0.0
+    } else {
+        progress.clamp(0.0, 1.0)
+    };
+    let draw_r = if state.pressed && !state.disabled {
+        inset_rect(rect, 0.75)
+    } else {
+        rect
+    };
+    let rr = D2D1_ROUNDED_RECT {
+        rect: draw_r,
+        radiusX: tokens.radii.control,
+        radiusY: tokens.radii.control,
+    };
+
+    // Draw base chrome using existing `draw_button` palette (without text so fill stays beneath text).
+    let (bg, border_opt, base_fg, fill_c) = match variant {
+        ButtonVariant::Danger => (
+            if state.disabled {
+                tokens.disabled_bg
+            } else if state.hovered || state.pressed {
+                tokens.danger_glass_hover
+            } else {
+                tokens.danger_glass_bg
+            },
+            if state.disabled {
+                tokens.border
+            } else {
+                tokens.danger_glass_border
+            },
+            if state.disabled {
+                tokens.disabled_text
+            } else {
+                tokens.danger_text
+            },
+            tokens.danger,
+        ),
+        _ => (
+            if state.disabled {
+                tokens.disabled_bg
+            } else if state.hovered || state.pressed {
+                tokens.card_hover
+            } else {
+                tokens.surface_idle
+            },
+            tokens.border,
+            if state.disabled {
+                tokens.disabled_text
+            } else {
+                tokens.text
+            },
+            tokens.accent,
+        ),
+    };
+
+    unsafe {
+        if bg.a > 0.001 {
+            if let Ok(bb) = surface.get_or_create_brush(color_with_alpha(bg, a)) {
+                surface.d2d_ctx.FillRoundedRectangle(&rr, &bb);
+            }
+        }
+        if p > 0.001 && !state.disabled {
+            let w = (draw_r.right - draw_r.left).max(0.0);
+            let fill_w = w * p;
+            let clip_r = if rtl {
+                D2D_RECT_F {
+                    left: draw_r.right - fill_w,
+                    ..draw_r
+                }
+            } else {
+                D2D_RECT_F {
+                    right: draw_r.left + fill_w,
+                    ..draw_r
+                }
+            };
+            // SAFETY: `PushAxisAlignedClip` is always paired with `PopAxisAlignedClip` below with no early return.
+            surface
+                .d2d_ctx
+                .PushAxisAlignedClip(&clip_r, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            if let Ok(fb) = surface.get_or_create_brush(color_with_alpha(fill_c, a * 0.88)) {
+                surface.d2d_ctx.FillRoundedRectangle(&rr, &fb);
+            }
+            surface.d2d_ctx.PopAxisAlignedClip();
+        }
+        if let Ok(bd) = surface.get_or_create_brush(color_with_alpha(border_opt, a)) {
+            surface.d2d_ctx.DrawRoundedRectangle(&rr, &bd, 0.9, None);
+        }
+        if !state.disabled {
+            draw_specular_rim(surface, draw_r, tokens.radii.control, tokens, a * 0.45);
+        }
+    }
+
+    let fg = if p > 0.55 && !state.disabled {
+        contrasting_text_on(fill_c)
+    } else {
+        base_fg
+    };
     draw_single_line(
         surface,
         label,

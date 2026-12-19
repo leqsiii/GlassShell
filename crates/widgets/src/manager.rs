@@ -20,18 +20,20 @@ use glass_gfx::{
     MonitorBounds, PopoverAnchor, PopoverEntry, RoundedBlurBackdrop,
 };
 use glass_win_shell::{
-    control_media_session_async, copy_text_to_clipboard, detect_os_lang, enumerate_app_windows,
+    attach_desktop_popup_owner_1x1, control_media_session_async, copy_text_to_clipboard,
+    detach_desktop_popup_owner, detect_os_lang, discover_desktop_host, enumerate_app_windows,
     enumerate_monitors, fetch_weather_forecast, get_cached_weather, is_energy_saver_effective,
-    open_battery_settings, open_windows_notification_center, parse_energy_saver_broadcast,
-    pick_image_path, query_primary_media_with_artwork, restore_and_focus_window,
-    store_cached_weather, BatteryDetails, LocalDateTime, MediaControlCmd, MediaTrackInfo,
-    PowerSettingNotifyGuard, WeatherSnapshot,
+    monitor_device_name_for_hmonitor, open_battery_settings, open_windows_notification_center,
+    parse_energy_saver_broadcast, pick_image_path, query_primary_media_with_artwork,
+    restore_and_focus_window, should_strip_external_hide, store_cached_weather, BatteryDetails,
+    DesktopHostInfo, LocalDateTime, MediaControlCmd, MediaTrackInfo, PowerSettingNotifyGuard,
+    WeatherSnapshot,
 };
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -42,10 +44,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowRect, IsWindow,
-    IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, SetCursor, SetTimer,
-    SetWindowPos, SetWindowTextW, ShowWindow, HMENU, HTCLIENT, HWND_BOTTOM, HWND_MESSAGE,
-    HWND_TOPMOST, IDC_ARROW, IDC_SIZEALL, MA_NOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WINDOWPOS, WM_APP, WM_CAPTURECHANGED,
+    IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, RegisterWindowMessageW,
+    SetCursor, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, HMENU, HTCLIENT, HWND_BOTTOM,
+    HWND_MESSAGE, HWND_TOPMOST, IDC_ARROW, IDC_SIZEALL, MA_NOACTIVATE, SET_WINDOW_POS_FLAGS,
+    SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SW_HIDE, SW_SHOWNOACTIVATE, WINDOWPOS, WM_APP, WM_CAPTURECHANGED, WM_DISPLAYCHANGE,
     WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSEXW,
     WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_POPUP,
@@ -147,6 +150,9 @@ struct LiveWidget {
     pinned_thumb: Option<PinnedThumbHost>,
     pin_status: PinnedLiveStatus,
     topmost: bool,
+    hmonitor: isize,
+    monitor_device: String,
+    attached_desktop_owner: isize,
 }
 
 impl LiveWidget {
@@ -254,6 +260,7 @@ impl LiveWidget {
     }
 
     fn hide_window(&mut self) {
+        let _hide_guard = WidgetInternalHideGuard::enter();
         if let Some(ref mut p) = self.pinned_thumb {
             p.hide();
         }
@@ -262,6 +269,8 @@ impl LiveWidget {
             WidgetBackdrop::Win10(bd) => bd.hide(),
             WidgetBackdrop::None => {}
         }
+        // SAFETY: `self.hwnd` is an owned live widget window; `WidgetInternalHideGuard` authorizes
+        // this intentional hide inside `WM_WINDOWPOSCHANGING`.
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
@@ -340,11 +349,15 @@ fn weather_key(lat: f64, lon: f64, use_f: bool) -> WeatherKey {
 struct WidgetsHost {
     coord_hwnd: HWND,
     _power_notify: Option<PowerSettingNotifyGuard>,
+    desktop_host: Option<DesktopHostInfo>,
     energy_saver_active: bool,
     config: AppConfig,
     tokens: DesignTokens,
     lang: UiLang,
     fullscreen_hidden: bool,
+    pause_all_occluded: bool,
+    occluded_monitors: HashSet<String>,
+    occluded_hmonitors: HashSet<isize>,
     live: HashMap<isize, LiveWidget>,
     guide_overlay: Option<WidgetGuideOverlay>,
     now: LocalDateTime,
@@ -392,6 +405,34 @@ static PENDING_WEATHER_BATCH: Mutex<Vec<(WeatherKey, WeatherSnapshot)>> = Mutex:
 static PENDING_WIDGET_MEDIA: Mutex<Option<Option<MediaTrackInfo>>> = Mutex::new(None);
 static MEDIA_FETCH_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 static WIDGETS_ALIVE: AtomicBool = AtomicBool::new(false);
+static INTERNAL_HIDE_DEPTH: AtomicUsize = AtomicUsize::new(0);
+static TASKBAR_CREATED_MSG: OnceLock<u32> = OnceLock::new();
+
+fn taskbar_created_msg() -> u32 {
+    *TASKBAR_CREATED_MSG.get_or_init(|| {
+        // SAFETY: Registers the well-known Explorer shell restart broadcast message name.
+        unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) }
+    })
+}
+
+fn is_widget_internal_hide_allowed() -> bool {
+    INTERNAL_HIDE_DEPTH.load(Ordering::Acquire) > 0
+}
+
+struct WidgetInternalHideGuard;
+
+impl WidgetInternalHideGuard {
+    fn enter() -> Self {
+        INTERNAL_HIDE_DEPTH.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+
+impl Drop for WidgetInternalHideGuard {
+    fn drop(&mut self) {
+        INTERNAL_HIDE_DEPTH.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 thread_local! {
     static WIDGETS_HOST: RefCell<Option<WidgetsHost>> = const { RefCell::new(None) };
@@ -484,7 +525,51 @@ fn hit_test_live_widget(
 impl WidgetsHost {
     fn is_visible(&self) -> bool {
         self.config.widgets.enabled
-            && !(self.fullscreen_hidden && self.config.widgets.hide_in_fullscreen)
+            && !((self.fullscreen_hidden || self.pause_all_occluded)
+                && self.config.widgets.hide_in_fullscreen)
+    }
+
+    fn is_widget_visible_on(&self, hmonitor: isize, monitor_device: &str, topmost: bool) -> bool {
+        if !self.config.widgets.enabled {
+            return false;
+        }
+        if !self.config.widgets.hide_in_fullscreen {
+            return true;
+        }
+        if self.fullscreen_hidden || self.pause_all_occluded {
+            return false;
+        }
+        if topmost {
+            return true;
+        }
+        if hmonitor != 0 && self.occluded_hmonitors.contains(&hmonitor) {
+            return false;
+        }
+        if !monitor_device.is_empty() && self.occluded_monitors.contains(monitor_device) {
+            return false;
+        }
+        true
+    }
+
+    fn refresh_desktop_host_attachment(&mut self) {
+        self.desktop_host = discover_desktop_host();
+        let Some(host) = self.desktop_host else {
+            return;
+        };
+        for lw in self.live.values_mut() {
+            if lw.topmost {
+                if lw.attached_desktop_owner != 0 {
+                    detach_desktop_popup_owner(lw.hwnd);
+                    lw.attached_desktop_owner = 0;
+                }
+            } else if lw.attached_desktop_owner != host.owner_hwnd
+                && attach_desktop_popup_owner_1x1(
+                    lw.hwnd, &host, lw.x_px, lw.y_px, lw.w_px, lw.h_px,
+                )
+            {
+                lw.attached_desktop_owner = host.owner_hwnd;
+            }
+        }
     }
 
     fn emit_config_changed(&mut self, weather_changed: bool) {
@@ -811,6 +896,7 @@ impl WidgetsHost {
         }
         for raw in to_remove {
             if let Some(lw) = self.live.remove(&raw) {
+                let _hide_guard = WidgetInternalHideGuard::enter();
                 let hwnd = lw.hwnd;
                 drop(lw);
                 unsafe {
@@ -823,15 +909,29 @@ impl WidgetsHost {
 
         // Create missing widgets & update existing geometry/photos
         let items_clone = self.config.widgets.items.clone();
+        let desktop_host = self.desktop_host;
         for inst in &items_clone {
             let (w_dip, h_dip) = inst.size.dimensions_dip();
             let needs_photo = inst.kind == WidgetKind::Photos
                 || (inst.kind == WidgetKind::Stack
                     && inst.stack_items.contains(&WidgetKind::Photos));
             if let Some(raw) = self.find_hwnd_by_id(inst.id) {
-                if let Some(lw) = self.live.get_mut(&raw) {
-                    let (x_px, y_px, w_px, h_px, dpi) = resolve_widget_rect_px(inst, lw.dpi);
+                let (x_px, y_px, w_px, h_px, dpi) = {
+                    let hint = self.live.get(&raw).map(|l| l.dpi).unwrap_or(96.0);
+                    resolve_widget_rect_px(inst, hint)
+                };
+                let mon_bounds = monitor_from_point(POINT {
+                    x: x_px + w_px / 2,
+                    y: y_px + h_px / 2,
+                });
+                let mon_dev = monitor_device_name_for_hmonitor(mon_bounds.hmonitor)
+                    .unwrap_or_default();
+                let want_topmost =
+                    inst.kind == WidgetKind::PinnedWindow && inst.pinned_topmost;
+                let widget_visible =
+                    self.is_widget_visible_on(mon_bounds.hmonitor, &mon_dev, want_topmost);
 
+                if let Some(lw) = self.live.get_mut(&raw) {
                     let size_changed =
                         lw.w_px != w_px || lw.h_px != h_px || (lw.dpi - dpi).abs() > 0.5;
                     let pos_changed = lw.x_px != x_px || lw.y_px != y_px;
@@ -842,6 +942,22 @@ impl WidgetsHost {
                     lw.y_px = y_px;
                     lw.w_px = w_px;
                     lw.h_px = h_px;
+                    lw.hmonitor = mon_bounds.hmonitor;
+                    lw.monitor_device = mon_dev;
+                    if want_topmost {
+                        if lw.attached_desktop_owner != 0 {
+                            detach_desktop_popup_owner(lw.hwnd);
+                            lw.attached_desktop_owner = 0;
+                        }
+                    } else if let Some(host) = desktop_host {
+                        if lw.attached_desktop_owner != host.owner_hwnd
+                            && attach_desktop_popup_owner_1x1(
+                                lw.hwnd, &host, x_px, y_px, w_px, h_px,
+                            )
+                        {
+                            lw.attached_desktop_owner = host.owner_hwnd;
+                        }
+                    }
                     if size_changed {
                         let _ = lw.surface.resize(w_px as u32, h_px as u32, dpi);
                     }
@@ -850,7 +966,7 @@ impl WidgetsHost {
                         lw.load_photo_if_needed(&inst.photo_path);
                     }
                     let w_rad = inst.size.corner_radius_for(self.tokens.radii.scale);
-                    if visible {
+                    if widget_visible {
                         // Sync pinned thumb AFTER checking visibility so `defer_window_pos_pair`
                         // keeps `overlay_hwnd` strictly above `thumb_hwnd` without z-order inversion.
                         lw.sync_pinned_thumb(inst, w_rad, widget_opacity, true);
@@ -874,7 +990,9 @@ impl WidgetsHost {
                 }
                 let w_rad = inst.size.corner_radius_for(self.tokens.radii.scale);
                 let raw = lw.hwnd.0 as isize;
-                if visible {
+                let widget_visible =
+                    self.is_widget_visible_on(lw.hmonitor, &lw.monitor_device, lw.topmost);
+                if widget_visible {
                     lw.sync_pinned_thumb(inst, w_rad, widget_opacity, true);
                     if lw.pin_live() {
                         lw.sync_backdrop(w_rad, false);
@@ -957,7 +1075,17 @@ impl WidgetsHost {
             let primary_dpi = monitor_from_point(POINT { x: 0, y: 0 }).dpi;
             let (w_dip, h_dip) = inst.size.dimensions_dip();
             let (x_px, y_px, w_px, h_px, dpi) = resolve_widget_rect_px(inst, primary_dpi);
+            let mon_bounds = monitor_from_point(POINT {
+                x: x_px + w_px / 2,
+                y: y_px + h_px / 2,
+            });
+            let monitor_device =
+                monitor_device_name_for_hmonitor(mon_bounds.hmonitor).unwrap_or_default();
+            let topmost = inst.kind == WidgetKind::PinnedWindow && inst.pinned_topmost;
 
+            // Win11 24H2/25H2 Raised Desktop 1x1 layered-safe sequence:
+            // create at (x_px, y_px, 1, 1) on the target display, attach to the discovered
+            // desktop host, then resize to (w_px, h_px) with SWP_FRAMECHANGED.
             let hwnd = CreateWindowExW(
                 WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 w!("GlassShellDesktopWidget"),
@@ -965,14 +1093,41 @@ impl WidgetsHost {
                 WS_POPUP,
                 x_px,
                 y_px,
-                w_px,
-                h_px,
+                1,
+                1,
                 HWND::default(),
                 HMENU::default(),
                 hinst,
                 None,
             )
             .ok()?;
+
+            let mut attached_desktop_owner = 0isize;
+            let resized = if !topmost {
+                if let Some(ref host) = self.desktop_host {
+                    let ok = attach_desktop_popup_owner_1x1(hwnd, host, x_px, y_px, w_px, h_px);
+                    if ok {
+                        attached_desktop_owner = host.owner_hwnd;
+                    }
+                    ok
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if !resized {
+                let z = if topmost { HWND_TOPMOST } else { HWND_BOTTOM };
+                let _ = SetWindowPos(
+                    hwnd,
+                    z,
+                    x_px,
+                    y_px,
+                    w_px,
+                    h_px,
+                    SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
 
             let backdrop = if self.tokens.effects.blur_enabled {
                 if is_windows_11_or_newer() {
@@ -992,6 +1147,7 @@ impl WidgetsHost {
             };
 
             let Ok(surface) = GfxSurface::new(hwnd, w_px as u32, h_px as u32, dpi) else {
+                let _hide_guard = WidgetInternalHideGuard::enter();
                 drop(backdrop);
                 let _ = DestroyWindow(hwnd);
                 return None;
@@ -1033,7 +1189,10 @@ impl WidgetsHost {
                     None
                 },
                 pin_status: PinnedLiveStatus::Unconfigured,
-                topmost: inst.kind == WidgetKind::PinnedWindow && inst.pinned_topmost,
+                topmost,
+                hmonitor: mon_bounds.hmonitor,
+                monitor_device,
+                attached_desktop_owner,
             })
         }
     }
@@ -1436,6 +1595,7 @@ impl WidgetsHost {
         }
         (self.callback)(WidgetsAction::TimerSnapshot(None));
         self.guide_overlay = None;
+        let _hide_guard = WidgetInternalHideGuard::enter();
         let entries: Vec<(isize, LiveWidget)> = self.live.drain().collect();
         for (_, lw) in entries {
             let hwnd = lw.hwnd;
@@ -2392,13 +2552,31 @@ unsafe extern "system" fn widget_wnd_proc(
 
 unsafe fn widget_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let raw = hwnd.0 as isize;
+    let tb_msg = taskbar_created_msg();
+    if (tb_msg != 0 && msg == tb_msg) || msg == WM_DISPLAYCHANGE {
+        WIDGETS_HOST.with(|c| {
+            if let Ok(mut g) = c.try_borrow_mut() {
+                if let Some(host) = g.as_mut() {
+                    host.refresh_desktop_host_attachment();
+                }
+            }
+        });
+        if msg == WM_DISPLAYCHANGE {
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+    }
     match msg {
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_WINDOWPOSCHANGING => {
-            // Keep desktop widgets pinned to the bottom desktop z-order unless a PinnedWindow opts into topmost.
+            // Keep desktop widgets pinned to the bottom desktop z-order unless a PinnedWindow opts into topmost,
+            // and block external shell reshuffles (Win11 24H2+ Raised Desktop / Win+D) from applying SWP_HIDEWINDOW.
             if lparam.0 != 0 {
+                // SAFETY: `lparam` is a valid non-null `*mut WINDOWPOS` provided by Win32 `WM_WINDOWPOSCHANGING`.
                 let wp = &mut *(lparam.0 as *mut WINDOWPOS);
                 wp.flags |= SWP_NOACTIVATE;
+                if should_strip_external_hide(is_widget_internal_hide_allowed(), wp.flags.0) {
+                    wp.flags = SET_WINDOW_POS_FLAGS(wp.flags.0 & !SWP_HIDEWINDOW.0);
+                }
                 if (wp.flags.0 & SWP_NOZORDER.0) == 0 {
                     // Preserve caller's hwndInsertAfter when re-entrant from our own SetWindowPos.
                     let z_override = WIDGETS_HOST.with(|c| {
@@ -3027,14 +3205,19 @@ impl WidgetsController {
                 !eff_blur,
             );
             let lang = resolve_lang(&config);
+            let desktop_host = discover_desktop_host();
             let mut host = WidgetsHost {
                 coord_hwnd,
                 _power_notify: power_notify,
+                desktop_host,
                 energy_saver_active,
                 config,
                 tokens,
                 lang,
                 fullscreen_hidden: false,
+                pause_all_occluded: false,
+                occluded_monitors: HashSet::new(),
+                occluded_hmonitors: HashSet::new(),
                 live: HashMap::new(),
                 guide_overlay: None,
                 now: LocalDateTime::now(),
@@ -3095,6 +3278,31 @@ impl WidgetsController {
                 if let Some(host) = g.as_mut() {
                     if host.fullscreen_hidden != hidden {
                         host.fullscreen_hidden = hidden;
+                        host.reconcile_windows();
+                    }
+                }
+            }
+        });
+    }
+
+    /// Updates per-monitor occlusion state from `PerMonitorOcclusionEngine`, hiding only widgets
+    /// on occluded monitors while keeping widgets on visible monitors alive.
+    pub fn set_occlusion_state(
+        &self,
+        paused_monitors: &HashSet<String>,
+        paused_hmonitors: &HashSet<isize>,
+        pause_all: bool,
+    ) {
+        WIDGETS_HOST.with(|c| {
+            if let Ok(mut g) = c.try_borrow_mut() {
+                if let Some(host) = g.as_mut() {
+                    let changed = host.pause_all_occluded != pause_all
+                        || host.occluded_monitors != *paused_monitors
+                        || host.occluded_hmonitors != *paused_hmonitors;
+                    if changed {
+                        host.pause_all_occluded = pause_all;
+                        host.occluded_monitors = paused_monitors.clone();
+                        host.occluded_hmonitors = paused_hmonitors.clone();
                         host.reconcile_windows();
                     }
                 }

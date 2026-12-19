@@ -36,16 +36,19 @@ use glass_win_shell::{
     apply_staged_update_cli_with_options, check_for_updates_sync, clean_uninstall,
     cleanup_recovery_state_for_current_process, detect_os_lang, diagnose_autostart_status,
     emergency_restore_shell, enforce_taskbar_hidden, enforce_taskbar_hidden_for_hwnd,
-    force_restore_taskbar, get_system_specs, get_windows_build_number,
+    force_restore_taskbar, get_battery_status_full, get_system_specs, get_windows_build_number,
     handle_end_session_window_msg, is_autostart_enabled, is_energy_saver_effective,
     is_foreground_fullscreen, is_os_reduced_motion_enabled, is_real_explorer_taskbar_hwnd,
     is_taskbar_hidden, is_windows_dark_theme_enabled, launch_staged_updater, open_url_in_browser,
-    open_windows_notification_center, pick_export_zip_path, pick_import_backup_path,
-    prewarm_installed_apps_async, restore_all_hidden_tray_windows, restore_all_monitor_work_areas,
-    reveal_file_in_explorer, run_watchdog_loop, set_tray_maint_interval_ms,
+    open_windows_notification_center, parse_acdc_power_source_broadcast,
+    parse_display_state_broadcast, parse_energy_saver_broadcast, parse_wts_session_change,
+    pick_export_zip_path, pick_import_backup_path, prewarm_installed_apps_async,
+    restore_all_hidden_tray_windows, restore_all_monitor_work_areas, reveal_file_in_explorer,
+    run_watchdog_loop, set_process_eco_qos, set_tray_maint_interval_ms, should_enable_eco_qos,
     shutdown_audio_thread_locals, spawn_watchdog_for_current_process,
-    wait_for_explorer_shell_ready, AutostartStatus, NotificationBridgeService,
-    MIN_SUPPORTED_WINDOWS_BUILD,
+    wait_for_explorer_shell_ready, AutostartStatus, DisplayPowerState, NotificationBridgeService,
+    OcclusionMode, PerMonitorOcclusionEngine, PowerSettingNotifyGuard, PowerSourceState,
+    SessionLockEvent, SessionNotifyGuard, WindowsOcclusionProbe, MIN_SUPPORTED_WINDOWS_BUILD,
 };
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -81,12 +84,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_SYSTEM_MOVESIZEEND, HMENU, IDYES, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO,
     MSG, OBJID_WINDOW, PM_REMOVE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE,
     WM_ENDSESSION, WM_HOTKEY, WM_NULL, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_QUIT,
-    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 const HOTKEY_SPOTLIGHT_ID: i32 = 9001;
 const TIMER_STARTUP_MEM_TRIM_ID: usize = 9002;
 const TIMER_LIGHT_SWITCH_ID: usize = 9003;
+const TIMER_OCCLUSION_DEBOUNCE_ID: usize = 9004;
+static OCCLUSION_TIMER_ARMED: AtomicBool = AtomicBool::new(false);
 const WM_APP_NOTIF_BRIDGE_UPDATE: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 245;
 
 #[derive(Debug, Clone)]
@@ -116,6 +122,10 @@ enum ShellCommand {
     ApplyConfig(AppConfig),
     ApplyWidgetsDelta(glass_core::WidgetsConfig, Option<glass_core::WeatherConfig>),
     SyncSystemSettings,
+    SessionLockChanged(bool),
+    DisplayStateChanged(DisplayPowerState),
+    PowerSourceChanged(PowerSourceState),
+    EnergySaverChanged(bool),
     TrimIdleMemory,
     RestartApp,
     Quit,
@@ -728,9 +738,16 @@ impl Drop for SingleInstanceMutexGuard {
     }
 }
 
-/// Invisible top-level window (never `HWND_MESSAGE`) that receives Windows `WM_QUERYENDSESSION`
-/// and `WM_ENDSESSION` broadcasts even if no other shell window is currently focused.
-struct SessionWindowGuard(HWND);
+/// Invisible top-level window (never `HWND_MESSAGE`) that receives Windows `WM_QUERYENDSESSION`,
+/// `WM_ENDSESSION`, `WM_POWERBROADCAST`, and `WM_WTSSESSION_CHANGE` broadcasts even if no other
+/// shell window is currently focused.
+struct SessionWindowGuard {
+    hwnd: HWND,
+    session_notify: Option<SessionNotifyGuard>,
+    display_notify: Option<PowerSettingNotifyGuard>,
+    acdc_notify: Option<PowerSettingNotifyGuard>,
+    energy_saver_notify: Option<PowerSettingNotifyGuard>,
+}
 
 impl SessionWindowGuard {
     fn create() -> Option<Self> {
@@ -760,7 +777,17 @@ impl SessionWindowGuard {
                 None,
             )
             .ok()?;
-            Some(Self(hwnd))
+            let session_notify = SessionNotifyGuard::register(hwnd);
+            let display_notify = PowerSettingNotifyGuard::register_display_state(hwnd);
+            let acdc_notify = PowerSettingNotifyGuard::register_acdc_power_source(hwnd);
+            let energy_saver_notify = PowerSettingNotifyGuard::register_energy_saver(hwnd);
+            Some(Self {
+                hwnd,
+                session_notify,
+                display_notify,
+                acdc_notify,
+                energy_saver_notify,
+            })
         }
     }
 }
@@ -791,14 +818,21 @@ fn sync_light_switch_timer(hwnd: HWND, enabled: bool) {
 
 impl Drop for SessionWindowGuard {
     fn drop(&mut self) {
-        if !self.0 .0.is_null() {
+        if !self.hwnd.0.is_null() {
+            // Unregister WTS and power setting notifications before destroying the listener HWND.
+            drop(self.energy_saver_notify.take());
+            drop(self.acdc_notify.take());
+            drop(self.display_notify.take());
+            drop(self.session_notify.take());
             SESSION_HWND.store(0, Ordering::Release);
+            OCCLUSION_TIMER_ARMED.store(false, Ordering::Release);
             unsafe {
-                let _ = KillTimer(self.0, TIMER_STARTUP_MEM_TRIM_ID);
-                let _ = KillTimer(self.0, TIMER_LIGHT_SWITCH_ID);
-                let _ = DestroyWindow(self.0);
+                let _ = KillTimer(self.hwnd, TIMER_STARTUP_MEM_TRIM_ID);
+                let _ = KillTimer(self.hwnd, TIMER_LIGHT_SWITCH_ID);
+                let _ = KillTimer(self.hwnd, TIMER_OCCLUSION_DEBOUNCE_ID);
+                let _ = DestroyWindow(self.hwnd);
             }
-            self.0 = HWND::default();
+            self.hwnd = HWND::default();
         }
     }
 }
@@ -813,7 +847,28 @@ unsafe extern "system" fn session_wnd_proc(
         WM_QUERYENDSESSION | WM_ENDSESSION => {
             LRESULT(handle_end_session_window_msg(msg, wparam.0).unwrap_or(0))
         }
-        WM_SETTINGCHANGE | WM_POWERBROADCAST => {
+        WM_WTSSESSION_CHANGE => {
+            if let Some(ev) = parse_wts_session_change(wparam.0) {
+                push_cmd(ShellCommand::SessionLockChanged(
+                    ev == SessionLockEvent::Locked,
+                ));
+                wake_main_loop();
+            }
+            LRESULT(0)
+        }
+        WM_SETTINGCHANGE => {
+            push_cmd(ShellCommand::SyncSystemSettings);
+            wake_main_loop();
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_POWERBROADCAST => {
+            if let Some(state) = parse_display_state_broadcast(wparam.0, lparam.0) {
+                push_cmd(ShellCommand::DisplayStateChanged(state));
+            } else if let Some(src) = parse_acdc_power_source_broadcast(wparam.0, lparam.0) {
+                push_cmd(ShellCommand::PowerSourceChanged(src));
+            } else if let Some(saver) = parse_energy_saver_broadcast(wparam.0, lparam.0) {
+                push_cmd(ShellCommand::EnergySaverChanged(saver));
+            }
             push_cmd(ShellCommand::SyncSystemSettings);
             wake_main_loop();
             DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -858,6 +913,13 @@ unsafe extern "system" fn session_wnd_proc(
         }
         WM_TIMER if wparam.0 == TIMER_LIGHT_SWITCH_ID => {
             push_cmd(ShellCommand::CheckLightSwitch);
+            wake_main_loop();
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TIMER_OCCLUSION_DEBOUNCE_ID => {
+            let _ = KillTimer(hwnd, TIMER_OCCLUSION_DEBOUNCE_ID);
+            OCCLUSION_TIMER_ARMED.store(false, Ordering::Release);
+            push_cmd(ShellCommand::CheckWindowBounds);
             wake_main_loop();
             LRESULT(0)
         }
@@ -1095,7 +1157,7 @@ fn main() {
         }
     };
 
-    let session_hwnd = session_window.as_ref().map(|s| s.0).unwrap_or_default();
+    let session_hwnd = session_window.as_ref().map(|s| s.hwnd).unwrap_or_default();
     SESSION_HWND.store(session_hwnd.0 as isize, Ordering::Release);
 
     let mut powertools = PowerToolsManager::new_with_hwnd(session_hwnd, config.powertools.clone());
@@ -1202,11 +1264,15 @@ fn main() {
 
     enforce_taskbar_hidden();
 
+    // Per-Monitor Occlusion Engine with 500ms engage / 0ms instant resume debounce & VRAM trim gate.
+    let mut occlusion_engine: PerMonitorOcclusionEngine<WindowsOcclusionProbe> =
+        PerMonitorOcclusionEngine::new_windows();
+
     // One-shot post-startup GPU & working-set trim once initial shaders, fonts, and icons settle
     // (kills itself immediately on fire -> zero permanent idle timers).
     if let Some(ref sw) = session_window {
         unsafe {
-            let _ = SetTimer(sw.0, TIMER_STARTUP_MEM_TRIM_ID, 6_000, None);
+            let _ = SetTimer(sw.hwnd, TIMER_STARTUP_MEM_TRIM_ID, 6_000, None);
         }
     }
 
@@ -1311,6 +1377,12 @@ fn main() {
 
         let mut msg = MSG::default();
         let mut quit_requested = false;
+        let mut session_locked = false;
+        let mut display_off = false;
+        let (mut on_battery, mut battery_saver) = get_battery_status_full()
+            .map(|(_, charging, saver)| (!charging, saver))
+            .unwrap_or((false, false));
+        let mut last_eco_qos: Option<bool> = None;
 
         loop {
             if let Ok(mut g) = STARTUP_UPDATE_TOAST.try_lock() {
@@ -1347,13 +1419,42 @@ fn main() {
             while let Some(cmd) = CMD_QUEUE.with(|q| q.borrow_mut().pop_front()) {
                 match cmd {
                     ShellCommand::RefreshWindows => {
+                        if session_locked || display_off {
+                            continue;
+                        }
                         dock.refresh_windows();
                         if let Some(ref tb) = topbar {
                             tb.refresh_foreground();
                         }
                         let fs = is_foreground_fullscreen();
+                        let occ = occlusion_engine.evaluate_now(OcclusionMode::FullscreenOnly, false);
                         if let Some(ref w) = widgets {
-                            w.set_fullscreen_hidden(fs);
+                            w.set_occlusion_state(
+                                &occ.paused_monitors,
+                                &occ.paused_hmonitors,
+                                occ.pause_all,
+                            );
+                        }
+                        if occlusion_engine.has_pending_confirmation() {
+                            if !session_hwnd.0.is_null()
+                                && !OCCLUSION_TIMER_ARMED.swap(true, Ordering::AcqRel)
+                            {
+                                // SAFETY: One-shot 520ms confirmation timer killed on fire (0% idle CPU).
+                                let _ = SetTimer(
+                                    session_hwnd,
+                                    TIMER_OCCLUSION_DEBOUNCE_ID,
+                                    520,
+                                    None,
+                                );
+                            }
+                        } else if OCCLUSION_TIMER_ARMED.swap(false, Ordering::AcqRel)
+                            && !session_hwnd.0.is_null()
+                        {
+                            // SAFETY: Cancels pending one-shot debounce timer on instant 0ms resume.
+                            let _ = KillTimer(session_hwnd, TIMER_OCCLUSION_DEBOUNCE_ID);
+                        }
+                        if occlusion_engine.take_should_trim_vram() {
+                            glass_gfx::trim_gpu_memory();
                         }
                         glass_island_set_fullscreen_hidden(fs);
                         set_layout_indicator_fullscreen_hidden(fs);
@@ -1387,13 +1488,42 @@ fn main() {
                         }
                     }
                     ShellCommand::CheckWindowBounds => {
+                        if session_locked || display_off {
+                            continue;
+                        }
                         dock.check_window_bounds();
                         if let Some(ref tb) = topbar {
                             tb.refresh_foreground();
                         }
                         let fs = is_foreground_fullscreen();
+                        let occ = occlusion_engine.evaluate_now(OcclusionMode::FullscreenOnly, false);
                         if let Some(ref w) = widgets {
-                            w.set_fullscreen_hidden(fs);
+                            w.set_occlusion_state(
+                                &occ.paused_monitors,
+                                &occ.paused_hmonitors,
+                                occ.pause_all,
+                            );
+                        }
+                        if occlusion_engine.has_pending_confirmation() {
+                            if !session_hwnd.0.is_null()
+                                && !OCCLUSION_TIMER_ARMED.swap(true, Ordering::AcqRel)
+                            {
+                                // SAFETY: One-shot 520ms confirmation timer killed on fire (0% idle CPU).
+                                let _ = SetTimer(
+                                    session_hwnd,
+                                    TIMER_OCCLUSION_DEBOUNCE_ID,
+                                    520,
+                                    None,
+                                );
+                            }
+                        } else if OCCLUSION_TIMER_ARMED.swap(false, Ordering::AcqRel)
+                            && !session_hwnd.0.is_null()
+                        {
+                            // SAFETY: Cancels pending one-shot debounce timer on instant 0ms resume.
+                            let _ = KillTimer(session_hwnd, TIMER_OCCLUSION_DEBOUNCE_ID);
+                        }
+                        if occlusion_engine.take_should_trim_vram() {
+                            glass_gfx::trim_gpu_memory();
                         }
                         glass_island_set_fullscreen_hidden(fs);
                         set_layout_indicator_fullscreen_hidden(fs);
@@ -1619,6 +1749,9 @@ fn main() {
                         );
                     }
                     ShellCommand::CheckLightSwitch => {
+                        if session_locked || display_off {
+                            continue;
+                        }
                         if let Some(desired_dark) =
                             powertools.check_light_switch(config.theme.dark_mode)
                         {
@@ -1923,6 +2056,30 @@ fn main() {
                             }
                         }
                     }
+                    ShellCommand::SessionLockChanged(locked) => {
+                        let was_paused = session_locked || display_off;
+                        session_locked = locked;
+                        let now_paused = session_locked || display_off;
+                        if was_paused && !now_paused {
+                            push_cmd(ShellCommand::RefreshWindows);
+                            push_cmd(ShellCommand::SyncSystemSettings);
+                        }
+                    }
+                    ShellCommand::DisplayStateChanged(state) => {
+                        let was_paused = session_locked || display_off;
+                        display_off = state == DisplayPowerState::Off;
+                        let now_paused = session_locked || display_off;
+                        if was_paused && !now_paused {
+                            push_cmd(ShellCommand::RefreshWindows);
+                            push_cmd(ShellCommand::SyncSystemSettings);
+                        }
+                    }
+                    ShellCommand::PowerSourceChanged(src) => {
+                        on_battery = src == PowerSourceState::Battery;
+                    }
+                    ShellCommand::EnergySaverChanged(saver) => {
+                        battery_saver = saver;
+                    }
                     ShellCommand::TrimIdleMemory => {
                         glass_gfx::trim_gpu_memory();
                         glass_gfx::trim_process_working_set();
@@ -1943,8 +2100,23 @@ fn main() {
                 break;
             }
 
-            let topbar_anim = topbar.as_ref().map(|tb| tb.is_animating()).unwrap_or(false);
-            if dock.is_animating() || topbar_anim {
+            let power_paused = session_locked || display_off;
+            let topbar_anim = !power_paused
+                && topbar.as_ref().map(|tb| tb.is_animating()).unwrap_or(false);
+            let dock_anim = !power_paused && dock.is_animating();
+            let is_anim = dock_anim || topbar_anim;
+            let want_eco = should_enable_eco_qos(
+                session_locked,
+                display_off,
+                on_battery,
+                battery_saver,
+                is_anim,
+            );
+            if last_eco_qos != Some(want_eco) {
+                let _ = set_process_eco_qos(want_eco);
+                last_eco_qos = Some(want_eco);
+            }
+            if is_anim {
                 while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
                     if msg.message == WM_QUIT {
                         quit_requested = true;
@@ -1980,8 +2152,9 @@ fn main() {
                         tb.step_frame();
                     }
                 }
-                let still_anim = dock.is_animating()
-                    || topbar.as_ref().map(|tb| tb.is_animating()).unwrap_or(false);
+                let still_anim = !power_paused
+                    && (dock.is_animating()
+                        || topbar.as_ref().map(|tb| tb.is_animating()).unwrap_or(false));
                 if still_anim {
                     glass_gfx::wait_for_vblank_or_fallback();
                 }

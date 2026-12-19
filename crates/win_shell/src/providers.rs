@@ -910,6 +910,8 @@ mod tests {
                     is_active: true,
                     peak: 0.2,
                     is_system_sounds: false,
+                    pids: Vec::new(),
+                    routed_device_id: None,
                 }],
             }),
         };

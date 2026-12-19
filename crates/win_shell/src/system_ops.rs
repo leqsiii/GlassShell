@@ -50,10 +50,15 @@ use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM
 use windows::Win32::System::Power::{
     CallNtPowerInformation, GetSystemPowerStatus, IsPwrHibernateAllowed, PowerEnumerate,
     PowerGetActiveScheme, PowerReadDCValueIndex, PowerReadFriendlyName, PowerSetActiveScheme,
-    PowerWriteACValueIndex, PowerWriteDCValueIndex, SetSuspendState, SetThreadExecutionState,
-    SystemBatteryState, ACCESS_SCHEME, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
-    SYSTEM_BATTERY_STATE, SYSTEM_POWER_STATUS,
+    PowerWriteACValueIndex, PowerWriteDCValueIndex, RegisterPowerSettingNotification,
+    SetSuspendState, SetThreadExecutionState, SystemBatteryState,
+    UnregisterPowerSettingNotification, ACCESS_SCHEME, ES_CONTINUOUS, ES_DISPLAY_REQUIRED,
+    ES_SYSTEM_REQUIRED, HPOWERNOTIFY, SYSTEM_BATTERY_STATE, SYSTEM_POWER_STATUS,
 };
+use windows::Win32::System::RemoteDesktop::{
+    WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
+};
+use windows::Win32::System::SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_CONSOLE_DISPLAY_STATE};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegFlushKey, RegOpenKeyExW,
     RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
@@ -67,7 +72,11 @@ use windows::Win32::System::SystemInformation::{
     GetSystemFirmwareTable, GetWindowsDirectoryW, GlobalMemoryStatusEx, FIRMWARE_TABLE_PROVIDER,
     MEMORYSTATUSEX,
 };
-use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId, CREATE_NO_WINDOW};
+use windows::Win32::System::Threading::{
+    AttachThreadInput, GetCurrentProcess, GetCurrentThreadId, ProcessPowerThrottling,
+    SetProcessInformation, CREATE_NO_WINDOW, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+    PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
+};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW, HIGHCONTRASTW_FLAGS};
 use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT,
@@ -3550,56 +3559,124 @@ pub fn is_energy_saver_effective() -> bool {
 /// Windows `GUID_POWER_SAVING_STATUS` (`{E00958C0-C213-4ACE-AC77-FECCED2EEEA5}`).
 pub const GUID_POWER_SAVING_STATUS: GUID = GUID::from_u128(0xE00958C0_C213_4ACE_AC77_FECCED2EEEA5);
 
-/// RAII registration for Windows `PBT_POWERSETTINGCHANGE` Energy Saver notifications on an `HWND`.
-/// Delivers zero-polling `WM_POWERBROADCAST` events when Energy Saver turns on or off.
-pub struct PowerSettingNotifyGuard(*mut std::ffi::c_void);
+/// Display power state delivered by `GUID_CONSOLE_DISPLAY_STATE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayPowerState {
+    Off,
+    On,
+    Dimmed,
+}
+
+/// Power source state delivered by `GUID_ACDC_POWER_SOURCE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerSourceState {
+    Ac,
+    Battery,
+    ShortTerm,
+}
+
+/// Session lock state delivered by `WM_WTSSESSION_CHANGE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionLockEvent {
+    Locked,
+    Unlocked,
+}
+
+/// RAII registration for Windows `PBT_POWERSETTINGCHANGE` notifications on an `HWND`.
+/// Delivers zero-polling `WM_POWERBROADCAST` events for Energy Saver, display power, or AC/DC changes.
+pub struct PowerSettingNotifyGuard(HPOWERNOTIFY);
 
 impl PowerSettingNotifyGuard {
-    pub fn register_energy_saver(hwnd: HWND) -> Option<Self> {
+    pub fn register_guid(hwnd: HWND, guid: &'static GUID) -> Option<Self> {
         if hwnd.0.is_null() {
             return None;
         }
-        // SAFETY: user32.dll is already loaded in every GUI process; RegisterPowerSettingNotification
-        // takes a valid HWND and a `'static` GUID pointer and returns an opaque handle freed via
-        // UnregisterPowerSettingNotification in `Drop`.
+        // SAFETY: `hwnd` is a valid top-level window handle, `guid` is `'static`, and the
+        // returned `HPOWERNOTIFY` handle is freed once via `UnregisterPowerSettingNotification` in `Drop`.
         unsafe {
-            let hmod = GetModuleHandleW(w!("user32.dll")).ok()?;
-            let proc = GetProcAddress(hmod, s!("RegisterPowerSettingNotification"))?;
-            type FnReg = unsafe extern "system" fn(HWND, *const GUID, u32) -> *mut std::ffi::c_void;
-            let f: FnReg = std::mem::transmute(proc);
-            const DEVICE_NOTIFY_WINDOW_HANDLE: u32 = 0;
-            let handle = f(hwnd, &GUID_POWER_SAVING_STATUS, DEVICE_NOTIFY_WINDOW_HANDLE);
-            if handle.is_null() {
+            let handle = RegisterPowerSettingNotification(
+                HANDLE(hwnd.0),
+                guid,
+                windows::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_WINDOW_HANDLE,
+            )
+            .ok()?;
+            if handle.is_invalid() || handle.0 == 0 {
                 None
             } else {
                 Some(Self(handle))
             }
         }
     }
+
+    pub fn register_energy_saver(hwnd: HWND) -> Option<Self> {
+        Self::register_guid(hwnd, &GUID_POWER_SAVING_STATUS)
+    }
+
+    pub fn register_display_state(hwnd: HWND) -> Option<Self> {
+        Self::register_guid(hwnd, &GUID_CONSOLE_DISPLAY_STATE)
+    }
+
+    pub fn register_acdc_power_source(hwnd: HWND) -> Option<Self> {
+        Self::register_guid(hwnd, &GUID_ACDC_POWER_SOURCE)
+    }
 }
 
 impl Drop for PowerSettingNotifyGuard {
     fn drop(&mut self) {
-        if self.0.is_null() {
+        if self.0.is_invalid() || self.0 .0 == 0 {
             return;
         }
         // SAFETY: `self.0` was returned by `RegisterPowerSettingNotification` and is freed once.
         unsafe {
-            if let Ok(hmod) = GetModuleHandleW(w!("user32.dll")) {
-                if let Some(proc) = GetProcAddress(hmod, s!("UnregisterPowerSettingNotification")) {
-                    type FnUnreg = unsafe extern "system" fn(*mut std::ffi::c_void) -> i32;
-                    let f: FnUnreg = std::mem::transmute(proc);
-                    let _ = f(self.0);
-                }
-            }
+            let _ = UnregisterPowerSettingNotification(self.0);
         }
-        self.0 = std::ptr::null_mut();
+        self.0 = HPOWERNOTIFY(0);
     }
 }
 
-/// Parses a `WM_POWERBROADCAST` message. When `wparam == PBT_POWERSETTINGCHANGE` for
-/// `GUID_POWER_SAVING_STATUS`, returns `Some(enabled)` from the event payload without extra OS calls.
-pub fn parse_energy_saver_broadcast(wparam: usize, lparam: isize) -> Option<bool> {
+/// RAII registration for `WTSRegisterSessionNotification` (`WM_WTSSESSION_CHANGE` Lock/Unlock events).
+pub struct SessionNotifyGuard(HWND);
+
+impl SessionNotifyGuard {
+    pub fn register(hwnd: HWND) -> Option<Self> {
+        if hwnd.0.is_null() {
+            return None;
+        }
+        // SAFETY: `hwnd` is a valid window owned by the calling session; `Drop` unregisters it.
+        unsafe {
+            WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION).ok()?;
+        }
+        Some(Self(hwnd))
+    }
+}
+
+impl Drop for SessionNotifyGuard {
+    fn drop(&mut self) {
+        if self.0 .0.is_null() {
+            return;
+        }
+        // SAFETY: `self.0` was registered with `WTSRegisterSessionNotification` and is released once.
+        unsafe {
+            let _ = WTSUnRegisterSessionNotification(self.0);
+        }
+        self.0 = HWND::default();
+    }
+}
+
+/// Parses `wparam` from `WM_WTSSESSION_CHANGE` into a lock/unlock transition.
+pub fn parse_wts_session_change(wparam: usize) -> Option<SessionLockEvent> {
+    match wparam as u32 {
+        windows::Win32::UI::WindowsAndMessaging::WTS_SESSION_LOCK => {
+            Some(SessionLockEvent::Locked)
+        }
+        windows::Win32::UI::WindowsAndMessaging::WTS_SESSION_UNLOCK => {
+            Some(SessionLockEvent::Unlocked)
+        }
+        _ => None,
+    }
+}
+
+fn parse_power_broadcast_value(wparam: usize, lparam: isize, expected_guid: &GUID) -> Option<u32> {
     const PBT_POWERSETTINGCHANGE: usize = 0x8013;
     if wparam != PBT_POWERSETTINGCHANGE || lparam == 0 {
         return None;
@@ -3615,20 +3692,90 @@ pub fn parse_energy_saver_broadcast(wparam: usize, lparam: isize) -> Option<bool
     unsafe {
         let ptr = lparam as *const PowerBroadcastSettingHead;
         let guid = std::ptr::read_unaligned(std::ptr::addr_of!((*ptr).power_setting));
-        if guid != GUID_POWER_SAVING_STATUS {
+        if guid != *expected_guid {
             return None;
         }
         let len = std::ptr::read_unaligned(std::ptr::addr_of!((*ptr).data_length));
         if len >= 4 {
             let bytes = std::ptr::read_unaligned(std::ptr::addr_of!((*ptr).data));
-            let val = u32::from_ne_bytes(bytes);
-            Some(val != 0)
+            Some(u32::from_ne_bytes(bytes))
         } else if len >= 1 {
             let b = std::ptr::read_unaligned(std::ptr::addr_of!((*ptr).data) as *const u8);
-            Some(b != 0)
+            Some(b as u32)
         } else {
             None
         }
+    }
+}
+
+/// Parses a `WM_POWERBROADCAST` message. When `wparam == PBT_POWERSETTINGCHANGE` for
+/// `GUID_POWER_SAVING_STATUS`, returns `Some(enabled)` from the event payload without extra OS calls.
+pub fn parse_energy_saver_broadcast(wparam: usize, lparam: isize) -> Option<bool> {
+    parse_power_broadcast_value(wparam, lparam, &GUID_POWER_SAVING_STATUS).map(|v| v != 0)
+}
+
+/// Parses a `WM_POWERBROADCAST` message for `GUID_CONSOLE_DISPLAY_STATE`.
+pub fn parse_display_state_broadcast(wparam: usize, lparam: isize) -> Option<DisplayPowerState> {
+    match parse_power_broadcast_value(wparam, lparam, &GUID_CONSOLE_DISPLAY_STATE)? {
+        0 => Some(DisplayPowerState::Off),
+        1 => Some(DisplayPowerState::On),
+        2 => Some(DisplayPowerState::Dimmed),
+        _ => None,
+    }
+}
+
+/// Parses a `WM_POWERBROADCAST` message for `GUID_ACDC_POWER_SOURCE`.
+pub fn parse_acdc_power_source_broadcast(wparam: usize, lparam: isize) -> Option<PowerSourceState> {
+    match parse_power_broadcast_value(wparam, lparam, &GUID_ACDC_POWER_SOURCE)? {
+        0 => Some(PowerSourceState::Ac),
+        1 => Some(PowerSourceState::Battery),
+        2 => Some(PowerSourceState::ShortTerm),
+        _ => None,
+    }
+}
+
+/// Determines whether Windows EcoQoS (`PROCESS_POWER_THROTTLING_EXECUTION_SPEED`) should be active.
+/// Always enabled when locked, display off, battery saver is active, or idle; disabled during
+/// active animations on AC / normal battery so 60–360 Hz frames never drop.
+pub const fn should_enable_eco_qos(
+    session_locked: bool,
+    display_off: bool,
+    on_battery: bool,
+    battery_saver: bool,
+    is_animating: bool,
+) -> bool {
+    if session_locked || display_off || battery_saver {
+        return true;
+    }
+    if is_animating {
+        let _ = on_battery;
+        return false;
+    }
+    true
+}
+
+/// Enables or disables Windows EcoQoS (`PROCESS_POWER_THROTTLING_EXECUTION_SPEED`) for the
+/// current process. Returns `false` cleanly on OS builds that do not support the flag.
+pub fn set_process_eco_qos(enabled: bool) -> bool {
+    let state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: if enabled {
+            PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+        } else {
+            0
+        },
+    };
+    // SAFETY: `GetCurrentProcess()` returns the current process pseudo-handle and `state` is a
+    // valid initialized `PROCESS_POWER_THROTTLING_STATE` passed with its exact byte size.
+    unsafe {
+        SetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            &state as *const PROCESS_POWER_THROTTLING_STATE as *const core::ffi::c_void,
+            std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        )
+        .is_ok()
     }
 }
 
@@ -5343,5 +5490,105 @@ Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)
             .and_then(|(_, v)| v)
             .map(Path::new);
         assert_eq!(env_exe, Some(hostile));
+    }
+
+    #[test]
+    fn power_and_session_broadcast_parsers_and_eco_qos_policy() {
+        #[repr(C)]
+        struct FakeSetting {
+            guid: GUID,
+            len: u32,
+            data: [u8; 4],
+        }
+        const PBT_POWERSETTINGCHANGE: usize = 0x8013;
+
+        let disp_off = FakeSetting {
+            guid: GUID_CONSOLE_DISPLAY_STATE,
+            len: 4,
+            data: 0u32.to_ne_bytes(),
+        };
+        let disp_on = FakeSetting {
+            guid: GUID_CONSOLE_DISPLAY_STATE,
+            len: 4,
+            data: 1u32.to_ne_bytes(),
+        };
+        let disp_dim = FakeSetting {
+            guid: GUID_CONSOLE_DISPLAY_STATE,
+            len: 4,
+            data: 2u32.to_ne_bytes(),
+        };
+        assert_eq!(
+            parse_display_state_broadcast(PBT_POWERSETTINGCHANGE, &disp_off as *const _ as isize),
+            Some(DisplayPowerState::Off)
+        );
+        assert_eq!(
+            parse_display_state_broadcast(PBT_POWERSETTINGCHANGE, &disp_on as *const _ as isize),
+            Some(DisplayPowerState::On)
+        );
+        assert_eq!(
+            parse_display_state_broadcast(PBT_POWERSETTINGCHANGE, &disp_dim as *const _ as isize),
+            Some(DisplayPowerState::Dimmed)
+        );
+        assert_eq!(
+            parse_display_state_broadcast(0x0001, &disp_off as *const _ as isize),
+            None
+        );
+        assert_eq!(parse_display_state_broadcast(PBT_POWERSETTINGCHANGE, 0), None);
+
+        let ac = FakeSetting {
+            guid: GUID_ACDC_POWER_SOURCE,
+            len: 4,
+            data: 0u32.to_ne_bytes(),
+        };
+        let dc = FakeSetting {
+            guid: GUID_ACDC_POWER_SOURCE,
+            len: 4,
+            data: 1u32.to_ne_bytes(),
+        };
+        assert_eq!(
+            parse_acdc_power_source_broadcast(PBT_POWERSETTINGCHANGE, &ac as *const _ as isize),
+            Some(PowerSourceState::Ac)
+        );
+        assert_eq!(
+            parse_acdc_power_source_broadcast(PBT_POWERSETTINGCHANGE, &dc as *const _ as isize),
+            Some(PowerSourceState::Battery)
+        );
+        assert_eq!(
+            parse_energy_saver_broadcast(PBT_POWERSETTINGCHANGE, &dc as *const _ as isize),
+            None
+        );
+
+        let saver_byte = FakeSetting {
+            guid: GUID_POWER_SAVING_STATUS,
+            len: 1,
+            data: [1, 0, 0, 0],
+        };
+        assert_eq!(
+            parse_energy_saver_broadcast(PBT_POWERSETTINGCHANGE, &saver_byte as *const _ as isize),
+            Some(true)
+        );
+        let empty = FakeSetting {
+            guid: GUID_POWER_SAVING_STATUS,
+            len: 0,
+            data: [1, 0, 0, 0],
+        };
+        assert_eq!(
+            parse_energy_saver_broadcast(PBT_POWERSETTINGCHANGE, &empty as *const _ as isize),
+            None
+        );
+
+        assert_eq!(parse_wts_session_change(7), Some(SessionLockEvent::Locked));
+        assert_eq!(
+            parse_wts_session_change(8),
+            Some(SessionLockEvent::Unlocked)
+        );
+        assert_eq!(parse_wts_session_change(1), None);
+
+        assert!(should_enable_eco_qos(true, false, false, false, true));
+        assert!(should_enable_eco_qos(false, true, false, false, true));
+        assert!(should_enable_eco_qos(false, false, true, true, true));
+        assert!(should_enable_eco_qos(false, false, false, false, false));
+        assert!(!should_enable_eco_qos(false, false, false, false, true));
+        assert!(!should_enable_eco_qos(false, false, true, false, true));
     }
 }

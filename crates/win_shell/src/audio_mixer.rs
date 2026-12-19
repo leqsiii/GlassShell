@@ -1,21 +1,28 @@
 use crate::com_guard::ComApartmentGuard;
-use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::collections::{HashMap, HashSet};
+use std::ffi::{c_void, OsStr};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
-use windows::core::{IUnknown, Interface, GUID, HRESULT, HSTRING, PCWSTR};
+use std::sync::OnceLock;
+use windows::core::{s, w, IUnknown, Interface, GUID, HRESULT, HSTRING, PCWSTR};
 use windows::Media::Audio::{
     SetDefaultSpatialAudioFormatStatus, SpatialAudioDeviceConfiguration, SpatialAudioFormatSubtype,
 };
 use windows::Media::Devices::{AudioDeviceRole, MediaDevice};
-use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE};
 use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Media::Audio::{
     eCommunications, eConsole, eMultimedia, eRender, AudioSessionStateActive,
-    AudioSessionStateExpired, ERole, IAudioSessionControl2, IAudioSessionManager2,
-    IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
+    AudioSessionStateExpired, ERole, IAudioSessionControl2, IAudioSessionManager2, IMMDevice,
+    IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, DEVICE_STATE_ACTIVE,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::LibraryLoader::{
+    GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
     KEY_READ,
@@ -34,6 +41,10 @@ pub struct AppAudioSession {
     pub is_active: bool,
     pub peak: f32,
     pub is_system_sounds: bool,
+    /// Deduplicated active process IDs grouped into this mixer entry (empty for System Sounds).
+    pub pids: Vec<u32>,
+    /// Canonical endpoint ID if explicitly routed via `AudioPolicyConfig` (`None` = System Default).
+    pub routed_device_id: Option<String>,
 }
 
 fn query_pid_exe_path(pid: u32) -> Option<String> {
@@ -95,6 +106,135 @@ pub fn pretty_app_audio_name(exe_path: &str, raw_display: &str) -> String {
     }
 }
 
+const MAX_WEBVIEW2_PARENT_WALK_DEPTH: usize = 16;
+
+struct SnapshotHandleGuard(HANDLE);
+
+impl Drop for SnapshotHandleGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() && !self.0 .0.is_null() {
+            // SAFETY: `self.0` is an owned snapshot HANDLE returned by `CreateToolhelp32Snapshot`.
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+/// Captures a single process-parent table `(pid -> (parent_pid, lowercase_exe_name))`
+/// via `CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)`.
+fn capture_process_tree_snapshot() -> HashMap<u32, (u32, String)> {
+    let mut tree: HashMap<u32, (u32, String)> = HashMap::with_capacity(256);
+    // SAFETY: `CreateToolhelp32Snapshot` handle is immediately wrapped in `SnapshotHandleGuard`
+    // and `PROCESSENTRY32W.dwSize` is initialized before calling `Process32FirstW`/`Process32NextW`.
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return tree;
+        };
+        if snap.is_invalid() || snap.0.is_null() {
+            return tree;
+        }
+        let _guard = SnapshotHandleGuard(snap);
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snap, &mut entry).is_ok() {
+            loop {
+                let nul_pos = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let exe_lower = String::from_utf16_lossy(&entry.szExeFile[..nul_pos])
+                    .to_ascii_lowercase();
+                tree.insert(entry.th32ProcessID, (entry.th32ParentProcessID, exe_lower));
+                if Process32NextW(snap, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    tree
+}
+
+fn is_generic_webview2_non_app_host(exe_lower: &str) -> bool {
+    matches!(
+        exe_lower,
+        "explorer.exe"
+            | "svchost.exe"
+            | "services.exe"
+            | "wininit.exe"
+            | "smss.exe"
+            | "csrss.exe"
+            | "runtimebroker.exe"
+            | "sihost.exe"
+            | "applicationframehost.exe"
+            | "system"
+    )
+}
+
+/// Pure, cycle-safe parent-process walk (max depth 16) resolving an `msedgewebview2.exe` PID
+/// back to its real host application PID (e.g., WhatsApp, Teams, Outlook) while guarding against
+/// PID reuse cycles and generic Windows shell hosts.
+pub(crate) fn walk_webview2_host_pid(
+    start_pid: u32,
+    tree: &HashMap<u32, (u32, String)>,
+) -> Option<u32> {
+    if start_pid == 0 {
+        return None;
+    }
+    let mut visited = HashSet::with_capacity(MAX_WEBVIEW2_PARENT_WALK_DEPTH + 1);
+    visited.insert(start_pid);
+
+    let mut curr = start_pid;
+    for _ in 0..MAX_WEBVIEW2_PARENT_WALK_DEPTH {
+        let &(parent_pid, _) = tree.get(&curr)?;
+        if parent_pid == 0 || !visited.insert(parent_pid) {
+            return None;
+        }
+        let (_, parent_exe) = tree.get(&parent_pid)?;
+        if parent_exe != "msedgewebview2.exe" {
+            if is_generic_webview2_non_app_host(parent_exe) {
+                return None;
+            }
+            return Some(parent_pid);
+        }
+        curr = parent_pid;
+    }
+    None
+}
+
+fn is_webview2_exe_path(exe_path: &str) -> bool {
+    Path::new(exe_path)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(|s| s.eq_ignore_ascii_case("msedgewebview2.exe"))
+        .unwrap_or(false)
+}
+
+/// Resolves the effective application exe path for an audio session PID, lazily walking the
+/// process tree when `pid` is an `msedgewebview2.exe` subprocess so WebView2 apps (WhatsApp,
+/// Teams, Outlook, etc.) merge seamlessly with their host app alongside `steamwebhelper.exe`.
+fn resolve_effective_session_exe_path(
+    pid: u32,
+    raw_exe_path: String,
+    lazy_tree: &mut Option<HashMap<u32, (u32, String)>>,
+) -> String {
+    if !is_webview2_exe_path(&raw_exe_path) {
+        return raw_exe_path;
+    }
+    let tree = lazy_tree.get_or_insert_with(capture_process_tree_snapshot);
+    if let Some(host_pid) = walk_webview2_host_pid(pid, tree) {
+        if let Some(host_exe) = query_pid_exe_path(host_pid) {
+            if !host_exe.is_empty() {
+                return host_exe;
+            }
+        }
+    }
+    raw_exe_path
+}
+
 fn session_group_key(is_system: bool, exe_path: &str, pid: u32) -> String {
     if is_system {
         return "sys:sounds".to_string();
@@ -112,115 +252,183 @@ fn session_group_key(is_system: bool, exe_path: &str, pid: u32) -> String {
     format!("pid:{pid}")
 }
 
-/// Enumerates per-application Windows Core Audio sessions on the current default output device,
-/// grouped cleanly by application (so multi-tab browsers show as a single mixer slider).
+/// Enumerates all active audio render endpoints with the system default Multimedia endpoint first
+/// so sessions routed onto secondary output devices remain visible and controllable.
+unsafe fn enumerate_active_render_devices(enumerator: &IMMDeviceEnumerator) -> Vec<IMMDevice> {
+    let mut devices: Vec<IMMDevice> = Vec::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
+
+    let mut push_unique = |dev: IMMDevice| {
+        let id = dev
+            .GetId()
+            .ok()
+            .and_then(|pw| {
+                let s = pw.to_string().ok();
+                CoTaskMemFree(Some(pw.0 as *const _));
+                s
+            })
+            .unwrap_or_default();
+        if id.is_empty() || seen_ids.insert(id) {
+            devices.push(dev);
+        }
+    };
+
+    if let Ok(def) = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) {
+        push_unique(def);
+    }
+    if let Ok(collection) = enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) {
+        let count = collection.GetCount().unwrap_or(0).min(64);
+        for idx in 0..count {
+            if let Ok(dev) = collection.Item(idx) {
+                push_unique(dev);
+            }
+        }
+    }
+    devices
+}
+
+/// Enumerates per-application Windows Core Audio sessions across active output devices,
+/// grouped cleanly by application (merging multi-tab browsers, `steamwebhelper.exe`, and
+/// `msedgewebview2.exe` subprocesses with their host apps).
 pub fn list_app_audio_sessions() -> Vec<AppAudioSession> {
     let Ok(_com) = ComApartmentGuard::ensure_any() else {
         return Vec::new();
     };
     let mut grouped: HashMap<String, AppAudioSession> = HashMap::new();
+    let mut lazy_proc_tree: Option<HashMap<u32, (u32, String)>> = None;
     let my_pid = std::process::id();
+    let routing_supported = is_per_app_audio_routing_supported();
 
     'com_scope: {
+        // SAFETY: COM apartment is guaranteed by `_com`; every returned COM interface and
+        // `CoTaskMemFree` string pointer is checked before use.
         unsafe {
             let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
             else {
                 break 'com_scope;
             };
-            let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) else {
-                break 'com_scope;
-            };
-            let Ok(mgr): Result<IAudioSessionManager2, _> = device.Activate(CLSCTX_ALL, None)
-            else {
-                break 'com_scope;
-            };
-            let Ok(session_enum) = mgr.GetSessionEnumerator() else {
-                break 'com_scope;
-            };
-            let Ok(count) = session_enum.GetCount() else {
-                break 'com_scope;
-            };
+            let devices = enumerate_active_render_devices(&enumerator);
+            for device in devices {
+                let Ok(mgr): Result<IAudioSessionManager2, _> = device.Activate(CLSCTX_ALL, None)
+                else {
+                    continue;
+                };
+                let Ok(session_enum) = mgr.GetSessionEnumerator() else {
+                    continue;
+                };
+                let Ok(count) = session_enum.GetCount() else {
+                    continue;
+                };
 
-            for i in 0..count {
-                let Ok(ctrl) = session_enum.GetSession(i) else {
-                    continue;
-                };
-                let Ok(state) = ctrl.GetState() else {
-                    continue;
-                };
-                if state == AudioSessionStateExpired {
-                    continue;
+                for i in 0..count {
+                    let Ok(ctrl) = session_enum.GetSession(i) else {
+                        continue;
+                    };
+                    let Ok(state) = ctrl.GetState() else {
+                        continue;
+                    };
+                    if state == AudioSessionStateExpired {
+                        continue;
+                    }
+                    let Ok(ctrl2): Result<IAudioSessionControl2, _> = ctrl.cast() else {
+                        continue;
+                    };
+                    let Ok(vol_iface): Result<ISimpleAudioVolume, _> = ctrl.cast() else {
+                        continue;
+                    };
+
+                    let is_system = ctrl2.IsSystemSoundsSession() == HRESULT(0);
+                    let pid = ctrl2.GetProcessId().unwrap_or(0);
+                    if !is_system && pid == my_pid {
+                        continue;
+                    }
+
+                    let raw_display = ctrl
+                        .GetDisplayName()
+                        .ok()
+                        .and_then(|pw| {
+                            let s = pw.to_string().ok();
+                            CoTaskMemFree(Some(pw.0 as *const _));
+                            s
+                        })
+                        .unwrap_or_default();
+
+                    let exe_path = if is_system {
+                        String::new()
+                    } else {
+                        let raw_exe = query_pid_exe_path(pid).unwrap_or_default();
+                        resolve_effective_session_exe_path(pid, raw_exe, &mut lazy_proc_tree)
+                    };
+
+                    let key = session_group_key(is_system, &exe_path, pid);
+                    let name = if is_system {
+                        "System Sounds".to_string()
+                    } else {
+                        pretty_app_audio_name(&exe_path, &raw_display)
+                    };
+
+                    let volume = vol_iface.GetMasterVolume().unwrap_or(1.0).clamp(0.0, 1.0);
+                    let muted = vol_iface.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+                    let is_active = state == AudioSessionStateActive;
+                    let peak = ctrl
+                        .cast::<IAudioMeterInformation>()
+                        .ok()
+                        .and_then(|m| m.GetPeakValue().ok())
+                        .unwrap_or(0.0)
+                        .clamp(0.0, 1.0);
+
+                    grouped
+                        .entry(key.clone())
+                        .and_modify(|existing| {
+                            if is_active {
+                                existing.is_active = true;
+                                existing.volume = volume;
+                                existing.muted = muted;
+                            }
+                            existing.peak = existing.peak.max(peak);
+                            if existing.exe_path.is_empty() && !exe_path.is_empty() {
+                                existing.exe_path = exe_path.clone();
+                            }
+                            if !is_system && pid != 0 && !existing.pids.contains(&pid) {
+                                existing.pids.push(pid);
+                            }
+                        })
+                        .or_insert_with(|| {
+                            let mut pids = Vec::new();
+                            if !is_system && pid != 0 {
+                                pids.push(pid);
+                            }
+                            AppAudioSession {
+                                key,
+                                name,
+                                exe_path,
+                                volume,
+                                muted,
+                                is_active,
+                                peak,
+                                is_system_sounds: is_system,
+                                pids,
+                                routed_device_id: None,
+                            }
+                        });
                 }
-                let Ok(ctrl2): Result<IAudioSessionControl2, _> = ctrl.cast() else {
-                    continue;
-                };
-                let Ok(vol_iface): Result<ISimpleAudioVolume, _> = ctrl.cast() else {
-                    continue;
-                };
+            }
+        }
+    }
 
-                let is_system = ctrl2.IsSystemSoundsSession() == HRESULT(0);
-                let pid = ctrl2.GetProcessId().unwrap_or(0);
-                if !is_system && pid == my_pid {
-                    continue;
+    if routing_supported {
+        for sess in grouped.values_mut() {
+            if sess.is_system_sounds {
+                continue;
+            }
+            for &pid in &sess.pids {
+                if let Some(dev_id) = get_pid_audio_output_device(pid) {
+                    if !dev_id.is_empty() {
+                        sess.routed_device_id = Some(dev_id);
+                        break;
+                    }
                 }
-
-                let raw_display = ctrl
-                    .GetDisplayName()
-                    .ok()
-                    .and_then(|pw| {
-                        let s = pw.to_string().ok();
-                        CoTaskMemFree(Some(pw.0 as *const _));
-                        s
-                    })
-                    .unwrap_or_default();
-
-                let exe_path = if is_system {
-                    String::new()
-                } else {
-                    query_pid_exe_path(pid).unwrap_or_default()
-                };
-
-                let key = session_group_key(is_system, &exe_path, pid);
-                let name = if is_system {
-                    "System Sounds".to_string()
-                } else {
-                    pretty_app_audio_name(&exe_path, &raw_display)
-                };
-
-                let volume = vol_iface.GetMasterVolume().unwrap_or(1.0).clamp(0.0, 1.0);
-                let muted = vol_iface.GetMute().map(|b| b.as_bool()).unwrap_or(false);
-                let is_active = state == AudioSessionStateActive;
-                let peak = ctrl
-                    .cast::<IAudioMeterInformation>()
-                    .ok()
-                    .and_then(|m| m.GetPeakValue().ok())
-                    .unwrap_or(0.0)
-                    .clamp(0.0, 1.0);
-
-                grouped
-                    .entry(key.clone())
-                    .and_modify(|existing| {
-                        if is_active {
-                            existing.is_active = true;
-                            existing.volume = volume;
-                            existing.muted = muted;
-                        }
-                        existing.peak = existing.peak.max(peak);
-                        if existing.exe_path.is_empty() && !exe_path.is_empty() {
-                            existing.exe_path = exe_path.clone();
-                        }
-                    })
-                    .or_insert(AppAudioSession {
-                        key,
-                        name,
-                        exe_path,
-                        volume,
-                        muted,
-                        is_active,
-                        peak,
-                        is_system_sounds: is_system,
-                    });
             }
         }
     }
@@ -276,6 +484,7 @@ fn list_raw_audio_sessions() -> Vec<RawAudioSession> {
         return Vec::new();
     };
     let mut out = Vec::new();
+    let mut lazy_proc_tree: Option<HashMap<u32, (u32, String)>> = None;
     let my_pid = std::process::id();
 
     'com_scope: {
@@ -285,98 +494,99 @@ fn list_raw_audio_sessions() -> Vec<RawAudioSession> {
             else {
                 break 'com_scope;
             };
-            let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) else {
-                break 'com_scope;
-            };
-            let Ok(mgr): Result<IAudioSessionManager2, _> = device.Activate(CLSCTX_ALL, None)
-            else {
-                break 'com_scope;
-            };
-            let Ok(session_enum) = mgr.GetSessionEnumerator() else {
-                break 'com_scope;
-            };
-            let Ok(count) = session_enum.GetCount() else {
-                break 'com_scope;
-            };
+            let devices = enumerate_active_render_devices(&enumerator);
+            for device in devices {
+                let Ok(mgr): Result<IAudioSessionManager2, _> = device.Activate(CLSCTX_ALL, None)
+                else {
+                    continue;
+                };
+                let Ok(session_enum) = mgr.GetSessionEnumerator() else {
+                    continue;
+                };
+                let Ok(count) = session_enum.GetCount() else {
+                    continue;
+                };
 
-            for i in 0..count {
-                let Ok(ctrl) = session_enum.GetSession(i) else {
-                    continue;
-                };
-                let Ok(state) = ctrl.GetState() else {
-                    continue;
-                };
-                if state == AudioSessionStateExpired {
-                    continue;
+                for i in 0..count {
+                    let Ok(ctrl) = session_enum.GetSession(i) else {
+                        continue;
+                    };
+                    let Ok(state) = ctrl.GetState() else {
+                        continue;
+                    };
+                    if state == AudioSessionStateExpired {
+                        continue;
+                    }
+                    let Ok(ctrl2): Result<IAudioSessionControl2, _> = ctrl.cast() else {
+                        continue;
+                    };
+                    let Ok(vol_iface): Result<ISimpleAudioVolume, _> = ctrl.cast() else {
+                        continue;
+                    };
+
+                    let is_system = ctrl2.IsSystemSoundsSession() == HRESULT(0);
+                    let pid = ctrl2.GetProcessId().unwrap_or(0);
+                    if !is_system && pid == my_pid {
+                        continue;
+                    }
+
+                    let instance_id = ctrl2
+                        .GetSessionInstanceIdentifier()
+                        .ok()
+                        .and_then(|pw| {
+                            let s = pw.to_string().ok();
+                            CoTaskMemFree(Some(pw.0 as *const _));
+                            s
+                        })
+                        .unwrap_or_default();
+
+                    let raw_display = ctrl
+                        .GetDisplayName()
+                        .ok()
+                        .and_then(|pw| {
+                            let s = pw.to_string().ok();
+                            CoTaskMemFree(Some(pw.0 as *const _));
+                            s
+                        })
+                        .unwrap_or_default();
+
+                    let exe_path = if is_system {
+                        String::new()
+                    } else {
+                        let raw_exe = query_pid_exe_path(pid).unwrap_or_default();
+                        resolve_effective_session_exe_path(pid, raw_exe, &mut lazy_proc_tree)
+                    };
+
+                    let group_key = session_group_key(is_system, &exe_path, pid);
+                    let name = if is_system {
+                        "System Sounds".to_string()
+                    } else {
+                        pretty_app_audio_name(&exe_path, &raw_display)
+                    };
+
+                    let volume = vol_iface.GetMasterVolume().unwrap_or(1.0).clamp(0.0, 1.0);
+                    let muted = vol_iface.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+                    let is_active = state == AudioSessionStateActive;
+                    let peak = ctrl
+                        .cast::<IAudioMeterInformation>()
+                        .ok()
+                        .and_then(|m| m.GetPeakValue().ok())
+                        .unwrap_or(0.0)
+                        .clamp(0.0, 1.0);
+
+                    out.push(RawAudioSession {
+                        instance_id,
+                        group_key,
+                        name,
+                        raw_display,
+                        exe_path,
+                        volume,
+                        muted,
+                        is_active,
+                        peak,
+                        is_system_sounds: is_system,
+                    });
                 }
-                let Ok(ctrl2): Result<IAudioSessionControl2, _> = ctrl.cast() else {
-                    continue;
-                };
-                let Ok(vol_iface): Result<ISimpleAudioVolume, _> = ctrl.cast() else {
-                    continue;
-                };
-
-                let is_system = ctrl2.IsSystemSoundsSession() == HRESULT(0);
-                let pid = ctrl2.GetProcessId().unwrap_or(0);
-                if !is_system && pid == my_pid {
-                    continue;
-                }
-
-                let instance_id = ctrl2
-                    .GetSessionInstanceIdentifier()
-                    .ok()
-                    .and_then(|pw| {
-                        let s = pw.to_string().ok();
-                        CoTaskMemFree(Some(pw.0 as *const _));
-                        s
-                    })
-                    .unwrap_or_default();
-
-                let raw_display = ctrl
-                    .GetDisplayName()
-                    .ok()
-                    .and_then(|pw| {
-                        let s = pw.to_string().ok();
-                        CoTaskMemFree(Some(pw.0 as *const _));
-                        s
-                    })
-                    .unwrap_or_default();
-
-                let exe_path = if is_system {
-                    String::new()
-                } else {
-                    query_pid_exe_path(pid).unwrap_or_default()
-                };
-
-                let group_key = session_group_key(is_system, &exe_path, pid);
-                let name = if is_system {
-                    "System Sounds".to_string()
-                } else {
-                    pretty_app_audio_name(&exe_path, &raw_display)
-                };
-
-                let volume = vol_iface.GetMasterVolume().unwrap_or(1.0).clamp(0.0, 1.0);
-                let muted = vol_iface.GetMute().map(|b| b.as_bool()).unwrap_or(false);
-                let is_active = state == AudioSessionStateActive;
-                let peak = ctrl
-                    .cast::<IAudioMeterInformation>()
-                    .ok()
-                    .and_then(|m| m.GetPeakValue().ok())
-                    .unwrap_or(0.0)
-                    .clamp(0.0, 1.0);
-
-                out.push(RawAudioSession {
-                    instance_id,
-                    group_key,
-                    name,
-                    raw_display,
-                    exe_path,
-                    volume,
-                    muted,
-                    is_active,
-                    peak,
-                    is_system_sounds: is_system,
-                });
             }
         }
     }
@@ -388,6 +598,7 @@ fn for_each_app_audio_volume(app_key: &str, mut f: impl FnMut(&ISimpleAudioVolum
         return;
     };
     let wanted_inst = app_key.strip_prefix("inst:");
+    let mut lazy_proc_tree: Option<HashMap<u32, (u32, String)>> = None;
     'com_scope: {
         unsafe {
             let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
@@ -395,51 +606,52 @@ fn for_each_app_audio_volume(app_key: &str, mut f: impl FnMut(&ISimpleAudioVolum
             else {
                 break 'com_scope;
             };
-            let Ok(device) = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) else {
-                break 'com_scope;
-            };
-            let Ok(mgr): Result<IAudioSessionManager2, _> = device.Activate(CLSCTX_ALL, None)
-            else {
-                break 'com_scope;
-            };
-            let Ok(session_enum) = mgr.GetSessionEnumerator() else {
-                break 'com_scope;
-            };
-            let Ok(count) = session_enum.GetCount() else {
-                break 'com_scope;
-            };
+            let devices = enumerate_active_render_devices(&enumerator);
+            for device in devices {
+                let Ok(mgr): Result<IAudioSessionManager2, _> = device.Activate(CLSCTX_ALL, None)
+                else {
+                    continue;
+                };
+                let Ok(session_enum) = mgr.GetSessionEnumerator() else {
+                    continue;
+                };
+                let Ok(count) = session_enum.GetCount() else {
+                    continue;
+                };
 
-            for i in 0..count {
-                let Ok(ctrl) = session_enum.GetSession(i) else {
-                    continue;
-                };
-                let Ok(ctrl2): Result<IAudioSessionControl2, _> = ctrl.cast() else {
-                    continue;
-                };
-                let matched = if let Some(target_id) = wanted_inst {
-                    ctrl2
-                        .GetSessionInstanceIdentifier()
-                        .ok()
-                        .and_then(|pw| {
-                            let s = pw.to_string().ok();
-                            CoTaskMemFree(Some(pw.0 as *const _));
-                            s
-                        })
-                        .map(|id| id == target_id)
-                        .unwrap_or(false)
-                } else {
-                    let is_system = ctrl2.IsSystemSoundsSession() == HRESULT(0);
-                    let pid = ctrl2.GetProcessId().unwrap_or(0);
-                    let exe_path = if is_system {
-                        String::new()
-                    } else {
-                        query_pid_exe_path(pid).unwrap_or_default()
+                for i in 0..count {
+                    let Ok(ctrl) = session_enum.GetSession(i) else {
+                        continue;
                     };
-                    session_group_key(is_system, &exe_path, pid) == app_key
-                };
-                if matched {
-                    if let Ok(vol_iface) = ctrl.cast::<ISimpleAudioVolume>() {
-                        f(&vol_iface);
+                    let Ok(ctrl2): Result<IAudioSessionControl2, _> = ctrl.cast() else {
+                        continue;
+                    };
+                    let matched = if let Some(target_id) = wanted_inst {
+                        ctrl2
+                            .GetSessionInstanceIdentifier()
+                            .ok()
+                            .and_then(|pw| {
+                                let s = pw.to_string().ok();
+                                CoTaskMemFree(Some(pw.0 as *const _));
+                                s
+                            })
+                            .map(|id| id == target_id)
+                            .unwrap_or(false)
+                    } else {
+                        let is_system = ctrl2.IsSystemSoundsSession() == HRESULT(0);
+                        let pid = ctrl2.GetProcessId().unwrap_or(0);
+                        let exe_path = if is_system {
+                            String::new()
+                        } else {
+                            let raw_exe = query_pid_exe_path(pid).unwrap_or_default();
+                            resolve_effective_session_exe_path(pid, raw_exe, &mut lazy_proc_tree)
+                        };
+                        session_group_key(is_system, &exe_path, pid) == app_key
+                    };
+                    if matched {
+                        if let Ok(vol_iface) = ctrl.cast::<ISimpleAudioVolume>() {
+                            f(&vol_iface);
+                        }
                     }
                 }
             }
@@ -559,6 +771,479 @@ pub fn set_default_audio_output_device(device_id: &str) -> bool {
 /// Switches the active Windows default audio input (microphone) device across all roles.
 pub fn set_default_audio_input_device(device_id: &str) -> bool {
     set_default_audio_output_device(device_id)
+}
+
+// ---------------------------------------------------------------------------
+// HI-4: Safe Per-App Audio Output Routing (`Windows.Media.Internal.AudioPolicyConfig`)
+// ---------------------------------------------------------------------------
+
+/// Minimum Windows 10 build (1809 / RS5) supporting `AudioPolicyConfig` per-app routing.
+pub const MIN_PER_APP_AUDIO_BUILD: u32 = 17_763;
+/// First Windows 11 build (21H2) that introduced the updated `IAudioPolicyConfigFactory` IID.
+pub const WIN11_AUDIO_POLICY_BUILD: u32 = 22_000;
+
+/// Windows 10 (1809–22H2) `IAudioPolicyConfigFactory` IID.
+pub const IID_AUDIO_POLICY_CONFIG_WIN10: GUID =
+    GUID::from_u128(0x2a59116d_6c4f_45e0_a74f_707e3fef9258);
+/// Windows 11 (21H2+) `IAudioPolicyConfigFactory` IID.
+pub const IID_AUDIO_POLICY_CONFIG_WIN11: GUID =
+    GUID::from_u128(0xab3d4648_e242_459f_b02f_541c70306324);
+
+const MMDEVAPI_PNP_PREFIX: &str = r"\\?\SWD#MMDEVAPI#";
+const DEVINTERFACE_AUDIO_RENDER_SUFFIX: &str = "#{e6327cad-dcec-4949-ae8a-991e976a79d2}";
+const DEVINTERFACE_AUDIO_CAPTURE_SUFFIX: &str = "#{2eef81be-33fa-4800-9670-1cd474972c3f}";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AudioRoutingError {
+    UnsupportedOsBuild(u32),
+    ComApartmentUnavailable,
+    CombaseUnavailable,
+    FactoryUnavailable(i32),
+    InvalidVTable,
+    InvalidInput,
+    HResult(i32),
+    NoMatchingSession,
+}
+
+impl std::fmt::Display for AudioRoutingError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsupportedOsBuild(b) => {
+                write!(f, "per-app audio routing requires Windows build >= {MIN_PER_APP_AUDIO_BUILD} (found {b})")
+            }
+            Self::ComApartmentUnavailable => write!(f, "COM apartment initialization failed"),
+            Self::CombaseUnavailable => write!(f, "combase.dll WinRT exports unavailable"),
+            Self::FactoryUnavailable(hr) => {
+                write!(f, "AudioPolicyConfig factory unavailable (0x{:08X})", *hr as u32)
+            }
+            Self::InvalidVTable => write!(f, "AudioPolicyConfig returned a null vtable or method slot"),
+            Self::InvalidInput => write!(f, "invalid PID or audio device identifier"),
+            Self::HResult(hr) => write!(f, "AudioPolicyConfig returned HRESULT 0x{:08X}", *hr as u32),
+            Self::NoMatchingSession => write!(f, "no active audio sessions found for application"),
+        }
+    }
+}
+
+impl std::error::Error for AudioRoutingError {}
+
+/// Selects the ordered pair of `IAudioPolicyConfigFactory` IIDs to probe for a given Windows build.
+/// Returns `None` on builds older than Windows 10 1809 (`17763`).
+pub const fn preferred_audio_policy_iids_for_build(build: u32) -> Option<[GUID; 2]> {
+    if build < MIN_PER_APP_AUDIO_BUILD {
+        return None;
+    }
+    if build >= WIN11_AUDIO_POLICY_BUILD {
+        Some([IID_AUDIO_POLICY_CONFIG_WIN11, IID_AUDIO_POLICY_CONFIG_WIN10])
+    } else {
+        Some([IID_AUDIO_POLICY_CONFIG_WIN10, IID_AUDIO_POLICY_CONFIG_WIN11])
+    }
+}
+
+/// Formats a canonical Core Audio endpoint ID (`{0.0.0.00000000}.{...}`) into the full PnP device
+/// interface path expected by `Windows.Media.Internal.AudioPolicyConfig`.
+/// Returns an empty string unchanged so callers can reset an app back to System Default.
+pub fn pack_audio_policy_device_id(device_id: &str, is_capture: bool) -> String {
+    let trimmed = device_id.trim();
+    if trimmed.is_empty() || trimmed.starts_with(r"\\?\") {
+        return trimmed.to_string();
+    }
+    let suffix = if is_capture {
+        DEVINTERFACE_AUDIO_CAPTURE_SUFFIX
+    } else {
+        DEVINTERFACE_AUDIO_RENDER_SUFFIX
+    };
+    format!("{MMDEVAPI_PNP_PREFIX}{trimmed}{suffix}")
+}
+
+/// Unpacks a full `SWD#MMDEVAPI` PnP device interface path back to the canonical Core Audio
+/// endpoint ID (case-insensitive prefix/suffix stripping).
+pub fn unpack_audio_policy_device_id(raw: &str) -> String {
+    let mut s = raw.trim();
+    if s.len() >= MMDEVAPI_PNP_PREFIX.len()
+        && s[..MMDEVAPI_PNP_PREFIX.len()].eq_ignore_ascii_case(MMDEVAPI_PNP_PREFIX)
+    {
+        s = &s[MMDEVAPI_PNP_PREFIX.len()..];
+    }
+    for suffix in [
+        DEVINTERFACE_AUDIO_RENDER_SUFFIX,
+        DEVINTERFACE_AUDIO_CAPTURE_SUFFIX,
+    ] {
+        if s.len() >= suffix.len()
+            && s[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+        {
+            s = &s[..s.len() - suffix.len()];
+            break;
+        }
+    }
+    s.to_string()
+}
+
+type FnWindowsCreateString =
+    unsafe extern "system" fn(*const u16, u32, *mut *mut c_void) -> HRESULT;
+type FnWindowsDeleteString = unsafe extern "system" fn(*mut c_void) -> HRESULT;
+type FnWindowsGetStringRawBuffer =
+    unsafe extern "system" fn(*mut c_void, *mut u32) -> *const u16;
+type FnRoGetActivationFactory =
+    unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT;
+
+type FnComRelease = unsafe extern "system" fn(*mut c_void) -> u32;
+type FnSetPersistedDefaultAudioEndpoint =
+    unsafe extern "system" fn(*mut c_void, u32, i32, i32, *mut c_void) -> HRESULT;
+type FnGetPersistedDefaultAudioEndpoint =
+    unsafe extern "system" fn(*mut c_void, u32, i32, i32, *mut *mut c_void) -> HRESULT;
+
+struct CombaseApi {
+    _module: HMODULE,
+    create_string: FnWindowsCreateString,
+    delete_string: FnWindowsDeleteString,
+    get_string_raw_buffer: FnWindowsGetStringRawBuffer,
+    get_activation_factory: FnRoGetActivationFactory,
+}
+
+// SAFETY: `combase.dll` module handle and its exported WinRT C entry points live for the entire
+// process lifetime (`OnceLock`) and are thread-safe to invoke from any COM-initialized thread.
+unsafe impl Send for CombaseApi {}
+unsafe impl Sync for CombaseApi {}
+
+static COMBASE_API: OnceLock<Option<CombaseApi>> = OnceLock::new();
+static PER_APP_ROUTING_SUPPORTED: OnceLock<bool> = OnceLock::new();
+
+fn load_combase_api() -> Option<&'static CombaseApi> {
+    COMBASE_API
+        .get_or_init(|| {
+            // SAFETY: Prefers already-loaded `combase.dll` via `GetModuleHandleW`, falling back
+            // strictly to System32 via `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_SYSTEM32)`.
+            let hmod = unsafe {
+                GetModuleHandleW(w!("combase.dll")).ok().or_else(|| {
+                    LoadLibraryExW(w!("combase.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()
+                })?
+            };
+            if hmod.0.is_null() {
+                return None;
+            }
+            // SAFETY: `hmod` is a valid loaded `combase.dll` module and all export names are
+            // NUL-terminated ASCII C strings matching documented WinRT combase.dll exports.
+            let (p_create, p_delete, p_buf, p_factory) = unsafe {
+                (
+                    GetProcAddress(hmod, s!("WindowsCreateString"))?,
+                    GetProcAddress(hmod, s!("WindowsDeleteString"))?,
+                    GetProcAddress(hmod, s!("WindowsGetStringRawBuffer"))?,
+                    GetProcAddress(hmod, s!("RoGetActivationFactory"))?,
+                )
+            };
+            // SAFETY: Function pointer signatures match the exact Windows SDK `combase.dll` ABI.
+            let (create_string, delete_string, get_string_raw_buffer, get_activation_factory) =
+                unsafe {
+                    (
+                        std::mem::transmute::<
+                            unsafe extern "system" fn() -> isize,
+                            FnWindowsCreateString,
+                        >(p_create),
+                        std::mem::transmute::<
+                            unsafe extern "system" fn() -> isize,
+                            FnWindowsDeleteString,
+                        >(p_delete),
+                        std::mem::transmute::<
+                            unsafe extern "system" fn() -> isize,
+                            FnWindowsGetStringRawBuffer,
+                        >(p_buf),
+                        std::mem::transmute::<
+                            unsafe extern "system" fn() -> isize,
+                            FnRoGetActivationFactory,
+                        >(p_factory),
+                    )
+                };
+            Some(CombaseApi {
+                _module: hmod,
+                create_string,
+                delete_string,
+                get_string_raw_buffer,
+                get_activation_factory,
+            })
+        })
+        .as_ref()
+}
+
+struct HStringGuard {
+    api: &'static CombaseApi,
+    raw: *mut c_void,
+}
+
+impl HStringGuard {
+    fn from_str(api: &'static CombaseApi, s: &str) -> Result<Self, AudioRoutingError> {
+        if s.is_empty() {
+            // In WinRT, a null HSTRING represents the empty string (used to reset a PID to Default).
+            return Ok(Self {
+                api,
+                raw: std::ptr::null_mut(),
+            });
+        }
+        let wide: Vec<u16> = s.encode_utf16().collect();
+        let len_u32 = u32::try_from(wide.len()).map_err(|_| AudioRoutingError::InvalidInput)?;
+        let mut raw: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `wide` lives across `WindowsCreateString` and `raw` is a valid out-pointer.
+        let hr = unsafe { (api.create_string)(wide.as_ptr(), len_u32, &mut raw) };
+        if hr.is_err() {
+            return Err(AudioRoutingError::HResult(hr.0));
+        }
+        Ok(Self { api, raw })
+    }
+
+    fn from_owned_raw(api: &'static CombaseApi, raw: *mut c_void) -> Self {
+        Self { api, raw }
+    }
+
+    fn raw(&self) -> *mut c_void {
+        self.raw
+    }
+
+    fn to_string_lossy(&self) -> Option<String> {
+        if self.raw.is_null() {
+            return None;
+        }
+        let mut len: u32 = 0;
+        // SAFETY: `self.raw` is a valid owned HSTRING and `len` is a valid out-pointer.
+        let buf = unsafe { (self.api.get_string_raw_buffer)(self.raw, &mut len) };
+        if buf.is_null() || len == 0 {
+            return None;
+        }
+        // SAFETY: `WindowsGetStringRawBuffer` guarantees `buf` points to `len` valid UTF-16 code units
+        // for the lifetime of `self.raw`.
+        let slice = unsafe { std::slice::from_raw_parts(buf, len as usize) };
+        Some(String::from_utf16_lossy(slice))
+    }
+}
+
+impl Drop for HStringGuard {
+    fn drop(&mut self) {
+        if !self.raw.is_null() {
+            // SAFETY: `self.raw` is an owned HSTRING created by `WindowsCreateString` or returned
+            // by `GetPersistedDefaultAudioEndpoint`, freed exactly once on drop.
+            unsafe {
+                let _ = (self.api.delete_string)(self.raw);
+            }
+            self.raw = std::ptr::null_mut();
+        }
+    }
+}
+
+/// RAII wrapper for a raw COM interface pointer that releases via verified `IUnknown::Release`
+/// (vtable slot 2) on every exit path, guaranteeing zero leaks on early returns.
+struct RawComPtrGuard {
+    ptr: *mut c_void,
+    release: FnComRelease,
+}
+
+impl Drop for RawComPtrGuard {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            // SAFETY: `self.ptr` is an owned COM interface pointer and `self.release` was validated
+            // non-null from its vtable slot 2 (`IUnknown::Release`).
+            unsafe {
+                (self.release)(self.ptr);
+            }
+            self.ptr = std::ptr::null_mut();
+        }
+    }
+}
+
+struct AudioPolicyFactoryGuard {
+    api: &'static CombaseApi,
+    com_ptr: RawComPtrGuard,
+    set_persisted: FnSetPersistedDefaultAudioEndpoint,
+    get_persisted: FnGetPersistedDefaultAudioEndpoint,
+}
+
+impl AudioPolicyFactoryGuard {
+    fn acquire() -> Result<Self, AudioRoutingError> {
+        let build = crate::system_ops::get_windows_build_number();
+        let iids = preferred_audio_policy_iids_for_build(build)
+            .ok_or(AudioRoutingError::UnsupportedOsBuild(build))?;
+        let api = load_combase_api().ok_or(AudioRoutingError::CombaseUnavailable)?;
+        let class_hstr = HStringGuard::from_str(api, "Windows.Media.Internal.AudioPolicyConfig")?;
+
+        let mut factory_ptr: *mut c_void = std::ptr::null_mut();
+        let mut last_hr = HRESULT(-1);
+        for iid in &iids {
+            factory_ptr = std::ptr::null_mut();
+            // SAFETY: `class_hstr.raw()` is a valid non-null WinRT HSTRING, `iid` is a valid GUID,
+            // and `factory_ptr` receives an owned COM reference on `hr.is_ok()`.
+            let hr = unsafe { (api.get_activation_factory)(class_hstr.raw(), iid, &mut factory_ptr) };
+            last_hr = hr;
+            if hr.is_ok() && !factory_ptr.is_null() {
+                break;
+            }
+            factory_ptr = std::ptr::null_mut();
+        }
+        if factory_ptr.is_null() {
+            return Err(AudioRoutingError::FactoryUnavailable(last_hr.0));
+        }
+
+        // SAFETY: `RoGetActivationFactory` succeeded for a known build-guarded
+        // `IAudioPolicyConfigFactory` IID (`Win10 1809+` / `Win11 21H2+`) and returned a non-null
+        // COM object pointer. We validate the vtable pointer and slot 2 (`IUnknown::Release`) FIRST
+        // and wrap ownership in `RawComPtrGuard` before reading slots 25/26 so no early return can leak.
+        unsafe {
+            let vtable_ptr = *(factory_ptr as *const *const *const c_void);
+            if vtable_ptr.is_null() {
+                return Err(AudioRoutingError::InvalidVTable);
+            }
+            let raw_release = *vtable_ptr.add(2);
+            if raw_release.is_null() {
+                return Err(AudioRoutingError::InvalidVTable);
+            }
+            let release: FnComRelease = std::mem::transmute(raw_release);
+            let com_ptr = RawComPtrGuard {
+                ptr: factory_ptr,
+                release,
+            };
+
+            // On Windows 10 (1809+, IID 2a59116d-...) and Windows 11 (21H2+, IID ab3d4648-...):
+            // slot 25 = SetPersistedDefaultAudioEndpoint(pid, flow, role, hstring_device_id)
+            // slot 26 = GetPersistedDefaultAudioEndpoint(pid, flow, role, *mut hstring_device_id)
+            let raw_set = *vtable_ptr.add(25);
+            let raw_get = *vtable_ptr.add(26);
+            if raw_set.is_null() || raw_get.is_null() {
+                return Err(AudioRoutingError::InvalidVTable);
+            }
+            let set_persisted: FnSetPersistedDefaultAudioEndpoint = std::mem::transmute(raw_set);
+            let get_persisted: FnGetPersistedDefaultAudioEndpoint = std::mem::transmute(raw_get);
+
+            Ok(Self {
+                api,
+                com_ptr,
+                set_persisted,
+                get_persisted,
+            })
+        }
+    }
+
+    fn set_persisted_render(&self, pid: u32, device_id: &str) -> Result<(), AudioRoutingError> {
+        let packed = pack_audio_policy_device_id(device_id, false);
+        let h_dev = HStringGuard::from_str(self.api, &packed)?;
+        let mut any_ok = false;
+        let mut last_err = HRESULT(-1);
+        for role in 0..=2i32 {
+            // SAFETY: `self.com_ptr.ptr` is an owned live `IAudioPolicyConfigFactory` instance,
+            // `self.set_persisted` is verified non-null slot 25, and `h_dev.raw()` is a valid
+            // HSTRING (or null HSTRING for empty/default reset) alive across the call.
+            let hr = unsafe { (self.set_persisted)(self.com_ptr.ptr, pid, 0, role, h_dev.raw()) };
+            if hr.is_ok() {
+                any_ok = true;
+            } else {
+                last_err = hr;
+            }
+        }
+        if any_ok {
+            Ok(())
+        } else {
+            Err(AudioRoutingError::HResult(last_err.0))
+        }
+    }
+
+    fn get_persisted_render(&self, pid: u32) -> Option<String> {
+        let mut out_raw: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `self.com_ptr.ptr` is an owned live `IAudioPolicyConfigFactory` instance and
+        // `self.get_persisted` is verified non-null slot 26; `out_raw` is wrapped in `HStringGuard`
+        // immediately on success.
+        let hr = unsafe { (self.get_persisted)(self.com_ptr.ptr, pid, 0, 0, &mut out_raw) };
+        if hr.is_err() || out_raw.is_null() {
+            return None;
+        }
+        let guard = HStringGuard::from_owned_raw(self.api, out_raw);
+        let unpacked = unpack_audio_policy_device_id(&guard.to_string_lossy()?);
+        if unpacked.is_empty() {
+            None
+        } else {
+            Some(unpacked)
+        }
+    }
+}
+
+/// Returns `true` when Windows supports safe per-app output device routing via
+/// `Windows.Media.Internal.AudioPolicyConfig` on the current OS build (cached once).
+/// When `false`, UI callers should hide the per-app device selector gracefully.
+pub fn is_per_app_audio_routing_supported() -> bool {
+    *PER_APP_ROUTING_SUPPORTED.get_or_init(|| {
+        let Ok(_com) = ComApartmentGuard::ensure_any() else {
+            return false;
+        };
+        // `AudioPolicyFactoryGuard` must drop and call `IUnknown::Release` STRICTLY BEFORE
+        // `_com` runs `CoUninitialize()` (in Rust 2021, tail-expression temporaries drop after
+        // local `let` bindings, which would unload `AudioSes.dll` before `Release`).
+        let ok = AudioPolicyFactoryGuard::acquire().is_ok();
+        drop(_com);
+        ok
+    })
+}
+
+/// Routes a single process ID's audio output across Console, Multimedia, and Communications roles.
+/// Pass an empty `device_id` (`""`) to reset the process back to the Windows System Default device.
+pub fn set_pid_audio_output_device(pid: u32, device_id: &str) -> Result<(), AudioRoutingError> {
+    if pid == 0 || device_id.contains('\0') {
+        return Err(AudioRoutingError::InvalidInput);
+    }
+    let _com = ComApartmentGuard::ensure_any()
+        .map_err(|_| AudioRoutingError::ComApartmentUnavailable)?;
+    let factory = AudioPolicyFactoryGuard::acquire()?;
+    factory.set_persisted_render(pid, device_id)
+}
+
+/// Queries the persisted per-app render device ID for `pid`, returning `None` when the app uses
+/// the Windows System Default device or when `AudioPolicyConfig` is unsupported.
+pub fn get_pid_audio_output_device(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    let Ok(_com) = ComApartmentGuard::ensure_any() else {
+        return None;
+    };
+    let factory = AudioPolicyFactoryGuard::acquire().ok()?;
+    factory.get_persisted_render(pid)
+}
+
+/// Routes every active audio session PID belonging to `app_key` (including grouped WebView2 and
+/// Steam helper subprocesses across all active render endpoints) to `device_id`.
+/// Pass `device_id = ""` (or call [`reset_app_audio_output_device`]) to restore System Default.
+pub fn set_app_audio_output_device(
+    app_key: &str,
+    device_id: &str,
+) -> Result<usize, AudioRoutingError> {
+    if app_key.trim().is_empty() || app_key == "sys:sounds" || device_id.contains('\0') {
+        return Err(AudioRoutingError::InvalidInput);
+    }
+    let _com = ComApartmentGuard::ensure_any()
+        .map_err(|_| AudioRoutingError::ComApartmentUnavailable)?;
+    let factory = AudioPolicyFactoryGuard::acquire()?;
+    let sessions = list_app_audio_sessions();
+    let Some(target) = sessions
+        .into_iter()
+        .find(|s| !s.is_system_sounds && s.key == app_key)
+    else {
+        return Err(AudioRoutingError::NoMatchingSession);
+    };
+    if target.pids.is_empty() {
+        return Err(AudioRoutingError::NoMatchingSession);
+    }
+
+    let mut routed = 0usize;
+    let mut last_err = None;
+    for pid in target.pids {
+        match factory.set_persisted_render(pid, device_id) {
+            Ok(()) => routed += 1,
+            Err(e) => last_err = Some(e),
+        }
+    }
+    if routed > 0 {
+        Ok(routed)
+    } else {
+        Err(last_err.unwrap_or(AudioRoutingError::NoMatchingSession))
+    }
+}
+
+/// Resets every active audio session PID belonging to `app_key` back to Windows System Default.
+pub fn reset_app_audio_output_device(app_key: &str) -> Result<usize, AudioRoutingError> {
+    set_app_audio_output_device(app_key, "")
 }
 
 fn canonical_media_source_aliases(raw: &str) -> &'static [&'static str] {
@@ -1124,6 +1809,8 @@ mod tests {
                 is_active: true,
                 peak: 0.0,
                 is_system_sounds: true,
+                pids: Vec::new(),
+                routed_device_id: None,
             },
             AppAudioSession {
                 key: "exe:spotify.exe".into(),
@@ -1134,6 +1821,8 @@ mod tests {
                 is_active: true,
                 peak: 0.25,
                 is_system_sounds: false,
+                pids: Vec::new(),
+                routed_device_id: None,
             },
             AppAudioSession {
                 key: "exe:msedge.exe".into(),
@@ -1144,6 +1833,8 @@ mod tests {
                 is_active: true,
                 peak: 0.1,
                 is_system_sounds: false,
+                pids: Vec::new(),
+                routed_device_id: None,
             },
             AppAudioSession {
                 key: "exe:firefox.exe".into(),
@@ -1154,6 +1845,8 @@ mod tests {
                 is_active: false,
                 peak: 0.0,
                 is_system_sounds: false,
+                pids: Vec::new(),
+                routed_device_id: None,
             },
             AppAudioSession {
                 key: "exe:chrome.exe".into(),
@@ -1164,6 +1857,8 @@ mod tests {
                 is_active: false,
                 peak: 0.0,
                 is_system_sounds: false,
+                pids: Vec::new(),
+                routed_device_id: None,
             },
         ];
 
@@ -1200,6 +1895,8 @@ mod tests {
                 is_active: true,
                 peak: 0.2,
                 is_system_sounds: false,
+                pids: Vec::new(),
+                routed_device_id: None,
             },
             AppAudioSession {
                 key: "exe:tidal.exe".into(),
@@ -1210,6 +1907,8 @@ mod tests {
                 is_active: true,
                 peak: 0.3,
                 is_system_sounds: false,
+                pids: Vec::new(),
+                routed_device_id: None,
             },
             AppAudioSession {
                 key: "exe:potplayermini64.exe".into(),
@@ -1220,6 +1919,8 @@ mod tests {
                 is_active: true,
                 peak: 0.25,
                 is_system_sounds: false,
+                pids: Vec::new(),
+                routed_device_id: None,
             },
             AppAudioSession {
                 key: "exe:mpc-hc64.exe".into(),
@@ -1230,6 +1931,8 @@ mod tests {
                 is_active: true,
                 peak: 0.1,
                 is_system_sounds: false,
+                pids: Vec::new(),
+                routed_device_id: None,
             },
             AppAudioSession {
                 key: "exe:aimp.exe".into(),
@@ -1240,6 +1943,8 @@ mod tests {
                 is_active: true,
                 peak: 0.2,
                 is_system_sounds: false,
+                pids: Vec::new(),
+                routed_device_id: None,
             },
         ];
         assert_eq!(
@@ -1336,5 +2041,103 @@ mod tests {
             select_media_audio_binding_from_raw("NonExistentPlayer.exe", "Song", true, &raw)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn audio_policy_device_id_pack_unpack_and_build_guard_work_cleanly() {
+        let endpoint = "{0.0.0.00000000}.{11111111-2222-3333-4444-555555555555}";
+        let packed_render = pack_audio_policy_device_id(endpoint, false);
+        assert_eq!(
+            packed_render,
+            r"\\?\SWD#MMDEVAPI#{0.0.0.00000000}.{11111111-2222-3333-4444-555555555555}#{e6327cad-dcec-4949-ae8a-991e976a79d2}"
+        );
+        assert_eq!(unpack_audio_policy_device_id(&packed_render), endpoint);
+        // Case-insensitive unpack & idempotent pack
+        assert_eq!(
+            unpack_audio_policy_device_id(&packed_render.to_uppercase()),
+            endpoint.to_uppercase()
+        );
+        assert_eq!(pack_audio_policy_device_id(&packed_render, false), packed_render);
+
+        // Capture endpoint round-trip
+        let packed_cap = pack_audio_policy_device_id(endpoint, true);
+        assert!(packed_cap.ends_with(DEVINTERFACE_AUDIO_CAPTURE_SUFFIX));
+        assert_eq!(unpack_audio_policy_device_id(&packed_cap), endpoint);
+
+        // Empty string stays empty (resets app to Windows System Default)
+        assert_eq!(pack_audio_policy_device_id("", false), "");
+        assert_eq!(pack_audio_policy_device_id("   ", false), "");
+
+        // OS build IID selection guard
+        assert!(preferred_audio_policy_iids_for_build(17_134).is_none());
+        assert_eq!(
+            preferred_audio_policy_iids_for_build(17_763),
+            Some([IID_AUDIO_POLICY_CONFIG_WIN10, IID_AUDIO_POLICY_CONFIG_WIN11])
+        );
+        assert_eq!(
+            preferred_audio_policy_iids_for_build(19_045),
+            Some([IID_AUDIO_POLICY_CONFIG_WIN10, IID_AUDIO_POLICY_CONFIG_WIN11])
+        );
+        assert_eq!(
+            preferred_audio_policy_iids_for_build(22_000),
+            Some([IID_AUDIO_POLICY_CONFIG_WIN11, IID_AUDIO_POLICY_CONFIG_WIN10])
+        );
+        assert_eq!(
+            preferred_audio_policy_iids_for_build(26_300),
+            Some([IID_AUDIO_POLICY_CONFIG_WIN11, IID_AUDIO_POLICY_CONFIG_WIN10])
+        );
+    }
+
+    #[test]
+    fn webview2_parent_walk_resolves_host_respects_depth_16_and_breaks_cycles() {
+        let mut tree: HashMap<u32, (u32, String)> = HashMap::new();
+        // Multi-hop WebView2 -> WebView2 -> WhatsApp.exe
+        tree.insert(100, (1, "whatsapp.exe".into()));
+        tree.insert(200, (100, "msedgewebview2.exe".into()));
+        tree.insert(300, (200, "msedgewebview2.exe".into()));
+        assert_eq!(walk_webview2_host_pid(300, &tree), Some(100));
+
+        // Direct self-cycle (10 -> 10) must terminate safely
+        tree.insert(10, (10, "msedgewebview2.exe".into()));
+        assert_eq!(walk_webview2_host_pid(10, &tree), None);
+
+        // Multi-node cycle (20 -> 21 -> 22 -> 20) must terminate safely
+        tree.insert(20, (21, "msedgewebview2.exe".into()));
+        tree.insert(21, (22, "msedgewebview2.exe".into()));
+        tree.insert(22, (20, "msedgewebview2.exe".into()));
+        assert_eq!(walk_webview2_host_pid(20, &tree), None);
+
+        // Depth > 16 chain must stop at 16 without finding the host at hop 18
+        tree.insert(1000, (1, "teams.exe".into()));
+        for hop in 1..=18u32 {
+            tree.insert(1000 + hop, (1000 + hop - 1, "msedgewebview2.exe".into()));
+        }
+        assert_eq!(walk_webview2_host_pid(1018, &tree), None);
+        // Within depth 16 succeeds cleanly
+        assert_eq!(walk_webview2_host_pid(1016, &tree), Some(1000));
+
+        // Orphan WebView2 under explorer.exe / svchost.exe must NOT falsely attribute to Explorer
+        tree.insert(500, (1, "explorer.exe".into()));
+        tree.insert(501, (500, "msedgewebview2.exe".into()));
+        assert_eq!(walk_webview2_host_pid(501, &tree), None);
+    }
+
+    #[test]
+    fn per_app_audio_routing_probe_and_invalid_inputs_are_safe() {
+        assert_eq!(
+            set_pid_audio_output_device(0, "dev"),
+            Err(AudioRoutingError::InvalidInput)
+        );
+        assert_eq!(
+            set_pid_audio_output_device(1234, "bad\0id"),
+            Err(AudioRoutingError::InvalidInput)
+        );
+        assert_eq!(
+            set_app_audio_output_device("sys:sounds", "dev"),
+            Err(AudioRoutingError::InvalidInput)
+        );
+        // Non-mutating live COM/WinRT factory probe on this host must never panic, leak, or AV.
+        let _supported = is_per_app_audio_routing_supported();
+        let _cur = get_pid_audio_output_device(std::process::id());
     }
 }

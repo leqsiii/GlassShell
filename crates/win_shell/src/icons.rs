@@ -1,10 +1,23 @@
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HWND, LPARAM, SIZE, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDIBits, GetObjectW,
     SelectObject, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC,
+};
+use windows::Win32::Storage::FileSystem::{
+    CreateFileW, FileAttributeTagInfo, GetDriveTypeW, GetFileInformationByHandleEx,
+    GetFinalPathNameByHandleW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_OFFLINE,
+    FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAGS_AND_ATTRIBUTES,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    GETFINALPATHNAMEBYHANDLE_FLAGS, OPEN_EXISTING, VOLUME_NAME_DOS,
+};
+use windows::Win32::System::SystemServices::{
+    IO_REPARSE_TAG_APPEXECLINK, IO_REPARSE_TAG_CLOUD, IO_REPARSE_TAG_CLOUD_MASK,
+    IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK, IO_REPARSE_TAG_WOF,
 };
 use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
 use windows::Win32::UI::Shell::{
@@ -37,6 +50,348 @@ impl Drop for BitmapGuard {
             }
         }
     }
+}
+
+struct FileHandleGuard(HANDLE);
+impl Drop for FileHandleGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() && !self.0 .0.is_null() {
+            // SAFETY: `self.0` is an owned file handle returned by `CreateFileW` and closed once.
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+const DRIVE_REMOVABLE: u32 = 2;
+const DRIVE_FIXED: u32 = 3;
+const DRIVE_CDROM: u32 = 5;
+const DRIVE_RAMDISK: u32 = 6;
+
+const CLOUD_DEHYDRATED_ATTR_MASK: u32 = FILE_ATTRIBUTE_OFFLINE.0
+    | FILE_ATTRIBUTE_RECALL_ON_OPEN.0
+    | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReparsePolicy {
+    AllowDirect,
+    AllowIfLocalScoopTarget,
+    Block,
+}
+
+/// Rejects empty, NUL-containing, UNC (`\\server\...`, `//server/...`), Win32 device
+/// (`\\.\`, `\\?\`, `//./`, `//?/`), NT object (`\??\`), and non-drive-rooted paths
+/// before touching the filesystem.
+pub fn is_blocked_icon_path_lexical(path: &str) -> bool {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || path.contains('\0') {
+        return true;
+    }
+    if trimmed.starts_with(r"\\")
+        || trimmed.starts_with("//")
+        || trimmed.starts_with(r"\??\")
+        || trimmed.starts_with("/??/")
+        || trimmed.starts_with(r"\\.\")
+        || trimmed.starts_with(r"\\?\")
+    {
+        return true;
+    }
+    extract_drive_letter(trimmed).is_none()
+}
+
+/// Extracts the uppercase ASCII drive letter from a rooted drive path (`C:\...` or `C:/...`).
+fn extract_drive_letter(path: &str) -> Option<u8> {
+    let bytes = path.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/')
+    {
+        Some(bytes[0].to_ascii_uppercase())
+    } else {
+        None
+    }
+}
+
+fn is_local_drive_letter(drive: u8) -> bool {
+    let root: [u16; 4] = [drive as u16, b':' as u16, b'\\' as u16, 0];
+    // SAFETY: `root` is a NUL-terminated UTF-16 drive root string (`X:\`).
+    let kind = unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) };
+    matches!(
+        kind,
+        DRIVE_FIXED | DRIVE_REMOVABLE | DRIVE_CDROM | DRIVE_RAMDISK
+    )
+}
+
+fn is_cloud_reparse_tag(tag: u32) -> bool {
+    (tag & !IO_REPARSE_TAG_CLOUD_MASK) == IO_REPARSE_TAG_CLOUD
+}
+
+/// Returns true when `path` sits inside a known Scoop app/shim directory (`\scoop\apps\...`,
+/// `\scoop\shims\...`, or `%SCOOP%`/`%SCOOP_GLOBAL%` equivalent).
+fn is_scoop_alias_path(path: &str) -> bool {
+    let norm = path.trim().replace('/', "\\").to_ascii_lowercase();
+    if norm.contains(r"\scoop\apps\") || norm.contains(r"\scoop\shims\") {
+        return true;
+    }
+    for var in ["SCOOP", "SCOOP_GLOBAL"] {
+        if let Ok(root) = std::env::var(var) {
+            let root_norm = root
+                .trim()
+                .trim_end_matches(['\\', '/'])
+                .replace('/', "\\")
+                .to_ascii_lowercase();
+            if !root_norm.is_empty()
+                && (norm.starts_with(&format!(r"{root_norm}\apps\"))
+                    || norm.starts_with(&format!(r"{root_norm}\shims\")))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Classifies a filesystem reparse point by its kernel reparse tag, attributes, and path:
+/// - `IO_REPARSE_TAG_APPEXECLINK`: WindowsApps / MSIX App Execution Aliases (local only) -> Allow
+/// - `IO_REPARSE_TAG_WOF`: CompactOS / Windows Overlay Filter compressed local files -> Allow
+/// - `IO_REPARSE_TAG_CLOUD*`: OneDrive / Cloud Files -> Allow for directories and locally hydrated
+///   files; Block dehydrated cloud-only placeholders so icon extraction never triggers downloads.
+/// - `IO_REPARSE_TAG_MOUNT_POINT` / `IO_REPARSE_TAG_SYMLINK`: Allow ONLY for Scoop local aliases
+///   whose raw reparse target is verified non-UNC and on a local drive; Block all unknown links.
+/// - Any other reparse tag (DFS, NFS, unknown filters): Block.
+fn classify_reparse_point(path: &str, attrs: u32, reparse_tag: u32) -> ReparsePolicy {
+    if reparse_tag == IO_REPARSE_TAG_APPEXECLINK || reparse_tag == IO_REPARSE_TAG_WOF {
+        return ReparsePolicy::AllowDirect;
+    }
+    if is_cloud_reparse_tag(reparse_tag) {
+        let is_dir = (attrs & FILE_ATTRIBUTE_DIRECTORY.0) != 0;
+        let is_dehydrated = (attrs & CLOUD_DEHYDRATED_ATTR_MASK) != 0;
+        return if is_dir || !is_dehydrated {
+            ReparsePolicy::AllowDirect
+        } else {
+            ReparsePolicy::Block
+        };
+    }
+    if (reparse_tag == IO_REPARSE_TAG_MOUNT_POINT || reparse_tag == IO_REPARSE_TAG_SYMLINK)
+        && is_scoop_alias_path(path)
+    {
+        return ReparsePolicy::AllowIfLocalScoopTarget;
+    }
+    ReparsePolicy::Block
+}
+
+/// Validates a raw reparse target string (from `FSCTL_GET_REPARSE_POINT` / `fs::read_link`)
+/// without traversing it. Rejects UNC, `\??\UNC\`, `\\?\UNC\`, device paths, and remote drives.
+fn is_safe_local_reparse_target_with<F>(target: &str, mut is_local_drive: F) -> bool
+where
+    F: FnMut(u8) -> bool,
+{
+    let trimmed = target.trim();
+    if trimmed.is_empty() || target.contains('\0') {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with(r"\\?\unc\")
+        || lower.starts_with(r"\??\unc\")
+        || lower.starts_with("//?/unc/")
+        || lower.starts_with("/??/unc/")
+        || lower.starts_with(r"\\.\")
+        || lower.starts_with("//./")
+    {
+        return false;
+    }
+    // Strip a single extended/NT local-drive prefix (`\\?\C:\...` or `\??\C:\...`) when present.
+    let candidate = if let Some(rest) = trimmed
+        .strip_prefix(r"\\?\")
+        .or_else(|| trimmed.strip_prefix(r"\??\"))
+    {
+        if extract_drive_letter(rest).is_none() {
+            return false;
+        }
+        rest
+    } else {
+        trimmed
+    };
+
+    if candidate.starts_with(r"\\") || candidate.starts_with("//") {
+        return false;
+    }
+    if let Some(drive) = extract_drive_letter(candidate) {
+        return is_local_drive(drive);
+    }
+    // Relative non-rooted symlink target (e.g. `..\1.2.3\app.exe`) stays on the already-verified
+    // local drive as long as it contains no drive/stream colon and no leading slash.
+    !candidate.starts_with('\\') && !candidate.starts_with('/') && !candidate.contains(':')
+}
+
+/// Checks that a `GetFinalPathNameByHandleW` result (`VOLUME_NAME_DOS`) is a non-UNC local drive path.
+fn is_safe_final_dos_path_with<F>(final_path: &str, mut is_local_drive: F) -> bool
+where
+    F: FnMut(u8) -> bool,
+{
+    if final_path.is_empty() || final_path.contains('\0') {
+        return false;
+    }
+    let lower = final_path.to_ascii_lowercase();
+    if lower.starts_with(r"\\?\unc\") || lower.starts_with(r"\\.\") {
+        return false;
+    }
+    let stripped = final_path.strip_prefix(r"\\?\").unwrap_or(final_path);
+    if stripped.starts_with(r"\\") || stripped.starts_with("//") {
+        return false;
+    }
+    match extract_drive_letter(stripped) {
+        Some(drive) => is_local_drive(drive),
+        None => false,
+    }
+}
+
+fn verify_final_handle_path(handle: HANDLE) -> bool {
+    let flags = GETFINALPATHNAMEBYHANDLE_FLAGS(VOLUME_NAME_DOS.0 | FILE_NAME_NORMALIZED.0);
+    let mut buf = vec![0u16; 512];
+    // SAFETY: `handle` is an open file handle and `buf` is a writable UTF-16 slice.
+    let len = unsafe { GetFinalPathNameByHandleW(handle, &mut buf, flags) };
+    if len == 0 {
+        return false;
+    }
+    if (len as usize) >= buf.len() {
+        buf.resize((len as usize) + 1, 0);
+        // SAFETY: `handle` is still open and `buf` was resized to accommodate the required length.
+        let len2 = unsafe { GetFinalPathNameByHandleW(handle, &mut buf, flags) };
+        if len2 == 0 || (len2 as usize) >= buf.len() {
+            return false;
+        }
+        let s = String::from_utf16_lossy(&buf[..len2 as usize]);
+        return is_safe_final_dos_path_with(&s, is_local_drive_letter);
+    }
+    let s = String::from_utf16_lossy(&buf[..len as usize]);
+    is_safe_final_dos_path_with(&s, is_local_drive_letter)
+}
+
+/// Lexically normalizes a rooted local drive path (`C:\a\b\..\c` -> `(b'C', ["a", "c"])`),
+/// rejecting components with `:` (NTFS alternate data streams).
+fn normalize_local_drive_components(path: &str) -> Option<(u8, Vec<String>)> {
+    let trimmed = path.trim();
+    let drive = extract_drive_letter(trimmed)?;
+    let rest = &trimmed[3..];
+    let mut parts: Vec<String> = Vec::new();
+    for raw in rest.split(['\\', '/']) {
+        if raw.is_empty() || raw == "." {
+            continue;
+        }
+        if raw == ".." {
+            let _ = parts.pop();
+            continue;
+        }
+        if raw.contains(':') {
+            return None;
+        }
+        parts.push(raw.to_string());
+    }
+    Some((drive, parts))
+}
+
+fn inspect_component_reparse_safe(component_path: &str, is_leaf: bool) -> bool {
+    let wide = to_wide(component_path);
+    // SAFETY: `wide` is NUL-terminated and lives across `CreateFileW`; the returned handle is
+    // immediately wrapped in `FileHandleGuard` so it is closed on every exit path. Opening with
+    // `FILE_FLAG_OPEN_REPARSE_POINT` inspects the entry itself without traversing reparse targets.
+    let handle = unsafe {
+        match CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            FILE_READ_ATTRIBUTES.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        ) {
+            Ok(h) => h,
+            Err(_) => return false,
+        }
+    };
+    if handle.is_invalid() || handle.0.is_null() {
+        return false;
+    }
+    let guard = FileHandleGuard(handle);
+    let mut info = FILE_ATTRIBUTE_TAG_INFO::default();
+    // SAFETY: `guard.0` is an open handle with `FILE_READ_ATTRIBUTES`, and `info` is a valid
+    // stack `FILE_ATTRIBUTE_TAG_INFO` whose exact byte size is passed to `GetFileInformationByHandleEx`.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            guard.0,
+            FileAttributeTagInfo,
+            &mut info as *mut FILE_ATTRIBUTE_TAG_INFO as *mut core::ffi::c_void,
+            std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+        )
+        .is_ok()
+    };
+    if !ok {
+        return false;
+    }
+
+    if (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0 {
+        match classify_reparse_point(component_path, info.FileAttributes, info.ReparseTag) {
+            ReparsePolicy::AllowDirect => {}
+            ReparsePolicy::AllowIfLocalScoopTarget => {
+                // `std::fs::read_link` opens with `FILE_FLAG_OPEN_REPARSE_POINT` and reads
+                // `FSCTL_GET_REPARSE_POINT` without traversing network targets.
+                let Ok(target) = std::fs::read_link(component_path) else {
+                    return false;
+                };
+                let target_str = target.to_string_lossy();
+                if !is_safe_local_reparse_target_with(&target_str, is_local_drive_letter) {
+                    return false;
+                }
+            }
+            ReparsePolicy::Block => return false,
+        }
+    }
+
+    if is_leaf {
+        verify_final_handle_path(guard.0)
+    } else {
+        true
+    }
+}
+
+/// Verifies with RAII `CreateFileW` handles (`FILE_FLAG_OPEN_REPARSE_POINT`) and
+/// `FileAttributeTagInfo` that `path` and its ancestor chain stay on a local non-network drive
+/// before passing `path` to Shell icon extractors.
+///
+/// Allows legitimate local WindowsApps App Execution Aliases (`IO_REPARSE_TAG_APPEXECLINK`),
+/// CompactOS files (`IO_REPARSE_TAG_WOF`), locally hydrated OneDrive items (`IO_REPARSE_TAG_CLOUD*`),
+/// and verified local Scoop aliases (`\scoop\apps\...`, `\scoop\shims\...`), while strictly
+/// blocking UNC paths, mapped network drives, device/NT paths, dehydrated cloud placeholders,
+/// and unknown symlinks/junctions.
+fn is_safe_local_icon_path(path: &str) -> bool {
+    if is_blocked_icon_path_lexical(path) {
+        return false;
+    }
+    let Some((drive, parts)) = normalize_local_drive_components(path) else {
+        return false;
+    };
+    if !is_local_drive_letter(drive) {
+        return false;
+    }
+
+    let mut current = format!("{}:\\", drive as char);
+    if parts.is_empty() {
+        return true;
+    }
+    let last_idx = parts.len() - 1;
+    for (idx, part) in parts.iter().enumerate() {
+        if idx > 0 {
+            current.push('\\');
+        }
+        current.push_str(part);
+        if !inspect_component_reparse_safe(&current, idx == last_idx) {
+            return false;
+        }
+    }
+    true
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -715,7 +1070,7 @@ fn extract_icon_by_index(
     icon_index: i32,
     target_size: u32,
 ) -> Option<(u32, u32, Vec<u8>)> {
-    if file_path.is_empty() {
+    if !is_safe_local_icon_path(file_path) {
         return None;
     }
     if icon_index == 0 {
@@ -795,11 +1150,16 @@ pub fn extract_icon_from_path(path: &str, target_size: u32) -> Option<(u32, u32,
             return None;
         }
 
+        // Reject UNC, device paths, and reparse points before invoking Shell/COM icon extractors.
+        if !is_safe_local_icon_path(path) {
+            return None;
+        }
+
         // 1. Try Windows Shell Jumbo ImageList (256x256), rejecting fake boxed 48px placeholders!
         let mut sfi = SHFILEINFOW::default();
         let ret = SHGetFileInfoW(
             PCWSTR(wide.as_ptr()),
-            windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(0),
+            FILE_FLAGS_AND_ATTRIBUTES(0),
             Some(&mut sfi),
             std::mem::size_of::<SHFILEINFOW>() as u32,
             SHGFI_SYSICONINDEX,
@@ -882,7 +1242,7 @@ pub fn extract_icon_from_path(path: &str, target_size: u32) -> Option<(u32, u32,
         let mut sfi_icon = SHFILEINFOW::default();
         if SHGetFileInfoW(
             PCWSTR(wide.as_ptr()),
-            windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(0),
+            FILE_FLAGS_AND_ATTRIBUTES(0),
             Some(&mut sfi_icon),
             std::mem::size_of::<SHFILEINFOW>() as u32,
             SHGFI_ICON | SHGFI_LARGEICON,
@@ -911,7 +1271,7 @@ pub fn extract_icon_from_path(path: &str, target_size: u32) -> Option<(u32, u32,
     // 3. Fallback for .url shortcuts with explicit IconFile=
     if path.to_ascii_lowercase().ends_with(".url") {
         if let Some((icon_file, icon_idx)) = parse_url_icon_location(path) {
-            if std::path::Path::new(&icon_file).exists() {
+            if is_safe_local_icon_path(&icon_file) {
                 return extract_icon_by_index(&icon_file, icon_idx, target_size);
             }
         }
@@ -1005,6 +1365,9 @@ pub fn extract_icon_from_hwnd(
 pub fn extract_recycle_bin_icon(target_size: u32) -> Option<(u32, u32, Vec<u8>)> {
     let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
     let dll_path = format!(r"{}\System32\imageres.dll", sys_root.trim_end_matches('\\'));
+    if !is_safe_local_icon_path(&dll_path) {
+        return None;
+    }
     let wide = to_wide(&dll_path);
     unsafe {
         let mut large_icon = HICON::default();
@@ -1021,7 +1384,222 @@ pub fn extract_recycle_bin_icon(target_size: u32) -> Option<(u32, u32, Vec<u8>)>
 
 #[cfg(test)]
 mod tests {
-    use super::{downscale_premul_bgra, is_jumbo_boxed_placeholder, normalize_extracted_icon_bgra};
+    use super::{
+        classify_reparse_point, downscale_premul_bgra, is_blocked_icon_path_lexical,
+        is_jumbo_boxed_placeholder, is_safe_final_dos_path_with, is_safe_local_icon_path,
+        is_safe_local_reparse_target_with, normalize_extracted_icon_bgra,
+        normalize_local_drive_components, ReparsePolicy,
+    };
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+        FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT,
+    };
+    use windows::Win32::System::SystemServices::{
+        IO_REPARSE_TAG_APPEXECLINK, IO_REPARSE_TAG_CLOUD, IO_REPARSE_TAG_CLOUD_1,
+        IO_REPARSE_TAG_CLOUD_F, IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK,
+        IO_REPARSE_TAG_WOF,
+    };
+
+    #[test]
+    fn blocks_unc_device_and_nt_paths_and_allows_local_regular_file() {
+        for bad in [
+            "",
+            "   ",
+            "C:\\Windows\\notepad.exe\0.png",
+            r"\\server\share\app.exe",
+            r"  \\server\share\app.exe",
+            "//server/share/app.exe",
+            r"\\.\PhysicalDrive0",
+            r"\\?\C:\Windows\notepad.exe",
+            r"\\?\UNC\server\share\app.exe",
+            r"\??\C:\Windows\notepad.exe",
+            "notepad.exe",
+            r"C:Windows\notepad.exe",
+        ] {
+            assert!(
+                is_blocked_icon_path_lexical(bad),
+                "expected blocked lexical icon path: {bad:?}"
+            );
+            assert!(!is_safe_local_icon_path(bad));
+        }
+
+        // ADS (colon in filename component) must be rejected.
+        assert!(normalize_local_drive_components(r"C:\Windows\notepad.exe:stream").is_none());
+
+        let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+        let local_dll = format!(r"{}\System32\imageres.dll", sys_root.trim_end_matches('\\'));
+        assert!(!is_blocked_icon_path_lexical(&local_dll));
+        assert!(is_safe_local_icon_path(&local_dll));
+    }
+
+    #[test]
+    fn reparse_policy_allows_windowsapps_wof_hydrated_onedrive_and_scoop_but_blocks_unknown() {
+        let rp = FILE_ATTRIBUTE_REPARSE_POINT.0;
+
+        // 1. WindowsApps / MSIX App Execution Alias
+        assert_eq!(
+            classify_reparse_point(
+                r"C:\Users\u\AppData\Local\Microsoft\WindowsApps\wt.exe",
+                rp,
+                IO_REPARSE_TAG_APPEXECLINK,
+            ),
+            ReparsePolicy::AllowDirect
+        );
+
+        // 2. CompactOS / WOF local file
+        assert_eq!(
+            classify_reparse_point(r"C:\Windows\System32\imageres.dll", rp, IO_REPARSE_TAG_WOF),
+            ReparsePolicy::AllowDirect
+        );
+
+        // 3. OneDrive / Cloud Files: hydrated file & directory allowed, dehydrated file blocked
+        for tag in [
+            IO_REPARSE_TAG_CLOUD,
+            IO_REPARSE_TAG_CLOUD_1,
+            IO_REPARSE_TAG_CLOUD_F,
+        ] {
+            assert_eq!(
+                classify_reparse_point(r"C:\Users\u\OneDrive\Desktop\App.lnk", rp, tag),
+                ReparsePolicy::AllowDirect
+            );
+            assert_eq!(
+                classify_reparse_point(
+                    r"C:\Users\u\OneDrive\Desktop",
+                    rp | FILE_ATTRIBUTE_DIRECTORY.0 | FILE_ATTRIBUTE_RECALL_ON_OPEN.0,
+                    tag,
+                ),
+                ReparsePolicy::AllowDirect
+            );
+            for dehydrated in [
+                FILE_ATTRIBUTE_OFFLINE.0,
+                FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0,
+                FILE_ATTRIBUTE_RECALL_ON_OPEN.0,
+            ] {
+                assert_eq!(
+                    classify_reparse_point(
+                        r"C:\Users\u\OneDrive\Desktop\BigApp.exe",
+                        rp | dehydrated,
+                        tag,
+                    ),
+                    ReparsePolicy::Block
+                );
+            }
+        }
+
+        // 4. Scoop junctions/symlinks require target check; unknown symlinks/junctions stay blocked
+        assert_eq!(
+            classify_reparse_point(
+                r"C:\Users\u\scoop\apps\vscode\current",
+                rp | FILE_ATTRIBUTE_DIRECTORY.0,
+                IO_REPARSE_TAG_MOUNT_POINT,
+            ),
+            ReparsePolicy::AllowIfLocalScoopTarget
+        );
+        assert_eq!(
+            classify_reparse_point(
+                r"C:\Users\u\scoop\shims\git.exe",
+                rp,
+                IO_REPARSE_TAG_SYMLINK,
+            ),
+            ReparsePolicy::AllowIfLocalScoopTarget
+        );
+        assert_eq!(
+            classify_reparse_point(
+                r"C:\Users\u\Desktop\evil_link",
+                rp | FILE_ATTRIBUTE_DIRECTORY.0,
+                IO_REPARSE_TAG_MOUNT_POINT,
+            ),
+            ReparsePolicy::Block
+        );
+        assert_eq!(
+            classify_reparse_point(r"C:\Users\u\Desktop\evil.exe", rp, IO_REPARSE_TAG_SYMLINK),
+            ReparsePolicy::Block
+        );
+        // Unknown / DFS / NFS reparse tags blocked
+        assert_eq!(
+            classify_reparse_point(r"C:\Users\u\Desktop\dfs_link", rp, 0x8000_000A),
+            ReparsePolicy::Block
+        );
+    }
+
+    #[test]
+    fn validates_reparse_targets_and_final_dos_paths_strictly() {
+        let local_c = |d: u8| d == b'C';
+
+        assert!(is_safe_local_reparse_target_with(
+            r"\\?\C:\Users\u\scoop\apps\git\2.45.0",
+            local_c
+        ));
+        assert!(is_safe_local_reparse_target_with(
+            r"\??\C:\Users\u\scoop\apps\git\2.45.0",
+            local_c
+        ));
+        assert!(is_safe_local_reparse_target_with(
+            r"C:\Users\u\scoop\apps\git\2.45.0",
+            local_c
+        ));
+        assert!(is_safe_local_reparse_target_with(
+            r"..\2.45.0\git.exe",
+            local_c
+        ));
+
+        for bad_target in [
+            "",
+            r"\\evil\share\app.exe",
+            r"\\?\UNC\evil\share\app.exe",
+            r"\??\UNC\evil\share\app.exe",
+            r"\\.\PhysicalDrive0",
+            r"\\?\Volume{00000000-0000-0000-0000-000000000000}\app.exe",
+            r"Z:\mapped_remote\app.exe",
+            r"\root_escaped",
+            "app.exe:ads",
+        ] {
+            assert!(
+                !is_safe_local_reparse_target_with(bad_target, local_c),
+                "expected blocked reparse target: {bad_target:?}"
+            );
+        }
+
+        assert!(is_safe_final_dos_path_with(
+            r"\\?\C:\Users\u\scoop\apps\git\2.45.0\git.exe",
+            local_c
+        ));
+        assert!(!is_safe_final_dos_path_with(
+            r"\\?\UNC\evil\share\git.exe",
+            local_c
+        ));
+        assert!(!is_safe_final_dos_path_with(
+            r"\\?\Z:\remote\git.exe",
+            local_c
+        ));
+    }
+
+    #[test]
+    fn allows_real_windowsapps_execution_alias_if_present() {
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            let dir = std::path::PathBuf::from(local_app_data)
+                .join("Microsoft")
+                .join("WindowsApps");
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.eq_ignore_ascii_case("exe"))
+                        .unwrap_or(false)
+                    {
+                        let s = path.to_string_lossy();
+                        assert!(
+                            is_safe_local_icon_path(&s),
+                            "WindowsApps alias should be allowed: {s}"
+                        );
+                        break;
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn downscale_reduces_oversized_1024_icon_to_budget() {

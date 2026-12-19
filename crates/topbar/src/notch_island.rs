@@ -21,7 +21,8 @@ use glass_gfx::{
 use glass_powertools::{IslandEvent, IslandTimerSnapshot};
 use glass_win_shell::{
     audio_viz_beat_pulse, audio_viz_levels, control_media_session_async, focus_media_source_window,
-    get_keyboard_layout_code, is_camera_in_use, open_windows_notification_center,
+    get_keyboard_layout_code, is_camera_event_driven_live, is_camera_in_use,
+    open_windows_notification_center,
     seek_media_session, LocalDateTime, MediaControlCmd, MediaTrackInfo, MicrophoneUsageState,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -408,9 +409,16 @@ impl NotchIsland {
         false
     }
 
-    /// Triggers a non-blocking background webcam ConsentStore probe at most once every 5s.
-    /// Never blocks the UI thread inside `render()`.
+    /// Updates camera activity state without ever blocking the UI thread inside `render()`.
+    /// Uses O(1) push-updated Media Foundation state when live; otherwise triggers a background
+    /// ConsentStore probe at most once every 5s.
     pub fn refresh_camera_async_if_stale(&mut self) {
+        if is_camera_event_driven_live() {
+            let live = is_camera_in_use();
+            CAM_ACTIVE_CACHED.store(live, Ordering::Relaxed);
+            self.camera_active = live;
+            return;
+        }
         self.camera_active = CAM_ACTIVE_CACHED.load(Ordering::Relaxed);
         if self.last_cam_check.elapsed() < Duration::from_secs(5) {
             return;

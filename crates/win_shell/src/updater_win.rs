@@ -1,5 +1,6 @@
 //! Native Windows HTTPS GitHub Updater (WinHTTP) + BCrypt SHA-256 & ECDSA P-256 Verification + Safe Portable Rollback.
 
+use crate::net_guard::{is_blocked_hostname, parse_authority_host_port, validate_host_public_dns};
 use crate::system_ops::{pwsh_51_exe, sys32_exe};
 use glass_core::backup::create_auto_backup;
 use glass_core::meta::{
@@ -25,7 +26,8 @@ use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpCrackUrl, WinHttpOpen, WinHttpOpenRequest,
     WinHttpQueryDataAvailable, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
     WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts, URL_COMPONENTS,
-    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY,
+    WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_DISABLE_COOKIES, WINHTTP_FLAG_SECURE,
+    WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_REDIRECT_POLICY,
     WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_CUSTOM, WINHTTP_QUERY_FLAG_NUMBER,
     WINHTTP_QUERY_LOCATION, WINHTTP_QUERY_STATUS_CODE,
 };
@@ -231,26 +233,18 @@ pub fn is_allowed_update_url(url: &str, cfg: &UpdateConfig) -> bool {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
-    if !lower.starts_with("https://") {
+    let Some(after) = lower.strip_prefix("https://") else {
         return false;
-    }
-    let after = &lower["https://".len()..];
-    let authority = after.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') || authority.contains('\\') {
-        return false;
-    }
-    let (host, port_opt) = match authority.split_once(':') {
-        Some((h, p)) => (h, Some(p)),
-        None => (authority, None),
     };
-    if host.is_empty() {
+    let authority = after.split(['/', '?', '#']).next().unwrap_or("");
+    let Some((host, port_opt)) = parse_authority_host_port(authority) else {
+        return false;
+    };
+    if is_blocked_hostname(host) {
         return false;
     }
-    if let Some(port_str) = port_opt {
-        let Ok(port) = port_str.parse::<u16>() else {
-            return false;
-        };
-        if port == 0 || (!cfg.custom_update_source_enabled && port != 443) {
+    if let Some(port) = port_opt {
+        if !cfg.custom_update_source_enabled && port != 443 {
             return false;
         }
     }
@@ -391,6 +385,8 @@ fn winhttp_get_bytes(
                 return Err(format!("Blocked untrusted update URL: {current_url}"));
             }
             let parsed = crack_https_url(&current_url)?;
+            // Re-validate host and resolved IPs on both the initial request and every redirect hop.
+            validate_host_public_dns(&parsed.host, parsed.port)?;
             let host_w = to_wide_null(&parsed.host);
             let path_w = to_wide_null(&parsed.path_and_query);
 
@@ -413,6 +409,15 @@ fn winhttp_get_bytes(
                 return Err("WinHttpOpenRequest failed".into());
             }
             let _req_g = WinHttpHandle(req);
+
+            // Disable automatic cookies so WinHTTP never sends or stores session state.
+            let disable_bytes = WINHTTP_DISABLE_COOKIES.to_ne_bytes();
+            WinHttpSetOption(
+                Some(req as *const core::ffi::c_void),
+                WINHTTP_OPTION_DISABLE_FEATURE,
+                Some(&disable_bytes),
+            )
+            .map_err(|e| format!("Failed to disable WinHTTP cookies: {e}"))?;
 
             // Disable automatic redirects so every redirect hop is re-validated against the allowlist.
             let policy_bytes = WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes();
@@ -1385,6 +1390,39 @@ mod tests {
             &cfg
         )
         .is_err());
+
+        // Even with a custom update source enabled, loopback/private/link-local/CGNAT hosts remain blocked.
+        let custom_cfg = UpdateConfig {
+            custom_update_source_enabled: true,
+            ..Default::default()
+        };
+        for blocked_url in [
+            "https://localhost/a.zip",
+            "https://127.0.0.1/a.zip",
+            "https://10.0.0.5/a.zip",
+            "https://100.64.0.1/a.zip",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://172.16.0.1/a.zip",
+            "https://192.168.1.1/a.zip",
+            "https://[::1]/a.zip",
+            "https://[fc00::1]:8443/a.zip",
+            "https://[::ffff:127.0.0.1]/a.zip",
+            "https://0x7f000001/a.zip",
+        ] {
+            assert!(
+                !is_allowed_update_url(blocked_url, &custom_cfg),
+                "expected blocked SSRF URL: {blocked_url}"
+            );
+            assert!(
+                resolve_and_validate_redirect("https://github.com/a.zip", blocked_url, &custom_cfg)
+                    .is_err(),
+                "expected blocked SSRF redirect: {blocked_url}"
+            );
+        }
+        assert!(is_allowed_update_url(
+            "https://updates.example.com/releases.json",
+            &custom_cfg
+        ));
     }
 
     #[test]

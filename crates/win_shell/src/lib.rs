@@ -8,6 +8,7 @@ pub mod global_menu;
 pub mod icons;
 pub mod media_session;
 pub mod microphone;
+mod net_guard;
 pub mod notification_bridge;
 pub mod providers;
 pub mod shortcut;
@@ -32,11 +33,14 @@ pub use apps_index::{
     scan_installed_apps, scan_installed_apps_bg, InstalledApp,
 };
 pub use audio_mixer::{
-    find_audio_session_for_media_source, list_app_audio_sessions, list_spatial_audio_options,
-    pretty_app_audio_name, resolve_media_source_audio, resolve_media_source_audio_binding,
-    set_app_audio_mute, set_app_audio_volume, set_default_audio_input_device,
-    set_default_audio_output_device, set_spatial_audio_format, AppAudioSession, MediaAudioBinding,
-    SpatialAudioOption,
+    find_audio_session_for_media_source, get_pid_audio_output_device,
+    is_per_app_audio_routing_supported, list_app_audio_sessions, list_spatial_audio_options,
+    pack_audio_policy_device_id, preferred_audio_policy_iids_for_build, pretty_app_audio_name,
+    reset_app_audio_output_device, resolve_media_source_audio, resolve_media_source_audio_binding,
+    set_app_audio_mute, set_app_audio_output_device, set_app_audio_volume,
+    set_default_audio_input_device, set_default_audio_output_device, set_pid_audio_output_device,
+    set_spatial_audio_format, unpack_audio_policy_device_id, AppAudioSession, AudioRoutingError,
+    MediaAudioBinding, SpatialAudioOption,
 };
 pub use audio_viz::{
     audio_viz_beat_pulse, audio_viz_levels, audio_viz_set_active, audio_viz_shutdown,
@@ -61,8 +65,9 @@ pub use media_session::{
     MediaThumbnail, MediaTrackInfo, KNOWN_MEDIA_APPS,
 };
 pub use microphone::{
-    is_camera_in_use, ActiveMicApp, MicrophoneActivityProvider, MicrophoneActivityService,
-    MicrophoneUsageState,
+    is_camera_event_driven_live, is_camera_in_use, ActiveMicApp, CameraActivityService,
+    CameraActivitySource, CameraActivityStateMachine, CameraProcessSample, CameraUsageState,
+    MicrophoneActivityProvider, MicrophoneActivityService, MicrophoneUsageState,
 };
 pub use notification_bridge::{
     current_notification_bridge_status, latest_notifications_snapshot,
@@ -116,7 +121,8 @@ pub use system_ops::{
     open_location_privacy_settings, open_narrator_settings, open_night_light,
     open_notifications_settings, open_osk, open_projection, open_recent_item, open_snipping_tool,
     open_url_in_browser, open_user_folder, open_windows_notification_center,
-    parse_autostart_exe_path, parse_energy_saver_broadcast, paths_match_exe, perform_safe_cleanup,
+    parse_acdc_power_source_broadcast, parse_autostart_exe_path, parse_display_state_broadcast,
+    parse_energy_saver_broadcast, parse_wts_session_change, paths_match_exe, perform_safe_cleanup,
     perform_safe_cleanup_with_paths, pick_executable_path, pick_export_config_path,
     pick_export_zip_path, pick_image_path, pick_import_backup_path, pick_import_config_path,
     pwsh_51_exe, remove_all_registry_entries, reveal_file_in_explorer, send_ctrl_shift_vk,
@@ -124,14 +130,16 @@ pub use system_ops::{
     set_battery_saver_threshold, set_display_refresh_rate, set_display_topology,
     set_focus_dnd_active, set_master_mic_volume, set_master_volume, set_night_light_enabled,
     set_night_light_strength, set_night_light_strength_live, set_power_mode,
-    set_primary_hdr_enabled, set_screen_timeout_dc_minutes, set_sleep_timeout_dc_minutes,
-    set_windows_dark_theme_enabled, shutdown_audio_thread_locals, snap_window_left,
+    set_primary_hdr_enabled, set_process_eco_qos, set_screen_timeout_dc_minutes,
+    set_sleep_timeout_dc_minutes, set_windows_dark_theme_enabled, should_enable_eco_qos,
+    shutdown_audio_thread_locals, snap_window_left,
     snap_window_right, switch_keyboard_layout, sys32_exe, toggle_color_filters,
     toggle_energy_saver, toggle_high_contrast, toggle_live_captions, toggle_magnifier,
     toggle_master_mic_mute, toggle_master_mute, toggle_narrator, toggle_night_light, toggle_osk,
     AutostartStatus, BatteryDetails, BatteryHardwareInfo, BatteryRecommendation, CleanupOptions,
-    CleanupReport, DisplayModeInfo, DisplayTopology, HardwareProfile, LocalDateTime, PowerMode,
-    PowerPlanEntry, PowerSettingNotifyGuard, RecentItem, SystemSpecs, UninstallReport, WinXAction,
+    CleanupReport, DisplayModeInfo, DisplayPowerState, DisplayTopology, HardwareProfile,
+    LocalDateTime, PowerMode, PowerPlanEntry, PowerSettingNotifyGuard, PowerSourceState,
+    RecentItem, SessionLockEvent, SessionNotifyGuard, SystemSpecs, UninstallReport, WinXAction,
     MIN_SUPPORTED_WINDOWS_BUILD,
 };
 pub use taskbar::{
@@ -162,14 +170,21 @@ pub use weather::{
 };
 pub use window_capture::{capture_window_snapshot, WindowSnapshot};
 pub use windows_tracker::{
-    activate_or_toggle_window, check_desktop_and_dock_overlap, close_all_windows, close_window,
-    enumerate_app_windows, force_toggle_show_desktop, get_external_foreground_hwnd,
-    get_foreground_app_name, get_foreground_exe_stem, hidden_tray_count, hide_window_to_tray,
-    is_any_window_maximized_or_overlapping_dock, is_foreground_fullscreen, is_monitor_fullscreen,
-    is_on_desktop, is_protected_system_process, is_window_minimized, launch_app,
-    list_hidden_tray_windows, open_paths_with_app, restore_all_hidden_tray_windows,
-    restore_and_focus_window, restore_window_from_tray, terminate_app_process, HiddenTrayApp,
-    WindowInfo,
+    activate_or_toggle_window, attach_desktop_child_1x1, attach_desktop_popup_owner_1x1,
+    check_desktop_and_dock_overlap, classify_desktop_host, close_all_windows, close_window,
+    detach_desktop_popup_owner, discover_desktop_host, enumerate_app_windows,
+    evaluate_occlusion_snapshot, evaluate_power_pause, force_toggle_show_desktop,
+    get_external_foreground_hwnd, get_foreground_app_name, get_foreground_exe_stem,
+    hidden_tray_count, hide_window_to_tray, is_any_window_maximized_or_overlapping_dock,
+    is_foreground_fullscreen, is_game_process_cached, is_game_store_launcher_exe,
+    is_game_window_class, is_known_game_exe_path, is_monitor_fullscreen, is_on_desktop,
+    is_protected_system_process, is_window_minimized, launch_app, list_hidden_tray_windows,
+    monitor_device_name_for_hmonitor, open_paths_with_app, restore_all_hidden_tray_windows,
+    restore_and_focus_window, restore_window_from_tray, should_strip_external_hide,
+    terminate_app_process, ActivityDecision, AutoPauseDebouncer, DesktopAttachMode,
+    DesktopHostInfo, HiddenTrayApp, MonitorOcclusionTarget, OcclusionMode, OcclusionProbeSnapshot,
+    OcclusionSystemProbe, OcclusionWindowSample, PauseStateMachine, PerMonitorOcclusionEngine,
+    PowerPauseSample, WindowInfo, WindowsOcclusionProbe, AUTO_PAUSE_DEBOUNCE,
 };
 
 /// Releases transient `glass_win_shell` in-memory caches on shutdown or aggressive memory trim.

@@ -17,12 +17,13 @@ pub use backdrop::{
 pub use components::{
     draw_apply_changes_bar, draw_apply_changes_bar_animated, draw_button, draw_device_list_item,
     draw_dropdown, draw_empty_state, draw_floating_glass_pill, draw_focus_ring, draw_glass_surface,
-    draw_icon_button, draw_inset_group, draw_inset_row_divider, draw_loading_state,
-    draw_mini_badge, draw_progress_indicator, draw_search_field, draw_section_header,
-    draw_segmented_control, draw_segmented_control_animated, draw_settings_card, draw_settings_row,
-    draw_settings_section, draw_slider, draw_status_indicator, draw_toast_pill, draw_toggle,
-    draw_tooltip_bubble, measure_apply_bar_rects, ApplyBarLabels, ApplyBarRects, ApplyBarState,
-    ButtonVariant, ControlState, GlassSurfaceLevel, StatusTone,
+    draw_hold_to_confirm_button, draw_icon_button, draw_inset_group, draw_inset_row_divider,
+    draw_loading_state, draw_mini_badge, draw_progress_indicator, draw_search_field,
+    draw_section_header, draw_segmented_control, draw_segmented_control_animated,
+    draw_settings_card, draw_settings_row, draw_settings_section, draw_slider,
+    draw_status_indicator, draw_toast_pill, draw_toggle, draw_tooltip_bubble,
+    measure_apply_bar_rects, ApplyBarLabels, ApplyBarRects, ApplyBarState, ButtonVariant,
+    ControlState, GlassSurfaceLevel, StatusTone,
 };
 pub use composition_blur::{shutdown_composition_blur, RoundedBlurBackdrop};
 pub use confirm_dialog::{
@@ -50,8 +51,10 @@ pub use monitor::{
     monitor_from_window, MonitorBounds, PopupAlignX, PopupAlignY,
 };
 pub use motion::{
-    ease_in_out_cubic, ease_out_cubic, ease_out_quint, global_motion, set_global_motion,
-    MotionTokens,
+    bezier_enter, bezier_glide, ease_in_out_cubic, ease_out_cubic, ease_out_quint, global_motion,
+    hover_duration_ms, set_global_motion, CubicBezier, HoldToConfirm, MotionTokens,
+    HOLD_TO_CONFIRM_DEFAULT_MS, HOLD_TO_CONFIRM_RELEASE_MS, HOVER_IN_MS, HOVER_OUT_MS, LIFT_SCALE,
+    RECEDE_SCALE,
 };
 pub use popover::{
     active_modal_hwnd, dismiss_active_modal, force_foreground_window, show_glass_popover,

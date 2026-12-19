@@ -1,31 +1,41 @@
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, BOOL, COLORREF, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-    MONITOR_DEFAULTTOPRIMARY,
+    EnumDisplayMonitors, GetMonitorInfoW, MapWindowPoints, MonitorFromWindow, HDC, HMONITOR,
+    MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
 };
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, TerminateProcess, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
 };
 use windows::Win32::UI::Shell::{
-    SHQueryUserNotificationState, ShellExecuteW, QUERY_USER_NOTIFICATION_STATE,
+    SHQueryUserNotificationState, ShellExecuteW, QUERY_USER_NOTIFICATION_STATE, QUNS_NOT_PRESENT,
     QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, FindWindowW, GetClassNameW, GetForegroundWindow, GetWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW,
-    SetForegroundWindow, ShowWindow, ShowWindowAsync, GWL_EXSTYLE, GW_OWNER, MONITORINFOF_PRIMARY,
-    SC_MINIMIZE, SW_FORCEMINIMIZE, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL,
-    WM_CLOSE, WM_SYSCOMMAND, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    EnumChildWindows, EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetForegroundWindow,
+    GetLayeredWindowAttributes, GetParent, GetTopWindow, GetWindow, GetWindowLongPtrW,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+    IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SendMessageTimeoutW, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    ShowWindowAsync, GWLP_HWNDPARENT, GWL_EXSTYLE, GWL_STYLE, GW_HWNDNEXT, GW_OWNER, HWND_TOP,
+    LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, MONITORINFOF_PRIMARY, SC_MINIMIZE, SMTO_NORMAL,
+    SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SW_FORCEMINIMIZE, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
+    WM_CLOSE,
+    WM_SYSCOMMAND, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 #[derive(Debug, Clone)]
@@ -1193,6 +1203,1290 @@ pub fn restore_all_hidden_tray_windows() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// HI-1: Lightweight GameDetector, Per-Monitor Occlusion Engine &
+//       Win11 24H2/25H2 Raised Desktop Host Discovery
+// ---------------------------------------------------------------------------
+
+/// Minimum continuous duration an occlusion condition must persist before auto-pause engages,
+/// preventing Alt+Tab and 1-frame popup flashes. Resuming when uncovered is always `0 ms`.
+pub const AUTO_PAUSE_DEBOUNCE: Duration = Duration::from_millis(500);
+
+const GAME_STORE_FOLDERS: &[&str] = &[
+    r"\steamapps\common\",
+    r"\epic games\",
+    r"\xboxgames\",
+    r"\gog galaxy\games\",
+    r"\gog games\",
+    r"\riot games\",
+    r"\ubisoft game launcher\games\",
+    r"\ea games\",
+    r"\origin games\",
+    r"\battle.net\games\",
+];
+
+const GAME_NEIGHBOR_MARKERS: &[&str] = &[
+    "UnityPlayer.dll",
+    "GameAssembly.dll",
+    "steam_api64.dll",
+    "steam_api.dll",
+    "EOSSDK-Win64-Shipping.dll",
+    "EasyAntiCheat",
+    "BattlEye",
+    "Galaxy64.dll",
+];
+
+const MAX_GAME_PID_CACHE: usize = 256;
+static GAME_PID_CACHE: OnceLock<Mutex<HashMap<u32, (String, bool)>>> = OnceLock::new();
+
+fn game_pid_cache() -> &'static Mutex<HashMap<u32, (String, bool)>> {
+    GAME_PID_CACHE.get_or_init(|| Mutex::new(HashMap::with_capacity(32)))
+}
+
+/// Returns `true` for well-known game engine window classes (zero disk I/O).
+pub fn is_game_window_class(class_name: &str) -> bool {
+    matches!(
+        class_name,
+        "UnrealWindow"
+            | "UnityWndClass"
+            | "SDL_app"
+            | "Valve001"
+            | "CryENGINE"
+            | "GLFW30"
+            | "RiotWindowClass"
+    )
+}
+
+/// Returns `true` for game store launchers that live inside game store folders
+/// but should NOT themselves be treated as fullscreen games.
+pub fn is_game_store_launcher_exe(exe_path: &str) -> bool {
+    let norm = exe_path.trim().replace('/', "\\").to_ascii_lowercase();
+    if norm.is_empty() {
+        return false;
+    }
+    if norm.contains(r"\epic games\launcher\") || norm.contains(r"\steam\bin\") {
+        return true;
+    }
+    let fname = norm.rsplit('\\').next().unwrap_or("");
+    matches!(
+        fname,
+        "steam.exe"
+            | "steamwebhelper.exe"
+            | "epicgameslauncher.exe"
+            | "epicwebhelper.exe"
+            | "eadesktop.exe"
+            | "eabackgroundservice.exe"
+            | "upc.exe"
+            | "ubisoftconnect.exe"
+            | "battle.net.exe"
+            | "galaxyclient.exe"
+            | "riotclientservices.exe"
+            | "riotclientux.exe"
+    )
+}
+
+/// Pure, zero-disk-I/O game path heuristic matching known game store install locations
+/// while excluding store launchers.
+pub fn is_known_game_exe_path(exe_path: &str) -> bool {
+    if exe_path.trim().is_empty() || is_game_store_launcher_exe(exe_path) {
+        return false;
+    }
+    let norm = exe_path.trim().replace('/', "\\").to_ascii_lowercase();
+    GAME_STORE_FOLDERS.iter().any(|folder| norm.contains(folder))
+}
+
+/// Cached per-PID game detector supplementing `SHQueryUserNotificationState`.
+/// Performs pure lexical checks first and caches any local neighbor-DLL check per `(pid, exe_path)`
+/// so hot event/occlusion loops never re-poll the disk.
+pub fn is_game_process_cached(pid: u32, exe_path: &str, class_name: &str) -> bool {
+    if is_game_window_class(class_name) {
+        return true;
+    }
+    if exe_path.trim().is_empty() || is_game_store_launcher_exe(exe_path) {
+        return false;
+    }
+    if is_known_game_exe_path(exe_path) {
+        return true;
+    }
+    if pid == 0 {
+        return false;
+    }
+    if let Ok(cache) = game_pid_cache().lock() {
+        if let Some((cached_path, is_game)) = cache.get(&pid) {
+            if cached_path.eq_ignore_ascii_case(exe_path) {
+                return *is_game;
+            }
+        }
+    }
+
+    // One-time local directory check (never hits UNC/network/device paths).
+    let detected = if crate::icons::is_blocked_icon_path_lexical(exe_path) {
+        false
+    } else if let Some(dir) = Path::new(exe_path).parent() {
+        GAME_NEIGHBOR_MARKERS.iter().any(|marker| {
+            let p = dir.join(marker);
+            std::fs::symlink_metadata(&p).is_ok()
+        })
+    } else {
+        false
+    };
+
+    if let Ok(mut cache) = game_pid_cache().lock() {
+        if cache.len() >= MAX_GAME_PID_CACHE {
+            cache.clear();
+        }
+        cache.insert(pid, (exe_path.to_string(), detected));
+    }
+    detected
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OcclusionMode {
+    FullscreenOnly,
+    FullscreenOrMaximized,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonitorOcclusionTarget {
+    /// Win32 display device name (e.g. `\\.\DISPLAY1`).
+    pub id: String,
+    pub hmonitor: isize,
+    pub rect: RECT,
+    pub work_rect: RECT,
+    pub is_primary: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OcclusionWindowSample {
+    pub hwnd: isize,
+    pub pid: u32,
+    pub class_name: String,
+    pub exe_path: String,
+    pub rect: RECT,
+    pub is_maximized: bool,
+    pub is_foreground: bool,
+    pub is_transparent: bool,
+    pub is_cloaked: bool,
+    pub is_shell: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PowerPauseSample {
+    pub ac_line_status: u8,
+    pub battery_flag: u8,
+    pub system_status_flag: u8,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OcclusionProbeSnapshot {
+    pub monitors: Vec<MonitorOcclusionTarget>,
+    pub windows_z_order: Vec<OcclusionWindowSample>,
+    pub quns_fullscreen: bool,
+    pub session_locked: bool,
+    pub power: Option<PowerPauseSample>,
+}
+
+/// Output of the per-monitor occlusion & auto-pause engine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivityDecision {
+    /// Pause all desktop surfaces (`0%` background render ticks).
+    pub pause_all: bool,
+    /// `true` ONLY when every desktop monitor is 100% occluded (or the session is locked),
+    /// making `glass_gfx::trim_gpu_memory()` invisible to the user.
+    /// Always `false` for partial multi-monitor occlusion, battery-only pause, or manual pause.
+    pub can_release_vram: bool,
+    /// Device names (e.g. `\\.\DISPLAY1`) of currently occluded monitors.
+    pub paused_monitors: HashSet<String>,
+    /// `HMONITOR` handles corresponding to `paused_monitors` for O(1) lookup by widget hosts.
+    pub paused_hmonitors: HashSet<isize>,
+    /// Whether the primary monitor currently has a fullscreen/game app.
+    pub primary_fullscreen: bool,
+    pub reason: String,
+}
+
+impl ActivityDecision {
+    pub fn active() -> Self {
+        Self {
+            pause_all: false,
+            can_release_vram: false,
+            paused_monitors: HashSet::new(),
+            paused_hmonitors: HashSet::new(),
+            primary_fullscreen: false,
+            reason: "Desktop visible".to_string(),
+        }
+    }
+}
+
+/// Pure power-rule helper interpreting Win32 `SYSTEM_POWER_STATUS`:
+/// - `ac_line_status`: `0` = Battery, `1` = AC, `255` = Unknown.
+/// - `battery_flag`: bit `0x80` (`128`) = No system battery (desktop PC).
+/// - `system_status_flag`: `1` = Windows Energy/Battery Saver active.
+pub fn evaluate_power_pause(
+    pause_on_battery: bool,
+    ac_line_status: u8,
+    battery_flag: u8,
+    system_status_flag: u8,
+) -> Option<&'static str> {
+    if !pause_on_battery {
+        return None;
+    }
+    if system_status_flag == 1 {
+        return Some("Windows Power Saver active");
+    }
+    let has_battery = (battery_flag & 0x80) == 0;
+    if ac_line_status == 0 && has_battery {
+        return Some("Running on Battery power");
+    }
+    None
+}
+
+fn rect_covers_target(win: RECT, target: RECT, tolerance_px: i32) -> bool {
+    let w = target.right - target.left;
+    let h = target.bottom - target.top;
+    if w <= 0 || h <= 0 {
+        return false;
+    }
+    win.left <= target.left + tolerance_px
+        && win.top <= target.top + tolerance_px
+        && win.right >= target.right - tolerance_px
+        && win.bottom >= target.bottom - tolerance_px
+}
+
+fn rect_center_inside(win: RECT, monitor: RECT) -> bool {
+    let cx = win.left.saturating_add(win.right) / 2;
+    let cy = win.top.saturating_add(win.bottom) / 2;
+    cx >= monitor.left && cx < monitor.right && cy >= monitor.top && cy < monitor.bottom
+}
+
+/// Pure, deterministic per-monitor occlusion evaluator over a probed snapshot.
+pub fn evaluate_occlusion_snapshot(
+    snapshot: &OcclusionProbeSnapshot,
+    mode: OcclusionMode,
+    pause_on_battery: bool,
+) -> ActivityDecision {
+    if snapshot.session_locked {
+        return ActivityDecision {
+            pause_all: true,
+            can_release_vram: true,
+            paused_monitors: snapshot.monitors.iter().map(|m| m.id.clone()).collect(),
+            paused_hmonitors: snapshot.monitors.iter().map(|m| m.hmonitor).collect(),
+            primary_fullscreen: true,
+            reason: "Session locked".to_string(),
+        };
+    }
+
+    let mut paused_monitors = HashSet::new();
+    let mut paused_hmonitors = HashSet::new();
+    let mut primary_fullscreen = false;
+    let mut reason = String::new();
+
+    for mon in &snapshot.monitors {
+        let mut covered_reason: Option<&'static str> = None;
+
+        for win in &snapshot.windows_z_order {
+            if win.is_cloaked || win.is_transparent || win.is_shell {
+                continue;
+            }
+            if is_shell_system_class(&win.class_name) {
+                continue;
+            }
+
+            let covers_full = rect_covers_target(win.rect, mon.rect, 1);
+            let is_game = win.is_foreground
+                && rect_center_inside(win.rect, mon.rect)
+                && (is_game_window_class(&win.class_name)
+                    || is_known_game_exe_path(&win.exe_path));
+
+            if covers_full {
+                covered_reason = Some(if is_game {
+                    "Fullscreen game"
+                } else {
+                    "Fullscreen window"
+                });
+                if mon.is_primary {
+                    primary_fullscreen = true;
+                }
+                break;
+            }
+
+            if win.is_foreground && snapshot.quns_fullscreen && rect_center_inside(win.rect, mon.rect)
+            {
+                covered_reason = Some("Exclusive D3D / Presentation fullscreen");
+                if mon.is_primary {
+                    primary_fullscreen = true;
+                }
+                break;
+            }
+
+            if is_game && rect_covers_target(win.rect, mon.work_rect, 2) {
+                covered_reason = Some("Borderless game window");
+                if mon.is_primary {
+                    primary_fullscreen = true;
+                }
+                break;
+            }
+
+            if mode == OcclusionMode::FullscreenOrMaximized
+                && (win.is_maximized && rect_center_inside(win.rect, mon.rect)
+                    || rect_covers_target(win.rect, mon.work_rect, 1))
+            {
+                covered_reason = Some("Maximized window covering desktop");
+                break;
+            }
+        }
+
+        // Single-monitor exclusive D3D fallback when QUNS reports D3D fullscreen even if the
+        // game window did not expose a normal top-level rect.
+        if covered_reason.is_none() && snapshot.quns_fullscreen && snapshot.monitors.len() == 1 {
+            covered_reason = Some("Exclusive D3D fullscreen");
+            if mon.is_primary {
+                primary_fullscreen = true;
+            }
+        }
+
+        if let Some(r) = covered_reason {
+            paused_monitors.insert(mon.id.clone());
+            paused_hmonitors.insert(mon.hmonitor);
+            if reason.is_empty() {
+                reason = r.to_string();
+            }
+        }
+    }
+
+    let all_monitors_occluded =
+        !snapshot.monitors.is_empty() && paused_monitors.len() >= snapshot.monitors.len();
+
+    let power_reason = snapshot.power.and_then(|p| {
+        evaluate_power_pause(
+            pause_on_battery,
+            p.ac_line_status,
+            p.battery_flag,
+            p.system_status_flag,
+        )
+    });
+
+    if all_monitors_occluded {
+        ActivityDecision {
+            pause_all: true,
+            can_release_vram: true,
+            paused_monitors,
+            paused_hmonitors,
+            primary_fullscreen,
+            reason: if reason.is_empty() {
+                "All monitors occluded".to_string()
+            } else {
+                reason
+            },
+        }
+    } else if let Some(pr) = power_reason {
+        ActivityDecision {
+            pause_all: true,
+            // Desktop remains visible on battery pause -> never evict VRAM!
+            can_release_vram: false,
+            paused_monitors,
+            paused_hmonitors,
+            primary_fullscreen,
+            reason: pr.to_string(),
+        }
+    } else if !paused_monitors.is_empty() {
+        ActivityDecision {
+            pause_all: false,
+            can_release_vram: false,
+            paused_monitors,
+            paused_hmonitors,
+            primary_fullscreen,
+            reason,
+        }
+    } else {
+        ActivityDecision::active()
+    }
+}
+
+/// Pure, time-injected confirmation debouncer for Auto-Pause:
+/// - Engaging `pause_all` or adding any monitor to `paused_monitors` requires continuous
+///   occlusion for at least `debounce` (`500 ms`), eliminating Alt+Tab and popup flashes.
+/// - Releasing / resuming when a monitor becomes visible again is instantaneous (`0 ms`).
+#[derive(Debug, Clone)]
+pub struct AutoPauseDebouncer {
+    debounce: Duration,
+    pending_all_since: Option<Instant>,
+    pending_monitors_since: HashMap<String, Instant>,
+    confirmed_all: bool,
+    confirmed_monitors: HashSet<String>,
+}
+
+impl AutoPauseDebouncer {
+    pub fn new(debounce: Duration) -> Self {
+        Self {
+            debounce,
+            pending_all_since: None,
+            pending_monitors_since: HashMap::new(),
+            confirmed_all: false,
+            confirmed_monitors: HashSet::new(),
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.pending_all_since = None;
+        self.pending_monitors_since.clear();
+        self.confirmed_all = false;
+        self.confirmed_monitors.clear();
+    }
+
+    /// Returns `true` when at least one occlusion state is currently waiting for its
+    /// `500 ms` confirmation deadline (used to arm a single one-shot timer with zero idle polling).
+    pub fn has_pending(&self) -> bool {
+        let all_pending = self.pending_all_since.is_some() && !self.confirmed_all;
+        let mon_pending = self
+            .pending_monitors_since
+            .keys()
+            .any(|m| !self.confirmed_monitors.contains(m));
+        all_pending || mon_pending
+    }
+
+    pub fn filter(&mut self, raw: ActivityDecision, now: Instant) -> ActivityDecision {
+        // 1. Debounce each monitor independently (`0 ms` instant removal when uncovered).
+        self.pending_monitors_since
+            .retain(|mon, _| raw.paused_monitors.contains(mon));
+        let mut confirmed_monitors = HashSet::new();
+        for mon in &raw.paused_monitors {
+            let started = *self
+                .pending_monitors_since
+                .entry(mon.clone())
+                .or_insert(now);
+            if now.saturating_duration_since(started) >= self.debounce {
+                confirmed_monitors.insert(mon.clone());
+            }
+        }
+        self.confirmed_monitors = confirmed_monitors.clone();
+
+        // 2. Debounce global `pause_all` (`0 ms` instant release when `raw.pause_all == false`).
+        let confirmed_all = if raw.pause_all {
+            let started = *self.pending_all_since.get_or_insert(now);
+            now.saturating_duration_since(started) >= self.debounce
+        } else {
+            self.pending_all_since = None;
+            false
+        };
+        self.confirmed_all = confirmed_all;
+
+        if !confirmed_all && confirmed_monitors.is_empty() {
+            return ActivityDecision::active();
+        }
+
+        let confirmed_hmonitors = if confirmed_monitors.len() == raw.paused_monitors.len() {
+            raw.paused_hmonitors
+        } else {
+            // Preserve HMONITOR set only when every raw paused monitor confirmed; partial
+            // mismatches are mapped via `paused_monitors` device names by callers.
+            HashSet::new()
+        };
+
+        ActivityDecision {
+            pause_all: confirmed_all,
+            can_release_vram: confirmed_all && raw.can_release_vram,
+            paused_monitors: confirmed_monitors,
+            paused_hmonitors: confirmed_hmonitors,
+            primary_fullscreen: confirmed_all && raw.primary_fullscreen
+                || (raw.primary_fullscreen && !self.confirmed_monitors.is_empty()),
+            reason: raw.reason,
+        }
+    }
+}
+
+/// Coordinates user manual Pause/Resume with Smart Auto-Pause so manual Resume never fights
+/// an active auto-pause rule, and manual pause NEVER releases VRAM (`can_release_vram = false`).
+#[derive(Debug, Default, Clone)]
+pub struct PauseStateMachine {
+    manual_paused: bool,
+    suppressed_auto_reason: Option<String>,
+}
+
+impl PauseStateMachine {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn clear_manual_pause(&mut self) {
+        self.manual_paused = false;
+    }
+
+    pub fn toggle(&mut self, auto_pause_all: bool, auto_reason: &str) -> bool {
+        let (currently_paused, _, _) = self.evaluate(auto_pause_all, false, auto_reason);
+        if currently_paused {
+            self.manual_paused = false;
+            if auto_pause_all && !auto_reason.is_empty() {
+                self.suppressed_auto_reason = Some(auto_reason.to_string());
+            }
+            false
+        } else {
+            self.manual_paused = true;
+            self.suppressed_auto_reason = None;
+            true
+        }
+    }
+
+    pub fn set_manual(&mut self, paused: bool, auto_pause_all: bool, auto_reason: &str) {
+        self.manual_paused = paused;
+        if paused {
+            self.suppressed_auto_reason = None;
+        } else if auto_pause_all && !auto_reason.is_empty() {
+            self.suppressed_auto_reason = Some(auto_reason.to_string());
+        } else {
+            self.suppressed_auto_reason = None;
+        }
+    }
+
+    pub fn is_auto_suppressed(&self) -> bool {
+        self.suppressed_auto_reason.is_some()
+    }
+
+    /// Returns `(should_pause_all, can_release_vram, effective_reason)`.
+    pub fn evaluate(
+        &mut self,
+        auto_pause_all: bool,
+        auto_can_release_vram: bool,
+        auto_reason: &str,
+    ) -> (bool, bool, String) {
+        if !auto_pause_all || self.suppressed_auto_reason.as_deref() != Some(auto_reason) {
+            self.suppressed_auto_reason = None;
+        }
+        if self.manual_paused {
+            return (true, false, "Manually paused".to_string());
+        }
+        if auto_pause_all {
+            if self.suppressed_auto_reason.as_deref() == Some(auto_reason) {
+                return (false, false, String::new());
+            }
+            return (true, auto_can_release_vram, auto_reason.to_string());
+        }
+        (false, false, String::new())
+    }
+}
+
+/// Mockable system probe boundary (`M-MOCKABLE-SYSCALLS`) for per-monitor occlusion checks.
+pub trait OcclusionSystemProbe {
+    fn sample_snapshot(&self, self_pid: u32) -> OcclusionProbeSnapshot;
+}
+
+/// Production Win32 probe querying `EnumDisplayMonitors`, Z-order top-level windows,
+/// `SHQueryUserNotificationState`, and `GetSystemPowerStatus`.
+pub struct WindowsOcclusionProbe;
+
+unsafe extern "system" fn enum_occlusion_monitors_cb(
+    hmon: HMONITOR,
+    _hdc: HDC,
+    _rect: *mut RECT,
+    lparam: LPARAM,
+) -> BOOL {
+    catch_unwind(AssertUnwindSafe(|| {
+        if lparam.0 == 0 {
+            return BOOL(0);
+        }
+        // SAFETY: `lparam` points to stack-owned `Vec<MonitorOcclusionTarget>` for the synchronous
+        // duration of `EnumDisplayMonitors`.
+        let list = unsafe { &mut *(lparam.0 as *mut Vec<MonitorOcclusionTarget>) };
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        // SAFETY: `info` is a valid `MONITORINFOEXW` whose `monitorInfo.cbSize` is initialized.
+        let ok = unsafe {
+            GetMonitorInfoW(hmon, &mut info.monitorInfo as *mut MONITORINFO).as_bool()
+        };
+        if ok {
+            let len = info
+                .szDevice
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(info.szDevice.len());
+            let id = String::from_utf16_lossy(&info.szDevice[..len]);
+            list.push(MonitorOcclusionTarget {
+                id,
+                hmonitor: hmon.0 as isize,
+                rect: info.monitorInfo.rcMonitor,
+                work_rect: info.monitorInfo.rcWork,
+                is_primary: (info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY) != 0,
+            });
+        }
+        BOOL(1)
+    }))
+    .unwrap_or(BOOL(0))
+}
+
+/// Returns the Win32 display device name (e.g. `\\.\DISPLAY1`) for an `HMONITOR`, if valid.
+pub fn monitor_device_name_for_hmonitor(hmonitor_raw: isize) -> Option<String> {
+    if hmonitor_raw == 0 {
+        return None;
+    }
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    // SAFETY: `info` is a valid stack `MONITORINFOEXW` with initialized `cbSize`.
+    let ok = unsafe {
+        GetMonitorInfoW(
+            HMONITOR(hmonitor_raw as *mut _),
+            &mut info.monitorInfo as *mut MONITORINFO,
+        )
+        .as_bool()
+    };
+    if !ok {
+        return None;
+    }
+    let len = info
+        .szDevice
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(info.szDevice.len());
+    Some(String::from_utf16_lossy(&info.szDevice[..len]))
+}
+
+impl OcclusionSystemProbe for WindowsOcclusionProbe {
+    fn sample_snapshot(&self, self_pid: u32) -> OcclusionProbeSnapshot {
+        let mut monitors: Vec<MonitorOcclusionTarget> = Vec::with_capacity(4);
+        // SAFETY: Synchronous `EnumDisplayMonitors` with `catch_unwind`-wrapped callback writing
+        // into stack-owned `monitors`.
+        unsafe {
+            let _ = EnumDisplayMonitors(
+                HDC::default(),
+                None,
+                Some(enum_occlusion_monitors_cb),
+                LPARAM(&mut monitors as *mut Vec<MonitorOcclusionTarget> as isize),
+            );
+        }
+
+        // SAFETY: Querying Win32 foreground window and shell notification state.
+        let fg_hwnd = unsafe { GetForegroundWindow() };
+        let (quns_fullscreen, session_locked) = unsafe {
+            match SHQueryUserNotificationState() {
+                Ok(state) => (is_quns_fullscreen_state(state), state == QUNS_NOT_PRESENT),
+                Err(_) => (false, false),
+            }
+        };
+
+        let power = {
+            let mut st = SYSTEM_POWER_STATUS::default();
+            // SAFETY: `st` is a valid stack `SYSTEM_POWER_STATUS`.
+            if unsafe { GetSystemPowerStatus(&mut st) }.is_ok() {
+                Some(PowerPauseSample {
+                    ac_line_status: st.ACLineStatus,
+                    battery_flag: st.BatteryFlag,
+                    system_status_flag: st.SystemStatusFlag,
+                })
+            } else {
+                None
+            }
+        };
+
+        let mut windows_z_order = Vec::with_capacity(16);
+        // SAFETY: Walks the top-level Z-order list bounded to 512 windows, stopping at `Progman`/`WorkerW`.
+        unsafe {
+            let mut cur = GetTopWindow(HWND::default()).unwrap_or_default();
+            let mut steps = 0usize;
+            while !cur.0.is_null() && steps < 512 {
+                steps += 1;
+                let next = GetWindow(cur, GW_HWNDNEXT).unwrap_or_default();
+                if !IsWindowVisible(cur).as_bool() || IsIconic(cur).as_bool() {
+                    cur = next;
+                    continue;
+                }
+                let mut pid: u32 = 0;
+                GetWindowThreadProcessId(cur, Some(&mut pid));
+                if pid == 0 || pid == self_pid {
+                    cur = next;
+                    continue;
+                }
+
+                let class_name = get_class_name(cur);
+                if matches!(class_name.as_str(), "Progman" | "WorkerW") {
+                    // Reached desktop background layer; nothing below this can cover the desktop.
+                    break;
+                }
+                let is_shell = is_shell_system_class(&class_name);
+                if is_shell {
+                    cur = next;
+                    continue;
+                }
+
+                let ex_style = GetWindowLongPtrW(cur, GWL_EXSTYLE) as u32;
+                let mut is_transparent = (ex_style & WS_EX_TRANSPARENT.0) != 0;
+                if !is_transparent && (ex_style & WS_EX_LAYERED.0) != 0 {
+                    let mut alpha = 255u8;
+                    let mut flags = LAYERED_WINDOW_ATTRIBUTES_FLAGS(0);
+                    if GetLayeredWindowAttributes(cur, None, Some(&mut alpha), Some(&mut flags))
+                        .is_ok()
+                        && (flags.0 & LWA_ALPHA.0) != 0
+                        && alpha < 245
+                    {
+                        is_transparent = true;
+                    }
+                }
+                let is_cloaked = is_window_cloaked(cur);
+                if is_transparent || is_cloaked {
+                    cur = next;
+                    continue;
+                }
+
+                let mut rect = RECT::default();
+                let got_rect = DwmGetWindowAttribute(
+                    cur,
+                    DWMWA_EXTENDED_FRAME_BOUNDS,
+                    &mut rect as *mut _ as *mut _,
+                    std::mem::size_of::<RECT>() as u32,
+                )
+                .is_ok()
+                    || GetWindowRect(cur, &mut rect).is_ok();
+                if !got_rect {
+                    cur = next;
+                    continue;
+                }
+
+                let is_foreground = cur == fg_hwnd;
+                let is_maximized = IsZoomed(cur).as_bool();
+                let covers_any = monitors.iter().any(|m| {
+                    rect_covers_target(rect, m.rect, 1) || rect_covers_target(rect, m.work_rect, 2)
+                });
+                // Avoid calling OpenProcess/UWP-child-probe for small non-covering background windows.
+                let exe_path = if is_foreground || covers_any {
+                    let p = get_process_exe_path(cur).unwrap_or_default();
+                    // Warm bounded per-PID game cache without re-polling disk on future frames.
+                    let _ = is_game_process_cached(pid, &p, &class_name);
+                    p
+                } else {
+                    String::new()
+                };
+
+                windows_z_order.push(OcclusionWindowSample {
+                    hwnd: cur.0 as isize,
+                    pid,
+                    class_name,
+                    exe_path,
+                    rect,
+                    is_maximized,
+                    is_foreground,
+                    is_transparent,
+                    is_cloaked,
+                    is_shell,
+                });
+                cur = next;
+            }
+        }
+
+        OcclusionProbeSnapshot {
+            monitors,
+            windows_z_order,
+            quns_fullscreen,
+            session_locked,
+            power,
+        }
+    }
+}
+
+/// Stateful Per-Monitor Occlusion Engine combining a mockable [`OcclusionSystemProbe`],
+/// [`AutoPauseDebouncer`] (`500 ms` engage / `0 ms` instant resume), [`PauseStateMachine`],
+/// and edge-triggered `can_release_vram` notifications.
+pub struct PerMonitorOcclusionEngine<P: OcclusionSystemProbe = WindowsOcclusionProbe> {
+    probe: P,
+    self_pid: u32,
+    debouncer: AutoPauseDebouncer,
+    state_machine: PauseStateMachine,
+    last_decision: ActivityDecision,
+    last_vram_releasable: bool,
+    pending_vram_trim: bool,
+}
+
+impl PerMonitorOcclusionEngine<WindowsOcclusionProbe> {
+    pub fn new_windows() -> Self {
+        Self::with_probe(WindowsOcclusionProbe, AUTO_PAUSE_DEBOUNCE)
+    }
+}
+
+impl<P: OcclusionSystemProbe> PerMonitorOcclusionEngine<P> {
+    pub fn with_probe(probe: P, debounce: Duration) -> Self {
+        Self {
+            probe,
+            self_pid: std::process::id(),
+            debouncer: AutoPauseDebouncer::new(debounce),
+            state_machine: PauseStateMachine::new(),
+            last_decision: ActivityDecision::active(),
+            last_vram_releasable: false,
+            pending_vram_trim: false,
+        }
+    }
+
+    pub fn evaluate_now(
+        &mut self,
+        mode: OcclusionMode,
+        pause_on_battery: bool,
+    ) -> &ActivityDecision {
+        self.evaluate_at(mode, pause_on_battery, Instant::now())
+    }
+
+    pub fn evaluate_at(
+        &mut self,
+        mode: OcclusionMode,
+        pause_on_battery: bool,
+        now: Instant,
+    ) -> &ActivityDecision {
+        let snapshot = self.probe.sample_snapshot(self.self_pid);
+        let raw = evaluate_occlusion_snapshot(&snapshot, mode, pause_on_battery);
+        let mut debounced = self.debouncer.filter(raw, now);
+
+        // Rebuild exact HMONITOR set from confirmed monitor device names so partial multi-monitor
+        // confirmations stay 100% accurate.
+        if !debounced.paused_monitors.is_empty() && debounced.paused_hmonitors.is_empty() {
+            for mon in &snapshot.monitors {
+                if debounced.paused_monitors.contains(&mon.id) {
+                    debounced.paused_hmonitors.insert(mon.hmonitor);
+                }
+            }
+        }
+
+        let (eff_pause_all, eff_release_vram, eff_reason) = self.state_machine.evaluate(
+            debounced.pause_all,
+            debounced.can_release_vram,
+            &debounced.reason,
+        );
+        debounced.pause_all = eff_pause_all;
+        debounced.can_release_vram = eff_release_vram;
+        if !eff_reason.is_empty() {
+            debounced.reason = eff_reason;
+        } else if !debounced.pause_all && debounced.paused_monitors.is_empty() {
+            debounced.reason = "Desktop visible".to_string();
+        }
+
+        if debounced.can_release_vram && !self.last_vram_releasable {
+            self.pending_vram_trim = true;
+        } else if !debounced.can_release_vram {
+            self.pending_vram_trim = false;
+        }
+        self.last_vram_releasable = debounced.can_release_vram;
+        self.last_decision = debounced;
+        &self.last_decision
+    }
+
+    /// Returns `true` when an occlusion state is awaiting its `500 ms` confirmation deadline.
+    pub fn has_pending_confirmation(&self) -> bool {
+        self.debouncer.has_pending()
+    }
+
+    /// Edge-triggered signal returning `true` once when `can_release_vram` transitions `false -> true`
+    /// (every monitor confirmed occluded), telling callers to invoke `glass_gfx::trim_gpu_memory()`.
+    pub fn take_should_trim_vram(&mut self) -> bool {
+        let should = self.pending_vram_trim;
+        self.pending_vram_trim = false;
+        should
+    }
+
+    pub fn invalidate(&mut self) {
+        self.debouncer.reset();
+        self.last_vram_releasable = false;
+        self.pending_vram_trim = false;
+    }
+
+    pub fn last_decision(&self) -> &ActivityDecision {
+        &self.last_decision
+    }
+
+    pub fn state_machine_mut(&mut self) -> &mut PauseStateMachine {
+        &mut self.state_machine
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Win11 24H2/25H2 Raised Desktop Host Discovery & 1x1 Layered Fix
+// ---------------------------------------------------------------------------
+
+const WM_SPAWN_WORKERW: u32 = 0x052C;
+
+/// Three-mode Windows desktop shell attachment topology.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DesktopAttachMode {
+    /// Windows 11 24H2/25H2+ Raised Desktop: `SHELLDLL_DefView` remains a direct child of
+    /// `Progman`, with a child `WorkerW` created behind `SHELLDLL_DefView` inside `Progman`.
+    Win11RaisedDesktop24H2,
+    /// Classic Windows 10 / Windows 11 (<= 23H2): `SHELLDLL_DefView` lives in a top-level
+    /// `WorkerW`, with a sibling `WorkerW` immediately after it in Z-order.
+    ClassicWorkerW,
+    /// Direct `Progman` fallback when no `WorkerW` layer could be discovered.
+    ProgmanFallback,
+}
+
+impl DesktopAttachMode {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Win11RaisedDesktop24H2 => "Windows 11 24H2+ Raised Desktop (Progman -> WorkerW)",
+            Self::ClassicWorkerW => "Classic Win10/Win11 WorkerW",
+            Self::ProgmanFallback => "Progman Direct Fallback",
+        }
+    }
+}
+
+/// Discovered Windows desktop host hierarchy for attaching desktop widgets/layers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DesktopHostInfo {
+    /// Target child-attachment container (`WorkerW` child/sibling, or `Progman` fallback).
+    pub parent_hwnd: isize,
+    /// Top-level `Progman` window handle.
+    pub progman_hwnd: isize,
+    /// `SHELLDLL_DefView` desktop icon host, when present.
+    pub defview_hwnd: Option<isize>,
+    /// Top-level desktop window that owns `SHELLDLL_DefView` (`Progman` on Win11 24H2+,
+    /// or the top-level `WorkerW` containing `SHELLDLL_DefView` on Classic Win10/11).
+    pub owner_hwnd: isize,
+    pub mode: DesktopAttachMode,
+    /// Whether `parent_hwnd` or `progman_hwnd` carries `WS_EX_LAYERED` (triggers the Win11 24H2 `1x1` fix).
+    pub parent_is_layered: bool,
+}
+
+/// Pure 3-mode desktop host classifier (unit-testable without a live Explorer session).
+pub fn classify_desktop_host(
+    progman_hwnd: isize,
+    progman_layered: bool,
+    defview_in_progman: Option<isize>,
+    workerw_child_in_progman: Option<(isize, bool)>,
+    classic_worker_host: Option<isize>,
+    classic_defview: Option<isize>,
+    classic_worker_sibling: Option<(isize, bool)>,
+) -> Option<DesktopHostInfo> {
+    if progman_hwnd == 0 {
+        return None;
+    }
+    if let Some(defview) = defview_in_progman.filter(|&h| h != 0) {
+        if let Some((workerw, worker_layered)) =
+            workerw_child_in_progman.filter(|&(h, _)| h != 0)
+        {
+            return Some(DesktopHostInfo {
+                parent_hwnd: workerw,
+                progman_hwnd,
+                defview_hwnd: Some(defview),
+                owner_hwnd: progman_hwnd,
+                mode: DesktopAttachMode::Win11RaisedDesktop24H2,
+                parent_is_layered: worker_layered || progman_layered,
+            });
+        }
+        return Some(DesktopHostInfo {
+            parent_hwnd: progman_hwnd,
+            progman_hwnd,
+            defview_hwnd: Some(defview),
+            owner_hwnd: progman_hwnd,
+            mode: DesktopAttachMode::Win11RaisedDesktop24H2,
+            parent_is_layered: progman_layered,
+        });
+    }
+
+    if let Some((sibling_workerw, worker_layered)) =
+        classic_worker_sibling.filter(|&(h, _)| h != 0)
+    {
+        let owner_hwnd = classic_worker_host.filter(|&h| h != 0).unwrap_or(progman_hwnd);
+        return Some(DesktopHostInfo {
+            parent_hwnd: sibling_workerw,
+            progman_hwnd,
+            defview_hwnd: classic_defview.filter(|&h| h != 0),
+            owner_hwnd,
+            mode: DesktopAttachMode::ClassicWorkerW,
+            parent_is_layered: worker_layered,
+        });
+    }
+
+    Some(DesktopHostInfo {
+        parent_hwnd: progman_hwnd,
+        progman_hwnd,
+        defview_hwnd: classic_defview.filter(|&h| h != 0),
+        owner_hwnd: progman_hwnd,
+        mode: DesktopAttachMode::ProgmanFallback,
+        parent_is_layered: progman_layered,
+    })
+}
+
+struct ClassicWorkerSearchCtx {
+    host_workerw: Option<HWND>,
+    sibling_workerw: Option<HWND>,
+    defview: Option<HWND>,
+}
+
+unsafe extern "system" fn find_classic_workerw_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    catch_unwind(AssertUnwindSafe(|| {
+        if lparam.0 == 0 {
+            return BOOL(0);
+        }
+        // SAFETY: `lparam` points to stack-owned `ClassicWorkerSearchCtx` during `EnumWindows`.
+        let ctx = unsafe { &mut *(lparam.0 as *mut ClassicWorkerSearchCtx) };
+        // SAFETY: Querying child `SHELLDLL_DefView` and next sibling `WorkerW` via Win32 `FindWindowExW`.
+        unsafe {
+            if let Ok(defview) =
+                FindWindowExW(hwnd, HWND::default(), w!("SHELLDLL_DefView"), PCWSTR::null())
+            {
+                if !defview.0.is_null() {
+                    ctx.host_workerw = Some(hwnd);
+                    ctx.defview = Some(defview);
+                    if let Ok(sibling) =
+                        FindWindowExW(HWND::default(), hwnd, w!("WorkerW"), PCWSTR::null())
+                    {
+                        if !sibling.0.is_null() {
+                            ctx.sibling_workerw = Some(sibling);
+                        }
+                    }
+                    return BOOL(0);
+                }
+            }
+        }
+        BOOL(1)
+    }))
+    .unwrap_or(BOOL(0))
+}
+
+/// Discovers the current Windows desktop shell host (`Win11RaisedDesktop24H2`, `ClassicWorkerW`,
+/// or `ProgmanFallback`) safely, wrapping all `EnumWindows` callbacks in `catch_unwind`.
+pub fn discover_desktop_host() -> Option<DesktopHostInfo> {
+    // SAFETY: Standard Win32 shell window discovery (`FindWindowW`, `SendMessageTimeoutW`,
+    // `FindWindowExW`, `GetWindowLongPtrW`, `EnumWindows`) with `catch_unwind` callback guard.
+    unsafe {
+        let progman = FindWindowW(w!("Progman"), PCWSTR::null()).ok()?;
+        if progman.0.is_null() {
+            return None;
+        }
+
+        // Ask Explorer to ensure the desktop WorkerW layer exists (0xD, 1 for Win11 24H2+).
+        let mut msg_result: usize = 0;
+        let _ = SendMessageTimeoutW(
+            progman,
+            WM_SPAWN_WORKERW,
+            WPARAM(0x0000_000D),
+            LPARAM(0x0000_0001),
+            SMTO_NORMAL,
+            1000,
+            Some(&mut msg_result),
+        );
+
+        let progman_ex = GetWindowLongPtrW(progman, GWL_EXSTYLE) as u32;
+        let progman_layered = (progman_ex & WS_EX_LAYERED.0) != 0;
+
+        let defview_in_progman =
+            FindWindowExW(progman, HWND::default(), w!("SHELLDLL_DefView"), PCWSTR::null())
+                .ok()
+                .filter(|h| !h.0.is_null());
+
+        if let Some(defview) = defview_in_progman {
+            let mut workerw_child =
+                FindWindowExW(progman, HWND::default(), w!("WorkerW"), PCWSTR::null())
+                    .ok()
+                    .filter(|h| !h.0.is_null());
+            if workerw_child.is_none() {
+                let _ = SendMessageTimeoutW(
+                    progman,
+                    WM_SPAWN_WORKERW,
+                    WPARAM(0),
+                    LPARAM(0),
+                    SMTO_NORMAL,
+                    1000,
+                    Some(&mut msg_result),
+                );
+                workerw_child =
+                    FindWindowExW(progman, HWND::default(), w!("WorkerW"), PCWSTR::null())
+                        .ok()
+                        .filter(|h| !h.0.is_null());
+            }
+
+            let worker_pair = workerw_child.map(|w| {
+                let w_ex = GetWindowLongPtrW(w, GWL_EXSTYLE) as u32;
+                let w_layered = (w_ex & WS_EX_LAYERED.0) != 0;
+                // Keep child WorkerW strictly behind SHELLDLL_DefView so desktop icons stay intact.
+                let _ = SetWindowPos(
+                    w,
+                    defview,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+                let _ = ShowWindow(w, SW_SHOWNOACTIVATE);
+                (w.0 as isize, w_layered)
+            });
+
+            return classify_desktop_host(
+                progman.0 as isize,
+                progman_layered,
+                Some(defview.0 as isize),
+                worker_pair,
+                None,
+                None,
+                None,
+            );
+        }
+
+        // Classic Win10 / Win11 (<= 23H2) path.
+        let _ = SendMessageTimeoutW(
+            progman,
+            WM_SPAWN_WORKERW,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_NORMAL,
+            1000,
+            Some(&mut msg_result),
+        );
+
+        let mut search = ClassicWorkerSearchCtx {
+            host_workerw: None,
+            sibling_workerw: None,
+            defview: None,
+        };
+        let _ = EnumWindows(
+            Some(find_classic_workerw_cb),
+            LPARAM(&mut search as *mut ClassicWorkerSearchCtx as isize),
+        );
+
+        let sibling_pair = search.sibling_workerw.map(|w| {
+            let w_ex = GetWindowLongPtrW(w, GWL_EXSTYLE) as u32;
+            let _ = ShowWindow(w, SW_SHOWNOACTIVATE);
+            (w.0 as isize, (w_ex & WS_EX_LAYERED.0) != 0)
+        });
+
+        classify_desktop_host(
+            progman.0 as isize,
+            progman_layered,
+            None,
+            None,
+            search.host_workerw.map(|h| h.0 as isize),
+            search.defview.map(|h| h.0 as isize),
+            sibling_pair,
+        )
+    }
+}
+
+/// Pure guard helper for `WM_WINDOWPOSCHANGING` on desktop-attached windows:
+/// returns `true` when an external shell reshuffle is trying to apply `SWP_HIDEWINDOW`
+/// while GlassShell itself did not request an internal hide.
+pub const fn should_strip_external_hide(allow_internal_hide: bool, wp_flags: u32) -> bool {
+    !allow_internal_hide && (wp_flags & SWP_HIDEWINDOW.0) != 0
+}
+
+/// Attaches a `1×1` newly-created window as a child of `host.parent_hwnd` using the Win11 24H2+
+/// `1×1` layered-fix sequence:
+/// 1. Caller creates `hwnd` at `(screen_x, screen_y)` with size `1×1` on the target display.
+/// 2. Applies `WS_EX_LAYERED` (+ `SetLayeredWindowAttributes(..., 255, LWA_ALPHA)` when not using
+///    `WS_EX_NOREDIRECTIONBITMAP`) if the desktop host is layered / Win11 24H2+.
+/// 3. Converts style to `WS_CHILD | WS_CLIPSIBLINGS` and calls `SetParent(hwnd, parent)`.
+/// 4. Maps `(screen_x, screen_y)` into `parent`'s client coordinates and resizes to `(w_px, h_px)`
+///    with `SWP_FRAMECHANGED` (avoiding the 24H2 black-surface bug).
+pub fn attach_desktop_child_1x1(
+    hwnd: HWND,
+    host: &DesktopHostInfo,
+    screen_x: i32,
+    screen_y: i32,
+    w_px: i32,
+    h_px: i32,
+    behind_defview: bool,
+) -> bool {
+    if hwnd.0.is_null() || host.parent_hwnd == 0 {
+        return false;
+    }
+    let parent = HWND(host.parent_hwnd as *mut _);
+    // SAFETY: Validated non-null `hwnd` and `parent` handles; verifies `IsWindow` and `GetParent`
+    // and rolls back `WS_POPUP` style cleanly if `SetParent` fails.
+    unsafe {
+        if !IsWindow(hwnd).as_bool() || !IsWindow(parent).as_bool() {
+            return false;
+        }
+        let orig_style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        let orig_ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let needs_layered =
+            host.parent_is_layered || host.mode == DesktopAttachMode::Win11RaisedDesktop24H2;
+        if needs_layered && (orig_ex & WS_EX_LAYERED.0) == 0 {
+            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (orig_ex | WS_EX_LAYERED.0) as isize);
+            if (orig_ex & WS_EX_NOREDIRECTIONBITMAP.0) == 0 {
+                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+            }
+        }
+
+        let child_style = (WS_CHILD.0 | WS_CLIPSIBLINGS.0) as isize;
+        let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, child_style);
+        let _ = SetParent(hwnd, parent);
+        let actual_parent = GetParent(hwnd).unwrap_or_default();
+        if actual_parent != parent {
+            let _ = SetParent(hwnd, HWND::default());
+            let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, orig_style);
+            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, orig_ex as isize);
+            return false;
+        }
+
+        let mut pt = [POINT {
+            x: screen_x,
+            y: screen_y,
+        }];
+        let _ = MapWindowPoints(HWND::default(), parent, &mut pt);
+        let insert_after = if behind_defview {
+            host.defview_hwnd
+                .filter(|&h| h != 0 && host.parent_hwnd == host.progman_hwnd)
+                .map(|h| HWND(h as *mut _))
+                .unwrap_or(HWND_TOP)
+        } else {
+            HWND_TOP
+        };
+
+        SetWindowPos(
+            hwnd,
+            insert_after,
+            pt[0].x,
+            pt[0].y,
+            w_px.max(1),
+            h_px.max(1),
+            SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+        )
+        .is_ok()
+    }
+}
+
+/// Attaches an interactive top-level `WS_POPUP` DirectComposition widget window to the desktop
+/// host owner (`Progman` on Win11 24H2+ Raised Desktop, or the `WorkerW` hosting `SHELLDLL_DefView`
+/// on Classic Win10/11) via `GWLP_HWNDPARENT`, then resizes it from `1×1` to `(w_px, h_px)`.
+///
+/// This preserves `CreateDesktopWindowTarget` (`RoundedBlurBackdrop`), DirectComposition,
+/// per-monitor `WM_DPICHANGED`, and mouse input while keeping desktop widgets alive across Win+D.
+pub fn attach_desktop_popup_owner_1x1(
+    hwnd: HWND,
+    host: &DesktopHostInfo,
+    screen_x: i32,
+    screen_y: i32,
+    w_px: i32,
+    h_px: i32,
+) -> bool {
+    if hwnd.0.is_null() || host.owner_hwnd == 0 {
+        return false;
+    }
+    let owner = HWND(host.owner_hwnd as *mut _);
+    // SAFETY: Validated non-null `hwnd` and live `owner` window (`Progman` / `WorkerW`).
+    // Setting `GWLP_HWNDPARENT` on a `WS_POPUP` sets its Win32 owner without changing it to `WS_CHILD`.
+    unsafe {
+        if !IsWindow(hwnd).as_bool() || !IsWindow(owner).as_bool() {
+            return false;
+        }
+        let _ = SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, owner.0 as isize);
+        SetWindowPos(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::HWND_BOTTOM,
+            screen_x,
+            screen_y,
+            w_px.max(1),
+            h_px.max(1),
+            SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        )
+        .is_ok()
+    }
+}
+
+/// Clears the desktop owner (`GWLP_HWNDPARENT = 0`) so a widget (e.g. topmost `PinnedWindow`)
+/// can float above application windows freely.
+pub fn detach_desktop_popup_owner(hwnd: HWND) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    // SAFETY: Validated non-null live `hwnd`.
+    unsafe {
+        if IsWindow(hwnd).as_bool() {
+            let _ = SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1296,5 +2590,341 @@ mod tests {
             r"C:\Program Files\Google\Chrome\Application\chrome.exe"
         ));
         assert!(!is_protected_system_process("notepad.exe"));
+    }
+
+    #[test]
+    fn game_detector_matches_game_folders_and_classes_but_excludes_launchers() {
+        assert!(is_known_game_exe_path(
+            r"C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe"
+        ));
+        assert!(is_known_game_exe_path(
+            r"D:\Epic Games\Fortnite\FortniteGame\Binaries\Win64\FortniteClient-Win64-Shipping.exe"
+        ));
+        assert!(is_known_game_exe_path(
+            r"C:\Riot Games\VALORANT\live\ShooterGame\Binaries\Win64\VALORANT-Win64-Shipping.exe"
+        ));
+        assert!(is_game_window_class("UnrealWindow"));
+        assert!(is_game_window_class("UnityWndClass"));
+        assert!(is_game_window_class("SDL_app"));
+
+        // Store launchers and normal desktop apps must NOT trigger game detection.
+        assert!(!is_known_game_exe_path(
+            r"C:\Program Files (x86)\Steam\steam.exe"
+        ));
+        assert!(!is_known_game_exe_path(
+            r"C:\Program Files (x86)\Steam\bin\cef\steamwebhelper.exe"
+        ));
+        assert!(!is_known_game_exe_path(
+            r"C:\Program Files (x86)\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe"
+        ));
+        assert!(!is_known_game_exe_path(
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+        ));
+        assert!(!is_game_window_class("Chrome_WidgetWin_1"));
+    }
+
+    #[test]
+    fn auto_pause_debouncer_requires_500ms_to_engage_and_0ms_to_resume() {
+        let mut debouncer = AutoPauseDebouncer::new(AUTO_PAUSE_DEBOUNCE);
+        let t0 = Instant::now();
+
+        let make_occluded = |all: bool, mons: &[&str]| ActivityDecision {
+            pause_all: all,
+            can_release_vram: all,
+            paused_monitors: mons.iter().map(|s| (*s).to_string()).collect(),
+            paused_hmonitors: HashSet::new(),
+            primary_fullscreen: true,
+            reason: "Fullscreen game".to_string(),
+        };
+
+        // At t=0ms: pending only (Alt+Tab flicker suppressed).
+        let d0 = debouncer.filter(make_occluded(true, &[r"\\.\DISPLAY1"]), t0);
+        assert!(!d0.pause_all);
+        assert!(!d0.can_release_vram);
+        assert!(d0.paused_monitors.is_empty());
+        assert!(debouncer.has_pending());
+
+        // At t=499ms: still not confirmed.
+        let d1 = debouncer.filter(
+            make_occluded(true, &[r"\\.\DISPLAY1"]),
+            t0 + Duration::from_millis(499),
+        );
+        assert!(!d1.pause_all);
+        assert!(!d1.can_release_vram);
+        assert!(debouncer.has_pending());
+
+        // At t=500ms: confirmed!
+        let d2 = debouncer.filter(
+            make_occluded(true, &[r"\\.\DISPLAY1"]),
+            t0 + Duration::from_millis(500),
+        );
+        assert!(d2.pause_all);
+        assert!(d2.can_release_vram);
+        assert!(d2.paused_monitors.contains(r"\\.\DISPLAY1"));
+        assert!(!debouncer.has_pending());
+
+        // At t=501ms (0ms resume lag): desktop visible again -> immediate resume!
+        let d3 = debouncer.filter(ActivityDecision::active(), t0 + Duration::from_millis(501));
+        assert!(!d3.pause_all);
+        assert!(!d3.can_release_vram);
+        assert!(d3.paused_monitors.is_empty());
+        assert!(!debouncer.has_pending());
+    }
+
+    #[test]
+    fn pause_state_machine_never_releases_vram_on_manual_pause_and_suppresses_until_clear() {
+        let mut sm = PauseStateMachine::new();
+
+        // Active auto-pause with VRAM release allowed.
+        let (p, vram, reason) = sm.evaluate(true, true, "Fullscreen game");
+        assert!(p);
+        assert!(vram);
+        assert_eq!(reason, "Fullscreen game");
+
+        // User toggles Resume while auto-pause is active -> suppresses this auto reason.
+        assert!(!sm.toggle(true, "Fullscreen game"));
+        assert!(sm.is_auto_suppressed());
+        let (p2, vram2, _) = sm.evaluate(true, true, "Fullscreen game");
+        assert!(!p2);
+        assert!(!vram2);
+
+        // Auto-pause clears, then re-engages later -> suppression resets cleanly.
+        let _ = sm.evaluate(false, false, "");
+        assert!(!sm.is_auto_suppressed());
+        let (p3, vram3, _) = sm.evaluate(true, true, "Fullscreen game");
+        assert!(p3);
+        assert!(vram3);
+
+        // Manual pause when desktop is visible -> pauses, but NEVER releases VRAM.
+        assert!(sm.toggle(false, ""));
+        let (pm, vram_m, reason_m) = sm.evaluate(false, false, "");
+        assert!(pm);
+        assert!(!vram_m);
+        assert_eq!(reason_m, "Manually paused");
+    }
+
+    #[test]
+    fn evaluate_power_pause_distinguishes_desktop_no_battery_from_laptop_and_power_saver() {
+        // Desktop PC (battery_flag = 128 = No system battery) must NOT pause as "on battery".
+        assert_eq!(evaluate_power_pause(true, 0, 128, 0), None);
+        // Laptop on AC power.
+        assert_eq!(evaluate_power_pause(true, 1, 1, 0), None);
+        // Laptop on battery power.
+        assert_eq!(
+            evaluate_power_pause(true, 0, 1, 0),
+            Some("Running on Battery power")
+        );
+        // Windows Power Saver active (even on AC).
+        assert_eq!(
+            evaluate_power_pause(true, 1, 128, 1),
+            Some("Windows Power Saver active")
+        );
+        // Disabled policy.
+        assert_eq!(evaluate_power_pause(false, 0, 1, 1), None);
+    }
+
+    struct MockOcclusionProbe {
+        snapshot: std::cell::RefCell<OcclusionProbeSnapshot>,
+    }
+
+    impl OcclusionSystemProbe for MockOcclusionProbe {
+        fn sample_snapshot(&self, _self_pid: u32) -> OcclusionProbeSnapshot {
+            self.snapshot.borrow().clone()
+        }
+    }
+
+    #[test]
+    fn per_monitor_occlusion_engine_tracks_partial_vs_full_vram_release_via_mock_probe() {
+        let mon1 = MonitorOcclusionTarget {
+            id: r"\\.\DISPLAY1".to_string(),
+            hmonitor: 101,
+            rect: RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            },
+            work_rect: RECT {
+                left: 0,
+                top: 32,
+                right: 1920,
+                bottom: 1080,
+            },
+            is_primary: true,
+        };
+        let mon2 = MonitorOcclusionTarget {
+            id: r"\\.\DISPLAY2".to_string(),
+            hmonitor: 202,
+            rect: RECT {
+                left: 1920,
+                top: 0,
+                right: 3840,
+                bottom: 1080,
+            },
+            work_rect: RECT {
+                left: 1920,
+                top: 32,
+                right: 3840,
+                bottom: 1080,
+            },
+            is_primary: false,
+        };
+
+        let full_win_mon1 = OcclusionWindowSample {
+            hwnd: 5001,
+            pid: 7001,
+            class_name: "UnrealWindow".to_string(),
+            exe_path: r"C:\Steam\steamapps\common\Game\Game.exe".to_string(),
+            rect: mon1.rect,
+            is_maximized: false,
+            is_foreground: true,
+            is_transparent: false,
+            is_cloaked: false,
+            is_shell: false,
+        };
+        let full_win_mon2 = OcclusionWindowSample {
+            hwnd: 5002,
+            pid: 7002,
+            class_name: "Chrome_WidgetWin_1".to_string(),
+            exe_path: r"C:\Program Files\Google\Chrome\Application\chrome.exe".to_string(),
+            rect: mon2.rect,
+            is_maximized: false,
+            is_foreground: false,
+            is_transparent: false,
+            is_cloaked: false,
+            is_shell: false,
+        };
+        let cloaked_overlay_mon2 = OcclusionWindowSample {
+            hwnd: 5003,
+            pid: 7003,
+            class_name: "Overlay".to_string(),
+            exe_path: String::new(),
+            rect: mon2.rect,
+            is_maximized: false,
+            is_foreground: false,
+            is_transparent: false,
+            is_cloaked: true,
+            is_shell: false,
+        };
+
+        // Start with only DISPLAY1 occluded (DISPLAY2 has only a cloaked window).
+        let probe = MockOcclusionProbe {
+            snapshot: std::cell::RefCell::new(OcclusionProbeSnapshot {
+                monitors: vec![mon1.clone(), mon2.clone()],
+                windows_z_order: vec![full_win_mon1.clone(), cloaked_overlay_mon2],
+                quns_fullscreen: false,
+                session_locked: false,
+                power: None,
+            }),
+        };
+        let mut engine = PerMonitorOcclusionEngine::with_probe(probe, AUTO_PAUSE_DEBOUNCE);
+        let t0 = Instant::now();
+
+        let d0 = engine.evaluate_at(OcclusionMode::FullscreenOnly, false, t0);
+        assert!(d0.paused_monitors.is_empty());
+        assert!(engine.has_pending_confirmation());
+        assert!(!engine.take_should_trim_vram());
+
+        // After 500ms: DISPLAY1 confirmed occluded, DISPLAY2 still visible -> NO VRAM release!
+        let d1 = engine.evaluate_at(
+            OcclusionMode::FullscreenOnly,
+            false,
+            t0 + Duration::from_millis(500),
+        );
+        assert!(!d1.pause_all);
+        assert!(!d1.can_release_vram);
+        assert!(d1.paused_monitors.contains(r"\\.\DISPLAY1"));
+        assert!(!d1.paused_monitors.contains(r"\\.\DISPLAY2"));
+        assert!(d1.paused_hmonitors.contains(&101));
+        assert!(!d1.paused_hmonitors.contains(&202));
+        assert!(!engine.take_should_trim_vram());
+
+        // Now cover DISPLAY2 as well.
+        engine.probe.snapshot.borrow_mut().windows_z_order = vec![full_win_mon1, full_win_mon2];
+        let t2 = t0 + Duration::from_millis(600);
+        let d2 = engine.evaluate_at(OcclusionMode::FullscreenOnly, false, t2);
+        assert!(!d2.can_release_vram); // DISPLAY2 + pause_all awaiting 500ms confirm
+
+        let d3 = engine.evaluate_at(
+            OcclusionMode::FullscreenOnly,
+            false,
+            t2 + Duration::from_millis(500),
+        );
+        assert!(d3.pause_all);
+        assert!(d3.can_release_vram);
+        assert_eq!(d3.paused_monitors.len(), 2);
+        assert!(engine.take_should_trim_vram());
+        // Edge-triggered: second call without transition returns false!
+        assert!(!engine.take_should_trim_vram());
+
+        // Instant 0ms resume when windows minimize/close.
+        engine.probe.snapshot.borrow_mut().windows_z_order.clear();
+        let d4 = engine.evaluate_at(
+            OcclusionMode::FullscreenOnly,
+            false,
+            t2 + Duration::from_millis(501),
+        );
+        assert!(!d4.pause_all);
+        assert!(!d4.can_release_vram);
+        assert!(d4.paused_monitors.is_empty());
+    }
+
+    #[test]
+    fn desktop_host_classifier_covers_all_three_modes_and_external_hide_guard() {
+        // 1. Win11 24H2+ Raised Desktop with child WorkerW inside Progman
+        let raised = classify_desktop_host(
+            100,
+            true,
+            Some(200),
+            Some((300, true)),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(raised.mode, DesktopAttachMode::Win11RaisedDesktop24H2);
+        assert_eq!(raised.parent_hwnd, 300);
+        assert_eq!(raised.owner_hwnd, 100);
+        assert_eq!(raised.defview_hwnd, Some(200));
+        assert!(raised.parent_is_layered);
+
+        // 1b. Win11 24H2+ Raised Desktop without child WorkerW yet (falls back to Progman behind DefView)
+        let raised_prog =
+            classify_desktop_host(100, true, Some(200), None, None, None, None).unwrap();
+        assert_eq!(raised_prog.mode, DesktopAttachMode::Win11RaisedDesktop24H2);
+        assert_eq!(raised_prog.parent_hwnd, 100);
+        assert_eq!(raised_prog.owner_hwnd, 100);
+
+        // 2. Classic Win10 / Win11 <= 23H2 WorkerW
+        let classic = classify_desktop_host(
+            100,
+            false,
+            None,
+            None,
+            Some(400),
+            Some(200),
+            Some((500, false)),
+        )
+        .unwrap();
+        assert_eq!(classic.mode, DesktopAttachMode::ClassicWorkerW);
+        assert_eq!(classic.parent_hwnd, 500);
+        assert_eq!(classic.owner_hwnd, 400);
+        assert_eq!(classic.defview_hwnd, Some(200));
+        assert!(!classic.parent_is_layered);
+
+        // 3. Progman Fallback
+        let fallback =
+            classify_desktop_host(100, false, None, None, None, None, None).unwrap();
+        assert_eq!(fallback.mode, DesktopAttachMode::ProgmanFallback);
+        assert_eq!(fallback.parent_hwnd, 100);
+        assert_eq!(fallback.owner_hwnd, 100);
+
+        // Invalid Progman -> None
+        assert!(classify_desktop_host(0, false, None, None, None, None, None).is_none());
+
+        // External SWP_HIDEWINDOW guard
+        assert!(should_strip_external_hide(false, SWP_HIDEWINDOW.0 | SWP_NOACTIVATE.0));
+        assert!(!should_strip_external_hide(true, SWP_HIDEWINDOW.0 | SWP_NOACTIVATE.0));
+        assert!(!should_strip_external_hide(false, SWP_SHOWWINDOW.0 | SWP_NOACTIVATE.0));
     }
 }

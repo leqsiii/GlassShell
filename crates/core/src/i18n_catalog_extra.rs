@@ -12063,4 +12063,28 @@ pub(crate) const EXTRA_CATALOG: &[ExtraEntry] = &[
             "ลบวิดเจ็ตบนเดสก์ท็อปทั้งหมดหรือไม่? คุณสามารถเพิ่มกลับมาได้ทุกเมื่อ", "Tüm masaüstü araçları kaldırılsın mı? İstediğiniz zaman yeniden ekleyebilirsiniz.", "Xóa tất cả tiện ích màn hình? Bạn có thể thêm lại bất cứ lúc nào.",
         ],
     ),
+    (
+        "sound.app_output_route",
+        [
+            "App Output", "Вивід програми", "Вывод приложения", "إخراج التطبيق",
+            "Изход на приложение", "应用输出", "應用程式輸出", "Výstup aplikace",
+            "App-uitvoer", "Sortie de l'app", "App-Ausgabe", "Έξοδος εφαρμογής",
+            "Alkalmazás kimenete", "Uscita app", "アプリの出力", "앱 출력",
+            "Wyjście aplikacji", "Saída do app", "Saída da app",
+            "Výstup aplikácie", "Salida de la app", "Apputdata",
+            "เอาต์พุตแอป", "Uygulama Çıkışı", "Đầu ra ứng dụng",
+        ],
+    ),
+    (
+        "sound.system_default",
+        [
+            "System Default", "За замовчуванням (система)", "По умолчанию (система)", "الافتراضي للنظام",
+            "Системно по подразбиране", "系统默认", "系統預設", "Výchozí systému",
+            "Systeemstandaard", "Système par défaut", "Systemstandard", "Προεπιλογή συστήματος",
+            "Rendszer alapért.", "Predefinito di sistema", "システム既定", "시스템 기본값",
+            "Domyślne systemowe", "Padrão do sistema", "Predefinição do sistema",
+            "Predvolené systémom", "Predeterminado del sistema", "Systemstandard",
+            "ค่าเริ่มต้นของระบบ", "Sistem Varsayılanı", "Mặc định hệ thống",
+        ],
+    ),
 ];

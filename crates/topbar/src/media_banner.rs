@@ -1,9 +1,10 @@
 use glass_core::{Spring, SpringConfig, ThemeConfig};
 use glass_gfx::{
-    clamp_popup_rect_in_work_area, color_with_alpha, draw_specular_rim, draw_vec_media_next,
-    draw_vec_media_pause, draw_vec_media_play, draw_vec_media_prev, draw_vec_music_note,
-    is_windows_11_or_newer, monitor_from_cursor, DesignTokens, FontWeight, GfxSurface,
-    GlassBackdropWindow, IconBitmap, PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign,
+    clamp_popup_rect_in_work_area, color_with_alpha, contrast_ratio, draw_specular_rim,
+    draw_vec_media_next, draw_vec_media_pause, draw_vec_media_play, draw_vec_media_prev,
+    draw_vec_music_note, is_windows_11_or_newer, monitor_from_cursor, relative_luminance,
+    DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, IconBitmap, PopupAlignX,
+    PopupAlignY, RoundedBlurBackdrop, TextAlign,
 };
 use glass_win_shell::{
     control_media_session_async, focus_media_source_window, query_primary_media_with_artwork,
@@ -62,6 +63,7 @@ struct MediaBanner {
     pressed_btn: Option<u8>,
     track: MediaTrackInfo,
     artwork: Option<IconBitmap>,
+    art_accent: Option<D2D1_COLOR_F>,
     anim: Spring,
     eq_phase: f32,
     timer_interval_ms: Option<u32>,
@@ -73,6 +75,172 @@ struct MediaBanner {
 thread_local! {
     static BANNER_REG: RefCell<bool> = const { RefCell::new(false) };
     static BANNER: RefCell<Option<MediaBanner>> = const { RefCell::new(None) };
+}
+
+fn rgb_to_hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let delta = max - min;
+    let v = max;
+    let s = if max <= 1e-5 { 0.0 } else { delta / max };
+    let h = if delta <= 1e-5 {
+        0.0
+    } else if (max - r).abs() <= 1e-5 {
+        60.0 * (((g - b) / delta).rem_euclid(6.0))
+    } else if (max - g).abs() <= 1e-5 {
+        60.0 * (((b - r) / delta) + 2.0)
+    } else {
+        60.0 * (((r - g) / delta) + 4.0)
+    };
+    (h, s, v)
+}
+
+fn hsv_to_rgb(h_deg: f32, s: f32, v: f32) -> (f32, f32, f32) {
+    let h = h_deg.rem_euclid(360.0);
+    let c = v * s;
+    let x = c * (1.0 - (((h / 60.0).rem_euclid(2.0)) - 1.0).abs());
+    let m = v - c;
+    let (r1, g1, b1) = match (h / 60.0) as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    (
+        (r1 + m).clamp(0.0, 1.0),
+        (g1 + m).clamp(0.0, 1.0),
+        (b1 + m).clamp(0.0, 1.0),
+    )
+}
+
+/// Clean-room dominant saturated cover accent extractor over a premultiplied BGRA thumbnail.
+/// Downsamples to a 16x16 grid, filters HSV (`S >= 0.25`, `V in [0.2, 0.9]`), and returns the
+/// weighted average RGB of the dominant hue bucket (or `None` for grayscale/empty images).
+pub(crate) fn extract_cover_accent_bgra(
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+) -> Option<D2D1_COLOR_F> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let w = width as usize;
+    let h = height as usize;
+    let expected = w.checked_mul(h)?.checked_mul(4)?;
+    if bgra.len() < expected {
+        return None;
+    }
+
+    const GRID: usize = 16;
+    const BINS: usize = 12;
+    let mut bin_w = [0.0_f32; BINS];
+    let mut bin_r = [0.0_f32; BINS];
+    let mut bin_g = [0.0_f32; BINS];
+    let mut bin_b = [0.0_f32; BINS];
+
+    for gy in 0..GRID {
+        let y0 = (gy * h) / GRID;
+        let y1 = (((gy + 1) * h) / GRID).max(y0 + 1).min(h);
+        for gx in 0..GRID {
+            let x0 = (gx * w) / GRID;
+            let x1 = (((gx + 1) * w) / GRID).max(x0 + 1).min(w);
+
+            let mut acc_r = 0.0_f32;
+            let mut acc_g = 0.0_f32;
+            let mut acc_b = 0.0_f32;
+            let mut count = 0u32;
+
+            for y in y0..y1 {
+                let row_off = y * w * 4;
+                for x in x0..x1 {
+                    let i = row_off + x * 4;
+                    let a = bgra[i + 3];
+                    if a < 128 {
+                        continue;
+                    }
+                    let af = a as f32;
+                    let b = (bgra[i] as f32 / af).clamp(0.0, 1.0);
+                    let g = (bgra[i + 1] as f32 / af).clamp(0.0, 1.0);
+                    let r = (bgra[i + 2] as f32 / af).clamp(0.0, 1.0);
+                    acc_r += r;
+                    acc_g += g;
+                    acc_b += b;
+                    count += 1;
+                }
+            }
+            if count == 0 {
+                continue;
+            }
+            let r = acc_r / count as f32;
+            let g = acc_g / count as f32;
+            let b = acc_b / count as f32;
+            let (hue, sat, val) = rgb_to_hsv(r, g, b);
+            if sat < 0.25 || !(0.2..=0.9).contains(&val) {
+                continue;
+            }
+            let bin = ((hue / 30.0) as usize).min(BINS - 1);
+            let weight = sat * (1.0 - (val - 0.55).abs()).max(0.2);
+            bin_w[bin] += weight;
+            bin_r[bin] += r * weight;
+            bin_g[bin] += g * weight;
+            bin_b[bin] += b * weight;
+        }
+    }
+
+    let (best_bin, &best_w) = bin_w
+        .iter()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(b.1))?;
+    if best_w <= 1e-4 {
+        return None;
+    }
+    Some(D2D1_COLOR_F {
+        r: (bin_r[best_bin] / best_w).clamp(0.0, 1.0),
+        g: (bin_g[best_bin] / best_w).clamp(0.0, 1.0),
+        b: (bin_b[best_bin] / best_w).clamp(0.0, 1.0),
+        a: 1.0,
+    })
+}
+
+/// Normalizes a raw cover color into a restrained glass accent that preserves WCAG AA contrast
+/// against `bg`. Returns `None` in High Contrast mode so OS system colors stay authoritative.
+pub(crate) fn restrained_cover_accent(
+    raw: D2D1_COLOR_F,
+    bg: D2D1_COLOR_F,
+    high_contrast: bool,
+) -> Option<D2D1_COLOR_F> {
+    if high_contrast {
+        return None;
+    }
+    let (h, s, v) = rgb_to_hsv(raw.r, raw.g, raw.b);
+    let sat = s.clamp(0.25, 0.68);
+    let bg_dark = relative_luminance(bg) < 0.5;
+    let mut val = if bg_dark {
+        v.clamp(0.62, 0.88)
+    } else {
+        v.clamp(0.24, 0.56)
+    };
+    let mut out = D2D1_COLOR_F {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        a: 1.0,
+    };
+    for _ in 0..16 {
+        let (r, g, b) = hsv_to_rgb(h, sat, val);
+        out = D2D1_COLOR_F { r, g, b, a: 1.0 };
+        if contrast_ratio(out, bg) >= 4.5 {
+            break;
+        }
+        val = if bg_dark {
+            (val + 0.04).min(0.98)
+        } else {
+            (val - 0.04).max(0.08)
+        };
+    }
+    Some(out)
 }
 
 /// Pure timer scheduler for the Media Banner:
@@ -230,6 +398,7 @@ impl MediaBanner {
         self.hovered_btn = None;
         self.pressed_btn = None;
         self.artwork = None;
+        self.art_accent = None;
         self.surface = None;
         if let Ok(mut pending) = PENDING_BANNER_ART.lock() {
             *pending = None;
@@ -347,7 +516,14 @@ impl MediaBanner {
                     a: 0.11,
                 }
             };
-            let bar_fill_c = color_with_alpha(t.accent, 0.88);
+            let cover_accent = self
+                .art_accent
+                .and_then(|c| restrained_cover_accent(c, bot_c, t.effects.high_contrast));
+            let bar_fill_c = if let Some(cov) = cover_accent {
+                color_with_alpha(cov, 0.90)
+            } else {
+                color_with_alpha(t.accent, 0.88)
+            };
 
             let mut hash: u32 = 2166136261;
             for b in self
@@ -367,7 +543,14 @@ impl MediaBanner {
                 ([0.14, 0.76, 0.54], [0.06, 0.44, 0.78]),
                 ([0.88, 0.32, 0.24], [0.42, 0.18, 0.56]),
             ];
-            let (c1, c2) = PALETTES[(hash as usize) % PALETTES.len()];
+            let (c1, c2) = if let Some(cov) = cover_accent {
+                (
+                    [cov.r, cov.g, cov.b],
+                    [cov.r * 0.65, cov.g * 0.65, cov.b * 0.65],
+                )
+            } else {
+                PALETTES[(hash as usize) % PALETTES.len()]
+            };
 
             let Ok(bg_b) = surface.get_or_create_vertical_gradient(top_c, bot_c, 0.0, self.height)
             else {
@@ -413,27 +596,40 @@ impl MediaBanner {
             };
             ctx.FillRoundedRectangle(&outer, &bg_b);
 
-            // Subtle cached vertical ambient tint wash (zero per-frame gradient allocations)
-            let tint_top = D2D1_COLOR_F {
-                r: c1[0],
-                g: c1[1],
-                b: c1[2],
-                a: if dark { 0.09 } else { 0.05 },
-            };
-            let tint_bot = D2D1_COLOR_F {
-                r: c2[0],
-                g: c2[1],
-                b: c2[2],
-                a: 0.0,
-            };
-            if let Ok(tint_b) =
-                surface.get_or_create_vertical_gradient(tint_top, tint_bot, 0.0, self.height)
-            {
-                ctx.FillRoundedRectangle(&outer, &tint_b);
+            // Subtle cached vertical ambient tint wash (disabled in High Contrast)
+            if !t.effects.high_contrast {
+                let tint_top = D2D1_COLOR_F {
+                    r: c1[0],
+                    g: c1[1],
+                    b: c1[2],
+                    a: if dark {
+                        if cover_accent.is_some() { 0.11 } else { 0.09 }
+                    } else if cover_accent.is_some() {
+                        0.06
+                    } else {
+                        0.05
+                    },
+                };
+                let tint_bot = D2D1_COLOR_F {
+                    r: c2[0],
+                    g: c2[1],
+                    b: c2[2],
+                    a: 0.0,
+                };
+                if let Ok(tint_b) =
+                    surface.get_or_create_vertical_gradient(tint_top, tint_bot, 0.0, self.height)
+                {
+                    ctx.FillRoundedRectangle(&outer, &tint_b);
+                }
             }
 
             // Unified macOS 27 Liquid Glass specular border matching exact outer radius
             draw_specular_rim(surface, outer_rect, radius, &self.tokens, 0.92);
+            if let Some(cov) = cover_accent {
+                if let Ok(rim_b) = surface.get_or_create_brush(color_with_alpha(cov, 0.24)) {
+                    ctx.DrawRoundedRectangle(&outer, &rim_b, 1.0, None);
+                }
+            }
 
             // Left 40x40 rounded-square artwork with subtle rim
             let art_r = D2D_RECT_F {
@@ -781,6 +977,7 @@ unsafe fn banner_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                     if let Ok(mut guard) = cell.try_borrow_mut() {
                         if let Some(b) = guard.as_mut() {
                             if b.visible && b.track.title == title {
+                                b.art_accent = extract_cover_accent_bgra(aw, ah, &pixels);
                                 b.artwork = b
                                     .surface
                                     .as_ref()
@@ -1005,6 +1202,7 @@ fn ensure_banner_window(dark_mode: bool) -> bool {
                 pressed_btn: None,
                 track: MediaTrackInfo::default(),
                 artwork: None,
+                art_accent: None,
                 anim: Spring::new(0.0, SpringConfig::NORMALIZED_SMOOTH),
                 eq_phase: 0.0,
                 timer_interval_ms: None,
@@ -1093,6 +1291,7 @@ pub fn show_media_banner_themed(track: MediaTrackInfo, top_y_px: i32, theme: &Th
 
         b.track = track;
         b.artwork = None;
+        b.art_accent = None;
         b.hiding = false;
         b.last_win_y_px = i32::MIN;
         if !b.visible {
@@ -1227,5 +1426,59 @@ mod tests {
             compute_banner_timer_ms(true, false, true, false, true, false, 1800),
             Some(1800)
         );
+    }
+
+    #[test]
+    fn extract_cover_accent_handles_dominant_hues_grayscale_and_invalid_buffers() {
+        assert!(extract_cover_accent_bgra(0, 16, &[]).is_none());
+        assert!(extract_cover_accent_bgra(4, 4, &[0u8; 8]).is_none());
+
+        // Solid grayscale image -> None (keep default system accent)
+        let gray = [128u8, 128, 128, 255].repeat(16 * 16);
+        assert!(extract_cover_accent_bgra(16, 16, &gray).is_none());
+
+        // Transparent image -> None
+        let trans = [255u8, 0, 0, 0].repeat(16 * 16);
+        assert!(extract_cover_accent_bgra(16, 16, &trans).is_none());
+
+        // Predominantly cobalt blue with small warm highlight -> blue hue dominates
+        let mut blue_cover = [210u8, 95, 30, 255].repeat(16 * 16); // BGRA
+        for y in 0..3 {
+            for x in 0..3 {
+                let i = (y * 16 + x) * 4;
+                blue_cover[i] = 40;
+                blue_cover[i + 1] = 80;
+                blue_cover[i + 2] = 220;
+                blue_cover[i + 3] = 255;
+            }
+        }
+        let col = extract_cover_accent_bgra(16, 16, &blue_cover).expect("blue accent");
+        assert!(col.b > col.r && col.b > col.g);
+
+        // Non-square 32x16 emerald green cover
+        let green = [90u8, 190, 40, 255].repeat(32 * 16); // BGRA
+        let gc = extract_cover_accent_bgra(32, 16, &green).expect("green accent");
+        assert!(gc.g > gc.r && gc.g > gc.b);
+
+        // Extreme V=1.0 pixel falls outside V in [0.2, 0.9] and is ignored
+        let max_v = [0u8, 0, 255, 255].repeat(4);
+        assert!(extract_cover_accent_bgra(2, 2, &max_v).is_none());
+
+        // Tiny 2x2 saturated crimson cover (V ~ 0.88, S ~ 0.91) is restrained and disabled in High Contrast
+        let neon = [20u8, 20, 225, 255].repeat(4);
+        let raw = extract_cover_accent_bgra(2, 2, &neon).expect("red accent");
+        let dark_bg = D2D1_COLOR_F {
+            r: 0.08,
+            g: 0.09,
+            b: 0.11,
+            a: 1.0,
+        };
+        assert!(restrained_cover_accent(raw, dark_bg, true).is_none());
+        let restrained = restrained_cover_accent(raw, dark_bg, false).expect("restrained");
+        let (_, sat, _) = rgb_to_hsv(restrained.r, restrained.g, restrained.b);
+        assert!(sat <= 0.69);
+        assert!(contrast_ratio(restrained, dark_bg) >= 4.5);
+        let on_ink = glass_gfx::contrasting_text_on(restrained);
+        assert!(contrast_ratio(restrained, on_ink) >= 4.5);
     }
 }

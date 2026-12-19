@@ -558,10 +558,11 @@ fn run_bridge_worker(
         if stop_now {
             break;
         }
-        if need_refresh && shared.alive.load(Ordering::Acquire) {
-            if sync_once(initial_sync, &mut seen_ids) {
-                initial_sync = false;
-            }
+        if need_refresh
+            && shared.alive.load(Ordering::Acquire)
+            && sync_once(initial_sync, &mut seen_ids)
+        {
+            initial_sync = false;
         }
     }
 

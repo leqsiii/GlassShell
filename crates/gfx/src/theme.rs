@@ -3,6 +3,7 @@
 use crate::motion::MotionTokens;
 use crate::surface::GfxSurface;
 use glass_core::{AnimationConfig, ThemeConfig, ThemeMode};
+use std::sync::{Mutex, OnceLock};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
@@ -209,6 +210,80 @@ impl RadiiTokens {
     }
 }
 
+/// Normalized OS High Contrast system colors (`GetSysColor`) applied when High Contrast is active.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HighContrastPalette {
+    pub window_bg: [f32; 4],
+    pub window_text: [f32; 4],
+    pub highlight_bg: [f32; 4],
+    pub highlight_text: [f32; 4],
+    pub btn_face: [f32; 4],
+    pub btn_text: [f32; 4],
+    pub gray_text: [f32; 4],
+    pub hotlight: [f32; 4],
+}
+
+impl HighContrastPalette {
+    pub fn default_dark() -> Self {
+        Self {
+            window_bg: [0.0, 0.0, 0.0, 1.0],
+            window_text: [1.0, 1.0, 1.0, 1.0],
+            highlight_bg: [0.10, 0.92, 0.98, 1.0],
+            highlight_text: [0.0, 0.0, 0.0, 1.0],
+            btn_face: [0.08, 0.08, 0.08, 1.0],
+            btn_text: [1.0, 1.0, 1.0, 1.0],
+            gray_text: [0.25, 0.92, 0.45, 1.0],
+            hotlight: [1.0, 0.95, 0.0, 1.0],
+        }
+    }
+
+    pub fn default_light() -> Self {
+        Self {
+            window_bg: [1.0, 1.0, 1.0, 1.0],
+            window_text: [0.0, 0.0, 0.0, 1.0],
+            highlight_bg: [0.22, 0.0, 0.46, 1.0],
+            highlight_text: [1.0, 1.0, 1.0, 1.0],
+            btn_face: [0.96, 0.96, 0.96, 1.0],
+            btn_text: [0.0, 0.0, 0.0, 1.0],
+            gray_text: [0.35, 0.35, 0.35, 1.0],
+            hotlight: [0.0, 0.28, 0.68, 1.0],
+        }
+    }
+}
+
+/// Live OS accessibility visual flags independent of the user's saved `ThemeConfig`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SystemAccessibilityPrefs {
+    pub high_contrast: bool,
+    pub reduced_transparency: bool,
+    pub hc_palette: Option<HighContrastPalette>,
+}
+
+static GLOBAL_ACCESSIBILITY: OnceLock<Mutex<SystemAccessibilityPrefs>> = OnceLock::new();
+
+fn global_accessibility_cell() -> &'static Mutex<SystemAccessibilityPrefs> {
+    GLOBAL_ACCESSIBILITY.get_or_init(|| Mutex::new(SystemAccessibilityPrefs::default()))
+}
+
+/// Updates the process-wide OS accessibility preferences without mutating user `ThemeConfig`.
+/// Returns `true` when the effective values changed.
+pub fn set_global_accessibility(prefs: SystemAccessibilityPrefs) -> bool {
+    if let Ok(mut guard) = global_accessibility_cell().lock() {
+        let changed = *guard != prefs;
+        *guard = prefs;
+        return changed;
+    }
+    false
+}
+
+/// Reads the current process-wide OS accessibility preferences.
+pub fn global_accessibility() -> SystemAccessibilityPrefs {
+    global_accessibility_cell()
+        .lock()
+        .map(|g| *g)
+        .unwrap_or_default()
+}
+
 /// Centralized glass, blur, shadow, and focus effect tokens.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EffectTokens {
@@ -216,6 +291,8 @@ pub struct EffectTokens {
     pub border_opacity: f32,
     pub blur_enabled: bool,
     pub reduced_effects: bool,
+    pub high_contrast: bool,
+    pub reduced_transparency: bool,
     pub shadow_opacity: f32,
     pub blur_sigma: f32,
     pub hover_alpha: f32,
@@ -306,6 +383,7 @@ impl DesignTokens {
             crate::motion::global_motion(),
             theme.dark_mode,
             !theme.blur_enabled,
+            global_accessibility(),
         )
     }
 
@@ -320,7 +398,22 @@ impl DesignTokens {
     ) -> Self {
         let dark = resolve_dark_mode(theme, os_dark);
         let motion = MotionTokens::from_config(anim, os_reduced_motion);
-        Self::build_with_motion(theme, motion, dark, reduced_effects)
+        Self::build_with_motion(theme, motion, dark, reduced_effects, global_accessibility())
+    }
+
+    /// Explicit accessibility-aware builder used by tests and live theme previews without
+    /// mutating global state or user [`ThemeConfig`].
+    pub fn from_theme_with_accessibility(
+        theme: &ThemeConfig,
+        anim: &AnimationConfig,
+        os_dark: bool,
+        os_reduced_motion: bool,
+        reduced_effects: bool,
+        a11y: SystemAccessibilityPrefs,
+    ) -> Self {
+        let dark = resolve_dark_mode(theme, os_dark);
+        let motion = MotionTokens::from_config(anim, os_reduced_motion);
+        Self::build_with_motion(theme, motion, dark, reduced_effects, a11y)
     }
 
     fn build_with_motion(
@@ -328,27 +421,42 @@ impl DesignTokens {
         motion: MotionTokens,
         dark: bool,
         reduced_effects: bool,
+        a11y: SystemAccessibilityPrefs,
     ) -> Self {
         let density_scale = theme.ui_density.row_scale();
         let text_scale = theme.text_scale.clamp(0.85, 1.25);
 
         let glass_opacity = theme.glass_opacity.clamp(0.15, 0.98);
         let border_opacity = theme.border_opacity.clamp(0.05, 0.60);
-        let blur_active = theme.blur_enabled && !reduced_effects;
+        let reduced_transparency = a11y.reduced_transparency || a11y.high_contrast;
+        let eff_reduced = reduced_effects || reduced_transparency;
+        let blur_active = theme.blur_enabled && !eff_reduced;
         let op_t = ((glass_opacity - 0.15) / 0.80).clamp(0.0, 1.0);
         let border_scale = (border_opacity / 0.26).clamp(0.25, 2.2);
 
-        let bg_alpha = if blur_active {
+        let bg_alpha = if a11y.high_contrast {
+            1.0
+        } else if a11y.reduced_transparency {
+            0.99
+        } else if blur_active {
             0.78 + 0.20 * op_t
         } else {
             0.97
         };
-        let glass_alpha = if blur_active {
+        let glass_alpha = if a11y.high_contrast {
+            1.0
+        } else if a11y.reduced_transparency {
+            0.98
+        } else if blur_active {
             0.72 + 0.25 * op_t
         } else {
             0.96
         };
-        let elevated_alpha = if blur_active {
+        let elevated_alpha = if a11y.high_contrast {
+            1.0
+        } else if a11y.reduced_transparency {
+            0.99
+        } else if blur_active {
             0.78 + 0.20 * op_t
         } else {
             0.98
@@ -416,12 +524,158 @@ impl DesignTokens {
             glass_opacity,
             border_opacity,
             blur_enabled: blur_active,
-            reduced_effects,
-            shadow_opacity: if dark { 0.22 } else { 0.12 },
+            reduced_effects: eff_reduced,
+            high_contrast: a11y.high_contrast,
+            reduced_transparency,
+            shadow_opacity: if a11y.high_contrast {
+                0.0
+            } else if dark {
+                0.22
+            } else {
+                0.12
+            },
             blur_sigma: if blur_active { 22.0 } else { 0.0 },
             hover_alpha: if dark { 0.10 } else { 0.07 },
-            focus_ring_width: 1.8,
+            focus_ring_width: if a11y.high_contrast { 2.5 } else { 1.8 },
         };
+
+        if a11y.high_contrast {
+            let pal = a11y.hc_palette.unwrap_or_else(|| {
+                if dark {
+                    HighContrastPalette::default_dark()
+                } else {
+                    HighContrastPalette::default_light()
+                }
+            });
+            let bg = color_from_rgba(pal.window_bg, Some(1.0));
+            let text = color_from_rgba(pal.window_text, Some(1.0));
+            let hc_dark = relative_luminance(bg) < 0.5;
+            let sidebar = color_from_rgba(pal.btn_face, Some(1.0));
+            let hc_accent = color_from_rgba(pal.highlight_bg, Some(1.0));
+            let hc_accent_text = {
+                let candidate = color_from_rgba(pal.highlight_text, Some(1.0));
+                if contrast_ratio(hc_accent, candidate) >= 4.5 {
+                    candidate
+                } else {
+                    contrasting_text_on(hc_accent)
+                }
+            };
+            let hc_muted = {
+                let candidate = color_from_rgba(pal.gray_text, Some(1.0));
+                if contrast_ratio(bg, candidate) >= 4.5 {
+                    candidate
+                } else {
+                    text
+                }
+            };
+            let hc_border = color_from_rgba(pal.btn_text, Some(0.95));
+            let hc_divider = color_from_rgba(pal.window_text, Some(0.75));
+            let hc_btn_face = color_from_rgba(pal.btn_face, Some(1.0));
+            let hc_hot = color_from_rgba(pal.hotlight, Some(1.0));
+            let hc_danger = if hc_dark {
+                D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 0.40,
+                    b: 0.40,
+                    a: 1.0,
+                }
+            } else {
+                D2D1_COLOR_F {
+                    r: 0.65,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 1.0,
+                }
+            };
+            let hc_success = if hc_dark {
+                D2D1_COLOR_F {
+                    r: 0.25,
+                    g: 0.95,
+                    b: 0.45,
+                    a: 1.0,
+                }
+            } else {
+                D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.45,
+                    b: 0.12,
+                    a: 1.0,
+                }
+            };
+            return Self {
+                dark: hc_dark,
+                bg,
+                sidebar,
+                card: hc_btn_face,
+                card_hover: color_with_alpha(hc_accent, 0.35),
+                border: hc_border,
+                text,
+                muted: hc_muted,
+                accent: hc_accent,
+                accent_soft: color_with_alpha(hc_accent, 0.28),
+                success: hc_success,
+                warning: hc_hot,
+                danger: hc_danger,
+                surface_glass: bg,
+                surface_elevated: hc_btn_face,
+                surface_hover: color_with_alpha(hc_accent, 0.28),
+                surface_idle: hc_btn_face,
+                separator: hc_divider,
+                rim: hc_border,
+                text_inverse: hc_accent_text,
+                bg_primary: bg,
+                bg_secondary: sidebar,
+                popover_bg: bg,
+                text_secondary: hc_muted,
+                divider: hc_divider,
+                accent_hover: adjust_brightness(hc_accent, if hc_dark { 0.08 } else { -0.08 }),
+                accent_active: adjust_brightness(hc_accent, if hc_dark { -0.08 } else { -0.14 }),
+                accent_text: hc_accent_text,
+                focus_ring: hc_hot,
+                control_pressed: color_with_alpha(hc_accent, 0.48),
+                disabled_bg: bg,
+                disabled_text: hc_muted,
+                shadow_color: D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.0,
+                },
+                specular_top: hc_border,
+                specular_bottom: hc_border,
+                card_top: hc_btn_face,
+                pill_glass_bg: hc_btn_face,
+                pill_glass_border: hc_border,
+                sidebar_backdrop: sidebar,
+                inset_group_bg: bg,
+                inset_group_top: bg,
+                hairline_divider: hc_divider,
+                seg_track_bg: bg,
+                seg_pill_bg: hc_btn_face,
+                seg_pill_top: hc_btn_face,
+                danger_glass_bg: bg,
+                danger_glass_hover: color_with_alpha(hc_danger, 0.25),
+                danger_glass_border: hc_danger,
+                danger_text: hc_danger,
+                radius_window: radii.window,
+                radius_card: radii.card,
+                radius_button: radii.control,
+                radius_popover: radii.popover,
+                radius_row: radii.md,
+                radius_pill: radii.md,
+                row_height: 32.0,
+                padding: 14.0,
+                spacing: 8.0,
+                density_scale,
+                text_scale,
+                typography,
+                space,
+                metrics,
+                radii,
+                effects,
+                motion,
+            };
+        }
 
         if dark {
             let bg = D2D1_COLOR_F {
@@ -1868,5 +2122,60 @@ mod tests {
         assert_eq!(macos.radii.inner(22.0, 10.0), 12.0);
         assert_eq!(macos.radii.for_dock(false, 14.0, 64.0), 14.0);
         assert_eq!(sharp.radii.for_dock(true, 14.0, 64.0), 12.0);
+    }
+
+    #[test]
+    fn reduced_transparency_and_high_contrast_tokens_enforce_solid_wcag_aa_surfaces() {
+        let mut cfg = ThemeConfig::default();
+        cfg.blur_enabled = true;
+        cfg.glass_opacity = 0.35;
+        let anim = AnimationConfig::default();
+
+        let rt = DesignTokens::from_theme_with_accessibility(
+            &cfg,
+            &anim,
+            true,
+            false,
+            false,
+            SystemAccessibilityPrefs {
+                high_contrast: false,
+                reduced_transparency: true,
+                hc_palette: None,
+            },
+        );
+        assert!(rt.effects.reduced_transparency);
+        assert!(!rt.effects.high_contrast);
+        assert!(!rt.effects.blur_enabled);
+        assert_eq!(rt.effects.blur_sigma, 0.0);
+        assert!(rt.bg.a >= 0.98);
+        assert!(rt.surface_glass.a >= 0.97);
+
+        for pal in [
+            HighContrastPalette::default_dark(),
+            HighContrastPalette::default_light(),
+        ] {
+            let hc = DesignTokens::from_theme_with_accessibility(
+                &cfg,
+                &anim,
+                true,
+                false,
+                false,
+                SystemAccessibilityPrefs {
+                    high_contrast: true,
+                    reduced_transparency: false,
+                    hc_palette: Some(pal),
+                },
+            );
+            assert!(hc.effects.high_contrast);
+            assert!(hc.effects.reduced_transparency);
+            assert!(!hc.effects.blur_enabled);
+            assert_eq!(hc.bg.a, 1.0);
+            assert_eq!(hc.popover_bg.a, 1.0);
+            assert!(hc.border.a >= 0.90);
+            assert!(hc.effects.focus_ring_width >= 2.0);
+            assert!(contrast_ratio(hc.bg, hc.text) >= 4.5);
+            assert!(contrast_ratio(hc.accent, hc.accent_text) >= 4.5);
+            assert!(contrast_ratio(hc.bg, hc.muted) >= 4.5);
+        }
     }
 }

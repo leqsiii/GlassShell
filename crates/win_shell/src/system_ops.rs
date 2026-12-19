@@ -30,9 +30,11 @@ use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE,
 };
 use windows::Win32::Graphics::Gdi::{
-    ChangeDisplaySettingsExW, EnumDisplaySettingsW, MonitorFromPoint, CDS_UPDATEREGISTRY, DEVMODEW,
+    ChangeDisplaySettingsExW, EnumDisplaySettingsW, GetSysColor, MonitorFromPoint,
+    CDS_UPDATEREGISTRY, COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT,
+    COLOR_HIGHLIGHTTEXT, COLOR_HOTLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT, DEVMODEW,
     DISP_CHANGE_SUCCESSFUL, DM_BITSPERPEL, DM_DISPLAYFREQUENCY, DM_PELSHEIGHT, DM_PELSWIDTH,
-    ENUM_CURRENT_SETTINGS, ENUM_DISPLAY_SETTINGS_MODE, MONITOR_DEFAULTTOPRIMARY,
+    ENUM_CURRENT_SETTINGS, ENUM_DISPLAY_SETTINGS_MODE, MONITOR_DEFAULTTOPRIMARY, SYS_COLOR_INDEX,
 };
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
@@ -2428,6 +2430,56 @@ pub fn is_windows_dark_theme_enabled() -> bool {
     read_reg_dword(HKEY_CURRENT_USER, sub, w!("AppsUseLightTheme"))
         .map(|v| v == 0)
         .unwrap_or(true)
+}
+
+/// Returns `false` when Windows Settings -> Accessibility/Personalization disables transparency
+/// (`EnableTransparency == 0`). Defaults to `true` when the key is absent.
+pub fn is_windows_transparency_enabled() -> bool {
+    let sub = w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    read_reg_dword(HKEY_CURRENT_USER, sub, w!("EnableTransparency"))
+        .map(|v| v != 0)
+        .unwrap_or(true)
+}
+
+/// Normalized (`0.0..=1.0`) RGBA snapshot of classic Win32 `GetSysColor` roles used when
+/// Windows High Contrast mode is active.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SystemHighContrastColors {
+    pub window_bg: [f32; 4],
+    pub window_text: [f32; 4],
+    pub highlight_bg: [f32; 4],
+    pub highlight_text: [f32; 4],
+    pub btn_face: [f32; 4],
+    pub btn_text: [f32; 4],
+    pub gray_text: [f32; 4],
+    pub hotlight: [f32; 4],
+}
+
+fn colorref_to_rgba(c: u32) -> [f32; 4] {
+    [
+        (c & 0xFF) as f32 / 255.0,
+        ((c >> 8) & 0xFF) as f32 / 255.0,
+        ((c >> 16) & 0xFF) as f32 / 255.0,
+        1.0,
+    ]
+}
+
+/// Reads the live OS High Contrast palette via `GetSysColor`.
+pub fn get_system_high_contrast_colors() -> SystemHighContrastColors {
+    let sys = |idx: SYS_COLOR_INDEX| -> [f32; 4] {
+        // SAFETY: `GetSysColor` is a pure read-only USER32 query taking a `SYS_COLOR_INDEX` enum.
+        colorref_to_rgba(unsafe { GetSysColor(idx) })
+    };
+    SystemHighContrastColors {
+        window_bg: sys(COLOR_WINDOW),
+        window_text: sys(COLOR_WINDOWTEXT),
+        highlight_bg: sys(COLOR_HIGHLIGHT),
+        highlight_text: sys(COLOR_HIGHLIGHTTEXT),
+        btn_face: sys(COLOR_BTNFACE),
+        btn_text: sys(COLOR_BTNTEXT),
+        gray_text: sys(COLOR_GRAYTEXT),
+        hotlight: sys(COLOR_HOTLIGHT),
+    }
 }
 
 /// Switches Windows Apps & System theme (Dark / Light) natively and broadcasts `ImmersiveColorSet`.

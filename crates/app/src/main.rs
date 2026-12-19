@@ -36,10 +36,12 @@ use glass_win_shell::{
     apply_staged_update_cli_with_options, check_for_updates_sync, clean_uninstall,
     cleanup_recovery_state_for_current_process, detect_os_lang, diagnose_autostart_status,
     emergency_restore_shell, enforce_taskbar_hidden, enforce_taskbar_hidden_for_hwnd,
-    force_restore_taskbar, get_battery_status_full, get_system_specs, get_windows_build_number,
-    handle_end_session_window_msg, is_autostart_enabled, is_energy_saver_effective,
-    is_foreground_fullscreen, is_os_reduced_motion_enabled, is_real_explorer_taskbar_hwnd,
-    is_taskbar_hidden, is_windows_dark_theme_enabled, launch_staged_updater, open_url_in_browser,
+    force_restore_taskbar, get_battery_status_full, get_system_high_contrast_colors,
+    get_system_specs, get_windows_build_number, handle_end_session_window_msg,
+    is_autostart_enabled, is_energy_saver_effective, is_foreground_fullscreen,
+    is_high_contrast_enabled, is_os_reduced_motion_enabled, is_real_explorer_taskbar_hwnd,
+    is_taskbar_hidden, is_windows_dark_theme_enabled, is_windows_transparency_enabled,
+    launch_staged_updater, open_url_in_browser,
     open_windows_notification_center, parse_acdc_power_source_broadcast,
     parse_display_state_broadcast, parse_energy_saver_broadcast, parse_wts_session_change,
     pick_export_zip_path, pick_import_backup_path, prewarm_installed_apps_async,
@@ -84,8 +86,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_SYSTEM_MOVESIZEEND, HMENU, IDYES, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO,
     MSG, OBJID_WINDOW, PM_REMOVE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE,
     WM_ENDSESSION, WM_HOTKEY, WM_NULL, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_QUIT,
-    WM_SETTINGCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 const HOTKEY_SPOTLIGHT_ID: i32 = 9001;
@@ -541,6 +543,7 @@ fn sync_performance_runtime(cfg: &AppConfig) {
         budget.media_max_cached_sessions,
     );
     glass_gfx::set_global_motion(&cfg.animations, is_os_reduced_motion_enabled());
+    let _ = sync_global_accessibility();
 }
 
 thread_local! {
@@ -583,9 +586,35 @@ fn dispatch_live_powertool_hotkey(hk_id: i32) {
     }
 }
 
+fn sync_global_accessibility() -> bool {
+    let high_contrast = is_high_contrast_enabled();
+    let reduced_transparency = !is_windows_transparency_enabled();
+    let hc_palette = if high_contrast {
+        let p = get_system_high_contrast_colors();
+        Some(glass_gfx::HighContrastPalette {
+            window_bg: p.window_bg,
+            window_text: p.window_text,
+            highlight_bg: p.highlight_bg,
+            highlight_text: p.highlight_text,
+            btn_face: p.btn_face,
+            btn_text: p.btn_text,
+            gray_text: p.gray_text,
+            hotlight: p.hotlight,
+        })
+    } else {
+        None
+    };
+    glass_gfx::set_global_accessibility(glass_gfx::SystemAccessibilityPrefs {
+        high_contrast,
+        reduced_transparency,
+        hc_palette,
+    })
+}
+
 fn effective_theme_for(cfg: &AppConfig) -> ThemeConfig {
     let mut t = cfg.theme.clone();
-    t.blur_enabled = cfg.effective_blur(is_energy_saver_effective());
+    let a11y_forces_opaque = is_high_contrast_enabled() || !is_windows_transparency_enabled();
+    t.blur_enabled = !a11y_forces_opaque && cfg.effective_blur(is_energy_saver_effective());
     t
 }
 
@@ -856,7 +885,7 @@ unsafe extern "system" fn session_wnd_proc(
             }
             LRESULT(0)
         }
-        WM_SETTINGCHANGE => {
+        WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
             push_cmd(ShellCommand::SyncSystemSettings);
             wake_main_loop();
             DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -2021,6 +2050,7 @@ fn main() {
                             &config.animations,
                             is_os_reduced_motion_enabled(),
                         );
+                        let a11y_changed = sync_global_accessibility();
                         let os_dark = is_windows_dark_theme_enabled();
                         if let Some((updated, _diff)) = compute_live_theme_update(&config, os_dark)
                         {
@@ -2031,6 +2061,12 @@ fn main() {
                             let island_active = config.topbar.enabled
                                 && config.topbar.glass_island_enabled
                                 && topbar.is_some();
+                            if a11y_changed {
+                                dock.apply_config(config.clone());
+                                if let Some(ref tb) = topbar {
+                                    tb.apply_config(config.clone());
+                                }
+                            }
                             update_notification_banner_style(
                                 config.notifications.banner_position,
                                 &eff_theme,
@@ -2122,7 +2158,7 @@ fn main() {
                         quit_requested = true;
                         break;
                     }
-                    if msg.message == WM_SETTINGCHANGE {
+                    if msg.message == WM_SETTINGCHANGE || msg.message == WM_SYSCOLORCHANGE {
                         push_cmd(ShellCommand::SyncSystemSettings);
                     } else if msg.message == WM_HOTKEY {
                         let hk_id = msg.wParam.0 as i32;
@@ -2163,7 +2199,7 @@ fn main() {
                 if ret.0 <= 0 {
                     break;
                 }
-                if msg.message == WM_SETTINGCHANGE {
+                if msg.message == WM_SETTINGCHANGE || msg.message == WM_SYSCOLORCHANGE {
                     push_cmd(ShellCommand::SyncSystemSettings);
                 } else if msg.message == WM_HOTKEY {
                     let hk_id = msg.wParam.0 as i32;

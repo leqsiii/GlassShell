@@ -8,8 +8,9 @@ use glass_gfx::{
     draw_vec_ethernet, draw_vec_gear, draw_vec_leaf, draw_vec_lock, draw_vec_mic,
     draw_vec_music_note, draw_vec_output_device, draw_vec_projection_mode, draw_vec_refresh,
     draw_vec_speaker, draw_vec_spinner_ring, draw_vec_sun, draw_vec_theme, draw_vec_wifi_strength,
-    force_foreground_window, monitor_from_point, ActiveModalGuard, DesignTokens, FontWeight,
-    GfxSurface, GlassBackdropWindow, IconBitmap, PopupAlignX, PopupAlignY, TextAlign,
+    force_foreground_window, monitor_from_point, show_glass_popover_themed_rtl, ActiveModalGuard,
+    DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, IconBitmap, PopoverAnchor,
+    PopoverEntry, PopupAlignX, PopupAlignY, TextAlign,
 };
 use glass_powertools::{get_ddc_brightness, set_ddc_brightness};
 use glass_win_shell::{
@@ -19,17 +20,19 @@ use glass_win_shell::{
     get_battery_details, get_battery_health_percent_blocking, get_cached_bt_devices,
     get_cached_network_state, get_current_display_info, get_display_topology,
     get_master_mic_volume, get_master_volume, get_primary_hdr_state, get_wifi_status,
-    is_energy_saver_effective, is_night_light_enabled, is_user_notification_listener_available,
+    is_energy_saver_effective, is_night_light_enabled, is_per_app_audio_routing_supported,
+    is_user_notification_listener_available,
     is_wifi_cache_initialized, list_app_audio_sessions, list_audio_input_devices,
     list_audio_output_devices, list_bluetooth_devices, list_hidden_tray_windows,
     list_installed_keyboard_layouts, list_power_plans, list_spatial_audio_options,
     localized_month_name, open_battery_settings, open_control_panel_power_options,
     open_emoji_picker, open_hdr_settings, open_keyboard_settings, open_night_light, open_osk,
     open_windows_notification_center, query_all_media_sessions_with_artwork,
-    query_bluetooth_radio_state, request_bluetooth_device_connect,
+    query_bluetooth_radio_state, request_bluetooth_device_connect, reset_app_audio_output_device,
     resolve_media_source_audio_binding, restore_all_hidden_tray_windows, restore_window_from_tray,
     scan_wifi_and_wait, seek_media_session, set_active_power_plan, set_app_audio_mute,
-    set_app_audio_volume, set_awake_enabled, set_bluetooth_radio_enabled,
+    set_app_audio_output_device, set_app_audio_volume, set_awake_enabled,
+    set_bluetooth_radio_enabled,
     set_default_audio_input_device, set_default_audio_output_device, set_display_refresh_rate,
     set_display_topology, set_master_mic_volume, set_master_volume, set_power_mode,
     set_primary_hdr_enabled, set_spatial_audio_format, set_wifi_radio_enabled, toggle_energy_saver,
@@ -99,6 +102,7 @@ struct SoundSnapshot {
     input_devices: Vec<AudioOutputDevice>,
     spatial_options: Vec<SpatialAudioOption>,
     app_sessions: Vec<AppAudioSession>,
+    routing_supported: bool,
 }
 
 #[derive(Clone)]
@@ -188,6 +192,7 @@ fn load_sound_snapshot(spatial_off_label: &str) -> SoundSnapshot {
     let spatial_options = list_spatial_audio_options(spatial_off_label);
     let mut app_sessions = list_app_audio_sessions();
     sort_system_sounds_first(&mut app_sessions);
+    let routing_supported = is_per_app_audio_routing_supported();
     SoundSnapshot {
         volume,
         muted,
@@ -195,6 +200,7 @@ fn load_sound_snapshot(spatial_off_label: &str) -> SoundSnapshot {
         input_devices,
         spatial_options,
         app_sessions,
+        routing_supported,
     }
 }
 
@@ -227,6 +233,7 @@ pub enum FlyoutKind {
         spatial_options: Vec<SpatialAudioOption>,
         app_sessions: Vec<AppAudioSession>,
         app_scroll: usize,
+        routing_supported: bool,
         loading: bool,
     },
     Media {
@@ -342,6 +349,17 @@ struct CachedFlyoutFonts {
     media_title: IDWriteTextFormat,
 }
 
+struct AppRoutePopoverRequest {
+    session_idx: usize,
+    app_key: String,
+    anchor_x_px: i32,
+    anchor_y_px: i32,
+    theme: ThemeConfig,
+    rtl: bool,
+    entries: Vec<PopoverEntry>,
+    entry_device_ids: Vec<String>,
+}
+
 struct FlyoutState {
     hwnd: HWND,
     backdrop: Option<GlassBackdropWindow>,
@@ -349,6 +367,7 @@ struct FlyoutState {
     cached_fonts: RefCell<Option<CachedFlyoutFonts>>,
     kind: FlyoutKind,
     lang: UiLang,
+    theme: ThemeConfig,
     tokens: DesignTokens,
     dpi: f32,
     monitor_work_rect: RECT,
@@ -362,6 +381,8 @@ struct FlyoutState {
     tracking_mouse: bool,
     drag_target: DragTarget,
     hover_row: Option<usize>,
+    hover_route_slot: Option<usize>,
+    pressed_route_slot: Option<usize>,
     kb_focus_idx: Option<usize>,
     kb_mode: bool,
     app_icons: HashMap<String, Option<IconBitmap>>,
@@ -377,6 +398,8 @@ struct FlyoutState {
     last_frame: Instant,
     activated: bool,
     opened_at: Instant,
+    sub_popover_open: bool,
+    pending_route_popover: Option<AppRoutePopoverRequest>,
     show_back: bool,
     outcome: FlyoutOutcome,
     closed: bool,
@@ -934,6 +957,159 @@ unsafe fn draw_filled_triangle(
     }
 }
 
+fn should_show_app_route_pill(
+    sess: &AppAudioSession,
+    device_count: usize,
+    routing_supported: bool,
+) -> bool {
+    routing_supported && device_count > 1 && !sess.is_system_sounds && !sess.pids.is_empty()
+}
+
+fn app_route_pill_rect(
+    width: f32,
+    layout: &SoundLayout,
+    visible_slot: usize,
+    rtl: bool,
+) -> D2D_RECT_F {
+    let ry = if layout.has_sys_first {
+        layout.apps_start_y + 30.0 + (visible_slot.saturating_sub(1)) as f32 * AUDIO_APP_ROW_H
+    } else {
+        layout.apps_start_y + visible_slot as f32 * AUDIO_APP_ROW_H
+    };
+    let pill_w = 88.0_f32.min((width - 210.0).max(56.0));
+    if rtl {
+        D2D_RECT_F {
+            left: 52.0,
+            top: ry + 2.0,
+            right: 52.0 + pill_w,
+            bottom: ry + 18.0,
+        }
+    } else {
+        let right = width - 56.0;
+        D2D_RECT_F {
+            left: right - pill_w,
+            top: ry + 2.0,
+            right,
+            bottom: ry + 18.0,
+        }
+    }
+}
+
+fn truncate_pill_label(surface: &GfxSurface, text: &str, font: &IDWriteTextFormat, max_w: f32) -> String {
+    if max_w <= 6.0 {
+        return String::new();
+    }
+    if surface.measure_text_width(text, font) <= max_w {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut hi = chars.len();
+    let mut lo = 0usize;
+    let mut best = String::from("…");
+    while lo <= hi {
+        let mid = (lo + hi) / 2;
+        let mut cand: String = chars[..mid].iter().collect();
+        cand.push('…');
+        if surface.measure_text_width(&cand, font) <= max_w {
+            best = cand;
+            lo = mid + 1;
+        } else if mid == 0 {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    best
+}
+
+/// Runs a deferred per-app audio output route popover outside any `FLYOUT` `RefCell` borrow,
+/// then applies optimistic state and dispatches `set_app_audio_output_device` / reset on a worker.
+fn run_pending_app_route_popover() {
+    let req = FLYOUT.with(|c| {
+        if let Ok(mut guard) = c.try_borrow_mut() {
+            if let Some(st) = guard.as_mut() {
+                if let Some(r) = st.pending_route_popover.take() {
+                    st.sub_popover_open = true;
+                    return Some(r);
+                }
+            }
+        }
+        None
+    });
+    let Some(req) = req else {
+        return;
+    };
+
+    let chosen = show_glass_popover_themed_rtl(
+        req.anchor_x_px,
+        req.anchor_y_px,
+        PopoverAnchor::BelowTopBar,
+        &req.theme,
+        req.rtl,
+        req.entries,
+    );
+
+    FLYOUT.with(|c| {
+        if let Ok(mut guard) = c.try_borrow_mut() {
+            if let Some(st) = guard.as_mut() {
+                st.sub_popover_open = false;
+                if !st.closed {
+                    force_foreground_window(st.hwnd);
+                }
+                if let Some(choice_idx) = chosen {
+                    if let Some(dev_id) = req.entry_device_ids.get(choice_idx) {
+                        let dev_id = dev_id.clone();
+                        let app_key = req.app_key.clone();
+                        let off_lbl = st.lang.t("sound.spatial_off").to_string();
+                        let hwnd_raw = st.hwnd.0 as isize;
+                        if let FlyoutKind::Sound {
+                            ref mut app_sessions,
+                            ..
+                        } = st.kind
+                        {
+                            // Match by stable session key first in case an async refresh reordered rows.
+                            let target_idx = app_sessions
+                                .iter()
+                                .position(|s| !s.is_system_sounds && s.key == app_key)
+                                .or_else(|| {
+                                    (req.session_idx < app_sessions.len())
+                                        .then_some(req.session_idx)
+                                });
+                            if let Some(idx) = target_idx {
+                                app_sessions[idx].routed_device_id = if dev_id.is_empty() {
+                                    None
+                                } else {
+                                    Some(dev_id.clone())
+                                };
+                            }
+                        }
+                        st.render();
+                        std::thread::spawn(move || {
+                            let _com = ComApartmentGuard::init_mta();
+                            let _ = if dev_id.is_empty() {
+                                reset_app_audio_output_device(&app_key)
+                            } else {
+                                set_app_audio_output_device(&app_key, &dev_id)
+                            };
+                            let snap = load_sound_snapshot(&off_lbl);
+                            if let Ok(mut g) = SOUND_CACHED_SNAP.lock() {
+                                *g = Some(snap.clone());
+                            }
+                            push_async_update(
+                                hwnd_raw,
+                                FlyoutAsyncUpdate::Sound {
+                                    open_settings: false,
+                                    snap: Some(snap),
+                                },
+                            );
+                        });
+                    }
+                }
+            }
+        }
+    });
+}
+
 impl FlyoutState {
     fn ensure_app_icons_loaded(&mut self) {
         if let FlyoutKind::Media { ref sessions, .. } = self.kind {
@@ -1154,9 +1330,35 @@ impl FlyoutState {
                         spatial_options,
                         devices,
                         input_devices,
+                        app_sessions,
+                        app_scroll,
+                        routing_supported,
                         ..
                     } = &self.kind
                     {
+                        if !SOUND_APPS_COLLAPSED.load(Ordering::Relaxed)
+                            && *routing_supported
+                            && devices.len() > 1
+                        {
+                            let end = (*app_scroll + sl.visible_apps).min(app_sessions.len());
+                            for (slot, sess) in app_sessions[*app_scroll..end].iter().enumerate() {
+                                if sl.has_sys_first && slot == 0 && *app_scroll == 0 {
+                                    continue;
+                                }
+                                if should_show_app_route_pill(
+                                    sess,
+                                    devices.len(),
+                                    *routing_supported,
+                                ) {
+                                    rects.push(app_route_pill_rect(
+                                        self.width,
+                                        &sl,
+                                        slot,
+                                        self.lang.is_rtl(),
+                                    ));
+                                }
+                            }
+                        }
                         if sl.has_spatial {
                             rects.push(sl.spatial_chevron);
                             if !SOUND_SPATIAL_COLLAPSED.load(Ordering::Relaxed) {
@@ -2077,6 +2279,7 @@ impl FlyoutState {
                     spatial_options,
                     app_sessions,
                     app_scroll,
+                    routing_supported,
                     loading,
                 } => {
                     let apps_collapsed = SOUND_APPS_COLLAPSED.load(Ordering::Relaxed);
@@ -2337,37 +2540,216 @@ impl FlyoutState {
                                         None,
                                     );
                                 }
+                                let show_route_pill = should_show_app_route_pill(
+                                    sess,
+                                    devices.len(),
+                                    *routing_supported,
+                                );
                                 let app_label = if sess.is_system_sounds {
                                     self.lang.t("sound.system_sounds").to_string()
                                 } else {
                                     sess.name.clone()
                                 };
-                                let mut name_left = 52.0_f32;
-                                if sess.is_active && !sess.muted {
-                                    ctx.FillEllipse(
-                                        &D2D1_ELLIPSE {
-                                            point: D2D_POINT_2F {
-                                                x: 56.0,
-                                                y: ry + 11.0,
-                                            },
-                                            radiusX: 3.0,
-                                            radiusY: 3.0,
-                                        },
-                                        &success_b,
+                                if show_route_pill {
+                                    let pill_r = app_route_pill_rect(self.width, &sl, slot, rtl);
+                                    let is_custom_route = sess
+                                        .routed_device_id
+                                        .as_deref()
+                                        .map(|id| !id.is_empty())
+                                        .unwrap_or(false);
+                                    let is_hovered = self.hover_route_slot == Some(slot);
+                                    let is_pressed = self.pressed_route_slot == Some(slot);
+                                    let inset = if is_pressed { 0.8 } else { 0.0 };
+                                    let draw_pr = D2D_RECT_F {
+                                        left: pill_r.left + inset,
+                                        top: pill_r.top + inset * 0.5,
+                                        right: pill_r.right - inset,
+                                        bottom: pill_r.bottom - inset * 0.5,
+                                    };
+                                    let pill_rad = ((draw_pr.bottom - draw_pr.top) * 0.5).max(4.0);
+                                    let pill_rr = D2D1_ROUNDED_RECT {
+                                        rect: draw_pr,
+                                        radiusX: pill_rad,
+                                        radiusY: pill_rad,
+                                    };
+                                    let pill_fill = if is_pressed {
+                                        tokens.control_pressed
+                                    } else if is_hovered {
+                                        tokens.surface_hover
+                                    } else if is_custom_route {
+                                        tokens.accent_soft
+                                    } else {
+                                        tokens.pill_glass_bg
+                                    };
+                                    if let Ok(pf_b) = self.surface.get_or_create_brush(pill_fill) {
+                                        ctx.FillRoundedRectangle(&pill_rr, &pf_b);
+                                    }
+                                    let pill_border = if is_custom_route {
+                                        color_with_alpha(tokens.accent, 0.75)
+                                    } else {
+                                        tokens.pill_glass_border
+                                    };
+                                    if let Ok(pb_b) = self.surface.get_or_create_brush(pill_border)
+                                    {
+                                        ctx.DrawRoundedRectangle(&pill_rr, &pb_b, 0.9, None);
+                                    }
+                                    let route_raw = sess
+                                        .routed_device_id
+                                        .as_deref()
+                                        .and_then(|id| {
+                                            if id.is_empty() {
+                                                None
+                                            } else {
+                                                devices
+                                                    .iter()
+                                                    .find(|d| d.id.eq_ignore_ascii_case(id))
+                                                    .map(|d| d.name.as_str())
+                                            }
+                                        })
+                                        .unwrap_or_else(|| self.lang.t("sound.system_default"));
+                                    let pill_inner_w = (draw_pr.right - draw_pr.left) - 18.0;
+                                    let pill_lbl = truncate_pill_label(
+                                        &self.surface,
+                                        route_raw,
+                                        &font_badge,
+                                        pill_inner_w,
                                     );
-                                    name_left = 64.0;
+                                    let chev_cx = if rtl {
+                                        draw_pr.left + 7.5
+                                    } else {
+                                        draw_pr.right - 7.5
+                                    };
+                                    let chev_cy = (draw_pr.top + draw_pr.bottom) * 0.5;
+                                    let text_r = if rtl {
+                                        D2D_RECT_F {
+                                            left: draw_pr.left + 12.0,
+                                            top: draw_pr.top,
+                                            right: draw_pr.right - 4.0,
+                                            bottom: draw_pr.bottom,
+                                        }
+                                    } else {
+                                        D2D_RECT_F {
+                                            left: draw_pr.left + 4.0,
+                                            top: draw_pr.top,
+                                            right: draw_pr.right - 12.0,
+                                            bottom: draw_pr.bottom,
+                                        }
+                                    };
+                                    let route_brush = if is_custom_route {
+                                        &accent_b
+                                    } else {
+                                        &sub_b
+                                    };
+                                    draw_text(&pill_lbl, &font_badge, text_r, route_brush);
+                                    ctx.DrawLine(
+                                        D2D_POINT_2F {
+                                            x: chev_cx - 2.6,
+                                            y: chev_cy - 1.2,
+                                        },
+                                        D2D_POINT_2F {
+                                            x: chev_cx,
+                                            y: chev_cy + 1.5,
+                                        },
+                                        route_brush,
+                                        1.15,
+                                        None,
+                                    );
+                                    ctx.DrawLine(
+                                        D2D_POINT_2F {
+                                            x: chev_cx,
+                                            y: chev_cy + 1.5,
+                                        },
+                                        D2D_POINT_2F {
+                                            x: chev_cx + 2.6,
+                                            y: chev_cy - 1.2,
+                                        },
+                                        route_brush,
+                                        1.15,
+                                        None,
+                                    );
+                                    if rtl {
+                                        let mut name_right = self.width - 56.0;
+                                        if sess.is_active && !sess.muted {
+                                            ctx.FillEllipse(
+                                                &D2D1_ELLIPSE {
+                                                    point: D2D_POINT_2F {
+                                                        x: self.width - 58.0,
+                                                        y: ry + 11.0,
+                                                    },
+                                                    radiusX: 3.0,
+                                                    radiusY: 3.0,
+                                                },
+                                                &success_b,
+                                            );
+                                            name_right = self.width - 66.0;
+                                        }
+                                        draw_text(
+                                            &app_label,
+                                            &font_sm,
+                                            D2D_RECT_F {
+                                                left: pill_r.right + 6.0,
+                                                top: ry + 2.0,
+                                                right: name_right,
+                                                bottom: ry + 20.0,
+                                            },
+                                            if sess.muted { &sub_b } else { &text_b },
+                                        );
+                                    } else {
+                                        let mut name_left = 52.0_f32;
+                                        if sess.is_active && !sess.muted {
+                                            ctx.FillEllipse(
+                                                &D2D1_ELLIPSE {
+                                                    point: D2D_POINT_2F {
+                                                        x: 56.0,
+                                                        y: ry + 11.0,
+                                                    },
+                                                    radiusX: 3.0,
+                                                    radiusY: 3.0,
+                                                },
+                                                &success_b,
+                                            );
+                                            name_left = 64.0;
+                                        }
+                                        draw_text(
+                                            &app_label,
+                                            &font_sm,
+                                            D2D_RECT_F {
+                                                left: name_left,
+                                                top: ry + 2.0,
+                                                right: (pill_r.left - 4.0).max(name_left + 12.0),
+                                                bottom: ry + 20.0,
+                                            },
+                                            if sess.muted { &sub_b } else { &text_b },
+                                        );
+                                    }
+                                } else {
+                                    let mut name_left = 52.0_f32;
+                                    if sess.is_active && !sess.muted {
+                                        ctx.FillEllipse(
+                                            &D2D1_ELLIPSE {
+                                                point: D2D_POINT_2F {
+                                                    x: 56.0,
+                                                    y: ry + 11.0,
+                                                },
+                                                radiusX: 3.0,
+                                                radiusY: 3.0,
+                                            },
+                                            &success_b,
+                                        );
+                                        name_left = 64.0;
+                                    }
+                                    draw_text(
+                                        &app_label,
+                                        &font_sm,
+                                        D2D_RECT_F {
+                                            left: name_left,
+                                            top: ry + 2.0,
+                                            right: self.width - 56.0,
+                                            bottom: ry + 20.0,
+                                        },
+                                        if sess.muted { &sub_b } else { &text_b },
+                                    );
                                 }
-                                draw_text(
-                                    &app_label,
-                                    &font_sm,
-                                    D2D_RECT_F {
-                                        left: name_left,
-                                        top: ry + 2.0,
-                                        right: self.width - 56.0,
-                                        bottom: ry + 20.0,
-                                    },
-                                    if sess.muted { &sub_b } else { &text_b },
-                                );
                                 let pct_str = if sess.muted {
                                     self.lang.t("sound.muted").to_string()
                                 } else {
@@ -6634,6 +7016,13 @@ impl FlyoutState {
         }
         let sl_opt = self.sound_layout();
         let flyout_width = self.width;
+        let rtl = self.lang.is_rtl();
+        let sys_default_lbl = self.lang.t("sound.system_default").to_string();
+        let theme_clone = self.theme.clone();
+        let dpi = self.dpi;
+        let win_x_px = self.win_x_px;
+        let win_y_px = self.win_y_px;
+        let mut pending_route: Option<AppRoutePopoverRequest> = None;
         match &mut self.kind {
             FlyoutKind::Sound {
                 volume,
@@ -6643,6 +7032,7 @@ impl FlyoutState {
                 spatial_options,
                 app_sessions,
                 app_scroll,
+                routing_supported,
                 ..
             } => {
                 let Some(sl) = sl_opt else {
@@ -6696,7 +7086,7 @@ impl FlyoutState {
                     self.render();
                     return;
                 }
-                // 3. Per-app icon click -> toggle mute for that app
+                // 3. Per-app icon click (mute toggle) or per-app output route selector pill
                 if !SOUND_APPS_COLLAPSED.load(Ordering::Relaxed)
                     && !app_sessions.is_empty()
                     && y >= sl.apps_start_y
@@ -6710,6 +7100,56 @@ impl FlyoutState {
                         if sl.has_sys_first && slot == 0 && *app_scroll == 0 {
                             continue;
                         }
+                        if should_show_app_route_pill(
+                            &app_sessions[idx],
+                            devices.len(),
+                            *routing_supported,
+                        ) {
+                            let pr = app_route_pill_rect(flyout_width, &sl, slot, rtl);
+                            if rect_hit(pr, x, y) {
+                                let cur = app_sessions[idx]
+                                    .routed_device_id
+                                    .as_deref()
+                                    .filter(|id| !id.is_empty());
+                                let mut entries = Vec::with_capacity(devices.len() + 2);
+                                let mut entry_device_ids = Vec::with_capacity(devices.len() + 2);
+                                let def_prefix = if cur.is_none() { "✓ " } else { "   " };
+                                entries.push(PopoverEntry::Item {
+                                    id: 0,
+                                    label: format!("{def_prefix}{sys_default_lbl}"),
+                                    danger: false,
+                                });
+                                entry_device_ids.push(String::new());
+                                entries.push(PopoverEntry::Separator);
+                                entry_device_ids.push(String::new());
+                                for dev in devices.iter() {
+                                    let is_cur = cur
+                                        .map(|id| id.eq_ignore_ascii_case(&dev.id))
+                                        .unwrap_or(false);
+                                    let prefix = if is_cur { "✓ " } else { "   " };
+                                    let entry_id = entry_device_ids.len();
+                                    entries.push(PopoverEntry::Item {
+                                        id: entry_id,
+                                        label: format!("{prefix}{}", dev.name),
+                                        danger: false,
+                                    });
+                                    entry_device_ids.push(dev.id.clone());
+                                }
+                                let scale = dpi / 96.0;
+                                pending_route = Some(AppRoutePopoverRequest {
+                                    session_idx: idx,
+                                    app_key: app_sessions[idx].key.clone(),
+                                    anchor_x_px: win_x_px
+                                        + (((pr.left + pr.right) * 0.5) * scale).round() as i32,
+                                    anchor_y_px: win_y_px + (pr.bottom * scale).round() as i32,
+                                    theme: theme_clone,
+                                    rtl,
+                                    entries,
+                                    entry_device_ids,
+                                });
+                                break;
+                            }
+                        }
                         let (icon_r, _) = Self::app_row_rects_for_width(flyout_width, &sl, slot);
                         if y >= icon_r.top - 6.0 && y <= icon_r.bottom + 8.0 && x <= 48.0 {
                             let next_mute = !app_sessions[idx].muted;
@@ -6718,6 +7158,10 @@ impl FlyoutState {
                             self.render();
                             return;
                         }
+                    }
+                    if let Some(req) = pending_route {
+                        self.pending_route_popover = Some(req);
+                        return;
                     }
                 }
                 // 4. Output device click -> switch active playback device asynchronously
@@ -8027,27 +8471,61 @@ unsafe fn flyout_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                         } else if let Some(sl) = st.sound_layout() {
                             if let FlyoutKind::Sound {
                                 ref app_sessions,
+                                ref devices,
                                 app_scroll,
+                                routing_supported,
                                 ..
                             } = st.kind
                             {
-                                for slot in 0..sl.visible_apps {
-                                    let idx = app_scroll + slot;
-                                    if idx >= app_sessions.len() {
-                                        break;
+                                let rtl = st.lang.is_rtl();
+                                let mut hit_route_pill = false;
+                                if !SOUND_APPS_COLLAPSED.load(Ordering::Relaxed)
+                                    && routing_supported
+                                    && devices.len() > 1
+                                {
+                                    for slot in 0..sl.visible_apps {
+                                        let idx = app_scroll + slot;
+                                        if idx >= app_sessions.len() {
+                                            break;
+                                        }
+                                        if sl.has_sys_first && slot == 0 && app_scroll == 0 {
+                                            continue;
+                                        }
+                                        if should_show_app_route_pill(
+                                            &app_sessions[idx],
+                                            devices.len(),
+                                            routing_supported,
+                                        ) && rect_hit(
+                                            app_route_pill_rect(st.width, &sl, slot, rtl),
+                                            x,
+                                            y,
+                                        ) {
+                                            st.pressed_route_slot = Some(slot);
+                                            hit_route_pill = true;
+                                            st.render();
+                                            break;
+                                        }
                                     }
-                                    let (_, sr) = st.app_row_rects(&sl, slot);
-                                    let hit_sr = D2D_RECT_F {
-                                        left: sr.left - 4.0,
-                                        top: sr.top - 5.0,
-                                        right: sr.right + 4.0,
-                                        bottom: sr.bottom + 5.0,
-                                    };
-                                    if rect_hit(hit_sr, x, y) {
-                                        st.drag_target = DragTarget::AppSlider(idx);
-                                        capture = true;
-                                        st.update_slider(x);
-                                        break;
+                                }
+                                if !hit_route_pill {
+                                    for slot in 0..sl.visible_apps {
+                                        let idx = app_scroll + slot;
+                                        if idx >= app_sessions.len() {
+                                            break;
+                                        }
+                                        let (_, sr) = st.app_row_rects(&sl, slot);
+                                        let hit_sr = D2D_RECT_F {
+                                            left: sr.left - 4.0,
+                                            top: sr.top - 5.0,
+                                            right: sr.right + 4.0,
+                                            bottom: sr.bottom + 5.0,
+                                        };
+                                        if rect_hit(hit_sr, x, y) {
+                                            st.drag_target = DragTarget::AppSlider(idx);
+                                            capture = true;
+                                            st.update_slider(x);
+                                            break;
+                                        }
                                     }
                                 }
                             }
@@ -8160,6 +8638,12 @@ unsafe fn flyout_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                     if let Some(st) = guard.as_mut() {
                         st.tracking_mouse = false;
                         let mut dirty = st.hover_row.take().is_some();
+                        if st.hover_route_slot.take().is_some() {
+                            dirty = true;
+                        }
+                        if st.pressed_route_slot.take().is_some() {
+                            dirty = true;
+                        }
                         match &mut st.kind {
                             FlyoutKind::Media { hovered_btn, .. } => {
                                 if hovered_btn.take().is_some() {
@@ -8271,9 +8755,40 @@ unsafe fn flyout_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                 ref spatial_options,
                                 ref devices,
                                 ref input_devices,
+                                ref app_sessions,
+                                app_scroll,
+                                routing_supported,
                                 ..
                             } = st.kind
                             {
+                                let rtl = st.lang.is_rtl();
+                                let mut next_route_slot = None;
+                                if !SOUND_APPS_COLLAPSED.load(Ordering::Relaxed)
+                                    && routing_supported
+                                    && devices.len() > 1
+                                {
+                                    for slot in 0..sl.visible_apps {
+                                        let idx = app_scroll + slot;
+                                        if idx >= app_sessions.len() {
+                                            break;
+                                        }
+                                        if sl.has_sys_first && slot == 0 && app_scroll == 0 {
+                                            continue;
+                                        }
+                                        if should_show_app_route_pill(
+                                            &app_sessions[idx],
+                                            devices.len(),
+                                            routing_supported,
+                                        ) && rect_hit(
+                                            app_route_pill_rect(st.width, &sl, slot, rtl),
+                                            x,
+                                            y,
+                                        ) {
+                                            next_route_slot = Some(slot);
+                                            break;
+                                        }
+                                    }
+                                }
                                 let next_row = if y >= st.height - 40.0 {
                                     Some(999)
                                 } else if sl.has_spatial
@@ -8293,8 +8808,11 @@ unsafe fn flyout_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                 } else {
                                     None
                                 };
-                                if next_row != st.hover_row {
+                                if next_row != st.hover_row
+                                    || next_route_slot != st.hover_route_slot
+                                {
                                     st.hover_row = next_row;
+                                    st.hover_route_slot = next_route_slot;
                                     st.render();
                                 }
                             }
@@ -8875,6 +9393,9 @@ unsafe fn flyout_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                             }
                             return;
                         }
+                        if st.pressed_route_slot.take().is_some() {
+                            st.render();
+                        }
                         st.handle_click(x, y);
                     }
                 }
@@ -8882,6 +9403,7 @@ unsafe fn flyout_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             if release_cap {
                 let _ = ReleaseCapture();
             }
+            run_pending_app_route_popover();
             LRESULT(0)
         }
         WM_RBUTTONUP => {
@@ -9219,6 +9741,7 @@ unsafe fn flyout_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                                 ref mut spatial_options,
                                                 ref mut app_sessions,
                                                 ref mut app_scroll,
+                                                ref mut routing_supported,
                                                 ref mut loading,
                                             } = st.kind
                                             {
@@ -9228,6 +9751,7 @@ unsafe fn flyout_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                                 *input_devices = snap.input_devices;
                                                 *spatial_options = snap.spatial_options;
                                                 *app_sessions = snap.app_sessions;
+                                                *routing_supported = snap.routing_supported;
                                                 *loading = false;
                                                 let max_off = app_sessions
                                                     .len()
@@ -9818,6 +10342,7 @@ unsafe fn flyout_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                     }
                 }
             });
+            run_pending_app_route_popover();
             LRESULT(0)
         }
         WM_ACTIVATE => {
@@ -9827,7 +10352,10 @@ unsafe fn flyout_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                     if let Some(st) = guard.as_mut() {
                         if state != WA_INACTIVE {
                             st.activated = true;
-                        } else if st.activated && st.opened_at.elapsed().as_millis() > 150 {
+                        } else if !st.sub_popover_open
+                            && st.activated
+                            && st.opened_at.elapsed().as_millis() > 150
+                        {
                             st.request_close();
                         }
                     }
@@ -10004,6 +10532,7 @@ fn show_flyout_window_ex(
             cached_fonts: RefCell::new(None),
             kind,
             lang,
+            theme: theme.clone(),
             tokens,
             dpi,
             monitor_work_rect: mon.work_rect,
@@ -10017,6 +10546,8 @@ fn show_flyout_window_ex(
             tracking_mouse: false,
             drag_target: DragTarget::None,
             hover_row: None,
+            hover_route_slot: None,
+            pressed_route_slot: None,
             kb_focus_idx: None,
             kb_mode: false,
             app_icons: HashMap::new(),
@@ -10032,6 +10563,8 @@ fn show_flyout_window_ex(
             last_frame: Instant::now(),
             activated: false,
             opened_at: Instant::now(),
+            sub_popover_open: false,
+            pending_route_popover: None,
             show_back,
             outcome: FlyoutOutcome::None,
             closed: false,
@@ -10304,21 +10837,39 @@ pub fn show_sound_flyout_ex(
     show_back: bool,
 ) -> FlyoutOutcome {
     let cached = SOUND_CACHED_SNAP.lock().ok().and_then(|g| g.clone());
-    let (volume, muted, devices, input_devices, spatial_options, app_sessions, loading) =
-        if let Some(snap) = cached {
-            (
-                snap.volume,
-                snap.muted,
-                snap.devices,
-                snap.input_devices,
-                snap.spatial_options,
-                snap.app_sessions,
-                false,
-            )
-        } else {
-            let (v, m) = get_master_volume().unwrap_or((0.5, false));
-            (v, m, Vec::new(), Vec::new(), Vec::new(), Vec::new(), true)
-        };
+    let (
+        volume,
+        muted,
+        devices,
+        input_devices,
+        spatial_options,
+        app_sessions,
+        routing_supported,
+        loading,
+    ) = if let Some(snap) = cached {
+        (
+            snap.volume,
+            snap.muted,
+            snap.devices,
+            snap.input_devices,
+            snap.spatial_options,
+            snap.app_sessions,
+            snap.routing_supported,
+            false,
+        )
+    } else {
+        let (v, m) = get_master_volume().unwrap_or((0.5, false));
+        (
+            v,
+            m,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            false,
+            true,
+        )
+    };
     let has_sys_first = app_sessions
         .first()
         .map(|s| s.is_system_sounds)
@@ -10349,6 +10900,7 @@ pub fn show_sound_flyout_ex(
             spatial_options,
             app_sessions,
             app_scroll: 0,
+            routing_supported,
             loading,
         },
         lang,
@@ -11027,6 +11579,47 @@ mod tests {
         assert!(three_in.input_end_y > one_in.input_end_y);
         assert!(three_in.total_h > one_in.total_h);
         assert!((one_in.total_h - (one_in.input_end_y + 46.0)).abs() < 0.01);
+    }
+
+    #[test]
+    fn sound_app_route_pill_visibility_and_disjoint_ltr_rtl_geometry() {
+        let app_ok = AppAudioSession {
+            key: "app:spotify".into(),
+            name: "Spotify".into(),
+            exe_path: r"C:\Spotify.exe".into(),
+            volume: 0.7,
+            muted: false,
+            is_active: true,
+            peak: 0.1,
+            is_system_sounds: false,
+            pids: vec![1234],
+            routed_device_id: None,
+        };
+        let mut sys = app_ok.clone();
+        sys.is_system_sounds = true;
+        let mut no_pid = app_ok.clone();
+        no_pid.pids.clear();
+
+        assert!(should_show_app_route_pill(&app_ok, 2, true));
+        assert!(!should_show_app_route_pill(&app_ok, 1, true));
+        assert!(!should_show_app_route_pill(&app_ok, 2, false));
+        assert!(!should_show_app_route_pill(&sys, 2, true));
+        assert!(!should_show_app_route_pill(&no_pid, 2, true));
+
+        let width = 336.0;
+        let sl = compute_sound_layout_ex(width, 2, true, 0, 2, 1, false, true);
+        let (icon_r, slider_r) = FlyoutState::app_row_rects_for_width(width, &sl, 1);
+        let ltr = app_route_pill_rect(width, &sl, 1, false);
+        let rtl = app_route_pill_rect(width, &sl, 1, true);
+        let pct_left = width - 52.0;
+
+        for pill in [ltr, rtl] {
+            assert!(pill.left >= icon_r.right + 4.0);
+            assert!(pill.right <= pct_left - 2.0);
+            assert!(pill.bottom <= slider_r.top - 4.0);
+            assert!(pill.right - pill.left >= 56.0);
+        }
+        assert!(ltr.left > rtl.left);
     }
 
     #[test]

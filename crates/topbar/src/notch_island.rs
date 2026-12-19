@@ -183,6 +183,7 @@ pub struct NotchIsland {
     pub last_art_key: String,
     pub art_retry_after: Option<Instant>,
     pub art_bitmap: Option<IconBitmap>,
+    pub art_accent: Option<D2D1_COLOR_F>,
     pub camera_active: bool,
     pub last_cam_check: Instant,
     pub last_applied_rgn: Option<(i32, i32, i32, i32, i32)>,
@@ -218,6 +219,7 @@ impl NotchIsland {
             last_art_key: String::new(),
             art_retry_after: None,
             art_bitmap: None,
+            art_accent: None,
             camera_active: false,
             last_cam_check: Instant::now() - Duration::from_secs(60),
             last_applied_rgn: None,
@@ -395,13 +397,12 @@ impl NotchIsland {
                     && media
                         .map(|m| m.is_playing && m.has_track())
                         .unwrap_or(false)
+                    && matches!(self.view, NotchView::Resting | NotchView::HoverPeek)
                 {
-                    if matches!(self.view, NotchView::Resting | NotchView::HoverPeek) {
-                        self.view = NotchView::HoverPeek;
-                        self.revert_at = Some(Instant::now() + MEDIA_GLANCE_TTL);
-                        self.retarget();
-                        return true;
-                    }
+                    self.view = NotchView::HoverPeek;
+                    self.revert_at = Some(Instant::now() + MEDIA_GLANCE_TTL);
+                    self.retarget();
+                    return true;
                 }
                 return false;
             }
@@ -739,6 +740,7 @@ impl NotchIsland {
     ) {
         self.last_art_key = key;
         self.art_retry_after = None;
+        self.art_accent = crate::media_banner::extract_cover_accent_bgra(w, h, bgra);
         self.art_bitmap = surface.create_icon_bitmap(w, h, bgra).ok();
     }
 
@@ -746,6 +748,7 @@ impl NotchIsland {
         self.last_art_key.clear();
         self.art_retry_after = None;
         self.art_bitmap = None;
+        self.art_accent = None;
     }
 
     /// Estimates inline indicator strip width so TopBar can prevent overlap with Right-zone icons.
@@ -1164,7 +1167,13 @@ impl NotchIsland {
             b: 0.77,
             a: 0.92,
         };
-        let accent = readable_notch_accent(tokens.accent);
+        let accent = if tokens.effects.high_contrast {
+            tokens.accent
+        } else {
+            self.art_accent
+                .and_then(|c| crate::media_banner::restrained_cover_accent(c, fill_col, false))
+                .unwrap_or_else(|| readable_notch_accent(tokens.accent))
+        };
         let on_accent = contrasting_text_on(accent);
         let glass_hover = D2D1_COLOR_F {
             r: 1.0,
@@ -1622,7 +1631,7 @@ impl NotchIsland {
                         // 5-button transport row with WCAG AA contrast on Play/Pause & instant press inset
                         let btn_cy = bar_y + 25.0;
                         let mid = (content.left + content.right) * 0.5;
-                        let btn_rad = tokens.radii.control.max(10.0).min(14.0);
+                        let btn_rad = tokens.radii.control.clamp(10.0, 14.0);
                         let specs: [(f32, f32, NotchHitAction); 5] = [
                             (mid - 94.0, 28.0, NotchHitAction::Prev),
                             (mid - 49.0, 34.0, NotchHitAction::SeekBack15),

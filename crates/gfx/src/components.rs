@@ -316,11 +316,8 @@ pub fn draw_glass_surface(
         GlassSurfaceLevel::Card => (
             if tokens.dark { 0.48 } else { 0.30 },
             1.8,
-            color_with_alpha(tokens.inset_group_top, if blur_on { 1.0 } else { 1.0 }),
-            color_with_alpha(
-                tokens.inset_group_bg,
-                if blur_on { 1.0 } else { 1.0 },
-            ),
+            color_with_alpha(tokens.inset_group_top, 1.0),
+            color_with_alpha(tokens.inset_group_bg, 1.0),
             if tokens.dark { 0.05 } else { 0.10 },
         ),
         GlassSurfaceLevel::Control => (

@@ -9351,11 +9351,12 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         st.tracking_mouse = false;
-                        if st.config.topbar.glass_island_enabled && !st.edit_mode {
-                            if st.notch.set_hovered(false) {
-                                st.mark_animating();
-                                st.render();
-                            }
+                        if st.config.topbar.glass_island_enabled
+                            && !st.edit_mode
+                            && st.notch.set_hovered(false)
+                        {
+                            st.mark_animating();
+                            st.render();
                         }
                         let _ = st.popover_mgr.on_topbar_hover(None, Instant::now());
                         if st.hover_desktop_corner

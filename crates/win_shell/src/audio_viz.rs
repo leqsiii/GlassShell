@@ -216,7 +216,7 @@ fn parse_mix_format(pwfx: *const WAVEFORMATEX) -> Option<(u32, usize, usize, Sam
         let ch = base.nChannels as usize;
         let align = base.nBlockAlign as usize;
         let bps = base.wBitsPerSample;
-        if sr < 8_000 || sr > 384_000 || ch == 0 || ch > 32 || align == 0 {
+        if !(8_000..=384_000).contains(&sr) || ch == 0 || ch > 32 || align == 0 {
             return None;
         }
         let kind = match base.wFormatTag {

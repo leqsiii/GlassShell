@@ -522,7 +522,8 @@ impl SpotlightState {
                     self.results.push(SearchResult::Clipboard(entry));
                 }
                 if self.results.len() < MAX_RESULTS {
-                    self.results.push(SearchResult::SystemCmd(SpotSystemCmd::ClearClipboard));
+                    self.results
+                        .push(SearchResult::SystemCmd(SpotSystemCmd::ClearClipboard));
                 }
             } else {
                 // Matching open windows first (up to 2)
@@ -1120,13 +1121,8 @@ impl SpotlightState {
                                 },
                                 &badge_bg_b,
                             );
-                            let _ = draw_vec_bolt(
-                                &self.surface,
-                                icon_cx,
-                                icon_cy,
-                                12.5,
-                                icon_color,
-                            );
+                            let _ =
+                                draw_vec_bolt(&self.surface, icon_cx, icon_cy, 12.5, icon_color);
                         }
                         SearchResult::Web(_) => {
                             let _ =
@@ -1154,7 +1150,14 @@ impl SpotlightState {
                         ),
                         SearchResult::Clipboard(entry) => {
                             let label = match &entry.kind {
-                                ClipboardEntryKind::Text(_) => entry.preview_line(52),
+                                ClipboardEntryKind::Text(_) => {
+                                    let p = entry.preview_line(52);
+                                    if p.is_empty() {
+                                        self.lang.t("spot.tag_clipboard").to_string()
+                                    } else {
+                                        p
+                                    }
+                                }
                                 ClipboardEntryKind::Image { width, height, .. } => format!(
                                     "{} ({width}×{height})",
                                     self.lang.t("spot.clip_image_label")
@@ -1188,7 +1191,7 @@ impl SpotlightState {
                         };
                         (tr, lr)
                     } else {
-                        let tag_left = self.width_dip - 18.0 - tag_w;
+                        let tag_left = (self.width_dip - 18.0 - tag_w).max(60.0);
                         let tr = D2D_RECT_F {
                             left: tag_left,
                             top: y,
@@ -1198,7 +1201,7 @@ impl SpotlightState {
                         let lr = D2D_RECT_F {
                             left: 46.0,
                             top: y,
-                            right: (tag_left - 12.0).max(120.0),
+                            right: (tag_left - 12.0).max(46.0),
                             bottom: y + ROW_H,
                         };
                         (tr, lr)

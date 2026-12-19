@@ -35,8 +35,8 @@ use windows::Win32::System::Memory::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, PostMessageW,
-    PostQuitMessage, RegisterClassExW, TranslateMessage, HMENU, HWND_MESSAGE, MSG,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_DESTROY, WNDCLASSEXW,
+    PostQuitMessage, RegisterClassExW, TranslateMessage, HMENU, HWND_MESSAGE, MSG, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_CLOSE, WM_DESTROY, WNDCLASSEXW,
 };
 
 const WM_CLIPBOARDUPDATE_ID: u32 = 0x031D;
@@ -222,7 +222,9 @@ pub fn validate_image_dimensions(width: u32, height: u32) -> Option<(u32, u32)> 
     if pixels > MAX_CLIP_IMAGE_PIXELS {
         return None;
     }
-    let rgba_bytes = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    let rgba_bytes = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
     if rgba_bytes > MAX_CLIP_IMAGE_BYTES {
         return None;
     }
@@ -258,8 +260,8 @@ pub fn dpapi_protect(plaintext: &[u8]) -> Result<Vec<u8>, u32> {
         return Ok(Vec::new());
     }
     // SAFETY: `CryptProtectData` succeeded and allocated `cbData` readable bytes at `pbData`.
-    let out = unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }
-        .to_vec();
+    let out =
+        unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec();
     Ok(out)
 }
 
@@ -293,7 +295,8 @@ pub fn dpapi_unprotect(ciphertext: &[u8]) -> Result<ZeroizingBytes, u32> {
         return Ok(ZeroizingBytes::new(Vec::new()));
     }
     // SAFETY: `CryptUnprotectData` succeeded and allocated `cbData` writable bytes at `pbData`.
-    let slice = unsafe { std::slice::from_raw_parts_mut(out_blob.pbData, out_blob.cbData as usize) };
+    let slice =
+        unsafe { std::slice::from_raw_parts_mut(out_blob.pbData, out_blob.cbData as usize) };
     let copy = ZeroizingBytes::new(slice.to_vec());
     zeroize_bytes(slice);
     Ok(copy)
@@ -628,10 +631,7 @@ impl ClipboardHistoryStore {
                     if validate_image_dimensions(w, h).is_none() {
                         continue;
                     }
-                    let is_png = item
-                        .get("is_png")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(true);
+                    let is_png = item.get("is_png").and_then(|v| v.as_bool()).unwrap_or(true);
                     let fp = item
                         .get("fingerprint")
                         .and_then(|v| v.as_str())
@@ -882,22 +882,22 @@ fn capture_current_clipboard(rt: &ClipboardRuntime, owner_hwnd: HWND) {
             return;
         };
         // SAFETY: Called while clipboard is open.
-        let has_exclude = exclude_fmt != 0
-            && unsafe { IsClipboardFormatAvailable(exclude_fmt).is_ok() };
-        let can_inc_bytes = if can_inc_fmt != 0
-            && unsafe { IsClipboardFormatAvailable(can_inc_fmt).is_ok() }
-        {
-            read_clipboard_bytes_bounded(can_inc_fmt, 16)
-        } else {
-            None
-        };
+        let has_exclude =
+            exclude_fmt != 0 && unsafe { IsClipboardFormatAvailable(exclude_fmt).is_ok() };
+        let can_inc_bytes =
+            if can_inc_fmt != 0 && unsafe { IsClipboardFormatAvailable(can_inc_fmt).is_ok() } {
+                read_clipboard_bytes_bounded(can_inc_fmt, 16)
+            } else {
+                None
+            };
         if should_skip_clipboard_for_privacy(has_exclude, can_inc_bytes.as_deref()) {
             return;
         }
 
         // Prefer UTF-16 text when present so spreadsheet cells stay text rather than raster blobs.
         if unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT_ID).is_ok() } {
-            let mut raw = match read_clipboard_bytes_bounded(CF_UNICODETEXT_ID, MAX_CLIP_TEXT_BYTES) {
+            let mut raw = match read_clipboard_bytes_bounded(CF_UNICODETEXT_ID, MAX_CLIP_TEXT_BYTES)
+            {
                 Some(b) => b,
                 None => return,
             };
@@ -1184,9 +1184,18 @@ mod tests {
     #[test]
     fn privacy_filter_blocks_exclude_format_and_zero_can_include_dword() {
         assert!(should_skip_clipboard_for_privacy(true, None));
-        assert!(should_skip_clipboard_for_privacy(true, Some(&1u32.to_le_bytes())));
-        assert!(should_skip_clipboard_for_privacy(false, Some(&0u32.to_le_bytes())));
-        assert!(!should_skip_clipboard_for_privacy(false, Some(&1u32.to_le_bytes())));
+        assert!(should_skip_clipboard_for_privacy(
+            true,
+            Some(&1u32.to_le_bytes())
+        ));
+        assert!(should_skip_clipboard_for_privacy(
+            false,
+            Some(&0u32.to_le_bytes())
+        ));
+        assert!(!should_skip_clipboard_for_privacy(
+            false,
+            Some(&1u32.to_le_bytes())
+        ));
         assert!(!should_skip_clipboard_for_privacy(false, Some(&[0u8, 0u8])));
         assert!(!should_skip_clipboard_for_privacy(false, None));
     }

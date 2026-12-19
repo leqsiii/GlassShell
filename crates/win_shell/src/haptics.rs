@@ -28,7 +28,7 @@ pub enum HapticCue {
     Toggle,
     /// Crossing a tactile slider detent (`0%`, `50%`, `100%`).
     SliderDetent,
-    /// Window snap (FancyZones) or Dock pin/unpin commit.
+    /// Window Snap Zones commit or Dock pin/unpin commit.
     Snap,
     /// Confirmation / positive completion feedback.
     Success,
@@ -235,8 +235,14 @@ mod tests {
     fn rate_limiter_enforces_25ms_window() {
         let t0 = Instant::now();
         assert!(should_fire_haptic(None, t0));
-        assert!(!should_fire_haptic(Some(t0), t0 + Duration::from_millis(10)));
-        assert!(!should_fire_haptic(Some(t0), t0 + Duration::from_millis(24)));
+        assert!(!should_fire_haptic(
+            Some(t0),
+            t0 + Duration::from_millis(10)
+        ));
+        assert!(!should_fire_haptic(
+            Some(t0),
+            t0 + Duration::from_millis(24)
+        ));
         assert!(should_fire_haptic(Some(t0), t0 + Duration::from_millis(25)));
         assert!(should_fire_haptic(Some(t0), t0 + Duration::from_millis(80)));
     }

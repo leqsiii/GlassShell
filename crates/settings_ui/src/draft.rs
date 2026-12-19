@@ -7,11 +7,13 @@ use glass_core::{
     UpdateChannel,
 };
 use glass_gfx::ApplyBarState;
-use glass_win_shell::{BatteryDetails, PowerMode};
+use glass_win_shell::{BatteryDetails, PowerMode, WindowsTaskbarSettings};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemDraft {
     pub autostart_enabled: bool,
+    pub desktop_context_menu_enabled: bool,
+    pub win_taskbar: WindowsTaskbarSettings,
     pub power_mode: PowerMode,
     pub screen_timeout_dc_min: u32,
     pub sleep_timeout_dc_min: u32,
@@ -20,8 +22,24 @@ pub struct SystemDraft {
 
 impl SystemDraft {
     pub fn from_state(autostart_enabled: bool, bat: &BatteryDetails) -> Self {
+        Self::from_full_state(
+            autostart_enabled,
+            false,
+            WindowsTaskbarSettings::default(),
+            bat,
+        )
+    }
+
+    pub fn from_full_state(
+        autostart_enabled: bool,
+        desktop_context_menu_enabled: bool,
+        win_taskbar: WindowsTaskbarSettings,
+        bat: &BatteryDetails,
+    ) -> Self {
         Self {
             autostart_enabled,
+            desktop_context_menu_enabled,
+            win_taskbar,
             power_mode: bat.power_mode,
             screen_timeout_dc_min: bat.screen_timeout_dc_min,
             sleep_timeout_dc_min: bat.sleep_timeout_dc_min,
@@ -60,6 +78,8 @@ pub struct ApplyPayload {
     pub target: SettingsSnapshot,
     pub diff: ConfigChangeSet,
     pub autostart_changed: bool,
+    pub desktop_ctx_changed: bool,
+    pub win_taskbar_changed: bool,
     pub power_mode_changed: bool,
     pub screen_timeout_changed: bool,
     pub sleep_timeout_changed: bool,
@@ -71,6 +91,7 @@ pub struct ApplyWorkerResult {
     pub applied_snapshot: SettingsSnapshot,
     pub diff: ConfigChangeSet,
     pub autostart_changed: bool,
+    pub desktop_ctx_changed: bool,
     pub error: Option<String>,
 }
 
@@ -80,6 +101,18 @@ pub trait ApplyBackend {
     fn save_config(&mut self, cfg: &AppConfig) -> Result<(), String>;
     fn save_topbar_modules(&mut self, mods: &TopBarModulesConfig) -> Result<(), String>;
     fn set_autostart(&mut self, enabled: bool) -> Result<(), String>;
+    fn set_desktop_context_menu(&mut self, enabled: bool) -> Result<(), String> {
+        let _ = enabled;
+        Ok(())
+    }
+    fn apply_windows_taskbar(
+        &mut self,
+        prev: &WindowsTaskbarSettings,
+        next: &WindowsTaskbarSettings,
+    ) -> Result<(), String> {
+        let _ = (prev, next);
+        Ok(())
+    }
     fn set_power_mode(&mut self, mode: PowerMode) -> Result<(), String>;
     fn set_screen_timeout_dc(&mut self, min: u32) -> Result<(), String>;
     fn set_sleep_timeout_dc(&mut self, min: u32) -> Result<(), String>;
@@ -147,6 +180,8 @@ enum AppliedStep {
     Config,
     TopBarModules,
     Autostart,
+    DesktopContextMenu,
+    WindowsTaskbar,
     PowerMode,
     ScreenTimeout,
     SleepTimeout,
@@ -159,6 +194,8 @@ impl AppliedStep {
             Self::Config => "config",
             Self::TopBarModules => "topbar modules",
             Self::Autostart => "autostart",
+            Self::DesktopContextMenu => "desktop context menu",
+            Self::WindowsTaskbar => "windows taskbar",
             Self::PowerMode => "power mode",
             Self::ScreenTimeout => "screen timeout",
             Self::SleepTimeout => "sleep timeout",
@@ -168,6 +205,7 @@ impl AppliedStep {
 
     fn execute(
         self,
+        prev_snap: &SettingsSnapshot,
         snap: &SettingsSnapshot,
         backend: &mut dyn ApplyBackend,
     ) -> Result<(), String> {
@@ -175,6 +213,11 @@ impl AppliedStep {
             Self::Config => backend.save_config(&snap.config),
             Self::TopBarModules => backend.save_topbar_modules(&snap.topbar_modules),
             Self::Autostart => backend.set_autostart(snap.system.autostart_enabled),
+            Self::DesktopContextMenu => {
+                backend.set_desktop_context_menu(snap.system.desktop_context_menu_enabled)
+            }
+            Self::WindowsTaskbar => backend
+                .apply_windows_taskbar(&prev_snap.system.win_taskbar, &snap.system.win_taskbar),
             Self::PowerMode => backend.set_power_mode(snap.system.power_mode),
             Self::ScreenTimeout => backend.set_screen_timeout_dc(snap.system.screen_timeout_dc_min),
             Self::SleepTimeout => backend.set_sleep_timeout_dc(snap.system.sleep_timeout_dc_min),
@@ -189,6 +232,10 @@ impl AppliedStep {
             Self::Config => to.config = from.config.clone(),
             Self::TopBarModules => to.topbar_modules = from.topbar_modules.clone(),
             Self::Autostart => to.system.autostart_enabled = from.system.autostart_enabled,
+            Self::DesktopContextMenu => {
+                to.system.desktop_context_menu_enabled = from.system.desktop_context_menu_enabled
+            }
+            Self::WindowsTaskbar => to.system.win_taskbar = from.system.win_taskbar,
             Self::PowerMode => to.system.power_mode = from.system.power_mode,
             Self::ScreenTimeout => {
                 to.system.screen_timeout_dc_min = from.system.screen_timeout_dc_min
@@ -212,6 +259,7 @@ pub fn execute_apply_transaction<B: ApplyBackend>(
             applied_snapshot: payload.committed.clone(),
             diff: ConfigChangeSet::default(),
             autostart_changed: false,
+            desktop_ctx_changed: false,
             error: Some(format!("validation: {msg}")),
         };
     }
@@ -225,6 +273,12 @@ pub fn execute_apply_transaction<B: ApplyBackend>(
     }
     if payload.autostart_changed {
         plan.push(AppliedStep::Autostart);
+    }
+    if payload.desktop_ctx_changed {
+        plan.push(AppliedStep::DesktopContextMenu);
+    }
+    if payload.win_taskbar_changed {
+        plan.push(AppliedStep::WindowsTaskbar);
     }
     if payload.power_mode_changed {
         plan.push(AppliedStep::PowerMode);
@@ -244,7 +298,7 @@ pub fn execute_apply_transaction<B: ApplyBackend>(
     let mut failure: Option<(AppliedStep, String)> = None;
 
     for step in plan {
-        match step.execute(&payload.target, backend) {
+        match step.execute(&payload.committed, &payload.target, backend) {
             Ok(()) => {
                 step.copy_field(&payload.target, &mut applied_snapshot);
                 completed.push(step);
@@ -260,7 +314,7 @@ pub fn execute_apply_transaction<B: ApplyBackend>(
     if let Some((failed_step, err)) = failure {
         let mut rollback_errors: Vec<String> = Vec::new();
         for prev in completed.into_iter().rev() {
-            match prev.execute(&payload.committed, backend) {
+            match prev.execute(&payload.target, &payload.committed, backend) {
                 Ok(()) => prev.copy_field(&payload.committed, &mut applied_snapshot),
                 Err(rb_err) => {
                     rollback_errors.push(format!("rollback failed for {}: {rb_err}", prev.label()));
@@ -285,6 +339,8 @@ pub fn execute_apply_transaction<B: ApplyBackend>(
     ApplyWorkerResult {
         autostart_changed: payload.committed.system.autostart_enabled
             != applied_snapshot.system.autostart_enabled,
+        desktop_ctx_changed: payload.committed.system.desktop_context_menu_enabled
+            != applied_snapshot.system.desktop_context_menu_enabled,
         applied_snapshot,
         diff: applied_diff,
         error: error_msg,
@@ -405,6 +461,13 @@ impl SettingsDraftManager {
         );
         push_bool!(
             SettingsTab::General,
+            "general.desktop_context_menu",
+            "set.desktop_ctx_title",
+            old_s.desktop_context_menu_enabled,
+            new_s.desktop_context_menu_enabled,
+        );
+        push_bool!(
+            SettingsTab::General,
             "general.watchdog",
             "set.watchdog_title",
             old_c.general.enable_watchdog,
@@ -454,6 +517,81 @@ impl SettingsDraftManager {
         );
 
         // Dock
+        push_bool!(
+            SettingsTab::Dock,
+            "win_tb.auto_hide",
+            "win_tb.auto_hide",
+            old_s.win_taskbar.auto_hide,
+            new_s.win_taskbar.auto_hide,
+        );
+        if old_s.win_taskbar.alignment_center != new_s.win_taskbar.alignment_center {
+            items.push(DraftChangeItem {
+                tab: SettingsTab::Dock,
+                setting_id: "win_tb.alignment",
+                label_key: "win_tb.alignment",
+                old_value: lang
+                    .t(if old_s.win_taskbar.alignment_center {
+                        "win_tb.align_center"
+                    } else {
+                        "win_tb.align_left"
+                    })
+                    .to_string(),
+                new_value: lang
+                    .t(if new_s.win_taskbar.alignment_center {
+                        "win_tb.align_center"
+                    } else {
+                        "win_tb.align_left"
+                    })
+                    .to_string(),
+                requires_restart: false,
+            });
+        }
+        if old_s.win_taskbar.search_mode != new_s.win_taskbar.search_mode {
+            let sm_lbl = |m: u32| {
+                lang.t(match m {
+                    0 => "win_tb.search_hide",
+                    2 => "win_tb.search_box",
+                    _ => "win_tb.search_icon",
+                })
+                .to_string()
+            };
+            items.push(DraftChangeItem {
+                tab: SettingsTab::Dock,
+                setting_id: "win_tb.search",
+                label_key: "win_tb.search",
+                old_value: sm_lbl(old_s.win_taskbar.search_mode),
+                new_value: sm_lbl(new_s.win_taskbar.search_mode),
+                requires_restart: false,
+            });
+        }
+        push_bool!(
+            SettingsTab::Dock,
+            "win_tb.task_view",
+            "win_tb.task_view",
+            old_s.win_taskbar.show_task_view,
+            new_s.win_taskbar.show_task_view,
+        );
+        push_bool!(
+            SettingsTab::Dock,
+            "win_tb.widgets",
+            "win_tb.widgets",
+            old_s.win_taskbar.show_widgets,
+            new_s.win_taskbar.show_widgets,
+        );
+        push_bool!(
+            SettingsTab::Dock,
+            "win_tb.small_icons",
+            "win_tb.small_icons",
+            old_s.win_taskbar.small_icons,
+            new_s.win_taskbar.small_icons,
+        );
+        push_bool!(
+            SettingsTab::Dock,
+            "win_tb.badges",
+            "win_tb.badges",
+            old_s.win_taskbar.show_badges,
+            new_s.win_taskbar.show_badges,
+        );
         push_slider!(
             SettingsTab::Dock,
             "dock.icon_size",
@@ -898,6 +1036,13 @@ impl SettingsDraftManager {
             old_c.animations.respect_os_reduced_motion,
             new_c.animations.respect_os_reduced_motion,
         );
+        push_bool!(
+            SettingsTab::Animations,
+            "anim.haptics",
+            "anim.haptics",
+            old_c.general.haptics_enabled,
+            new_c.general.haptics_enabled,
+        );
         push_slider!(
             SettingsTab::Animations,
             "anim.speed",
@@ -1091,6 +1236,20 @@ impl SettingsDraftManager {
             old_c.powertools.grab_and_move,
             new_c.powertools.grab_and_move,
         );
+        push_bool!(
+            SettingsTab::PowerTools,
+            "pt.clipboard_history",
+            "pt_cfg.clipboard_history_title",
+            old_c.powertools.clipboard_history,
+            new_c.powertools.clipboard_history,
+        );
+        push_bool!(
+            SettingsTab::PowerTools,
+            "pt.quick_look",
+            "pt_cfg.quick_look_title",
+            old_c.powertools.quick_look,
+            new_c.powertools.quick_look,
+        );
 
         // Notifications & Privacy
         push_bool!(
@@ -1261,6 +1420,9 @@ impl SettingsDraftManager {
         Some(ApplyPayload {
             autostart_changed: self.committed.system.autostart_enabled
                 != draft.system.autostart_enabled,
+            desktop_ctx_changed: self.committed.system.desktop_context_menu_enabled
+                != draft.system.desktop_context_menu_enabled,
+            win_taskbar_changed: self.committed.system.win_taskbar != draft.system.win_taskbar,
             power_mode_changed: self.committed.system.power_mode != draft.system.power_mode,
             screen_timeout_changed: self.committed.system.screen_timeout_dc_min
                 != draft.system.screen_timeout_dc_min,
@@ -1362,12 +1524,7 @@ fn fmt_lang_name(code: &str, lang: UiLang) -> String {
 }
 
 fn fmt_banner_pos(pos: NotificationBannerPosition, lang: UiLang) -> String {
-    match pos {
-        NotificationBannerPosition::TopRight => lang.t("notif.pos_top_right"),
-        NotificationBannerPosition::TopCenter => lang.t("notif.pos_top_center"),
-        NotificationBannerPosition::BottomCenter => lang.t("notif.pos_bottom_center"),
-    }
-    .to_string()
+    lang.t(pos.i18n_key()).to_string()
 }
 
 fn fmt_dock_monitor(mode: DockMonitorMode, index: usize, lang: UiLang) -> String {
@@ -1460,6 +1617,8 @@ mod tests {
             topbar_modules: TopBarModulesConfig::default_minimal(),
             system: SystemDraft {
                 autostart_enabled: false,
+                desktop_context_menu_enabled: false,
+                win_taskbar: WindowsTaskbarSettings::default(),
                 power_mode: PowerMode::Balanced,
                 screen_timeout_dc_min: 5,
                 sleep_timeout_dc_min: 15,
@@ -1518,6 +1677,7 @@ mod tests {
             applied_snapshot: committed.clone(),
             diff: ConfigChangeSet::default(),
             autostart_changed: false,
+            desktop_ctx_changed: false,
             error: Some("disk full".into()),
         };
         assert!(!mgr.finish_apply(&draft, failed, UiLang::En));
@@ -1533,6 +1693,7 @@ mod tests {
             applied_snapshot: payload2.target.clone(),
             diff: payload2.diff,
             autostart_changed: false,
+            desktop_ctx_changed: false,
             error: None,
         };
         assert!(mgr.finish_apply(&draft, ok, UiLang::En));

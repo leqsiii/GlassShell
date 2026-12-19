@@ -146,8 +146,8 @@ fn capture_process_tree_snapshot() -> HashMap<u32, (u32, String)> {
                     .iter()
                     .position(|&c| c == 0)
                     .unwrap_or(entry.szExeFile.len());
-                let exe_lower = String::from_utf16_lossy(&entry.szExeFile[..nul_pos])
-                    .to_ascii_lowercase();
+                let exe_lower =
+                    String::from_utf16_lossy(&entry.szExeFile[..nul_pos]).to_ascii_lowercase();
                 tree.insert(entry.th32ProcessID, (entry.th32ParentProcessID, exe_lower));
                 if Process32NextW(snap, &mut entry).is_err() {
                     break;
@@ -814,11 +814,19 @@ impl std::fmt::Display for AudioRoutingError {
             Self::ComApartmentUnavailable => write!(f, "COM apartment initialization failed"),
             Self::CombaseUnavailable => write!(f, "combase.dll WinRT exports unavailable"),
             Self::FactoryUnavailable(hr) => {
-                write!(f, "AudioPolicyConfig factory unavailable (0x{:08X})", *hr as u32)
+                write!(
+                    f,
+                    "AudioPolicyConfig factory unavailable (0x{:08X})",
+                    *hr as u32
+                )
             }
-            Self::InvalidVTable => write!(f, "AudioPolicyConfig returned a null vtable or method slot"),
+            Self::InvalidVTable => {
+                write!(f, "AudioPolicyConfig returned a null vtable or method slot")
+            }
             Self::InvalidInput => write!(f, "invalid PID or audio device identifier"),
-            Self::HResult(hr) => write!(f, "AudioPolicyConfig returned HRESULT 0x{:08X}", *hr as u32),
+            Self::HResult(hr) => {
+                write!(f, "AudioPolicyConfig returned HRESULT 0x{:08X}", *hr as u32)
+            }
             Self::NoMatchingSession => write!(f, "no active audio sessions found for application"),
         }
     }
@@ -868,9 +876,7 @@ pub fn unpack_audio_policy_device_id(raw: &str) -> String {
         DEVINTERFACE_AUDIO_RENDER_SUFFIX,
         DEVINTERFACE_AUDIO_CAPTURE_SUFFIX,
     ] {
-        if s.len() >= suffix.len()
-            && s[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
-        {
+        if s.len() >= suffix.len() && s[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix) {
             s = &s[..s.len() - suffix.len()];
             break;
         }
@@ -881,8 +887,7 @@ pub fn unpack_audio_policy_device_id(raw: &str) -> String {
 type FnWindowsCreateString =
     unsafe extern "system" fn(*const u16, u32, *mut *mut c_void) -> HRESULT;
 type FnWindowsDeleteString = unsafe extern "system" fn(*mut c_void) -> HRESULT;
-type FnWindowsGetStringRawBuffer =
-    unsafe extern "system" fn(*mut c_void, *mut u32) -> *const u16;
+type FnWindowsGetStringRawBuffer = unsafe extern "system" fn(*mut c_void, *mut u32) -> *const u16;
 type FnRoGetActivationFactory =
     unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> HRESULT;
 
@@ -1068,7 +1073,8 @@ impl AudioPolicyFactoryGuard {
             factory_ptr = std::ptr::null_mut();
             // SAFETY: `class_hstr.raw()` is a valid non-null WinRT HSTRING, `iid` is a valid GUID,
             // and `factory_ptr` receives an owned COM reference on `hr.is_ok()`.
-            let hr = unsafe { (api.get_activation_factory)(class_hstr.raw(), iid, &mut factory_ptr) };
+            let hr =
+                unsafe { (api.get_activation_factory)(class_hstr.raw(), iid, &mut factory_ptr) };
             last_hr = hr;
             if hr.is_ok() && !factory_ptr.is_null() {
                 break;
@@ -1183,8 +1189,8 @@ pub fn set_pid_audio_output_device(pid: u32, device_id: &str) -> Result<(), Audi
     if pid == 0 || device_id.contains('\0') {
         return Err(AudioRoutingError::InvalidInput);
     }
-    let _com = ComApartmentGuard::ensure_any()
-        .map_err(|_| AudioRoutingError::ComApartmentUnavailable)?;
+    let _com =
+        ComApartmentGuard::ensure_any().map_err(|_| AudioRoutingError::ComApartmentUnavailable)?;
     let factory = AudioPolicyFactoryGuard::acquire()?;
     factory.set_persisted_render(pid, device_id)
 }
@@ -1212,8 +1218,8 @@ pub fn set_app_audio_output_device(
     if app_key.trim().is_empty() || app_key == "sys:sounds" || device_id.contains('\0') {
         return Err(AudioRoutingError::InvalidInput);
     }
-    let _com = ComApartmentGuard::ensure_any()
-        .map_err(|_| AudioRoutingError::ComApartmentUnavailable)?;
+    let _com =
+        ComApartmentGuard::ensure_any().map_err(|_| AudioRoutingError::ComApartmentUnavailable)?;
     let factory = AudioPolicyFactoryGuard::acquire()?;
     let sessions = list_app_audio_sessions();
     let Some(target) = sessions
@@ -2057,7 +2063,10 @@ mod tests {
             unpack_audio_policy_device_id(&packed_render.to_uppercase()),
             endpoint.to_uppercase()
         );
-        assert_eq!(pack_audio_policy_device_id(&packed_render, false), packed_render);
+        assert_eq!(
+            pack_audio_policy_device_id(&packed_render, false),
+            packed_render
+        );
 
         // Capture endpoint round-trip
         let packed_cap = pack_audio_policy_device_id(endpoint, true);

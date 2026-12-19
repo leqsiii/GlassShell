@@ -110,10 +110,7 @@ fn is_shell_system_process_name(process_name: &str) -> bool {
 }
 
 fn is_winforms_dropdown(facts: &WindowFilterFacts) -> bool {
-    let starts_winforms = facts
-        .class_name
-        .len()
-        >= WINFORMS_CLASS_PREFIX.len()
+    let starts_winforms = facts.class_name.len() >= WINFORMS_CLASS_PREFIX.len()
         && facts.class_name[..WINFORMS_CLASS_PREFIX.len()]
             .eq_ignore_ascii_case(WINFORMS_CLASS_PREFIX);
     let is_popup = (facts.style & WS_POPUP.0) != 0;
@@ -123,7 +120,7 @@ fn is_winforms_dropdown(facts: &WindowFilterFacts) -> bool {
     starts_winforms && is_popup && !has_caption_or_frame && !is_app_or_modal && has_savebits
 }
 
-/// Pure eligibility classifier matching CenterStage's strict window filter rules.
+/// Pure eligibility classifier enforcing strict window eligibility filter rules.
 pub fn classify_window_eligibility(
     facts: &WindowFilterFacts,
     allow_dialogs: bool,
@@ -160,8 +157,7 @@ pub fn classify_window_eligibility(
     if !facts.process_name.is_empty() && is_shell_system_process_name(&facts.process_name) {
         return WindowFilterDecision::ShellProcess;
     }
-    let is_dialog =
-        facts.class_name == "#32770" || (facts.ex_style & WS_EX_DLGMODALFRAME.0) != 0;
+    let is_dialog = facts.class_name == "#32770" || (facts.ex_style & WS_EX_DLGMODALFRAME.0) != 0;
     if is_dialog && !allow_dialogs {
         return WindowFilterDecision::DialogDisallowed;
     }
@@ -221,7 +217,9 @@ pub fn read_window_filter_facts(hwnd: HWND, process_name: &str) -> Option<Window
 /// Fast eligibility predicate safe to call from `WH_MOUSE_LL` or worker threads (zero IPC).
 pub fn is_hwnd_eligible_for_placement(hwnd: HWND, allow_dialogs: bool) -> bool {
     read_window_filter_facts(hwnd, "")
-        .map(|facts| classify_window_eligibility(&facts, allow_dialogs) == WindowFilterDecision::Eligible)
+        .map(|facts| {
+            classify_window_eligibility(&facts, allow_dialogs) == WindowFilterDecision::Eligible
+        })
         .unwrap_or(false)
 }
 
@@ -235,8 +233,8 @@ pub(crate) fn rect_matches_target_within_tolerance(
     let tol = tolerance_px.max(0);
     let obs_w = observed.2 - observed.0;
     let obs_h = observed.3 - observed.1;
-    let pos_ok = (observed.0 - target_xywh.0).abs() <= tol
-        && (observed.1 - target_xywh.1).abs() <= tol;
+    let pos_ok =
+        (observed.0 - target_xywh.0).abs() <= tol && (observed.1 - target_xywh.1).abs() <= tol;
     if !pos_ok {
         return false;
     }
@@ -332,7 +330,12 @@ where
         r
     };
     if rect_matches_target_within_tolerance(
-        (orig_rect.left, orig_rect.top, orig_rect.right, orig_rect.bottom),
+        (
+            orig_rect.left,
+            orig_rect.top,
+            orig_rect.right,
+            orig_rect.bottom,
+        ),
         outer_target_xywh,
         resize,
         1,

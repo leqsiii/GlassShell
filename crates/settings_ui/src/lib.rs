@@ -28,7 +28,7 @@ use glass_core::backup::{
 };
 use glass_core::diagnostics::export_diagnostics_zip;
 use glass_core::footprint::{
-    collect_system_footprint_with_registry, export_manifest_to_path, save_manifest,
+    collect_system_footprint_full, export_manifest_to_path, save_manifest,
 };
 use glass_core::logging::set_log_level;
 use glass_core::meta::{
@@ -38,8 +38,8 @@ use glass_core::meta::{
 use glass_core::paths;
 use glass_core::updater::{load_update_history, ReleaseInfo, UpdateCheckResult};
 use glass_core::{
-    AppConfig, ConfigChangeSet, LogLevel, ModuleVisibility, Spring, SpringConfig, TopBarModuleId,
-    TopBarModulesConfig, TopBarZone, UiLang,
+    AppConfig, ConfigChangeSet, LogLevel, ModuleVisibility, NotificationBannerPosition, Spring,
+    SpringConfig, TopBarModuleId, TopBarModulesConfig, TopBarZone, UiLang,
 };
 use glass_gfx::{
     color_with_alpha, dpi_from_wm_dpichanged, draw_apply_changes_bar_animated, draw_button,
@@ -48,18 +48,21 @@ use glass_gfx::{
     draw_vec_control_center, draw_vec_display, draw_vec_dock_glyph, draw_vec_gear, draw_vec_lock,
     draw_vec_mirror, draw_vec_mixer_sliders, draw_vec_refresh, draw_vec_sun, draw_vec_theme,
     force_foreground_window, measure_apply_bar_rects, monitor_from_cursor,
-    wait_for_vblank_or_fallback, ActiveModalGuard, ApplyBarLabels, ApplyBarState, ButtonVariant,
-    ControlState, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, MotionTokens,
-    StatusTone, TextAlign,
+    show_glass_popover_themed_rtl, wait_for_vblank_or_fallback, ActiveModalGuard, ApplyBarLabels,
+    ApplyBarState, ButtonVariant, ControlState, DesignTokens, FontWeight, GfxSurface,
+    GlassBackdropWindow, MotionTokens, PopoverAnchor, PopoverEntry, StatusTone, TextAlign,
 };
 use glass_win_shell::{
-    check_for_updates_sync, detect_hardware_capabilities, detect_os_lang,
-    generate_and_open_battery_report, get_battery_details, get_system_specs, is_autostart_enabled,
+    apply_windows_taskbar_settings, check_for_updates_sync, clear_clipboard_history,
+    detect_hardware_capabilities, detect_os_lang, generate_and_open_battery_report,
+    get_battery_details, get_system_specs, is_autostart_enabled, is_desktop_context_menu_enabled,
     is_windows_dark_theme_enabled, open_battery_settings, open_folder_in_explorer,
-    open_url_in_browser, perform_safe_cleanup, pick_export_zip_path, pick_import_backup_path,
-    remove_all_registry_entries, reveal_file_in_explorer, set_autostart,
-    set_battery_saver_threshold, set_power_mode, set_screen_timeout_dc_minutes,
+    open_url_in_browser, open_windows_taskbar_settings, perform_safe_cleanup, pick_export_zip_path,
+    pick_import_backup_path, read_windows_taskbar_settings, remove_all_registry_entries,
+    reveal_file_in_explorer, set_autostart, set_battery_saver_threshold,
+    set_desktop_context_menu_enabled, set_power_mode, set_screen_timeout_dc_minutes,
     set_sleep_timeout_dc_minutes, stage_portable_update, CleanupOptions, StagedUpdate,
+    WindowsTaskbarSettings,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -69,12 +72,13 @@ use std::sync::Mutex;
 use std::time::Instant;
 use windows::core::w;
 use windows::Foundation::Numerics::Matrix3x2;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -193,6 +197,8 @@ enum DeferredAction {
     RunFirstRunSetup,
     ShowWhatsNewPopup,
     DeleteSpaceConfirmed(u64),
+    ClearClipboardHistoryConfirmed,
+    OpenNotifBannerPosPicker,
     CleanUninstall,
     NotifyLive(AppConfig, ConfigChangeSet),
 }
@@ -288,7 +294,12 @@ impl SettingsState {
         SettingsSnapshot {
             config: self.config.clone(),
             topbar_modules: self.topbar_modules.clone(),
-            system: SystemDraft::from_state(self.autostart_enabled, &self.battery),
+            system: SystemDraft::from_full_state(
+                self.autostart_enabled,
+                self.desktop_context_menu_enabled,
+                self.win_taskbar,
+                &self.battery,
+            ),
         }
     }
 
@@ -296,6 +307,8 @@ impl SettingsState {
         self.config = snap.config.clone();
         self.topbar_modules = snap.topbar_modules.clone();
         self.autostart_enabled = snap.system.autostart_enabled;
+        self.desktop_context_menu_enabled = snap.system.desktop_context_menu_enabled;
+        self.win_taskbar = snap.system.win_taskbar;
         snap.system.apply_to_battery(&mut self.battery);
         self.sync_backdrop_preview();
     }
@@ -372,13 +385,34 @@ impl SettingsState {
 
             fn set_autostart(&mut self, enabled: bool) -> Result<(), String> {
                 set_autostart(enabled)?;
-                let man = collect_system_footprint_with_registry(
+                let man = collect_system_footprint_full(
                     enabled,
                     glass_win_shell::has_app_registry_key(),
+                    is_desktop_context_menu_enabled(),
                     None,
                 );
                 let _ = save_manifest(&man);
                 Ok(())
+            }
+
+            fn set_desktop_context_menu(&mut self, enabled: bool) -> Result<(), String> {
+                set_desktop_context_menu_enabled(enabled)?;
+                let man = collect_system_footprint_full(
+                    is_autostart_enabled(),
+                    glass_win_shell::has_app_registry_key(),
+                    enabled,
+                    None,
+                );
+                let _ = save_manifest(&man);
+                Ok(())
+            }
+
+            fn apply_windows_taskbar(
+                &mut self,
+                prev: &WindowsTaskbarSettings,
+                next: &WindowsTaskbarSettings,
+            ) -> Result<(), String> {
+                apply_windows_taskbar_settings(prev, next)
             }
 
             fn set_power_mode(&mut self, mode: glass_win_shell::PowerMode) -> Result<(), String> {
@@ -440,9 +474,11 @@ impl SettingsState {
 
     fn refresh_footprint(&mut self) {
         self.autostart_enabled = is_autostart_enabled();
-        self.manifest = collect_system_footprint_with_registry(
+        self.desktop_context_menu_enabled = is_desktop_context_menu_enabled();
+        self.manifest = collect_system_footprint_full(
             self.autostart_enabled,
             glass_win_shell::has_app_registry_key(),
+            self.desktop_context_menu_enabled,
             None,
         );
         let _ = save_manifest(&self.manifest);
@@ -645,38 +681,44 @@ impl SettingsState {
                 radiusX: tokens.radii.window,
                 radiusY: tokens.radii.window,
             };
-            ctx.FillRoundedRectangle(&outer, &bg_b);
-
-            // Denser translucent sidebar panel flush with the vertical separator (no inner corner notch)
-            ctx.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left: side_x0,
-                        top: 2.0,
-                        right: side_x1,
-                        bottom: self.h - 2.0,
+            // Single-layer non-overlapping backdrop fills (zero alpha stacking between sidebar & content).
+            let (side_clip, main_clip) = if rtl {
+                (
+                    D2D_RECT_F {
+                        left: sep_x,
+                        top: 0.0,
+                        right: self.w,
+                        bottom: self.h,
                     },
-                    radiusX: tokens.radii.window,
-                    radiusY: tokens.radii.window,
-                },
-                &side_b,
-            );
-            let seam_r = if rtl {
-                D2D_RECT_F {
-                    left: sep_x,
-                    top: 2.0,
-                    right: (sep_x + tokens.radii.window).min(side_x1),
-                    bottom: self.h - 2.0,
-                }
+                    D2D_RECT_F {
+                        left: 0.0,
+                        top: 0.0,
+                        right: sep_x,
+                        bottom: self.h,
+                    },
+                )
             } else {
-                D2D_RECT_F {
-                    left: (sep_x - tokens.radii.window).max(side_x0),
-                    top: 2.0,
-                    right: sep_x,
-                    bottom: self.h - 2.0,
-                }
+                (
+                    D2D_RECT_F {
+                        left: 0.0,
+                        top: 0.0,
+                        right: sep_x,
+                        bottom: self.h,
+                    },
+                    D2D_RECT_F {
+                        left: sep_x,
+                        top: 0.0,
+                        right: self.w,
+                        bottom: self.h,
+                    },
+                )
             };
-            ctx.FillRectangle(&seam_r, &side_b);
+            ctx.PushAxisAlignedClip(&side_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            ctx.FillRoundedRectangle(&outer, &side_b);
+            ctx.PopAxisAlignedClip();
+            ctx.PushAxisAlignedClip(&main_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            ctx.FillRoundedRectangle(&outer, &bg_b);
+            ctx.PopAxisAlignedClip();
             ctx.DrawLine(
                 D2D_POINT_2F { x: sep_x, y: 2.0 },
                 D2D_POINT_2F {
@@ -948,11 +990,16 @@ impl SettingsState {
             let side_origin_y = side_list_top - self.sidebar_scroll_y + 2.0;
             if !searching {
                 let pill_top = side_origin_y + self.sidebar_pill_y.value;
+                let stretch = if motion.enabled {
+                    (self.sidebar_pill_y.velocity.abs() * 0.0035).clamp(0.0, 2.4)
+                } else {
+                    0.0
+                };
                 let pill_r = D2D_RECT_F {
                     left: side_x0 + 10.0,
-                    top: pill_top,
+                    top: pill_top - stretch * 0.5,
                     right: side_x1 - 10.0,
-                    bottom: pill_top + row_h,
+                    bottom: pill_top + row_h + stretch * 0.5,
                 };
                 if pill_r.bottom >= side_list_top - 4.0 && pill_r.top <= side_list_bottom + 4.0 {
                     draw_floating_glass_pill(
@@ -1186,19 +1233,35 @@ impl SettingsState {
                 left: clip_left,
                 top: CONTENT_TOP,
                 right: clip_right,
-                bottom: (footer_top + 14.0).min(self.h - 4.0),
+                bottom: (footer_top - 2.0).max(CONTENT_TOP + 1.0),
             };
             ctx.PushAxisAlignedClip(&clip_rect, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
-            let tab_t = self.tab_transition_spring.value.clamp(0.0, 1.0);
+            let tab_raw = self.tab_transition_spring.value;
+            let tab_alpha = tab_raw.clamp(0.0, 1.0);
             let mut tab_prev_xform = Matrix3x2::identity();
-            let has_tab_slide = tab_t < 0.999;
+            let has_tab_slide = (1.0 - tab_raw).abs() > 0.001;
             if has_tab_slide {
                 ctx.GetTransform(&mut tab_prev_xform);
-                let slide_y = 7.0 * self.tab_transition_dir * (1.0 - tab_t);
-                ctx.SetTransform(&(Matrix3x2::translation(0.0, slide_y) * tab_prev_xform));
+                let slide_y = 14.0 * self.tab_transition_dir * (1.0 - tab_raw);
+                let scale = (0.986 + 0.014 * tab_raw).clamp(0.97, 1.015);
+                let pivot_x = (cx0 + cx1) * 0.5;
+                let pivot_y = (CONTENT_TOP + footer_top) * 0.5;
+                let scale_mat = Matrix3x2 {
+                    M11: scale,
+                    M12: 0.0,
+                    M21: 0.0,
+                    M22: scale,
+                    M31: 0.0,
+                    M32: 0.0,
+                };
+                let mat = Matrix3x2::translation(-pivot_x, -pivot_y)
+                    * scale_mat
+                    * Matrix3x2::translation(pivot_x, pivot_y + slide_y)
+                    * tab_prev_xform;
+                ctx.SetTransform(&mat);
             }
-            let tab_layer = self.surface.push_opacity_layer(tab_t, clip_rect);
+            let tab_layer = self.surface.push_opacity_layer(tab_alpha, clip_rect);
 
             let mut controls = Vec::new();
             let mut sliders = Vec::new();
@@ -1249,31 +1312,23 @@ impl SettingsState {
                 }
             }
 
-            // Soft bottom fade gradient so settings melt smoothly underneath the sticky footer
-            let bot_fade_top = (footer_top - 26.0).max(CONTENT_TOP);
-            let bot_fade_mid = footer_top + 10.0;
-            let bot_fade = D2D_RECT_F {
-                left: clip_left,
-                top: bot_fade_top,
-                right: clip_right,
-                bottom: bot_fade_mid,
-            };
-            if let Ok(bfg) = self.surface.get_or_create_vertical_gradient(
-                color_with_alpha(tokens.bg_primary, 0.0),
-                color_with_alpha(tokens.bg_primary, 0.96),
-                bot_fade.top,
-                bot_fade.bottom,
-            ) {
-                ctx.FillRectangle(&bot_fade, &bfg);
-            }
-            if bot_fade_mid < self.h - 4.0 {
-                let footer_back = D2D_RECT_F {
+            // Light bottom scroll dissolve only when more content lies below the viewport.
+            if self.scroll_y < self.max_scroll - 1.0 {
+                let bot_fade_top = (footer_top - 22.0).max(CONTENT_TOP);
+                let bot_fade = D2D_RECT_F {
                     left: clip_left,
-                    top: bot_fade_mid,
+                    top: bot_fade_top,
                     right: clip_right,
-                    bottom: self.h - 4.0,
+                    bottom: (footer_top - 2.0).max(bot_fade_top + 1.0),
                 };
-                ctx.FillRectangle(&footer_back, &bg_b);
+                if let Ok(bfg) = self.surface.get_or_create_vertical_gradient(
+                    color_with_alpha(tokens.bg_primary, 0.0),
+                    color_with_alpha(tokens.bg_primary, 0.65),
+                    bot_fade.top,
+                    bot_fade.bottom,
+                ) {
+                    ctx.FillRectangle(&bot_fade, &bfg);
+                }
             }
 
             self.controls.extend(controls);
@@ -1997,6 +2052,10 @@ impl SettingsState {
                 self.config.general.autostart = next;
                 self.on_draft_mutated();
             }
+            ControlAction::ToggleDesktopContextMenu => {
+                self.desktop_context_menu_enabled = !self.desktop_context_menu_enabled;
+                self.on_draft_mutated();
+            }
             ControlAction::ToggleWatchdog => {
                 self.config.general.enable_watchdog = !self.config.general.enable_watchdog;
                 self.on_draft_mutated();
@@ -2046,6 +2105,37 @@ impl SettingsState {
             ControlAction::ToggleHideTaskbar => {
                 self.config.dock.hide_windows_taskbar = !self.config.dock.hide_windows_taskbar;
                 self.on_draft_mutated();
+            }
+            ControlAction::ToggleWinTaskbarAutoHide => {
+                self.win_taskbar.auto_hide = !self.win_taskbar.auto_hide;
+                self.on_draft_mutated();
+            }
+            ControlAction::SetWinTaskbarAlignment(center) => {
+                self.win_taskbar.alignment_center = center;
+                self.on_draft_mutated();
+            }
+            ControlAction::SetWinTaskbarSearchMode(mode) => {
+                self.win_taskbar.search_mode = mode.min(2);
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleWinTaskbarTaskView => {
+                self.win_taskbar.show_task_view = !self.win_taskbar.show_task_view;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleWinTaskbarWidgets => {
+                self.win_taskbar.show_widgets = !self.win_taskbar.show_widgets;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleWinTaskbarSmallIcons => {
+                self.win_taskbar.small_icons = !self.win_taskbar.small_icons;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleWinTaskbarBadges => {
+                self.win_taskbar.show_badges = !self.win_taskbar.show_badges;
+                self.on_draft_mutated();
+            }
+            ControlAction::OpenWindowsTaskbarSettings => {
+                open_windows_taskbar_settings();
             }
             ControlAction::ToggleDockEnabled => {
                 self.config.dock.enabled = !self.config.dock.enabled;
@@ -2312,6 +2402,10 @@ impl SettingsState {
                     !self.config.animations.respect_os_reduced_motion;
                 self.on_draft_mutated();
             }
+            ControlAction::ToggleHaptics => {
+                self.config.general.haptics_enabled = !self.config.general.haptics_enabled;
+                self.on_draft_mutated();
+            }
             // Performance
             ControlAction::SetPerfProfile(prof) => {
                 self.config.performance.profile = prof;
@@ -2411,6 +2505,23 @@ impl SettingsState {
                 self.config.powertools.grab_and_move = !self.config.powertools.grab_and_move;
                 self.on_draft_mutated();
             }
+            ControlAction::TogglePtClipboardHistory => {
+                self.config.powertools.clipboard_history =
+                    !self.config.powertools.clipboard_history;
+                self.on_draft_mutated();
+            }
+            ControlAction::TogglePtQuickLook => {
+                self.config.powertools.quick_look = !self.config.powertools.quick_look;
+                self.on_draft_mutated();
+            }
+            ControlAction::ClearClipboardHistory => {
+                if self.config.general.confirm_destructive_actions {
+                    return Some(DeferredAction::ClearClipboardHistoryConfirmed);
+                }
+                let _ = clear_clipboard_history();
+                self.refresh_footprint();
+                self.status_msg = lang.t("pt_cfg.clear_clipboard_done").into();
+            }
             // Notifications & Privacy
             ControlAction::ToggleNotifications => {
                 self.config.notifications.enabled = !self.config.notifications.enabled;
@@ -2440,6 +2551,9 @@ impl SettingsState {
                 self.config.notifications.show_windows_banners =
                     !self.config.notifications.show_windows_banners;
                 self.on_draft_mutated();
+            }
+            ControlAction::OpenNotifBannerPosPicker => {
+                return Some(DeferredAction::OpenNotifBannerPosPicker);
             }
             ControlAction::SetNotifBannerPosition(pos) => {
                 self.config.notifications.banner_position = pos;
@@ -2477,6 +2591,82 @@ impl SettingsState {
                 } else {
                     self.status_msg = lang.t("spaces.limit_reached").into();
                 }
+            }
+            ControlAction::OpenSpacesEditor(tpl_id) => {
+                self.open_spaces_editor_requested = Some(tpl_id);
+                self.closed = true;
+            }
+            ControlAction::ToggleSpacesDragSnap => {
+                self.spaces_store.drag_snap_enabled = !self.spaces_store.drag_snap_enabled;
+                let _ = self.spaces_store.save_atomic();
+                self.status_msg = lang.t("spaces.saved_ok").into();
+            }
+            ControlAction::SelectActiveSnapTemplate(id) => {
+                if self.spaces_store.set_active_snap_template(id) {
+                    let _ = self.spaces_store.save_atomic();
+                    self.status_msg = lang.t("spaces.template_saved").into();
+                }
+            }
+            ControlAction::CreateSpaceFromTemplate(tpl_id) => {
+                if let Some(tpl) = self
+                    .spaces_store
+                    .templates
+                    .iter()
+                    .find(|t| t.id == tpl_id)
+                    .cloned()
+                {
+                    let next_id = self.spaces_store.next_id.max(1);
+                    let mut profile = glass_win_shell::capture_current_space(
+                        next_id,
+                        format!("Space {next_id} · {}", tpl.name),
+                    );
+                    if profile.slots.is_empty() {
+                        self.status_msg = lang.t("spaces.empty_capture").into();
+                    } else {
+                        profile.apply_template(&tpl);
+                        if self
+                            .spaces_store
+                            .try_add_space(profile.name, profile.slots)
+                            .is_some()
+                        {
+                            let _ = self.spaces_store.save_atomic();
+                            self.status_msg = lang.t("spaces.saved_ok").into();
+                        } else {
+                            self.status_msg = lang.t("spaces.limit_reached").into();
+                        }
+                    }
+                }
+            }
+            ControlAction::ApplySpaceTemplate(space_id, tpl_id) => {
+                if let Some(tpl) = self
+                    .spaces_store
+                    .templates
+                    .iter()
+                    .find(|t| t.id == tpl_id)
+                    .cloned()
+                {
+                    if let Some(space) = self
+                        .spaces_store
+                        .spaces
+                        .iter_mut()
+                        .find(|s| s.id == space_id)
+                    {
+                        space.apply_template(&tpl);
+                        let _ = self.spaces_store.save_atomic();
+                        self.status_msg = lang.t("spaces.saved_ok").into();
+                    }
+                }
+            }
+            ControlAction::DeleteSpaceTemplate(id) => {
+                if self.spaces_store.remove_template(id) {
+                    let _ = self.spaces_store.save_atomic();
+                    self.status_msg = lang.t("spaces.template_saved").into();
+                }
+            }
+            ControlAction::ResetSpaceTemplates => {
+                self.spaces_store.reset_default_templates();
+                let _ = self.spaces_store.save_atomic();
+                self.status_msg = lang.t("spaces.templates_reset").into();
             }
             ControlAction::CreateSpaceFromPreset(preset) => {
                 let next_id = self.spaces_store.next_id.max(1);
@@ -2926,6 +3116,111 @@ fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
                 }
             }
         }
+        DeferredAction::OpenNotifBannerPosPicker => {
+            let snap = SET_ST.with(|c| {
+                c.try_borrow().ok().and_then(|g| {
+                    let s = g.as_ref()?;
+                    let rect = s
+                        .controls
+                        .iter()
+                        .find(|hc| matches!(hc.action, ControlAction::OpenNotifBannerPosPicker))
+                        .map(|hc| hc.rect)?;
+                    Some((
+                        rect,
+                        s.dpi,
+                        s.config.theme.clone(),
+                        detect_os_lang(&s.config.general.language),
+                        s.config.notifications.banner_position,
+                    ))
+                })
+            });
+            if let Some((rect, dpi, theme, lang, cur_pos)) = snap {
+                let rtl = lang.is_rtl();
+                let scale = (dpi / 96.0).max(1.0);
+                let ax_dip = if rtl {
+                    rect.left + 120.0
+                } else {
+                    rect.right - 120.0
+                };
+                let mut pt = POINT {
+                    x: (ax_dip * scale).round() as i32,
+                    y: (rect.bottom * scale).round() as i32,
+                };
+                // SAFETY: Converts valid client-space anchor coordinates of `owner_hwnd` to screen px.
+                unsafe {
+                    let _ = ClientToScreen(owner_hwnd, &mut pt);
+                }
+                let entries: Vec<PopoverEntry> = NotificationBannerPosition::ALL
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &pos)| PopoverEntry::Item {
+                        id: i,
+                        label: if pos == cur_pos {
+                            format!("✓  {}", lang.t(pos.i18n_key()))
+                        } else {
+                            format!("     {}", lang.t(pos.i18n_key()))
+                        },
+                        danger: false,
+                    })
+                    .collect();
+                if let Some(chosen_idx) = show_glass_popover_themed_rtl(
+                    pt.x,
+                    pt.y,
+                    PopoverAnchor::BelowTopBar,
+                    &theme,
+                    rtl,
+                    entries,
+                ) {
+                    if let Some(&pos) = NotificationBannerPosition::ALL.get(chosen_idx) {
+                        SET_ST.with(|c| {
+                            if let Ok(mut guard) = c.try_borrow_mut() {
+                                if let Some(st) = guard.as_mut() {
+                                    st.config.notifications.banner_position = pos;
+                                    st.on_draft_mutated();
+                                    st.render();
+                                }
+                            }
+                        });
+                    }
+                }
+            }
+        }
+        DeferredAction::ClearClipboardHistoryConfirmed => {
+            let snap = SET_ST.with(|c| {
+                c.try_borrow().ok().and_then(|g| {
+                    g.as_ref().map(|s| {
+                        (
+                            s.config.theme.clone(),
+                            detect_os_lang(&s.config.general.language),
+                        )
+                    })
+                })
+            });
+            if let Some((theme, lang)) = snap {
+                let opts = glass_gfx::ConfirmDialogOptions {
+                    title: lang.t("spot.cmd_clear_clipboard"),
+                    message: lang.t("pt_cfg.clear_clipboard_desc"),
+                    confirm_label: lang.t("common.delete"),
+                    cancel_label: lang.t("common.cancel"),
+                    danger: true,
+                    icon: glass_gfx::ConfirmDialogIcon::AppQuit,
+                    rtl: lang.is_rtl(),
+                    theme: &theme,
+                };
+                if glass_gfx::show_macos_confirm_dialog(&opts) {
+                    let _ = clear_clipboard_history();
+                    SET_ST.with(|c| {
+                        if let Ok(mut guard) = c.try_borrow_mut() {
+                            if let Some(st) = guard.as_mut() {
+                                st.refresh_footprint();
+                                st.status_msg = lang.t("pt_cfg.clear_clipboard_done").into();
+                                st.render();
+                            }
+                        }
+                    });
+                }
+            }
+        }
         DeferredAction::ShowWhatsNewPopup => {
             let snap = SET_ST.with(|c| {
                 c.try_borrow().ok().and_then(|g| {
@@ -3171,6 +3466,12 @@ fn handle_settings_lbuttonup_safe(x: i32, y: i32) {
         }
     });
 
+    // Release mouse capture strictly after `SET_ST` has consumed drag/pressed state and dropped
+    // its RefCell borrow so synchronous `WM_CAPTURECHANGED` cannot cancel the click or drag.
+    unsafe {
+        let _ = ReleaseCapture();
+    }
+
     if let Some((def, owner_hwnd)) = deferred {
         execute_deferred_action(def, owner_hwnd);
     }
@@ -3413,7 +3714,6 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_LBUTTONUP => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            let _ = ReleaseCapture();
             handle_settings_lbuttonup_safe(x, y);
             LRESULT(0)
         }
@@ -3914,6 +4214,7 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             let applied_cfg = res.applied_snapshot.config.clone();
                             let applied_diff = res.diff;
                             let autostart_changed = res.autostart_changed;
+                            let desktop_ctx_changed = res.desktop_ctx_changed;
                             let ok = st.draft_mgr.finish_apply(&snap, res, lang);
                             if applied_diff.privacy {
                                 set_log_level(if applied_cfg.privacy.diagnostic_mode {
@@ -3922,10 +4223,11 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                     applied_cfg.privacy.log_level
                                 });
                             }
-                            if autostart_changed {
-                                st.manifest = collect_system_footprint_with_registry(
+                            if autostart_changed || desktop_ctx_changed {
+                                st.manifest = collect_system_footprint_full(
                                     st.draft_mgr.committed.system.autostart_enabled,
                                     glass_win_shell::has_app_registry_key(),
+                                    st.draft_mgr.committed.system.desktop_context_menu_enabled,
                                     None,
                                 );
                             }
@@ -4197,9 +4499,12 @@ where
         }
 
         let autostart_enabled = is_autostart_enabled();
-        let manifest = collect_system_footprint_with_registry(
+        let desktop_context_menu_enabled = is_desktop_context_menu_enabled();
+        let win_taskbar = read_windows_taskbar_settings();
+        let manifest = collect_system_footprint_full(
             autostart_enabled,
             glass_win_shell::has_app_registry_key(),
+            desktop_context_menu_enabled,
             None,
         );
         let local_backups = list_local_backups(&initial);
@@ -4218,7 +4523,12 @@ where
         let committed_snapshot = SettingsSnapshot {
             config: initial.clone(),
             topbar_modules: topbar_modules.clone(),
-            system: SystemDraft::from_state(autostart_enabled, &battery),
+            system: SystemDraft::from_full_state(
+                autostart_enabled,
+                desktop_context_menu_enabled,
+                win_taskbar,
+                &battery,
+            ),
         };
 
         let hardware = detect_hardware_capabilities();
@@ -4263,10 +4573,10 @@ where
             backdrop,
             surface,
             font_cache: RefCell::new((0, HashMap::new())),
-            sidebar_pill_y: Spring::new(0.0, SpringConfig::MACOS_SLIDE),
+            sidebar_pill_y: Spring::new(0.0, SpringConfig::MACOS_PILL_GLIDE),
             sidebar_pill_initialized: false,
             open_spring,
-            tab_transition_spring: Spring::new(1.0, SpringConfig::NORMALIZED_SNAPPY),
+            tab_transition_spring: Spring::new(1.0, SpringConfig::MACOS_TAB_SPRING),
             tab_transition_dir: 1.0,
             scroll_spring: Spring::new(0.0, SpringConfig::MACOS_SLIDE),
             sidebar_scroll_spring: Spring::new(0.0, SpringConfig::MACOS_SLIDE),
@@ -4279,6 +4589,8 @@ where
             last_anim_tick: None,
             config: initial.clone(),
             autostart_enabled,
+            desktop_context_menu_enabled,
+            win_taskbar,
             battery,
             draft_mgr: SettingsDraftManager::new(committed_snapshot),
             battery_report_busy: false,
@@ -4332,6 +4644,7 @@ where
             status_msg: String::new(),
             enter_topbar_edit_requested: false,
             open_widget_gallery_requested: false,
+            open_spaces_editor_requested: None,
             uninstall_requested: false,
             staged_install: None,
             closed: false,
@@ -4418,6 +4731,11 @@ where
                     SettingsOutcome::EnterTopBarEditMode(st.draft_mgr.committed.config)
                 } else if st.open_widget_gallery_requested {
                     SettingsOutcome::OpenWidgetGallery(st.draft_mgr.committed.config)
+                } else if let Some(template_id) = st.open_spaces_editor_requested {
+                    SettingsOutcome::OpenSpacesEditor {
+                        config: st.draft_mgr.committed.config,
+                        template_id,
+                    }
                 } else {
                     SettingsOutcome::Closed(st.draft_mgr.committed.config)
                 }
@@ -4626,10 +4944,10 @@ mod tests {
             backdrop: None,
             surface: surf,
             font_cache: RefCell::new((0, HashMap::new())),
-            sidebar_pill_y: Spring::new(0.0, SpringConfig::MACOS_SLIDE),
+            sidebar_pill_y: Spring::new(0.0, SpringConfig::MACOS_PILL_GLIDE),
             sidebar_pill_initialized: false,
             open_spring: Spring::new(1.0, SpringConfig::NORMALIZED_SNAPPY),
-            tab_transition_spring: Spring::new(1.0, SpringConfig::NORMALIZED_SNAPPY),
+            tab_transition_spring: Spring::new(1.0, SpringConfig::MACOS_TAB_SPRING),
             tab_transition_dir: 1.0,
             scroll_spring: Spring::new(0.0, SpringConfig::MACOS_SLIDE),
             sidebar_scroll_spring: Spring::new(0.0, SpringConfig::MACOS_SLIDE),
@@ -4642,6 +4960,8 @@ mod tests {
             last_anim_tick: None,
             config: AppConfig::default(),
             autostart_enabled: false,
+            desktop_context_menu_enabled: false,
+            win_taskbar: WindowsTaskbarSettings::default(),
             battery: bat_init,
             draft_mgr: SettingsDraftManager::new(snap_init),
             battery_report_busy: false,
@@ -4739,6 +5059,7 @@ mod tests {
             status_msg: String::new(),
             enter_topbar_edit_requested: false,
             open_widget_gallery_requested: false,
+            open_spaces_editor_requested: None,
             uninstall_requested: false,
             staged_install: None,
             closed: false,

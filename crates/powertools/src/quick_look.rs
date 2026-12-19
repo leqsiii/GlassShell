@@ -38,7 +38,7 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 use windows::Win32::System::Com::{
-    CoCreateInstance, CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER,
+    CoCreateInstance, CoTaskMemFree, IServiceProvider, CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{
@@ -51,9 +51,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_DOWN, VK_ESCAPE,
     VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RWIN, VK_SHIFT, VK_SPACE, VK_UP,
 };
-use windows::Win32::UI::Shell::{IShellWindows, IWebBrowserApp, ShellWindows};
+use windows::Win32::UI::Shell::{
+    FOLDERID_Desktop, FOLDERID_PublicDesktop, IFolderView, IShellBrowser, IShellItemArray,
+    IShellWindows, IWebBrowserApp, SHGetKnownFolderPath, SID_STopLevelBrowser, ShellWindows,
+    KF_FLAG_DEFAULT, SIGDN_FILESYSPATH, SVGIO_SELECTION,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClassNameW,
+    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW, GetClassNameW,
     GetForegroundWindow, IsWindow, LoadCursorW, PostMessageW, RegisterClassExW, SetWindowPos,
     SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, HHOOK, HMENU, HWND_TOPMOST, IDC_ARROW,
     KBDLLHOOKSTRUCT, LLKHF_INJECTED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
@@ -63,10 +67,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 /// Posted asynchronously from `WH_KEYBOARD_LL` when Space is pressed in Explorer/Desktop.
-pub const WM_APP_QUICK_LOOK_SPACE: u32 = WM_APP + 245;
+/// Distinct from `WM_APP_NOTIF_BRIDGE_UPDATE` (`WM_APP + 245`) so Quick Look never collides.
+pub const WM_APP_QUICK_LOOK_SPACE: u32 = WM_APP + 250;
 /// Posted asynchronously from background preview loader when a preview payload is ready.
-pub const WM_APP_QUICK_LOOK_READY: u32 = WM_APP + 246;
-const WM_APP_QL_OCR_DONE: u32 = WM_APP + 247;
+pub const WM_APP_QUICK_LOOK_READY: u32 = WM_APP + 251;
+const WM_APP_QL_OCR_DONE: u32 = WM_APP + 252;
 
 /// Hard concurrency ceiling for background Quick Look decoding/OCR workers.
 pub const MAX_CONCURRENT_PREVIEWS: usize = 2;
@@ -178,6 +183,8 @@ struct QuickLookWindow {
     content: Option<PreviewContent>,
     bitmap: Option<IconBitmap>,
     text_scroll_px: f32,
+    text_layout_h: f32,
+    ocr_btn_w: f32,
     ocr_status: OcrUiStatus,
     hover_close: bool,
     hover_ocr: bool,
@@ -342,12 +349,8 @@ unsafe extern "system" fn quick_look_keyboard_proc(
                     if QL_WINDOW_OPEN.load(Ordering::Acquire) {
                         let qh = QL_WINDOW_HWND.load(Ordering::Acquire);
                         if qh != 0 {
-                            let _ = PostMessageW(
-                                HWND(qh as *mut _),
-                                WM_CLOSE,
-                                WPARAM(0),
-                                LPARAM(0),
-                            );
+                            let _ =
+                                PostMessageW(HWND(qh as *mut _), WM_CLOSE, WPARAM(0), LPARAM(0));
                             return LRESULT(1);
                         }
                     } else if !any_modifier_down() {
@@ -389,7 +392,8 @@ pub fn set_quick_look_enabled(enabled: bool, notify_hwnd: HWND) {
             unsafe {
                 let hinst: windows::Win32::Foundation::HINSTANCE =
                     GetModuleHandleW(None).map(Into::into).unwrap_or_default();
-                if let Ok(h) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(quick_look_keyboard_proc), hinst, 0)
+                if let Ok(h) =
+                    SetWindowsHookExW(WH_KEYBOARD_LL, Some(quick_look_keyboard_proc), hinst, 0)
                 {
                     *hook = h;
                 }
@@ -406,6 +410,80 @@ pub fn set_quick_look_enabled(enabled: bool, notify_hwnd: HWND) {
     });
 }
 
+struct CoTaskMemPtrGuard(*mut core::ffi::c_void);
+impl Drop for CoTaskMemPtrGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: Releases COM task memory returned by `SHGetKnownFolderPath` / `GetDisplayName`.
+            unsafe {
+                CoTaskMemFree(Some(self.0));
+            }
+        }
+    }
+}
+
+fn known_desktop_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    // SAFETY: Queries Windows known desktop paths (supports OneDrive Known Folder Backup).
+    unsafe {
+        for folder_id in [&FOLDERID_Desktop, &FOLDERID_PublicDesktop] {
+            if let Ok(pwstr) = SHGetKnownFolderPath(folder_id, KF_FLAG_DEFAULT, None) {
+                let _guard = CoTaskMemPtrGuard(pwstr.0 as *mut _);
+                if let Ok(s) = pwstr.to_string() {
+                    let p = PathBuf::from(s);
+                    if !p.as_os_str().is_empty() && !dirs.contains(&p) {
+                        dirs.push(p);
+                    }
+                }
+            }
+        }
+    }
+    if dirs.is_empty() {
+        for var in ["USERPROFILE", "PUBLIC"] {
+            if let Ok(base) = std::env::var(var) {
+                dirs.push(PathBuf::from(base).join("Desktop"));
+            }
+        }
+    }
+    dirs
+}
+
+fn selected_path_from_folder_view(wb: &IWebBrowserApp, active_tab_hwnd: HWND) -> Option<PathBuf> {
+    // SAFETY: Queries the active ShellView selection directly from Explorer's `IShellBrowser`
+    // (works across Windows 11 22H2–25H2 Tabs, Recent, Search results, and hidden extensions).
+    unsafe {
+        let sp: IServiceProvider = wb.cast().ok()?;
+        let sb: IShellBrowser = sp.QueryService(&SID_STopLevelBrowser).ok()?;
+        let view = sb.QueryActiveShellView().ok()?;
+        if !active_tab_hwnd.0.is_null() {
+            if let Ok(view_hwnd) = view.GetWindow() {
+                if !view_hwnd.0.is_null()
+                    && view_hwnd != active_tab_hwnd
+                    && !windows::Win32::UI::WindowsAndMessaging::IsChild(active_tab_hwnd, view_hwnd)
+                        .as_bool()
+                {
+                    return None;
+                }
+            }
+        }
+        let fv: IFolderView = view.cast().ok()?;
+        let items: IShellItemArray = fv.Items(SVGIO_SELECTION).ok()?;
+        let count = items.GetCount().ok()?;
+        if count == 0 {
+            return None;
+        }
+        let item = items.GetItemAt(0).ok()?;
+        let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let _guard = CoTaskMemPtrGuard(pwstr.0 as *mut _);
+        let p = PathBuf::from(pwstr.to_string().ok()?);
+        if is_safe_local_preview_path(&p) && p.is_file() {
+            Some(p)
+        } else {
+            None
+        }
+    }
+}
+
 fn resolve_selected_explorer_file_bg(fg_raw: isize) -> Option<PathBuf> {
     let _com = ComApartmentGuard::init_sta().ok()?;
     let fg = HWND(fg_raw as *mut _);
@@ -415,37 +493,44 @@ fn resolve_selected_explorer_file_bg(fg_raw: isize) -> Option<PathBuf> {
     }
 
     // SAFETY: STA COM apartment initialized via `_com`; UIA queries read focused item only.
-    let focused_name = unsafe {
+    let (focused_ct, focused_name) = unsafe {
         let uia: IUIAutomation =
             CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
         let el = uia.GetFocusedElement().ok()?;
-        let ct = el.CurrentControlType().ok()?;
-        if !is_allowed_explorer_focus_control(ct.0) {
+        let ct = el.CurrentControlType().ok()?.0;
+        if ct == UIA_EditControlTypeId.0
+            || ct == UIA_DocumentControlTypeId.0
+            || ct == UIA_ComboBoxControlTypeId.0
+        {
             return None;
         }
-        el.CurrentName().ok()?.to_string()
+        let name = el.CurrentName().map(|s| s.to_string()).unwrap_or_default();
+        (ct, name)
     };
-    if focused_name.trim().is_empty() {
-        return None;
-    }
 
     if cls == "Progman" || cls == "WorkerW" {
-        for var in ["USERPROFILE", "PUBLIC"] {
-            if let Ok(base) = std::env::var(var) {
-                let desktop = PathBuf::from(base).join("Desktop");
-                if let Some(found) = resolve_item_in_dir(&desktop, &focused_name) {
-                    return Some(found);
-                }
+        if !is_allowed_explorer_focus_control(focused_ct) || focused_name.trim().is_empty() {
+            return None;
+        }
+        for desktop in known_desktop_dirs() {
+            if let Some(found) = resolve_item_in_dir(&desktop, &focused_name) {
+                return Some(found);
             }
         }
         return None;
     }
 
-    // File Explorer (`CabinetWClass`): match HWND via `IShellWindows` -> `IWebBrowserApp::LocationURL`.
+    // File Explorer (`CabinetWClass`, including Windows 11 22H2–25H2 Tabs).
     // SAFETY: STA COM apartment active; all COM pointers are RAII-managed.
     unsafe {
-        let sw: IShellWindows =
-            CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER).ok()?;
+        let active_tab = FindWindowExW(
+            fg,
+            HWND::default(),
+            w!("ShellTabWindowClass"),
+            windows::core::PCWSTR::null(),
+        )
+        .unwrap_or_default();
+        let sw: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER).ok()?;
         let count = sw.Count().unwrap_or(0).clamp(0, 64);
         for i in 0..count {
             let Ok(disp) = sw.Item(&VARIANT::from(i)) else {
@@ -460,10 +545,15 @@ fn resolve_selected_explorer_file_bg(fg_raw: isize) -> Option<PathBuf> {
             if wb_hwnd.0 != fg_raw {
                 continue;
             }
-            if let Ok(url) = wb.LocationURL() {
-                if let Some(folder) = file_url_to_local_path(&url.to_string()) {
-                    if let Some(found) = resolve_item_in_dir(&folder, &focused_name) {
-                        return Some(found);
+            if let Some(exact) = selected_path_from_folder_view(&wb, active_tab) {
+                return Some(exact);
+            }
+            if is_allowed_explorer_focus_control(focused_ct) && !focused_name.trim().is_empty() {
+                if let Ok(url) = wb.LocationURL() {
+                    if let Some(folder) = file_url_to_local_path(&url.to_string()) {
+                        if let Some(found) = resolve_item_in_dir(&folder, &focused_name) {
+                            return Some(found);
+                        }
                     }
                 }
             }
@@ -481,11 +571,8 @@ fn load_preview_for_path(path: &Path, anchor_hwnd: isize, gen: u64) -> Option<Lo
         return None;
     }
     let size_bytes = meta.len();
-    let file_name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("File")
-        .to_string();
+    let raw_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("File");
+    let file_name = sanitize_single_line_name(raw_name);
 
     let content = if is_supported_image_extension(path) {
         if let Some((w, h, bgra)) = decode_image_file_bgra_bounded(path, PREVIEW_IMAGE_MAX_EDGE) {
@@ -599,7 +686,183 @@ pub fn destroy_quick_look() {
     });
 }
 
+fn sanitize_single_line_name(raw: &str) -> String {
+    raw.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// Middle-truncates a filename while preserving its extension and leading characters.
+pub fn middle_truncate_chars(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max_chars {
+        return text.to_string();
+    }
+    if max_chars <= 3 {
+        return chars.into_iter().take(max_chars).collect();
+    }
+    // Preserve up to 10 chars of extension (e.g. `.markdown`, `.HEIC`) if present.
+    let ext_len = text
+        .rfind('.')
+        .map(|dot| text[dot..].chars().count())
+        .filter(|&len| (2..=10).contains(&len) && len + 2 < max_chars)
+        .unwrap_or(0);
+    let tail = if ext_len > 0 {
+        ext_len + 2.min(max_chars.saturating_sub(ext_len + 3))
+    } else {
+        (max_chars - 1) / 3
+    };
+    let head = max_chars.saturating_sub(tail + 1).max(1);
+    let mut out = String::with_capacity(text.len());
+    for ch in &chars[..head] {
+        out.push(*ch);
+    }
+    out.push('…');
+    for ch in &chars[chars.len() - tail..] {
+        out.push(*ch);
+    }
+    out
+}
+
+/// Computes non-overlapping `(dim_rect, ocr_btn_rect)` for the Quick Look image footer.
+pub fn compute_quick_look_footer_rects(
+    width: f32,
+    height: f32,
+    desired_btn_w: f32,
+    rtl: bool,
+) -> (D2D_RECT_F, D2D_RECT_F) {
+    let max_btn_w = (width - 110.0).max(120.0);
+    let bw = desired_btn_w.clamp(120.0, max_btn_w);
+    let bh = 28.0;
+    let top = height - bh - 12.0;
+    let gap = 12.0;
+    if rtl {
+        let ocr_r = D2D_RECT_F {
+            left: 16.0,
+            top,
+            right: 16.0 + bw,
+            bottom: top + bh,
+        };
+        let dim_r = D2D_RECT_F {
+            left: ocr_r.right + gap,
+            top: height - 34.0,
+            right: (width - 16.0).max(ocr_r.right + gap),
+            bottom: height - 14.0,
+        };
+        (dim_r, ocr_r)
+    } else {
+        let ocr_r = D2D_RECT_F {
+            left: width - bw - 16.0,
+            top,
+            right: width - 16.0,
+            bottom: top + bh,
+        };
+        let dim_r = D2D_RECT_F {
+            left: 16.0,
+            top: height - 34.0,
+            right: (ocr_r.left - gap).max(16.0),
+            bottom: height - 14.0,
+        };
+        (dim_r, ocr_r)
+    }
+}
+
+fn middle_truncate_to_width(
+    surface: &GfxSurface,
+    text: &str,
+    font: &IDWriteTextFormat,
+    max_w: f32,
+) -> String {
+    if max_w <= 8.0 || text.is_empty() {
+        return String::new();
+    }
+    if surface.measure_text_width(text, font) <= max_w {
+        return text.to_string();
+    }
+    let total = text.chars().count();
+    let mut lo = 1usize;
+    let mut hi = total;
+    let mut best = String::from("…");
+    while lo <= hi {
+        let mid = (lo + hi) / 2;
+        let cand = middle_truncate_chars(text, mid);
+        if surface.measure_text_width(&cand, font) <= max_w {
+            best = cand;
+            lo = mid + 1;
+        } else if mid == 0 {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    best
+}
+
+fn measure_wrapped_text_height(
+    surface: &GfxSurface,
+    text: &str,
+    font: &IDWriteTextFormat,
+    max_w: f32,
+) -> f32 {
+    if text.is_empty() || max_w <= 8.0 {
+        return 0.0;
+    }
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    // SAFETY: `dwrite_factory` and `font` are live on the UI thread; `GetMetrics` writes a stack struct.
+    unsafe {
+        if let Ok(layout) = surface
+            .dwrite_factory
+            .CreateTextLayout(&wide, font, max_w, 65536.0)
+        {
+            let mut m = windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_METRICS::default();
+            if layout.GetMetrics(&mut m).is_ok() && m.height.is_finite() {
+                return m.height.max(0.0);
+            }
+        }
+    }
+    0.0
+}
+
 impl QuickLookWindow {
+    fn body_rect(&self) -> D2D_RECT_F {
+        let header_h = 48.0_f32;
+        let footer_h = if matches!(self.content, Some(PreviewContent::Image { .. })) {
+            50.0_f32
+        } else {
+            16.0_f32
+        };
+        D2D_RECT_F {
+            left: 16.0,
+            top: header_h + 10.0,
+            right: (self.width - 16.0).max(17.0),
+            bottom: (self.height - footer_h).max(header_h + 11.0),
+        }
+    }
+
+    fn max_text_scroll(&self) -> f32 {
+        let br = self.body_rect();
+        let body_h = (br.bottom - br.top).max(1.0);
+        (self.text_layout_h - body_h).max(0.0)
+    }
+
+    fn refresh_text_layout_height(&mut self) {
+        let (Some(ref surface), Some(ref cf), Some(PreviewContent::Text { ref text })) =
+            (&self.surface, &self.cached_fonts, &self.content)
+        else {
+            self.text_layout_h = 0.0;
+            return;
+        };
+        let br = self.body_rect();
+        let max_w = (br.right - br.left).max(8.0);
+        self.text_layout_h = measure_wrapped_text_height(surface, text, &cf.body, max_w);
+        self.text_scroll_px = self.text_scroll_px.clamp(0.0, self.max_text_scroll());
+    }
+
     fn close_btn_rect(&self) -> D2D_RECT_F {
         let rtl = self.lang.is_rtl();
         if rtl {
@@ -624,24 +887,9 @@ impl QuickLookWindow {
             return None;
         }
         let rtl = self.lang.is_rtl();
-        let bw = 156.0;
-        let bh = 28.0;
-        let top = self.height - bh - 12.0;
-        Some(if rtl {
-            D2D_RECT_F {
-                left: 16.0,
-                top,
-                right: 16.0 + bw,
-                bottom: top + bh,
-            }
-        } else {
-            D2D_RECT_F {
-                left: self.width - bw - 16.0,
-                top,
-                right: self.width - 16.0,
-                bottom: top + bh,
-            }
-        })
+        let (_, ocr_r) =
+            compute_quick_look_footer_rects(self.width, self.height, self.ocr_btn_w, rtl);
+        Some(ocr_r)
     }
 
     fn hide_and_release(&mut self) {
@@ -667,6 +915,9 @@ impl QuickLookWindow {
         self.hover_ocr = false;
         self.pressed_ocr = false;
         self.tracking_mouse = false;
+        self.text_scroll_px = 0.0;
+        self.text_layout_h = 0.0;
+        self.ocr_btn_w = 156.0;
         self.ocr_status = OcrUiStatus::Idle;
         glass_gfx::trim_gpu_memory();
     }
@@ -734,12 +985,14 @@ impl QuickLookWindow {
         // SAFETY: Valid active D2D frame guarded by `FrameGuard`; every brush/font uses cached pools.
         unsafe {
             let ctx = &surface.d2d_ctx;
-            ctx.Clear(Some(&windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.0,
-            }));
+            ctx.Clear(Some(
+                &windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.0,
+                },
+            ));
 
             let outer_r = D2D_RECT_F {
                 left: 0.5,
@@ -831,29 +1084,57 @@ impl QuickLookWindow {
                 return;
             };
 
-            // Header title + size
-            let title_r = if rtl {
-                D2D_RECT_F {
+            // Header title (middle-truncated, preserves extension) + trailing file size badge
+            let size_txt = format_file_size(self.size_bytes);
+            let size_w_dip = surface.measure_text_width(&size_txt, &meta_f).ceil() + 10.0;
+            let (title_r, size_r) = if rtl {
+                let sr = D2D_RECT_F {
                     left: 48.0,
                     top: 12.0,
-                    right: self.width - 18.0,
+                    right: (48.0 + size_w_dip).min(self.width - 90.0),
                     bottom: 36.0,
-                }
+                };
+                let tr = D2D_RECT_F {
+                    left: sr.right + 10.0,
+                    top: 12.0,
+                    right: (self.width - 18.0).max(sr.right + 10.0),
+                    bottom: 36.0,
+                };
+                (tr, sr)
             } else {
-                D2D_RECT_F {
+                let size_right = self.width - 48.0;
+                let sr = D2D_RECT_F {
+                    left: (size_right - size_w_dip).max(90.0),
+                    top: 12.0,
+                    right: size_right,
+                    bottom: 36.0,
+                };
+                let tr = D2D_RECT_F {
                     left: 18.0,
                     top: 12.0,
-                    right: self.width - 48.0,
+                    right: (sr.left - 10.0).max(18.0),
                     bottom: 36.0,
-                }
+                };
+                (tr, sr)
             };
-            let title_txt = format!("{}  ·  {}", self.file_name, format_file_size(self.size_bytes));
-            let title_w: Vec<u16> = title_txt.encode_utf16().collect();
+            let title_avail_w = (title_r.right - title_r.left).max(0.0);
+            let title_disp =
+                middle_truncate_to_width(surface, &self.file_name, &title_f, title_avail_w);
+            let title_w: Vec<u16> = title_disp.encode_utf16().collect();
             ctx.DrawText(
                 &title_w,
                 &title_f,
                 &title_r,
                 &text_b,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+            );
+            let size_w: Vec<u16> = size_txt.encode_utf16().collect();
+            ctx.DrawText(
+                &size_w,
+                &meta_f,
+                &size_r,
+                &muted_b,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
                 windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
             );
@@ -875,22 +1156,37 @@ impl QuickLookWindow {
             let cx = (cr.left + cr.right) * 0.5;
             let cy = (cr.top + cr.bottom) * 0.5;
             ctx.DrawLine(
-                D2D_POINT_2F { x: cx - 4.5, y: cy - 4.5 },
-                D2D_POINT_2F { x: cx + 4.5, y: cy + 4.5 },
+                D2D_POINT_2F {
+                    x: cx - 4.5,
+                    y: cy - 4.5,
+                },
+                D2D_POINT_2F {
+                    x: cx + 4.5,
+                    y: cy + 4.5,
+                },
                 &muted_b,
                 1.5,
                 None,
             );
             ctx.DrawLine(
-                D2D_POINT_2F { x: cx + 4.5, y: cy - 4.5 },
-                D2D_POINT_2F { x: cx - 4.5, y: cy + 4.5 },
+                D2D_POINT_2F {
+                    x: cx + 4.5,
+                    y: cy - 4.5,
+                },
+                D2D_POINT_2F {
+                    x: cx - 4.5,
+                    y: cy + 4.5,
+                },
                 &muted_b,
                 1.5,
                 None,
             );
 
             ctx.DrawLine(
-                D2D_POINT_2F { x: 14.0, y: header_h },
+                D2D_POINT_2F {
+                    x: 14.0,
+                    y: header_h,
+                },
                 D2D_POINT_2F {
                     x: self.width - 14.0,
                     y: header_h,
@@ -940,24 +1236,19 @@ impl QuickLookWindow {
                             None,
                         );
                     }
-                    // Footer dimension caption + OCR button
+                    // Footer dimension caption + dynamically sized OCR button
+                    let lbl = match self.ocr_status {
+                        OcrUiStatus::Idle => self.lang.t("ql.copy_ocr"),
+                        OcrUiStatus::Running => self.lang.t("ql.ocr_running"),
+                        OcrUiStatus::Copied => self.lang.t("ql.ocr_copied"),
+                        OcrUiStatus::Empty => self.lang.t("ql.ocr_empty"),
+                    };
+                    let desired_w = surface.measure_text_width(lbl, &btn_f).ceil() + 28.0;
+                    let (dim_r, or) =
+                        compute_quick_look_footer_rects(self.width, self.height, desired_w, rtl);
+                    self.ocr_btn_w = or.right - or.left;
                     let dim_txt = format!("{width} × {height}");
                     let dim_w: Vec<u16> = dim_txt.encode_utf16().collect();
-                    let dim_r = if rtl {
-                        D2D_RECT_F {
-                            left: 184.0,
-                            top: self.height - 34.0,
-                            right: self.width - 16.0,
-                            bottom: self.height - 14.0,
-                        }
-                    } else {
-                        D2D_RECT_F {
-                            left: 16.0,
-                            top: self.height - 34.0,
-                            right: self.width - 184.0,
-                            bottom: self.height - 14.0,
-                        }
-                    };
                     ctx.DrawText(
                         &dim_w,
                         &meta_f,
@@ -966,7 +1257,7 @@ impl QuickLookWindow {
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
                         windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
                     );
-                    if let Some(or) = self.ocr_btn_rect() {
+                    {
                         let ins = if self.pressed_ocr { 1.0 } else { 0.0 };
                         let draw_r = D2D_RECT_F {
                             left: or.left + ins,
@@ -991,12 +1282,6 @@ impl QuickLookWindow {
                         } else {
                             ctx.FillRoundedRectangle(&rr, &accent_b);
                         }
-                        let lbl = match self.ocr_status {
-                            OcrUiStatus::Idle => self.lang.t("ql.copy_ocr"),
-                            OcrUiStatus::Running => self.lang.t("ql.ocr_running"),
-                            OcrUiStatus::Copied => self.lang.t("ql.ocr_copied"),
-                            OcrUiStatus::Empty => self.lang.t("ql.ocr_empty"),
-                        };
                         let lw: Vec<u16> = lbl.encode_utf16().collect();
                         ctx.DrawText(
                             &lw,
@@ -1009,12 +1294,23 @@ impl QuickLookWindow {
                     }
                 }
                 Some(PreviewContent::Text { text }) => {
-                    ctx.PushAxisAlignedClip(&body_r, windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                    if self.text_layout_h <= 0.0 && !text.is_empty() {
+                        let max_w = (body_r.right - body_r.left).max(8.0);
+                        self.text_layout_h =
+                            measure_wrapped_text_height(surface, text, &body_f, max_w);
+                    }
+                    let body_h = (body_r.bottom - body_r.top).max(1.0);
+                    let max_scroll = (self.text_layout_h - body_h).max(0.0);
+                    self.text_scroll_px = self.text_scroll_px.clamp(0.0, max_scroll);
+                    ctx.PushAxisAlignedClip(
+                        &body_r,
+                        windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    );
                     let text_r = D2D_RECT_F {
                         left: body_r.left,
                         top: body_r.top - self.text_scroll_px,
                         right: body_r.right,
-                        bottom: body_r.bottom + 8000.0,
+                        bottom: body_r.top - self.text_scroll_px + self.text_layout_h.max(body_h),
                     };
                     let tw: Vec<u16> = text.encode_utf16().collect();
                     ctx.DrawText(
@@ -1028,7 +1324,11 @@ impl QuickLookWindow {
                     ctx.PopAxisAlignedClip();
                 }
                 Some(PreviewContent::Metadata) | None => {
-                    let msg: Vec<u16> = self.lang.t("ql.preview_unavailable").encode_utf16().collect();
+                    let msg: Vec<u16> = self
+                        .lang
+                        .t("ql.preview_unavailable")
+                        .encode_utf16()
+                        .collect();
                     ctx.DrawText(
                         &msg,
                         &meta_f,
@@ -1080,7 +1380,8 @@ unsafe extern "system" fn quick_look_wnd_proc(
                                     0.0
                                 };
                                 if delta != 0.0 {
-                                    w.text_scroll_px = (w.text_scroll_px + delta).max(0.0);
+                                    let max_s = w.max_text_scroll();
+                                    w.text_scroll_px = (w.text_scroll_px + delta).clamp(0.0, max_s);
                                     w.render();
                                 }
                             }
@@ -1094,7 +1395,9 @@ unsafe extern "system" fn quick_look_wnd_proc(
                 QL_WINDOW.with(|cell| {
                     if let Ok(mut g) = cell.try_borrow_mut() {
                         if let Some(w) = g.as_mut() {
-                            w.text_scroll_px = (w.text_scroll_px - wheel as f32 * 0.45).max(0.0);
+                            let max_s = w.max_text_scroll();
+                            w.text_scroll_px =
+                                (w.text_scroll_px - wheel as f32 * 0.45).clamp(0.0, max_s);
                             w.render();
                         }
                     }
@@ -1220,18 +1523,58 @@ unsafe extern "system" fn quick_look_wnd_proc(
                                 w.h_px = (r.bottom - r.top).max(10);
                                 w.width = w.w_px as f32 * 96.0 / new_dpi;
                                 w.height = w.h_px as f32 * 96.0 / new_dpi;
-                                let _ = SetWindowPos(
-                                    hwnd,
-                                    HWND_TOPMOST,
-                                    w.x_px,
-                                    w.y_px,
-                                    w.w_px,
-                                    w.h_px,
-                                    SWP_NOACTIVATE,
-                                );
+                                let rad_px =
+                                    (w.tokens.radii.window * new_dpi / 96.0).round() as i32;
+                                if let Some(ref mut cb) = w.comp_blur {
+                                    if w.tokens.effects.blur_enabled {
+                                        cb.update_pill(
+                                            0.0,
+                                            0.0,
+                                            w.w_px as f32,
+                                            w.h_px as f32,
+                                            rad_px as f32,
+                                        );
+                                    }
+                                }
+                                if let Some(ref bd) = w.backdrop {
+                                    if w.tokens.effects.blur_enabled {
+                                        bd.sync_pair_rounded(
+                                            hwnd,
+                                            HWND_TOPMOST,
+                                            w.x_px,
+                                            w.y_px,
+                                            w.w_px,
+                                            w.h_px,
+                                            rad_px,
+                                            SWP_NOACTIVATE,
+                                            true,
+                                        );
+                                    } else {
+                                        let _ = SetWindowPos(
+                                            hwnd,
+                                            HWND_TOPMOST,
+                                            w.x_px,
+                                            w.y_px,
+                                            w.w_px,
+                                            w.h_px,
+                                            SWP_NOACTIVATE,
+                                        );
+                                    }
+                                } else {
+                                    let _ = SetWindowPos(
+                                        hwnd,
+                                        HWND_TOPMOST,
+                                        w.x_px,
+                                        w.y_px,
+                                        w.w_px,
+                                        w.h_px,
+                                        SWP_NOACTIVATE,
+                                    );
+                                }
                                 if let Some(ref mut s) = w.surface {
                                     let _ = s.resize(w.w_px as u32, w.h_px as u32, new_dpi);
                                 }
+                                w.refresh_text_layout_height();
                                 w.render();
                             }
                         }
@@ -1291,7 +1634,7 @@ fn ensure_quick_look_window(theme: &ThemeConfig, lang: UiLang) -> bool {
             };
             let tokens = DesignTokens::from_theme(theme);
             let comp_blur = if is_windows_11_or_newer() && tokens.effects.blur_enabled {
-                RoundedBlurBackdrop::new(hwnd, 20.0).ok()
+                RoundedBlurBackdrop::new(hwnd, 26.0).ok()
             } else {
                 None
             };
@@ -1322,6 +1665,8 @@ fn ensure_quick_look_window(theme: &ThemeConfig, lang: UiLang) -> bool {
                 content: None,
                 bitmap: None,
                 text_scroll_px: 0.0,
+                text_layout_h: 0.0,
+                ocr_btn_w: 156.0,
                 ocr_status: OcrUiStatus::Idle,
                 hover_close: false,
                 hover_ocr: false,
@@ -1396,6 +1741,8 @@ fn show_loaded_preview(preview: LoadedPreview, theme: &ThemeConfig, lang: UiLang
         w.file_name = preview.file_name;
         w.size_bytes = preview.size_bytes;
         w.text_scroll_px = 0.0;
+        w.text_layout_h = 0.0;
+        w.ocr_btn_w = 156.0;
         w.ocr_status = OcrUiStatus::Idle;
         w.bitmap = None;
 
@@ -1461,12 +1808,22 @@ mod tests {
 
     #[test]
     fn uia_focus_filter_allows_file_items_and_blocks_text_inputs() {
-        assert!(is_allowed_explorer_focus_control(UIA_ListItemControlTypeId.0));
-        assert!(is_allowed_explorer_focus_control(UIA_DataItemControlTypeId.0));
-        assert!(is_allowed_explorer_focus_control(UIA_TreeItemControlTypeId.0));
+        assert!(is_allowed_explorer_focus_control(
+            UIA_ListItemControlTypeId.0
+        ));
+        assert!(is_allowed_explorer_focus_control(
+            UIA_DataItemControlTypeId.0
+        ));
+        assert!(is_allowed_explorer_focus_control(
+            UIA_TreeItemControlTypeId.0
+        ));
         assert!(!is_allowed_explorer_focus_control(UIA_EditControlTypeId.0));
-        assert!(!is_allowed_explorer_focus_control(UIA_DocumentControlTypeId.0));
-        assert!(!is_allowed_explorer_focus_control(UIA_ComboBoxControlTypeId.0));
+        assert!(!is_allowed_explorer_focus_control(
+            UIA_DocumentControlTypeId.0
+        ));
+        assert!(!is_allowed_explorer_focus_control(
+            UIA_ComboBoxControlTypeId.0
+        ));
     }
 
     #[test]
@@ -1510,5 +1867,29 @@ mod tests {
         drop(g1);
         assert!(PreviewSlotGuard::try_acquire().is_some());
         drop(g2);
+    }
+
+    #[test]
+    fn break_ui_filename_middle_truncation_and_footer_rects_stay_disjoint() {
+        let long_name = "Q3 Board Deck — FINAL (revised) v12 [approved by legal].pdf";
+        let trunc = middle_truncate_chars(long_name, 26);
+        assert!(trunc.chars().count() <= 26);
+        assert!(trunc.contains('…'));
+        assert!(trunc.ends_with(".pdf"));
+        assert!(trunc.starts_with("Q3 Board"));
+
+        assert_eq!(sanitize_single_line_name("note\r\nline\t2"), "note  line 2");
+
+        for rtl in [false, true] {
+            for width in [380.0_f32, 640.0, 820.0] {
+                let (dim_r, ocr_r) = compute_quick_look_footer_rects(width, 460.0, 220.0, rtl);
+                assert!(ocr_r.right <= width && ocr_r.left >= 0.0);
+                let disjoint = dim_r.right <= ocr_r.left || ocr_r.right <= dim_r.left;
+                assert!(
+                    disjoint,
+                    "footer overlap for width={width} rtl={rtl}: dim={dim_r:?} ocr={ocr_r:?}"
+                );
+            }
+        }
     }
 }

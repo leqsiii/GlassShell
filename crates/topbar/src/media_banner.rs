@@ -189,10 +189,7 @@ pub(crate) fn extract_cover_accent_bgra(
         }
     }
 
-    let (best_bin, &best_w) = bin_w
-        .iter()
-        .enumerate()
-        .max_by(|a, b| a.1.total_cmp(b.1))?;
+    let (best_bin, &best_w) = bin_w.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))?;
     if best_w <= 1e-4 {
         return None;
     }
@@ -341,6 +338,17 @@ impl MediaBanner {
                 );
             }
         }
+        if self.visible && !self.hiding {
+            glass_powertools::report_banner_obstacle(
+                glass_powertools::BannerObstacleSource::MediaBanner,
+                Some(windows::Win32::Foundation::RECT {
+                    left: self.x_px,
+                    top: self.target_y_px,
+                    right: self.x_px + self.w_px,
+                    bottom: self.target_y_px + self.h_px,
+                }),
+            );
+        }
     }
 
     fn sync_timer(&mut self) {
@@ -403,6 +411,10 @@ impl MediaBanner {
         if let Ok(mut pending) = PENDING_BANNER_ART.lock() {
             *pending = None;
         }
+        glass_powertools::report_banner_obstacle(
+            glass_powertools::BannerObstacleSource::MediaBanner,
+            None,
+        );
         glass_gfx::trim_gpu_memory();
     }
 
@@ -410,6 +422,10 @@ impl MediaBanner {
         if !self.visible || self.hiding {
             return;
         }
+        glass_powertools::report_banner_obstacle(
+            glass_powertools::BannerObstacleSource::MediaBanner,
+            None,
+        );
         if !self.tokens.motion.enabled {
             self.hide_immediately();
             return;
@@ -465,6 +481,21 @@ impl MediaBanner {
         };
 
         let frame = surface.begin_frame_guard();
+        struct TransformReset<'a>(
+            &'a windows::Win32::Graphics::Direct2D::ID2D1DeviceContext,
+            bool,
+        );
+        impl Drop for TransformReset<'_> {
+            fn drop(&mut self) {
+                if self.1 {
+                    // SAFETY: `self.0` is the active D2D device context inside `begin_frame_guard`.
+                    unsafe {
+                        self.0
+                            .SetTransform(&windows::Foundation::Numerics::Matrix3x2::identity());
+                    }
+                }
+            }
+        }
         unsafe {
             let ctx = &surface.d2d_ctx;
             let t = &self.tokens;
@@ -479,24 +510,33 @@ impl MediaBanner {
                 bottom: self.height,
             };
             let _opacity_layer = surface.push_opacity_layer(a, bounds);
-
-            // Airy macOS 27 Liquid Glass surface (translucent over RoundedBlurBackdrop,
-            // crisp frosted fallback when blur is off).
-            let (top_c, bot_c) = if blur_active {
-                if dark {
-                    (
-                        color_with_alpha(t.surface_elevated, 0.50),
-                        color_with_alpha(t.surface_glass, 0.56),
-                    )
-                } else {
-                    (
-                        color_with_alpha(t.surface_elevated, 0.62),
-                        color_with_alpha(t.surface_glass, 0.68),
-                    )
-                }
+            let scale_anim = if t.motion.enabled && (1.0 - a).abs() > 0.002 {
+                0.96 + 0.04 * a
             } else {
-                (t.surface_elevated, t.surface_glass)
+                1.0
             };
+            let need_xf = (scale_anim - 1.0).abs() > 0.0005;
+            let _xf_reset = TransformReset(ctx, need_xf);
+            if need_xf {
+                let cx = self.width * 0.5;
+                let cy = self.height * 0.5;
+                let s_xf = windows::Foundation::Numerics::Matrix3x2 {
+                    M11: scale_anim,
+                    M12: 0.0,
+                    M21: 0.0,
+                    M22: scale_anim,
+                    M31: 0.0,
+                    M32: 0.0,
+                };
+                let xf = windows::Foundation::Numerics::Matrix3x2::translation(-cx, -cy)
+                    * s_xf
+                    * windows::Foundation::Numerics::Matrix3x2::translation(cx, cy);
+                ctx.SetTransform(&xf);
+            }
+
+            // Unified VisionOS Liquid Glass surface from DesignTokens (respects glass_opacity,
+            // High Contrast, Reduced Transparency, and blur-off solid fallback).
+            let (top_c, bot_c) = (t.surface_elevated, t.surface_glass);
             let text_c = color_with_alpha(t.text, 0.98);
             let sub_c = color_with_alpha(t.muted, 0.92);
             let hover_c = color_with_alpha(t.surface_hover, if dark { 1.35 } else { 1.25 });
@@ -603,7 +643,11 @@ impl MediaBanner {
                     g: c1[1],
                     b: c1[2],
                     a: if dark {
-                        if cover_accent.is_some() { 0.11 } else { 0.09 }
+                        if cover_accent.is_some() {
+                            0.11
+                        } else {
+                            0.09
+                        }
                     } else if cover_accent.is_some() {
                         0.06
                     } else {
@@ -623,7 +667,40 @@ impl MediaBanner {
                 }
             }
 
-            // Unified macOS 27 Liquid Glass specular border matching exact outer radius
+            // Unified VisionOS top-edge Fresnel glass sheen + specular rim
+            if blur_active && !t.effects.high_contrast {
+                let sheen_bot = (self.height * 0.36).clamp(12.0, 26.0);
+                if let Ok(sb) = surface.get_or_create_vertical_gradient(
+                    D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: if dark { 0.075 } else { 0.17 },
+                    },
+                    D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 0.0,
+                    },
+                    0.5,
+                    sheen_bot,
+                ) {
+                    ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: 1.0,
+                                top: 0.8,
+                                right: (self.width - 1.0).max(1.0),
+                                bottom: sheen_bot,
+                            },
+                            radiusX: (radius - 1.0).max(0.0),
+                            radiusY: (radius - 1.0).max(0.0),
+                        },
+                        &sb,
+                    );
+                }
+            }
             draw_specular_rim(surface, outer_rect, radius, &self.tokens, 0.92);
             if let Some(cov) = cover_accent {
                 if let Ok(rim_b) = surface.get_or_create_brush(color_with_alpha(cov, 0.24)) {
@@ -737,8 +814,13 @@ impl MediaBanner {
                         &dark_badge,
                     );
                 }
-                for i in 0..3 {
-                    let wave = ((self.eq_phase + i as f32 * 1.35).sin() * 0.5 + 0.5) * 4.2 + 2.2;
+                let (levels, real_cap) = glass_win_shell::audio_viz_levels();
+                for (i, &lvl) in levels.iter().enumerate().take(3) {
+                    let wave = if real_cap {
+                        (lvl.clamp(0.0, 1.0) * 5.2 + 1.6).clamp(1.6, 6.8)
+                    } else {
+                        ((self.eq_phase + i as f32 * 1.35).sin() * 0.5 + 0.5) * 4.2 + 2.2
+                    };
                     let bx = bg_eq.left + 2.4 + i as f32 * 3.1;
                     ctx.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
@@ -1166,7 +1248,7 @@ fn ensure_banner_window(dark_mode: bool) -> bool {
                 ..ThemeConfig::default()
             });
             let (comp_blur, backdrop) = if is_windows_11_or_newer() {
-                match RoundedBlurBackdrop::new(hwnd, 22.0) {
+                match RoundedBlurBackdrop::new(hwnd, 26.0) {
                     Ok(cb) => (Some(cb), None),
                     Err(_) => (
                         None,

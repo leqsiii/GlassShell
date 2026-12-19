@@ -6,15 +6,20 @@ use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     CreateRectRgn, DeleteObject, GetWindowRgnBox, SetWindowRgn, GDI_REGION_TYPE, HRGN, NULLREGION,
 };
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegCreateKeyExW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE,
+};
 use windows::Win32::UI::Shell::{
     SHAppBarMessage, ShellExecuteW, ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, GetClassNameW, GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId,
-    IsWindow, IsWindowVisible, PostMessageW, PostQuitMessage, ShowWindow, ShowWindowAsync,
-    SystemParametersInfoW, SC_TASKLIST, SM_CXSCREEN, SM_CYSCREEN, SPIF_SENDCHANGE, SPI_GETWORKAREA,
-    SPI_SETWORKAREA, SW_HIDE, SW_SHOWNA, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    WM_ENDSESSION, WM_QUERYENDSESSION, WM_SYSCOMMAND,
+    IsWindow, IsWindowVisible, PostMessageW, PostQuitMessage, SendMessageTimeoutW, ShowWindow,
+    ShowWindowAsync, SystemParametersInfoW, HWND_BROADCAST, SC_TASKLIST, SMTO_ABORTIFHUNG,
+    SM_CXSCREEN, SM_CYSCREEN, SPIF_SENDCHANGE, SPI_GETWORKAREA, SPI_SETWORKAREA, SW_HIDE,
+    SW_SHOWNA, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_ENDSESSION,
+    WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_SYSCOMMAND,
 };
 
 const NORMAL_ENFORCE_COOLDOWN_MS: u64 = 16;
@@ -706,6 +711,272 @@ pub fn open_recycle_bin() {
     }
 }
 
+const EXPLORER_ADVANCED_SUBKEY: PCWSTR =
+    w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced");
+const EXPLORER_SEARCH_SUBKEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Search");
+
+/// Build-aware feature matrix for native Windows 10 & Windows 11 Taskbar controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowsTaskbarCapabilities {
+    pub os_build: u32,
+    pub is_win11: bool,
+    pub supports_alignment: bool,
+    pub supports_widgets: bool,
+    pub supports_small_icons: bool,
+    pub max_search_mode: u32,
+}
+
+impl WindowsTaskbarCapabilities {
+    pub fn for_build(os_build: u32) -> Self {
+        let is_win11 = os_build >= 22000;
+        Self {
+            os_build,
+            is_win11,
+            supports_alignment: is_win11,
+            supports_widgets: is_win11,
+            supports_small_icons: os_build > 0 && os_build < 22000,
+            max_search_mode: if os_build >= 22621 { 3 } else { 2 },
+        }
+    }
+}
+
+/// Snapshot of user-facing native Windows Taskbar settings (per-user HKCU + Explorer AppBar state).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowsTaskbarSettings {
+    pub os_build: u32,
+    pub auto_hide: bool,
+    pub alignment_center: bool,
+    /// `0` = Hidden, `1` = Search icon, `2` = Search box.
+    pub search_mode: u32,
+    pub show_task_view: bool,
+    pub show_widgets: bool,
+    pub small_icons: bool,
+    pub show_badges: bool,
+}
+
+impl Default for WindowsTaskbarSettings {
+    fn default() -> Self {
+        let os_build = crate::get_windows_build_number();
+        let caps = WindowsTaskbarCapabilities::for_build(os_build);
+        Self {
+            os_build,
+            auto_hide: false,
+            alignment_center: caps.is_win11,
+            search_mode: 1,
+            show_task_view: true,
+            show_widgets: caps.is_win11,
+            small_icons: false,
+            show_badges: true,
+        }
+    }
+}
+
+struct TaskbarRegKey(HKEY);
+impl Drop for TaskbarRegKey {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: Key was opened/created by RegOpenKeyExW/RegCreateKeyExW and owned by this guard.
+            unsafe {
+                let _ = RegCloseKey(self.0);
+            }
+        }
+    }
+}
+
+fn read_hkcu_dword(subkey: PCWSTR, value_name: PCWSTR) -> Option<u32> {
+    // SAFETY: Stack-allocated `u32` buffer matches `sz = 4`; key closed via `TaskbarRegKey`.
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, subkey, 0, KEY_READ, &mut hkey).is_err() {
+            return None;
+        }
+        let _guard = TaskbarRegKey(hkey);
+        let mut data: u32 = 0;
+        let mut sz: u32 = std::mem::size_of::<u32>() as u32;
+        let mut ty = REG_DWORD;
+        let ok = RegQueryValueExW(
+            hkey,
+            value_name,
+            None,
+            Some(&mut ty),
+            Some((&mut data as *mut u32).cast::<u8>()),
+            Some(&mut sz),
+        )
+        .is_ok();
+        if ok && ty == REG_DWORD && sz == 4 {
+            Some(data)
+        } else {
+            None
+        }
+    }
+}
+
+fn write_hkcu_dword(subkey: PCWSTR, value_name: PCWSTR, val: u32) -> Result<(), String> {
+    // SAFETY: Writes a 4-byte `REG_DWORD` value; key closed via `TaskbarRegKey`.
+    unsafe {
+        let mut hkey = HKEY::default();
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            subkey,
+            0,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            None,
+            &mut hkey,
+            None,
+        )
+        .ok()
+        .map_err(|e| format!("RegCreateKeyExW failed: {e}"))?;
+        let _guard = TaskbarRegKey(hkey);
+        let bytes = val.to_ne_bytes();
+        RegSetValueExW(hkey, value_name, 0, REG_DWORD, Some(&bytes))
+            .ok()
+            .map_err(|e| format!("RegSetValueExW failed: {e}"))
+    }
+}
+
+/// Reads the user's current native Windows Taskbar preferences without mutating OS state.
+pub fn read_windows_taskbar_settings() -> WindowsTaskbarSettings {
+    let os_build = crate::get_windows_build_number();
+    let caps = WindowsTaskbarCapabilities::for_build(os_build);
+    let auto_hide = if TASKBAR_HIDDEN.load(Ordering::Relaxed) {
+        ORIGINAL_TASKBAR_AUTOHIDE.load(Ordering::Relaxed) == 1
+    } else {
+        get_explorer_taskbar_autohide_state().1
+    };
+    let alignment_center = if caps.supports_alignment {
+        read_hkcu_dword(EXPLORER_ADVANCED_SUBKEY, w!("TaskbarAl")).unwrap_or(1) != 0
+    } else {
+        false
+    };
+    let search_mode = read_hkcu_dword(EXPLORER_SEARCH_SUBKEY, w!("SearchboxTaskbarMode"))
+        .unwrap_or(1)
+        .min(2);
+    let show_task_view =
+        read_hkcu_dword(EXPLORER_ADVANCED_SUBKEY, w!("ShowTaskViewButton")).unwrap_or(1) != 0;
+    let show_widgets = if caps.supports_widgets {
+        read_hkcu_dword(EXPLORER_ADVANCED_SUBKEY, w!("TaskbarDa")).unwrap_or(1) != 0
+    } else {
+        false
+    };
+    let small_icons = if caps.supports_small_icons {
+        read_hkcu_dword(EXPLORER_ADVANCED_SUBKEY, w!("TaskbarSmallIcons")).unwrap_or(0) != 0
+    } else {
+        false
+    };
+    let show_badges =
+        read_hkcu_dword(EXPLORER_ADVANCED_SUBKEY, w!("TaskbarBadges")).unwrap_or(1) != 0;
+
+    WindowsTaskbarSettings {
+        os_build,
+        auto_hide,
+        alignment_center,
+        search_mode,
+        show_task_view,
+        show_widgets,
+        small_icons,
+        show_badges,
+    }
+}
+
+/// Applies only the changed native Windows Taskbar settings and notifies Explorer non-blockingly.
+pub fn apply_windows_taskbar_settings(
+    prev: &WindowsTaskbarSettings,
+    next: &WindowsTaskbarSettings,
+) -> Result<(), String> {
+    let caps = WindowsTaskbarCapabilities::for_build(next.os_build);
+    let mut notify_tray = false;
+
+    if prev.auto_hide != next.auto_hide {
+        if TASKBAR_HIDDEN.load(Ordering::Relaxed) {
+            ORIGINAL_TASKBAR_AUTOHIDE.store(if next.auto_hide { 1 } else { 0 }, Ordering::SeqCst);
+            crate::watchdog::update_recovery_taskbar_autohide(next.auto_hide);
+        } else {
+            set_explorer_taskbar_autohide(next.auto_hide);
+        }
+        notify_tray = true;
+    }
+    if caps.supports_alignment && prev.alignment_center != next.alignment_center {
+        write_hkcu_dword(
+            EXPLORER_ADVANCED_SUBKEY,
+            w!("TaskbarAl"),
+            u32::from(next.alignment_center),
+        )?;
+        notify_tray = true;
+    }
+    if prev.search_mode != next.search_mode {
+        let clamped = next.search_mode.min(2);
+        write_hkcu_dword(EXPLORER_SEARCH_SUBKEY, w!("SearchboxTaskbarMode"), clamped)?;
+        notify_tray = true;
+    }
+    if prev.show_task_view != next.show_task_view {
+        write_hkcu_dword(
+            EXPLORER_ADVANCED_SUBKEY,
+            w!("ShowTaskViewButton"),
+            u32::from(next.show_task_view),
+        )?;
+        notify_tray = true;
+    }
+    if caps.supports_widgets && prev.show_widgets != next.show_widgets {
+        write_hkcu_dword(
+            EXPLORER_ADVANCED_SUBKEY,
+            w!("TaskbarDa"),
+            u32::from(next.show_widgets),
+        )?;
+        notify_tray = true;
+    }
+    if caps.supports_small_icons && prev.small_icons != next.small_icons {
+        write_hkcu_dword(
+            EXPLORER_ADVANCED_SUBKEY,
+            w!("TaskbarSmallIcons"),
+            u32::from(next.small_icons),
+        )?;
+        notify_tray = true;
+    }
+    if prev.show_badges != next.show_badges {
+        write_hkcu_dword(
+            EXPLORER_ADVANCED_SUBKEY,
+            w!("TaskbarBadges"),
+            u32::from(next.show_badges),
+        )?;
+        notify_tray = true;
+    }
+
+    if notify_tray {
+        let param: Vec<u16> = "TraySettings\0".encode_utf16().collect();
+        // SAFETY: Null-terminated UTF-16 string lives across the synchronous timeout broadcast.
+        unsafe {
+            let mut result: usize = 0;
+            let _ = SendMessageTimeoutW(
+                HWND_BROADCAST,
+                WM_SETTINGCHANGE,
+                WPARAM(0),
+                LPARAM(param.as_ptr() as isize),
+                SMTO_ABORTIFHUNG,
+                150,
+                Some(&mut result),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Opens the native Windows Taskbar Settings page (`ms-settings:taskbar`).
+pub fn open_windows_taskbar_settings() {
+    // SAFETY: Static null-terminated URI strings passed to ShellExecuteW.
+    unsafe {
+        let _ = ShellExecuteW(
+            None,
+            w!("open"),
+            w!("ms-settings:taskbar"),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -871,5 +1142,41 @@ mod tests {
             classify_end_session_message(WM_SYSCOMMAND, 0),
             EndSessionAction::NotEndSession
         );
+    }
+
+    #[test]
+    fn windows_taskbar_capabilities_adapt_across_win10_and_win11_builds() {
+        let w10_1809 = WindowsTaskbarCapabilities::for_build(17763);
+        assert!(!w10_1809.is_win11);
+        assert!(!w10_1809.supports_alignment);
+        assert!(!w10_1809.supports_widgets);
+        assert!(w10_1809.supports_small_icons);
+        assert_eq!(w10_1809.max_search_mode, 2);
+
+        let w10_22h2 = WindowsTaskbarCapabilities::for_build(19045);
+        assert!(!w10_22h2.is_win11);
+        assert!(w10_22h2.supports_small_icons);
+
+        let w11_21h2 = WindowsTaskbarCapabilities::for_build(22000);
+        assert!(w11_21h2.is_win11);
+        assert!(w11_21h2.supports_alignment);
+        assert!(w11_21h2.supports_widgets);
+        assert!(!w11_21h2.supports_small_icons);
+        assert_eq!(w11_21h2.max_search_mode, 2);
+
+        let w11_22h2 = WindowsTaskbarCapabilities::for_build(22621);
+        assert!(w11_22h2.is_win11);
+        assert_eq!(w11_22h2.max_search_mode, 3);
+
+        let w11_24h2 = WindowsTaskbarCapabilities::for_build(26100);
+        assert!(w11_24h2.is_win11);
+        assert!(w11_24h2.supports_alignment);
+        assert!(w11_24h2.supports_widgets);
+        assert!(!w11_24h2.supports_small_icons);
+        assert_eq!(w11_24h2.max_search_mode, 3);
+
+        // Read-only probe must succeed without mutating registry or panicking.
+        let cur = read_windows_taskbar_settings();
+        assert!(cur.search_mode <= 2);
     }
 }

@@ -6,6 +6,8 @@ pub mod layout_indicator;
 pub mod notif_banner;
 pub mod quick_look;
 pub mod screen_ruler;
+pub mod spaces_editor;
+pub mod spaces_snap;
 pub mod toast;
 pub mod window_tools;
 
@@ -25,8 +27,9 @@ pub use glass_island::{
 };
 pub use grab_move::set_grab_move_enabled;
 pub use layout_indicator::{
-    apply_layout_indicator_config, destroy_layout_indicator, schedule_layout_check,
-    set_layout_indicator_fullscreen_hidden, LayoutIndicatorConfig, WM_APP_CHECK_LAYOUT,
+    apply_layout_indicator_config, destroy_layout_indicator, report_banner_obstacle,
+    schedule_layout_check, set_layout_indicator_fullscreen_hidden, BannerObstacleSource,
+    LayoutIndicatorConfig, WM_APP_CHECK_LAYOUT, WM_APP_LAYOUT_OBSTACLES,
 };
 pub use notif_banner::{
     destroy_notification_banners, set_notification_banner_callbacks,
@@ -38,6 +41,14 @@ pub use quick_look::{
     set_quick_look_enabled, WM_APP_QUICK_LOOK_READY, WM_APP_QUICK_LOOK_SPACE,
 };
 pub use screen_ruler::{show_screen_ruler, show_screen_ruler_themed};
+pub use spaces_editor::{
+    add_floating_zone, apply_zone_drag, delete_zone, hit_test_zone_handle, show_spaces_grid_editor,
+    snap_norm_05, split_zone_horizontal, split_zone_vertical, DragHandle, SpacesEditorOutcome,
+};
+pub use spaces_snap::{
+    destroy_spaces_snap, find_hovered_zone, should_activate_snap_overlay, spaces_snap_on_drag_end,
+    spaces_snap_on_drag_start, sync_spaces_snap_config,
+};
 pub use toast::{
     destroy_hud_toast, show_hud_toast, show_hud_toast_themed, show_update_toast_themed,
 };

@@ -182,7 +182,7 @@ pub fn draw_section_header(
     );
 }
 
-/// Draws a macOS Sequoia / Raycast Inset Grouped List container (`draw_liquid_glass_card`
+/// Draws a macOS-style Inset Grouped List container (`draw_liquid_glass_card`
 /// layered glass volume, soft offset shadow, and 1.0 DIP top-lit specular border).
 pub fn draw_inset_group(surface: &GfxSurface, rect: D2D_RECT_F, tokens: &DesignTokens, alpha: f32) {
     let a = alpha.clamp(0.0, 1.0);
@@ -278,14 +278,15 @@ pub fn draw_glass_surface(
         GlassSurfaceLevel::Chrome => (
             0.0,
             0.0,
-            color_with_alpha(
-                tokens.card_top,
-                if blur_on { 0.85 } else { 0.98 },
-            ),
+            color_with_alpha(tokens.card_top, if blur_on { 0.85 } else { 0.98 }),
             color_with_alpha(
                 tokens.surface_glass,
                 if blur_on {
-                    if tokens.dark { 0.34 } else { 0.44 }
+                    if tokens.dark {
+                        0.34
+                    } else {
+                        0.44
+                    }
                 } else {
                     0.96
                 },
@@ -298,7 +299,11 @@ pub fn draw_glass_surface(
             color_with_alpha(
                 tokens.surface_elevated,
                 if blur_on {
-                    if tokens.dark { 0.76 } else { 0.82 }
+                    if tokens.dark {
+                        0.90
+                    } else {
+                        0.92
+                    }
                 } else {
                     0.97
                 },
@@ -306,7 +311,11 @@ pub fn draw_glass_surface(
             color_with_alpha(
                 tokens.popover_bg,
                 if blur_on {
-                    if tokens.dark { 0.70 } else { 0.78 }
+                    if tokens.dark {
+                        0.86
+                    } else {
+                        0.88
+                    }
                 } else {
                     0.97
                 },
@@ -363,7 +372,7 @@ pub fn draw_glass_surface(
         } else if let Ok(fb) = surface.get_or_create_brush(bc) {
             ctx.FillRoundedRectangle(&rr, &fb);
         }
-        if sheen_a > 0.0 && h >= 18.0 {
+        if sheen_a > 0.0 && h >= 18.0 && !tokens.effects.high_contrast {
             let sheen_bot = rect.top + (h * 0.36).clamp(6.0, 44.0);
             if let Ok(sb) = surface.get_or_create_vertical_gradient(
                 D2D1_COLOR_F {
@@ -1277,7 +1286,7 @@ pub fn draw_segmented_control(
     )
 }
 
-/// Draws a macOS Sequoia / Raycast segmented control with a recessed inner track (`3.0` DIP inset)
+/// Draws a macOS-style segmented control with a recessed inner track (`3.0` DIP inset)
 /// and a spring-animated floating translucent glass pill at `pill_pos` (`0.0..(n-1) as f32`).
 #[allow(clippy::too_many_arguments)]
 pub fn draw_segmented_control_animated(
@@ -1642,7 +1651,7 @@ pub fn draw_button(
             let text_c = if state.disabled {
                 tokens.disabled_text
             } else {
-                contrasting_text_on(base)
+                tokens.accent_text
             };
             (base, None, text_c)
         }

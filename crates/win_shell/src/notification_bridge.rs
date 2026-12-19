@@ -21,10 +21,21 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use windows::core::PWSTR;
 use windows::Foundation::TypedEventHandler;
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{IsWindow, PostMessageW};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, TreeScope_Descendants, UIA_TextControlTypeId,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible, PostMessageW,
+    ShowWindowAsync, SW_HIDE,
+};
 use windows::UI::Notifications::Management::{
     UserNotificationListener, UserNotificationListenerAccessStatus,
 };
@@ -56,12 +67,22 @@ pub enum NotificationBridgeStatus {
     Disabled,
     UnavailableUnpackaged,
     AccessDenied,
-    Active { count: usize },
+    Active {
+        count: usize,
+    },
+    /// Zero-identity portable UIA Toast interceptor watching `ShellExperienceHost.exe`.
+    ActivePortable {
+        count: usize,
+    },
     Error(String),
 }
 
 enum BridgeCmd {
     Refresh,
+    InspectToastHwnd {
+        hwnd_raw: isize,
+        suppress_native: bool,
+    },
     Dismiss(u32),
     ClearAll,
     Stop,
@@ -100,9 +121,6 @@ pub fn latest_notifications_snapshot() -> Vec<CapturedNotification> {
 
 /// Returns the current bridge status for Settings UI diagnostics.
 pub fn current_notification_bridge_status() -> NotificationBridgeStatus {
-    if !is_user_notification_listener_available() {
-        return NotificationBridgeStatus::UnavailableUnpackaged;
-    }
     global_status_cell()
         .lock()
         .map(|g| g.clone())
@@ -241,13 +259,9 @@ pub struct NotificationBridgeService {
 }
 
 impl NotificationBridgeService {
-    /// Starts the notification bridge ONLY if the process has Windows Package Identity.
-    /// Returns `None` cleanly in standalone unpackaged mode (0 threads, 0 RAM).
+    /// Starts the notification bridge: uses WinRT `UserNotificationListener` when packaged and
+    /// allowed, and automatically runs the zero-identity portable UIA toast interceptor otherwise.
     pub fn start_if_available(notify_hwnd: isize, notify_msg: u32) -> Option<Self> {
-        if !is_user_notification_listener_available() {
-            clear_global_state(NotificationBridgeStatus::UnavailableUnpackaged);
-            return None;
-        }
         let shared = Arc::new(SharedState {
             snapshot: Mutex::new(VecDeque::new()),
             newly_arrived: Mutex::new(VecDeque::new()),
@@ -263,10 +277,15 @@ impl NotificationBridgeService {
         ));
         let shared_w = Arc::clone(&shared);
         let wake_w = Arc::clone(&wake);
+        let use_winrt = is_user_notification_listener_available();
         let worker = thread::Builder::new()
             .name("glass-notif-bridge".to_string())
             .spawn(move || {
-                run_bridge_worker(shared_w, wake_w, notify_hwnd, notify_msg);
+                if use_winrt {
+                    run_bridge_worker(shared_w, wake_w, notify_hwnd, notify_msg);
+                } else {
+                    run_portable_uia_worker(shared_w, wake_w, notify_hwnd, notify_msg);
+                }
             })
             .ok()?;
 
@@ -275,6 +294,24 @@ impl NotificationBridgeService {
             wake,
             worker: Some(worker),
         })
+    }
+
+    /// Queues a candidate `Windows.UI.Core.CoreWindow` HWND for asynchronous UIA toast inspection
+    /// on the bridge MTA worker (non-blocking, drops silently if queue is busy).
+    pub fn inspect_candidate_toast_hwnd(&self, hwnd_raw: isize, suppress_native: bool) {
+        if hwnd_raw == 0 || !self.shared.alive.load(Ordering::Acquire) {
+            return;
+        }
+        if let Ok(mut g) = self.wake.0.lock() {
+            if g.stopped || g.cmds.len() >= 16 {
+                return;
+            }
+            g.cmds.push_back(BridgeCmd::InspectToastHwnd {
+                hwnd_raw,
+                suppress_native,
+            });
+            self.wake.1.notify_one();
+        }
     }
 
     pub fn drain_new_notifications(&self) -> Vec<CapturedNotification> {
@@ -405,8 +442,8 @@ fn run_bridge_worker(
         return;
     }
     if access != UserNotificationListenerAccessStatus::Allowed {
-        set_status(&shared, NotificationBridgeStatus::AccessDenied);
-        post_notify(&shared.alive, notify_hwnd, notify_msg);
+        // Gracefully fall back to the zero-identity portable UIA toast interceptor instead of going dark.
+        run_portable_uia_worker(shared, wake, notify_hwnd, notify_msg);
         return;
     }
 
@@ -539,6 +576,7 @@ fn run_bridge_worker(
         for cmd in cmds {
             match cmd {
                 BridgeCmd::Refresh => need_refresh = true,
+                BridgeCmd::InspectToastHwnd { .. } => {}
                 BridgeCmd::Dismiss(id) => {
                     let _ = listener.RemoveNotification(id);
                     seen_ids.remove(&id);
@@ -568,6 +606,352 @@ fn run_bridge_worker(
 
     if let Some(tok) = event_token {
         let _ = listener.RemoveNotificationChanged(tok);
+    }
+}
+
+/// Pure parser turning `(automation_id, text)` UIA pairs from a candidate `ShellExperienceHost`
+/// popup window into `(app_name, title, body)`. Strictly rejects Action Center / Control Center
+/// panes and empty windows.
+pub fn parse_uia_toast_texts(
+    entries: &[(String, String)],
+    root_name: &str,
+    root_id: &str,
+    root_class: &str,
+) -> Option<(String, String, String)> {
+    let is_excluded_shell_pane = |s: &str| {
+        let l = s.to_ascii_lowercase();
+        l.contains("controlcenter")
+            || l.contains("quickactions")
+            || l.contains("notificationcenter")
+            || l.contains("actioncenter")
+            || l.contains("control center")
+            || l.contains("notification center")
+            || l.contains("action center")
+            || l.contains("центр управления")
+            || l.contains("центр уведомлений")
+    };
+    if is_excluded_shell_pane(root_name)
+        || is_excluded_shell_pane(root_id)
+        || is_excluded_shell_pane(root_class)
+    {
+        return None;
+    }
+
+    let mut has_toast_marker = {
+        let r = format!("{root_name} {root_id} {root_class}").to_ascii_lowercase();
+        r.contains("toast") || r.contains("notification")
+    };
+    let mut app_name = String::new();
+    let mut title = String::new();
+    let mut body_parts: Vec<String> = Vec::new();
+    let mut fallback_texts: Vec<String> = Vec::new();
+
+    for (aid, raw_txt) in entries {
+        if is_excluded_shell_pane(aid) {
+            return None;
+        }
+        let aid_l = aid.to_ascii_lowercase();
+        let txt = raw_txt.trim();
+        if matches!(
+            aid_l.as_str(),
+            "appnametext"
+                | "headertitletext"
+                | "titletext"
+                | "messagetext"
+                | "verbbutton"
+                | "dismissbutton"
+        ) || aid_l.contains("toast")
+        {
+            has_toast_marker = true;
+        }
+        if txt.is_empty() {
+            continue;
+        }
+        let low = txt.to_ascii_lowercase();
+        if matches!(
+            low.as_str(),
+            "dismiss" | "settings" | "close" | "закрыть" | "настройки" | "отклонить"
+        ) {
+            continue;
+        }
+        match aid_l.as_str() {
+            "appnametext" | "headertitletext" if app_name.is_empty() => {
+                app_name = truncate_chars(txt, MAX_APP_NAME_CHARS);
+            }
+            "titletext" if title.is_empty() => {
+                title = truncate_chars(txt, MAX_TITLE_CHARS);
+            }
+            "messagetext" | "attributiontext" => {
+                body_parts.push(txt.to_string());
+            }
+            _ => fallback_texts.push(txt.to_string()),
+        }
+    }
+
+    if !has_toast_marker {
+        return None;
+    }
+    if title.is_empty() && !fallback_texts.is_empty() {
+        if app_name.is_empty() && fallback_texts.len() >= 3 {
+            app_name = truncate_chars(&fallback_texts[0], MAX_APP_NAME_CHARS);
+            title = truncate_chars(&fallback_texts[1], MAX_TITLE_CHARS);
+            body_parts.extend(fallback_texts.into_iter().skip(2));
+        } else {
+            title = truncate_chars(&fallback_texts[0], MAX_TITLE_CHARS);
+            body_parts.extend(fallback_texts.into_iter().skip(1));
+        }
+    }
+    let body = truncate_chars(&body_parts.join(" · "), MAX_BODY_CHARS);
+    if title.is_empty() && body.is_empty() {
+        return None;
+    }
+    if app_name.is_empty() {
+        app_name = "Windows".to_string();
+    }
+    Some((app_name, title, body))
+}
+
+struct OwnedProcHandle(windows::Win32::Foundation::HANDLE);
+impl Drop for OwnedProcHandle {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() && !self.0 .0.is_null() {
+            // SAFETY: Closes owned process handle returned by `OpenProcess`.
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+fn is_shell_experience_host_hwnd(hwnd: HWND) -> bool {
+    // SAFETY: Queries owning process executable name via limited-info handle closed via RAII.
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return false;
+        }
+        let Ok(hproc) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let _guard = OwnedProcHandle(hproc);
+        let mut buf = [0u16; 260];
+        let mut len = buf.len() as u32;
+        if QueryFullProcessImageNameW(hproc, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+            .is_err()
+        {
+            return false;
+        }
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        path.rsplit(['\\', '/'])
+            .next()
+            .map(|n| n.eq_ignore_ascii_case("shellexperiencehost.exe"))
+            .unwrap_or(false)
+    }
+}
+
+fn run_portable_uia_worker(
+    shared: Arc<SharedState>,
+    wake: Arc<(Mutex<WakeState>, Condvar)>,
+    notify_hwnd: isize,
+    notify_msg: u32,
+) {
+    let Ok(_com) = ComApartmentGuard::init_mta() else {
+        set_status(
+            &shared,
+            NotificationBridgeStatus::Error("COM MTA initialization failed".to_string()),
+        );
+        post_notify(&shared.alive, notify_hwnd, notify_msg);
+        return;
+    };
+
+    // SAFETY: Reuses one MTA `IUIAutomation` instance on this worker thread (0% idle CPU on Condvar).
+    let uia: Option<IUIAutomation> =
+        unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok() };
+    let true_cond = uia
+        .as_ref()
+        .and_then(|u| unsafe { u.CreateTrueCondition().ok() });
+    set_status(
+        &shared,
+        NotificationBridgeStatus::ActivePortable { count: 0 },
+    );
+    post_notify(&shared.alive, notify_hwnd, notify_msg);
+
+    let mut next_synth_id: u32 = 0x8000_0001;
+    let mut recent: VecDeque<(String, String, String, Instant)> = VecDeque::new();
+
+    'outer: loop {
+        if !shared.alive.load(Ordering::Acquire) {
+            break;
+        }
+        let cmds: Vec<BridgeCmd> = {
+            let Ok(mut guard) = wake.0.lock() else {
+                break;
+            };
+            while guard.cmds.is_empty() && !guard.stopped && shared.alive.load(Ordering::Acquire) {
+                guard = match wake.1.wait(guard) {
+                    Ok(g) => g,
+                    Err(_) => break 'outer,
+                };
+            }
+            if guard.stopped || !shared.alive.load(Ordering::Acquire) {
+                break;
+            }
+            guard.cmds.drain(..).collect()
+        };
+
+        for cmd in cmds {
+            match cmd {
+                BridgeCmd::Stop => break 'outer,
+                BridgeCmd::Dismiss(id) => {
+                    if let Ok(mut snap) = shared.snapshot.lock() {
+                        snap.retain(|n| n.id != id);
+                        let list: Vec<CapturedNotification> = snap.iter().cloned().collect();
+                        update_global_state(
+                            &list,
+                            NotificationBridgeStatus::ActivePortable { count: list.len() },
+                        );
+                    }
+                }
+                BridgeCmd::ClearAll => {
+                    if let Ok(mut snap) = shared.snapshot.lock() {
+                        snap.clear();
+                    }
+                    update_global_state(&[], NotificationBridgeStatus::ActivePortable { count: 0 });
+                }
+                BridgeCmd::Refresh => {}
+                BridgeCmd::InspectToastHwnd {
+                    hwnd_raw,
+                    suppress_native,
+                } => {
+                    let (Some(ref uia_ref), Some(ref cond)) = (&uia, &true_cond) else {
+                        continue;
+                    };
+                    let hwnd = HWND(hwnd_raw as *mut _);
+                    // SAFETY: Read-only Win32 + bounded UIA inspection on verified ShellExperienceHost toast.
+                    let extracted = unsafe {
+                        if !IsWindow(hwnd).as_bool()
+                            || !IsWindowVisible(hwnd).as_bool()
+                            || !is_shell_experience_host_hwnd(hwnd)
+                        {
+                            continue;
+                        }
+                        let mut rc = RECT::default();
+                        if GetWindowRect(hwnd, &mut rc).is_err() {
+                            continue;
+                        }
+                        let w = rc.right - rc.left;
+                        let h = rc.bottom - rc.top;
+                        if !(180..=800).contains(&w) || !(36..=540).contains(&h) {
+                            continue;
+                        }
+                        let Ok(root) = uia_ref.ElementFromHandle(hwnd) else {
+                            continue;
+                        };
+                        let r_name = root
+                            .CurrentName()
+                            .map(|s| s.to_string())
+                            .unwrap_or_default();
+                        let r_id = root
+                            .CurrentAutomationId()
+                            .map(|s| s.to_string())
+                            .unwrap_or_default();
+                        let r_cls = root
+                            .CurrentClassName()
+                            .map(|s| s.to_string())
+                            .unwrap_or_default();
+
+                        let mut pairs: Vec<(String, String)> = Vec::new();
+                        if let Ok(arr) = root.FindAll(TreeScope_Descendants, cond) {
+                            let n = arr.Length().unwrap_or(0).clamp(0, 48);
+                            for i in 0..n {
+                                let Ok(el) = arr.GetElement(i) else {
+                                    continue;
+                                };
+                                let aid = el
+                                    .CurrentAutomationId()
+                                    .map(|s| s.to_string())
+                                    .unwrap_or_default();
+                                let ct = el.CurrentControlType().map(|c| c.0).unwrap_or(0);
+                                let txt = if ct == UIA_TextControlTypeId.0 {
+                                    el.CurrentName().map(|s| s.to_string()).unwrap_or_default()
+                                } else {
+                                    String::new()
+                                };
+                                if !aid.is_empty() || !txt.is_empty() {
+                                    pairs.push((aid, txt));
+                                }
+                            }
+                        }
+                        parse_uia_toast_texts(&pairs, &r_name, &r_id, &r_cls)
+                    };
+
+                    if let Some((app_name, title, body)) = extracted {
+                        let now = Instant::now();
+                        while recent
+                            .front()
+                            .map(|(_, _, _, t)| {
+                                now.saturating_duration_since(*t) > Duration::from_secs(6)
+                            })
+                            .unwrap_or(false)
+                        {
+                            recent.pop_front();
+                        }
+                        let dup = recent
+                            .iter()
+                            .any(|(a, ti, b, _)| a == &app_name && ti == &title && b == &body);
+                        if !dup {
+                            if recent.len() >= MAX_CAPTURED_NOTIFICATIONS {
+                                recent.pop_front();
+                            }
+                            recent.push_back((app_name.clone(), title.clone(), body.clone(), now));
+                            let id = next_synth_id;
+                            next_synth_id = next_synth_id.wrapping_add(1).max(0x8000_0001);
+                            let item = CapturedNotification {
+                                id,
+                                app_name,
+                                title,
+                                body,
+                                timestamp_unix_secs: SystemTime::now()
+                                    .duration_since(UNIX_EPOCH)
+                                    .map(|d| d.as_secs() as i64)
+                                    .unwrap_or(0),
+                            };
+                            if let Ok(mut q) = shared.newly_arrived.lock() {
+                                if q.len() >= MAX_CAPTURED_NOTIFICATIONS {
+                                    q.pop_front();
+                                }
+                                q.push_back(item.clone());
+                            }
+                            let list: Vec<CapturedNotification> =
+                                if let Ok(mut snap) = shared.snapshot.lock() {
+                                    if snap.len() >= MAX_CAPTURED_NOTIFICATIONS {
+                                        snap.pop_back();
+                                    }
+                                    snap.push_front(item);
+                                    snap.iter().cloned().collect()
+                                } else {
+                                    Vec::new()
+                                };
+                            let st = NotificationBridgeStatus::ActivePortable { count: list.len() };
+                            if let Ok(mut sg) = shared.status.lock() {
+                                *sg = st.clone();
+                            }
+                            update_global_state(&list, st);
+                            post_notify(&shared.alive, notify_hwnd, notify_msg);
+                        }
+                        if suppress_native {
+                            // Never close/destroy ShellExperienceHost windows; hide asynchronously so
+                            // future native toasts keep firing normally.
+                            // SAFETY: Confirmed transient toast window belonging to ShellExperienceHost.
+                            unsafe {
+                                let _ = ShowWindowAsync(hwnd, SW_HIDE);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -750,5 +1134,39 @@ mod tests {
         // 2024-01-01T00:00:00Z = 1704067200 unix secs
         let ft = 116_444_736_000_000_000_i64 + 1_704_067_200_i64 * 10_000_000;
         assert_eq!(winrt_datetime_to_unix_secs(ft), 1_704_067_200);
+    }
+
+    #[test]
+    fn parse_uia_toast_texts_extracts_named_fields_and_rejects_action_center() {
+        let pairs = vec![
+            ("AppNameText".into(), "Telegram".into()),
+            ("TitleText".into(), "Alice".into()),
+            ("MessageText".into(), "Hey there!".into()),
+            ("DismissButton".into(), "Dismiss".into()),
+        ];
+        assert_eq!(
+            parse_uia_toast_texts(&pairs, "New notification", "NormalToastView", "CoreWindow"),
+            Some(("Telegram".into(), "Alice".into(), "Hey there!".into()))
+        );
+
+        let fallback = vec![
+            ("".into(), "Discord".into()),
+            ("".into(), "General".into()),
+            ("".into(), "Ping!".into()),
+        ];
+        assert_eq!(
+            parse_uia_toast_texts(&fallback, "Toast notification", "", "CoreWindow"),
+            Some(("Discord".into(), "General".into(), "Ping!".into()))
+        );
+
+        // Must strictly reject Action Center / Control Center
+        assert!(parse_uia_toast_texts(&pairs, "Notification Center", "", "CoreWindow").is_none());
+        assert!(parse_uia_toast_texts(
+            &[("QuickActions".into(), "Wi-Fi".into())],
+            "Control Center",
+            "ControlCenter",
+            "CoreWindow"
+        )
+        .is_none());
     }
 }

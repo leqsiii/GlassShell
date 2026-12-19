@@ -252,11 +252,12 @@ unsafe fn ruler_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            let _ = ReleaseCapture();
+            let mut was_dragging = false;
             RULER.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         if st.dragging {
+                            was_dragging = true;
                             let mut pt = POINT::default();
                             let _ = GetCursorPos(&mut pt);
                             st.cursor_px = pt;
@@ -277,6 +278,9 @@ unsafe fn ruler_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                     }
                 }
             });
+            if was_dragging {
+                let _ = ReleaseCapture();
+            }
             LRESULT(0)
         }
         WM_CAPTURECHANGED => {

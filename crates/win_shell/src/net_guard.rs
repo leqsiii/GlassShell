@@ -75,7 +75,9 @@ pub(crate) fn parse_authority_host_port(authority: &str) -> Option<(&str, Option
     if authority.is_empty()
         || authority.contains('@')
         || authority.contains('\\')
-        || authority.chars().any(|c| c.is_control() || c.is_whitespace())
+        || authority
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace())
     {
         return None;
     }
@@ -286,8 +288,14 @@ mod tests {
             parse_authority_host_port("api.github.com:443"),
             Some(("api.github.com", Some(443)))
         );
-        assert_eq!(parse_authority_host_port("[::1]:443"), Some(("::1", Some(443))));
-        assert_eq!(parse_authority_host_port("[fc00::1]"), Some(("fc00::1", None)));
+        assert_eq!(
+            parse_authority_host_port("[::1]:443"),
+            Some(("::1", Some(443)))
+        );
+        assert_eq!(
+            parse_authority_host_port("[fc00::1]"),
+            Some(("fc00::1", None))
+        );
         assert_eq!(parse_authority_host_port("evil@github.com"), None);
         assert_eq!(parse_authority_host_port("github.com:0"), None);
         assert_eq!(parse_authority_host_port("github.com:bad"), None);

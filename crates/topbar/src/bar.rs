@@ -25,36 +25,36 @@ use glass_core::{
 };
 use glass_gfx::{
     active_modal_hwnd, apply_backdrop_ex, color_with_alpha, contrasting_text_on,
-    defer_window_pos_pair, dismiss_active_modal, dpi_from_wm_dpichanged, draw_liquid_glass_card,
-    draw_specular_rim, draw_vec_bluetooth_ex, draw_vec_bolt, draw_vec_coffee,
-    draw_vec_control_center, draw_vec_display, draw_vec_ethernet, draw_vec_glass_emblem,
-    draw_vec_media_next, draw_vec_media_pause, draw_vec_media_play, draw_vec_media_prev,
-    draw_vec_mic, draw_vec_music_note, draw_vec_plug, draw_vec_search, draw_vec_speaker,
-    draw_vec_wifi, paint_transparent_backdrop, show_glass_popover_themed_rtl,
-    show_macos_confirm_dialog, was_recently_dismissed_outside, BackdropStyle, ConfirmDialogIcon,
-    ConfirmDialogOptions, DesignTokens, FontWeight, GfxSurface, IconBitmap, PopoverAnchor,
-    PopoverEntry, TextAlign,
+    defer_window_pos_pair, dismiss_active_modal, dpi_from_wm_dpichanged, draw_specular_rim,
+    draw_vec_bluetooth_ex, draw_vec_bolt, draw_vec_coffee, draw_vec_control_center,
+    draw_vec_display, draw_vec_ethernet, draw_vec_glass_emblem, draw_vec_media_next,
+    draw_vec_media_pause, draw_vec_media_play, draw_vec_media_prev, draw_vec_mic,
+    draw_vec_music_note, draw_vec_plug, draw_vec_search, draw_vec_speaker, draw_vec_wifi,
+    paint_transparent_backdrop, show_glass_popover_themed_rtl, show_macos_confirm_dialog,
+    was_recently_dismissed_outside, BackdropStyle, ConfirmDialogIcon, ConfirmDialogOptions,
+    DesignTokens, FontWeight, GfxSurface, IconBitmap, PopoverAnchor, PopoverEntry, TextAlign,
 };
 use glass_powertools::{
     get_ddc_brightness, is_awake_enabled, set_ddc_brightness, show_hud_toast_themed,
 };
 use glass_win_shell::{
-    audio_viz_set_active, close_window, control_media_session_async, detect_os_lang,
-    empty_recycle_bin, enumerate_monitors, extract_icon_from_path, focus_and_send_shortcut,
-    force_toggle_show_desktop, get_battery_status_full, get_cached_bluetooth_on,
-    get_cached_network_state, get_external_foreground_hwnd, get_foreground_app_name,
-    get_foreground_exe_stem, get_keyboard_layout_code, get_master_mic_volume, get_master_volume,
-    handle_end_session_window_msg, has_connected_bt_device_cached, hidden_tray_count,
-    hide_window_to_tray, is_energy_saver_effective, is_light_color, is_monitor_fullscreen,
-    list_audio_output_devices, list_recent_items, open_battery_settings, open_clipboard_history,
-    open_emoji_picker, open_recent_item, open_snipping_tool, open_user_folder,
-    parse_energy_saver_broadcast, restore_all_hidden_tray_windows, sample_window_top_color,
-    set_bluetooth_radio_enabled, set_default_audio_output_device, set_master_mic_volume,
-    set_master_volume, set_tray_maint_interval_ms, set_wifi_radio_enabled, snap_window_left,
-    snap_window_right, toggle_master_mic_mute, toggle_master_mute, GlobalMenuItem,
-    GlobalMenuService, LocalDateTime, MediaControlCmd, MediaSessionService, MediaTrackInfo,
-    MicrophoneActivityService, MicrophoneUsageState, MonitorDescriptor, PowerSettingNotifyGuard,
-    SystemTrayMirror, TopAppBarGuard, TrayAppIcon, TrayIconKey, TrayMouseEvent, WinXAction,
+    audio_viz_levels, audio_viz_set_active, close_window, control_media_session_async,
+    detect_os_lang, empty_recycle_bin, enumerate_monitors, extract_icon_from_path,
+    focus_and_send_shortcut, force_toggle_show_desktop, get_battery_status_full,
+    get_cached_bluetooth_on, get_cached_network_state, get_external_foreground_hwnd,
+    get_foreground_app_name, get_foreground_exe_stem, get_keyboard_layout_code,
+    get_master_mic_volume, get_master_volume, handle_end_session_window_msg,
+    has_connected_bt_device_cached, hidden_tray_count, hide_window_to_tray,
+    is_energy_saver_effective, is_light_color, is_monitor_fullscreen, list_audio_output_devices,
+    list_recent_items, open_battery_settings, open_clipboard_history, open_emoji_picker,
+    open_recent_item, open_snipping_tool, open_user_folder, parse_energy_saver_broadcast,
+    restore_all_hidden_tray_windows, sample_window_top_color, set_bluetooth_radio_enabled,
+    set_default_audio_output_device, set_master_mic_volume, set_master_volume,
+    set_tray_maint_interval_ms, set_wifi_radio_enabled, snap_window_left, snap_window_right,
+    toggle_master_mic_mute, toggle_master_mute, GlobalMenuItem, GlobalMenuService, LocalDateTime,
+    MediaControlCmd, MediaSessionService, MediaTrackInfo, MicrophoneActivityService,
+    MicrophoneUsageState, MonitorDescriptor, PowerSettingNotifyGuard, SystemTrayMirror,
+    TopAppBarGuard, TrayAppIcon, TrayIconKey, TrayMouseEvent, WinXAction,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -78,13 +78,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, SetCursor, SetForegroundWindow,
     SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, ShowWindowAsync, CS_DBLCLKS,
     GWL_EXSTYLE, HMENU, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND, MA_ACTIVATE, MA_NOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_RESTORE, WM_APP, WM_CAPTURECHANGED, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_ENDSESSION, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
-    WM_PAINT, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
-    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    SWP_NOACTIVATE, SWP_NOREDRAW, SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
+    WM_APP, WM_CAPTURECHANGED, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_ERASEBKGND,
+    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_POWERBROADCAST,
+    WM_QUERYENDSESSION, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER,
+    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const TIMER_TELEMETRY_ID: usize = 42;
@@ -710,6 +710,73 @@ struct TopBarState {
     notch_center_left_dip: f32,
     notch_center_right_dip: f32,
     last_audio_viz_on: bool,
+    eq_phase: f32,
+}
+
+/// Computes exact symmetric width for the expanded hidden-tray pill container so left and right
+/// margins around the icons always match `pad`.
+pub(crate) fn compute_tray_overflow_width_dip(
+    count: usize,
+    icon_sz: f32,
+    gap: f32,
+    pad: f32,
+) -> f32 {
+    if count == 0 {
+        0.0
+    } else {
+        count as f32 * icon_sz + (count - 1) as f32 * gap + pad * 2.0
+    }
+}
+
+/// Draws a crisp 4-bar equalizer strip (`bar_w = 2.0*s`, `gap = 1.6*s`, total width `~12.8*s`).
+#[allow(clippy::too_many_arguments)]
+fn draw_topbar_eq_bars(
+    surface: &GfxSurface,
+    left_x: f32,
+    cy: f32,
+    max_h: f32,
+    s: f32,
+    levels: [f32; 4],
+    real_capture: bool,
+    playing: bool,
+    eq_phase: f32,
+    color: D2D1_COLOR_F,
+) {
+    let Ok(brush) = surface.get_or_create_brush(color) else {
+        return;
+    };
+    let bar_w = 2.0 * s;
+    let gap = 1.6 * s;
+    let min_h = (max_h * 0.22).max(2.2 * s);
+    let freqs = [1.0_f32, 1.45, 0.85, 1.25];
+    let phases = [0.0_f32, 1.1, 2.3, 3.4];
+    unsafe {
+        for i in 0..4 {
+            let amp = if !playing {
+                0.0
+            } else if real_capture {
+                levels[i].clamp(0.0, 1.0)
+            } else {
+                ((eq_phase * freqs[i] + phases[i]).sin() * 0.5 + 0.5).clamp(0.12, 0.92)
+            };
+            let bh = (min_h + (max_h - min_h) * amp).clamp(min_h, max_h);
+            let x = left_x + i as f32 * (bar_w + gap);
+            let r = D2D_RECT_F {
+                left: x,
+                top: cy - bh * 0.5,
+                right: x + bar_w,
+                bottom: cy + bh * 0.5,
+            };
+            surface.d2d_ctx.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: r,
+                    radiusX: bar_w * 0.5,
+                    radiusY: bar_w * 0.5,
+                },
+                &brush,
+            );
+        }
+    }
 }
 
 static PENDING_NOTCH_ART: std::sync::Mutex<Option<(String, Option<(u32, u32, Vec<u8>)>)>> =
@@ -850,6 +917,9 @@ impl TopBarState {
             let _ = SetForegroundWindow(self.bar_hwnd);
             let _ = SetFocus(self.bar_hwnd);
         }
+        if self.backdrop_visible {
+            self.resync_backdrop_rect();
+        }
         self.render();
     }
 
@@ -888,6 +958,9 @@ impl TopBarState {
                 bar_h_px,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
+        }
+        if self.backdrop_visible {
+            self.resync_backdrop_rect();
         }
         self.commit_edit_modules_live();
         self.render();
@@ -1225,7 +1298,13 @@ impl TopBarState {
             .as_ref()
             .map(|m| m.is_playing && m.has_track())
             .unwrap_or(false);
-        let want = self.config.topbar.glass_island_enabled
+        let media_shown = self
+            .modules_cfg
+            .is_visible(TopBarModuleId::MediaPlayer, playing);
+        let eq_shown = self
+            .modules_cfg
+            .is_visible(TopBarModuleId::AudioEqualizer, playing);
+        let want = (self.config.topbar.glass_island_enabled || media_shown || eq_shown)
             && self.config.topbar.enabled
             && !self.edit_mode
             && !self.bar_window_hidden
@@ -1422,6 +1501,10 @@ impl TopBarState {
             self.sync_window_slide_pos();
         }
         self.sync_audio_viz();
+        if self.last_audio_viz_on {
+            self.eq_phase = (self.eq_phase + dt * 8.5) % std::f32::consts::TAU;
+            still = true;
+        }
         if self.config.topbar.glass_island_enabled
             && !self.edit_mode
             && !self.is_fullscreen_hidden
@@ -1457,6 +1540,32 @@ impl TopBarState {
         self.animating = still;
     }
 
+    fn compute_backdrop_rect_px(&self) -> (i32, i32, i32, i32) {
+        compute_topbar_backdrop_rect_px(
+            self.monitor_rect.left,
+            self.monitor_rect.top,
+            self.screen_w_px,
+            self.height_dip,
+            self.slide_y.value,
+            self.dpi,
+        )
+    }
+
+    fn resync_backdrop_rect(&self) {
+        let (bx, by, bw, bh) = self.compute_backdrop_rect_px();
+        unsafe {
+            let _ = SetWindowPos(
+                self.backdrop_hwnd,
+                self.bar_hwnd,
+                bx,
+                by,
+                bw,
+                bh,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+    }
+
     fn sync_backdrop_visibility(&mut self) {
         let solid_adapted = self.config.topbar.adaptive_color
             && self.config.topbar.adaptive_disable_glass
@@ -1470,14 +1579,15 @@ impl TopBarState {
             self.backdrop_visible = should_show;
             unsafe {
                 if should_show {
+                    let (bx, by, bw, bh) = self.compute_backdrop_rect_px();
                     let _ = SetWindowPos(
                         self.backdrop_hwnd,
                         self.bar_hwnd,
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        bx,
+                        by,
+                        bw,
+                        bh,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
                 } else {
                     let _ = ShowWindow(self.backdrop_hwnd, SW_HIDE);
@@ -1534,6 +1644,20 @@ impl TopBarState {
             }
             TopBarModuleId::MediaPlayer => {
                 let _ = draw_vec_music_note(&self.surface, cx, cy, sz, color);
+            }
+            TopBarModuleId::AudioEqualizer => {
+                draw_topbar_eq_bars(
+                    &self.surface,
+                    cx - 6.4,
+                    cy,
+                    sz.min(12.0),
+                    1.0,
+                    [0.45, 0.92, 0.62, 0.80],
+                    true,
+                    true,
+                    0.0,
+                    color,
+                );
             }
             TopBarModuleId::Weather => {
                 draw_weather_glyph(
@@ -1594,17 +1718,175 @@ impl TopBarState {
         let total_h = self.effective_bar_window_height_dip();
         let w = self.width_dip;
         let s = (h / 28.0).clamp(0.84, 1.75);
-        let lb = self.cur_light_blend;
         let rtl = self.lang.is_rtl();
         let tokens = DesignTokens::from_theme(&self.config.theme);
+        let hc = tokens.effects.high_contrast;
+        let edit_dark = tokens.dark;
         let accent_c = color_with_alpha(tokens.accent, 0.96);
-        let text_c = blend_rgba([0.98, 0.99, 1.0, 0.99], [0.05, 0.06, 0.10, 0.98], lb);
-        let muted_c = blend_rgba([0.84, 0.88, 0.96, 0.78], [0.16, 0.19, 0.28, 0.78], lb);
-        let bg_c = D2D1_COLOR_F {
-            r: self.cur_bg[0],
-            g: self.cur_bg[1],
-            b: self.cur_bg[2],
-            a: self.cur_bg[3].clamp(0.58, 0.92),
+        let (
+            bg_c,
+            shelf_bg_c,
+            bar_bottom_line_c,
+            text_c,
+            muted_c,
+            zone_bg_c,
+            zone_div_c,
+            cap_bg_c,
+            cap_hover_c,
+            cap_border_c,
+            ghost_bg_c,
+        ) = if hc {
+            (
+                tokens.bg_primary,
+                tokens.bg_primary,
+                tokens.border,
+                tokens.text,
+                tokens.muted,
+                tokens.surface_elevated,
+                tokens.border,
+                tokens.surface_elevated,
+                tokens.surface_hover,
+                tokens.border,
+                tokens.bg_primary,
+            )
+        } else if edit_dark {
+            (
+                D2D1_COLOR_F {
+                    r: 0.065,
+                    g: 0.075,
+                    b: 0.105,
+                    a: 0.94,
+                },
+                D2D1_COLOR_F {
+                    r: 0.08,
+                    g: 0.092,
+                    b: 0.128,
+                    a: 0.95,
+                },
+                D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.16,
+                },
+                D2D1_COLOR_F {
+                    r: 0.97,
+                    g: 0.98,
+                    b: 1.0,
+                    a: 0.99,
+                },
+                D2D1_COLOR_F {
+                    r: 0.76,
+                    g: 0.80,
+                    b: 0.89,
+                    a: 0.88,
+                },
+                D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.07,
+                },
+                D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.24,
+                },
+                D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.15,
+                },
+                D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.26,
+                },
+                D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.30,
+                },
+                D2D1_COLOR_F {
+                    r: 0.14,
+                    g: 0.17,
+                    b: 0.24,
+                    a: 0.96,
+                },
+            )
+        } else {
+            (
+                D2D1_COLOR_F {
+                    r: 0.955,
+                    g: 0.962,
+                    b: 0.980,
+                    a: 0.96,
+                },
+                D2D1_COLOR_F {
+                    r: 0.965,
+                    g: 0.972,
+                    b: 0.988,
+                    a: 0.965,
+                },
+                D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.14,
+                },
+                D2D1_COLOR_F {
+                    r: 0.07,
+                    g: 0.08,
+                    b: 0.12,
+                    a: 0.99,
+                },
+                D2D1_COLOR_F {
+                    r: 0.28,
+                    g: 0.31,
+                    b: 0.40,
+                    a: 0.92,
+                },
+                D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.045,
+                },
+                D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.18,
+                },
+                D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.86,
+                },
+                D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.98,
+                },
+                D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.18,
+                },
+                D2D1_COLOR_F {
+                    r: 0.98,
+                    g: 0.99,
+                    b: 1.0,
+                    a: 0.98,
+                },
+            )
         };
         let ts = tokens.text_scale.clamp(0.88, 1.20);
         let scale_q = (s * 100.0).round() as u16;
@@ -1700,62 +1982,63 @@ impl TopBarState {
             let Ok(accent_b) = self.surface.get_or_create_brush(accent_c) else {
                 return;
             };
-            let Ok(zone_bg_b) = self.surface.get_or_create_brush(blend_rgba(
-                [1.0, 1.0, 1.0, 0.06],
-                [0.0, 0.0, 0.0, 0.04],
-                lb,
-            )) else {
+            let Ok(zone_bg_b) = self.surface.get_or_create_brush(zone_bg_c) else {
                 return;
             };
             let Ok(zone_active_b) = self
                 .surface
-                .get_or_create_brush(color_with_alpha(tokens.accent, 0.14))
+                .get_or_create_brush(color_with_alpha(tokens.accent, 0.18))
             else {
                 return;
             };
-            let Ok(zone_div_b) = self.surface.get_or_create_brush(blend_rgba(
-                [1.0, 1.0, 1.0, 0.24],
-                [0.0, 0.0, 0.0, 0.16],
-                lb,
-            )) else {
+            let Ok(zone_div_b) = self.surface.get_or_create_brush(zone_div_c) else {
                 return;
             };
-            let Ok(cap_bg_b) = self.surface.get_or_create_brush(blend_rgba(
-                [1.0, 1.0, 1.0, 0.14],
-                [1.0, 1.0, 1.0, 0.56],
-                lb,
-            )) else {
+            let Ok(cap_bg_b) = self.surface.get_or_create_brush(cap_bg_c) else {
                 return;
             };
-            let Ok(cap_hover_b) = self.surface.get_or_create_brush(blend_rgba(
-                [1.0, 1.0, 1.0, 0.23],
-                [1.0, 1.0, 1.0, 0.78],
-                lb,
-            )) else {
+            let Ok(cap_hover_b) = self.surface.get_or_create_brush(cap_hover_c) else {
                 return;
             };
-            let Ok(cap_border_b) = self.surface.get_or_create_brush(blend_rgba(
-                [1.0, 1.0, 1.0, 0.28],
-                [0.0, 0.0, 0.0, 0.14],
-                lb,
-            )) else {
+            let Ok(cap_border_b) = self.surface.get_or_create_brush(cap_border_c) else {
+                return;
+            };
+            let Ok(bar_bottom_line_b) = self.surface.get_or_create_brush(bar_bottom_line_c) else {
                 return;
             };
 
-            // 1. TopBar backdrop strip `[0..h]`
-            ctx.FillRectangle(
-                &D2D_RECT_F {
-                    left: 0.0,
-                    top: 0.0,
-                    right: w,
-                    bottom: h,
-                },
-                &bg_b,
-            );
+            // 1. TopBar high-contrast frosted edit scrim `[0..h]` (ignores bright adaptive app hues)
+            let bar_rect = D2D_RECT_F {
+                left: 0.0,
+                top: 0.0,
+                right: w,
+                bottom: h,
+            };
+            ctx.FillRectangle(&bar_rect, &bg_b);
+            if !hc && edit_dark {
+                if let Ok(sheen_b) = self.surface.get_or_create_vertical_gradient(
+                    D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 0.06,
+                    },
+                    D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 0.0,
+                    },
+                    0.0,
+                    h * 0.65,
+                ) {
+                    ctx.FillRectangle(&bar_rect, &sheen_b);
+                }
+            }
             ctx.DrawLine(
                 D2D_POINT_2F { x: 0.0, y: h - 0.5 },
                 D2D_POINT_2F { x: w, y: h - 0.5 },
-                &accent_b,
+                &bar_bottom_line_b,
                 1.0,
                 None,
             );
@@ -1998,8 +2281,40 @@ impl TopBarState {
                 right: shelf_l + shelf_w,
                 bottom: total_h - 4.0,
             };
-            draw_liquid_glass_card(&self.surface, shelf_r, 12.0, &tokens, false, false, 0.96);
-            draw_specular_rim(&self.surface, shelf_r, 12.0, &tokens, 0.85);
+            let shelf_rr = D2D1_ROUNDED_RECT {
+                rect: shelf_r,
+                radiusX: 12.0,
+                radiusY: 12.0,
+            };
+            if !hc {
+                if let Ok(sh_b) = self.surface.get_or_create_brush(D2D1_COLOR_F {
+                    r: 0.0,
+                    g: 0.0,
+                    b: 0.0,
+                    a: 0.34,
+                }) {
+                    ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: shelf_r.left,
+                                top: shelf_r.top + 2.5,
+                                right: shelf_r.right,
+                                bottom: shelf_r.bottom + 2.5,
+                            },
+                            radiusX: 12.0,
+                            radiusY: 12.0,
+                        },
+                        &sh_b,
+                    );
+                }
+            }
+            if let Ok(shelf_b) = self.surface.get_or_create_brush(shelf_bg_c) {
+                ctx.FillRoundedRectangle(&shelf_rr, &shelf_b);
+            }
+            ctx.DrawRoundedRectangle(&shelf_rr, &cap_border_b, 1.0, None);
+            if !hc {
+                draw_specular_rim(&self.surface, shelf_r, 12.0, &tokens, 0.90);
+            }
 
             // Done & Reset buttons inside the shelf corner (mirrored for RTL)
             let done_lbl = self.lang.t("topbar.edit_done");
@@ -2214,7 +2529,7 @@ impl TopBarState {
                         &sh_b,
                     );
                 }
-                let ghost_bg = blend_rgba([0.16, 0.20, 0.28, 0.92], [0.98, 0.99, 1.0, 0.95], lb);
+                let ghost_bg = ghost_bg_c;
                 if let Ok(gb) = self.surface.get_or_create_brush(ghost_bg) {
                     let grr = D2D1_ROUNDED_RECT {
                         rect: ghost_r,
@@ -3002,6 +3317,57 @@ impl TopBarState {
                             left_x += pill_w + 10.5 * s;
                         }
                     }
+                    TopBarModuleId::AudioEqualizer => {
+                        let media_playing = self
+                            .telemetry
+                            .media
+                            .as_ref()
+                            .map(|m| m.is_playing && m.has_track())
+                            .unwrap_or(false);
+                        if self
+                            .modules_cfg
+                            .is_visible(TopBarModuleId::AudioEqualizer, media_playing)
+                        {
+                            let pill_w = 26.0 * s;
+                            let pill_r = D2D_RECT_F {
+                                left: left_x,
+                                top: 3.5 * s,
+                                right: left_x + pill_w,
+                                bottom: h - 3.5 * s,
+                            };
+                            let pill_rr = D2D1_ROUNDED_RECT {
+                                rect: pill_r,
+                                radiusX: (h - 7.0 * s) * 0.5,
+                                radiusY: (h - 7.0 * s) * 0.5,
+                            };
+                            ctx.FillRoundedRectangle(&pill_rr, &pill_b);
+                            ctx.DrawRoundedRectangle(&pill_rr, &pill_border_b, 0.65, None);
+                            let (levels, real_cap) = audio_viz_levels();
+                            let eq_col = if media_playing {
+                                color_with_alpha(tokens.accent, 0.95)
+                            } else {
+                                muted_c
+                            };
+                            draw_topbar_eq_bars(
+                                &self.surface,
+                                left_x + (pill_w - 12.8 * s) * 0.5,
+                                h * 0.5,
+                                (h - 11.0 * s).max(8.0 * s),
+                                s,
+                                levels,
+                                real_cap,
+                                media_playing,
+                                self.eq_phase,
+                                eq_col,
+                            );
+                            self.zones.push(HitZone {
+                                left: left_x - 2.5 * s,
+                                right: left_x + pill_w + 2.5 * s,
+                                kind: HitZoneKind::MediaPopup,
+                            });
+                            left_x += pill_w + 10.5 * s;
+                        }
+                    }
                     TopBarModuleId::MediaPlayer | TopBarModuleId::SystemTray => {}
                 }
             }
@@ -3102,6 +3468,22 @@ impl TopBarState {
                         let (_, w_txt) = self.resolve_weather_pill_display();
                         let txt_w = self.surface.measure_text_width(&w_txt, &font_reg);
                         Some((16.0 * s + txt_w + 10.0 * s).clamp(38.0 * s, 96.0 * s))
+                    }
+                    TopBarModuleId::AudioEqualizer => {
+                        let media_playing = self
+                            .telemetry
+                            .media
+                            .as_ref()
+                            .map(|m| m.is_playing && m.has_track())
+                            .unwrap_or(false);
+                        if self
+                            .modules_cfg
+                            .is_visible(TopBarModuleId::AudioEqualizer, media_playing)
+                        {
+                            Some(26.0 * s)
+                        } else {
+                            None
+                        }
                     }
                     TopBarModuleId::MediaPlayer => {
                         let media_active = self
@@ -3540,6 +3922,55 @@ impl TopBarState {
                                 });
                             }
                         }
+                        TopBarModuleId::AudioEqualizer => {
+                            let media_playing = self
+                                .telemetry
+                                .media
+                                .as_ref()
+                                .map(|m| m.is_playing && m.has_track())
+                                .unwrap_or(false);
+                            if self
+                                .modules_cfg
+                                .is_visible(TopBarModuleId::AudioEqualizer, media_playing)
+                            {
+                                let pill_r = D2D_RECT_F {
+                                    left: cx,
+                                    top: 3.5 * s,
+                                    right: cx + *item_w,
+                                    bottom: h - 3.5 * s,
+                                };
+                                let pill_rr = D2D1_ROUNDED_RECT {
+                                    rect: pill_r,
+                                    radiusX: (h - 7.0 * s) * 0.5,
+                                    radiusY: (h - 7.0 * s) * 0.5,
+                                };
+                                ctx.FillRoundedRectangle(&pill_rr, &pill_b);
+                                ctx.DrawRoundedRectangle(&pill_rr, &pill_border_b, 0.65, None);
+                                let (levels, real_cap) = audio_viz_levels();
+                                let eq_col = if media_playing {
+                                    color_with_alpha(tokens.accent, 0.95)
+                                } else {
+                                    muted_c
+                                };
+                                draw_topbar_eq_bars(
+                                    &self.surface,
+                                    cx + (*item_w - 12.8 * s) * 0.5,
+                                    h * 0.5,
+                                    (h - 11.0 * s).max(8.0 * s),
+                                    s,
+                                    levels,
+                                    real_cap,
+                                    media_playing,
+                                    self.eq_phase,
+                                    eq_col,
+                                );
+                                self.zones.push(HitZone {
+                                    left: cx,
+                                    right: cx + *item_w,
+                                    kind: HitZoneKind::MediaPopup,
+                                });
+                            }
+                        }
                         TopBarModuleId::MediaPlayer => {
                             if let Some(ref track) = self.telemetry.media {
                                 if track.has_track() {
@@ -3563,9 +3994,25 @@ impl TopBarState {
                                         11.5 * s,
                                         text_c,
                                     );
+                                    let eq_reserve = if track.is_playing { 20.0 * s } else { 0.0 };
                                     let line = track.display_line(22);
                                     let lw: Vec<u16> = line.encode_utf16().collect();
-                                    ctx.DrawText(&lw, &font_media, &D2D_RECT_F { left: cx + 22.0 * s, top: 0.0, right: cx + *item_w - 8.0 * s, bottom: h }, &text_b, D2D1_DRAW_TEXT_OPTIONS_CLIP, windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL);
+                                    ctx.DrawText(&lw, &font_media, &D2D_RECT_F { left: cx + 22.0 * s, top: 0.0, right: cx + *item_w - 8.0 * s - eq_reserve, bottom: h }, &text_b, D2D1_DRAW_TEXT_OPTIONS_CLIP, windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL);
+                                    if track.is_playing {
+                                        let (levels, real_cap) = audio_viz_levels();
+                                        draw_topbar_eq_bars(
+                                            &self.surface,
+                                            cx + *item_w - 19.0 * s,
+                                            h * 0.5,
+                                            (h - 12.0 * s).max(8.0 * s),
+                                            s,
+                                            levels,
+                                            real_cap,
+                                            true,
+                                            self.eq_phase,
+                                            color_with_alpha(tokens.accent, 0.92),
+                                        );
+                                    }
                                     self.zones.push(HitZone {
                                         left: cx,
                                         right: cx + *item_w,
@@ -4196,7 +4643,6 @@ impl TopBarState {
                         {
                             drew_tray_this_frame = true;
                             let icon_sz = 16.0 * s;
-                            let icon_step = icon_sz + 10.5 * s;
                             let top_y = (h - icon_sz) * 0.5;
                             let hidden_n = self.telemetry.hidden_tray_count;
                             let overflow_items: Vec<&TrayAppIcon> = self
@@ -4310,11 +4756,14 @@ impl TopBarState {
                                 let cx = chev_left + 9.0 * s;
                                 self.tray_arrow_center_x_dip = cx;
 
-                                let overflow_full_w = if overflow_items.is_empty() {
-                                    0.0
-                                } else {
-                                    overflow_items.len() as f32 * icon_step + 10.0 * s
-                                };
+                                let ov_gap = 8.5 * s;
+                                let ov_pad = 7.0 * s;
+                                let overflow_full_w = compute_tray_overflow_width_dip(
+                                    overflow_items.len(),
+                                    icon_sz,
+                                    ov_gap,
+                                    ov_pad,
+                                );
                                 let expand = compute_tray_expand_layout(
                                     overflow_full_w,
                                     self.tray_expand_spring.value,
@@ -4353,7 +4802,7 @@ impl TopBarState {
                                     );
                                 }
 
-                                // Smooth 180°-rotating Bartender chevron (`<` collapsed -> `>` expanded)
+                                // Smooth 180°-rotating chevron (`<` collapsed -> `>` expanded)
                                 let p_top = rotate_point_deg(
                                     cx + 2.0 * s,
                                     cy - 3.6 * s,
@@ -4456,7 +4905,7 @@ impl TopBarState {
                                 });
                                 cursor_x = chev_left - 9.0 * s;
 
-                                // Smooth Bartender-style expanding inline hidden tray container
+                                // Smooth expandable inline hidden tray container
                                 // using RAII ClipRectGuard + OpacityLayerGuard (zero brush-cache churn)
                                 if expand.visible_width_dip > 1.5 && !overflow_items.is_empty() {
                                     let container_right = cursor_x;
@@ -4490,7 +4939,7 @@ impl TopBarState {
                                             );
 
                                             let mut ov_cursor =
-                                                container_right - 6.0 * s + expand.slide_offset_dip;
+                                                container_right - ov_pad + expand.slide_offset_dip;
                                             for item in overflow_items.iter().rev() {
                                                 let left = ov_cursor - icon_sz;
                                                 if left + icon_sz < container_left {
@@ -4568,7 +5017,7 @@ impl TopBarState {
                                                         },
                                                     });
                                                 }
-                                                ov_cursor = left - 8.5 * s;
+                                                ov_cursor = left - ov_gap;
                                             }
                                         }
                                         cursor_x = container_left - 8.5 * s;
@@ -4580,6 +5029,60 @@ impl TopBarState {
 
                             self.tray_mirror
                                 .update_icon_rects(&drawn_rects, chevron_rect);
+                        }
+                    }
+                    TopBarModuleId::AudioEqualizer => {
+                        let media_playing = self
+                            .telemetry
+                            .media
+                            .as_ref()
+                            .map(|m| m.is_playing && m.has_track())
+                            .unwrap_or(false);
+                        if self
+                            .modules_cfg
+                            .is_visible(TopBarModuleId::AudioEqualizer, media_playing)
+                        {
+                            let pill_w = 26.0 * s;
+                            let pill_left = cursor_x - pill_w;
+                            if pill_left > min_right_x + 6.0 * s {
+                                let pill_r = D2D_RECT_F {
+                                    left: pill_left,
+                                    top: 3.5 * s,
+                                    right: cursor_x,
+                                    bottom: h - 3.5 * s,
+                                };
+                                let pill_rr = D2D1_ROUNDED_RECT {
+                                    rect: pill_r,
+                                    radiusX: (h - 7.0 * s) * 0.5,
+                                    radiusY: (h - 7.0 * s) * 0.5,
+                                };
+                                ctx.FillRoundedRectangle(&pill_rr, &pill_b);
+                                ctx.DrawRoundedRectangle(&pill_rr, &pill_border_b, 0.65, None);
+                                let (levels, real_cap) = audio_viz_levels();
+                                let eq_col = if media_playing {
+                                    color_with_alpha(tokens.accent, 0.95)
+                                } else {
+                                    muted_c
+                                };
+                                draw_topbar_eq_bars(
+                                    &self.surface,
+                                    pill_left + (pill_w - 12.8 * s) * 0.5,
+                                    h * 0.5,
+                                    (h - 11.0 * s).max(8.0 * s),
+                                    s,
+                                    levels,
+                                    real_cap,
+                                    media_playing,
+                                    self.eq_phase,
+                                    eq_col,
+                                );
+                                self.zones.push(HitZone {
+                                    left: pill_left - 2.5 * s,
+                                    right: cursor_x + 2.5 * s,
+                                    kind: HitZoneKind::MediaPopup,
+                                });
+                                cursor_x = pill_left - pill_gap;
+                            }
                         }
                     }
                     TopBarModuleId::MediaPlayer => {
@@ -4601,8 +5104,9 @@ impl TopBarState {
                                     let text_w = (measured + 30.0 * s).clamp(84.0 * s, 195.0 * s);
                                     let bw = 18.0 * s;
                                     let pw_btn = 20.0 * s;
+                                    let eq_slot_w = if track.is_playing { 18.0 * s } else { 0.0 };
                                     let btn_pad_r = 4.0 * s;
-                                    let btn_group_w = bw * 2.0 + pw_btn + btn_pad_r;
+                                    let btn_group_w = bw * 2.0 + pw_btn + eq_slot_w + btn_pad_r;
                                     let pill_w = text_w + btn_group_w;
                                     let pill_left = cursor_x - pill_w;
                                     if pill_left > min_right_x + 8.0 * s {
@@ -4696,6 +5200,21 @@ impl TopBarState {
                                             skip_sz,
                                             muted_c,
                                         );
+                                        if track.is_playing {
+                                            let (levels, real_cap) = audio_viz_levels();
+                                            draw_topbar_eq_bars(
+                                                &self.surface,
+                                                bx + bw + pw_btn + bw + 2.0 * s,
+                                                h * 0.5,
+                                                (h - 12.0 * s).max(8.0 * s),
+                                                s,
+                                                levels,
+                                                real_cap,
+                                                true,
+                                                self.eq_phase,
+                                                color_with_alpha(tokens.accent, 0.92),
+                                            );
+                                        }
 
                                         self.zones.push(HitZone {
                                             left: pill_left,
@@ -4714,9 +5233,16 @@ impl TopBarState {
                                         });
                                         self.zones.push(HitZone {
                                             left: bx + bw + pw_btn,
-                                            right: cursor_x,
+                                            right: bx + bw + pw_btn + bw,
                                             kind: HitZoneKind::MediaNext,
                                         });
+                                        if track.is_playing {
+                                            self.zones.push(HitZone {
+                                                left: bx + bw + pw_btn + bw,
+                                                right: cursor_x,
+                                                kind: HitZoneKind::MediaPopup,
+                                            });
+                                        }
                                         cursor_x = pill_left - pill_gap;
                                     }
                                 }
@@ -5799,12 +6325,34 @@ impl TopBarState {
                 false,
             );
             self.sync_backdrop_visibility();
+            if self.backdrop_visible {
+                self.resync_backdrop_rect();
+            }
             self.update_palette_targets(false);
+        }
+        if self.backdrop_visible {
+            self.resync_backdrop_rect();
         }
         self.sync_secondary_monitors(true);
         self.refresh_telemetry(true, true);
         self.render_secondary_bars();
     }
+}
+
+fn compute_topbar_backdrop_rect_px(
+    monitor_left: i32,
+    monitor_top: i32,
+    screen_w_px: i32,
+    height_dip: f32,
+    slide_y_dip: f32,
+    dpi: f32,
+) -> (i32, i32, i32, i32) {
+    (
+        monitor_left,
+        monitor_top + dip_to_px(slide_y_dip, dpi),
+        screen_w_px.max(320),
+        dip_to_px(height_dip, dpi).max(20),
+    )
 }
 
 fn toggle_window_maximize_state(hwnd_val: isize) {
@@ -6861,7 +7409,7 @@ fn handle_topbar_click_safe_ex(x_px: i32, from_hover_switch: bool) {
             .position(|z| x_dip >= z.left && x_dip <= z.right)?;
         let zone_bounds = (st.zones[idx].left, st.zones[idx].right);
         let zone_kind = st.zones[idx].kind.clone();
-        // Smooth Bartender-style inline expand/collapse when clicking the tray arrow
+        // Smooth inline expand/collapse when clicking the tray arrow
         if matches!(zone_kind, HitZoneKind::TrayOverflow) {
             let overflow_count = st
                 .telemetry
@@ -9157,7 +9705,7 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                             return;
                         }
 
-                        // 2. Smooth Bartender Tray Icon Drag (5.5 DIP movement threshold)
+                        // 2. Smooth Tray Icon Drag (5.5 DIP movement threshold)
                         if let Some(ref mut drag) = st.tray_drag {
                             let dx_dip = (x_px - drag.start_x_px) as f32 * 96.0 / st.dpi;
                             let dy_dip = (y_px - drag.start_y_px) as f32 * 96.0 / st.dpi;
@@ -10941,6 +11489,7 @@ impl TopBarController {
                 notch_center_left_dip: 0.0,
                 notch_center_right_dip: 0.0,
                 last_audio_viz_on: false,
+                eq_phase: 0.0,
             };
             state.update_palette_targets(true);
             state.sync_secondary_monitors(true);
@@ -11117,5 +11666,48 @@ mod tests {
         assert!(!should_sample_adaptive_topbar(""));
         assert!(should_sample_adaptive_topbar("msedge"));
         assert!(should_sample_adaptive_topbar("explorer"));
+    }
+
+    #[test]
+    fn topbar_backdrop_rect_matches_full_bounds_after_slide_or_height_change() {
+        assert_eq!(
+            compute_topbar_backdrop_rect_px(-1920, 0, 1920, 28.0, 0.0, 96.0),
+            (-1920, 0, 1920, 28)
+        );
+        assert_eq!(
+            compute_topbar_backdrop_rect_px(0, 100, 2560, 32.0, -10.0, 144.0),
+            (0, 85, 2560, 48)
+        );
+        assert_eq!(
+            compute_topbar_backdrop_rect_px(0, 0, 100, 10.0, 0.0, 96.0),
+            (0, 0, 320, 20)
+        );
+    }
+
+    #[test]
+    fn tray_overflow_pill_padding_is_symmetric() {
+        let icon_sz = 16.0_f32;
+        let gap = 8.5_f32;
+        let pad = 7.0_f32;
+        assert_eq!(compute_tray_overflow_width_dip(0, icon_sz, gap, pad), 0.0);
+        for n in [1usize, 2, 4, 7] {
+            let full_w = compute_tray_overflow_width_dip(n, icon_sz, gap, pad);
+            let container_right = 1000.0_f32;
+            let container_left = container_right - full_w;
+            let mut ov_cursor = container_right - pad;
+            let mut rightmost = 0.0_f32;
+            let mut leftmost = f32::MAX;
+            for idx in 0..n {
+                let left = ov_cursor - icon_sz;
+                let right = left + icon_sz;
+                if idx == 0 {
+                    rightmost = right;
+                }
+                leftmost = left;
+                ov_cursor = left - gap;
+            }
+            assert!(((container_right - rightmost) - pad).abs() < 1e-4, "n={n}");
+            assert!(((leftmost - container_left) - pad).abs() < 1e-4, "n={n}");
+        }
     }
 }

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
-use windows::core::{implement, s, HRESULT, Interface, PCWSTR, PWSTR};
+use windows::core::{implement, s, Interface, HRESULT, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_NO_MORE_ITEMS, HANDLE, HMODULE, HWND, LPARAM, WAIT_OBJECT_0, WPARAM,
 };
@@ -60,7 +60,11 @@ pub fn query_camera_consent_apps() -> Vec<ActiveMicApp> {
     let mut apps = Vec::new();
     for entry in scan_consent_subkey(CONSENT_CAM_KEY, true, now_ft)
         .into_iter()
-        .chain(scan_consent_subkey(CONSENT_CAM_NONPACKAGED_KEY, false, now_ft))
+        .chain(scan_consent_subkey(
+            CONSENT_CAM_NONPACKAGED_KEY,
+            false,
+            now_ft,
+        ))
     {
         let key = entry.app.display_name.to_ascii_lowercase();
         if seen.insert(key) {
@@ -414,7 +418,10 @@ impl IMFSensorActivitiesReportCallback_Impl for SensorActivityCallback_Impl {
                 std::collections::HashMap::new();
             let my_pid = std::process::id();
             for s in &samples {
-                if s.streaming && s.pid != 0 && s.pid != my_pid && !resolved_names.contains_key(&s.pid)
+                if s.streaming
+                    && s.pid != 0
+                    && s.pid != my_pid
+                    && !resolved_names.contains_key(&s.pid)
                 {
                     if let Some(name) = query_pid_exe_stem(s.pid) {
                         resolved_names.insert(s.pid, name);
@@ -428,8 +435,8 @@ impl IMFSensorActivitiesReportCallback_Impl for SensorActivityCallback_Impl {
                 let Ok(mut machine) = self.state.lock() else {
                     return;
                 };
-                let changed = machine
-                    .apply_mf_report(&samples, |pid| resolved_names.get(&pid).cloned());
+                let changed =
+                    machine.apply_mf_report(&samples, |pid| resolved_names.get(&pid).cloned());
                 let active = machine.current().active;
                 (changed, active)
             };
@@ -606,7 +613,8 @@ impl CameraActivityService {
                         if let Some(ref se) = stop_ev_bg {
                             let handles = [se.raw()];
                             // SAFETY: `se.raw()` is a valid owned Win32 event handle.
-                            let wait_res = unsafe { WaitForMultipleObjects(&handles, false, 60_000) };
+                            let wait_res =
+                                unsafe { WaitForMultipleObjects(&handles, false, 60_000) };
                             if wait_res == WAIT_OBJECT_0 {
                                 break;
                             }

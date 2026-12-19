@@ -1311,51 +1311,77 @@ pub fn extract_icon_for_app(
 }
 
 /// Extracts icon from a live window handle (falls back to exe path).
+/// For packaged/UWP windows (such as Windows Settings hosted inside `ApplicationFrameHost.exe`),
+/// resolves the child `AppUserModelId` and extracts the authentic `shell:AppsFolder\<AUMID>` icon
+/// before falling back to `WM_GETICON` — avoiding generic white-box frame icons.
 pub fn extract_icon_from_hwnd(
     hwnd_val: isize,
     exe_path: &str,
     target_size: u32,
 ) -> Option<(u32, u32, Vec<u8>)> {
-    // Prefer HiDPI Jumbo icon from exe path first for crisp 256px quality on 1440p/4K screens
-    if let Some(icon) = extract_icon_from_path(exe_path, target_size) {
-        return Some(icon);
+    let hwnd = HWND(hwnd_val as *mut _);
+    // 1. Packaged / UWP AUMID lookup (authentic high-res Windows Settings, Store, Terminal, etc.)
+    if !hwnd.0.is_null() {
+        if let Some(aumid) = crate::windows_tracker::query_window_aumid(hwnd) {
+            if let Some(icon) =
+                extract_icon_from_path(&format!("shell:AppsFolder\\{aumid}"), target_size)
+            {
+                return Some(icon);
+            }
+        }
     }
 
-    unsafe {
-        let hwnd = HWND(hwnd_val as *mut _);
-        if hwnd.0.is_null() {
-            return None;
-        }
+    let exe_lower = exe_path.replace('/', "\\").to_ascii_lowercase();
+    let is_uwp_or_frame_host = exe_lower.ends_with("applicationframehost.exe")
+        || exe_lower.contains(r"\windowsapps\")
+        || exe_lower.contains(r"\windows\systemapps\")
+        || exe_lower.contains(r"\windows\immersivecontrolpanel\");
 
-        let mut hicon_raw: usize = 0;
-        let _ = SendMessageTimeoutW(
-            hwnd,
-            WM_GETICON,
-            WPARAM(ICON_BIG as usize),
-            LPARAM(0),
-            SMTO_ABORTIFHUNG,
-            100,
-            Some(&mut hicon_raw),
-        );
-        if hicon_raw == 0 {
+    // 2. For normal Win32 apps, prefer HiDPI Jumbo icon from exe path first for 1440p/4K clarity.
+    if !is_uwp_or_frame_host {
+        if let Some(icon) = extract_icon_from_path(exe_path, target_size) {
+            return Some(icon);
+        }
+    }
+
+    if !hwnd.0.is_null() {
+        unsafe {
+            let mut hicon_raw: usize = 0;
             let _ = SendMessageTimeoutW(
                 hwnd,
                 WM_GETICON,
-                WPARAM(ICON_SMALL2 as usize),
+                WPARAM(ICON_BIG as usize),
                 LPARAM(0),
                 SMTO_ABORTIFHUNG,
                 100,
                 Some(&mut hicon_raw),
             );
-        }
-        if hicon_raw == 0 {
-            hicon_raw = GetClassLongPtrW(hwnd, GCLP_HICON);
-        }
+            if hicon_raw == 0 {
+                let _ = SendMessageTimeoutW(
+                    hwnd,
+                    WM_GETICON,
+                    WPARAM(ICON_SMALL2 as usize),
+                    LPARAM(0),
+                    SMTO_ABORTIFHUNG,
+                    100,
+                    Some(&mut hicon_raw),
+                );
+            }
+            if hicon_raw == 0 {
+                hicon_raw = GetClassLongPtrW(hwnd, GCLP_HICON);
+            }
 
-        if hicon_raw != 0 {
-            let hicon = HICON(hicon_raw as *mut _);
-            return hicon_to_premul_bgra(hicon, target_size);
+            if hicon_raw != 0 {
+                let hicon = HICON(hicon_raw as *mut _);
+                if let Some(bmp) = hicon_to_premul_bgra(hicon, target_size) {
+                    return Some(bmp);
+                }
+            }
         }
+    }
+
+    if is_uwp_or_frame_host && !exe_lower.ends_with("applicationframehost.exe") {
+        return extract_icon_from_path(exe_path, target_size);
     }
 
     None

@@ -47,7 +47,7 @@ New-Item -ItemType Directory -Force -Path $PkgDir | Out-Null
 Copy-Item $TargetExe (Join-Path $PkgDir "glass_shell.exe")
 Set-Content -Path (Join-Path $PkgDir "portable.mode") -Value "portable=1`nversion=$Version" -Encoding UTF8
 
-foreach ($doc in @("README.md", "LICENSE", "CHANGELOG.md")) {
+foreach ($doc in @("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "CHANGELOG.md")) {
     $src = Join-Path $RepoRoot $doc
     if (Test-Path $src) {
         Copy-Item $src (Join-Path $PkgDir $doc)

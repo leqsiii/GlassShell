@@ -14,16 +14,16 @@
 
 use glass_core::{Spring, SpringConfig, UiLang};
 use glass_gfx::{
-    color_with_alpha, contrasting_text_on, draw_vec_media_next, draw_vec_media_pause,
-    draw_vec_media_play, draw_vec_media_prev, draw_vec_music_note, DesignTokens, FontWeight,
-    GfxSurface, IconBitmap, TextAlign,
+    color_with_alpha, contrast_ratio, contrasting_text_on, draw_vec_media_next,
+    draw_vec_media_pause, draw_vec_media_play, draw_vec_media_prev, draw_vec_music_note,
+    relative_luminance, DesignTokens, FontWeight, GfxSurface, IconBitmap, TextAlign,
 };
 use glass_powertools::{IslandEvent, IslandTimerSnapshot};
 use glass_win_shell::{
     audio_viz_beat_pulse, audio_viz_levels, control_media_session_async, focus_media_source_window,
     get_keyboard_layout_code, is_camera_event_driven_live, is_camera_in_use,
-    open_windows_notification_center,
-    seek_media_session, LocalDateTime, MediaControlCmd, MediaTrackInfo, MicrophoneUsageState,
+    open_windows_notification_center, seek_media_session, LocalDateTime, MediaControlCmd,
+    MediaTrackInfo, MicrophoneUsageState,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -126,31 +126,187 @@ pub enum NotchActionResult {
     OpenCalendar,
 }
 
-/// Computes guaranteed high-contrast obsidian notch background tinted subtly (<= 8%) by the
-/// active adaptive TopBar hue so white text & equalizer stay crystal readable on neon/white tabs.
-pub(crate) fn compute_obsidian_notch_bg(bar_bg: [f32; 4]) -> D2D1_COLOR_F {
-    let base_r = 0.045_f32;
-    let base_g = 0.048_f32;
-    let base_b = 0.064_f32;
-    let tint = 0.08_f32;
-    let r = (base_r * (1.0 - tint) + bar_bg[0].clamp(0.0, 1.0) * tint).min(0.14);
-    let g = (base_g * (1.0 - tint) + bar_bg[1].clamp(0.0, 1.0) * tint).min(0.14);
-    let b = (base_b * (1.0 - tint) + bar_bg[2].clamp(0.0, 1.0) * tint).min(0.16);
-    D2D1_COLOR_F { r, g, b, a: 0.94 }
+/// Synchronized adaptive Glass Island palette derived from the active TopBar color and OS theme.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NotchPalette {
+    pub fill: D2D1_COLOR_F,
+    pub rim: D2D1_COLOR_F,
+    pub fg_primary: D2D1_COLOR_F,
+    pub fg_secondary: D2D1_COLOR_F,
+    pub glass_idle: D2D1_COLOR_F,
+    pub glass_hover: D2D1_COLOR_F,
+    pub glass_press: D2D1_COLOR_F,
+    pub seek_track: D2D1_COLOR_F,
+    pub light_surface: bool,
 }
 
-/// Ensures accent color pops cleanly against obsidian glass.
-fn readable_notch_accent(c: D2D1_COLOR_F) -> D2D1_COLOR_F {
-    let lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
-    if lum < 0.24 {
+/// Computes an adaptive Glass Island palette synchronized with `bar_bg` while keeping
+/// foreground text and controls strictly legible (>= 4.5:1 WCAG AA contrast).
+pub(crate) fn compute_adaptive_notch_palette(
+    bar_bg: [f32; 4],
+    tokens: &DesignTokens,
+) -> NotchPalette {
+    if tokens.effects.high_contrast {
+        return NotchPalette {
+            fill: tokens.bg_primary,
+            rim: tokens.border,
+            fg_primary: tokens.text,
+            fg_secondary: tokens.muted,
+            glass_idle: tokens.surface_elevated,
+            glass_hover: tokens.surface_hover,
+            glass_press: tokens.control_pressed,
+            seek_track: tokens.border,
+            light_surface: !tokens.dark,
+        };
+    }
+
+    let br = bar_bg[0].clamp(0.0, 1.0);
+    let bg = bar_bg[1].clamp(0.0, 1.0);
+    let bb = bar_bg[2].clamp(0.0, 1.0);
+    let bar_lum = relative_luminance(D2D1_COLOR_F {
+        r: br,
+        g: bg,
+        b: bb,
+        a: 1.0,
+    });
+    let alpha = if tokens.effects.blur_enabled {
+        0.94
+    } else {
+        0.97
+    };
+
+    if bar_lum >= 0.52 {
+        let r = br * 0.72 + 0.95 * 0.28;
+        let g = bg * 0.72 + 0.96 * 0.28;
+        let b = bb * 0.72 + 0.985 * 0.28;
+        let fill = D2D1_COLOR_F { r, g, b, a: alpha };
+        let fg_primary = contrasting_text_on(fill);
+        let fg_secondary = D2D1_COLOR_F {
+            r: 0.24,
+            g: 0.27,
+            b: 0.34,
+            a: 0.94,
+        };
+        NotchPalette {
+            fill,
+            rim: D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.14,
+            },
+            fg_primary,
+            fg_secondary,
+            glass_idle: D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.06,
+            },
+            glass_hover: D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.11,
+            },
+            glass_press: D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.17,
+            },
+            seek_track: D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.18,
+            },
+            light_surface: true,
+        }
+    } else {
+        let mut r = br * 0.58 + 0.055 * 0.42;
+        let mut g = bg * 0.58 + 0.062 * 0.42;
+        let mut b = bb * 0.58 + 0.085 * 0.42;
+        let blended_lum = relative_luminance(D2D1_COLOR_F { r, g, b, a: 1.0 });
+        if blended_lum > 0.24 {
+            // Preserve the adaptive hue while scaling luminance down so white text stays AA-crisp.
+            let scale = (0.18 / blended_lum).sqrt().clamp(0.35, 1.0);
+            r *= scale;
+            g *= scale;
+            b *= scale;
+        }
+        let fill = D2D1_COLOR_F { r, g, b, a: alpha };
+        let fg_primary = D2D1_COLOR_F {
+            r: 0.97,
+            g: 0.975,
+            b: 0.99,
+            a: 0.98,
+        };
+        let fg_secondary = D2D1_COLOR_F {
+            r: 0.74,
+            g: 0.77,
+            b: 0.84,
+            a: 0.94,
+        };
+        NotchPalette {
+            fill,
+            rim: D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.15,
+            },
+            fg_primary,
+            fg_secondary,
+            glass_idle: D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.08,
+            },
+            glass_hover: D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.14,
+            },
+            glass_press: D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.22,
+            },
+            seek_track: D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.22,
+            },
+            light_surface: false,
+        }
+    }
+}
+
+/// Ensures accent color pops cleanly against either light or dark adaptive notch surfaces.
+fn readable_notch_accent_on(c: D2D1_COLOR_F, bg: D2D1_COLOR_F) -> D2D1_COLOR_F {
+    if contrast_ratio(c, bg) >= 3.2 {
+        return color_with_alpha(c, 0.98);
+    }
+    let bg_lum = relative_luminance(bg);
+    if bg_lum >= 0.5 {
+        D2D1_COLOR_F {
+            r: (c.r * 0.58).clamp(0.0, 1.0),
+            g: (c.g * 0.58).clamp(0.0, 1.0),
+            b: (c.b * 0.58).clamp(0.0, 1.0),
+            a: 0.98,
+        }
+    } else {
         D2D1_COLOR_F {
             r: (c.r + 0.35).clamp(0.0, 1.0),
             g: (c.g + 0.35).clamp(0.0, 1.0),
             b: (c.b + 0.42).clamp(0.0, 1.0),
             a: 0.98,
         }
-    } else {
-        color_with_alpha(c, 0.98)
     }
 }
 
@@ -1154,45 +1310,23 @@ impl NotchIsland {
             bottom,
         };
 
-        let fill_col = compute_obsidian_notch_bg(bar_bg);
-        let fg_primary = D2D1_COLOR_F {
-            r: 0.97,
-            g: 0.975,
-            b: 0.99,
-            a: 0.98,
-        };
-        let fg_secondary = D2D1_COLOR_F {
-            r: 0.68,
-            g: 0.71,
-            b: 0.77,
-            a: 0.92,
-        };
+        let pal = compute_adaptive_notch_palette(bar_bg, tokens);
+        let fill_col = pal.fill;
+        let fg_primary = pal.fg_primary;
+        let fg_secondary = pal.fg_secondary;
         let accent = if tokens.effects.high_contrast {
             tokens.accent
         } else {
             self.art_accent
-                .and_then(|c| crate::media_banner::restrained_cover_accent(c, fill_col, false))
-                .unwrap_or_else(|| readable_notch_accent(tokens.accent))
+                .and_then(|c| {
+                    crate::media_banner::restrained_cover_accent(c, fill_col, pal.light_surface)
+                })
+                .unwrap_or_else(|| readable_notch_accent_on(tokens.accent, fill_col))
         };
         let on_accent = contrasting_text_on(accent);
-        let glass_hover = D2D1_COLOR_F {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 0.14,
-        };
-        let glass_idle = D2D1_COLOR_F {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 0.08,
-        };
-        let glass_press = D2D1_COLOR_F {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 0.22,
-        };
+        let glass_hover = pal.glass_hover;
+        let glass_idle = pal.glass_idle;
+        let glass_press = pal.glass_press;
 
         let ear_r = (ext_h * 0.28 * rs.clamp(0.75, 1.25)).clamp(6.0, 16.0);
         let bot_r = (ext_h * 0.36 * rs.clamp(0.65, 1.25)).clamp(6.0, 24.0);
@@ -1207,12 +1341,7 @@ impl NotchIsland {
                 if let Ok(fb) = surface.get_or_create_brush(fill_col) {
                     ctx.FillGeometry(fill_geo, &fb, None);
                 }
-                if let Ok(rb) = surface.get_or_create_brush(D2D1_COLOR_F {
-                    r: 1.0,
-                    g: 1.0,
-                    b: 1.0,
-                    a: 0.14,
-                }) {
+                if let Ok(rb) = surface.get_or_create_brush(pal.rim) {
                     ctx.DrawGeometry(rim_geo, &rb, 1.0, None);
                 }
                 // Beat-synced accent rim glow via SetOpacity (zero brush-cache churn!)
@@ -1595,12 +1724,7 @@ impl NotchIsland {
                         } else {
                             0.0
                         };
-                        if let Ok(trb) = surface.get_or_create_brush(D2D1_COLOR_F {
-                            r: 1.0,
-                            g: 1.0,
-                            b: 1.0,
-                            a: 0.22,
-                        }) {
+                        if let Ok(trb) = surface.get_or_create_brush(pal.seek_track) {
                             ctx.FillRoundedRectangle(
                                 &D2D1_ROUNDED_RECT {
                                     rect: track_r,
@@ -2079,15 +2203,44 @@ mod tests {
     use super::*;
 
     #[test]
-    fn obsidian_notch_bg_stays_dark_even_on_neon_pink_tab() {
+    fn adaptive_notch_palette_syncs_dark_light_neon_and_high_contrast() {
+        let theme = glass_core::ThemeConfig::default();
+        let tokens = DesignTokens::from_theme(&theme);
+
+        let dark_pal = compute_adaptive_notch_palette([0.07, 0.08, 0.11, 0.94], &tokens);
+        assert!(!dark_pal.light_surface);
+        assert!(dark_pal.fill.a >= 0.90);
+        assert!(contrast_ratio(dark_pal.fill, dark_pal.fg_primary) >= 4.5);
+
+        let light_pal = compute_adaptive_notch_palette([0.95, 0.96, 0.98, 0.92], &tokens);
+        assert!(light_pal.light_surface);
+        assert!(light_pal.fill.a >= 0.90);
+        assert!(contrast_ratio(light_pal.fill, light_pal.fg_primary) >= 4.5);
+
         let neon_pink = [1.0, 0.25, 0.65, 0.95];
-        let bg = compute_obsidian_notch_bg(neon_pink);
-        let lum = 0.2126 * bg.r + 0.7152 * bg.g + 0.0722 * bg.b;
+        let pink_pal = compute_adaptive_notch_palette(neon_pink, &tokens);
+        assert!(!pink_pal.light_surface);
         assert!(
-            lum < 0.12,
-            "Notch must remain dark obsidian glass, got lum={lum}"
+            pink_pal.fill.r > pink_pal.fill.g,
+            "notch should preserve subtle warm-pink hue sync from TopBar"
         );
-        assert!(bg.a >= 0.90);
+        assert!(contrast_ratio(pink_pal.fill, pink_pal.fg_primary) >= 4.5);
+
+        let hc_tok = DesignTokens::from_theme_with_accessibility(
+            &theme,
+            &glass_core::AnimationConfig::default(),
+            true,
+            false,
+            false,
+            glass_gfx::SystemAccessibilityPrefs {
+                high_contrast: true,
+                reduced_transparency: false,
+                hc_palette: Some(glass_gfx::HighContrastPalette::default_dark()),
+            },
+        );
+        let hc_pal = compute_adaptive_notch_palette(neon_pink, &hc_tok);
+        assert_eq!(hc_pal.fill.a, 1.0);
+        assert!(contrast_ratio(hc_pal.fill, hc_pal.fg_primary) >= 4.5);
     }
 
     #[test]

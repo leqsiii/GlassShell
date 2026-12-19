@@ -37,10 +37,11 @@ release-signing*
 *.secret
 *.secrets
 
-# IDE / OS / Local Agent Skills
+# IDE / OS / Local Agent Skills & Audit Scratch
 .vscode/
 .idea/
 .agents/
+_audit/
 .rust-review-results/
 Thumbs.db
 Desktop.ini

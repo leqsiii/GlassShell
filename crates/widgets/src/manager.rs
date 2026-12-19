@@ -44,14 +44,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowRect, IsWindow,
-    IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, RegisterWindowMessageW,
-    SetCursor, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, HMENU, HTCLIENT, HWND_BOTTOM,
-    HWND_MESSAGE, HWND_TOPMOST, IDC_ARROW, IDC_SIZEALL, MA_NOACTIVATE, SET_WINDOW_POS_FLAGS,
-    SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SW_HIDE, SW_SHOWNOACTIVATE, WINDOWPOS, WM_APP, WM_CAPTURECHANGED, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WM_WINDOWPOSCHANGING, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_POPUP,
+    IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, RegisterClassExW,
+    RegisterWindowMessageW, SetCursor, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, HMENU,
+    HTCLIENT, HWND_BOTTOM, HWND_MESSAGE, HWND_TOPMOST, IDC_ARROW, IDC_SIZEALL, MA_NOACTIVATE,
+    SET_WINDOW_POS_FLAGS, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WINDOWPOS, WM_APP, WM_CAPTURECHANGED,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_POWERBROADCAST, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WM_WINDOWPOSCHANGING,
+    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 const WM_APP_WIDGET_WEATHER_READY: u32 = WM_APP + 131;
@@ -924,10 +924,9 @@ impl WidgetsHost {
                     x: x_px + w_px / 2,
                     y: y_px + h_px / 2,
                 });
-                let mon_dev = monitor_device_name_for_hmonitor(mon_bounds.hmonitor)
-                    .unwrap_or_default();
-                let want_topmost =
-                    inst.kind == WidgetKind::PinnedWindow && inst.pinned_topmost;
+                let mon_dev =
+                    monitor_device_name_for_hmonitor(mon_bounds.hmonitor).unwrap_or_default();
+                let want_topmost = inst.kind == WidgetKind::PinnedWindow && inst.pinned_topmost;
                 let widget_visible =
                     self.is_widget_visible_on(mon_bounds.hmonitor, &mon_dev, want_topmost);
 

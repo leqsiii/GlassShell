@@ -5,8 +5,10 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{CloseHandle, BOOL, COLORREF, HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::core::{s, w, PCWSTR};
+use windows::Win32::Foundation::{
+    CloseHandle, BOOL, COLORREF, HANDLE, HWND, LPARAM, POINT, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
@@ -14,6 +16,10 @@ use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, MapWindowPoints, MonitorFromWindow, HDC, HMONITOR,
     MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
 };
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, TerminateProcess, PROCESS_NAME_WIN32,
@@ -33,9 +39,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, MONITORINFOF_PRIMARY, SC_MINIMIZE, SMTO_NORMAL,
     SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
     SW_FORCEMINIMIZE, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
-    WM_CLOSE,
-    WM_SYSCOMMAND, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    WM_CLOSE, WM_SYSCOMMAND, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 #[derive(Debug, Clone)]
@@ -46,6 +51,176 @@ pub struct WindowInfo {
     pub exe_name: String,
     pub is_minimized: bool,
     pub is_active: bool,
+    /// Packaged AppUserModelId (empty for classic unpackaged Win32 apps).
+    pub aumid: String,
+    /// Enclosing non-shell parent process executable path (unifies CEF/helper apps like Steam).
+    pub parent_exe_path: String,
+}
+
+type GetAppUserModelIdFn = unsafe extern "system" fn(HANDLE, *mut u32, *mut u16) -> i32;
+
+fn load_get_aumid_fn() -> Option<GetAppUserModelIdFn> {
+    static FN: OnceLock<Option<GetAppUserModelIdFn>> = OnceLock::new();
+    *FN.get_or_init(|| {
+        // SAFETY: `kernel32.dll` is always loaded in Win32 processes; symbol signature matches
+        // Windows `GetApplicationUserModelId(HANDLE, UINT32*, PWSTR)`.
+        unsafe {
+            let hmod = GetModuleHandleW(w!("kernel32.dll")).ok()?;
+            let proc = GetProcAddress(hmod, s!("GetApplicationUserModelId"))?;
+            Some(std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                GetAppUserModelIdFn,
+            >(proc))
+        }
+    })
+}
+
+pub(crate) fn query_pid_aumid(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    let f = load_get_aumid_fn()?;
+    // SAFETY: Opens limited-info process handle, calls `GetApplicationUserModelId` with a
+    // fixed stack buffer, and closes the handle before returning.
+    unsafe {
+        let hproc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 260];
+        let mut len = buf.len() as u32;
+        let rc = f(hproc, &mut len, buf.as_mut_ptr());
+        let _ = CloseHandle(hproc);
+        if rc == 0 && len > 1 {
+            let end = (len as usize).min(buf.len()).saturating_sub(1);
+            let s = String::from_utf16_lossy(&buf[..end]).trim().to_string();
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+        None
+    }
+}
+
+/// Resolves the packaged `AppUserModelId` for `hwnd` (checking the hosted UWP child PID when
+/// owned by `ApplicationFrameHost.exe`).
+pub(crate) fn query_window_aumid(hwnd: HWND) -> Option<String> {
+    if hwnd.0.is_null() {
+        return None;
+    }
+    // SAFETY: Read-only Win32 PID query + `EnumChildWindows` wrapped in `catch_unwind`.
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return None;
+        }
+        let is_frame_host = get_pid_exe_path(pid)
+            .map(|p| {
+                p.rsplit(['\\', '/'])
+                    .next()
+                    .map(|n| n.eq_ignore_ascii_case("applicationframehost.exe"))
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false);
+        if is_frame_host {
+            let mut probe = UwpChildPidProbe {
+                host_pid: pid,
+                found_pid: 0,
+            };
+            let _ = EnumChildWindows(
+                hwnd,
+                Some(enum_uwp_child_pid_cb),
+                LPARAM(&mut probe as *mut UwpChildPidProbe as isize),
+            );
+            if probe.found_pid != 0 {
+                if let Some(aumid) = query_pid_aumid(probe.found_pid) {
+                    return Some(aumid);
+                }
+            }
+        }
+        query_pid_aumid(pid)
+    }
+}
+
+fn is_generic_parent_exe_name(name_lower: &str) -> bool {
+    matches!(
+        name_lower,
+        "explorer.exe"
+            | "svchost.exe"
+            | "services.exe"
+            | "wininit.exe"
+            | "winlogon.exe"
+            | "sihost.exe"
+            | "cmd.exe"
+            | "powershell.exe"
+            | "pwsh.exe"
+            | "runtimebroker.exe"
+            | "taskhostw.exe"
+            | "applicationframehost.exe"
+            | "conhost.exe"
+            | "system"
+    )
+}
+
+fn snapshot_process_parents() -> HashMap<u32, (u32, String)> {
+    let mut map = HashMap::with_capacity(256);
+    // SAFETY: Standard ToolHelp snapshot; handle closed before returning.
+    unsafe {
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return map;
+        };
+        let mut pe = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snap, &mut pe).is_ok() {
+            loop {
+                let end = pe
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(pe.szExeFile.len());
+                let name = String::from_utf16_lossy(&pe.szExeFile[..end]);
+                map.insert(pe.th32ProcessID, (pe.th32ParentProcessID, name));
+                if Process32NextW(snap, &mut pe).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+    }
+    map
+}
+
+fn resolve_enclosing_parent_exe(
+    pid: u32,
+    self_exe_lower: &str,
+    parents: &HashMap<u32, (u32, String)>,
+) -> String {
+    let mut cur = pid;
+    let mut visited = [0u32; 4];
+    for i in 0..visited.len() {
+        let Some(&(ppid, _)) = parents.get(&cur) else {
+            break;
+        };
+        if ppid == 0 || ppid == cur || visited.contains(&ppid) {
+            break;
+        }
+        visited[i] = cur;
+        let Some((_, pname)) = parents.get(&ppid) else {
+            break;
+        };
+        let p_low = pname.to_ascii_lowercase();
+        if is_generic_parent_exe_name(&p_low) {
+            break;
+        }
+        if p_low != self_exe_lower {
+            if let Some(full) = get_pid_exe_path(ppid) {
+                return full;
+            }
+            return pname.clone();
+        }
+        cur = ppid;
+    }
+    String::new()
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -144,6 +319,7 @@ fn is_window_cloaked(hwnd: HWND) -> bool {
 struct EnumContext {
     my_pid: u32,
     fg_hwnd: isize,
+    parents: HashMap<u32, (u32, String)>,
     windows: Vec<WindowInfo>,
 }
 
@@ -219,6 +395,38 @@ unsafe fn enum_windows_proc_inner(hwnd: HWND, lparam: LPARAM) -> BOOL {
         .and_then(|s| s.to_str())
         .unwrap_or(&title)
         .to_string();
+    let mut raw_pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut raw_pid));
+    let mut effective_pid = raw_pid;
+    let self_file_low = exe_path
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if get_pid_exe_path(raw_pid)
+        .map(|p| {
+            p.rsplit(['\\', '/'])
+                .next()
+                .map(|n| n.eq_ignore_ascii_case("applicationframehost.exe"))
+                .unwrap_or(false)
+        })
+        .unwrap_or(false)
+    {
+        let mut probe = UwpChildPidProbe {
+            host_pid: raw_pid,
+            found_pid: 0,
+        };
+        let _ = EnumChildWindows(
+            hwnd,
+            Some(enum_uwp_child_pid_cb),
+            LPARAM(&mut probe as *mut UwpChildPidProbe as isize),
+        );
+        if probe.found_pid != 0 {
+            effective_pid = probe.found_pid;
+        }
+    }
+    let aumid = query_pid_aumid(effective_pid).unwrap_or_default();
+    let parent_exe_path = resolve_enclosing_parent_exe(effective_pid, &self_file_low, &ctx.parents);
 
     let hwnd_val = hwnd.0 as isize;
     ctx.windows.push(WindowInfo {
@@ -228,6 +436,8 @@ unsafe fn enum_windows_proc_inner(hwnd: HWND, lparam: LPARAM) -> BOOL {
         exe_name,
         is_minimized: IsIconic(hwnd).as_bool(),
         is_active: hwnd_val == ctx.fg_hwnd,
+        aumid,
+        parent_exe_path,
     });
 
     BOOL(1)
@@ -239,6 +449,7 @@ pub fn enumerate_app_windows() -> Vec<WindowInfo> {
         let mut ctx = EnumContext {
             my_pid: std::process::id(),
             fg_hwnd: fg.0 as isize,
+            parents: snapshot_process_parents(),
             windows: Vec::with_capacity(32),
         };
         let _ = EnumWindows(
@@ -1292,7 +1503,9 @@ pub fn is_known_game_exe_path(exe_path: &str) -> bool {
         return false;
     }
     let norm = exe_path.trim().replace('/', "\\").to_ascii_lowercase();
-    GAME_STORE_FOLDERS.iter().any(|folder| norm.contains(folder))
+    GAME_STORE_FOLDERS
+        .iter()
+        .any(|folder| norm.contains(folder))
 }
 
 /// Cached per-PID game detector supplementing `SHQueryUserNotificationState`.
@@ -1494,8 +1707,7 @@ pub fn evaluate_occlusion_snapshot(
             let covers_full = rect_covers_target(win.rect, mon.rect, 1);
             let is_game = win.is_foreground
                 && rect_center_inside(win.rect, mon.rect)
-                && (is_game_window_class(&win.class_name)
-                    || is_known_game_exe_path(&win.exe_path));
+                && (is_game_window_class(&win.class_name) || is_known_game_exe_path(&win.exe_path));
 
             if covers_full {
                 covered_reason = Some(if is_game {
@@ -1509,7 +1721,9 @@ pub fn evaluate_occlusion_snapshot(
                 break;
             }
 
-            if win.is_foreground && snapshot.quns_fullscreen && rect_center_inside(win.rect, mon.rect)
+            if win.is_foreground
+                && snapshot.quns_fullscreen
+                && rect_center_inside(win.rect, mon.rect)
             {
                 covered_reason = Some("Exclusive D3D / Presentation fullscreen");
                 if mon.is_primary {
@@ -1789,9 +2003,8 @@ unsafe extern "system" fn enum_occlusion_monitors_cb(
         let mut info = MONITORINFOEXW::default();
         info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
         // SAFETY: `info` is a valid `MONITORINFOEXW` whose `monitorInfo.cbSize` is initialized.
-        let ok = unsafe {
-            GetMonitorInfoW(hmon, &mut info.monitorInfo as *mut MONITORINFO).as_bool()
-        };
+        let ok =
+            unsafe { GetMonitorInfoW(hmon, &mut info.monitorInfo as *mut MONITORINFO).as_bool() };
         if ok {
             let len = info
                 .szDevice
@@ -2150,9 +2363,7 @@ pub fn classify_desktop_host(
         return None;
     }
     if let Some(defview) = defview_in_progman.filter(|&h| h != 0) {
-        if let Some((workerw, worker_layered)) =
-            workerw_child_in_progman.filter(|&(h, _)| h != 0)
-        {
+        if let Some((workerw, worker_layered)) = workerw_child_in_progman.filter(|&(h, _)| h != 0) {
             return Some(DesktopHostInfo {
                 parent_hwnd: workerw,
                 progman_hwnd,
@@ -2172,10 +2383,11 @@ pub fn classify_desktop_host(
         });
     }
 
-    if let Some((sibling_workerw, worker_layered)) =
-        classic_worker_sibling.filter(|&(h, _)| h != 0)
+    if let Some((sibling_workerw, worker_layered)) = classic_worker_sibling.filter(|&(h, _)| h != 0)
     {
-        let owner_hwnd = classic_worker_host.filter(|&h| h != 0).unwrap_or(progman_hwnd);
+        let owner_hwnd = classic_worker_host
+            .filter(|&h| h != 0)
+            .unwrap_or(progman_hwnd);
         return Some(DesktopHostInfo {
             parent_hwnd: sibling_workerw,
             progman_hwnd,
@@ -2211,9 +2423,12 @@ unsafe extern "system" fn find_classic_workerw_cb(hwnd: HWND, lparam: LPARAM) ->
         let ctx = unsafe { &mut *(lparam.0 as *mut ClassicWorkerSearchCtx) };
         // SAFETY: Querying child `SHELLDLL_DefView` and next sibling `WorkerW` via Win32 `FindWindowExW`.
         unsafe {
-            if let Ok(defview) =
-                FindWindowExW(hwnd, HWND::default(), w!("SHELLDLL_DefView"), PCWSTR::null())
-            {
+            if let Ok(defview) = FindWindowExW(
+                hwnd,
+                HWND::default(),
+                w!("SHELLDLL_DefView"),
+                PCWSTR::null(),
+            ) {
                 if !defview.0.is_null() {
                     ctx.host_workerw = Some(hwnd);
                     ctx.defview = Some(defview);
@@ -2259,10 +2474,14 @@ pub fn discover_desktop_host() -> Option<DesktopHostInfo> {
         let progman_ex = GetWindowLongPtrW(progman, GWL_EXSTYLE) as u32;
         let progman_layered = (progman_ex & WS_EX_LAYERED.0) != 0;
 
-        let defview_in_progman =
-            FindWindowExW(progman, HWND::default(), w!("SHELLDLL_DefView"), PCWSTR::null())
-                .ok()
-                .filter(|h| !h.0.is_null());
+        let defview_in_progman = FindWindowExW(
+            progman,
+            HWND::default(),
+            w!("SHELLDLL_DefView"),
+            PCWSTR::null(),
+        )
+        .ok()
+        .filter(|h| !h.0.is_null());
 
         if let Some(defview) = defview_in_progman {
             let mut workerw_child =
@@ -2516,6 +2735,8 @@ mod tests {
                 exe_name: "chrome".into(),
                 is_minimized: true,
                 is_active: false,
+                aumid: String::new(),
+                parent_exe_path: String::new(),
             },
             WindowInfo {
                 hwnd: 102,
@@ -2524,6 +2745,8 @@ mod tests {
                 exe_name: "steam".into(),
                 is_minimized: true,
                 is_active: false,
+                aumid: String::new(),
+                parent_exe_path: String::new(),
             },
         ];
         assert!(is_on_desktop(&[]));
@@ -2872,16 +3095,9 @@ mod tests {
     #[test]
     fn desktop_host_classifier_covers_all_three_modes_and_external_hide_guard() {
         // 1. Win11 24H2+ Raised Desktop with child WorkerW inside Progman
-        let raised = classify_desktop_host(
-            100,
-            true,
-            Some(200),
-            Some((300, true)),
-            None,
-            None,
-            None,
-        )
-        .unwrap();
+        let raised =
+            classify_desktop_host(100, true, Some(200), Some((300, true)), None, None, None)
+                .unwrap();
         assert_eq!(raised.mode, DesktopAttachMode::Win11RaisedDesktop24H2);
         assert_eq!(raised.parent_hwnd, 300);
         assert_eq!(raised.owner_hwnd, 100);
@@ -2913,8 +3129,7 @@ mod tests {
         assert!(!classic.parent_is_layered);
 
         // 3. Progman Fallback
-        let fallback =
-            classify_desktop_host(100, false, None, None, None, None, None).unwrap();
+        let fallback = classify_desktop_host(100, false, None, None, None, None, None).unwrap();
         assert_eq!(fallback.mode, DesktopAttachMode::ProgmanFallback);
         assert_eq!(fallback.parent_hwnd, 100);
         assert_eq!(fallback.owner_hwnd, 100);
@@ -2923,8 +3138,17 @@ mod tests {
         assert!(classify_desktop_host(0, false, None, None, None, None, None).is_none());
 
         // External SWP_HIDEWINDOW guard
-        assert!(should_strip_external_hide(false, SWP_HIDEWINDOW.0 | SWP_NOACTIVATE.0));
-        assert!(!should_strip_external_hide(true, SWP_HIDEWINDOW.0 | SWP_NOACTIVATE.0));
-        assert!(!should_strip_external_hide(false, SWP_SHOWWINDOW.0 | SWP_NOACTIVATE.0));
+        assert!(should_strip_external_hide(
+            false,
+            SWP_HIDEWINDOW.0 | SWP_NOACTIVATE.0
+        ));
+        assert!(!should_strip_external_hide(
+            true,
+            SWP_HIDEWINDOW.0 | SWP_NOACTIVATE.0
+        ));
+        assert!(!should_strip_external_hide(
+            false,
+            SWP_SHOWWINDOW.0 | SWP_NOACTIVATE.0
+        ));
     }
 }

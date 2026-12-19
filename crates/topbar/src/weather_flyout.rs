@@ -1388,6 +1388,39 @@ impl WeatherFlyoutState {
                     radiusY: t.radius_popover,
                 };
                 ctx.FillRoundedRectangle(&outer_rr, &bg_b);
+                if t.effects.blur_enabled && !t.effects.high_contrast {
+                    let sheen_bot = (self.h_dip * 0.30).clamp(16.0, 92.0);
+                    if let Ok(sb) = self.surface.get_or_create_vertical_gradient(
+                        D2D1_COLOR_F {
+                            r: 1.0,
+                            g: 1.0,
+                            b: 1.0,
+                            a: if t.dark { 0.065 } else { 0.16 },
+                        },
+                        D2D1_COLOR_F {
+                            r: 1.0,
+                            g: 1.0,
+                            b: 1.0,
+                            a: 0.0,
+                        },
+                        0.5,
+                        sheen_bot,
+                    ) {
+                        ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F {
+                                    left: 1.0,
+                                    top: 0.8,
+                                    right: (self.w_dip - 1.0).max(1.0),
+                                    bottom: sheen_bot,
+                                },
+                                radiusX: (t.radius_popover - 1.0).max(0.0),
+                                radiusY: (t.radius_popover - 1.0).max(0.0),
+                            },
+                            &sb,
+                        );
+                    }
+                }
                 draw_specular_rim(
                     &self.surface,
                     D2D_RECT_F {
@@ -1398,7 +1431,7 @@ impl WeatherFlyoutState {
                     },
                     t.radius_popover,
                     t,
-                    0.76,
+                    0.80,
                 );
 
                 // --- Header ---

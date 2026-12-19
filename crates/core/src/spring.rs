@@ -77,6 +77,22 @@ impl SpringConfig {
         mass: 1.0,
         epsilon: 0.001,
     };
+
+    /// Organic macOS-inspired tab content spring (zeta ≈ 0.78, lively settle ~250ms).
+    pub const MACOS_TAB_SPRING: Self = Self {
+        stiffness: 420.0,
+        damping: 32.0,
+        mass: 1.0,
+        epsilon: 0.001,
+    };
+
+    /// Snappy floating glass sidebar pill glide (zeta ≈ 0.80, ~210ms settle).
+    pub const MACOS_PILL_GLIDE: Self = Self {
+        stiffness: 460.0,
+        damping: 34.5,
+        mass: 1.0,
+        epsilon: 0.15,
+    };
 }
 
 #[derive(Debug, Clone, Copy)]

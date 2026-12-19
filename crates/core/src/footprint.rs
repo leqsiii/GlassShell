@@ -125,6 +125,20 @@ pub fn collect_system_footprint_with_registry(
     app_reg_key_exists: bool,
     exe_path_override: Option<&Path>,
 ) -> InstallationManifest {
+    collect_system_footprint_full(
+        autostart_enabled,
+        app_reg_key_exists,
+        false,
+        exe_path_override,
+    )
+}
+
+pub fn collect_system_footprint_full(
+    autostart_enabled: bool,
+    app_reg_key_exists: bool,
+    desktop_menu_enabled: bool,
+    exe_path_override: Option<&Path>,
+) -> InstallationManifest {
     let p = paths::current_paths();
     let exe_path = exe_path_override
         .map(PathBuf::from)
@@ -276,7 +290,9 @@ pub fn collect_system_footprint_with_registry(
         name: "Data/clipboard.dat (Clipboard History)".to_string(),
         location: clip_file.display().to_string(),
         kind: FootprintKind::ConfigFile,
-        purpose: "Optional DPAPI-encrypted local clipboard history (excludes password-manager formats)".to_string(),
+        purpose:
+            "Optional DPAPI-encrypted local clipboard history (excludes password-manager formats)"
+                .to_string(),
         required: false,
         optional: true,
         user_enabled: clip_file.exists(),
@@ -333,6 +349,20 @@ pub fn collect_system_footprint_with_registry(
         ownership: OwnershipStatus::ConfirmedOwned,
         size_bytes: 0,
         exists: app_reg_key_exists,
+    });
+
+    entries.push(FootprintEntry {
+        name: "Desktop Context Menu (GlassShell Settings)".to_string(),
+        location: r"HKCU\Software\Classes\DesktopBackground\Shell\GlassShellSettings".to_string(),
+        kind: FootprintKind::RegistryKey,
+        purpose: "Optional right-click Desktop menu shortcut to open GlassShell Settings (per-user HKCU, zero admin)".to_string(),
+        required: false,
+        optional: true,
+        user_enabled: desktop_menu_enabled,
+        removable: true,
+        ownership: OwnershipStatus::ConfirmedOwned,
+        size_bytes: 0,
+        exists: desktop_menu_enabled,
     });
 
     // Legacy AppData location detection (read-only check, case-insensitive on Windows)
@@ -411,6 +441,13 @@ mod tests {
             .entries
             .iter()
             .any(|e| e.kind == FootprintKind::RegistryValue && !e.required));
+        let full = collect_system_footprint_full(false, false, true, None);
+        let ctx_entry = full
+            .entries
+            .iter()
+            .find(|e| e.name == "Desktop Context Menu (GlassShell Settings)")
+            .expect("desktop context menu footprint entry must exist");
+        assert!(ctx_entry.optional && ctx_entry.removable && ctx_entry.exists);
     }
 
     #[cfg(windows)]

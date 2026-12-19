@@ -8,7 +8,7 @@
 //! - Zero idle footprint: uses an exact one-shot timer to earliest expiry (killed while hovered),
 //!   hides & drops `GfxSurface` + trims GPU memory on dismiss or fullscreen games.
 
-use glass_core::{NotificationBannerPosition, ThemeConfig};
+use glass_core::{NotificationBannerPosition, Spring, ThemeConfig};
 use glass_gfx::{
     clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged, draw_glass_surface,
     is_windows_11_or_newer, monitor_from_cursor, DesignTokens, FontWeight, GfxSurface,
@@ -20,6 +20,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::core::w;
+use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
@@ -39,6 +40,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const TIMER_BANNER_TICK: usize = 519;
+const TIMER_BANNER_ANIM: usize = 520;
 const MAX_VISIBLE_BANNERS: usize = 3;
 const BANNER_W_DIP: f32 = 340.0;
 const BASE_BANNER_H_DIP: f32 = 76.0;
@@ -76,6 +78,9 @@ struct BannerHost {
     hovered_idx: Option<usize>,
     hover_close_idx: Option<usize>,
     tracking_mouse: bool,
+    anim: Spring,
+    last_anim_frame: Instant,
+    anim_active: bool,
 }
 
 thread_local! {
@@ -150,8 +155,63 @@ fn render_banners(st: &mut BannerHost) {
     let ts = t.text_scale.clamp(0.90, 1.25);
     let round_stroke = surface.round_stroke_style();
     let frame = surface.begin_frame_guard();
+    let a = st.anim.value.clamp(0.0, 1.0);
+    let full_bounds = D2D_RECT_F {
+        left: 0.0,
+        top: 0.0,
+        right: st.w_dip,
+        bottom: st.h_dip,
+    };
+    let is_bottom = matches!(
+        st.position,
+        NotificationBannerPosition::BottomRight
+            | NotificationBannerPosition::BottomLeft
+            | NotificationBannerPosition::BottomCenter
+    );
+    let _opacity_layer = surface.push_opacity_layer(a, full_bounds);
+    struct TransformReset<'a>(
+        &'a windows::Win32::Graphics::Direct2D::ID2D1DeviceContext,
+        bool,
+    );
+    impl Drop for TransformReset<'_> {
+        fn drop(&mut self) {
+            if self.1 {
+                // SAFETY: `self.0` is the active D2D device context inside `begin_frame_guard`.
+                unsafe {
+                    self.0.SetTransform(&Matrix3x2::identity());
+                }
+            }
+        }
+    }
+    let scale_anim = if t.motion.enabled && (1.0 - a).abs() > 0.002 {
+        0.97 + 0.03 * a
+    } else {
+        1.0
+    };
+    let dy_anim = if t.motion.enabled && (1.0 - a).abs() > 0.002 {
+        (1.0 - a) * if is_bottom { 12.0 } else { -12.0 }
+    } else {
+        0.0
+    };
+    let need_xf = (scale_anim - 1.0).abs() > 0.0005 || dy_anim.abs() > 0.05;
+    let _xf_reset = TransformReset(ctx, need_xf);
 
     unsafe {
+        if need_xf {
+            let cx = st.w_dip * 0.5;
+            let cy = st.h_dip * 0.5;
+            let s_xf = Matrix3x2 {
+                M11: scale_anim,
+                M12: 0.0,
+                M21: 0.0,
+                M22: scale_anim,
+                M31: 0.0,
+                M32: 0.0,
+            };
+            let xf =
+                Matrix3x2::translation(-cx, -cy) * s_xf * Matrix3x2::translation(cx, cy + dy_anim);
+            ctx.SetTransform(&xf);
+        }
         ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
         let app_font = surface.create_font_ex(
             t.typography.caption,
@@ -328,6 +388,8 @@ fn render_banners(st: &mut BannerHost) {
         }
     }
 
+    drop(_xf_reset);
+    drop(_opacity_layer);
     if let Err(e) = frame.finish_immediate(surface) {
         if let Some(ref mut s) = st.surface {
             let _ = s.recover_after_error(st.hwnd, e.code().0);
@@ -338,8 +400,11 @@ fn render_banners(st: &mut BannerHost) {
 fn hide_and_release_banners(st: &mut BannerHost) {
     unsafe {
         let _ = KillTimer(st.hwnd, TIMER_BANNER_TICK);
+        let _ = KillTimer(st.hwnd, TIMER_BANNER_ANIM);
         let _ = ShowWindow(st.hwnd, SW_HIDE);
     }
+    st.anim_active = false;
+    st.anim.snap(0.0);
     if let Some(ref mut cb) = st.comp_blur {
         cb.set_visible(false);
     }
@@ -350,6 +415,10 @@ fn hide_and_release_banners(st: &mut BannerHost) {
     st.hover_close_idx = None;
     st.tracking_mouse = false;
     st.locked_monitor = None;
+    crate::layout_indicator::report_banner_obstacle(
+        crate::layout_indicator::BannerObstacleSource::NotificationBanner,
+        None,
+    );
     if st.surface.take().is_some() {
         glass_gfx::trim_gpu_memory();
     }
@@ -440,6 +509,18 @@ fn layout_and_show(st: &mut BannerHost) {
             PopupAlignX::CenterOnAnchor,
             PopupAlignY::BelowAnchor,
         ),
+        NotificationBannerPosition::BottomRight => (
+            work.right - m_px,
+            work.bottom - m_px - (72.0 * scale).round() as i32,
+            PopupAlignX::AlignRightToAnchor,
+            PopupAlignY::AboveAnchor,
+        ),
+        NotificationBannerPosition::BottomLeft => (
+            work.left + m_px,
+            work.bottom - m_px - (72.0 * scale).round() as i32,
+            PopupAlignX::AlignLeftToAnchor,
+            PopupAlignY::AboveAnchor,
+        ),
         NotificationBannerPosition::BottomCenter => (
             (work.left + work.right) / 2,
             work.bottom - m_px - (72.0 * scale).round() as i32,
@@ -526,6 +607,15 @@ fn layout_and_show(st: &mut BannerHost) {
         let _ = ShowWindow(st.hwnd, SW_SHOWNOACTIVATE);
     }
     schedule_next_expiry_timer(st);
+    crate::layout_indicator::report_banner_obstacle(
+        crate::layout_indicator::BannerObstacleSource::NotificationBanner,
+        Some(windows::Win32::Foundation::RECT {
+            left: x_px,
+            top: y_px,
+            right: x_px + w_px,
+            bottom: y_px + h_px,
+        }),
+    );
     render_banners(st);
 }
 
@@ -553,6 +643,29 @@ unsafe extern "system" fn banner_wnd_proc(
                         }
                     });
                 }
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == TIMER_BANNER_ANIM => {
+                BANNER_HOST.with(|cell| {
+                    if let Ok(mut g) = cell.try_borrow_mut() {
+                        if let Some(st) = g.as_mut() {
+                            if st.items.is_empty() || st.fullscreen_hidden {
+                                let _ = KillTimer(hwnd, TIMER_BANNER_ANIM);
+                                st.anim_active = false;
+                                return;
+                            }
+                            let now = Instant::now();
+                            let dt = (now - st.last_anim_frame).as_secs_f32().clamp(0.0005, 0.05);
+                            st.last_anim_frame = now;
+                            let still = st.tokens.motion.step_spring(&mut st.anim, dt);
+                            render_banners(st);
+                            if !still {
+                                let _ = KillTimer(hwnd, TIMER_BANNER_ANIM);
+                                st.anim_active = false;
+                            }
+                        }
+                    }
+                });
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == TIMER_BANNER_TICK => {
@@ -820,9 +933,13 @@ pub fn show_notification_banner(
                     hovered_idx: None,
                     hover_close_idx: None,
                     tracking_mouse: false,
+                    anim: Spring::new(0.0, tokens.motion.open_spring),
+                    last_anim_frame: Instant::now(),
+                    anim_active: false,
                 });
             }
             if let Some(st) = g.as_mut() {
+                let was_empty = st.items.is_empty();
                 st.position = position;
                 st.tokens = tokens;
                 st.rtl = rtl;
@@ -840,6 +957,22 @@ pub fn show_notification_banner(
                 while st.items.len() > MAX_VISIBLE_BANNERS {
                     st.items.pop_back();
                 }
+                if st.tokens.motion.enabled {
+                    st.anim.config = st.tokens.motion.open_spring;
+                    if was_empty || !st.anim_active && st.anim.value <= 0.1 {
+                        st.anim.snap(0.0);
+                    } else {
+                        st.anim.value = st.anim.value.min(0.68);
+                    }
+                    st.anim.set_target(1.0);
+                    st.last_anim_frame = Instant::now();
+                    st.anim_active = true;
+                    let _ = SetTimer(st.hwnd, TIMER_BANNER_ANIM, 16, None);
+                } else {
+                    st.anim.snap(1.0);
+                    st.anim_active = false;
+                    let _ = KillTimer(st.hwnd, TIMER_BANNER_ANIM);
+                }
                 layout_and_show(st);
             }
         });
@@ -854,6 +987,7 @@ pub fn destroy_notification_banners() {
             if let Some(mut st) = g.take() {
                 unsafe {
                     let _ = KillTimer(st.hwnd, TIMER_BANNER_TICK);
+                    let _ = KillTimer(st.hwnd, TIMER_BANNER_ANIM);
                 }
                 st.comp_blur = None;
                 st.backdrop = None;
@@ -869,4 +1003,8 @@ pub fn destroy_notification_banners() {
     if had_surface {
         glass_gfx::trim_gpu_memory();
     }
+    crate::layout_indicator::report_banner_obstacle(
+        crate::layout_indicator::BannerObstacleSource::NotificationBanner,
+        None,
+    );
 }

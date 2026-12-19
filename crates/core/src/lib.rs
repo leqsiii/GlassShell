@@ -45,7 +45,9 @@ pub use meta::{
 pub use preset::{apply_first_run_preset, DeviceKind, DevicePresetInput, FirstRunPresetSelection};
 pub use semver::SemVer;
 pub use spaces::{
-    SpaceGridPreset, SpaceProfile, SpaceWindowSlot, SpacesStore, MAX_SLOTS_PER_SPACE, MAX_SPACES,
+    default_space_templates, SpaceGridPreset, SpaceGridTemplate, SpaceProfile, SpaceWindowSlot,
+    SpaceZoneRect, SpacesStore, MAX_SLOTS_PER_SPACE, MAX_SPACES, MAX_SPACE_TEMPLATES,
+    MAX_ZONES_PER_TEMPLATE, MIN_ZONE_SPAN,
 };
 pub use spring::{Spring, SpringConfig};
 pub use topbar_modules::{

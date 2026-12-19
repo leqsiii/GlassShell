@@ -44,7 +44,6 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dwm::{DwmFlush, DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
-use windows::Win32::System::Performance::QueryPerformanceFrequency;
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
@@ -56,6 +55,7 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::System::Memory::{
     SetProcessWorkingSetSizeEx, SETPROCESSWORKINGSETSIZEEX_FLAGS,
 };
+use windows::Win32::System::Performance::QueryPerformanceFrequency;
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId};
 
 const MAX_SHARED_FONT_CACHE: usize = 96;

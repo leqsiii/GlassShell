@@ -2,7 +2,7 @@
 
 This file lists third-party permissive projects whose design patterns or algorithms were adapted (reimplemented cleanly in safe Rust for `windows = "0.58"`) into GlassShell.
 
-> Note: `DwmGetCompositionTimingInfo` refresh-interval fallback in `crates/gfx/src/surface.rs` was implemented cleanly from scratch against official Win32 documentation; no Apache-2.0 code from `gpui-pre-windows` / Zed is included.
+> Note: `DwmGetCompositionTimingInfo` refresh-interval fallback in `crates/gfx/src/surface.rs` was implemented cleanly from scratch against official Win32 documentation; only MIT-licensed reference patterns listed below are used.
 
 1. **glint** (MIT License) — *motion timing constants (`HOVER_IN`, `HOVER_OUT`, `RECEDE`, `LIFT`) and `enter`/`glide` cubic-bezier parameters (`crates/gfx/src/motion.rs`), Precision Touchpad `Windows.Devices.Haptics` (`VibrationDevice` / `SimpleHapticsController`) lazy MTA worker pattern (`crates/win_shell/src/haptics.rs`), and offline `Windows.Media.Ocr` engine probe pattern (`crates/win_shell/src/ocr.rs`, adapted to `windows = "0.58"` `.get()` + `CoIncrementMTAUsage`)*
    - Source: https://github.com/shadijhade/glint (commit `5a1bf17`)

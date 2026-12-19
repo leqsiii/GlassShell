@@ -16,7 +16,14 @@ use windows::Win32::Media::Audio::{
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 
 const SAMPLE_BUF_LEN: usize = 1024;
-const BAND_FREQS_HZ: [f32; 4] = [68.0, 175.0, 850.0, 3400.0];
+const BAND_PROBES_HZ: [[f32; 3]; 4] = [
+    [52.0, 74.0, 102.0],      // Sub-bass / kick
+    [150.0, 220.0, 320.0],    // Bass / warmth
+    [550.0, 900.0, 1450.0],   // Vocals / mids
+    [2400.0, 4200.0, 6800.0], // Presence / treble
+];
+const NOISE_GATE_RAW: f32 = 0.0015;
+const AGC_FLOOR: f32 = 0.012;
 const WAVE_FORMAT_PCM_TAG: u16 = 1;
 const WAVE_FORMAT_IEEE_FLOAT_TAG: u16 = 3;
 const WAVE_FORMAT_EXTENSIBLE_TAG: u16 = 0xFFFE;
@@ -292,32 +299,42 @@ fn read_mono_sample(frame: &[u8], ch: usize, kind: SampleKind) -> f32 {
     }
 }
 
-/// Computes normalized 4-band Hann-windowed Goertzel magnitudes for `[68, 175, 850, 3400]` Hz
-/// using a precomputed Hann table (zero `cos()` per sample!).
+/// Computes normalized 4-band Hann-windowed Goertzel magnitudes across 3 sub-frequency probes
+/// per band using a precomputed Hann table (zero `cos()` per sample!).
 pub(crate) fn compute_4band_energy(samples: &[f32; SAMPLE_BUF_LEN], sample_rate: f32) -> [f32; 4] {
     let n = SAMPLE_BUF_LEN as f32;
     let sr = sample_rate.max(8_000.0);
     let win = hann_window();
     let mut out = [0.0_f32; 4];
-    for (bi, &freq) in BAND_FREQS_HZ.iter().enumerate() {
-        let f = freq.min(sr * 0.45);
-        let omega = std::f32::consts::TAU * f / sr;
-        let coeff = 2.0 * omega.cos();
-        let mut s1 = 0.0_f32;
-        let mut s2 = 0.0_f32;
-        for i in 0..SAMPLE_BUF_LEN {
-            let s0 = samples[i] * win[i] + coeff * s1 - s2;
-            s2 = s1;
-            s1 = s0;
+    for (bi, probes) in BAND_PROBES_HZ.iter().enumerate() {
+        let mut max_mag = 0.0_f32;
+        let mut sum_sq = 0.0_f32;
+        for &freq in probes {
+            let f = freq.min(sr * 0.45);
+            let omega = std::f32::consts::TAU * f / sr;
+            let coeff = 2.0 * omega.cos();
+            let mut s1 = 0.0_f32;
+            let mut s2 = 0.0_f32;
+            for i in 0..SAMPLE_BUF_LEN {
+                let s0 = samples[i] * win[i] + coeff * s1 - s2;
+                s2 = s1;
+                s1 = s0;
+            }
+            let power = (s1 * s1 + s2 * s2 - coeff * s1 * s2).max(0.0);
+            let mag = power.sqrt() / (n * 0.25);
+            if mag > max_mag {
+                max_mag = mag;
+            }
+            sum_sq += mag * mag;
         }
-        let power = (s1 * s1 + s2 * s2 - coeff * s1 * s2).max(0.0);
+        let rms_mag = (sum_sq / probes.len() as f32).sqrt();
         let weight = match bi {
             0 => 1.0,
-            1 => 1.25,
-            2 => 2.1,
-            _ => 3.2,
+            1 => 1.35,
+            2 => 2.25,
+            _ => 3.4,
         };
-        out[bi] = (power.sqrt() / (n * 0.25)) * weight;
+        out[bi] = (max_mag * 0.72 + rms_mag * 0.28) * weight;
     }
     out
 }
@@ -505,30 +522,44 @@ fn run_capture_session() -> windows::core::Result<()> {
 
                 let raw = compute_4band_energy(&ordered, effective_sr);
                 let max_raw = raw.iter().copied().fold(0.0_f32, f32::max);
-                if max_raw > agc_peak {
-                    agc_peak = max_raw;
+                if max_raw < NOISE_GATE_RAW {
+                    agc_peak = (agc_peak * 0.965).max(AGC_FLOOR);
+                    for i in 0..4 {
+                        smoothed[i] *= 0.76;
+                        if smoothed[i] < 0.012 {
+                            smoothed[i] = 0.0;
+                        }
+                        store_f32(&LEVELS[i], smoothed[i]);
+                    }
+                    prev_bass = smoothed[0] * 0.65 + smoothed[1] * 0.35;
+                    pulse = (pulse * 0.80).clamp(0.0, 1.0);
+                    store_f32(&BEAT_PULSE, pulse);
                 } else {
-                    agc_peak = (agc_peak * 0.992).max(0.14);
-                }
-                for i in 0..4 {
-                    let norm = (raw[i] / agc_peak).clamp(0.0, 1.0).powf(0.82);
-                    let next = if norm > smoothed[i] {
-                        smoothed[i] + (norm - smoothed[i]) * 0.72
+                    if max_raw > agc_peak {
+                        agc_peak = max_raw;
                     } else {
-                        smoothed[i] * 0.76 + norm * 0.24
+                        agc_peak = (agc_peak * 0.965).max(AGC_FLOOR);
+                    }
+                    for i in 0..4 {
+                        let norm = (raw[i] / agc_peak).clamp(0.0, 1.0).powf(0.62);
+                        let next = if norm > smoothed[i] {
+                            smoothed[i] + (norm - smoothed[i]) * 0.84
+                        } else {
+                            smoothed[i] * 0.72 + norm * 0.28
+                        };
+                        smoothed[i] = if next < 0.012 { 0.0 } else { next };
+                        store_f32(&LEVELS[i], smoothed[i]);
+                    }
+                    let bass = smoothed[0] * 0.65 + smoothed[1] * 0.35;
+                    let transient = (bass - prev_bass).max(0.0);
+                    prev_bass = bass;
+                    pulse = if transient > 0.055 {
+                        (pulse.max(transient * 2.8)).clamp(0.0, 1.0)
+                    } else {
+                        (pulse * 0.80).clamp(0.0, 1.0)
                     };
-                    smoothed[i] = if next < 0.015 { 0.0 } else { next };
-                    store_f32(&LEVELS[i], smoothed[i]);
+                    store_f32(&BEAT_PULSE, pulse);
                 }
-                let bass = smoothed[0] * 0.65 + smoothed[1] * 0.35;
-                let transient = (bass - prev_bass).max(0.0);
-                prev_bass = bass;
-                pulse = if transient > 0.08 {
-                    (pulse.max(transient * 2.4)).clamp(0.0, 1.0)
-                } else {
-                    (pulse * 0.80).clamp(0.0, 1.0)
-                };
-                store_f32(&BEAT_PULSE, pulse);
             } else if ACTIVE_SIGNAL.load(Ordering::Acquire) {
                 for i in 0..4 {
                     smoothed[i] *= 0.80;
@@ -577,5 +608,24 @@ mod tests {
         assert!(bass[1] > bass[0] && bass[1] > bass[2] && bass[1] > bass[3]);
         assert!(mid[2] > mid[0] && mid[2] > mid[3]);
         assert!(high[3] > high[0] && high[3] > high[2]);
+    }
+
+    #[test]
+    fn goertzel_responds_to_quiet_signal_and_rejects_silence() {
+        let silence = [0.0_f32; SAMPLE_BUF_LEN];
+        let e_sil = compute_4band_energy(&silence, 48_000.0);
+        let max_sil = e_sil.iter().copied().fold(0.0_f32, f32::max);
+        assert!(max_sil < NOISE_GATE_RAW);
+
+        let mut quiet = make_sine(220.0, 48_000.0);
+        for s in &mut quiet {
+            *s *= 0.03;
+        }
+        let e_quiet = compute_4band_energy(&quiet, 48_000.0);
+        assert!(
+            e_quiet[1] > NOISE_GATE_RAW * 5.0,
+            "expected quiet 220 Hz sine well above noise gate, got {:?}",
+            e_quiet
+        );
     }
 }

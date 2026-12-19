@@ -19,7 +19,7 @@ pub struct AccentPreset {
 pub const ACCENT_PRESETS: &[AccentPreset] = &[
     AccentPreset {
         name: "Ocean Blue",
-        rgba: [0.04, 0.52, 1.00, 1.0],
+        rgba: [0.02, 0.42, 0.95, 1.0],
     },
     AccentPreset {
         name: "Cyan",
@@ -31,11 +31,11 @@ pub const ACCENT_PRESETS: &[AccentPreset] = &[
     },
     AccentPreset {
         name: "Violet",
-        rgba: [0.56, 0.36, 0.96, 1.0],
+        rgba: [0.48, 0.26, 0.92, 1.0],
     },
     AccentPreset {
         name: "Rose",
-        rgba: [0.92, 0.28, 0.48, 1.0],
+        rgba: [0.82, 0.17, 0.38, 1.0],
     },
     AccentPreset {
         name: "Amber",
@@ -43,11 +43,11 @@ pub const ACCENT_PRESETS: &[AccentPreset] = &[
     },
     AccentPreset {
         name: "Coral",
-        rgba: [0.95, 0.42, 0.26, 1.0],
+        rgba: [0.80, 0.24, 0.12, 1.0],
     },
     AccentPreset {
         name: "Graphite",
-        rgba: [0.46, 0.50, 0.58, 1.0],
+        rgba: [0.38, 0.42, 0.49, 1.0],
     },
 ];
 
@@ -341,7 +341,7 @@ pub struct DesignTokens {
     pub card_top: D2D1_COLOR_F,
     pub pill_glass_bg: D2D1_COLOR_F,
     pub pill_glass_border: D2D1_COLOR_F,
-    // macOS Sequoia / Raycast Inset Grouped Lists & glass control tokens
+    // macOS-style Inset Grouped Lists & glass control tokens
     pub sidebar_backdrop: D2D1_COLOR_F,
     pub inset_group_bg: D2D1_COLOR_F,
     pub inset_group_top: D2D1_COLOR_F,
@@ -439,7 +439,11 @@ impl DesignTokens {
         } else if a11y.reduced_transparency {
             0.99
         } else if blur_active {
-            0.78 + 0.20 * op_t
+            if dark {
+                0.34 + 0.48 * op_t
+            } else {
+                0.42 + 0.44 * op_t
+            }
         } else {
             0.97
         };
@@ -448,7 +452,11 @@ impl DesignTokens {
         } else if a11y.reduced_transparency {
             0.98
         } else if blur_active {
-            0.72 + 0.25 * op_t
+            if dark {
+                0.28 + 0.50 * op_t
+            } else {
+                0.36 + 0.48 * op_t
+            }
         } else {
             0.96
         };
@@ -457,13 +465,17 @@ impl DesignTokens {
         } else if a11y.reduced_transparency {
             0.99
         } else if blur_active {
-            0.78 + 0.20 * op_t
+            if dark {
+                0.38 + 0.46 * op_t
+            } else {
+                0.46 + 0.42 * op_t
+            }
         } else {
             0.98
         };
 
         let accent = color_from_rgba(theme.accent_color, Some(1.0));
-        let accent_hover = adjust_brightness(accent, if dark { 0.08 } else { -0.06 });
+        let accent_hover = adjust_brightness(accent, if dark { 0.04 } else { -0.06 });
         let accent_active = adjust_brightness(accent, if dark { -0.07 } else { -0.14 });
         let accent_text = contrasting_text_on(accent);
         let accent_soft = color_from_rgba(theme.accent_color, Some(if dark { 0.22 } else { 0.16 }));
@@ -500,7 +512,7 @@ impl DesignTokens {
             popover_sm_width: 264.0,
             popover_md_width: 312.0,
             popover_lg_width: 348.0,
-            card_padding: (14.0 * density_scale).clamp(10.0, 18.0),
+            card_padding: (15.0 * density_scale).clamp(11.0, 20.0),
         };
 
         let r_scale = theme.effective_radius_scale();
@@ -534,7 +546,7 @@ impl DesignTokens {
             } else {
                 0.12
             },
-            blur_sigma: if blur_active { 22.0 } else { 0.0 },
+            blur_sigma: if blur_active { 26.0 } else { 0.0 },
             hover_alpha: if dark { 0.10 } else { 0.07 },
             focus_ring_width: if a11y.high_contrast { 2.5 } else { 1.8 },
         };
@@ -688,7 +700,7 @@ impl DesignTokens {
                 r: 0.075,
                 g: 0.085,
                 b: 0.105,
-                a: (bg_alpha - 0.01).clamp(0.70, 0.98),
+                a: (bg_alpha - 0.04).clamp(0.38, 0.98),
             };
             let surface_glass = D2D1_COLOR_F {
                 r: 0.11,
@@ -861,7 +873,7 @@ impl DesignTokens {
                     r: 0.062,
                     g: 0.072,
                     b: 0.094,
-                    a: (bg_alpha + 0.03).clamp(0.76, 0.99),
+                    a: (bg_alpha - 0.06).clamp(0.36, 0.98),
                 },
                 inset_group_bg: D2D1_COLOR_F {
                     r: 1.0,
@@ -952,7 +964,7 @@ impl DesignTokens {
                 r: 0.90,
                 g: 0.915,
                 b: 0.945,
-                a: (bg_alpha - 0.01).clamp(0.72, 0.98),
+                a: (bg_alpha - 0.04).clamp(0.48, 0.98),
             };
             let surface_glass = D2D1_COLOR_F {
                 r: 0.95,
@@ -1125,7 +1137,7 @@ impl DesignTokens {
                     r: 0.875,
                     g: 0.892,
                     b: 0.928,
-                    a: (bg_alpha + 0.02).clamp(0.76, 0.99),
+                    a: (bg_alpha - 0.05).clamp(0.46, 0.98),
                 },
                 inset_group_bg: D2D1_COLOR_F {
                     r: 1.0,
@@ -1210,7 +1222,8 @@ impl DesignTokens {
 }
 
 /// Draws a 1.0 DIP rounded-rectangle specular border catching overhead light via a cached
-/// vertical gradient (`tokens.specular_top` -> `tokens.specular_bottom`).
+/// vertical gradient (`tokens.specular_top` -> `tokens.specular_bottom`), plus a subtle
+/// VisionOS optical inner refraction bevel and top-edge Fresnel glint when blur is enabled.
 pub fn draw_specular_rim(
     surface: &GfxSurface,
     rect: D2D_RECT_F,
@@ -1222,6 +1235,8 @@ pub fn draw_specular_rim(
     if a <= 0.004 {
         return;
     }
+    let w = rect.right - rect.left;
+    let h = rect.bottom - rect.top;
     let rr = D2D1_ROUNDED_RECT {
         rect,
         radiusX: radius,
@@ -1236,6 +1251,89 @@ pub fn draw_specular_rim(
             surface.d2d_ctx.DrawRoundedRectangle(&rr, &grad, 1.0, None);
         } else if let Ok(solid) = surface.get_or_create_brush(color_with_alpha(tokens.border, a)) {
             surface.d2d_ctx.DrawRoundedRectangle(&rr, &solid, 1.0, None);
+        }
+
+        if tokens.effects.blur_enabled && !tokens.effects.high_contrast {
+            if h >= 18.0 && w >= 24.0 {
+                let inner_rect = D2D_RECT_F {
+                    left: rect.left + 1.0,
+                    top: rect.top + 1.0,
+                    right: rect.right - 1.0,
+                    bottom: rect.bottom - 1.0,
+                };
+                let inner_r = (radius - 1.0).max(0.0);
+                let (in_top, in_bot) = if tokens.dark {
+                    (
+                        D2D1_COLOR_F {
+                            r: 0.92,
+                            g: 0.97,
+                            b: 1.0,
+                            a: 0.13 * a,
+                        },
+                        D2D1_COLOR_F {
+                            r: 0.68,
+                            g: 0.85,
+                            b: 1.0,
+                            a: 0.04 * a,
+                        },
+                    )
+                } else {
+                    (
+                        D2D1_COLOR_F {
+                            r: 1.0,
+                            g: 1.0,
+                            b: 1.0,
+                            a: 0.34 * a,
+                        },
+                        D2D1_COLOR_F {
+                            r: 0.0,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 0.03 * a,
+                        },
+                    )
+                };
+                if let Ok(in_grad) = surface.get_or_create_vertical_gradient(
+                    in_top,
+                    in_bot,
+                    inner_rect.top,
+                    inner_rect.bottom,
+                ) {
+                    surface.d2d_ctx.DrawRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: inner_rect,
+                            radiusX: inner_r,
+                            radiusY: inner_r,
+                        },
+                        &in_grad,
+                        0.75,
+                        None,
+                    );
+                }
+            }
+            if w - radius * 2.0 >= 16.0 {
+                let glint_a = (if tokens.dark { 0.24 } else { 0.52 }) * a;
+                if let Ok(glint_b) = surface.get_or_create_brush(D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: glint_a,
+                }) {
+                    surface.d2d_ctx.DrawLine(
+                        D2D_POINT_2F {
+                            x: rect.left + radius,
+                            y: rect.top + 0.7,
+                        },
+                        D2D_POINT_2F {
+                            x: rect.right - radius,
+                            y: rect.top + 0.7,
+                        },
+                        &glint_b,
+                        0.9,
+                        None,
+                    );
+                }
+            }
         }
     }
 }
@@ -1980,6 +2078,12 @@ mod tests {
                 "accent '{}' achieved insufficient WCAG contrast ratio {ratio:.2}",
                 preset.name
             );
+            if preset.name == "Ocean Blue" {
+                assert!(
+                    fg.r > 0.9 && fg.g > 0.9 && fg.b > 0.9,
+                    "Ocean Blue should select light/white ink for primary buttons, got {fg:?}"
+                );
+            }
         }
     }
 
@@ -2176,6 +2280,46 @@ mod tests {
             assert!(contrast_ratio(hc.bg, hc.text) >= 4.5);
             assert!(contrast_ratio(hc.accent, hc.accent_text) >= 4.5);
             assert!(contrast_ratio(hc.bg, hc.muted) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn low_glass_opacity_is_genuinely_translucent_and_primary_accents_use_white_ink() {
+        let mut cfg = ThemeConfig::default();
+        cfg.blur_enabled = true;
+        cfg.dark_mode = true;
+        cfg.glass_opacity = 0.15;
+        let dark_tok = DesignTokens::from_theme(&cfg);
+        assert!(dark_tok.bg.a <= 0.58, "got dark bg.a={}", dark_tok.bg.a);
+        assert!(
+            dark_tok.sidebar_backdrop.a <= 0.52,
+            "got dark sidebar_backdrop.a={}",
+            dark_tok.sidebar_backdrop.a
+        );
+
+        cfg.dark_mode = false;
+        let light_tok = DesignTokens::from_theme(&cfg);
+        assert!(light_tok.bg.a <= 0.58, "got light bg.a={}", light_tok.bg.a);
+        assert!(
+            light_tok.sidebar_backdrop.a <= 0.52,
+            "got light sidebar_backdrop.a={}",
+            light_tok.sidebar_backdrop.a
+        );
+
+        for name in ["Ocean Blue", "Violet", "Rose", "Coral", "Graphite"] {
+            let preset = ACCENT_PRESETS
+                .iter()
+                .find(|p| p.name == name)
+                .expect("preset exists");
+            cfg.accent_color = preset.rgba;
+            let tok = DesignTokens::from_theme(&cfg);
+            assert!(
+                tok.accent_text.r > 0.9 && tok.accent_text.g > 0.9 && tok.accent_text.b > 0.9,
+                "preset {name} should use crisp white text, got {:?}",
+                tok.accent_text
+            );
+            let cr = contrast_ratio(tok.accent, tok.accent_text);
+            assert!(cr >= 4.5, "preset {name} contrast too low: {cr:.2}");
         }
     }
 }

@@ -13,20 +13,19 @@ use glass_gfx::{
 use glass_powertools::{get_ddc_brightness_state, set_ddc_brightness, BrightnessState};
 use glass_win_shell::{
     control_media_session_async, crossed_slider_detent, extract_icon_from_path,
-    focus_media_source_window,
-    get_battery_details, get_cached_bt_devices, get_cached_network_state, get_master_mic_volume,
-    get_master_volume, get_mobile_hotspot_state, get_network_summary_no_location,
-    get_night_light_strength, is_awake_enabled, is_camera_in_use, is_color_filters_enabled,
-    is_energy_saver_effective, is_focus_dnd_active, is_focus_dnd_supported,
-    is_high_contrast_enabled, is_live_captions_running, is_magnifier_running, is_narrator_running,
-    is_night_light_enabled, is_night_light_supported, is_osk_running, launch_app,
-    list_bluetooth_devices, night_light_strength_to_kelvin, open_accessibility_settings,
-    open_airplane_mode_settings, open_battery_saver_settings, open_camera_app,
-    open_camera_settings, open_captions_settings, open_color_filters_settings, open_focus_assist,
-    open_high_contrast_settings, open_hotspot_settings, open_narrator_settings, open_night_light,
-    pick_executable_path, query_airplane_mode_effective, query_all_media_sessions_with_artwork,
-    query_bluetooth_radio_state, set_airplane_mode_enabled, set_awake_enabled,
-    set_bluetooth_radio_enabled, set_focus_dnd_active, set_master_volume,
+    focus_media_source_window, get_battery_details, get_cached_bt_devices,
+    get_cached_network_state, get_master_mic_volume, get_master_volume, get_mobile_hotspot_state,
+    get_network_summary_no_location, get_night_light_strength, is_awake_enabled, is_camera_in_use,
+    is_color_filters_enabled, is_energy_saver_effective, is_focus_dnd_active,
+    is_focus_dnd_supported, is_high_contrast_enabled, is_live_captions_running,
+    is_magnifier_running, is_narrator_running, is_night_light_enabled, is_night_light_supported,
+    is_osk_running, launch_app, list_bluetooth_devices, night_light_strength_to_kelvin,
+    open_accessibility_settings, open_airplane_mode_settings, open_battery_saver_settings,
+    open_camera_app, open_camera_settings, open_captions_settings, open_color_filters_settings,
+    open_focus_assist, open_high_contrast_settings, open_hotspot_settings, open_narrator_settings,
+    open_night_light, pick_executable_path, query_airplane_mode_effective,
+    query_all_media_sessions_with_artwork, query_bluetooth_radio_state, set_airplane_mode_enabled,
+    set_awake_enabled, set_bluetooth_radio_enabled, set_focus_dnd_active, set_master_volume,
     set_mobile_hotspot_enabled, set_night_light_enabled, set_night_light_strength_live,
     set_wifi_radio_enabled, toggle_color_filters, toggle_energy_saver, toggle_high_contrast,
     toggle_live_captions, toggle_magnifier, toggle_master_mic_mute, toggle_master_mute,
@@ -158,7 +157,6 @@ enum CcHitTarget {
     // Footer
     BatteryPill,
     EditControlsBtn,
-    WidgetsBtn,
     PowerBtn,
     SettingsGear,
     // Custom Quick-Launch App tiles (.exe)
@@ -457,7 +455,6 @@ struct CcLayout {
     custom_app_rects: Vec<(usize, D2D_RECT_F, D2D_RECT_F)>,
     add_app_rect: Option<D2D_RECT_F>,
     battery_pill_rect: Option<D2D_RECT_F>,
-    widgets_btn_rect: D2D_RECT_F,
     edit_controls_rect: D2D_RECT_F,
     power_btn_rect: D2D_RECT_F,
     settings_btn_rect: D2D_RECT_F,
@@ -526,6 +523,15 @@ fn page_tile_defs_for_cfg(
         .collect()
 }
 
+fn all_tile_defs(page: usize) -> Vec<(CcHitTarget, Option<CcHitTarget>)> {
+    let all_cfg = ControlCenterConfig {
+        hidden_tiles: Vec::new(),
+        ..ControlCenterConfig::default()
+    };
+    page_tile_defs_for_cfg(&all_cfg, page)
+}
+
+#[cfg(test)]
 fn page_tile_defs(page: usize) -> Vec<(CcHitTarget, Option<CcHitTarget>)> {
     page_tile_defs_for_cfg(&ControlCenterConfig::default(), page)
 }
@@ -1025,76 +1031,59 @@ fn compute_layout_for(
         bottom: y,
     };
 
-    // Quick-Launch Custom Apps Card (macOS 27 circular/squircle shortcut buttons below sliders)
+    // Quick-Launch Custom Apps Card — only shown on Main view once the user has added apps
+    // (new apps are added inside Customize / Edit Controls so Main stays clean and uncluttered).
     let mut apps_card_rect = None;
     let mut custom_app_rects = Vec::new();
     let mut add_app_rect = None;
-    if view == CcView::Main {
+    if view == CcView::Main && !cc_cfg.custom_apps.is_empty() {
         y += SECTION_GAP;
         let apps_top = y;
         let app_count = cc_cfg.custom_apps.len();
-        if app_count == 0 {
-            let card_h = 40.0_f32;
-            let card_r = D2D_RECT_F {
-                left: SECTION_INSET,
-                top: apps_top,
-                right: width - SECTION_INSET,
-                bottom: apps_top + card_h,
+        let cols = 5usize;
+        let show_add = app_count < 16;
+        let total_slots = app_count + usize::from(show_add);
+        let rows = total_slots.div_ceil(cols).min(3);
+        let inner_w = width - OUTER_PAD * 2.0;
+        let gap_x = 8.0_f32;
+        let cell_w = (inner_w - gap_x * (cols as f32 - 1.0)) / cols as f32;
+        let icon_sz = 38.0_f32;
+        let row_h = icon_sz + 18.0;
+        let gap_y = 6.0_f32;
+        let start_y = apps_top + 10.0;
+        let max_slots = (rows * cols).min(total_slots);
+        for slot in 0..max_slots {
+            let r = slot / cols;
+            let c = slot % cols;
+            let cx = OUTER_PAD + c as f32 * (cell_w + gap_x) + cell_w * 0.5;
+            let top = start_y + r as f32 * (row_h + gap_y);
+            let btn_r = D2D_RECT_F {
+                left: cx - icon_sz * 0.5,
+                top,
+                right: cx + icon_sz * 0.5,
+                bottom: top + icon_sz,
             };
-            apps_card_rect = Some(card_r);
-            add_app_rect = Some(D2D_RECT_F {
-                left: card_r.left + 8.0,
-                top: card_r.top + 6.0,
-                right: card_r.right - 8.0,
-                bottom: card_r.bottom - 6.0,
-            });
-            y = card_r.bottom;
-        } else {
-            let cols = 5usize;
-            let show_add = app_count < 16;
-            let total_slots = app_count + usize::from(show_add);
-            let rows = total_slots.div_ceil(cols).min(3);
-            let inner_w = width - OUTER_PAD * 2.0;
-            let gap_x = 8.0_f32;
-            let cell_w = (inner_w - gap_x * (cols as f32 - 1.0)) / cols as f32;
-            let icon_sz = 38.0_f32;
-            let row_h = icon_sz + 18.0;
-            let gap_y = 6.0_f32;
-            let start_y = apps_top + 10.0;
-            let max_slots = (rows * cols).min(total_slots);
-            for slot in 0..max_slots {
-                let r = slot / cols;
-                let c = slot % cols;
-                let cx = OUTER_PAD + c as f32 * (cell_w + gap_x) + cell_w * 0.5;
-                let top = start_y + r as f32 * (row_h + gap_y);
-                let btn_r = D2D_RECT_F {
-                    left: cx - icon_sz * 0.5,
-                    top,
-                    right: cx + icon_sz * 0.5,
-                    bottom: top + icon_sz,
-                };
-                let lbl_r = D2D_RECT_F {
-                    left: cx - cell_w * 0.5 - 2.0,
-                    top: btn_r.bottom + 2.0,
-                    right: cx + cell_w * 0.5 + 2.0,
-                    bottom: btn_r.bottom + 17.0,
-                };
-                if slot < app_count {
-                    custom_app_rects.push((slot, btn_r, lbl_r));
-                } else {
-                    add_app_rect = Some(btn_r);
-                }
+            let lbl_r = D2D_RECT_F {
+                left: cx - cell_w * 0.5 - 2.0,
+                top: btn_r.bottom + 2.0,
+                right: cx + cell_w * 0.5 + 2.0,
+                bottom: btn_r.bottom + 17.0,
+            };
+            if slot < app_count {
+                custom_app_rects.push((slot, btn_r, lbl_r));
+            } else {
+                add_app_rect = Some(btn_r);
             }
-            let card_bottom =
-                start_y + rows as f32 * row_h + (rows.saturating_sub(1)) as f32 * gap_y + 8.0;
-            apps_card_rect = Some(D2D_RECT_F {
-                left: SECTION_INSET,
-                top: apps_top,
-                right: width - SECTION_INSET,
-                bottom: card_bottom,
-            });
-            y = card_bottom;
         }
+        let card_bottom =
+            start_y + rows as f32 * row_h + (rows.saturating_sub(1)) as f32 * gap_y + 8.0;
+        apps_card_rect = Some(D2D_RECT_F {
+            left: SECTION_INSET,
+            top: apps_top,
+            right: width - SECTION_INSET,
+            bottom: card_bottom,
+        });
+        y = card_bottom;
     }
 
     y += 4.0;
@@ -1106,15 +1095,6 @@ fn compute_layout_for(
         right: SECTION_INSET + 76.0,
         bottom: footer_bot - 1.0,
     });
-    let widgets_left = battery_pill_rect
-        .map(|b| b.right + 6.0)
-        .unwrap_or(SECTION_INSET + 2.0);
-    let widgets_btn_rect = D2D_RECT_F {
-        left: widgets_left,
-        top: footer_top,
-        right: widgets_left + 28.0,
-        bottom: footer_bot,
-    };
     let settings_btn_rect = D2D_RECT_F {
         left: width - SECTION_INSET - 30.0,
         top: footer_top,
@@ -1127,13 +1107,16 @@ fn compute_layout_for(
         right: settings_btn_rect.left - 6.0,
         bottom: footer_bot,
     };
-    // macOS 27 centered frosted "Edit Controls" capsule pill
-    let edit_left = (widgets_btn_rect.right + 8.0).min(power_btn_rect.left - 78.0);
-    let edit_right = (power_btn_rect.left - 8.0).max(edit_left + 72.0);
+    // Refined compact right-aligned "Edit" / "Done" capsule beside Power & Settings
+    let edit_min_left = battery_pill_rect
+        .map(|b| b.right + 10.0)
+        .unwrap_or(SECTION_INSET + 2.0);
+    let edit_right = power_btn_rect.left - 8.0;
+    let edit_left = (edit_right - 108.0).max(edit_min_left);
     let edit_controls_rect = D2D_RECT_F {
         left: edit_left,
         top: footer_top + 1.0,
-        right: edit_right,
+        right: edit_right.max(edit_left + 72.0),
         bottom: footer_bot - 1.0,
     };
     y += FOOTER_H;
@@ -1162,7 +1145,6 @@ fn compute_layout_for(
         custom_app_rects,
         add_app_rect,
         battery_pill_rect,
-        widgets_btn_rect,
         edit_controls_rect,
         power_btn_rect,
         settings_btn_rect,
@@ -1443,7 +1425,7 @@ impl ControlCenterState {
 
     fn init_tile_anims(&mut self) {
         for p in 0..2 {
-            for (primary, _) in page_tile_defs(p) {
+            for (primary, _) in all_tile_defs(p) {
                 if let Some(idx) = Self::tile_anim_index(primary) {
                     self.tile_active_anim[idx] = if self.tile_is_active(primary) {
                         1.0
@@ -1700,9 +1682,6 @@ impl ControlCenterState {
                 return Some(CcHitTarget::BatteryPill);
             }
         }
-        if rect_contains(layout.widgets_btn_rect, x, y) {
-            return Some(CcHitTarget::WidgetsBtn);
-        }
         if rect_contains(layout.edit_controls_rect, x, y) {
             return Some(CcHitTarget::EditControlsBtn);
         }
@@ -1779,7 +1758,6 @@ impl ControlCenterState {
         if let Some(r) = layout.battery_pill_rect {
             v.push((CcHitTarget::BatteryPill, r));
         }
-        v.push((CcHitTarget::WidgetsBtn, layout.widgets_btn_rect));
         v.push((CcHitTarget::EditControlsBtn, layout.edit_controls_rect));
         v.push((CcHitTarget::PowerBtn, layout.power_btn_rect));
         v.push((CcHitTarget::SettingsGear, layout.settings_btn_rect));
@@ -2161,9 +2139,6 @@ impl ControlCenterState {
             }
             CcHitTarget::VolumeMixer => self.close_with_action(ControlCenterAction::OpenSound),
             CcHitTarget::BatteryPill => self.close_with_action(ControlCenterAction::OpenBattery),
-            CcHitTarget::WidgetsBtn => {
-                self.close_with_action(ControlCenterAction::OpenWidgetGallery)
-            }
             CcHitTarget::EditControlsBtn => {
                 if self.view == CcView::Customize {
                     self.view = CcView::Main;
@@ -2383,7 +2358,7 @@ impl ControlCenterState {
         // Interpolate tile active animations and slider display values
         let mut tile_still = false;
         for p in 0..2 {
-            for (primary, _) in page_tile_defs(p) {
+            for (primary, _) in all_tile_defs(p) {
                 if let Some(idx) = Self::tile_anim_index(primary) {
                     let tgt = if self.tile_is_active(primary) {
                         1.0
@@ -4553,7 +4528,7 @@ impl ControlCenterState {
                 }
             }
 
-            // 4. Refined Status Footer Bar (battery capsule + Widgets icon, macOS 27 centered "Edit Controls" pill, circular Power & Settings buttons)
+            // 4. Refined Status Footer Bar (battery capsule on left; compact "Edit Controls" pill + Power & Settings on right)
             let _ = &sep_b;
             let _ = &border_b;
             if let Some(raw_br) = layout.battery_pill_rect {
@@ -4604,55 +4579,7 @@ impl ControlCenterState {
                 );
             }
 
-            // Widgets Gallery circular icon button (2x2 grid glyph)
-            let w_hov = self.hovered_target == Some(CcHitTarget::WidgetsBtn);
-            let w_press = self.pressed_target == Some(CcHitTarget::WidgetsBtn) && w_hov;
-            let wr = scale_rect(layout.widgets_btn_rect, w_press);
-            let wr_rad = (wr.bottom - wr.top) * 0.5;
-            ctx.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: wr,
-                    radiusX: wr_rad,
-                    radiusY: wr_rad,
-                },
-                if w_press {
-                    &pressed_b
-                } else if w_hov {
-                    &tile_hover_b
-                } else {
-                    &pill_bg_b
-                },
-            );
-            draw_specular_rim(&self.surface, wr, wr_rad, t, a * 0.9);
-            {
-                let cx = (wr.left + wr.right) * 0.5;
-                let cy = (wr.top + wr.bottom) * 0.5;
-                let gb = if w_hov { &text_b } else { &text_sec_b };
-                let s = 4.6;
-                let g = 1.6;
-                for (dx, dy) in [
-                    (-s - g * 0.5, -s - g * 0.5),
-                    (g * 0.5, -s - g * 0.5),
-                    (-s - g * 0.5, g * 0.5),
-                    (g * 0.5, g * 0.5),
-                ] {
-                    ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left: cx + dx,
-                                top: cy + dy,
-                                right: cx + dx + s,
-                                bottom: cy + dy + s,
-                            },
-                            radiusX: 1.4,
-                            radiusY: 1.4,
-                        },
-                        gb,
-                    );
-                }
-            }
-
-            // macOS 27 centered frosted "Edit Controls" / "Done" capsule
+            // Compact right-aligned frosted "Edit Controls" / "Done" capsule
             let ed_hov = self.hovered_target == Some(CcHitTarget::EditControlsBtn);
             let ed_press = self.pressed_target == Some(CcHitTarget::EditControlsBtn) && ed_hov;
             let ed_active = self.view == CcView::Customize;
@@ -4775,6 +4702,95 @@ impl ControlCenterState {
                 }
             }
 
+            // Crisp frosted hover tooltip above footer icon buttons
+            let footer_tip = match self.hovered_target {
+                Some(CcHitTarget::BatteryPill) => layout
+                    .battery_pill_rect
+                    .map(|r| (self.lang.t("mod.battery"), r)),
+                Some(CcHitTarget::PowerBtn) => {
+                    Some((self.lang.t("power.title"), layout.power_btn_rect))
+                }
+                Some(CcHitTarget::SettingsGear) => {
+                    Some((self.lang.t("settings.title"), layout.settings_btn_rect))
+                }
+                _ => None,
+            };
+            if let Some((tip_txt, anchor_r)) = footer_tip {
+                let tw = self
+                    .surface
+                    .measure_text_width(tip_txt, &font_badge)
+                    .clamp(38.0, 160.0)
+                    + 16.0;
+                let th = 22.0;
+                let acx = (anchor_r.left + anchor_r.right) * 0.5;
+                let t_left = (acx - tw * 0.5).clamp(8.0, (self.width - tw - 8.0).max(8.0));
+                let t_bot = anchor_r.top - 6.0;
+                let tr = D2D_RECT_F {
+                    left: t_left,
+                    top: (t_bot - th).max(4.0),
+                    right: t_left + tw,
+                    bottom: t_bot,
+                };
+                if let Ok(tbg) = self
+                    .surface
+                    .get_or_create_brush(color_with_alpha(t.popover_bg, 0.96 * a))
+                {
+                    ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: tr,
+                            radiusX: 7.0,
+                            radiusY: 7.0,
+                        },
+                        &tbg,
+                    );
+                }
+                draw_specular_rim(&self.surface, tr, 7.0, t, 0.85 * a);
+                let tip_w: Vec<u16> = tip_txt.encode_utf16().collect();
+                ctx.DrawText(
+                    &tip_w,
+                    &font_badge,
+                    &tr,
+                    &text_b,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+
+            // Subtle VisionOS top luminous Fresnel sheen inside outer glass frame
+            if t.effects.blur_enabled && !t.effects.high_contrast {
+                let sheen_bot = (self.height * 0.28).clamp(18.0, 110.0);
+                if let Ok(sb) = self.surface.get_or_create_vertical_gradient(
+                    D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: (if t.dark { 0.06 } else { 0.15 }) * a,
+                    },
+                    D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 0.0,
+                    },
+                    0.5,
+                    sheen_bot,
+                ) {
+                    ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: 1.0,
+                                top: 0.8,
+                                right: (self.width - 1.0).max(1.0),
+                                bottom: sheen_bot,
+                            },
+                            radiusX: (t.radius_window - 1.0).max(0.0),
+                            radiusY: (t.radius_window - 1.0).max(0.0),
+                        },
+                        &sb,
+                    );
+                }
+            }
+
             // Outer 1.0 DIP vertical-gradient specular glass rim
             draw_specular_rim(
                 &self.surface,
@@ -4786,7 +4802,7 @@ impl ControlCenterState {
                 },
                 t.radius_window,
                 t,
-                0.75 * a,
+                0.80 * a,
             );
         }
         let _ = frame.finish_immediate(&self.surface);
@@ -5701,12 +5717,23 @@ mod tests {
     #[test]
     fn control_center_layout_adapts_cleanly_to_media_pages_and_accessibility() {
         let cfg = ControlCenterConfig::default();
+        let mut all_cfg = ControlCenterConfig::default();
+        all_cfg.hidden_tiles.clear();
         let lang = UiLang::En;
         let no_media =
             compute_layout_for(CC_WIDTH_DIP, false, CcView::Main, 0, true, &cfg, lang, 0);
         let with_media =
             compute_layout_for(CC_WIDTH_DIP, true, CcView::Main, 0, true, &cfg, lang, 0);
-        let page1 = compute_layout_for(CC_WIDTH_DIP, false, CcView::Main, 1, false, &cfg, lang, 0);
+        let page1 = compute_layout_for(
+            CC_WIDTH_DIP,
+            false,
+            CcView::Main,
+            1,
+            false,
+            &all_cfg,
+            lang,
+            0,
+        );
         let a11y = compute_layout_for(
             CC_WIDTH_DIP,
             false,
@@ -5741,12 +5768,15 @@ mod tests {
         assert!(no_media.media_rect.is_none());
         assert!(with_media.media_rect.is_some());
         assert!(with_media.total_height > no_media.total_height);
+        assert_eq!(page_count_for_cfg(&cfg), 2);
         assert_eq!(no_media.tiles.len(), 6);
+        assert_eq!(no_media.pager_dots.len(), 2);
+        assert_eq!(page_count_for_cfg(&all_cfg), 2);
         assert_eq!(page1.tiles.len(), 6);
         assert!(no_media.battery_pill_rect.is_some());
         assert!(page1.battery_pill_rect.is_none());
-        assert!(no_media.apps_card_rect.is_some());
-        assert!(no_media.add_app_rect.is_some());
+        assert!(no_media.apps_card_rect.is_none());
+        assert!(no_media.add_app_rect.is_none());
         assert!(a11y.a11y_back_rect.is_some());
         assert_eq!(a11y.a11y_rows.len(), 7);
         assert!(studio.a11y_back_rect.is_some());
@@ -5755,24 +5785,15 @@ mod tests {
         assert!(custom.customize_reset_rect.is_some());
         assert!(!custom.customize_rows.is_empty());
         assert_eq!(page_tile_defs(0).len(), 6);
-        assert_eq!(page_tile_defs(1).len(), 6);
+        assert_eq!(all_tile_defs(0).len(), 6);
+        assert_eq!(all_tile_defs(1).len(), 6);
         assert!(no_media.vol_slider_rect.right < no_media.vol_mixer_rect.left);
     }
 
     #[test]
     fn control_center_custom_apps_and_hidden_tiles_resize_grid() {
         let mut cfg = ControlCenterConfig::default();
-        for id in [
-            "night_light",
-            "focus_dnd",
-            "hotspot",
-            "projection",
-            "theme",
-            "awake",
-        ] {
-            cfg.toggle_tile_visibility(id);
-        }
-        assert_eq!(page_count_for_cfg(&cfg), 1);
+        assert_eq!(page_count_for_cfg(&cfg), 2);
         assert!(cfg.add_custom_app(
             "Spotify".into(),
             r"C:\Apps\Spotify\Spotify.exe".into(),
@@ -5788,8 +5809,33 @@ mod tests {
             UiLang::En,
             0,
         );
-        assert!(layout.pager_dots.is_empty());
+        assert_eq!(layout.pager_dots.len(), 2);
+        assert!(layout.apps_card_rect.is_some());
         assert_eq!(layout.custom_app_rects.len(), 1);
         assert!(layout.add_app_rect.is_some());
+
+        cfg.hidden_tiles = [
+            "awake",
+            "airplane",
+            "hotspot",
+            "projection",
+            "accessibility",
+            "studio",
+        ]
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect();
+        assert_eq!(page_count_for_cfg(&cfg), 1);
+        let compact = compute_layout_for(
+            CC_WIDTH_DIP,
+            false,
+            CcView::Main,
+            0,
+            false,
+            &cfg,
+            UiLang::En,
+            0,
+        );
+        assert!(compact.pager_dots.is_empty());
     }
 }

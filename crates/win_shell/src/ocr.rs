@@ -94,7 +94,9 @@ pub fn validate_ocr_bgra_input(width: u32, height: u32, bgra_len: usize) -> Opti
     if pixels > MAX_OCR_IMAGE_PIXELS {
         return None;
     }
-    let expected = (width as usize).checked_mul(height as usize)?.checked_mul(4)?;
+    let expected = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
     if bgra_len < expected {
         return None;
     }
@@ -300,11 +302,19 @@ mod tests {
 
     #[test]
     fn ocr_path_and_buffer_validators_reject_unc_device_and_oversized_inputs() {
-        assert!(is_safe_local_preview_path(Path::new(r"C:\Users\demo\pic.png")));
-        assert!(!is_safe_local_preview_path(Path::new(r"\\server\share\pic.png")));
-        assert!(!is_safe_local_preview_path(Path::new(r"\\.\PhysicalDrive0")));
+        assert!(is_safe_local_preview_path(Path::new(
+            r"C:\Users\demo\pic.png"
+        )));
+        assert!(!is_safe_local_preview_path(Path::new(
+            r"\\server\share\pic.png"
+        )));
+        assert!(!is_safe_local_preview_path(Path::new(
+            r"\\.\PhysicalDrive0"
+        )));
         assert!(!is_safe_local_preview_path(Path::new(r"\??\C:\pic.png")));
-        assert!(!is_safe_local_preview_path(Path::new(r"C:\demo\pic.png:ads")));
+        assert!(!is_safe_local_preview_path(Path::new(
+            r"C:\demo\pic.png:ads"
+        )));
 
         assert!(is_supported_image_extension(Path::new("shot.PNG")));
         assert!(is_supported_image_extension(Path::new("photo.jpeg")));

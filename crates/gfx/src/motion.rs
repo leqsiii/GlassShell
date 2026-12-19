@@ -63,6 +63,8 @@ pub struct MotionTokens {
     pub snappy_spring: SpringConfig,
     pub toggle_spring: SpringConfig,
     pub layout_spring: SpringConfig,
+    pub tab_spring: SpringConfig,
+    pub pill_spring: SpringConfig,
 }
 
 impl Default for MotionTokens {
@@ -110,6 +112,8 @@ impl MotionTokens {
                     epsilon: 0.25,
                     ..SpringConfig::MACOS_SLIDE
                 },
+                tab_spring: SpringConfig::MACOS_TAB_SPRING,
+                pill_spring: SpringConfig::MACOS_PILL_GLIDE,
             };
         }
 
@@ -145,6 +149,8 @@ impl MotionTokens {
                 },
                 intensity,
             ),
+            tab_spring: scale_spring(SpringConfig::MACOS_TAB_SPRING, intensity),
+            pill_spring: scale_spring(SpringConfig::MACOS_PILL_GLIDE, intensity),
         }
     }
 

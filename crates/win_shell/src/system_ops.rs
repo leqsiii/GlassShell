@@ -57,23 +57,23 @@ use windows::Win32::System::Power::{
     UnregisterPowerSettingNotification, ACCESS_SCHEME, ES_CONTINUOUS, ES_DISPLAY_REQUIRED,
     ES_SYSTEM_REQUIRED, HPOWERNOTIFY, SYSTEM_BATTERY_STATE, SYSTEM_POWER_STATUS,
 };
-use windows::Win32::System::RemoteDesktop::{
-    WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
-};
-use windows::Win32::System::SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_CONSOLE_DISPLAY_STATE};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegFlushKey, RegOpenKeyExW,
     RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
     KEY_WRITE, REG_BINARY, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
 };
+use windows::Win32::System::RemoteDesktop::{
+    WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
+};
 use windows::Win32::System::Shutdown::{
     ExitWindowsEx, LockWorkStation, EWX_LOGOFF, SHUTDOWN_REASON,
 };
 use windows::Win32::System::SystemInformation::{
-    ComputerNameDnsHostname, GetComputerNameExW, GetLocalTime, GetSystemDirectoryW,
-    GetSystemFirmwareTable, GetWindowsDirectoryW, GlobalMemoryStatusEx, FIRMWARE_TABLE_PROVIDER,
-    MEMORYSTATUSEX,
+    ComputerNameDnsHostname, GetComputerNameExW, GetLocalTime, GetPhysicallyInstalledSystemMemory,
+    GetSystemDirectoryW, GetSystemFirmwareTable, GetWindowsDirectoryW, GlobalMemoryStatusEx,
+    FIRMWARE_TABLE_PROVIDER, MEMORYSTATUSEX,
 };
+use windows::Win32::System::SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_CONSOLE_DISPLAY_STATE};
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentProcess, GetCurrentThreadId, ProcessPowerThrottling,
     SetProcessInformation, CREATE_NO_WINDOW, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
@@ -107,6 +107,10 @@ const STARTUP_APPROVED_RUN_SUBKEY: PCWSTR =
     w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run");
 const RUN_VALUE_NAME: PCWSTR = w!("GlassShell");
 const APP_REG_SUBKEY: PCWSTR = w!(r"Software\GlassShell");
+const DESKTOP_CTX_SUBKEY: PCWSTR =
+    w!(r"Software\Classes\DesktopBackground\Shell\GlassShellSettings");
+const DESKTOP_CTX_CMD_SUBKEY: PCWSTR =
+    w!(r"Software\Classes\DesktopBackground\Shell\GlassShellSettings\command");
 
 fn to_wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(Some(0)).collect()
@@ -2303,6 +2307,136 @@ pub fn is_owned_autostart_value(value: &str) -> bool {
     trimmed.to_ascii_lowercase().contains("glass_shell.exe")
 }
 
+/// Formats the HKCU Desktop context menu shell command invoking GlassShell Settings.
+pub fn format_desktop_context_menu_command(exe: &Path) -> String {
+    format!("\"{}\" --open-settings", exe.display())
+}
+
+/// Formats the HKCU Desktop context menu icon reference pointing to the standalone exe icon.
+pub fn format_desktop_context_menu_icon(exe: &Path) -> String {
+    format!("\"{}\",0", exe.display())
+}
+
+struct OwnedRegKey(HKEY);
+impl Drop for OwnedRegKey {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: Key handle is owned exclusively by this guard.
+            unsafe {
+                let _ = RegCloseKey(self.0);
+            }
+        }
+    }
+}
+
+fn write_reg_sz(hkey: HKEY, name: Option<PCWSTR>, value: &str) -> Result<(), String> {
+    let wide = to_wide(value);
+    // SAFETY: `wide` is null-terminated UTF-16 and lives for the duration of `RegSetValueExW`.
+    unsafe {
+        let bytes = std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
+        RegSetValueExW(hkey, name.unwrap_or(PCWSTR::null()), 0, REG_SZ, Some(bytes))
+            .ok()
+            .map_err(|e| format!("RegSetValueExW failed: {e}"))
+    }
+}
+
+/// Returns `true` when the per-user HKCU Desktop right-click menu entry for GlassShell Settings
+/// exists and points to a `glass_shell.exe --open-settings` command.
+pub fn is_desktop_context_menu_enabled() -> bool {
+    // SAFETY: Read-only HKCU probe; handle always released by `OwnedRegKey`.
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            DESKTOP_CTX_CMD_SUBKEY,
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+        .is_err()
+        {
+            return false;
+        }
+        let _guard = OwnedRegKey(hkey);
+        let mut buf = vec![0u16; 520];
+        let mut sz = (buf.len() * 2) as u32;
+        let ok = RegQueryValueExW(
+            hkey,
+            PCWSTR::null(),
+            None,
+            None,
+            Some(buf.as_mut_ptr() as *mut u8),
+            Some(&mut sz),
+        )
+        .is_ok();
+        if !ok || sz < 2 {
+            return false;
+        }
+        let end = (sz as usize / 2).min(buf.len());
+        let val = String::from_utf16_lossy(&buf[..end]);
+        let trimmed = val.trim_matches('\0');
+        is_owned_autostart_value(trimmed) && trimmed.contains("--open-settings")
+    }
+}
+
+/// Registers or removes the per-user `GlassShell Settings` entry in the Windows Desktop
+/// background right-click menu (`HKCU\Software\Classes\DesktopBackground\Shell\...`, zero admin).
+pub fn set_desktop_context_menu_enabled(enabled: bool) -> Result<(), String> {
+    if !enabled {
+        // SAFETY: Deletes only GlassShell's own HKCU desktop shell subkey tree.
+        unsafe {
+            let status = RegDeleteTreeW(HKEY_CURRENT_USER, DESKTOP_CTX_SUBKEY);
+            if status == ERROR_SUCCESS || status == windows::Win32::Foundation::ERROR_FILE_NOT_FOUND
+            {
+                return Ok(());
+            }
+            return Err(format!("RegDeleteTreeW failed: {status:?}"));
+        }
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let icon = format_desktop_context_menu_icon(&exe);
+    let cmd = format_desktop_context_menu_command(&exe);
+    // SAFETY: Creates only GlassShell's own HKCU subkeys; guards close every handle on all paths.
+    unsafe {
+        let mut root_key = HKEY::default();
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            DESKTOP_CTX_SUBKEY,
+            0,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            None,
+            &mut root_key,
+            None,
+        )
+        .ok()
+        .map_err(|e| format!("RegCreateKeyExW root failed: {e}"))?;
+        let _root_guard = OwnedRegKey(root_key);
+        write_reg_sz(root_key, None, "GlassShell Settings")?;
+        write_reg_sz(root_key, Some(w!("Icon")), &icon)?;
+        write_reg_sz(root_key, Some(w!("Position")), "Bottom")?;
+
+        let mut cmd_key = HKEY::default();
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            DESKTOP_CTX_CMD_SUBKEY,
+            0,
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            None,
+            &mut cmd_key,
+            None,
+        )
+        .ok()
+        .map_err(|e| format!("RegCreateKeyExW command failed: {e}"))?;
+        let _cmd_guard = OwnedRegKey(cmd_key);
+        write_reg_sz(cmd_key, None, &cmd)?;
+        Ok(())
+    }
+}
+
 fn read_run_autostart_value() -> Option<String> {
     unsafe {
         let mut hkey = HKEY::default();
@@ -2346,6 +2480,7 @@ pub fn remove_all_registry_entries() {
             }
         }
         let _ = RegDeleteTreeW(HKEY_CURRENT_USER, APP_REG_SUBKEY);
+        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, DESKTOP_CTX_SUBKEY);
     }
 }
 
@@ -2528,19 +2663,28 @@ pub fn detect_hardware_capabilities() -> HardwareProfile {
     let logical_cores = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(2);
+    // SAFETY: Queries installed physical RAM (via SMBIOS) with fallback to OS-usable RAM
+    // from `GlobalMemoryStatusEx` when firmware tables omit or disallow physical totals.
     let (total_ram_mb, avail_ram_mb) = unsafe {
+        let mut phys_kb = 0u64;
+        let phys_mb = if GetPhysicallyInstalledSystemMemory(&mut phys_kb).is_ok() && phys_kb > 0 {
+            phys_kb / 1024
+        } else {
+            0
+        };
         let mut ms = MEMORYSTATUSEX {
             dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
             ..Default::default()
         };
-        if GlobalMemoryStatusEx(&mut ms).is_ok() {
+        let (usable_mb, avail_mb) = if GlobalMemoryStatusEx(&mut ms).is_ok() {
             (
                 ms.ullTotalPhys / (1024 * 1024),
                 ms.ullAvailPhys / (1024 * 1024),
             )
         } else {
             (0, 0)
-        }
+        };
+        (if phys_mb > 0 { phys_mb } else { usable_mb }, avail_mb)
     };
 
     let mut gpu_name = String::from("Microsoft Basic Render / WARP");
@@ -3021,6 +3165,42 @@ fn perform_safe_cleanup_internal(
                             .push(r"HKCU\Software\GlassShell".into());
                     }
                 }
+                let mut h_sa = HKEY::default();
+                if RegOpenKeyExW(
+                    HKEY_CURRENT_USER,
+                    STARTUP_APPROVED_RUN_SUBKEY,
+                    0,
+                    KEY_WRITE,
+                    &mut h_sa,
+                )
+                .is_ok()
+                {
+                    if RegDeleteValueW(h_sa, RUN_VALUE_NAME).is_ok() {
+                        rep.registry_removed.push(
+                            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run\GlassShell"
+                                .into(),
+                        );
+                    }
+                    let _ = RegCloseKey(h_sa);
+                }
+                let mut h_ctx = HKEY::default();
+                if RegOpenKeyExW(
+                    HKEY_CURRENT_USER,
+                    DESKTOP_CTX_SUBKEY,
+                    0,
+                    KEY_READ,
+                    &mut h_ctx,
+                )
+                .is_ok()
+                {
+                    let _ = RegCloseKey(h_ctx);
+                    if RegDeleteTreeW(HKEY_CURRENT_USER, DESKTOP_CTX_SUBKEY).is_ok() {
+                        rep.registry_removed.push(
+                            r"HKCU\Software\Classes\DesktopBackground\Shell\GlassShellSettings"
+                                .into(),
+                        );
+                    }
+                }
             }
         }
     }
@@ -3086,6 +3266,18 @@ fn perform_safe_cleanup_internal(
             "Config preserved: {}",
             paths.config_path().display()
         ));
+    }
+
+    if opts.remove_config_and_data && opts.delete_exe && apply_live_os_ops {
+        let marker = paths.marker_file_path();
+        if marker.exists() {
+            let sz = fs::symlink_metadata(&marker).map(|m| m.len()).unwrap_or(0);
+            if fs::remove_file(&marker).is_ok() {
+                rep.bytes_freed = rep.bytes_freed.saturating_add(sz);
+                rep.removed_items
+                    .push(format!("Portable marker: {}", marker.display()));
+            }
+        }
     }
 
     if opts.delete_exe && apply_live_os_ops {
@@ -3718,9 +3910,7 @@ impl Drop for SessionNotifyGuard {
 /// Parses `wparam` from `WM_WTSSESSION_CHANGE` into a lock/unlock transition.
 pub fn parse_wts_session_change(wparam: usize) -> Option<SessionLockEvent> {
     match wparam as u32 {
-        windows::Win32::UI::WindowsAndMessaging::WTS_SESSION_LOCK => {
-            Some(SessionLockEvent::Locked)
-        }
+        windows::Win32::UI::WindowsAndMessaging::WTS_SESSION_LOCK => Some(SessionLockEvent::Locked),
         windows::Win32::UI::WindowsAndMessaging::WTS_SESSION_UNLOCK => {
             Some(SessionLockEvent::Unlocked)
         }
@@ -5585,7 +5775,10 @@ Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)
             parse_display_state_broadcast(0x0001, &disp_off as *const _ as isize),
             None
         );
-        assert_eq!(parse_display_state_broadcast(PBT_POWERSETTINGCHANGE, 0), None);
+        assert_eq!(
+            parse_display_state_broadcast(PBT_POWERSETTINGCHANGE, 0),
+            None
+        );
 
         let ac = FakeSetting {
             guid: GUID_ACDC_POWER_SOURCE,
@@ -5642,5 +5835,21 @@ Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)
         assert!(should_enable_eco_qos(false, false, false, false, false));
         assert!(!should_enable_eco_qos(false, false, false, false, true));
         assert!(!should_enable_eco_qos(false, false, true, false, true));
+    }
+
+    #[test]
+    fn desktop_context_menu_formatters_quote_paths_with_spaces_safely() {
+        let exe = Path::new(r"C:\My Apps\Glass Shell\glass_shell.exe");
+        let cmd = format_desktop_context_menu_command(exe);
+        assert_eq!(
+            cmd,
+            "\"C:\\My Apps\\Glass Shell\\glass_shell.exe\" --open-settings"
+        );
+        assert!(is_owned_autostart_value(&cmd));
+        assert!(cmd.contains("--open-settings"));
+        assert_eq!(
+            format_desktop_context_menu_icon(exe),
+            "\"C:\\My Apps\\Glass Shell\\glass_shell.exe\",0"
+        );
     }
 }

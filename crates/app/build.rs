@@ -76,97 +76,89 @@ fn over(dst: [f32; 4], src: [f32; 4]) -> [f32; 4] {
 }
 
 /// Samples the minimalist GlassShell emblem at normalized coordinates `(u, v)` in `[-1, 1]`.
-/// Motif: sleek deep-slate frosted glass squircle + subtle top specular rim + crisp layered
-/// translucent glass window panes (recognizably "GlassShell", zero clutter, sharp at 16px..256px).
+/// Motif: deep obsidian-sapphire liquid-glass squircle with subtle cyan-blue Fresnel bloom and
+/// two clean overlapping frosted glass panes (crisp and unmistakable from 16px tray to 256px desktop).
 fn sample_glassshell_icon(u: f32, v: f32, aa: f32) -> [f32; 4] {
     let mut col = [0.0_f32; 4];
 
-    // 1. Outer squircle base (deep refined sapphire-obsidian glass gradient)
-    let d_outer = sd_rounded_box(u, v, 0.0, 0.0, 0.88, 0.88, 0.28);
+    // 1. Outer squircle base (deep sapphire-midnight liquid glass)
+    let d_outer = sd_rounded_box(u, v, 0.0, 0.0, 0.88, 0.88, 0.30);
     let outer_cov = 1.0 - smoothstep(-aa, aa, d_outer);
     if outer_cov > 0.001 {
-        let t_diag = clamp01((u * 0.45 + v * 0.75 + 0.85) * 0.55);
-        // Subtle modern cool obsidian -> deep ocean glass gradient
-        let r = 0.07 + 0.05 * (1.0 - t_diag) + 0.02 * t_diag;
-        let g = 0.14 + 0.17 * (1.0 - t_diag) + 0.05 * t_diag;
-        let b = 0.26 + 0.30 * (1.0 - t_diag) + 0.14 * t_diag;
+        let t_diag = clamp01((u * 0.48 + v * 0.72 + 0.88) * 0.54);
+        let r = 0.05 + 0.06 * (1.0 - t_diag) + 0.02 * t_diag;
+        let g = 0.12 + 0.21 * (1.0 - t_diag) + 0.04 * t_diag;
+        let b = 0.25 + 0.34 * (1.0 - t_diag) + 0.13 * t_diag;
 
-        // Soft upper-left internal glass glow
-        let glow_d = ((u + 0.32).powi(2) + (v + 0.38).powi(2)).sqrt();
-        let glow = (1.0 - smoothstep(0.0, 1.05, glow_d)) * 0.28;
+        // Soft upper-left luminous refraction glow
+        let glow_d = ((u + 0.34).powi(2) + (v + 0.40).powi(2)).sqrt();
+        let glow = (1.0 - smoothstep(0.0, 1.08, glow_d)) * 0.36;
         let base = [
-            clamp01(r + glow * 0.38),
-            clamp01(g + glow * 0.72),
+            clamp01(r + glow * 0.28),
+            clamp01(g + glow * 0.76),
             clamp01(b + glow * 1.00),
             outer_cov,
         ];
         col = over(col, base);
 
-        // Crisp translucent outer glass rim highlight
-        let rim = (1.0 - smoothstep(0.0, 0.055 + aa, d_outer.abs())) * outer_cov;
+        // Crisp translucent outer glass specular rim
+        let rim = (1.0 - smoothstep(0.0, 0.058 + aa, d_outer.abs())) * outer_cov;
         if rim > 0.001 {
-            let top_bias = clamp01((-v * 0.65 - u * 0.25) * 0.65 + 0.55);
-            let rim_a = rim * (0.20 + 0.42 * top_bias);
-            col = over(col, [0.80, 0.93, 1.0, rim_a]);
+            let top_bias = clamp01((-v * 0.70 - u * 0.25) * 0.68 + 0.52);
+            let rim_a = rim * (0.22 + 0.48 * top_bias);
+            col = over(col, [0.84, 0.95, 1.0, rim_a]);
         }
     }
 
-    // 2. Back glass pane (upper-left shifted translucent frosted layer)
-    let d_back = sd_rounded_box(u, v, -0.11, -0.11, 0.37, 0.37, 0.13);
+    // 2. Back translucent sky-ice glass pane (upper-left shifted, bold for 16px clarity)
+    let d_back = sd_rounded_box(u, v, -0.12, -0.10, 0.40, 0.40, 0.15);
     let back_cov = 1.0 - smoothstep(-aa, aa, d_back);
     if back_cov > 0.001 {
         let back_t = clamp01((u + v + 0.9) * 0.5);
         let back_col = [
-            0.30 + 0.16 * (1.0 - back_t),
-            0.72 + 0.14 * (1.0 - back_t),
-            0.98,
-            0.40 * back_cov,
+            0.34 + 0.18 * (1.0 - back_t),
+            0.76 + 0.15 * (1.0 - back_t),
+            1.00,
+            0.46 * back_cov,
         ];
         col = over(col, back_col);
-        let b_rim = (1.0 - smoothstep(0.0, 0.042 + aa, d_back.abs())) * back_cov;
+        let b_rim = (1.0 - smoothstep(0.0, 0.044 + aa, d_back.abs())) * back_cov;
         if b_rim > 0.001 {
-            col = over(col, [0.92, 0.98, 1.0, b_rim * 0.55]);
+            col = over(col, [0.94, 0.99, 1.0, b_rim * 0.64]);
         }
     }
 
-    // 3. Front elevated glass pane (lower-right shifted crisp frosted white-ice layer)
-    let d_front = sd_rounded_box(u, v, 0.12, 0.12, 0.37, 0.37, 0.13);
-    // Subtle drop shadow of front pane onto back pane
-    let d_shadow = sd_rounded_box(u, v, 0.10, 0.15, 0.37, 0.37, 0.13);
-    let shadow_cov = (1.0 - smoothstep(-0.02, 0.10, d_shadow)) * outer_cov;
+    // 3. Soft contact shadow from front pane onto back pane
+    let d_shadow = sd_rounded_box(u, v, 0.11, 0.14, 0.40, 0.40, 0.15);
+    let shadow_cov = (1.0 - smoothstep(-0.02, 0.11, d_shadow)) * outer_cov;
     if shadow_cov > 0.001 {
-        col = over(col, [0.02, 0.05, 0.12, shadow_cov * 0.30]);
+        col = over(col, [0.02, 0.05, 0.12, shadow_cov * 0.34]);
     }
 
+    // 4. Front elevated frosted white-pearl glass pane (lower-right shifted)
+    let d_front = sd_rounded_box(u, v, 0.13, 0.11, 0.40, 0.40, 0.15);
     let front_cov = 1.0 - smoothstep(-aa, aa, d_front);
     if front_cov > 0.001 {
-        let ft = clamp01(((u - 0.12) + (v - 0.12) + 0.65) * 0.68);
+        let ft = clamp01(((u - 0.13) + (v - 0.11) + 0.72) * 0.68);
         let front_col = [
-            0.94 - 0.14 * ft,
-            0.98 - 0.08 * ft,
-            1.00 - 0.02 * ft,
-            0.90 * front_cov,
+            0.96 - 0.12 * ft,
+            0.99 - 0.07 * ft,
+            1.00 - 0.01 * ft,
+            0.94 * front_cov,
         ];
         col = over(col, front_col);
 
         // Specular diagonal glass sheen across front pane
-        let sheen = 1.0 - smoothstep(0.0, 0.24, ((u - 0.02) + (v - 0.02)).abs());
+        let sheen = 1.0 - smoothstep(0.0, 0.25, ((u - 0.02) + (v - 0.02)).abs());
         if sheen > 0.001 {
-            col = over(col, [1.0, 1.0, 1.0, sheen * 0.24 * front_cov]);
+            col = over(col, [1.0, 1.0, 1.0, sheen * 0.26 * front_cov]);
         }
 
-        // Crisp border around front pane
-        let f_rim = (1.0 - smoothstep(0.0, 0.036 + aa, d_front.abs())) * front_cov;
+        // Crisp luminous inner edge around front pane
+        let f_rim = (1.0 - smoothstep(0.0, 0.038 + aa, d_front.abs())) * front_cov;
         if f_rim > 0.001 {
-            col = over(col, [1.0, 1.0, 1.0, f_rim * 0.72]);
+            col = over(col, [1.0, 1.0, 1.0, f_rim * 0.80]);
         }
-    }
-
-    // 4. Minimalist dock pill indicator at the bottom of the squircle (subtle signature of GlassShell)
-    let d_dock = sd_rounded_box(u, v, 0.0, 0.66, 0.28, 0.048, 0.046);
-    let dock_cov = 1.0 - smoothstep(-aa, aa, d_dock);
-    if dock_cov > 0.001 {
-        col = over(col, [0.82, 0.94, 1.0, 0.78 * dock_cov]);
     }
 
     col

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
@@ -113,7 +113,7 @@ impl Drop for DockIconWorker {
 
 pub struct DockRenderer {
     icon_cache: BoundedLruCache<String, Option<IconBitmap>>,
-    failed_icon_retries: HashMap<String, u8>,
+    failed_icon_retries: HashMap<String, (Instant, u8)>,
     in_flight_icons: HashSet<String>,
     icon_worker: Option<DockIconWorker>,
     minimized_thumbs: HashMap<isize, IconBitmap>,
@@ -225,9 +225,13 @@ impl DockRenderer {
                 self.icon_cache.insert(res.key, bmp, byte_est);
                 any_uploaded = true;
             } else if res.from_hwnd {
-                let retries = self.failed_icon_retries.entry(res.key.clone()).or_insert(0);
-                *retries = retries.saturating_add(1);
-                if *retries >= 3 {
+                let entry = self
+                    .failed_icon_retries
+                    .entry(res.key.clone())
+                    .or_insert((Instant::now(), 0));
+                entry.0 = Instant::now();
+                entry.1 = entry.1.saturating_add(1);
+                if entry.1 >= 3 {
                     self.icon_cache.insert(res.key, None, 64);
                 }
             } else {
@@ -260,12 +264,22 @@ impl DockRenderer {
                 if cached.is_some() {
                     continue;
                 }
-                let retries = self
-                    .failed_icon_retries
-                    .get(&item.icon_key)
-                    .copied()
-                    .unwrap_or(0);
-                if item.primary_hwnd().is_none() || retries >= 3 {
+                if let Some(&(last_try, retries)) = self.failed_icon_retries.get(&item.icon_key) {
+                    if item.primary_hwnd().is_none()
+                        || retries >= 3
+                        || last_try.elapsed() < Duration::from_secs(2)
+                    {
+                        continue;
+                    }
+                } else {
+                    continue;
+                }
+            } else if let Some(&(last_try, retries)) = self.failed_icon_retries.get(&item.icon_key)
+            {
+                if item.primary_hwnd().is_none()
+                    || retries >= 3
+                    || last_try.elapsed() < Duration::from_secs(2)
+                {
                     continue;
                 }
             }
@@ -479,46 +493,71 @@ impl DockRenderer {
                     if Some(i) == drag_item_idx {
                         continue;
                     }
-                    let top = metrics.pill_top + 11.0;
-                    let bottom = metrics.pill_top + metrics.pill_height - 11.0;
-                    let sep_zero = D2D1_COLOR_F {
-                        a: 0.0,
-                        ..tokens.divider
+                    let inset = 10.0_f32.min((metrics.pill_height * 0.24).max(4.0));
+                    let top = metrics.pill_top + inset;
+                    let bottom = (metrics.pill_top + metrics.pill_height - inset).max(top + 4.0);
+                    let sep_rect = D2D_RECT_F {
+                        left: item.layout_cx - 0.75,
+                        top,
+                        right: item.layout_cx + 0.75,
+                        bottom,
                     };
-                    let sep_mid = D2D1_COLOR_F {
-                        a: (tokens.divider.a * 1.25).min(0.32),
-                        ..tokens.divider
+                    let sep_rr = D2D1_ROUNDED_RECT {
+                        rect: sep_rect,
+                        radiusX: 0.75,
+                        radiusY: 0.75,
                     };
-                    if let Ok(sep_gb) = surface.get_or_create_vertical_gradient3(
-                        sep_zero, 0.5, sep_mid, sep_zero, top, bottom,
-                    ) {
-                        ctx.DrawLine(
-                            D2D_POINT_2F {
-                                x: item.layout_cx,
-                                y: top,
-                            },
-                            D2D_POINT_2F {
-                                x: item.layout_cx,
-                                y: bottom,
-                            },
-                            &sep_gb,
-                            1.0,
-                            None,
-                        );
+                    if tokens.effects.high_contrast {
+                        let hc_sep = D2D1_COLOR_F {
+                            a: 0.90,
+                            ..tokens.text
+                        };
+                        if let Ok(hc_b) = surface.get_or_create_brush(hc_sep) {
+                            ctx.FillRoundedRectangle(&sep_rr, &hc_b);
+                        } else {
+                            ctx.FillRoundedRectangle(&sep_rr, &sep_brush);
+                        }
                     } else {
-                        ctx.DrawLine(
-                            D2D_POINT_2F {
-                                x: item.layout_cx,
-                                y: top,
-                            },
-                            D2D_POINT_2F {
-                                x: item.layout_cx,
-                                y: bottom,
-                            },
-                            &sep_brush,
-                            1.0,
-                            None,
-                        );
+                        let (sep_edge, sep_mid) = if tokens.dark {
+                            (
+                                D2D1_COLOR_F {
+                                    r: 1.0,
+                                    g: 1.0,
+                                    b: 1.0,
+                                    a: 0.12,
+                                },
+                                D2D1_COLOR_F {
+                                    r: 1.0,
+                                    g: 1.0,
+                                    b: 1.0,
+                                    a: 0.42,
+                                },
+                            )
+                        } else {
+                            (
+                                D2D1_COLOR_F {
+                                    r: 0.08,
+                                    g: 0.10,
+                                    b: 0.14,
+                                    a: 0.10,
+                                },
+                                D2D1_COLOR_F {
+                                    r: 0.08,
+                                    g: 0.10,
+                                    b: 0.14,
+                                    a: 0.34,
+                                },
+                            )
+                        };
+                        if let Ok(sep_gb) = surface.get_or_create_vertical_gradient3(
+                            sep_edge, 0.5, sep_mid, sep_edge, top, bottom,
+                        ) {
+                            ctx.FillRoundedRectangle(&sep_rr, &sep_gb);
+                        } else if let Ok(fb) = surface.get_or_create_brush(sep_mid) {
+                            ctx.FillRoundedRectangle(&sep_rr, &fb);
+                        } else {
+                            ctx.FillRoundedRectangle(&sep_rr, &sep_brush);
+                        }
                     }
                     continue;
                 }
@@ -910,10 +949,15 @@ mod tests {
     #[test]
     fn prune_caches_evicts_stale_retry_keys_and_preserves_active() {
         let mut r = DockRenderer::new();
-        r.failed_icon_retries.insert("active.exe".into(), 2);
-        r.failed_icon_retries.insert("closed.exe".into(), 3);
+        r.failed_icon_retries
+            .insert("active.exe".into(), (Instant::now(), 2));
+        r.failed_icon_retries
+            .insert("closed.exe".into(), (Instant::now(), 3));
         r.prune_caches(&["active.exe"]);
-        assert_eq!(r.failed_icon_retries.get("active.exe").copied(), Some(2));
+        assert_eq!(
+            r.failed_icon_retries.get("active.exe").map(|v| v.1),
+            Some(2)
+        );
         assert!(!r.failed_icon_retries.contains_key("closed.exe"));
     }
 }

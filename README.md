@@ -1,9 +1,15 @@
-# GlassShell
+<p align="center">
+  <img src="assets/icon.svg" width="96" height="96" alt="GlassShell">
+</p>
 
-![Platform: Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D6?logo=windows&logoColor=white)
-![Built with Rust](https://img.shields.io/badge/Rust-Pure%20Native-DEA584?logo=rust&logoColor=black)
-![Portable](https://img.shields.io/badge/Distribution-100%25%20Portable-2ea44f)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+<h1 align="center">GlassShell</h1>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D6?logo=windows&logoColor=white" alt="Platform: Windows 10/11 x64">
+  <img src="https://img.shields.io/badge/Rust-Pure%20Native-DEA584?logo=rust&logoColor=black" alt="Built with Rust">
+  <img src="https://img.shields.io/badge/Distribution-100%25%20Portable-2ea44f" alt="Portable">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
+</p>
 
 **A native, portable-first Windows 10/11 desktop shell built in pure Rust — combining macOS-inspired ergonomics, liquid-glass depth, desktop widgets, and zero-overhead utilities in a single executable.**
 
@@ -28,7 +34,7 @@ Built for users who want deep desktop customization, fluid 60–360 Hz spring ph
 | :---: | :---: |
 | ![Desktop Overview](docs/screenshots/desktop-overview.png) | ![TopBar Edit Mode and System Tray](docs/screenshots/topbar-edit-tray.png) |
 
-| Inset Grouped Settings Center (13 Tabs) | Control Center & Launchpad |
+| Inset Grouped Settings Center (14 Tabs) | Control Center & Launchpad |
 | :---: | :---: |
 | ![Settings Center](docs/screenshots/settings-center.png) | ![Control Center and Launchpad](docs/screenshots/control-center-launchpad.png) |
 
@@ -38,28 +44,30 @@ Built for users who want deep desktop customization, fluid 60–360 Hz spring ph
 
 ### Top Finder Bar, System Tray & Control Center
 - **3-Zone Visual Drag & Drop Edit Mode:** Right-click the TopBar → **Customize Top Bar…** (or open **Settings → Top Bar**) to drag modules freely across **Left / Center / Right** zones with spring displacement, live insertion markers, visibility toggles, and instant persistence.
-- **Bartender-Style System Tray:** Click the tray arrow (`<` / `>`) for a spring-animated width expansion and opacity reveal. Drag tray icons across the divider or right-click (**Hide under Arrow** / **Always Show in TopBar**) — saved across restarts by stable app identity with **zero DLL injection**.
-- **Control Center & Flyouts:** Wi-Fi, Bluetooth, Brightness (DDC/CI external monitors & laptop WMI), per-app Audio Mixer & output switcher, Night Light, HDR, Battery, Calendar, Power Menu, and **45+ Media Players & Browsers** (first-class Spotify, Apple Music, YouTube Music, TIDAL, Deezer, VLC, mpv, foobar2000, AIMP, PotPlayer, and more via SMTC + WASAPI fallback).
+- **Expandable System Tray:** Click the tray arrow (`<` / `>`) for a spring-animated width expansion and symmetric opacity reveal. Drag tray icons across the divider or right-click (**Hide under Arrow** / **Always Show in TopBar**) — saved across restarts by stable app identity with **zero DLL injection**.
+- **Control Center, Per-App Audio Routing & Flyouts:** 2-page scrollable tile carousel with Wi-Fi, Bluetooth, Brightness (DDC/CI external monitors & laptop WMI), Audio Mixer with per-app output device routing, Night Light, HDR, Battery, Calendar, Power Menu, and **45+ Media Players & Browsers** (first-class Spotify, Apple Music, YouTube Music, TIDAL, Deezer, VLC, mpv, foobar2000, AIMP, PotPlayer, and more via SMTC + WASAPI fallback).
+- **4-Band Audio-Reactive Equalizer & Adaptive Glass Island (Beta):** High-sensitivity WASAPI loopback Goertzel equalizer (zero-idle `Condvar` sleep on pause/fullscreen) integrated contextually inside the TopBar Media Player pill, as an optional standalone `AudioEqualizer` TopBar module, and inside the opt-in adaptive **Glass Island (Beta)** notch.
+- **Portable Windows Notification Bridge:** Event-driven zero-identity notification mirroring requiring no package registration or system changes, with 5 banner positions (`TopRight`, `TopCenter`, `BottomCenter`, `BottomRight`, `BottomLeft`) and smooth spring animations.
 - **Redesigned macOS-Style Weather Flyout:** Dynamic sky gradients, 3-column metrics card, 5-day temperature spectrum bars, multi-city switching, debounced live search, and automatic city-name localization across all 25 languages (powered by Open-Meteo — no API key, no geolocation).
 - **Adaptive Tint & Global Menu:** Adapts the TopBar palette to the active window and surfaces native UIA / curated app menus.
 
-### Desktop Widgets *(New in v1.0.1)*
-- **7 Native Liquid Glass Widgets:** **Clock** (5 face themes + stopwatch & custom timer), **Calendar**, **Weather** (5-day forecast, vector glyphs & multi-city support), **Battery**, **Notes** (5 accent palettes, inline editor with `Ctrl+A` / `Ctrl+V`), **Photos** (bounded local slideshow), and **Notifications** (live media, battery, weather & focus summary).
-- **Custom Timer & Background Countdown:** Click the timer readout or **Custom** preset to set any duration (`1s–24h`, e.g. `MM:SS`, `HH:MM:SS`, `1h 30m`, `15хв`, `45с`). Timers and stopwatches run drift-free in the background across fullscreen apps with a completion HUD toast.
+### Desktop Widgets (11 Kinds)
+- **11 Native Liquid Glass Widgets:** **Clock** (5 face themes + stopwatch & custom timer), **Calendar** (month navigation), **Weather** (5-day forecast, vector glyphs & multi-city support), **Battery**, **Notes** (5 accent palettes, checklists, inline editor with `Ctrl+A` / `Ctrl+V`), **Photos** (bounded local slideshow), **Notifications** (live media, battery, weather & focus summary), **Media**, **Calculator** (shared exact evaluator), **Smart Stack** (wheel/dot cycling), and **Pinned Window** (live rounded `DwmRegisterThumbnail` mirror).
+- **Magnetic Snap-to-Grid & Custom Timers:** Alignment guides against sibling edges, centers, and gutters; drift-free background timers/stopwatches (`1s–24h`) with completion HUD toasts and live Glass Island readout.
 - **Draggable Gallery & Inspector Modals:** Manage widgets via **Settings → General** or right-click any widget to open the spring-animated Add Widget Gallery and per-widget Settings modal (with Per-Monitor DPI support and adaptive frost scrims).
 
 ### Bottom Dock & Live Previews
-- **Fluid Spring Magnification:** Configurable icon size, magnification scale, pinned & running apps, custom separators, OLE Drag & Drop pinning from Explorer, and an optional Windows Start button (with right-click Win+X power menu).
+- **Fluid Spring Magnification & Smart Deduplication:** Configurable icon size, magnification scale, universal pinned-app deduplication (AUMID, `.lnk` resolution, parent-process grouping, dedicated install subtrees), crisp packaged UWP icons, OLE Drag & Drop pinning, and an optional Windows Start button (with right-click Win+X power menu).
 - **Live DWM Window Previews:** Hover running apps for real-time DWM thumbnails with inline media playback controls and one-click window switching.
-- **Multi-Monitor & Fullscreen Game Aware:** Place Dock and TopBar on the Primary monitor, a specific monitor, or All monitors, with full Per-Monitor DPI v2 support and zero interference in fullscreen games.
+- **Multi-Monitor, Taskbar Options & Fullscreen Game Aware:** Place Dock and TopBar on the Primary monitor, a specific monitor, or All monitors; customize native Windows Taskbar behavior when Dock is disabled; Per-Monitor DPI v2 support and instant fullscreen game auto-hide.
 
-### Spotlight, Launchpad & 10 Built-In PowerTools
-- **Spotlight (`Alt + Space`):** Instant launcher for installed apps, open windows, inline math calculator, web search, and GlassShell commands (`Settings`, `Updates`, `Backup`, `Report a Bug`, `Export Diagnostics`, `Footprint`).
+### Spotlight, Launchpad & 12 Built-In PowerTools
+- **Spotlight (`Alt + Space`):** Instant launcher for installed apps, open windows, inline math calculator, optional DPAPI-encrypted clipboard history (`cb`), web search, and GlassShell commands (`Settings`, `Updates`, `Backup`, `Report a Bug`, `Export Diagnostics`, `Footprint`).
 - **Launchpad:** Fullscreen paginated app grid with live search, quick pinning, and click-empty-space dismissal.
-- **10 Optional PowerTools (All OFF by Default = 0% Overhead):** Always On Top, Awake (prevent sleep), Color Picker, Window Hopper, Plain Text Paste, Light Switch, Screen Ruler, FancyZones window snapping, Power Display (DDC/CI brightness), and Grab & Move.
+- **12 Optional PowerTools (All OFF by Default = 0% Overhead):** Always On Top, Awake (prevent sleep), Color Picker, Window Hopper, Plain Text Paste, Light Switch, Screen Ruler, Window Snap Zones & interactive **Spaces Grid** desktop editor (`Shift`+drag snapping), Power Display (DDC/CI brightness), Grab & Move, **Encrypted Clipboard History** (DPAPI `CurrentUser`, excludes password-manager formats), and **Quick Look (`Space`)** with offline `Windows.Media.Ocr`.
 
 ### Settings Center, Portable Backups & Transparency
-- **13-Tab Inset Grouped Settings Center:** 4 sidebar groups with live cross-category search, live OS Dark/Light `WM_SETTINGCHANGE` sync, 8 accent presets, UI Density, Text Scale, Reduced Motion, and **Performance Profiles** (`Low Resource` / `Balanced` / `High Quality`).
+- **14-Tab Inset Grouped Settings Center:** 4 sidebar groups with live cross-category search, VisionOS-inspired translucent liquid glass with optical specular sheen, live OS Dark/Light `WM_SETTINGCHANGE` sync, Windows **High Contrast** & **Reduced Transparency** support, 8 accent presets, UI Density, Text Scale, Reduced Motion, Force-Pad Touchpad Haptics, and **Performance Profiles** (`Low Resource` / `Balanced` / `High Quality`).
 - **25 Languages + Full RTL Support:** Auto-detects OS language across English, Українська, Русский, العربية (RTL), Deutsch, Français, Español, 日本語, 한국어, 简体中文, 繁體中文, Polski, Türkçe, Italiano, Português (BR/PT), Nederlands, Čeština, Slovenčina, Magyar, Ελληνικά, Български, Svenska, Tiếng Việt, and ไทย.
 - **Portable Backup & Restore:** Pure-Rust ZIP snapshots with CRC-32 verification, `%GLASSSHELL_DIR%` portable path normalization, category-selective restore, and automatic pre-update backups.
 - **System Footprint Center:** Full visibility into every directory, file, and verified opt-in autostart registry entry (`HKCU\...\Run\GlassShell`) touched by GlassShell, plus granular cleanup and clean self-uninstall.

@@ -237,7 +237,29 @@ pub enum NotificationBannerPosition {
     #[default]
     TopRight,
     TopCenter,
+    BottomRight,
+    BottomLeft,
     BottomCenter,
+}
+
+impl NotificationBannerPosition {
+    pub const ALL: &'static [Self] = &[
+        Self::TopRight,
+        Self::TopCenter,
+        Self::BottomRight,
+        Self::BottomLeft,
+        Self::BottomCenter,
+    ];
+
+    pub fn i18n_key(self) -> &'static str {
+        match self {
+            Self::TopRight => "notif.pos_top_right",
+            Self::TopCenter => "notif.pos_top_center",
+            Self::BottomRight => "notif.pos_bottom_right",
+            Self::BottomLeft => "notif.pos_bottom_left",
+            Self::BottomCenter => "notif.pos_bottom_center",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -423,17 +445,19 @@ pub struct AppConfig {
 pub const DEFAULT_CONTROL_CENTER_TILES: &[&str] = &[
     "wifi",
     "bluetooth",
-    "studio",
-    "airplane",
-    "accessibility",
-    "energy_saver",
-    "night_light",
     "focus_dnd",
-    "hotspot",
-    "projection",
+    "night_light",
+    "energy_saver",
     "theme",
     "awake",
+    "airplane",
+    "hotspot",
+    "projection",
+    "accessibility",
+    "studio",
 ];
+
+pub const DEFAULT_HIDDEN_CONTROL_CENTER_TILES: &[&str] = &[];
 
 /// Custom application shortcut tile shown inside Control Center (launched directly by `.exe`/`.lnk`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -449,7 +473,7 @@ pub struct ControlCenterAppTile {
 pub struct ControlCenterConfig {
     #[serde(default = "default_cc_tile_order")]
     pub tile_order: Vec<String>,
-    #[serde(default)]
+    #[serde(default = "default_cc_hidden_tiles")]
     pub hidden_tiles: Vec<String>,
     #[serde(default)]
     pub custom_apps: Vec<ControlCenterAppTile>,
@@ -468,11 +492,18 @@ fn default_cc_tile_order() -> Vec<String> {
         .collect()
 }
 
+fn default_cc_hidden_tiles() -> Vec<String> {
+    DEFAULT_HIDDEN_CONTROL_CENTER_TILES
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
 impl Default for ControlCenterConfig {
     fn default() -> Self {
         Self {
             tile_order: default_cc_tile_order(),
-            hidden_tiles: Vec::new(),
+            hidden_tiles: default_cc_hidden_tiles(),
             custom_apps: Vec::new(),
             show_media_card: true,
             show_brightness_slider: true,
@@ -652,7 +683,7 @@ impl Default for MediaConfig {
     }
 }
 
-/// Optional PowerToys-inspired native utilities. Every module is OFF by default (0% overhead until enabled).
+/// Optional built-in native PowerTools utilities. Every module is OFF by default (0% overhead until enabled).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PowerToolsConfig {
     #[serde(default)]
@@ -1376,7 +1407,7 @@ fn default_border_opacity() -> f32 {
     0.26
 }
 fn default_accent_color() -> [f32; 4] {
-    [0.04, 0.52, 1.0, 1.0]
+    [0.02, 0.42, 0.95, 1.0]
 }
 fn default_text_scale() -> f32 {
     1.0
@@ -1761,6 +1792,18 @@ impl AppConfig {
         let def_accent = default_accent_color();
         for (c, def) in self.theme.accent_color.iter_mut().zip(def_accent) {
             *c = clamp_finite_f32(*c, 0.0, 1.0, def);
+        }
+        // Gently upgrade exact legacy saved Ocean Blue / Rose defaults so primary buttons
+        // receive crisp white text meeting WCAG AA contrast (>= 4.5:1).
+        let approx_rgb = |actual: [f32; 4], target: [f32; 3]| -> bool {
+            (actual[0] - target[0]).abs() <= 0.005
+                && (actual[1] - target[1]).abs() <= 0.005
+                && (actual[2] - target[2]).abs() <= 0.005
+        };
+        if approx_rgb(self.theme.accent_color, [0.04, 0.52, 1.0]) {
+            self.theme.accent_color = [0.02, 0.42, 0.95, self.theme.accent_color[3]];
+        } else if approx_rgb(self.theme.accent_color, [0.92, 0.28, 0.48]) {
+            self.theme.accent_color = [0.82, 0.17, 0.38, self.theme.accent_color[3]];
         }
         if self.theme.mode.is_none() {
             self.theme.mode = Some(if self.theme.dark_mode {
@@ -2351,8 +2394,12 @@ intensity = nan
     #[test]
     fn control_center_and_widgets_config_roundtrip_and_diff() {
         let mut cfg = AppConfig::default();
-        cfg.control_center.hidden_tiles.push("hotspot".into());
-        cfg.control_center.hidden_tiles.push("invalid_tile".into());
+        assert_eq!(
+            cfg.control_center.visible_tiles().len(),
+            DEFAULT_CONTROL_CENTER_TILES.len()
+        );
+        assert!(cfg.control_center.hidden_tiles.is_empty());
+        cfg.control_center.hidden_tiles = vec!["hotspot".into(), "invalid_tile".into()];
         cfg.control_center.custom_apps.push(ControlCenterAppTile {
             name: "Spotify".into(),
             path: r"C:\Apps\Spotify.exe".into(),
@@ -2383,10 +2430,28 @@ intensity = nan
             crate::WidgetSize::MediumHorizontal
         );
 
+        // Explicit empty hidden_tiles stays empty (all 12 tiles visible) after round-trip.
+        let (all_shown, _) =
+            AppConfig::parse_and_migrate("[control_center]\nhidden_tiles = []\n", None)
+                .expect("parse empty hidden_tiles");
+        assert!(all_shown.control_center.hidden_tiles.is_empty());
+        assert_eq!(all_shown.control_center.visible_tiles().len(), 12);
+
         let default_cfg = AppConfig::default();
         let diff = default_cfg.diff(&parsed);
         assert!(diff.affects_widgets());
         assert!(diff.affects_topbar());
+    }
+
+    #[test]
+    fn legacy_accent_defaults_upgrade_for_wcag_primary_buttons() {
+        let legacy_blue = "[theme]\naccent_color = [0.04, 0.52, 1.0, 1.0]\n";
+        let (blue_cfg, _) = AppConfig::parse_and_migrate(legacy_blue, None).expect("parse");
+        assert_eq!(blue_cfg.theme.accent_color, [0.02, 0.42, 0.95, 1.0]);
+
+        let legacy_rose = "[theme]\naccent_color = [0.92, 0.28, 0.48, 1.0]\n";
+        let (rose_cfg, _) = AppConfig::parse_and_migrate(legacy_rose, None).expect("parse");
+        assert_eq!(rose_cfg.theme.accent_color, [0.82, 0.17, 0.38, 1.0]);
     }
 
     #[test]

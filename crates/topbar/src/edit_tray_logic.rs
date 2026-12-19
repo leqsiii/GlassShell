@@ -1,5 +1,5 @@
 //! Pure layout, drag-and-drop, and spring animation logic for TopBar Edit Mode
-//! and the Bartender-style expanding System Tray.
+//! and the expandable System Tray.
 //!
 //! Kept free of Win32 HWND handles so every invariant is deterministically unit-tested.
 
@@ -16,7 +16,7 @@ pub const TRAY_DRAG_THRESHOLD_DIP: f32 = 5.5;
 /// transitions from a visibility-toggle click into a drag gesture.
 pub const EDIT_DRAG_THRESHOLD_DIP: f32 = 4.5;
 
-/// Frame-by-frame visual state of the expanding Bartender-style System Tray container.
+/// Frame-by-frame visual state of the expanding System Tray container.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrayExpandFrame {
     /// Clamped animation progress in `0.0..=1.0`.
@@ -85,7 +85,7 @@ pub fn exceeds_edit_drag_threshold(dx_dip: f32, dy_dip: f32) -> bool {
 /// **Always Visible in TopBar** (`true`) or **Hidden under Arrow** (`false`).
 ///
 /// - Dragging significantly below the TopBar (`drop_y_dip > bar_height_dip + 14.0`) always
-///   hides the icon under the arrow (matching Windows 11 / Bartender muscle memory).
+///   hides the icon under the arrow (matching Windows 11 muscle memory).
 /// - Otherwise, the arrow acts as a divider: in LTR, right of the arrow is Always Visible
 ///   and left of the arrow is Hidden under Arrow (mirrored in RTL).
 pub fn classify_tray_drop_promoted(

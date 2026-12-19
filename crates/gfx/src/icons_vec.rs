@@ -1875,18 +1875,19 @@ pub fn draw_vec_glass_emblem(
         };
         let soft_brush = surface.get_or_create_brush(soft)?;
         let st = round_stroke(surface);
-        let sw = (size * 0.11).clamp(1.1, 2.0);
-        let pane_half = size * 0.25;
-        let shift = size * 0.11;
-        let rad = (size * 0.14).clamp(1.8, 4.5);
+        let sw = (size * 0.105).clamp(1.0, 1.9);
+        let pane_half = size * 0.27;
+        let shift_x = size * 0.115;
+        let shift_y = size * 0.10;
+        let rad = (size * 0.16).clamp(2.0, 5.0);
 
         // Back translucent glass pane (top-left)
         let back_rr = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
-                left: cx - shift - pane_half,
-                top: cy - shift - pane_half,
-                right: cx - shift + pane_half,
-                bottom: cy - shift + pane_half,
+                left: cx - shift_x - pane_half,
+                top: cy - shift_y - pane_half,
+                right: cx - shift_x + pane_half,
+                bottom: cy - shift_y + pane_half,
             },
             radiusX: rad,
             radiusY: rad,
@@ -1897,10 +1898,10 @@ pub fn draw_vec_glass_emblem(
         // Front elevated frosted pane (bottom-right)
         let front_rr = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
-                left: cx + shift - pane_half,
-                top: cy + shift - pane_half,
-                right: cx + shift + pane_half,
-                bottom: cy + shift + pane_half,
+                left: cx + shift_x - pane_half,
+                top: cy + shift_y - pane_half,
+                right: cx + shift_x + pane_half,
+                bottom: cy + shift_y + pane_half,
             },
             radiusX: rad,
             radiusY: rad,

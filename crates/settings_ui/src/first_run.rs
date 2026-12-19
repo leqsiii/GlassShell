@@ -95,6 +95,7 @@ struct FirstRunState {
     hovered: Option<HitId>,
     pressed: Option<HitId>,
     focused: Option<HitId>,
+    kb_nav: bool,
     hits: Vec<(D2D_RECT_F, HitId)>,
     tracking_mouse: bool,
     closed: bool,
@@ -135,6 +136,16 @@ fn apply_hit_action(st: &mut FirstRunState, hit: HitId) {
             st.closed = true;
         }
     }
+}
+
+fn format_first_run_specs(input: &DevicePresetInput, lang: UiLang) -> String {
+    format!(
+        "{} GB RAM  •  {}× {}  •  {}",
+        (input.total_ram_mb as f32 / 1024.0).round().max(1.0) as u32,
+        input.monitor_count,
+        lang.t("about.display"),
+        input.gpu_name
+    )
 }
 
 fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
@@ -249,12 +260,7 @@ fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
             surface.draw_text_wrapped_ellipsis(st.lang.t("setup.subtitle"), &sf, sub_r, &sb);
         }
 
-        let specs = format!(
-            "{} GB RAM  •  {}×  •  {}",
-            (st.input.total_ram_mb as f32 / 1024.0).round().max(1.0) as u32,
-            st.input.monitor_count,
-            st.input.gpu_name
-        );
+        let specs = format_first_run_specs(&st.input, st.lang);
         if let (Ok(mf), Ok(mb)) = (
             surface.create_font_ex(
                 t.typography.badge.max(10.0),
@@ -341,7 +347,7 @@ fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
             }
             let is_hov = st.hovered == Some(*hit);
             let is_press = st.pressed == Some(*hit);
-            let is_foc = st.focused == Some(*hit);
+            let is_foc = st.kb_nav && st.focused == Some(*hit);
             if is_hov || is_press {
                 let col = if is_press {
                     t.control_pressed
@@ -465,20 +471,19 @@ fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
             Some(HitId::Perf(i)) => Some(i),
             _ => None,
         };
-        let foc_perf = matches!(st.focused, Some(HitId::Perf(_)));
         let seg_rects = draw_segmented_control(
             surface,
             seg_r,
             &perf_labels,
             sel_idx,
             hov_idx,
-            foc_perf,
+            false,
             t,
             1.0,
             rtl,
         );
         for (i, r) in seg_rects.into_iter().enumerate() {
-            if st.focused == Some(HitId::Perf(i)) {
+            if st.kb_nav && st.focused == Some(HitId::Perf(i)) {
                 draw_focus_ring(surface, r, t.radii.sm, t, 1.0);
             }
             st.hits.push((r, HitId::Perf(i)));
@@ -526,7 +531,7 @@ fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
             ControlState {
                 hovered: st.hovered == Some(HitId::Skip),
                 pressed: st.pressed == Some(HitId::Skip),
-                focused: st.focused == Some(HitId::Skip),
+                focused: st.kb_nav && st.focused == Some(HitId::Skip),
                 ..ControlState::normal()
             },
             t,
@@ -541,7 +546,7 @@ fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
             ControlState {
                 hovered: st.hovered == Some(HitId::Apply),
                 pressed: st.pressed == Some(HitId::Apply),
-                focused: st.focused == Some(HitId::Apply),
+                focused: st.kb_nav && st.focused == Some(HitId::Apply),
                 ..ControlState::normal()
             },
             t,
@@ -674,12 +679,15 @@ unsafe extern "system" fn fr_wnd_proc(
                                 st.closed = true;
                             } else if vk == VK_TAB.0 {
                                 let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
+                                st.kb_nav = true;
                                 move_focus(st, if shift { -1 } else { 1 });
                                 render_first_run(st);
                             } else if vk == VK_DOWN.0 || vk == VK_RIGHT.0 {
+                                st.kb_nav = true;
                                 move_focus(st, 1);
                                 render_first_run(st);
                             } else if vk == VK_UP.0 || vk == VK_LEFT.0 {
+                                st.kb_nav = true;
                                 move_focus(st, -1);
                                 render_first_run(st);
                             } else if vk == VK_SPACE.0 {
@@ -781,8 +789,9 @@ unsafe extern "system" fn fr_wnd_proc(
                                 .find(|(r, _)| pt_in(*r, x, y))
                                 .map(|(_, id)| *id);
                             st.pressed = hit;
+                            st.kb_nav = false;
+                            st.focused = None;
                             if hit.is_some() {
-                                st.focused = hit;
                                 should_capture = true;
                             }
                             render_first_run(st);
@@ -797,11 +806,12 @@ unsafe extern "system" fn fr_wnd_proc(
             WM_LBUTTONUP => {
                 let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
                 let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-                let _ = ReleaseCapture();
+                let mut was_pressed = false;
                 FR_STATE.with(|c| {
                     if let Ok(mut g) = c.try_borrow_mut() {
                         if let Some(st) = g.as_mut() {
                             let pressed = st.pressed.take();
+                            was_pressed = pressed.is_some();
                             let x = x_px as f32 * 96.0 / st.dpi;
                             let y = y_px as f32 * 96.0 / st.dpi;
                             let hit = st
@@ -821,6 +831,11 @@ unsafe extern "system" fn fr_wnd_proc(
                         }
                     }
                 });
+                // Release capture only after consuming `st.pressed` outside the borrow so
+                // synchronous `WM_CAPTURECHANGED` does not cancel mouse clicks.
+                if was_pressed {
+                    let _ = ReleaseCapture();
+                }
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -852,10 +867,17 @@ pub fn show_first_run_setup(
         FR_REG.with(|r| {
             if let Ok(mut reg) = r.try_borrow_mut() {
                 if !*reg {
+                    let app_icon = windows::Win32::UI::WindowsAndMessaging::LoadIconW(
+                        hinst,
+                        glass_gfx::APP_ICON_RES_ID,
+                    )
+                    .unwrap_or_default();
                     let wc = WNDCLASSEXW {
                         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                         lpfnWndProc: Some(fr_wnd_proc),
                         hInstance: hinst.into(),
+                        hIcon: app_icon,
+                        hIconSm: app_icon,
                         hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
                         lpszClassName: w!("GlassShellFirstRun"),
                         ..Default::default()
@@ -909,10 +931,11 @@ pub fn show_first_run_setup(
         };
 
         let tokens = DesignTokens::from_theme(theme);
+        let blur_on = tokens.effects.blur_enabled;
         let rad_px = tokens.radii.window * scale;
         let mut win11_blur = None;
         let mut win10_backdrop = None;
-        if theme.blur_enabled {
+        if blur_on {
             if is_windows_11_or_newer() {
                 if let Ok(mut b) = RoundedBlurBackdrop::new(hwnd, tokens.effects.blur_sigma) {
                     b.update_pill(0.0, 0.0, w_px as f32, h_px as f32, rad_px);
@@ -929,7 +952,7 @@ pub fn show_first_run_setup(
             surface: Some(surface),
             win11_blur,
             win10_backdrop,
-            blur_enabled: theme.blur_enabled,
+            blur_enabled: blur_on,
             dpi,
             width_dip,
             height_dip,
@@ -940,6 +963,7 @@ pub fn show_first_run_setup(
             hovered: None,
             pressed: None,
             focused: None,
+            kb_nav: false,
             hits: Vec::new(),
             tracking_mouse: false,
             closed: false,
@@ -958,7 +982,7 @@ pub fn show_first_run_setup(
                 h_px,
                 rad_px.round() as i32,
                 SWP_SHOWWINDOW,
-                theme.blur_enabled,
+                blur_on,
             );
         }
 
@@ -1025,5 +1049,92 @@ pub fn show_first_run_setup(
         }
         glass_gfx::trim_gpu_memory();
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_run_actions_toggle_switch_perf_and_commit() {
+        let input = DevicePresetInput {
+            has_battery: true,
+            has_wifi: true,
+            has_ethernet: false,
+            has_bluetooth: true,
+            keyboard_layout_count: 2,
+            monitor_count: 1,
+            logical_cores: 16,
+            total_ram_mb: 16384,
+            is_software_warp_only: false,
+            os_dark_theme: true,
+            os_reduced_motion: false,
+            gpu_name: "Test GPU".into(),
+        };
+        let mut st = FirstRunState {
+            hwnd: HWND::default(),
+            surface: None,
+            win11_blur: None,
+            win10_backdrop: None,
+            blur_enabled: true,
+            dpi: 96.0,
+            width_dip: MODAL_W_DIP,
+            height_dip: MODAL_H_DIP,
+            tokens: DesignTokens::from_theme(&ThemeConfig::default()),
+            lang: UiLang::En,
+            input: input.clone(),
+            sel: FirstRunPresetSelection::from_device(&input),
+            hovered: None,
+            pressed: None,
+            focused: None,
+            kb_nav: false,
+            hits: Vec::new(),
+            tracking_mouse: false,
+            closed: false,
+            outcome: Outcome::Cancelled,
+        };
+
+        let init_dock = st.sel.dock_enabled;
+        apply_hit_action(&mut st, HitId::ToggleDock);
+        assert_eq!(st.sel.dock_enabled, !init_dock);
+
+        apply_hit_action(&mut st, HitId::Perf(0));
+        assert_eq!(st.sel.perf_profile, PerformanceProfile::LowResource);
+        apply_hit_action(&mut st, HitId::Perf(2));
+        assert_eq!(st.sel.perf_profile, PerformanceProfile::HighQuality);
+        apply_hit_action(&mut st, HitId::Perf(1));
+        assert_eq!(st.sel.perf_profile, PerformanceProfile::Balanced);
+
+        apply_hit_action(&mut st, HitId::Skip);
+        assert!(st.closed);
+        assert!(matches!(st.outcome, Outcome::UseRecommended));
+
+        st.closed = false;
+        apply_hit_action(&mut st, HitId::Apply);
+        assert!(st.closed);
+        assert!(matches!(st.outcome, Outcome::ApplyCustom));
+    }
+
+    #[test]
+    fn first_run_specs_line_includes_ram_and_display_label() {
+        let input = DevicePresetInput {
+            has_battery: true,
+            has_wifi: true,
+            has_ethernet: false,
+            has_bluetooth: true,
+            keyboard_layout_count: 2,
+            monitor_count: 1,
+            logical_cores: 16,
+            total_ram_mb: 16384,
+            is_software_warp_only: false,
+            os_dark_theme: true,
+            os_reduced_motion: false,
+            gpu_name: "NVIDIA GeForce RTX 5070 Ti Laptop GPU".into(),
+        };
+        assert_eq!(
+            format_first_run_specs(&input, UiLang::En),
+            "16 GB RAM  •  1× Display  •  NVIDIA GeForce RTX 5070 Ti Laptop GPU"
+        );
     }
 }

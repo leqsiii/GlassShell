@@ -8,7 +8,9 @@ use glass_core::{
     UiLang, UpdateChannel,
 };
 use glass_gfx::{FontWeight, GfxSurface, GlassBackdropWindow, MotionTokens, TextAlign};
-use glass_win_shell::{BatteryDetails, HardwareProfile, PowerMode, StagedUpdate};
+use glass_win_shell::{
+    BatteryDetails, HardwareProfile, PowerMode, StagedUpdate, WindowsTaskbarSettings,
+};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -147,7 +149,13 @@ pub enum SettingsOutcome {
     Closed(AppConfig),
     EnterTopBarEditMode(AppConfig),
     OpenWidgetGallery(AppConfig),
-    CleanUninstall { delete_exe: bool },
+    OpenSpacesEditor {
+        config: AppConfig,
+        template_id: Option<u64>,
+    },
+    CleanUninstall {
+        delete_exe: bool,
+    },
     InstallStagedUpdate(StagedUpdate),
 }
 
@@ -364,6 +372,7 @@ pub enum ControlAction {
     SetLanguage(String),
     ToggleLangDropdown,
     ToggleAutostart,
+    ToggleDesktopContextMenu,
     ToggleWatchdog,
     // Monitor targets
     SetDockMonitor(DockMonitorMode, usize),
@@ -381,6 +390,14 @@ pub enum ControlAction {
     // Dock
     ToggleDockEnabled,
     ToggleHideTaskbar,
+    ToggleWinTaskbarAutoHide,
+    SetWinTaskbarAlignment(bool),
+    SetWinTaskbarSearchMode(u32),
+    ToggleWinTaskbarTaskView,
+    ToggleWinTaskbarWidgets,
+    ToggleWinTaskbarSmallIcons,
+    ToggleWinTaskbarBadges,
+    OpenWindowsTaskbarSettings,
     ToggleAutoHide,
     ToggleAutoHideMax,
     ToggleAlwaysOnDesktop,
@@ -435,6 +452,7 @@ pub enum ControlAction {
     ToggleAnimations,
     ToggleReducedMotion,
     ToggleRespectOsMotion,
+    ToggleHaptics,
     // Performance
     SetPerfProfile(PerformanceProfile),
     ToggleHardwareAccel,
@@ -457,6 +475,9 @@ pub enum ControlAction {
     TogglePtFancyZones,
     TogglePtPowerDisplay,
     TogglePtGrabMove,
+    TogglePtClipboardHistory,
+    TogglePtQuickLook,
+    ClearClipboardHistory,
     // Notifications & Privacy
     ToggleNotifications,
     ToggleUpdateNotifs,
@@ -464,6 +485,7 @@ pub enum ControlAction {
     ToggleSounds,
     ToggleWinNotifBridge,
     ToggleWinNotifBanners,
+    OpenNotifBannerPosPicker,
     SetNotifBannerPosition(NotificationBannerPosition),
     ToggleLayoutFlash,
     ToggleLayoutAlwaysOnTop,
@@ -473,6 +495,13 @@ pub enum ControlAction {
     // Spaces Grid
     ToggleSpacesInfo,
     OpenWhatsNewPopup,
+    OpenSpacesEditor(Option<u64>),
+    ToggleSpacesDragSnap,
+    SelectActiveSnapTemplate(u64),
+    CreateSpaceFromTemplate(u64),
+    ApplySpaceTemplate(u64, u64),
+    DeleteSpaceTemplate(u64),
+    ResetSpaceTemplates,
     CaptureSpace,
     RestoreSpace(u64),
     CreateSpaceFromPreset(SpaceGridPreset),
@@ -589,6 +618,8 @@ pub struct SettingsState {
     pub last_anim_tick: Option<Instant>,
     pub config: AppConfig,
     pub autostart_enabled: bool,
+    pub desktop_context_menu_enabled: bool,
+    pub win_taskbar: WindowsTaskbarSettings,
     pub battery: BatteryDetails,
     pub draft_mgr: crate::draft::SettingsDraftManager,
     pub battery_report_busy: bool,
@@ -638,6 +669,7 @@ pub struct SettingsState {
     pub status_msg: String,
     pub enter_topbar_edit_requested: bool,
     pub open_widget_gallery_requested: bool,
+    pub open_spaces_editor_requested: Option<Option<u64>>,
     pub uninstall_requested: bool,
     pub staged_install: Option<StagedUpdate>,
     pub closed: bool,
@@ -751,7 +783,7 @@ impl SettingsState {
         if !motion.enabled {
             self.tab_transition_spring.snap(1.0);
         } else {
-            self.tab_transition_spring.config = motion.snappy_spring;
+            self.tab_transition_spring.config = motion.tab_spring;
             self.tab_transition_spring.snap(0.0);
             self.tab_transition_spring.set_target(1.0);
         }
@@ -890,7 +922,7 @@ impl SettingsState {
         if motion.step_spring(&mut self.open_spring, dt) {
             active = true;
         }
-        self.tab_transition_spring.config = motion.snappy_spring;
+        self.tab_transition_spring.config = motion.tab_spring;
         if motion.step_spring(&mut self.tab_transition_spring, dt) {
             active = true;
         }
@@ -915,7 +947,7 @@ impl SettingsState {
                 .clamp(0.0, self.sidebar_max_scroll.max(0.0));
         }
         if self.sidebar_pill_initialized {
-            self.sidebar_pill_y.config = motion.layout_spring;
+            self.sidebar_pill_y.config = motion.pill_spring;
             if motion.step_spring(&mut self.sidebar_pill_y, dt) {
                 active = true;
             }

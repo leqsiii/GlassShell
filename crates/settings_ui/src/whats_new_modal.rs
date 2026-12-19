@@ -80,6 +80,7 @@ struct WnState {
     hovered: Option<WnHit>,
     pressed: Option<WnHit>,
     focused: Option<WnHit>,
+    kb_nav: bool,
     hits: Vec<(D2D_RECT_F, WnHit)>,
     tracking: bool,
     closed: bool,
@@ -288,7 +289,7 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
             }
             let is_hov = st.hovered == Some(WnHit::Feature(i));
             let is_press = st.pressed == Some(WnHit::Feature(i));
-            let is_foc = st.focused == Some(WnHit::Feature(i));
+            let is_foc = st.kb_nav && st.focused == Some(WnHit::Feature(i));
             if is_hov || is_press {
                 let col = if is_press {
                     t.control_pressed
@@ -524,12 +525,15 @@ unsafe extern "system" fn wn_wnd_proc(
                                 st.closed = true;
                             } else if vk == VK_TAB.0 {
                                 let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
+                                st.kb_nav = true;
                                 move_wn_focus(st, if shift { -1 } else { 1 });
                                 render_wn(st);
                             } else if vk == VK_DOWN.0 {
+                                st.kb_nav = true;
                                 move_wn_focus(st, 1);
                                 render_wn(st);
                             } else if vk == VK_UP.0 {
+                                st.kb_nav = true;
                                 move_wn_focus(st, -1);
                                 render_wn(st);
                             } else if vk == VK_RETURN.0 || vk == VK_SPACE.0 {
@@ -620,8 +624,9 @@ unsafe extern "system" fn wn_wnd_proc(
                                 .find(|(r, _)| pt_in(*r, x, y))
                                 .map(|(_, id)| *id);
                             st.pressed = hit;
+                            st.kb_nav = false;
+                            st.focused = None;
                             if hit.is_some() {
-                                st.focused = hit;
                                 capture = true;
                             }
                             render_wn(st);
@@ -636,11 +641,12 @@ unsafe extern "system" fn wn_wnd_proc(
             WM_LBUTTONUP => {
                 let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
                 let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-                let _ = ReleaseCapture();
+                let mut was_pressed = false;
                 WN_STATE.with(|c| {
                     if let Ok(mut g) = c.try_borrow_mut() {
                         if let Some(st) = g.as_mut() {
                             let pressed = st.pressed.take();
+                            was_pressed = pressed.is_some();
                             let x = x_px as f32 * 96.0 / st.dpi;
                             let y = y_px as f32 * 96.0 / st.dpi;
                             let hit = st
@@ -660,6 +666,11 @@ unsafe extern "system" fn wn_wnd_proc(
                         }
                     }
                 });
+                // Release capture only after consuming `st.pressed` outside the borrow so
+                // synchronous `WM_CAPTURECHANGED` does not cancel mouse clicks.
+                if was_pressed {
+                    let _ = ReleaseCapture();
+                }
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -683,10 +694,17 @@ pub fn show_whats_new_modal(theme: &ThemeConfig, lang: UiLang) -> Option<Setting
         WN_REG.with(|r| {
             if let Ok(mut reg) = r.try_borrow_mut() {
                 if !*reg {
+                    let app_icon = windows::Win32::UI::WindowsAndMessaging::LoadIconW(
+                        hinst,
+                        glass_gfx::APP_ICON_RES_ID,
+                    )
+                    .unwrap_or_default();
                     let wc = WNDCLASSEXW {
                         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                         lpfnWndProc: Some(wn_wnd_proc),
                         hInstance: hinst.into(),
+                        hIcon: app_icon,
+                        hIconSm: app_icon,
                         hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
                         lpszClassName: w!("GlassShellWhatsNew"),
                         ..Default::default()
@@ -740,10 +758,11 @@ pub fn show_whats_new_modal(theme: &ThemeConfig, lang: UiLang) -> Option<Setting
         };
 
         let tokens = DesignTokens::from_theme(theme);
+        let blur_on = tokens.effects.blur_enabled;
         let rad_px = tokens.radii.window * scale;
         let mut win11_blur = None;
         let mut win10_backdrop = None;
-        if theme.blur_enabled {
+        if blur_on {
             if is_windows_11_or_newer() {
                 if let Ok(mut b) = RoundedBlurBackdrop::new(hwnd, tokens.effects.blur_sigma) {
                     b.update_pill(0.0, 0.0, w_px as f32, h_px as f32, rad_px);
@@ -760,7 +779,7 @@ pub fn show_whats_new_modal(theme: &ThemeConfig, lang: UiLang) -> Option<Setting
             surface: Some(surface),
             win11_blur,
             win10_backdrop,
-            blur_enabled: theme.blur_enabled,
+            blur_enabled: blur_on,
             dpi,
             width_dip,
             height_dip,
@@ -769,6 +788,7 @@ pub fn show_whats_new_modal(theme: &ThemeConfig, lang: UiLang) -> Option<Setting
             hovered: None,
             pressed: None,
             focused: None,
+            kb_nav: false,
             hits: Vec::new(),
             tracking: false,
             closed: false,
@@ -787,7 +807,7 @@ pub fn show_whats_new_modal(theme: &ThemeConfig, lang: UiLang) -> Option<Setting
                 h_px,
                 rad_px.round() as i32,
                 SWP_SHOWWINDOW,
-                theme.blur_enabled,
+                blur_on,
             );
         }
 

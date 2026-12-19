@@ -702,8 +702,41 @@ impl PopoverState {
                 } else {
                     ctx.FillRoundedRectangle(&rounded, &arrow_brush);
                 }
+                if t.effects.blur_enabled && !t.effects.high_contrast {
+                    let sheen_bot = body.top + ((body.bottom - body.top) * 0.32).clamp(10.0, 64.0);
+                    if let Ok(sb) = self.surface.get_or_create_vertical_gradient(
+                        D2D1_COLOR_F {
+                            r: 1.0,
+                            g: 1.0,
+                            b: 1.0,
+                            a: if t.dark { 0.065 } else { 0.16 },
+                        },
+                        D2D1_COLOR_F {
+                            r: 1.0,
+                            g: 1.0,
+                            b: 1.0,
+                            a: 0.0,
+                        },
+                        body.top,
+                        sheen_bot,
+                    ) {
+                        ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F {
+                                    left: body.left + 1.0,
+                                    top: body.top + 0.8,
+                                    right: (body.right - 1.0).max(body.left + 1.0),
+                                    bottom: sheen_bot,
+                                },
+                                radiusX: (pop_rad - 1.0).max(0.0),
+                                radiusY: (pop_rad - 1.0).max(0.0),
+                            },
+                            &sb,
+                        );
+                    }
+                }
                 let _ = outer_hairline;
-                draw_specular_rim(&self.surface, body, pop_rad, t, 0.72);
+                draw_specular_rim(&self.surface, body, pop_rad, t, 0.78);
 
                 // Pointer arrow (▼ for dock, ▲ for topbar) — cached path geometry translated to (ax, edge_y)
                 match self.anchor {
@@ -1010,11 +1043,12 @@ unsafe fn popover_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
         WM_LBUTTONUP => {
             let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
             let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            let _ = ReleaseCapture();
+            let mut had_pressed = false;
             POPOVER.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         let prev_pressed = st.pressed_idx.take();
+                        had_pressed = prev_pressed.is_some();
                         let x_dip = x_px as f32 * 96.0 / st.dpi;
                         let y_dip = y_px as f32 * 96.0 / st.dpi;
                         let inside_x = x_dip >= 2.0 && x_dip <= st.width_dip - 2.0;
@@ -1033,6 +1067,9 @@ unsafe fn popover_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                     }
                 }
             });
+            if had_pressed {
+                let _ = ReleaseCapture();
+            }
             LRESULT(0)
         }
         WM_KEYDOWN => {
@@ -1286,7 +1323,7 @@ pub fn show_glass_popover_themed_rtl(
         // Prefer Win11 single-HWND `RoundedBlurBackdrop` (exact geometric corner clip, zero
         // protruding square/8-DIP corners); fall back to `GlassBackdropWindow` on Win10.
         let (comp_blur, backdrop) = if tokens.effects.blur_enabled && is_windows_11_or_newer() {
-            match RoundedBlurBackdrop::new(temp_hwnd, 22.0) {
+            match RoundedBlurBackdrop::new(temp_hwnd, 26.0) {
                 Ok(cb) => (Some(cb), None),
                 Err(_) => (
                     None,

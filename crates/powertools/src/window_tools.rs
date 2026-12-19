@@ -332,7 +332,7 @@ pub fn paste_plain_text(dark_mode: bool, lang: UiLang) {
     }
 }
 
-/// 5. FancyZones / Quick Window Snap zones (respecting TopBar WorkArea).
+/// 5. Window Snap Zones (respecting TopBar WorkArea).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapZone {
     LeftHalf,
@@ -393,9 +393,7 @@ pub fn snap_active_window(zone: SnapZone, dark_mode: bool, lang: UiLang) {
     // actual cross-process probe + SetWindowPos + confirmation runs on a worker thread.
     let (fg_raw, target) = unsafe {
         let fg = GetForegroundWindow();
-        if fg.0.is_null()
-            || is_shell_system_class(fg)
-            || !is_hwnd_eligible_for_placement(fg, true)
+        if fg.0.is_null() || is_shell_system_class(fg) || !is_hwnd_eligible_for_placement(fg, true)
         {
             return;
         }

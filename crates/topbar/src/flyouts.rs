@@ -16,13 +16,12 @@ use glass_powertools::{get_ddc_brightness, set_ddc_brightness};
 use glass_win_shell::{
     activate_keyboard_layout, connect_wifi_network, connect_wifi_with_password,
     control_media_session_async, crossed_slider_detent, disconnect_wifi_network,
-    extract_icon_from_path,
-    focus_media_source_window, forget_wifi_network, generate_and_open_battery_report,
-    get_battery_details, get_battery_health_percent_blocking, get_cached_bt_devices,
-    get_cached_network_state, get_current_display_info, get_display_topology,
-    get_master_mic_volume, get_master_volume, get_primary_hdr_state, get_wifi_status,
-    is_energy_saver_effective, is_night_light_enabled, is_per_app_audio_routing_supported,
-    is_user_notification_listener_available,
+    extract_icon_from_path, focus_media_source_window, forget_wifi_network,
+    generate_and_open_battery_report, get_battery_details, get_battery_health_percent_blocking,
+    get_cached_bt_devices, get_cached_network_state, get_current_display_info,
+    get_display_topology, get_master_mic_volume, get_master_volume, get_primary_hdr_state,
+    get_wifi_status, is_energy_saver_effective, is_night_light_enabled,
+    is_per_app_audio_routing_supported, is_user_notification_listener_available,
     is_wifi_cache_initialized, list_app_audio_sessions, list_audio_input_devices,
     list_audio_output_devices, list_bluetooth_devices, list_hidden_tray_windows,
     list_installed_keyboard_layouts, list_power_plans, list_spatial_audio_options,
@@ -33,16 +32,16 @@ use glass_win_shell::{
     resolve_media_source_audio_binding, restore_all_hidden_tray_windows, restore_window_from_tray,
     scan_wifi_and_wait, seek_media_session, set_active_power_plan, set_app_audio_mute,
     set_app_audio_output_device, set_app_audio_volume, set_awake_enabled,
-    set_bluetooth_radio_enabled,
-    set_default_audio_input_device, set_default_audio_output_device, set_display_refresh_rate,
-    set_display_topology, set_master_mic_volume, set_master_volume, set_power_mode,
-    set_primary_hdr_enabled, set_spatial_audio_format, set_wifi_radio_enabled, toggle_energy_saver,
-    toggle_master_mic_mute, toggle_master_mute, toggle_night_light, trigger_haptic,
-    zeroize_string, AppAudioSession, AudioOutputDevice, BatteryDetails, BtConnectionState,
-    BtDeviceInfo, ComApartmentGuard, DisplayModeInfo, DisplayTopology, HapticCue, HiddenTrayApp, KeyboardLayoutEntry,
-    LocalDateTime, MediaControlCmd, MediaRepeatMode, MediaSessionItem, MediaTrackInfo,
-    MicrophoneUsageState, PowerMode, PowerPlanEntry, SpatialAudioOption, TrayAppIcon, TrayIconKey,
-    TrayMouseEvent, WifiConnectError, WifiNetwork, WifiStatus, WinXAction,
+    set_bluetooth_radio_enabled, set_default_audio_input_device, set_default_audio_output_device,
+    set_display_refresh_rate, set_display_topology, set_master_mic_volume, set_master_volume,
+    set_power_mode, set_primary_hdr_enabled, set_spatial_audio_format, set_wifi_radio_enabled,
+    toggle_energy_saver, toggle_master_mic_mute, toggle_master_mute, toggle_night_light,
+    trigger_haptic, zeroize_string, AppAudioSession, AudioOutputDevice, BatteryDetails,
+    BtConnectionState, BtDeviceInfo, ComApartmentGuard, DisplayModeInfo, DisplayTopology,
+    HapticCue, HiddenTrayApp, KeyboardLayoutEntry, LocalDateTime, MediaControlCmd, MediaRepeatMode,
+    MediaSessionItem, MediaTrackInfo, MicrophoneUsageState, PowerMode, PowerPlanEntry,
+    SpatialAudioOption, TrayAppIcon, TrayIconKey, TrayMouseEvent, WifiConnectError, WifiNetwork,
+    WifiStatus, WinXAction,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -996,7 +995,12 @@ fn app_route_pill_rect(
     }
 }
 
-fn truncate_pill_label(surface: &GfxSurface, text: &str, font: &IDWriteTextFormat, max_w: f32) -> String {
+fn truncate_pill_label(
+    surface: &GfxSurface,
+    text: &str,
+    font: &IDWriteTextFormat,
+    max_w: f32,
+) -> String {
     if max_w <= 6.0 {
         return String::new();
     }
@@ -2019,12 +2023,51 @@ impl FlyoutState {
     }
 
     fn render(&self) {
+        struct ScopeTransformReset<'a>(
+            &'a windows::Win32::Graphics::Direct2D::ID2D1DeviceContext,
+            bool,
+        );
+        impl Drop for ScopeTransformReset<'_> {
+            fn drop(&mut self) {
+                if self.1 {
+                    // SAFETY: `self.0` is the active D2D device context inside `begin_frame_guard`.
+                    unsafe {
+                        self.0
+                            .SetTransform(&windows::Foundation::Numerics::Matrix3x2::identity());
+                    }
+                }
+            }
+        }
         let ctx = &self.surface.d2d_ctx;
         let tokens = &self.tokens;
         let dark = tokens.dark;
         let a = self.open_spring.value.clamp(0.0, 1.0);
         let frame = self.surface.begin_frame_guard();
         unsafe {
+            let scale_anim = if tokens.motion.enabled && (1.0 - a).abs() > 0.002 {
+                0.965 + 0.035 * a
+            } else {
+                1.0
+            };
+            let reset_xf = if (scale_anim - 1.0).abs() > 0.0005 {
+                let ax = self.width * 0.5;
+                let s_xf = windows::Foundation::Numerics::Matrix3x2 {
+                    M11: scale_anim,
+                    M12: 0.0,
+                    M21: 0.0,
+                    M22: scale_anim,
+                    M31: 0.0,
+                    M32: 0.0,
+                };
+                let xf = windows::Foundation::Numerics::Matrix3x2::translation(-ax, 0.0)
+                    * s_xf
+                    * windows::Foundation::Numerics::Matrix3x2::translation(ax, 0.0);
+                ctx.SetTransform(&xf);
+                true
+            } else {
+                false
+            };
+            let _xf_reset = ScopeTransformReset(ctx, reset_xf);
             let (top_c, bot_c) = (
                 color_with_alpha(tokens.surface_elevated, a),
                 color_with_alpha(tokens.surface_glass, a),
@@ -2205,6 +2248,39 @@ impl FlyoutState {
                 radiusY: tokens.radius_popover,
             };
             ctx.FillRoundedRectangle(&outer, &bg_b);
+            if tokens.effects.blur_enabled && !tokens.effects.high_contrast {
+                let sheen_bot = (self.height * 0.30).clamp(16.0, 96.0);
+                if let Ok(sb) = self.surface.get_or_create_vertical_gradient(
+                    D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: (if dark { 0.065 } else { 0.16 }) * a,
+                    },
+                    D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 0.0,
+                    },
+                    0.5,
+                    sheen_bot,
+                ) {
+                    ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: 1.0,
+                                top: 0.8,
+                                right: (self.width - 1.0).max(1.0),
+                                bottom: sheen_bot,
+                            },
+                            radiusX: (tokens.radius_popover - 1.0).max(0.0),
+                            radiusY: (tokens.radius_popover - 1.0).max(0.0),
+                        },
+                        &sb,
+                    );
+                }
+            }
             let _ = (&border_b, &rim_b, &inv_b);
             draw_specular_rim(
                 &self.surface,
@@ -2216,7 +2292,7 @@ impl FlyoutState {
                 },
                 tokens.radius_popover,
                 tokens,
-                0.76 * a,
+                0.80 * a,
             );
 
             let draw_text =
@@ -2651,11 +2727,8 @@ impl FlyoutState {
                                             bottom: draw_pr.bottom,
                                         }
                                     };
-                                    let route_brush = if is_custom_route {
-                                        &accent_b
-                                    } else {
-                                        &sub_b
-                                    };
+                                    let route_brush =
+                                        if is_custom_route { &accent_b } else { &sub_b };
                                     draw_text(&pill_lbl, &font_badge, text_r, route_brush);
                                     ctx.DrawLine(
                                         D2D_POINT_2F {
@@ -2699,17 +2772,19 @@ impl FlyoutState {
                                             );
                                             name_right = self.width - 66.0;
                                         }
-                                        draw_text(
-                                            &app_label,
-                                            &font_sm,
-                                            D2D_RECT_F {
-                                                left: pill_r.right + 6.0,
-                                                top: ry + 2.0,
-                                                right: name_right,
-                                                bottom: ry + 20.0,
-                                            },
-                                            if sess.muted { &sub_b } else { &text_b },
-                                        );
+                                        if name_right > pill_r.right + 12.0 {
+                                            draw_text(
+                                                &app_label,
+                                                &font_sm,
+                                                D2D_RECT_F {
+                                                    left: pill_r.right + 6.0,
+                                                    top: ry + 2.0,
+                                                    right: name_right,
+                                                    bottom: ry + 20.0,
+                                                },
+                                                if sess.muted { &sub_b } else { &text_b },
+                                            );
+                                        }
                                     } else {
                                         let mut name_left = 52.0_f32;
                                         if sess.is_active && !sess.muted {

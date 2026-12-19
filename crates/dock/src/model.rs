@@ -243,13 +243,127 @@ fn pinned_exact_exe_key(pinned: &PinnedApp) -> Option<String> {
     None
 }
 
-/// Pass 2 heuristic matcher for `.lnk`, `.appref-ms`, `shell:AppsFolder\` AUMIDs, and
-/// non-shell `.exe` icon paths — only invoked after Pass 1 claims all exact matches.
+/// Returns `false` for shared OS/user roots where sibling executables belong to unrelated apps
+/// (e.g. `C:\Windows\System32`, `C:\Program Files`), and `true` for app-specific install subtrees
+/// (e.g. `C:\Program Files (x86)\Steam`).
+fn is_dedicated_app_dir(dir_lower: &str) -> bool {
+    let norm = dir_lower
+        .trim()
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_string();
+    if norm.len() <= 3 {
+        return false;
+    }
+    if matches!(
+        norm.as_str(),
+        r"c:\windows"
+            | r"c:\windows\system32"
+            | r"c:\windows\syswow64"
+            | r"c:\program files"
+            | r"c:\program files (x86)"
+    ) {
+        return false;
+    }
+    if norm.ends_with(r"\windows")
+        || norm.ends_with(r"\windows\system32")
+        || norm.ends_with(r"\windows\syswow64")
+        || norm.ends_with(r"\program files")
+        || norm.ends_with(r"\program files (x86)")
+        || norm.ends_with(r"\desktop")
+        || norm.ends_with(r"\downloads")
+        || norm.ends_with(r"\temp")
+        || norm.ends_with(r"\appdata\local\programs")
+        || norm.ends_with(r"\appdata\roaming")
+        || norm.ends_with(r"\scoop\shims")
+        || norm.ends_with(r"\apps")
+        || norm.ends_with(r"\tools")
+        || norm.ends_with(r"\portable")
+        || norm.ends_with(r"\games")
+        || norm.ends_with(r"\software")
+        || norm.ends_with(r"\utilities")
+        || norm.ends_with(r"\utils")
+    {
+        return false;
+    }
+    true
+}
+
+fn dir_of_path_lower(path_lower: &str) -> Option<&str> {
+    let norm = path_lower.trim();
+    let pos = norm.rfind(['\\', '/'])?;
+    if pos <= 2 {
+        return None;
+    }
+    Some(&norm[..pos])
+}
+
+/// Pass 2 universal matcher for `.lnk`, `.appref-ms`, `shell:AppsFolder\` AUMIDs,
+/// multi-process parent launchers (`steam.exe` <-> `steamwebhelper.exe`), dedicated
+/// install-subtree containment, and non-shell `.exe` icon paths.
 fn pinned_matches_group_heuristic(
     pinned: &PinnedApp,
     group_key: &str,
     sample: &WindowInfo,
 ) -> bool {
+    let low_path = pinned.path.trim().to_ascii_lowercase();
+
+    // 2a. Exact packaged AUMID match (`shell:AppsFolder\<AUMID>` == `sample.aumid`)
+    if let Some(pin_aumid) = low_path.strip_prefix("shell:appsfolder\\") {
+        if !sample.aumid.is_empty() && pin_aumid == sample.aumid.to_ascii_lowercase() {
+            return true;
+        }
+    }
+
+    // 2b. Resolve shortcut target once when inspecting a `.lnk` pin
+    let lnk_target_lower = if low_path.ends_with(".lnk") {
+        glass_win_shell::resolve_dropped_path(&pinned.path)
+            .map(|r| r.path.trim().to_ascii_lowercase())
+            .filter(|t| t.ends_with(".exe"))
+    } else {
+        None
+    };
+
+    let candidate_exe_path = if low_path.ends_with(".exe") {
+        Some(low_path.as_str())
+    } else {
+        lnk_target_lower.as_deref()
+    };
+
+    if let Some(cand_path) = candidate_exe_path {
+        let cand_exe = normalize_exe_key(cand_path);
+        // 2c. Exact target exe match (catches `.lnk` -> `.exe` pins)
+        if !is_generic_launcher_host(&cand_exe) && cand_exe == group_key {
+            return true;
+        }
+        // 2d. Enclosing parent process match (e.g. `steam.exe` owns `steamwebhelper.exe`)
+        if !sample.parent_exe_path.is_empty() && !is_generic_launcher_host(&cand_exe) {
+            let parent_exe = normalize_exe_key(&sample.parent_exe_path);
+            if parent_exe == cand_exe {
+                return true;
+            }
+        }
+        // 2e. Dedicated app install-subtree containment (must sit in a nested subdirectory,
+        // e.g. `...\Steam\bin\cef\...\steamwebhelper.exe`, never sibling exes like `Code`/`Codex`)
+        if !sample.exe_path.is_empty() {
+            if let Some(pin_dir) = dir_of_path_lower(cand_path) {
+                if is_dedicated_app_dir(pin_dir) {
+                    let prefix = format!("{}\\", pin_dir.replace('/', "\\").trim_end_matches('\\'));
+                    let win_norm = sample
+                        .exe_path
+                        .trim()
+                        .replace('/', "\\")
+                        .to_ascii_lowercase();
+                    if let Some(rel) = win_norm.strip_prefix(&prefix) {
+                        if rel.contains('\\') {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if let Some(ref ic) = pinned.icon_path {
         let ic_low = ic.trim().to_ascii_lowercase();
         if ic_low.ends_with(".exe") {
@@ -260,7 +374,6 @@ fn pinned_matches_group_heuristic(
         }
     }
 
-    let low_path = pinned.path.trim().to_ascii_lowercase();
     let is_shortcut_or_aumid = low_path.ends_with(".lnk")
         || low_path.ends_with(".appref-ms")
         || low_path.starts_with("shell:appsfolder\\");
@@ -1222,6 +1335,8 @@ mod tests {
                 exe_name: format!("app_{i}"),
                 is_minimized: i < 8,
                 is_active: i == 10,
+                aumid: String::new(),
+                parent_exe_path: String::new(),
             });
         }
         model.sync_windows(&live);
@@ -1303,6 +1418,8 @@ mod tests {
             exe_name: "alpha".into(),
             is_minimized: false,
             is_active: true,
+            aumid: String::new(),
+            parent_exe_path: String::new(),
         };
         let w_b = WindowInfo {
             hwnd: 2,
@@ -1311,6 +1428,8 @@ mod tests {
             exe_name: "beta".into(),
             is_minimized: false,
             is_active: false,
+            aumid: String::new(),
+            parent_exe_path: String::new(),
         };
         assert!(model.sync_windows(&[w_a.clone(), w_b.clone()]));
         let order_before: Vec<String> = model
@@ -1350,6 +1469,8 @@ mod tests {
                     exe_name: "browser".into(),
                     is_minimized: true,
                     is_active: false,
+                    aumid: String::new(),
+                    parent_exe_path: String::new(),
                 },
                 WindowInfo {
                     hwnd: 202,
@@ -1358,6 +1479,8 @@ mod tests {
                     exe_name: "browser".into(),
                     is_minimized: false,
                     is_active: false,
+                    aumid: String::new(),
+                    parent_exe_path: String::new(),
                 },
             ],
             size_spring: Spring::new(54.0, SpringConfig::MACOS_MAGNIFY),
@@ -1409,6 +1532,8 @@ mod tests {
             exe_name: "steam".into(),
             is_minimized: false,
             is_active: true,
+            aumid: String::new(),
+            parent_exe_path: String::new(),
         }]);
 
         let steam_item_idx = model
@@ -1541,6 +1666,8 @@ mod tests {
                 exe_name: "Telegram".into(),
                 is_minimized: false,
                 is_active: false,
+                aumid: String::new(),
+                parent_exe_path: String::new(),
             },
             WindowInfo {
                 hwnd: 2,
@@ -1549,6 +1676,8 @@ mod tests {
                 exe_name: "Antigravity".into(),
                 is_minimized: false,
                 is_active: true,
+                aumid: String::new(),
+                parent_exe_path: String::new(),
             },
             WindowInfo {
                 hwnd: 3,
@@ -1557,6 +1686,8 @@ mod tests {
                 exe_name: "Discord".into(),
                 is_minimized: false,
                 is_active: false,
+                aumid: String::new(),
+                parent_exe_path: String::new(),
             },
             // Must NOT merge with pinned Code.exe!
             WindowInfo {
@@ -1566,6 +1697,8 @@ mod tests {
                 exe_name: "Codex".into(),
                 is_minimized: false,
                 is_active: false,
+                aumid: String::new(),
+                parent_exe_path: String::new(),
             },
         ];
         model.sync_windows(&live);
@@ -1613,6 +1746,8 @@ mod tests {
             exe_name: "Notepad".into(),
             is_minimized: false,
             is_active: true,
+            aumid: String::new(),
+            parent_exe_path: String::new(),
         }]);
         assert_eq!(model.items.len(), 1);
         assert!(matches!(
@@ -1681,10 +1816,114 @@ mod tests {
             exe_name: "Code".into(),
             is_minimized: false,
             is_active: true,
+            aumid: String::new(),
+            parent_exe_path: String::new(),
         }]);
         let barcode = model.items.iter().find(|i| i.label == "Barcode").unwrap();
         let code = model.items.iter().find(|i| i.label == "Code").unwrap();
         assert!(barcode.windows.is_empty());
         assert_eq!(code.windows.len(), 1);
+    }
+
+    #[test]
+    fn pinned_steam_matches_steamwebhelper_without_duplicate_icon() {
+        let mut cfg = AppConfig::default();
+        cfg.dock.pinned_apps = vec![PinnedApp {
+            name: "Steam".into(),
+            path: r"C:\Program Files (x86)\Steam\steam.exe".into(),
+            args: String::new(),
+            icon_path: None,
+        }];
+        let mut model = DockModel::new(cfg);
+        model.sync_windows(&[WindowInfo {
+            hwnd: 201,
+            title: "Steam".into(),
+            exe_path: r"C:\Program Files (x86)\Steam\bin\cef\cef.win7x64\steamwebhelper.exe".into(),
+            exe_name: "steamwebhelper".into(),
+            is_minimized: false,
+            is_active: true,
+            aumid: String::new(),
+            parent_exe_path: r"C:\Program Files (x86)\Steam\steam.exe".into(),
+        }]);
+        let steam = model.items.iter().find(|i| i.label == "Steam").unwrap();
+        assert_eq!(steam.windows.len(), 1);
+        assert!(model
+            .items
+            .iter()
+            .all(|i| !matches!(i.kind, DockItemKind::RunningApp { .. })));
+
+        // Install-subtree containment also works even if parent_exe_path is empty.
+        model.sync_windows(&[WindowInfo {
+            hwnd: 202,
+            title: "Steam".into(),
+            exe_path: r"C:\Program Files (x86)\Steam\bin\cef\cef.win7x64\steamwebhelper.exe".into(),
+            exe_name: "steamwebhelper".into(),
+            is_minimized: false,
+            is_active: true,
+            aumid: String::new(),
+            parent_exe_path: String::new(),
+        }]);
+        let steam2 = model.items.iter().find(|i| i.label == "Steam").unwrap();
+        assert_eq!(steam2.windows.len(), 1);
+    }
+
+    #[test]
+    fn shared_system_dirs_never_false_merge_unrelated_apps() {
+        let mut cfg = AppConfig::default();
+        cfg.dock.pinned_apps = vec![PinnedApp {
+            name: "Notepad".into(),
+            path: r"C:\Windows\System32\notepad.exe".into(),
+            args: String::new(),
+            icon_path: None,
+        }];
+        let mut model = DockModel::new(cfg);
+        model.sync_windows(&[WindowInfo {
+            hwnd: 301,
+            title: "Calculator".into(),
+            exe_path: r"C:\Windows\System32\calc.exe".into(),
+            exe_name: "calc".into(),
+            is_minimized: false,
+            is_active: true,
+            aumid: String::new(),
+            parent_exe_path: String::new(),
+        }]);
+        let notepad = model.items.iter().find(|i| i.label == "Notepad").unwrap();
+        assert!(notepad.windows.is_empty());
+        assert_eq!(
+            model
+                .items
+                .iter()
+                .filter(|i| matches!(i.kind, DockItemKind::RunningApp { .. }))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn pinned_uwp_aumid_matches_running_uwp_window_aumid() {
+        let mut cfg = AppConfig::default();
+        cfg.dock.pinned_apps = vec![PinnedApp {
+            name: "My App".into(),
+            path: r"shell:AppsFolder\Vendor.CustomApp_1234567890abc!App".into(),
+            args: String::new(),
+            icon_path: None,
+        }];
+        let mut model = DockModel::new(cfg);
+        model.sync_windows(&[WindowInfo {
+            hwnd: 401,
+            title: "Window".into(),
+            exe_path: r"C:\Program Files\WindowsApps\Vendor.CustomApp\host.exe".into(),
+            exe_name: "host".into(),
+            is_minimized: false,
+            is_active: true,
+            aumid: "Vendor.CustomApp_1234567890abc!App".into(),
+            parent_exe_path: String::new(),
+        }]);
+        let app = model.items.iter().find(|i| i.label == "My App").unwrap();
+        assert_eq!(app.windows.len(), 1);
+        assert!(model
+            .items
+            .iter()
+            .all(|i| !matches!(i.kind, DockItemKind::RunningApp { .. })));
     }
 }

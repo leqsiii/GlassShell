@@ -116,6 +116,7 @@ pub enum TopBarModuleId {
     Logo,
     ActiveApp,
     MediaPlayer,
+    AudioEqualizer,
     SystemTray,
     Microphone,
     KeepAwake,
@@ -136,6 +137,7 @@ impl TopBarModuleId {
         Self::Logo,
         Self::ActiveApp,
         Self::MediaPlayer,
+        Self::AudioEqualizer,
         Self::SystemTray,
         Self::Microphone,
         Self::KeepAwake,
@@ -156,6 +158,7 @@ impl TopBarModuleId {
             Self::Logo => "logo",
             Self::ActiveApp => "active_app",
             Self::MediaPlayer => "media_player",
+            Self::AudioEqualizer => "audio_equalizer",
             Self::SystemTray => "system_tray",
             Self::Microphone => "microphone",
             Self::KeepAwake => "keep_awake",
@@ -178,6 +181,7 @@ impl TopBarModuleId {
             "logo" => Some(Self::Logo),
             "active_app" => Some(Self::ActiveApp),
             "media_player" => Some(Self::MediaPlayer),
+            "audio_equalizer" => Some(Self::AudioEqualizer),
             "system_tray" => Some(Self::SystemTray),
             "microphone" => Some(Self::Microphone),
             "keep_awake" => Some(Self::KeepAwake),
@@ -214,7 +218,9 @@ impl TopBarModuleId {
             | Self::Microphone
             | Self::KeepAwake
             | Self::Bluetooth => ModuleVisibility::Contextual,
-            Self::Display | Self::Search | Self::Weather => ModuleVisibility::Hidden,
+            Self::Display | Self::Search | Self::Weather | Self::AudioEqualizer => {
+                ModuleVisibility::Hidden
+            }
         }
     }
 
@@ -223,6 +229,7 @@ impl TopBarModuleId {
             Self::Logo => "mod.logo",
             Self::ActiveApp => "mod.active_app",
             Self::MediaPlayer => "mod.media_player",
+            Self::AudioEqualizer => "mod.audio_equalizer",
             Self::SystemTray => "mod.system_tray",
             Self::Microphone => "mod.microphone",
             Self::KeepAwake => "mod.keep_awake",

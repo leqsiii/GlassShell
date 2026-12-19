@@ -813,7 +813,7 @@ impl DockHostState {
                 ) else {
                     return;
                 };
-                let Ok(mut new_cb) = RoundedBlurBackdrop::new(new_hwnd, 22.0) else {
+                let Ok(mut new_cb) = RoundedBlurBackdrop::new(new_hwnd, 26.0) else {
                     let _ = DestroyWindow(new_hwnd);
                     return;
                 };
@@ -1379,7 +1379,10 @@ impl DockHostState {
             self.model.preview_visible = false;
 
             let hide_dist = self.hide_slide_distance_dip();
-            if self.dock_slid_hidden {
+            if !self.dock_window_visible && !self.dock_slid_hidden {
+                self.dock_slid_hidden = true;
+                self.arm_edge_trigger(true);
+            } else if self.dock_slid_hidden {
                 // Re-arm bottom edge trigger (e.g. after returning from fullscreen game/video)
                 self.arm_edge_trigger(true);
             } else if (self.model.visible_slide.target - hide_dist).abs() > 0.1 {
@@ -1690,6 +1693,8 @@ impl DockHostState {
             || self.model.config.dock.show_search_button != cfg.dock.show_search_button;
         let dark = cfg.theme.dark_mode;
         let enabled = cfg.dock.enabled;
+        let reenable_tx =
+            plan_dock_enabled_transition(old_enabled, enabled, self.model.is_fullscreen_hidden);
         let monitor_changed =
             old_mon_mode != cfg.dock.monitor_mode || old_mon_idx != cfg.dock.monitor_index;
         if system_buttons_changed {
@@ -1703,7 +1708,9 @@ impl DockHostState {
         if !cfg.dock.enabled {
             // Never strand Windows taskbar hidden when the user disables GlassShell Dock.
             self.taskbar_guard.set_hidden(false);
-        } else if old_hide != cfg.dock.hide_windows_taskbar || !old_enabled {
+        } else if old_hide != cfg.dock.hide_windows_taskbar
+            || reenable_tx.map(|t| t.sync_taskbar_hidden).unwrap_or(false)
+        {
             self.taskbar_guard.set_hidden(cfg.dock.hide_windows_taskbar);
         }
         self.model.visible_slide.config = glass_core::SpringConfig::scaled_slide(
@@ -1759,7 +1766,39 @@ impl DockHostState {
                     let _ = ShowWindow(self.dock_hwnd, SW_HIDE);
                     let _ = ShowWindow(self.backdrop_hwnd, SW_HIDE);
                     glass_gfx::trim_gpu_memory();
+                } else if let Some(tx) = reenable_tx {
+                    if tx.clear_slid_hidden {
+                        self.dock_slid_hidden = false;
+                    }
+                    if tx.force_edge_reveal {
+                        self.edge_revealed = true;
+                    }
+                    self.backdrop_shown = false;
+                    self.last_pill_rect_px = (0, 0, 0, 0);
+                    self.last_pill_radius_px = 0;
+                    if tx.show_immediately {
+                        self.dock_window_visible = true;
+                        let anim_on = self.model.config.animations.enabled
+                            && !self.model.config.animations.reduced_motion;
+                        if anim_on {
+                            let hide_dist = self.hide_slide_distance_dip();
+                            self.model.visible_slide.snap(hide_dist);
+                        } else {
+                            self.model.visible_slide.snap(0.0);
+                        }
+                        self.model.visible_slide.set_target(0.0);
+                        let _ = SetWindowPos(
+                            self.dock_hwnd,
+                            HWND_TOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        );
+                    }
                 } else if !self.model.is_fullscreen_hidden && !self.dock_slid_hidden {
+                    self.dock_window_visible = true;
                     let _ = ShowWindow(self.dock_hwnd, SW_SHOWNOACTIVATE);
                     if blur && self.composition_blur.is_none() {
                         let _ = ShowWindow(self.backdrop_hwnd, SW_SHOWNOACTIVATE);
@@ -1780,6 +1819,13 @@ impl DockHostState {
         } else {
             self.sync_bottom_appbar();
             self.refresh_windows_inner(true);
+        }
+        if let Some(tx) = reenable_tx {
+            if tx.show_immediately {
+                self.sync_overlay_bounds(false);
+                self.mark_animating();
+                self.render_step();
+            }
         }
     }
 
@@ -2683,9 +2729,11 @@ impl DockHostState {
             }
             CMD_OPEN_SETTINGS => (self.action_callback)(DockAction::OpenSettings),
             CMD_DISABLE_DOCK => {
-                self.model.config.dock.enabled = !self.model.config.dock.enabled;
-                let _ = self.model.config.save();
-                let cfg = self.model.config.clone();
+                // Clone before toggling so `apply_config` sees `old_enabled != new_enabled`
+                // and properly hides/restores the Dock HWND, backdrop, and Windows taskbar.
+                let mut cfg = self.model.config.clone();
+                cfg.dock.enabled = !cfg.dock.enabled;
+                let _ = cfg.save();
                 (self.action_callback)(DockAction::ConfigChanged(cfg));
             }
             CMD_OPEN_DOCK_SETTINGS => (self.action_callback)(DockAction::OpenDockSettings),
@@ -3550,13 +3598,18 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
 
 fn add_tray_icon(hwnd: HWND) {
     unsafe {
+        let hicon = GetModuleHandleW(None)
+            .ok()
+            .and_then(|hinst| LoadIconW(hinst, glass_gfx::APP_ICON_RES_ID).ok())
+            .or_else(|| LoadIconW(None, IDI_APPLICATION).ok())
+            .unwrap_or_default();
         let mut nid = NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,
             uID: 1,
             uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
             uCallbackMessage: WM_TRAY_ICON,
-            hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
+            hIcon: hicon,
             ..Default::default()
         };
         let tip: Vec<u16> = "GlassShell (Right-click for settings & exit)"
@@ -3698,7 +3751,7 @@ impl DockController {
             )?);
 
             let (backdrop_guard, composition_blur) =
-                match RoundedBlurBackdrop::new(initial_backdrop_guard.hwnd(), 22.0) {
+                match RoundedBlurBackdrop::new(initial_backdrop_guard.hwnd(), 26.0) {
                     Ok(cb) => (initial_backdrop_guard, Some(cb)),
                     Err(_) => {
                         drop(initial_backdrop_guard);
@@ -3982,6 +4035,31 @@ impl Drop for DockController {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DockEnabledTransition {
+    pub sync_taskbar_hidden: bool,
+    pub clear_slid_hidden: bool,
+    pub force_edge_reveal: bool,
+    pub show_immediately: bool,
+}
+
+fn plan_dock_enabled_transition(
+    old_enabled: bool,
+    new_enabled: bool,
+    is_fullscreen_hidden: bool,
+) -> Option<DockEnabledTransition> {
+    if !old_enabled && new_enabled {
+        Some(DockEnabledTransition {
+            sync_taskbar_hidden: true,
+            clear_slid_hidden: true,
+            force_edge_reveal: true,
+            show_immediately: !is_fullscreen_hidden,
+        })
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4086,5 +4164,26 @@ mod tests {
             glass_core::UiLang::En.t("common.open_verb"),
             "common.open_verb"
         );
+    }
+
+    #[test]
+    fn dock_reenable_transition_forces_sync_and_immediate_reveal() {
+        assert_eq!(plan_dock_enabled_transition(false, false, false), None);
+        assert_eq!(plan_dock_enabled_transition(true, true, false), None);
+        assert_eq!(plan_dock_enabled_transition(true, false, false), None);
+
+        let tx = plan_dock_enabled_transition(false, true, false)
+            .expect("re-enabling dock must plan reveal transition");
+        assert!(tx.sync_taskbar_hidden);
+        assert!(tx.clear_slid_hidden);
+        assert!(tx.force_edge_reveal);
+        assert!(tx.show_immediately);
+
+        let tx_fs = plan_dock_enabled_transition(false, true, true)
+            .expect("re-enabling dock in fullscreen must still reset hidden flags");
+        assert!(tx_fs.sync_taskbar_hidden);
+        assert!(tx_fs.clear_slid_hidden);
+        assert!(tx_fs.force_edge_reveal);
+        assert!(!tx_fs.show_immediately);
     }
 }

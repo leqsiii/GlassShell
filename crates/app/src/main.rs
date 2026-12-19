@@ -2,7 +2,7 @@
 
 use glass_core::backup::{create_backup_zip, restore_backup, BackupCategory};
 use glass_core::diagnostics::export_diagnostics_zip;
-use glass_core::footprint::{collect_system_footprint_with_registry, save_manifest};
+use glass_core::footprint::{collect_system_footprint_full, save_manifest};
 use glass_core::logging::{log_msg, set_log_level};
 use glass_core::meta::{build_bug_report_url, APP_NAME, APP_VERSION, GITHUB_FEATURE_REQUEST_URL};
 use glass_core::paths::{self, PathInitOptions};
@@ -16,14 +16,16 @@ use glass_launchpad::{show_launchpad_themed, LaunchpadOutcome};
 use glass_powertools::{
     apply_glass_island_config, apply_layout_indicator_config, destroy_glass_island,
     destroy_layout_indicator, destroy_notification_banners, destroy_quick_look,
-    dispatch_hotkey_with_config, glass_island_set_fullscreen_hidden,
+    destroy_spaces_snap, dispatch_hotkey_with_config, glass_island_set_fullscreen_hidden,
     glass_island_show_notification, glass_island_show_toast, handle_quick_look_ready,
     handle_quick_look_space_trigger, schedule_layout_check, set_glass_island_notification_callback,
     set_glass_island_top_clearance, set_layout_indicator_fullscreen_hidden,
     set_notification_banner_callbacks, set_notification_banner_fullscreen_hidden,
-    show_hud_toast_themed, show_notification_banner, show_update_toast_themed,
-    update_notification_banner_style, LayoutIndicatorConfig, PowerToolsManager,
-    WM_APP_POWERTOOL_HOTKEY, WM_APP_QUICK_LOOK_READY, WM_APP_QUICK_LOOK_SPACE,
+    show_hud_toast_themed, show_notification_banner, show_spaces_grid_editor,
+    show_update_toast_themed, spaces_snap_on_drag_end, spaces_snap_on_drag_start,
+    sync_spaces_snap_config, update_notification_banner_style, LayoutIndicatorConfig,
+    PowerToolsManager, SpacesEditorOutcome, WM_APP_POWERTOOL_HOTKEY, WM_APP_QUICK_LOOK_READY,
+    WM_APP_QUICK_LOOK_SPACE,
 };
 use glass_settings_ui::{
     set_discovered_update, show_about_window_themed, show_settings_window_with_apply,
@@ -43,13 +45,12 @@ use glass_win_shell::{
     is_autostart_enabled, is_energy_saver_effective, is_foreground_fullscreen,
     is_high_contrast_enabled, is_os_reduced_motion_enabled, is_real_explorer_taskbar_hwnd,
     is_taskbar_hidden, is_windows_dark_theme_enabled, is_windows_transparency_enabled,
-    launch_staged_updater, open_url_in_browser,
-    open_windows_notification_center, parse_acdc_power_source_broadcast,
-    parse_display_state_broadcast, parse_energy_saver_broadcast, parse_wts_session_change,
-    pick_export_zip_path, pick_import_backup_path, prewarm_installed_apps_async,
-    restore_all_hidden_tray_windows, restore_all_monitor_work_areas, reveal_file_in_explorer,
-    run_watchdog_loop, set_process_eco_qos, set_tray_maint_interval_ms, should_enable_eco_qos,
-    shutdown_audio_thread_locals, spawn_watchdog_for_current_process,
+    launch_staged_updater, open_url_in_browser, open_windows_notification_center,
+    parse_acdc_power_source_broadcast, parse_display_state_broadcast, parse_energy_saver_broadcast,
+    parse_wts_session_change, pick_export_zip_path, pick_import_backup_path,
+    prewarm_installed_apps_async, restore_all_hidden_tray_windows, restore_all_monitor_work_areas,
+    reveal_file_in_explorer, run_watchdog_loop, set_process_eco_qos, set_tray_maint_interval_ms,
+    should_enable_eco_qos, shutdown_audio_thread_locals, spawn_watchdog_for_current_process,
     wait_for_explorer_shell_ready, AutostartStatus, DisplayPowerState, NotificationBridgeService,
     OcclusionMode, PerMonitorOcclusionEngine, PowerSettingNotifyGuard, PowerSourceState,
     SessionLockEvent, SessionNotifyGuard, WindowsOcclusionProbe, MIN_SUPPORTED_WINDOWS_BUILD,
@@ -57,7 +58,7 @@ use glass_win_shell::{
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows::core::{w, PCWSTR};
@@ -79,17 +80,17 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW,
-    GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, KillTimer, MessageBoxW,
-    PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, SetTimer, TranslateMessage,
-    EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE,
-    EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED,
-    EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
-    EVENT_SYSTEM_MOVESIZEEND, HMENU, IDYES, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO,
-    MSG, OBJID_WINDOW, PM_REMOVE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE,
-    WM_ENDSESSION, WM_HOTKEY, WM_NULL, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_QUIT,
-    WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    FindWindowW, GetClassNameW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
+    KillTimer, MessageBoxW, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    RegisterWindowMessageW, SetTimer, TranslateMessage, EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CREATE,
+    EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_SHOW,
+    EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
+    EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART, HMENU, IDYES,
+    MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO, MSG, OBJID_WINDOW, PM_REMOVE,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE, WM_ENDSESSION, WM_HOTKEY, WM_NULL,
+    WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_QUIT, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_TIMER,
+    WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 const HOTKEY_SPOTLIGHT_ID: i32 = 9001;
@@ -97,7 +98,14 @@ const TIMER_STARTUP_MEM_TRIM_ID: usize = 9002;
 const TIMER_LIGHT_SWITCH_ID: usize = 9003;
 const TIMER_OCCLUSION_DEBOUNCE_ID: usize = 9004;
 static OCCLUSION_TIMER_ARMED: AtomicBool = AtomicBool::new(false);
+static NOTIF_BRIDGE_ACTIVE: AtomicBool = AtomicBool::new(false);
 const WM_APP_NOTIF_BRIDGE_UPDATE: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 245;
+const _: () = assert!(
+    WM_APP_NOTIF_BRIDGE_UPDATE != WM_APP_QUICK_LOOK_SPACE
+        && WM_APP_NOTIF_BRIDGE_UPDATE != WM_APP_QUICK_LOOK_READY
+        && WM_APP_QUICK_LOOK_SPACE != WM_APP_POWERTOOL_HOTKEY
+        && WM_APP_QUICK_LOOK_SPACE != WM_APP_QUICK_LOOK_READY
+);
 
 #[derive(Debug, Clone)]
 enum ShellCommand {
@@ -105,6 +113,9 @@ enum ShellCommand {
     CheckWindowBounds,
     RefreshTopBar,
     ExternalMinimizeStart(isize),
+    WindowDragStart(isize),
+    WindowDragEnd(isize),
+    InspectToastHwnd(isize),
     NotificationsUpdated,
     DismissBridgedNotification(u32),
     OpenLaunchpad,
@@ -160,7 +171,21 @@ static FOREGROUND_CHANGED_FLAG: AtomicBool = AtomicBool::new(false);
 static OBJ_LIFECYCLE_THROTTLE: EventThrottle = EventThrottle::new(100);
 static STARTUP_UPDATE_TOAST: Mutex<Option<glass_core::updater::ReleaseInfo>> = Mutex::new(None);
 static MAIN_WAKE_HWND: AtomicIsize = AtomicIsize::new(0);
+static WM_OPEN_SETTINGS_IPC: AtomicU32 = AtomicU32::new(0);
 static PENDING_BG_TOASTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn open_settings_ipc_msg() -> u32 {
+    let cached = WM_OPEN_SETTINGS_IPC.load(Ordering::Relaxed);
+    if cached != 0 {
+        return cached;
+    }
+    // SAFETY: Static null-terminated UTF-16 message name passed to `RegisterWindowMessageW`.
+    let msg = unsafe { RegisterWindowMessageW(w!("GlassShell.OpenSettings.v1")) };
+    if msg != 0 {
+        WM_OPEN_SETTINGS_IPC.store(msg, Ordering::Relaxed);
+    }
+    msg
+}
 
 fn wake_main_loop() {
     let raw = MAIN_WAKE_HWND.load(Ordering::SeqCst);
@@ -255,6 +280,24 @@ unsafe fn win_event_callback_inner(
             event,
             EVENT_OBJECT_SHOW | EVENT_OBJECT_HIDE | EVENT_OBJECT_CLOAKED | EVENT_OBJECT_UNCLOAKED
         ) {
+            if matches!(event, EVENT_OBJECT_SHOW | EVENT_OBJECT_UNCLOAKED)
+                && NOTIF_BRIDGE_ACTIVE.load(Ordering::Relaxed)
+            {
+                let mut cls_buf = [0u16; 64];
+                let n = GetClassNameW(hwnd, &mut cls_buf);
+                if n == 26
+                    && String::from_utf16_lossy(&cls_buf[..n as usize])
+                        == "Windows.UI.Core.CoreWindow"
+                {
+                    CMD_QUEUE.with(|q| {
+                        if let Ok(mut q) = q.try_borrow_mut() {
+                            if q.len() < 64 {
+                                q.push_back(ShellCommand::InspectToastHwnd(hwnd.0 as isize));
+                            }
+                        }
+                    });
+                }
+            }
             let now = now_millis();
             let prev = LAST_LOC_EVENT_MS.load(Ordering::Relaxed);
             if now.saturating_sub(prev) < 50 {
@@ -297,6 +340,17 @@ unsafe fn win_event_callback_inner(
         }
     }
 
+    if event == EVENT_SYSTEM_MOVESIZESTART {
+        if id_object == OBJID_WINDOW.0 && id_child == 0 && !hwnd.0.is_null() {
+            CMD_QUEUE.with(|q| {
+                if let Ok(mut q) = q.try_borrow_mut() {
+                    q.push_back(ShellCommand::WindowDragStart(hwnd.0 as isize));
+                }
+            });
+        }
+        return;
+    }
+
     if event == EVENT_SYSTEM_FOREGROUND {
         FOREGROUND_CHANGED_FLAG.store(true, Ordering::Release);
     }
@@ -305,6 +359,9 @@ unsafe fn win_event_callback_inner(
         if let Ok(mut q) = q.try_borrow_mut() {
             if event == EVENT_SYSTEM_MINIMIZESTART && !hwnd.0.is_null() {
                 q.push_back(ShellCommand::ExternalMinimizeStart(hwnd.0 as isize));
+            }
+            if event == EVENT_SYSTEM_MOVESIZEEND && !hwnd.0.is_null() {
+                q.push_back(ShellCommand::WindowDragEnd(hwnd.0 as isize));
             }
             if !q.iter().any(|c| matches!(c, ShellCommand::RefreshWindows)) {
                 q.push_back(ShellCommand::RefreshWindows);
@@ -353,9 +410,10 @@ fn handle_cli_args(args: &[String]) -> (bool, Option<String>) {
     if args.iter().any(|a| a == "--check-portable") {
         let p = paths::ensure_portable_dirs().unwrap_or_else(|_| paths::current_paths());
         let cfg = AppConfig::load_or_create();
-        let manifest = collect_system_footprint_with_registry(
+        let manifest = collect_system_footprint_full(
             is_autostart_enabled(),
             glass_win_shell::has_app_registry_key(),
+            glass_win_shell::is_desktop_context_menu_enabled(),
             None,
         );
         let _ = save_manifest(&manifest);
@@ -640,6 +698,7 @@ fn sync_notification_bridge(
         *notif_bridge = None;
         destroy_notification_banners();
     }
+    NOTIF_BRIDGE_ACTIVE.store(notif_bridge.is_some(), Ordering::Release);
     if !cfg.notifications.show_windows_banners || island_active {
         destroy_notification_banners();
     }
@@ -740,6 +799,7 @@ fn apply_shell_config_diff(
             &eff_theme,
             lang.is_rtl(),
         );
+        sync_spaces_snap_config(&glass_core::SpacesStore::load(), &eff_theme, lang);
     }
     set_glass_island_top_clearance(
         if current.topbar.enabled && !current.topbar.reserve_work_area {
@@ -756,7 +816,7 @@ fn apply_shell_config_diff(
     );
     apply_layout_indicator_config(LayoutIndicatorConfig {
         flash_enabled: current.notifications.layout_flash_enabled,
-        always_on_top: current.notifications.layout_always_on_top,
+        show_over_fullscreen: current.notifications.layout_always_on_top,
         hide_fullscreen: current.notifications.layout_hide_fullscreen,
         glass_island_enabled: island_active,
         banner_position: current.notifications.banner_position,
@@ -973,7 +1033,15 @@ unsafe extern "system" fn session_wnd_proc(
             wake_main_loop();
             LRESULT(0)
         }
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        _ => {
+            let ipc = open_settings_ipc_msg();
+            if ipc != 0 && msg == ipc {
+                push_cmd(ShellCommand::OpenSettings);
+                wake_main_loop();
+                return LRESULT(0);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
     }))
     .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
@@ -988,6 +1056,7 @@ fn shutdown_ui_caches_and_gfx() {
     glass_widgets::shutdown_widgets_caches();
     glass_powertools::destroy_hud_toast();
     destroy_quick_look();
+    destroy_spaces_snap();
     destroy_layout_indicator();
     destroy_glass_island();
     destroy_notification_banners();
@@ -1043,10 +1112,28 @@ fn main() {
         let _ = OleInitialize(None);
     }
 
+    let open_settings_on_launch = args.iter().any(|a| a == "--open-settings");
     let single_instance_guard = unsafe {
         match CreateMutexW(None, true, w!("Local\\GlassShellSingleInstanceMutex")) {
             Ok(h) => {
                 if GetLastError() == ERROR_ALREADY_EXISTS {
+                    if open_settings_on_launch {
+                        if let Ok(existing) =
+                            FindWindowW(w!("GlassShellSessionListener"), w!("GlassShell Session"))
+                        {
+                            if !existing.0.is_null() {
+                                let mut pid = 0u32;
+                                GetWindowThreadProcessId(existing, Some(&mut pid));
+                                if pid != 0 {
+                                    let _ = AllowSetForegroundWindow(pid);
+                                }
+                                let ipc = open_settings_ipc_msg();
+                                if ipc != 0 {
+                                    let _ = PostMessageW(existing, ipc, WPARAM(0), LPARAM(0));
+                                }
+                            }
+                        }
+                    }
                     let _ = CloseHandle(h);
                     shutdown_audio_thread_locals();
                     OleUninitialize();
@@ -1139,9 +1226,10 @@ fn main() {
         ),
         _ => {}
     }
-    let manifest = collect_system_footprint_with_registry(
+    let manifest = collect_system_footprint_full(
         autostart_status == AutostartStatus::Enabled,
         glass_win_shell::has_app_registry_key(),
+        glass_win_shell::is_desktop_context_menu_enabled(),
         None,
     );
     let _ = save_manifest(&manifest);
@@ -1274,6 +1362,7 @@ fn main() {
         } else {
             None
         };
+    NOTIF_BRIDGE_ACTIVE.store(notif_bridge.is_some(), Ordering::Release);
     set_notification_banner_callbacks(
         Box::new(|_| open_windows_notification_center()),
         Box::new(|id| {
@@ -1304,16 +1393,21 @@ fn main() {
         })));
         apply_layout_indicator_config(LayoutIndicatorConfig {
             flash_enabled: config.notifications.layout_flash_enabled,
-            always_on_top: config.notifications.layout_always_on_top,
+            show_over_fullscreen: config.notifications.layout_always_on_top,
             hide_fullscreen: config.notifications.layout_hide_fullscreen,
             glass_island_enabled: island_active,
             banner_position: config.notifications.banner_position,
-            theme: eff_theme,
+            theme: eff_theme.clone(),
             rtl: lang.is_rtl(),
         });
+        sync_spaces_snap_config(&glass_core::SpacesStore::load(), &eff_theme, lang);
     }
 
     enforce_taskbar_hidden();
+
+    if open_settings_on_launch {
+        push_cmd(ShellCommand::OpenSettings);
+    }
 
     // Per-Monitor Occlusion Engine with 500ms engage / 0ms instant resume debounce & VRAM trim gate.
     let mut occlusion_engine: PerMonitorOcclusionEngine<WindowsOcclusionProbe> =
@@ -1417,7 +1511,7 @@ fn main() {
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         );
         let hook_move = SetWinEventHook(
-            EVENT_SYSTEM_MOVESIZEEND,
+            EVENT_SYSTEM_MOVESIZESTART,
             EVENT_SYSTEM_MOVESIZEEND,
             None,
             Some(win_event_callback),
@@ -1469,6 +1563,17 @@ fn main() {
 
             while let Some(cmd) = CMD_QUEUE.with(|q| q.borrow_mut().pop_front()) {
                 match cmd {
+                    ShellCommand::WindowDragStart(h) => {
+                        if !session_locked
+                            && !display_off
+                            && !IN_SETTINGS_MODAL.load(Ordering::Acquire)
+                        {
+                            spaces_snap_on_drag_start(h);
+                        }
+                    }
+                    ShellCommand::WindowDragEnd(h) => {
+                        spaces_snap_on_drag_end(h);
+                    }
                     ShellCommand::RefreshWindows => {
                         if session_locked || display_off {
                             continue;
@@ -1478,7 +1583,8 @@ fn main() {
                             tb.refresh_foreground();
                         }
                         let fs = is_foreground_fullscreen();
-                        let occ = occlusion_engine.evaluate_now(OcclusionMode::FullscreenOnly, false);
+                        let occ =
+                            occlusion_engine.evaluate_now(OcclusionMode::FullscreenOnly, false);
                         if let Some(ref w) = widgets {
                             w.set_occlusion_state(
                                 &occ.paused_monitors,
@@ -1491,12 +1597,8 @@ fn main() {
                                 && !OCCLUSION_TIMER_ARMED.swap(true, Ordering::AcqRel)
                             {
                                 // SAFETY: One-shot 520ms confirmation timer killed on fire (0% idle CPU).
-                                let _ = SetTimer(
-                                    session_hwnd,
-                                    TIMER_OCCLUSION_DEBOUNCE_ID,
-                                    520,
-                                    None,
-                                );
+                                let _ =
+                                    SetTimer(session_hwnd, TIMER_OCCLUSION_DEBOUNCE_ID, 520, None);
                             }
                         } else if OCCLUSION_TIMER_ARMED.swap(false, Ordering::AcqRel)
                             && !session_hwnd.0.is_null()
@@ -1547,7 +1649,8 @@ fn main() {
                             tb.refresh_foreground();
                         }
                         let fs = is_foreground_fullscreen();
-                        let occ = occlusion_engine.evaluate_now(OcclusionMode::FullscreenOnly, false);
+                        let occ =
+                            occlusion_engine.evaluate_now(OcclusionMode::FullscreenOnly, false);
                         if let Some(ref w) = widgets {
                             w.set_occlusion_state(
                                 &occ.paused_monitors,
@@ -1560,12 +1663,8 @@ fn main() {
                                 && !OCCLUSION_TIMER_ARMED.swap(true, Ordering::AcqRel)
                             {
                                 // SAFETY: One-shot 520ms confirmation timer killed on fire (0% idle CPU).
-                                let _ = SetTimer(
-                                    session_hwnd,
-                                    TIMER_OCCLUSION_DEBOUNCE_ID,
-                                    520,
-                                    None,
-                                );
+                                let _ =
+                                    SetTimer(session_hwnd, TIMER_OCCLUSION_DEBOUNCE_ID, 520, None);
                             }
                         } else if OCCLUSION_TIMER_ARMED.swap(false, Ordering::AcqRel)
                             && !session_hwnd.0.is_null()
@@ -1724,6 +1823,18 @@ fn main() {
                                     })
                                 }
                                 SpotlightOutcome::None => {}
+                            }
+                        }
+                    }
+                    ShellCommand::InspectToastHwnd(h) => {
+                        if !session_locked && !display_off && config.notifications.enabled {
+                            if let Some(ref bridge) = notif_bridge {
+                                let island_active = config.topbar.enabled
+                                    && config.topbar.glass_island_enabled
+                                    && topbar.is_some();
+                                let suppress =
+                                    config.notifications.show_windows_banners || island_active;
+                                bridge.inspect_candidate_toast_hwnd(h, suppress);
                             }
                         }
                     }
@@ -1888,6 +1999,13 @@ fn main() {
                                     &mut notif_bridge,
                                     session_hwnd,
                                 );
+                                let lang = detect_os_lang(&config.general.language);
+                                let eff_theme = effective_theme_for(&config);
+                                sync_spaces_snap_config(
+                                    &glass_core::SpacesStore::load(),
+                                    &eff_theme,
+                                    lang,
+                                );
                             }
                             SettingsOutcome::EnterTopBarEditMode(updated) => {
                                 let remaining = config.diff(&updated);
@@ -1901,6 +2019,13 @@ fn main() {
                                     &widgets,
                                     &mut notif_bridge,
                                     session_hwnd,
+                                );
+                                let lang = detect_os_lang(&config.general.language);
+                                let eff_theme = effective_theme_for(&config);
+                                sync_spaces_snap_config(
+                                    &glass_core::SpacesStore::load(),
+                                    &eff_theme,
+                                    lang,
                                 );
                                 if let Some(ref tb) = topbar {
                                     tb.enter_edit_mode();
@@ -1919,9 +2044,72 @@ fn main() {
                                     &mut notif_bridge,
                                     session_hwnd,
                                 );
+                                let lang = detect_os_lang(&config.general.language);
+                                let eff_theme = effective_theme_for(&config);
+                                sync_spaces_snap_config(
+                                    &glass_core::SpacesStore::load(),
+                                    &eff_theme,
+                                    lang,
+                                );
                                 if let Some(ref w) = widgets {
                                     w.open_gallery();
                                 }
+                            }
+                            SettingsOutcome::OpenSpacesEditor {
+                                config: updated,
+                                template_id,
+                            } => {
+                                let remaining = config.diff(&updated);
+                                apply_shell_config_diff(
+                                    &mut config,
+                                    updated,
+                                    &remaining,
+                                    &mut powertools,
+                                    &dock,
+                                    &topbar,
+                                    &widgets,
+                                    &mut notif_bridge,
+                                    session_hwnd,
+                                );
+                                let lang = detect_os_lang(&config.general.language);
+                                let eff_theme = effective_theme_for(&config);
+                                let mut store = glass_core::SpacesStore::load();
+                                let editing = template_id.and_then(|id| {
+                                    store
+                                        .templates
+                                        .iter()
+                                        .find(|t| t.id == id)
+                                        .map(|t| (t.id, t.name.clone(), t.zones.clone()))
+                                });
+                                match show_spaces_grid_editor(&eff_theme, lang, editing) {
+                                    SpacesEditorOutcome::ReplaceTemplate { id, name, zones } => {
+                                        if store.replace_template(id, name, zones) {
+                                            let _ = store.set_active_snap_template(id);
+                                            let _ = store.save_atomic();
+                                            show_hud_toast_themed(
+                                                lang.t("spaces.template_saved"),
+                                                &eff_theme,
+                                            );
+                                        }
+                                    }
+                                    SpacesEditorOutcome::SaveAsNew { name, zones } => {
+                                        if store.try_add_template(name, zones).is_some() {
+                                            let _ = store.save_atomic();
+                                            show_hud_toast_themed(
+                                                lang.t("spaces.template_saved"),
+                                                &eff_theme,
+                                            );
+                                        } else {
+                                            show_hud_toast_themed(
+                                                lang.t("spaces.templates_limit"),
+                                                &eff_theme,
+                                            );
+                                        }
+                                    }
+                                    SpacesEditorOutcome::Cancelled => {}
+                                }
+                                sync_spaces_snap_config(&store, &eff_theme, lang);
+                                push_cmd(ShellCommand::OpenSettingsTab(SettingsTab::Spaces));
                             }
                             SettingsOutcome::CleanUninstall { .. } => {
                                 push_cmd(ShellCommand::CleanUninstall {
@@ -2115,7 +2303,7 @@ fn main() {
                             );
                             apply_layout_indicator_config(LayoutIndicatorConfig {
                                 flash_enabled: config.notifications.layout_flash_enabled,
-                                always_on_top: config.notifications.layout_always_on_top,
+                                show_over_fullscreen: config.notifications.layout_always_on_top,
                                 hide_fullscreen: config.notifications.layout_hide_fullscreen,
                                 glass_island_enabled: island_active,
                                 banner_position: config.notifications.banner_position,
@@ -2172,8 +2360,8 @@ fn main() {
             }
 
             let power_paused = session_locked || display_off;
-            let topbar_anim = !power_paused
-                && topbar.as_ref().map(|tb| tb.is_animating()).unwrap_or(false);
+            let topbar_anim =
+                !power_paused && topbar.as_ref().map(|tb| tb.is_animating()).unwrap_or(false);
             let dock_anim = !power_paused && dock.is_animating();
             let is_anim = dock_anim || topbar_anim;
             let want_eco = should_enable_eco_qos(

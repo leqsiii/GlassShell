@@ -3,13 +3,16 @@ pub mod apps_index;
 pub mod audio_mixer;
 pub mod audio_viz;
 pub mod bluetooth;
+pub mod clipboard;
 pub mod com_guard;
 pub mod global_menu;
+pub mod haptics;
 pub mod icons;
 pub mod media_session;
 pub mod microphone;
 mod net_guard;
 pub mod notification_bridge;
+pub mod ocr;
 pub mod providers;
 pub mod shortcut;
 pub mod spaces_win;
@@ -50,8 +53,21 @@ pub use bluetooth::{
     list_bluetooth_devices, request_bluetooth_device_connect, BtConnectionState, BtDeviceInfo,
     BtDeviceType,
 };
-pub use com_guard::{classify_coinit_hr, ComApartmentGuard};
+pub use clipboard::{
+    clear_clipboard_history, dpapi_protect, dpapi_unprotect, is_clipboard_history_enabled,
+    is_owned_clipboard_file, is_valid_clip_image_id, restore_clipboard_entry,
+    search_clipboard_history, set_clipboard_history_enabled, should_skip_clipboard_for_privacy,
+    validate_dib_dimensions, validate_image_dimensions, validate_png_dimensions, zeroize_bytes,
+    ClipboardEntry, ClipboardEntryKind, ClipboardHistoryStore, ZeroizingBytes,
+    CAN_INCLUDE_HISTORY_FORMAT, EXCLUDE_CLIPBOARD_FORMAT, MAX_CLIP_IMAGES, MAX_CLIP_IMAGE_BYTES,
+    MAX_CLIP_IMAGE_PIXELS, MAX_CLIP_TEXT_BYTES, MAX_CLIP_TEXT_CHARS, MAX_CLIP_UNPINNED_ENTRIES,
+};
+pub use com_guard::{classify_coinit_hr, ensure_process_mta_alive, ComApartmentGuard};
 pub use global_menu::{GlobalMenuItem, GlobalMenuService};
+pub use haptics::{
+    crossed_slider_detent, is_haptics_enabled, set_haptics_enabled, should_fire_haptic,
+    trigger_haptic, HapticCue, MIN_HAPTIC_INTERVAL,
+};
 pub use icons::{
     downscale_premul_bgra, extract_icon_for_app, extract_icon_from_hicon, extract_icon_from_hwnd,
     extract_icon_from_path, extract_recycle_bin_icon,
@@ -74,6 +90,12 @@ pub use notification_bridge::{
     register_sparse_package_identity, unregister_sparse_package_identity, CapturedNotification,
     NotificationBridgeService, NotificationBridgeStatus,
 };
+pub use ocr::{
+    decode_image_file_bgra_bounded, is_safe_local_preview_path, is_supported_image_extension,
+    is_windows_ocr_available, recognize_text_from_bgra, recognize_text_from_image_file,
+    validate_ocr_bgra_input, OcrError, OcrTextResult, MAX_OCR_IMAGE_PIXELS, MAX_OCR_LONG_EDGE,
+    SUPPORTED_IMAGE_EXTENSIONS,
+};
 pub use providers::{
     AudioProvider, BatteryProvider, BluetoothProvider, MediaProvider, MicrophoneProvider,
     NotificationProvider, PowerProvider, WifiProvider, Win32AudioProvider, Win32BatteryProvider,
@@ -81,7 +103,12 @@ pub use providers::{
     Win32PowerProvider, Win32WifiProvider,
 };
 pub use shortcut::{resolve_dropped_path, ResolvedDropItem};
-pub use spaces_win::{capture_current_space, restore_space_layout_async};
+pub use spaces_win::{
+    capture_current_space, classify_window_eligibility, is_hwnd_eligible_for_placement,
+    is_shell_system_window_class, place_visible_window_verified, place_window_verified,
+    read_window_filter_facts, restore_space_layout_async, PlaceWindowOutcome, WindowFilterDecision,
+    WindowFilterFacts,
+};
 pub use system_info::{
     activate_keyboard_layout, build_wpa_profile_xml, connect_wifi_network,
     connect_wifi_with_password, decode_cached_network_flags, detect_os_lang,

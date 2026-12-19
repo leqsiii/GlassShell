@@ -1,8 +1,11 @@
 use crate::toast::show_hud_toast;
 use glass_core::UiLang;
-use glass_win_shell::{enumerate_app_windows, LocalDateTime};
-use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, RECT};
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+use glass_win_shell::{
+    enumerate_app_windows, is_hwnd_eligible_for_placement, is_shell_system_window_class,
+    place_visible_window_verified, LocalDateTime,
+};
+use std::sync::atomic::{AtomicU64, Ordering};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
@@ -15,9 +18,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-    IsIconic, IsZoomed, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_RESTORE, WS_EX_TOPMOST,
+    GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic,
+    SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE,
+    SW_RESTORE, WS_EX_TOPMOST,
 };
 
 const CF_UNICODETEXT_ID: u32 = 13;
@@ -134,6 +137,7 @@ pub fn set_awake_enabled(enabled: bool) {
 }
 
 pub(crate) fn is_shell_system_class(hwnd: HWND) -> bool {
+    // SAFETY: Stack-allocated UTF-16 buffer passed to `GetClassNameW`.
     unsafe {
         let mut buf = [0u16; 128];
         let n = GetClassNameW(hwnd, &mut buf);
@@ -141,16 +145,7 @@ pub(crate) fn is_shell_system_class(hwnd: HWND) -> bool {
             return false;
         }
         let cls = String::from_utf16_lossy(&buf[..n as usize]);
-        matches!(
-            cls.as_str(),
-            "Progman"
-                | "WorkerW"
-                | "Shell_TrayWnd"
-                | "Shell_SecondaryTrayWnd"
-                | "Windows.UI.Core.CoreWindow"
-                | "ApplicationManager_ImmersiveShellWindow"
-                | "ForegroundStaging"
-        )
+        is_shell_system_window_class(&cls)
     }
 }
 
@@ -169,6 +164,7 @@ pub(crate) fn select_next_window_hwnd(sorted_hwnds: &[isize], active_hwnd: isize
 
 /// Compensates a target visible rect `(x, y, w, h)` for invisible Windows 10/11 DWM resize borders
 /// (`win_rect` vs `ext_rect` from `DWMWA_EXTENDED_FRAME_BOUNDS`) so snapped windows sit flush.
+#[cfg(test)]
 pub(crate) fn compensate_dwm_frame_rect(
     target: (i32, i32, i32, i32),
     win_rect: (i32, i32, i32, i32),
@@ -390,59 +386,39 @@ impl SnapZone {
     }
 }
 
+static SNAP_GENERATION: AtomicU64 = AtomicU64::new(0);
+
 pub fn snap_active_window(zone: SnapZone, dark_mode: bool, lang: UiLang) {
-    unsafe {
+    // SAFETY: Read-only Win32 queries on the current foreground window on the UI thread;
+    // actual cross-process probe + SetWindowPos + confirmation runs on a worker thread.
+    let (fg_raw, target) = unsafe {
         let fg = GetForegroundWindow();
-        if fg.0.is_null() || is_shell_system_class(fg) {
+        if fg.0.is_null()
+            || is_shell_system_class(fg)
+            || !is_hwnd_eligible_for_placement(fg, true)
+        {
             return;
         }
         let mut pid = 0u32;
         GetWindowThreadProcessId(fg, Some(&mut pid));
-        if pid == std::process::id() {
+        if pid == 0 || pid == std::process::id() {
             return;
         }
-
         let wa = glass_gfx::monitor_from_window(fg).work_rect;
-
-        if IsIconic(fg).as_bool() || IsZoomed(fg).as_bool() {
-            let _ = ShowWindow(fg, SW_RESTORE);
-        }
         let target = zone.compute_rect((wa.left, wa.top, wa.right, wa.bottom));
+        (fg.0 as isize, target)
+    };
 
-        let mut wr = RECT::default();
-        let mut er = RECT::default();
-        let (x, y, w, h) = if GetWindowRect(fg, &mut wr).is_ok()
-            && DwmGetWindowAttribute(
-                fg,
-                DWMWA_EXTENDED_FRAME_BOUNDS,
-                &mut er as *mut _ as *mut _,
-                std::mem::size_of::<RECT>() as u32,
-            )
-            .is_ok()
-        {
-            compensate_dwm_frame_rect(
-                target,
-                (wr.left, wr.top, wr.right, wr.bottom),
-                (er.left, er.top, er.right, er.bottom),
-            )
-        } else {
-            target
-        };
-
-        if SetWindowPos(
-            fg,
-            HWND::default(),
-            x,
-            y,
-            w,
-            h,
-            SWP_NOZORDER | SWP_SHOWWINDOW,
-        )
-        .is_ok()
-        {
-            show_hud_toast(zone.label(lang), dark_mode);
-        }
-    }
+    glass_win_shell::trigger_haptic(glass_win_shell::HapticCue::Snap);
+    show_hud_toast(zone.label(lang), dark_mode);
+    let my_gen = SNAP_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+    let _ = std::thread::Builder::new()
+        .name("glass-snap-window".into())
+        .spawn(move || {
+            let _ = place_visible_window_verified(fg_raw, target, || {
+                SNAP_GENERATION.load(Ordering::Acquire) != my_gen
+            });
+        });
 }
 
 /// 6. Light Switch: returns desired `dark_mode` (`true` = dark, `false` = light) for a given hour.

@@ -15,7 +15,8 @@ use glass_gfx::{
 use glass_powertools::{get_ddc_brightness, set_ddc_brightness};
 use glass_win_shell::{
     activate_keyboard_layout, connect_wifi_network, connect_wifi_with_password,
-    control_media_session_async, disconnect_wifi_network, extract_icon_from_path,
+    control_media_session_async, crossed_slider_detent, disconnect_wifi_network,
+    extract_icon_from_path,
     focus_media_source_window, forget_wifi_network, generate_and_open_battery_report,
     get_battery_details, get_battery_health_percent_blocking, get_cached_bt_devices,
     get_cached_network_state, get_current_display_info, get_display_topology,
@@ -36,9 +37,9 @@ use glass_win_shell::{
     set_default_audio_input_device, set_default_audio_output_device, set_display_refresh_rate,
     set_display_topology, set_master_mic_volume, set_master_volume, set_power_mode,
     set_primary_hdr_enabled, set_spatial_audio_format, set_wifi_radio_enabled, toggle_energy_saver,
-    toggle_master_mic_mute, toggle_master_mute, toggle_night_light, zeroize_string,
-    AppAudioSession, AudioOutputDevice, BatteryDetails, BtConnectionState, BtDeviceInfo,
-    ComApartmentGuard, DisplayModeInfo, DisplayTopology, HiddenTrayApp, KeyboardLayoutEntry,
+    toggle_master_mic_mute, toggle_master_mute, toggle_night_light, trigger_haptic,
+    zeroize_string, AppAudioSession, AudioOutputDevice, BatteryDetails, BtConnectionState,
+    BtDeviceInfo, ComApartmentGuard, DisplayModeInfo, DisplayTopology, HapticCue, HiddenTrayApp, KeyboardLayoutEntry,
     LocalDateTime, MediaControlCmd, MediaRepeatMode, MediaSessionItem, MediaTrackInfo,
     MicrophoneUsageState, PowerMode, PowerPlanEntry, SpatialAudioOption, TrayAppIcon, TrayIconKey,
     TrayMouseEvent, WifiConnectError, WifiNetwork, WifiStatus, WinXAction,
@@ -1795,6 +1796,9 @@ impl FlyoutState {
                         }
                     }
                     if let Some(ref key) = vol_app_key {
+                        if crossed_slider_detent(*vol_level, t) {
+                            trigger_haptic(HapticCue::SliderDetent);
+                        }
                         *vol_level = t;
                         if t > 0.001 {
                             *vol_muted = false;
@@ -1835,16 +1839,25 @@ impl FlyoutState {
                 let t = ((x - r.left) / (r.right - r.left).max(1.0)).clamp(0.0, 1.0);
                 match &mut self.kind {
                     FlyoutKind::Sound { volume, muted, .. } => {
+                        if crossed_slider_detent(*volume, t) {
+                            trigger_haptic(HapticCue::SliderDetent);
+                        }
                         *volume = t;
                         *muted = false;
                         set_master_volume(t);
                     }
                     FlyoutKind::Microphone { volume, muted, .. } => {
+                        if crossed_slider_detent(*volume, t) {
+                            trigger_haptic(HapticCue::SliderDetent);
+                        }
                         *volume = t;
                         *muted = false;
                         set_master_mic_volume(t);
                     }
                     FlyoutKind::Display { brightness, .. } => {
+                        if crossed_slider_detent(*brightness, t) {
+                            trigger_haptic(HapticCue::SliderDetent);
+                        }
                         *brightness = t;
                         set_ddc_brightness(t);
                     }
@@ -1871,6 +1884,9 @@ impl FlyoutState {
                 } = self.kind
                 {
                     if let Some(sess) = app_sessions.get_mut(app_idx) {
+                        if crossed_slider_detent(sess.volume, t) {
+                            trigger_haptic(HapticCue::SliderDetent);
+                        }
                         sess.volume = t;
                         if t > 0.001 {
                             sess.muted = false;

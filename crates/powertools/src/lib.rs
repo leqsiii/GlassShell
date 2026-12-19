@@ -4,6 +4,7 @@ pub mod glass_island;
 pub mod grab_move;
 pub mod layout_indicator;
 pub mod notif_banner;
+pub mod quick_look;
 pub mod screen_ruler;
 pub mod toast;
 pub mod window_tools;
@@ -31,6 +32,10 @@ pub use notif_banner::{
     destroy_notification_banners, set_notification_banner_callbacks,
     set_notification_banner_fullscreen_hidden, show_notification_banner,
     update_notification_banner_style,
+};
+pub use quick_look::{
+    close_quick_look, destroy_quick_look, handle_quick_look_ready, handle_quick_look_space_trigger,
+    set_quick_look_enabled, WM_APP_QUICK_LOOK_READY, WM_APP_QUICK_LOOK_SPACE,
 };
 pub use screen_ruler::{show_screen_ruler, show_screen_ruler_themed};
 pub use toast::{
@@ -374,6 +379,12 @@ impl PowerToolsManager {
         // 3. Power Display DDC/CI external monitor probing
         set_power_display_ddc_enabled(cfg.power_display);
 
+        // 3.5 Optional DPAPI Clipboard History listener (0 threads/hooks when OFF)
+        glass_win_shell::set_clipboard_history_enabled(cfg.clipboard_history);
+
+        // 3.6 Optional Quick Look Space preview hook (0 threads/hooks when OFF)
+        set_quick_look_enabled(cfg.quick_look, self.target_hwnd);
+
         // 4. Hotkey-driven utilities (registered ONLY when enabled!)
         if cfg.always_on_top {
             self.reg_hk(HK_ALWAYS_ON_TOP, MOD_WIN | MOD_CONTROL, VK_T.0 as u32, None);
@@ -519,6 +530,8 @@ impl Drop for PowerToolsManager {
         self.unregister_all();
         set_awake_enabled(false);
         set_grab_move_enabled(false);
+        glass_win_shell::set_clipboard_history_enabled(false);
+        destroy_quick_look();
         destroy_hud_toast();
     }
 }

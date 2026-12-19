@@ -12,7 +12,8 @@ use glass_gfx::{
 };
 use glass_powertools::{get_ddc_brightness_state, set_ddc_brightness, BrightnessState};
 use glass_win_shell::{
-    control_media_session_async, extract_icon_from_path, focus_media_source_window,
+    control_media_session_async, crossed_slider_detent, extract_icon_from_path,
+    focus_media_source_window,
     get_battery_details, get_cached_bt_devices, get_cached_network_state, get_master_mic_volume,
     get_master_volume, get_mobile_hotspot_state, get_network_summary_no_location,
     get_night_light_strength, is_awake_enabled, is_camera_in_use, is_color_filters_enabled,
@@ -29,7 +30,8 @@ use glass_win_shell::{
     set_mobile_hotspot_enabled, set_night_light_enabled, set_night_light_strength_live,
     set_wifi_radio_enabled, toggle_color_filters, toggle_energy_saver, toggle_high_contrast,
     toggle_live_captions, toggle_magnifier, toggle_master_mic_mute, toggle_master_mute,
-    toggle_narrator, toggle_osk, BtConnectionState, MediaControlCmd, MediaSessionItem,
+    toggle_narrator, toggle_osk, trigger_haptic, BtConnectionState, HapticCue, MediaControlCmd,
+    MediaSessionItem,
 };
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1785,11 +1787,14 @@ impl ControlCenterState {
     }
 
     fn set_brightness_from_x(&mut self, x: f32) {
-        if !matches!(self.snap.brightness_state, BrightnessState::Supported(_)) {
+        let BrightnessState::Supported(prev) = self.snap.brightness_state else {
             return;
-        }
+        };
         let r = self.compute_layout().bright_slider_rect;
         let v = ((x - r.left) / (r.right - r.left).max(1.0)).clamp(0.0, 1.0);
+        if crossed_slider_detent(prev, v) {
+            trigger_haptic(HapticCue::SliderDetent);
+        }
         self.snap.brightness_state = BrightnessState::Supported(v);
         self.bright_disp = v;
         set_ddc_brightness(v);
@@ -1797,8 +1802,12 @@ impl ControlCenterState {
     }
 
     fn set_volume_from_x(&mut self, x: f32) {
+        let prev = self.snap.volume;
         let r = self.compute_layout().vol_slider_rect;
         let v = ((x - r.left) / (r.right - r.left).max(1.0)).clamp(0.0, 1.0);
+        if crossed_slider_detent(prev, v) {
+            trigger_haptic(HapticCue::SliderDetent);
+        }
         self.snap.volume = v;
         self.vol_disp = v;
         if v > 0.005 && self.snap.muted {
@@ -1951,6 +1960,7 @@ impl ControlCenterState {
                 }
                 let next = !self.snap.wifi_on;
                 self.snap.wifi_on = next;
+                trigger_haptic(HapticCue::Toggle);
                 if !next {
                     self.snap.wifi_connected = false;
                 } else {
@@ -1971,6 +1981,7 @@ impl ControlCenterState {
                 }
                 let next = !self.snap.bt_on;
                 self.snap.bt_on = next;
+                trigger_haptic(HapticCue::Toggle);
                 if !next {
                     self.snap.bt_connected_name = None;
                 } else {
@@ -2004,6 +2015,7 @@ impl ControlCenterState {
                 }
                 let enable_airplane = !self.snap.airplane_mode;
                 self.snap.airplane_mode = enable_airplane;
+                trigger_haptic(HapticCue::Toggle);
                 if enable_airplane {
                     self.snap.wifi_on = false;
                     self.snap.wifi_connected = false;
@@ -2039,6 +2051,7 @@ impl ControlCenterState {
                 }
                 let next = !self.snap.energy_saver;
                 self.snap.energy_saver = next;
+                trigger_haptic(HapticCue::Toggle);
                 self.mark_animating();
                 self.render();
                 std::thread::spawn(move || {
@@ -2059,6 +2072,7 @@ impl ControlCenterState {
                 }
                 let next = !self.snap.night_light_enabled;
                 self.snap.night_light_enabled = next;
+                trigger_haptic(HapticCue::Toggle);
                 self.snap.night_light_supported = true;
                 self.mark_animating();
                 self.render();
@@ -2083,6 +2097,7 @@ impl ControlCenterState {
                 }
                 let next = !self.snap.dnd_active;
                 self.snap.dnd_active = next;
+                trigger_haptic(HapticCue::Toggle);
                 self.mark_animating();
                 self.render();
                 std::thread::spawn(move || {
@@ -2097,6 +2112,7 @@ impl ControlCenterState {
                 }
                 let next = !self.snap.hotspot_enabled;
                 self.snap.hotspot_enabled = next;
+                trigger_haptic(HapticCue::Toggle);
                 self.mark_animating();
                 self.render();
                 std::thread::spawn(move || {
@@ -2106,11 +2122,13 @@ impl ControlCenterState {
             }
             CcHitTarget::Projection => self.close_with_action(ControlCenterAction::OpenProjection),
             CcHitTarget::ThemeToggle => {
+                trigger_haptic(HapticCue::Toggle);
                 self.toggle_theme_inline();
             }
             CcHitTarget::Awake => {
                 let next = !self.snap.awake;
                 self.snap.awake = next;
+                trigger_haptic(HapticCue::Toggle);
                 set_awake_enabled(next);
                 self.mark_animating();
                 self.render();
@@ -2136,6 +2154,7 @@ impl ControlCenterState {
             CcHitTarget::BrightSlider | CcHitTarget::VolumeSlider => {}
             CcHitTarget::MuteToggle => {
                 self.snap.muted = !self.snap.muted;
+                trigger_haptic(HapticCue::Toggle);
                 toggle_master_mute();
                 self.mark_animating();
                 self.render();
@@ -2244,6 +2263,7 @@ impl ControlCenterState {
             CcHitTarget::NlToggle => {
                 let next = !self.snap.night_light_enabled;
                 self.snap.night_light_enabled = next;
+                trigger_haptic(HapticCue::Toggle);
                 self.mark_animating();
                 self.render();
                 std::thread::spawn(move || {
@@ -5062,13 +5082,20 @@ unsafe fn cc_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         if rect_contains(layout.bright_slider_rect, x, y) {
                             if let BrightnessState::Supported(v) = st.snap.brightness_state {
                                 let next = (v + dir * 0.05).clamp(0.0, 1.0);
+                                if crossed_slider_detent(v, next) {
+                                    trigger_haptic(HapticCue::SliderDetent);
+                                }
                                 st.snap.brightness_state = BrightnessState::Supported(next);
                                 set_ddc_brightness(next);
                                 st.mark_animating();
                                 st.render();
                             }
                         } else if rect_contains(layout.vol_slider_rect, x, y) {
-                            let next = (st.snap.volume + dir * 0.04).clamp(0.0, 1.0);
+                            let prev = st.snap.volume;
+                            let next = (prev + dir * 0.04).clamp(0.0, 1.0);
+                            if crossed_slider_detent(prev, next) {
+                                trigger_haptic(HapticCue::SliderDetent);
+                            }
                             st.snap.volume = next;
                             if next > 0.005 && st.snap.muted {
                                 st.snap.muted = false;

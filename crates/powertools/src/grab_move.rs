@@ -1,4 +1,5 @@
 use crate::window_tools::is_shell_system_class;
+use glass_win_shell::is_hwnd_eligible_for_placement;
 use std::cell::RefCell;
 use std::time::Instant;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -17,6 +18,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 struct DragSession {
     hwnd: HWND,
+    pid: u32,
+    tid: u32,
     start_cursor: POINT,
     start_win_pos: (i32, i32),
     pending_unmaximize: bool,
@@ -64,10 +67,13 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
                         let under = WindowFromPoint(info.pt);
                         if !under.0.is_null() {
                             let root = GetAncestor(under, GA_ROOT);
-                            if !root.0.is_null() && !is_shell_system_class(root) {
+                            if !root.0.is_null()
+                                && !is_shell_system_class(root)
+                                && is_hwnd_eligible_for_placement(root, true)
+                            {
                                 let mut pid = 0u32;
-                                GetWindowThreadProcessId(root, Some(&mut pid));
-                                if pid != std::process::id() {
+                                let tid = GetWindowThreadProcessId(root, Some(&mut pid));
+                                if pid != 0 && tid != 0 && pid != std::process::id() {
                                     let mut r = RECT::default();
                                     if GetWindowRect(root, &mut r).is_ok()
                                         && !is_window_covering_monitor(root, &r)
@@ -92,6 +98,8 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
                                             if let Ok(mut guard) = d.try_borrow_mut() {
                                                 *guard = Some(DragSession {
                                                     hwnd: root,
+                                                    pid,
+                                                    tid,
                                                     start_cursor: info.pt,
                                                     start_win_pos: (r.left, r.top),
                                                     pending_unmaximize: zoomed,
@@ -120,7 +128,10 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
                         // closing / stale timeout after releasing Alt) instead of VK_LBUTTON.
                         let alt_down = (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
                         let stale = !alt_down && sess.last_event.elapsed().as_millis() > 1_500;
-                        if stale || !IsWindow(sess.hwnd).as_bool() {
+                        let mut cur_pid = 0u32;
+                        let cur_tid = GetWindowThreadProcessId(sess.hwnd, Some(&mut cur_pid));
+                        let identity_ok = cur_pid == sess.pid && cur_tid == sess.tid;
+                        if stale || !IsWindow(sess.hwnd).as_bool() || !identity_ok {
                             *guard = None;
                             return None;
                         }

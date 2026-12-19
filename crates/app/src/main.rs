@@ -15,13 +15,15 @@ use glass_dock::{DockAction, DockController};
 use glass_launchpad::{show_launchpad_themed, LaunchpadOutcome};
 use glass_powertools::{
     apply_glass_island_config, apply_layout_indicator_config, destroy_glass_island,
-    destroy_layout_indicator, destroy_notification_banners, dispatch_hotkey_with_config,
-    glass_island_set_fullscreen_hidden, glass_island_show_notification, glass_island_show_toast,
-    schedule_layout_check, set_glass_island_notification_callback, set_glass_island_top_clearance,
-    set_layout_indicator_fullscreen_hidden, set_notification_banner_callbacks,
-    set_notification_banner_fullscreen_hidden, show_hud_toast_themed, show_notification_banner,
-    show_update_toast_themed, update_notification_banner_style, LayoutIndicatorConfig,
-    PowerToolsManager, WM_APP_POWERTOOL_HOTKEY,
+    destroy_layout_indicator, destroy_notification_banners, destroy_quick_look,
+    dispatch_hotkey_with_config, glass_island_set_fullscreen_hidden,
+    glass_island_show_notification, glass_island_show_toast, handle_quick_look_ready,
+    handle_quick_look_space_trigger, schedule_layout_check, set_glass_island_notification_callback,
+    set_glass_island_top_clearance, set_layout_indicator_fullscreen_hidden,
+    set_notification_banner_callbacks, set_notification_banner_fullscreen_hidden,
+    show_hud_toast_themed, show_notification_banner, show_update_toast_themed,
+    update_notification_banner_style, LayoutIndicatorConfig, PowerToolsManager,
+    WM_APP_POWERTOOL_HOTKEY, WM_APP_QUICK_LOOK_READY, WM_APP_QUICK_LOOK_SPACE,
 };
 use glass_settings_ui::{
     set_discovered_update, show_about_window_themed, show_settings_window_with_apply,
@@ -110,6 +112,8 @@ enum ShellCommand {
     OpenWidgetGallery,
     ShowTimerToast(String),
     PowerToolHotkey(i32),
+    QuickLookSpace(isize),
+    QuickLookReady,
     CheckLightSwitch,
     OpenAbout,
     OpenSettings,
@@ -542,7 +546,9 @@ fn sync_performance_runtime(cfg: &AppConfig) {
         budget.media_artwork_max_px,
         budget.media_max_cached_sessions,
     );
-    glass_gfx::set_global_motion(&cfg.animations, is_os_reduced_motion_enabled());
+    let os_reduced_motion = is_os_reduced_motion_enabled();
+    glass_gfx::set_global_motion(&cfg.animations, os_reduced_motion);
+    glass_win_shell::set_haptics_enabled(cfg.general.haptics_enabled && !os_reduced_motion);
     let _ = sync_global_accessibility();
 }
 
@@ -669,6 +675,11 @@ fn apply_shell_config_diff(
     }
     if diff.animations {
         glass_gfx::set_global_motion(&current.animations, is_os_reduced_motion_enabled());
+    }
+    if diff.general || diff.animations {
+        glass_win_shell::set_haptics_enabled(
+            current.general.haptics_enabled && !is_os_reduced_motion_enabled(),
+        );
     }
     if diff.powertools {
         powertools.apply_config(current.powertools.clone());
@@ -934,6 +945,16 @@ unsafe extern "system" fn session_wnd_proc(
             }
             LRESULT(0)
         }
+        m if m == WM_APP_QUICK_LOOK_SPACE => {
+            push_cmd(ShellCommand::QuickLookSpace(wparam.0 as isize));
+            wake_main_loop();
+            LRESULT(0)
+        }
+        m if m == WM_APP_QUICK_LOOK_READY => {
+            push_cmd(ShellCommand::QuickLookReady);
+            wake_main_loop();
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == TIMER_STARTUP_MEM_TRIM_ID => {
             let _ = KillTimer(hwnd, TIMER_STARTUP_MEM_TRIM_ID);
             push_cmd(ShellCommand::TrimIdleMemory);
@@ -966,6 +987,7 @@ fn shutdown_ui_caches_and_gfx() {
     glass_topbar::clear_flyout_caches();
     glass_widgets::shutdown_widgets_caches();
     glass_powertools::destroy_hud_toast();
+    destroy_quick_look();
     destroy_layout_indicator();
     destroy_glass_island();
     destroy_notification_banners();
@@ -1777,6 +1799,18 @@ fn main() {
                             detect_os_lang(&config.general.language),
                         );
                     }
+                    ShellCommand::QuickLookSpace(fg_raw) => {
+                        if !session_locked && !display_off {
+                            handle_quick_look_space_trigger(fg_raw, session_hwnd);
+                        }
+                    }
+                    ShellCommand::QuickLookReady => {
+                        if !session_locked && !display_off {
+                            let lang = detect_os_lang(&config.general.language);
+                            let eff_theme = effective_theme_for(&config);
+                            handle_quick_look_ready(&eff_theme, lang);
+                        }
+                    }
                     ShellCommand::CheckLightSwitch => {
                         if session_locked || display_off {
                             continue;
@@ -2046,9 +2080,10 @@ fn main() {
                         );
                     }
                     ShellCommand::SyncSystemSettings => {
-                        glass_gfx::set_global_motion(
-                            &config.animations,
-                            is_os_reduced_motion_enabled(),
+                        let os_reduced_motion = is_os_reduced_motion_enabled();
+                        glass_gfx::set_global_motion(&config.animations, os_reduced_motion);
+                        glass_win_shell::set_haptics_enabled(
+                            config.general.haptics_enabled && !os_reduced_motion,
                         );
                         let a11y_changed = sync_global_accessibility();
                         let os_dark = is_windows_dark_theme_enabled();

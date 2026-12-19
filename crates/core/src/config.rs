@@ -679,6 +679,10 @@ pub struct PowerToolsConfig {
     pub power_display: bool,
     #[serde(default)]
     pub grab_and_move: bool,
+    #[serde(default)]
+    pub clipboard_history: bool,
+    #[serde(default)]
+    pub quick_look: bool,
 }
 
 fn default_day_hour() -> u8 {
@@ -703,6 +707,8 @@ impl Default for PowerToolsConfig {
             fancy_zones: false,
             power_display: false,
             grab_and_move: false,
+            clipboard_history: false,
+            quick_look: false,
         }
     }
 }
@@ -729,6 +735,8 @@ pub struct GeneralConfig {
     pub first_run_preset_applied: bool,
     #[serde(default)]
     pub last_seen_whats_new_version: String,
+    #[serde(default = "default_true")]
+    pub haptics_enabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -1426,6 +1434,7 @@ impl Default for GeneralConfig {
             launchpad_pinned_apps: Vec::new(),
             first_run_preset_applied: false,
             last_seen_whats_new_version: String::new(),
+            haptics_enabled: true,
         }
     }
 }

@@ -17,8 +17,8 @@ use glass_win_shell::{
     is_foreground_fullscreen, is_on_desktop, is_protected_system_process, launch_app,
     launch_app_as_admin, open_file_location, open_paths_with_app, open_recycle_bin,
     open_start_menu, parse_energy_saver_broadcast, resolve_dropped_path, restore_and_focus_window,
-    restore_taskbar, terminate_app_process, BottomAppBarGuard, MonitorDescriptor,
-    PowerSettingNotifyGuard, TaskbarGuard, WinXAction, WindowInfo,
+    restore_taskbar, terminate_app_process, trigger_haptic, BottomAppBarGuard, HapticCue,
+    MonitorDescriptor, PowerSettingNotifyGuard, TaskbarGuard, WinXAction, WindowInfo,
 };
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -2039,6 +2039,7 @@ impl DockHostState {
         }
 
         if added_any {
+            trigger_haptic(HapticCue::Snap);
             let cfg = self.model.config.clone();
             self.refresh_windows();
             // Bounce newly pinned icons for joyful macOS feedback!
@@ -2601,12 +2602,14 @@ impl DockHostState {
                     match item.kind {
                         DockItemKind::Pinned { path, args } => {
                             self.model.unpin_app_entry(&path, &args);
+                            trigger_haptic(HapticCue::Snap);
                             let cfg = self.model.config.clone();
                             self.refresh_windows();
                             (self.action_callback)(DockAction::ConfigChanged(cfg));
                         }
                         DockItemKind::RunningApp { exe_path } if !exe_path.is_empty() => {
                             self.model.pin_app(item.label, exe_path);
+                            trigger_haptic(HapticCue::Snap);
                             let cfg = self.model.config.clone();
                             self.refresh_windows();
                             (self.action_callback)(DockAction::ConfigChanged(cfg));

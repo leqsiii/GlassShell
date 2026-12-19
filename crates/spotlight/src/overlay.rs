@@ -7,10 +7,12 @@ use glass_gfx::{
     GlassBackdropWindow, IconBitmap, PopupAlignX, PopupAlignY, TextAlign,
 };
 use glass_win_shell::{
-    activate_or_toggle_window, copy_text_to_clipboard, enumerate_app_windows, extract_icon_for_app,
-    extract_icon_from_hwnd, get_cached_installed_apps_with_rev, is_apps_scan_in_progress,
-    is_installed_apps_cache_fresh, launch_app, request_apps_scan_notify, ComApartmentGuard,
-    InstalledApp, WinXAction, WindowInfo,
+    activate_or_toggle_window, clear_clipboard_history, copy_text_to_clipboard,
+    enumerate_app_windows, extract_icon_for_app, extract_icon_from_hwnd,
+    get_cached_installed_apps_with_rev, is_apps_scan_in_progress, is_clipboard_history_enabled,
+    is_installed_apps_cache_fresh, launch_app, request_apps_scan_notify, restore_clipboard_entry,
+    search_clipboard_history, ClipboardEntry, ClipboardEntryKind, ComApartmentGuard, InstalledApp,
+    WinXAction, WindowInfo,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -159,6 +161,7 @@ enum SpotSystemCmd {
     LockScreen,
     Sleep,
     Restart,
+    ClearClipboard,
 }
 
 impl SpotSystemCmd {
@@ -179,6 +182,7 @@ impl SpotSystemCmd {
         Self::LockScreen,
         Self::Sleep,
         Self::Restart,
+        Self::ClearClipboard,
     ];
 
     fn title(self, lang: UiLang) -> &'static str {
@@ -199,6 +203,7 @@ impl SpotSystemCmd {
             Self::LockScreen => "spot.cmd_lock",
             Self::Sleep => "spot.cmd_sleep",
             Self::Restart => "spot.cmd_restart",
+            Self::ClearClipboard => "spot.cmd_clear_clipboard",
         };
         lang.t(key)
     }
@@ -223,6 +228,7 @@ impl SpotSystemCmd {
             Self::LockScreen => "lock блокировка",
             Self::Sleep => "sleep сон",
             Self::Restart => "restart reboot перезагрузка",
+            Self::ClearClipboard => "clear clipboard history clip cb очистить буфер обміну обмена",
         }
     }
 }
@@ -233,6 +239,7 @@ enum SearchResult {
     Window(WindowInfo),
     App(InstalledApp),
     SystemCmd(SpotSystemCmd),
+    Clipboard(ClipboardEntry),
     Web(String),
 }
 
@@ -495,52 +502,84 @@ impl SpotlightState {
                 self.results.push(SearchResult::SystemCmd(cmd));
             }
         } else {
-            // Matching open windows first (up to 2)
-            let mut win_hits = 0usize;
-            for win in &self.windows {
-                let tl = win.title.to_lowercase();
-                let el = win.exe_name.to_lowercase();
-                if tl.contains(&ql) || el.contains(&ql) {
-                    self.results.push(SearchResult::Window(win.clone()));
-                    win_hits += 1;
-                    if win_hits >= 2 || self.results.len() >= MAX_RESULTS {
-                        break;
+            // Dedicated clipboard query prefixes (`cb`, `cb <filter>`, `clip <filter>`, `clipboard`)
+            let clip_prefix_query = if is_clipboard_history_enabled() {
+                if ql == "cb" || ql == "clip" || ql == "clipboard" || ql == "буфер" {
+                    Some("")
+                } else if let Some(rest) = ql.strip_prefix("cb ") {
+                    Some(rest.trim())
+                } else if let Some(rest) = ql.strip_prefix("clip ") {
+                    Some(rest.trim())
+                } else {
+                    ql.strip_prefix("cb:").map(str::trim)
+                }
+            } else {
+                None
+            };
+
+            if let Some(cq) = clip_prefix_query {
+                for entry in search_clipboard_history(cq, MAX_RESULTS.saturating_sub(1)) {
+                    self.results.push(SearchResult::Clipboard(entry));
+                }
+                if self.results.len() < MAX_RESULTS {
+                    self.results.push(SearchResult::SystemCmd(SpotSystemCmd::ClearClipboard));
+                }
+            } else {
+                // Matching open windows first (up to 2)
+                let mut win_hits = 0usize;
+                for win in &self.windows {
+                    let tl = win.title.to_lowercase();
+                    let el = win.exe_name.to_lowercase();
+                    if tl.contains(&ql) || el.contains(&ql) {
+                        self.results.push(SearchResult::Window(win.clone()));
+                        win_hits += 1;
+                        if win_hits >= 2 || self.results.len() >= MAX_RESULTS {
+                            break;
+                        }
                     }
                 }
-            }
 
-            // System commands (match localized title, English title, and multilingual keywords)
-            for &cmd in SpotSystemCmd::ALL {
-                if self.results.len() >= MAX_RESULTS {
-                    break;
+                // System commands (match localized title, English title, and multilingual keywords)
+                for &cmd in SpotSystemCmd::ALL {
+                    if self.results.len() >= MAX_RESULTS {
+                        break;
+                    }
+                    let localized = cmd.title(self.lang).to_lowercase();
+                    let en = cmd.title(UiLang::En).to_lowercase();
+                    if localized.contains(&ql) || en.contains(&ql) || cmd.keywords().contains(&ql) {
+                        self.results.push(SearchResult::SystemCmd(cmd));
+                    }
                 }
-                let localized = cmd.title(self.lang).to_lowercase();
-                let en = cmd.title(UiLang::En).to_lowercase();
-                if localized.contains(&ql) || en.contains(&ql) || cmd.keywords().contains(&ql) {
-                    self.results.push(SearchResult::SystemCmd(cmd));
+
+                // Fuzzy/relevance ranked apps
+                let mut scored: Vec<(i32, &InstalledApp)> = self
+                    .apps
+                    .iter()
+                    .filter_map(|app| fuzzy_app_score(&app.name, &ql).map(|sc| (sc, app)))
+                    .collect();
+                scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
+
+                // Always reserve 1 slot for the web/URL search action (whether URL-like or general query)
+                let _is_url = looks_like_url(q);
+                let app_cap = MAX_RESULTS.saturating_sub(1);
+                for (_, app) in scored {
+                    if self.results.len() >= app_cap {
+                        break;
+                    }
+                    self.results.push(SearchResult::App(app.clone()));
                 }
-            }
 
-            // Fuzzy/relevance ranked apps
-            let mut scored: Vec<(i32, &InstalledApp)> = self
-                .apps
-                .iter()
-                .filter_map(|app| fuzzy_app_score(&app.name, &ql).map(|sc| (sc, app)))
-                .collect();
-            scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
-
-            // Always reserve 1 slot for the web/URL search action (whether URL-like or general query)
-            let _is_url = looks_like_url(q);
-            let app_cap = MAX_RESULTS.saturating_sub(1);
-            for (_, app) in scored {
-                if self.results.len() >= app_cap {
-                    break;
+                // Optional Clipboard History matches appended only into spare slots (never displaces calc/windows/apps)
+                if is_clipboard_history_enabled() && self.results.len() < app_cap && ql.len() >= 2 {
+                    let spare = (app_cap - self.results.len()).min(2);
+                    for entry in search_clipboard_history(q, spare) {
+                        self.results.push(SearchResult::Clipboard(entry));
+                    }
                 }
-                self.results.push(SearchResult::App(app.clone()));
-            }
 
-            if self.results.len() < MAX_RESULTS {
-                self.results.push(SearchResult::Web(q.to_string()));
+                if self.results.len() < MAX_RESULTS {
+                    self.results.push(SearchResult::Web(q.to_string()));
+                }
             }
         }
 
@@ -591,7 +630,14 @@ impl SpotlightState {
                     SpotSystemCmd::LockScreen => WinXAction::LockScreen.execute(),
                     SpotSystemCmd::Sleep => WinXAction::Sleep.execute(),
                     SpotSystemCmd::Restart => WinXAction::Restart.execute(),
+                    SpotSystemCmd::ClearClipboard => {
+                        let _ = clear_clipboard_history();
+                    }
                 }
+                self.closed = true;
+            }
+            SearchResult::Clipboard(entry) => {
+                let _ = restore_clipboard_entry(entry.id);
                 self.closed = true;
             }
             SearchResult::Web(q) => {
@@ -1065,6 +1111,23 @@ impl SpotlightState {
                                 );
                             }
                         }
+                        SearchResult::Clipboard(_) => {
+                            ctx.FillRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: icon_rect,
+                                    radiusX: tokens.radii.sm,
+                                    radiusY: tokens.radii.sm,
+                                },
+                                &badge_bg_b,
+                            );
+                            let _ = draw_vec_bolt(
+                                &self.surface,
+                                icon_cx,
+                                icon_cy,
+                                12.5,
+                                icon_color,
+                            );
+                        }
                         SearchResult::Web(_) => {
                             let _ =
                                 draw_vec_search(&self.surface, icon_cx, icon_cy, 15.0, icon_color);
@@ -1089,6 +1152,16 @@ impl SpotlightState {
                             cmd.title(self.lang).to_string(),
                             self.lang.t("spot.tag_command"),
                         ),
+                        SearchResult::Clipboard(entry) => {
+                            let label = match &entry.kind {
+                                ClipboardEntryKind::Text(_) => entry.preview_line(52),
+                                ClipboardEntryKind::Image { width, height, .. } => format!(
+                                    "{} ({width}×{height})",
+                                    self.lang.t("spot.clip_image_label")
+                                ),
+                            };
+                            (label, self.lang.t("spot.tag_clipboard"))
+                        }
                         SearchResult::Web(q) => (
                             if looks_like_url(q) {
                                 format!("{}  {q}", self.lang.t("spot.open_url_prefix"))

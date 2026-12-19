@@ -1,8 +1,24 @@
+use std::sync::OnceLock;
 use windows::core::HRESULT;
 use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_FALSE, S_OK};
 use windows::Win32::System::Com::{
-    CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED,
+    CoIncrementMTAUsage, CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED,
+    COINIT_MULTITHREADED,
 };
+
+static PROCESS_MTA_COOKIE: OnceLock<bool> = OnceLock::new();
+
+/// Pins the process-wide Windows Multi-Threaded Apartment via `CoIncrementMTAUsage` so that
+/// `windows-core`'s process-global `FactoryCache` WinRT activation factories never become
+/// dangling pointers when transient worker threads drop [`ComApartmentGuard`] and call
+/// `CoUninitialize`.
+pub fn ensure_process_mta_alive() -> bool {
+    *PROCESS_MTA_COOKIE.get_or_init(|| {
+        // SAFETY: `CoIncrementMTAUsage` is thread-safe and idempotent; keeping the cookie for
+        // process lifetime prevents WinRT DLLs cached in static `FactoryCache` slots from unloading.
+        unsafe { CoIncrementMTAUsage().is_ok() }
+    })
+}
 
 /// Classifies the `HRESULT` returned by `CoInitializeEx`.
 ///

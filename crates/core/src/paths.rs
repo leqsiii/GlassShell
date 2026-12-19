@@ -92,6 +92,14 @@ impl ResolvedPaths {
         self.logs_dir().join("glass_shell.log")
     }
 
+    pub fn clipboard_data_path(&self) -> PathBuf {
+        self.data_dir.join("clipboard.dat")
+    }
+
+    pub fn clipboard_images_dir(&self) -> PathBuf {
+        self.data_dir.join("clips")
+    }
+
     pub fn marker_file_path(&self) -> PathBuf {
         self.exe_dir.join(PORTABLE_MARKER_FILE)
     }

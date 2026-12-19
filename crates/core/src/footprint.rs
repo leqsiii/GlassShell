@@ -270,6 +270,42 @@ pub fn collect_system_footprint_with_registry(
         exists: spaces_file.exists(),
     });
 
+    // Optional DPAPI-encrypted Clipboard History store & thumbnails (created only when enabled by user)
+    let clip_file = p.clipboard_data_path();
+    entries.push(FootprintEntry {
+        name: "Data/clipboard.dat (Clipboard History)".to_string(),
+        location: clip_file.display().to_string(),
+        kind: FootprintKind::ConfigFile,
+        purpose: "Optional DPAPI-encrypted local clipboard history (excludes password-manager formats)".to_string(),
+        required: false,
+        optional: true,
+        user_enabled: clip_file.exists(),
+        removable: true,
+        ownership: OwnershipStatus::ConfirmedOwned,
+        size_bytes: if clip_file.exists() {
+            dir_size_bytes(&clip_file)
+        } else {
+            0
+        },
+        exists: clip_file.exists(),
+    });
+
+    let clips_dir = p.clipboard_images_dir();
+    entries.push(FootprintEntry {
+        name: "Data/clips (Clipboard Thumbnails)".to_string(),
+        location: clips_dir.display().to_string(),
+        kind: FootprintKind::Directory,
+        purpose: "Optional DPAPI-encrypted clipboard image blobs (capped at 30 images / 8 MP)"
+            .to_string(),
+        required: false,
+        optional: true,
+        user_enabled: clips_dir.exists(),
+        removable: true,
+        ownership: OwnershipStatus::ConfirmedOwned,
+        size_bytes: dir_size_bytes(&clips_dir),
+        exists: clips_dir.exists(),
+    });
+
     // Verified Windows Registry integration (opt-in only)
     entries.push(FootprintEntry {
         name: "Windows Autostart (Run\\GlassShell)".to_string(),

@@ -660,6 +660,11 @@ impl DockHostState {
             if let Some(ref mut cb) = self.composition_blur {
                 cb.set_visible(false);
             }
+            if self.backdrop_shown {
+                unsafe {
+                    let _ = ShowWindow(self.backdrop_hwnd, SW_HIDE);
+                }
+            }
             self.backdrop_shown = false;
             self.cancel_backdrop_recreate();
         }
@@ -853,12 +858,12 @@ impl DockHostState {
     }
 
     fn effective_dock_radius_dip(&self, pill_h_dip: f32) -> f32 {
-        let raw = if self.model.config.theme.dock_sync_radius {
-            24.0 * self.model.config.theme.effective_radius_scale()
-        } else {
-            self.model.config.dock.corner_radius
-        };
-        raw.clamp(0.0, (pill_h_dip * 0.48).max(4.0))
+        let tokens = glass_gfx::DesignTokens::from_theme(&self.model.config.theme);
+        tokens.radii.for_dock(
+            self.model.config.theme.dock_sync_radius,
+            self.model.config.dock.corner_radius,
+            pill_h_dip,
+        )
     }
 
     fn sync_backdrop_window(
@@ -944,7 +949,7 @@ impl DockHostState {
             return;
         }
 
-        let radius_px = dip_to_px(radius_dip, self.dpi).max(2);
+        let radius_px = dip_to_px(radius_dip, self.dpi).max(0);
         let (inset_x, inset_y, needs_win10_rgn) =
             compute_backdrop_inset_for_os(radius_px, self.dpi, is_windows_11_or_newer());
         let bx = x + inset_x;
@@ -972,7 +977,17 @@ impl DockHostState {
                 != (self.last_pill_rect_px.2, self.last_pill_rect_px.3)
                 || radius_px != self.last_pill_radius_px;
             if needs_win10_rgn && (!self.backdrop_shown || size_or_rad_changed) {
-                apply_rounded_window_region(self.backdrop_hwnd, bw, bh, radius_px);
+                if radius_px > 0 {
+                    apply_rounded_window_region(self.backdrop_hwnd, bw, bh, radius_px);
+                } else {
+                    unsafe {
+                        let _ = windows::Win32::Graphics::Gdi::SetWindowRgn(
+                            self.backdrop_hwnd,
+                            None,
+                            true,
+                        );
+                    }
+                }
             }
             let flags = if self.backdrop_shown {
                 SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOREDRAW
@@ -1717,6 +1732,11 @@ impl DockHostState {
             if let Some(ref mut cb) = self.composition_blur {
                 cb.set_visible(false);
             }
+            if self.backdrop_shown {
+                unsafe {
+                    let _ = ShowWindow(self.backdrop_hwnd, SW_HIDE);
+                }
+            }
             self.backdrop_shown = false;
         }
         if let Some(ref p) = self.preview {
@@ -1729,8 +1749,16 @@ impl DockHostState {
                         cb.set_visible(false);
                     }
                     self.backdrop_shown = false;
+                    self.dock_window_visible = false;
+                    self.tracking_mouse = false;
+                    self.edge_revealed = false;
+                    if self.watchdog_armed {
+                        let _ = KillTimer(self.dock_hwnd, TIMER_WATCHDOG_ID);
+                        self.watchdog_armed = false;
+                    }
                     let _ = ShowWindow(self.dock_hwnd, SW_HIDE);
                     let _ = ShowWindow(self.backdrop_hwnd, SW_HIDE);
+                    glass_gfx::trim_gpu_memory();
                 } else if !self.model.is_fullscreen_hidden && !self.dock_slid_hidden {
                     let _ = ShowWindow(self.dock_hwnd, SW_SHOWNOACTIVATE);
                     if blur && self.composition_blur.is_none() {
@@ -2481,7 +2509,12 @@ impl DockHostState {
         });
         entries.push(PopoverEntry::Item {
             id: CMD_DISABLE_DOCK,
-            label: lang.t("dock.disable_dock").into(),
+            label: if self.model.config.dock.enabled {
+                lang.t("dock.disable_dock")
+            } else {
+                lang.t("dock.enable_dock")
+            }
+            .into(),
             danger: false,
         });
 
@@ -2566,8 +2599,8 @@ impl DockHostState {
             CMD_PIN_TOGGLE => {
                 if let Some(item) = hit_item {
                     match item.kind {
-                        DockItemKind::Pinned { path, .. } => {
-                            self.model.unpin_app(&path);
+                        DockItemKind::Pinned { path, args } => {
+                            self.model.unpin_app_entry(&path, &args);
                             let cfg = self.model.config.clone();
                             self.refresh_windows();
                             (self.action_callback)(DockAction::ConfigChanged(cfg));
@@ -2647,10 +2680,9 @@ impl DockHostState {
             }
             CMD_OPEN_SETTINGS => (self.action_callback)(DockAction::OpenSettings),
             CMD_DISABLE_DOCK => {
-                self.model.config.dock.enabled = false;
+                self.model.config.dock.enabled = !self.model.config.dock.enabled;
                 let _ = self.model.config.save();
                 let cfg = self.model.config.clone();
-                self.apply_config(cfg.clone());
                 (self.action_callback)(DockAction::ConfigChanged(cfg));
             }
             CMD_OPEN_DOCK_SETTINGS => (self.action_callback)(DockAction::OpenDockSettings),
@@ -3443,16 +3475,12 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(host) = guard.as_mut() {
                         let changed = match parsed {
-                            Some(saver) => {
-                                let effective = host
-                                    .model
-                                    .config
-                                    .battery
-                                    .reduce_effects_on_battery_saver
-                                    && saver;
+                            Some(true) => {
+                                let effective =
+                                    host.model.config.battery.reduce_effects_on_battery_saver;
                                 host.set_battery_saver_active(effective)
                             }
-                            None => host.refresh_battery_saver_state(),
+                            Some(false) | None => host.refresh_battery_saver_state(),
                         };
                         if changed {
                             host.mark_animating();
@@ -3805,23 +3833,28 @@ impl DockController {
             };
 
             state.refresh_windows();
-            state.sync_overlay_bounds(false);
-            state.sync_bottom_appbar();
+            if state.model.config.dock.enabled {
+                state.sync_overlay_bounds(false);
+                state.sync_bottom_appbar();
 
-            if !state.dock_slid_hidden && !state.model.is_fullscreen_hidden {
-                state.dock_window_visible = true;
-                let _ = SetWindowPos(
-                    dock_hwnd,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
+                if !state.dock_slid_hidden && !state.model.is_fullscreen_hidden {
+                    state.dock_window_visible = true;
+                    let _ = SetWindowPos(
+                        dock_hwnd,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                }
+                state.render_step();
+                state.ensure_backdrop_below_dock();
+            } else {
+                let _ = ShowWindow(dock_hwnd, SW_HIDE);
+                let _ = ShowWindow(backdrop_hwnd, SW_HIDE);
             }
-            state.render_step();
-            state.ensure_backdrop_below_dock();
             add_tray_icon(dock_hwnd);
 
             // Enable Desktop-to-Dock Drag & Drop (OLE IDropTarget + WM_DROPFILES fallback)

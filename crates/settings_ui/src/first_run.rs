@@ -8,33 +8,38 @@ use glass_core::{
     DevicePresetInput, FirstRunPresetSelection, PerformanceProfile, ThemeConfig, UiLang,
 };
 use glass_gfx::{
-    draw_button, draw_glass_surface, draw_inset_group, draw_inset_row_divider, draw_mini_badge,
-    draw_segmented_control, draw_toggle, monitor_from_cursor, ActiveModalGuard, ButtonVariant,
-    ControlState, DesignTokens, FontWeight, GlassSurfaceLevel, GfxSurface, StatusTone, TextAlign,
+    clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, draw_button, draw_focus_ring,
+    draw_glass_surface, draw_inset_group, draw_inset_row_divider, draw_mini_badge,
+    draw_segmented_control, draw_toggle, is_device_loss_hr, is_windows_11_or_newer,
+    monitor_from_cursor, ActiveModalGuard, ButtonVariant, ControlState, DesignTokens, FontWeight,
+    GfxSurface, GlassBackdropWindow, GlassSurfaceLevel, PopupAlignX, PopupAlignY,
+    RoundedBlurBackdrop, StatusTone, TextAlign,
 };
 use std::cell::RefCell;
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_RETURN,
+    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_DOWN,
+    VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, LoadCursorW,
-    PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetWindowPos, ShowWindow,
-    TranslateMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG, SWP_SHOWWINDOW, SW_SHOW, WM_CLOSE,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_QUIT, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, IsWindow,
+    LoadCursorW, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    TranslateMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG, SWP_NOACTIVATE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_SHOW, WM_CAPTURECHANGED, WM_CLOSE, WM_DPICHANGED, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-const MODAL_W_DIP: f32 = 540.0;
-const MODAL_H_DIP: f32 = 528.0;
+const MODAL_W_DIP: f32 = 548.0;
+const MODAL_H_DIP: f32 = 560.0;
 const PAD_DIP: f32 = 24.0;
 const ROW_H_DIP: f32 = 38.0;
 
@@ -52,18 +57,48 @@ enum HitId {
     Apply,
 }
 
+const FOCUS_ORDER: &[HitId] = &[
+    HitId::ToggleDock,
+    HitId::ToggleTopBar,
+    HitId::ToggleBattery,
+    HitId::ToggleWifi,
+    HitId::ToggleBluetooth,
+    HitId::ToggleKeyboard,
+    HitId::ToggleGlassIsland,
+    HitId::Perf(0),
+    HitId::Perf(1),
+    HitId::Perf(2),
+    HitId::Skip,
+    HitId::Apply,
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Outcome {
+    Cancelled,
+    UseRecommended,
+    ApplyCustom,
+}
+
 struct FirstRunState {
+    hwnd: HWND,
     surface: Option<GfxSurface>,
+    win11_blur: Option<RoundedBlurBackdrop>,
+    win10_backdrop: Option<GlassBackdropWindow>,
+    blur_enabled: bool,
     dpi: f32,
+    width_dip: f32,
+    height_dip: f32,
     tokens: DesignTokens,
     lang: UiLang,
     input: DevicePresetInput,
     sel: FirstRunPresetSelection,
     hovered: Option<HitId>,
+    pressed: Option<HitId>,
+    focused: Option<HitId>,
     hits: Vec<(D2D_RECT_F, HitId)>,
     tracking_mouse: bool,
     closed: bool,
-    accepted: bool,
+    outcome: Outcome,
 }
 
 thread_local! {
@@ -75,15 +110,45 @@ fn pt_in(r: D2D_RECT_F, x: f32, y: f32) -> bool {
     x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
 }
 
-fn render_first_run(st: &mut FirstRunState) {
+fn apply_hit_action(st: &mut FirstRunState, hit: HitId) {
+    match hit {
+        HitId::ToggleDock => st.sel.dock_enabled = !st.sel.dock_enabled,
+        HitId::ToggleTopBar => st.sel.topbar_enabled = !st.sel.topbar_enabled,
+        HitId::ToggleBattery => st.sel.show_battery = !st.sel.show_battery,
+        HitId::ToggleWifi => st.sel.show_wifi = !st.sel.show_wifi,
+        HitId::ToggleBluetooth => st.sel.show_bluetooth = !st.sel.show_bluetooth,
+        HitId::ToggleKeyboard => st.sel.show_keyboard_layout = !st.sel.show_keyboard_layout,
+        HitId::ToggleGlassIsland => st.sel.glass_island_enabled = !st.sel.glass_island_enabled,
+        HitId::Perf(i) => {
+            st.sel.perf_profile = match i {
+                0 => PerformanceProfile::LowResource,
+                2 => PerformanceProfile::HighQuality,
+                _ => PerformanceProfile::Balanced,
+            };
+        }
+        HitId::Skip => {
+            st.outcome = Outcome::UseRecommended;
+            st.closed = true;
+        }
+        HitId::Apply => {
+            st.outcome = Outcome::ApplyCustom;
+            st.closed = true;
+        }
+    }
+}
+
+fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
     let Some(ref surface) = st.surface else {
-        return;
+        return Ok(());
     };
     st.hits.clear();
     let t = &st.tokens;
     let rtl = st.lang.is_rtl();
+    let w = st.width_dip;
+    let h = st.height_dip;
     let frame = surface.begin_frame_guard();
 
+    // SAFETY: Direct2D draw calls strictly scoped within `frame` (`BeginDraw`..`finish_immediate`).
     unsafe {
         let ctx = &surface.d2d_ctx;
         ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -91,70 +156,81 @@ fn render_first_run(st: &mut FirstRunState) {
         let full = D2D_RECT_F {
             left: 0.5,
             top: 0.5,
-            right: MODAL_W_DIP - 0.5,
-            bottom: MODAL_H_DIP - 0.5,
+            right: w - 0.5,
+            bottom: h - 0.5,
         };
-        draw_glass_surface(surface, full, t.radii.window, GlassSurfaceLevel::Floating, t, 1.0);
+        draw_glass_surface(
+            surface,
+            full,
+            t.radii.window,
+            GlassSurfaceLevel::Floating,
+            t,
+            1.0,
+        );
 
-        // Title + device class pill
-        let title_r = D2D_RECT_F {
-            left: PAD_DIP,
-            top: 22.0,
-            right: MODAL_W_DIP - PAD_DIP,
-            bottom: 52.0,
+        // Measure device class badge first so Title never collides with it in any language.
+        let badge_lbl = st.lang.t(st.input.kind_i18n_key());
+        let badge_w = surface
+            .create_font_ex(
+                t.typography.badge.max(9.0),
+                FontWeight::SemiBold,
+                TextAlign::Center,
+                rtl,
+            )
+            .map(|bf| (surface.measure_text_width(badge_lbl, &bf) + 22.0).clamp(84.0, 196.0))
+            .unwrap_or(132.0);
+
+        let (title_r, badge_r) = if rtl {
+            (
+                D2D_RECT_F {
+                    left: PAD_DIP + badge_w + 12.0,
+                    top: 20.0,
+                    right: w - PAD_DIP,
+                    bottom: 50.0,
+                },
+                D2D_RECT_F {
+                    left: PAD_DIP,
+                    top: 24.0,
+                    right: PAD_DIP + badge_w,
+                    bottom: 46.0,
+                },
+            )
+        } else {
+            (
+                D2D_RECT_F {
+                    left: PAD_DIP,
+                    top: 20.0,
+                    right: w - PAD_DIP - badge_w - 12.0,
+                    bottom: 50.0,
+                },
+                D2D_RECT_F {
+                    left: w - PAD_DIP - badge_w,
+                    top: 24.0,
+                    right: w - PAD_DIP,
+                    bottom: 46.0,
+                },
+            )
         };
+
         if let (Ok(tf), Ok(tb)) = (
-            surface.create_font_ex(20.0, FontWeight::Bold, TextAlign::Leading, rtl),
+            surface.create_font_ex(
+                t.typography.page_title,
+                FontWeight::Bold,
+                TextAlign::Leading,
+                rtl,
+            ),
             surface.get_or_create_brush(t.text),
         ) {
-            let tw: Vec<u16> = st.lang.t("setup.title").encode_utf16().collect();
-            ctx.DrawText(
-                &tw,
-                &tf,
-                &title_r,
-                &tb,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
+            surface.draw_text_wrapped_ellipsis(st.lang.t("setup.title"), &tf, title_r, &tb);
         }
 
-        let badge_lbl = st.lang.t(st.input.kind_i18n_key());
-        let badge_w = 132.0;
-        let badge_r = if rtl {
-            D2D_RECT_F {
-                left: PAD_DIP,
-                top: 24.0,
-                right: PAD_DIP + badge_w,
-                bottom: 46.0,
-            }
-        } else {
-            D2D_RECT_F {
-                left: MODAL_W_DIP - PAD_DIP - badge_w,
-                top: 24.0,
-                right: MODAL_W_DIP - PAD_DIP,
-                bottom: 46.0,
-            }
-        };
         let tone = match st.input.kind() {
             glass_core::DeviceKind::LowResource => StatusTone::Warning,
             _ => StatusTone::Accent,
         };
         draw_mini_badge(surface, badge_r, badge_lbl, tone, t, 1.0, rtl);
 
-        // Subtitle + hardware summary
-        let sub_r = D2D_RECT_F {
-            left: PAD_DIP,
-            top: 52.0,
-            right: MODAL_W_DIP - PAD_DIP,
-            bottom: 84.0,
-        };
-        let specs = format!(
-            "{}  •  {} GB RAM  •  {}× mon  •  {}",
-            st.lang.t("setup.subtitle"),
-            (st.input.total_ram_mb as f32 / 1024.0).round().max(1.0) as u32,
-            st.input.monitor_count,
-            st.input.gpu_name
-        );
+        // Wrapped subtitle (up to 2 lines) + dedicated single-line hardware specs summary
         if let (Ok(sf), Ok(sb)) = (
             surface.create_font_ex(
                 t.typography.caption,
@@ -164,33 +240,83 @@ fn render_first_run(st: &mut FirstRunState) {
             ),
             surface.get_or_create_brush(t.text_secondary),
         ) {
-            let sw: Vec<u16> = specs.encode_utf16().collect();
-            ctx.DrawText(
-                &sw,
-                &sf,
-                &sub_r,
-                &sb,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
+            let sub_r = D2D_RECT_F {
+                left: PAD_DIP,
+                top: 52.0,
+                right: w - PAD_DIP,
+                bottom: 84.0,
+            };
+            surface.draw_text_wrapped_ellipsis(st.lang.t("setup.subtitle"), &sf, sub_r, &sb);
+        }
+
+        let specs = format!(
+            "{} GB RAM  •  {}×  •  {}",
+            (st.input.total_ram_mb as f32 / 1024.0).round().max(1.0) as u32,
+            st.input.monitor_count,
+            st.input.gpu_name
+        );
+        if let (Ok(mf), Ok(mb)) = (
+            surface.create_font_ex(
+                t.typography.badge.max(10.0),
+                FontWeight::Medium,
+                TextAlign::Leading,
+                rtl,
+            ),
+            surface.get_or_create_brush(t.muted),
+        ) {
+            let specs_r = D2D_RECT_F {
+                left: PAD_DIP,
+                top: 86.0,
+                right: w - PAD_DIP,
+                bottom: 106.0,
+            };
+            surface.draw_text_wrapped_ellipsis(&specs, &mf, specs_r, &mb);
         }
 
         // Inset grouped module toggles
         let rows: [(&str, bool, HitId); 7] = [
-            (st.lang.t("dock_cfg.enable"), st.sel.dock_enabled, HitId::ToggleDock),
-            (st.lang.t("tb_cfg.enable"), st.sel.topbar_enabled, HitId::ToggleTopBar),
-            (st.lang.t("setup.mod_battery"), st.sel.show_battery, HitId::ToggleBattery),
-            (st.lang.t("setup.mod_wifi"), st.sel.show_wifi, HitId::ToggleWifi),
-            (st.lang.t("setup.mod_bluetooth"), st.sel.show_bluetooth, HitId::ToggleBluetooth),
-            (st.lang.t("setup.mod_keyboard"), st.sel.show_keyboard_layout, HitId::ToggleKeyboard),
-            (st.lang.t("island.enable"), st.sel.glass_island_enabled, HitId::ToggleGlassIsland),
+            (
+                st.lang.t("dock_cfg.enable"),
+                st.sel.dock_enabled,
+                HitId::ToggleDock,
+            ),
+            (
+                st.lang.t("tb_cfg.enable"),
+                st.sel.topbar_enabled,
+                HitId::ToggleTopBar,
+            ),
+            (
+                st.lang.t("setup.mod_battery"),
+                st.sel.show_battery,
+                HitId::ToggleBattery,
+            ),
+            (
+                st.lang.t("setup.mod_wifi"),
+                st.sel.show_wifi,
+                HitId::ToggleWifi,
+            ),
+            (
+                st.lang.t("setup.mod_bluetooth"),
+                st.sel.show_bluetooth,
+                HitId::ToggleBluetooth,
+            ),
+            (
+                st.lang.t("setup.mod_keyboard"),
+                st.sel.show_keyboard_layout,
+                HitId::ToggleKeyboard,
+            ),
+            (
+                st.lang.t("island.enable"),
+                st.sel.glass_island_enabled,
+                HitId::ToggleGlassIsland,
+            ),
         ];
 
-        let group_top = 96.0;
+        let group_top = 116.0;
         let group_r = D2D_RECT_F {
             left: PAD_DIP,
             top: group_top,
-            right: MODAL_W_DIP - PAD_DIP,
+            right: w - PAD_DIP,
             bottom: group_top + ROW_H_DIP * rows.len() as f32,
         };
         draw_inset_group(surface, group_r, t, 1.0);
@@ -204,7 +330,39 @@ fn render_first_run(st: &mut FirstRunState) {
                 bottom: ry + ROW_H_DIP,
             };
             if i > 0 {
-                draw_inset_row_divider(surface, group_r.left + 14.0, group_r.right - 14.0, ry, t, 1.0);
+                draw_inset_row_divider(
+                    surface,
+                    group_r.left + 14.0,
+                    group_r.right - 14.0,
+                    ry,
+                    t,
+                    1.0,
+                );
+            }
+            let is_hov = st.hovered == Some(*hit);
+            let is_press = st.pressed == Some(*hit);
+            let is_foc = st.focused == Some(*hit);
+            if is_hov || is_press {
+                let col = if is_press {
+                    t.control_pressed
+                } else {
+                    t.surface_hover
+                };
+                if let Ok(hb) = surface.get_or_create_brush(col) {
+                    ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: row_rect.left + 4.0,
+                                top: row_rect.top + 2.0,
+                                right: row_rect.right - 4.0,
+                                bottom: row_rect.bottom - 2.0,
+                            },
+                            radiusX: t.radii.sm,
+                            radiusY: t.radii.sm,
+                        },
+                        &hb,
+                    );
+                }
             }
             let txt_r = if rtl {
                 D2D_RECT_F {
@@ -222,7 +380,12 @@ fn render_first_run(st: &mut FirstRunState) {
                 }
             };
             if let (Ok(rf), Ok(rb)) = (
-                surface.create_font_ex(t.typography.body, FontWeight::Medium, TextAlign::Leading, rtl),
+                surface.create_font_ex(
+                    t.typography.body,
+                    FontWeight::Medium,
+                    TextAlign::Leading,
+                    rtl,
+                ),
                 surface.get_or_create_brush(t.text),
             ) {
                 let lw: Vec<u16> = label.encode_utf16().collect();
@@ -255,12 +418,28 @@ fn render_first_run(st: &mut FirstRunState) {
                 tog_r,
                 if *on { 1.0 } else { 0.0 },
                 ControlState {
-                    hovered: st.hovered == Some(*hit),
+                    hovered: is_hov,
+                    pressed: is_press,
+                    focused: is_foc,
                     ..ControlState::normal()
                 },
                 t,
                 1.0,
             );
+            if is_foc {
+                draw_focus_ring(
+                    surface,
+                    D2D_RECT_F {
+                        left: row_rect.left + 4.0,
+                        top: row_rect.top + 3.0,
+                        right: row_rect.right - 4.0,
+                        bottom: row_rect.bottom - 3.0,
+                    },
+                    t.radii.sm,
+                    t,
+                    1.0,
+                );
+            }
             st.hits.push((row_rect, *hit));
         }
 
@@ -269,7 +448,7 @@ fn render_first_run(st: &mut FirstRunState) {
         let seg_r = D2D_RECT_F {
             left: PAD_DIP,
             top: seg_top,
-            right: MODAL_W_DIP - PAD_DIP,
+            right: w - PAD_DIP,
             bottom: seg_top + 32.0,
         };
         let perf_labels = [
@@ -286,30 +465,34 @@ fn render_first_run(st: &mut FirstRunState) {
             Some(HitId::Perf(i)) => Some(i),
             _ => None,
         };
+        let foc_perf = matches!(st.focused, Some(HitId::Perf(_)));
         let seg_rects = draw_segmented_control(
             surface,
             seg_r,
             &perf_labels,
             sel_idx,
             hov_idx,
-            false,
+            foc_perf,
             t,
             1.0,
             rtl,
         );
         for (i, r) in seg_rects.into_iter().enumerate() {
+            if st.focused == Some(HitId::Perf(i)) {
+                draw_focus_ring(surface, r, t.radii.sm, t, 1.0);
+            }
             st.hits.push((r, HitId::Perf(i)));
         }
 
-        // Footer action buttons: Skip (Use Recommended) & Apply (Get Started)
-        let btn_y = MODAL_H_DIP - PAD_DIP - 36.0;
-        let btn_w = (MODAL_W_DIP - PAD_DIP * 2.0 - 12.0) * 0.5;
+        // Footer action buttons: Use Recommended & Get Started
+        let btn_y = h - PAD_DIP - 36.0;
+        let btn_w = (w - PAD_DIP * 2.0 - 12.0) * 0.5;
         let (skip_r, apply_r) = if rtl {
             (
                 D2D_RECT_F {
                     left: PAD_DIP + btn_w + 12.0,
                     top: btn_y,
-                    right: MODAL_W_DIP - PAD_DIP,
+                    right: w - PAD_DIP,
                     bottom: btn_y + 36.0,
                 },
                 D2D_RECT_F {
@@ -330,7 +513,7 @@ fn render_first_run(st: &mut FirstRunState) {
                 D2D_RECT_F {
                     left: PAD_DIP + btn_w + 12.0,
                     top: btn_y,
-                    right: MODAL_W_DIP - PAD_DIP,
+                    right: w - PAD_DIP,
                     bottom: btn_y + 36.0,
                 },
             )
@@ -342,6 +525,8 @@ fn render_first_run(st: &mut FirstRunState) {
             ButtonVariant::Secondary,
             ControlState {
                 hovered: st.hovered == Some(HitId::Skip),
+                pressed: st.pressed == Some(HitId::Skip),
+                focused: st.focused == Some(HitId::Skip),
                 ..ControlState::normal()
             },
             t,
@@ -355,6 +540,8 @@ fn render_first_run(st: &mut FirstRunState) {
             ButtonVariant::Primary,
             ControlState {
                 hovered: st.hovered == Some(HitId::Apply),
+                pressed: st.pressed == Some(HitId::Apply),
+                focused: st.focused == Some(HitId::Apply),
                 ..ControlState::normal()
             },
             t,
@@ -364,7 +551,48 @@ fn render_first_run(st: &mut FirstRunState) {
         st.hits.push((skip_r, HitId::Skip));
         st.hits.push((apply_r, HitId::Apply));
     }
-    let _ = frame.finish_immediate(surface);
+    frame.finish_immediate(surface)
+}
+
+fn render_first_run(st: &mut FirstRunState) {
+    let res = draw_first_run_frame(st);
+    let lost = res
+        .as_ref()
+        .err()
+        .map(|e| is_device_loss_hr(e.code().0))
+        .unwrap_or(false)
+        || st
+            .surface
+            .as_ref()
+            .map(|s| s.is_device_lost())
+            .unwrap_or(false);
+    if lost {
+        let hwnd = st.hwnd;
+        if let Some(ref mut surface) = st.surface {
+            if surface.recover_if_device_lost(hwnd).unwrap_or(false) {
+                let _ = draw_first_run_frame(st);
+            }
+        }
+    }
+}
+
+fn move_focus(st: &mut FirstRunState, delta: isize) {
+    let len = FOCUS_ORDER.len() as isize;
+    let cur = st
+        .focused
+        .and_then(|f| FOCUS_ORDER.iter().position(|&x| x == f))
+        .map(|i| i as isize);
+    let next_idx = match cur {
+        Some(i) => (i + delta).rem_euclid(len) as usize,
+        None => {
+            if delta >= 0 {
+                0
+            } else {
+                (len - 1) as usize
+            }
+        }
+    };
+    st.focused = Some(FOCUS_ORDER[next_idx]);
 }
 
 unsafe extern "system" fn fr_wnd_proc(
@@ -379,24 +607,102 @@ unsafe extern "system" fn fr_wnd_proc(
                 FR_STATE.with(|c| {
                     if let Ok(mut g) = c.try_borrow_mut() {
                         if let Some(st) = g.as_mut() {
+                            st.outcome = Outcome::Cancelled;
                             st.closed = true;
                         }
                     }
                 });
                 LRESULT(0)
             }
-            WM_KEYDOWN => {
-                let vk = wparam.0 as u16;
-                if vk == VK_ESCAPE.0 || vk == VK_RETURN.0 {
+            WM_DPICHANGED => {
+                if let Some((new_dpi, r)) = dpi_from_wm_dpichanged(wparam, lparam) {
                     FR_STATE.with(|c| {
                         if let Ok(mut g) = c.try_borrow_mut() {
                             if let Some(st) = g.as_mut() {
-                                st.accepted = vk == VK_RETURN.0;
-                                st.closed = true;
+                                st.dpi = new_dpi;
+                                let scale = new_dpi / 96.0;
+                                let x = r.left;
+                                let y = r.top;
+                                let w_px = (r.right - r.left).max(1);
+                                let h_px = (r.bottom - r.top).max(1);
+                                st.width_dip = (w_px as f32 / scale).max(320.0);
+                                st.height_dip = (h_px as f32 / scale).max(320.0);
+                                let rad_px = st.tokens.radii.window * scale;
+                                if let Some(ref bd) = st.win10_backdrop {
+                                    bd.sync_pair_rounded(
+                                        hwnd,
+                                        HWND_TOPMOST,
+                                        x,
+                                        y,
+                                        w_px,
+                                        h_px,
+                                        rad_px.round() as i32,
+                                        SWP_NOACTIVATE | SWP_NOZORDER,
+                                        st.blur_enabled,
+                                    );
+                                } else {
+                                    let _ = SetWindowPos(
+                                        hwnd,
+                                        None,
+                                        x,
+                                        y,
+                                        w_px,
+                                        h_px,
+                                        SWP_NOACTIVATE | SWP_NOZORDER,
+                                    );
+                                }
+                                if let Some(ref mut surf) = st.surface {
+                                    let _ = surf.resize(w_px as u32, h_px as u32, new_dpi);
+                                }
+                                if let Some(ref mut blur) = st.win11_blur {
+                                    blur.update_pill(0.0, 0.0, w_px as f32, h_px as f32, rad_px);
+                                }
+                                render_first_run(st);
                             }
                         }
                     });
                 }
+                LRESULT(0)
+            }
+            WM_KEYDOWN => {
+                let vk = wparam.0 as u16;
+                FR_STATE.with(|c| {
+                    if let Ok(mut g) = c.try_borrow_mut() {
+                        if let Some(st) = g.as_mut() {
+                            if vk == VK_ESCAPE.0 {
+                                st.outcome = Outcome::Cancelled;
+                                st.closed = true;
+                            } else if vk == VK_TAB.0 {
+                                let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
+                                move_focus(st, if shift { -1 } else { 1 });
+                                render_first_run(st);
+                            } else if vk == VK_DOWN.0 || vk == VK_RIGHT.0 {
+                                move_focus(st, 1);
+                                render_first_run(st);
+                            } else if vk == VK_UP.0 || vk == VK_LEFT.0 {
+                                move_focus(st, -1);
+                                render_first_run(st);
+                            } else if vk == VK_SPACE.0 {
+                                if let Some(f) = st.focused {
+                                    apply_hit_action(st, f);
+                                    if !st.closed {
+                                        render_first_run(st);
+                                    }
+                                }
+                            } else if vk == VK_RETURN.0 {
+                                if let Some(f) = st.focused {
+                                    apply_hit_action(st, f);
+                                    if !st.closed {
+                                        render_first_run(st);
+                                    }
+                                } else {
+                                    st.outcome = Outcome::ApplyCustom;
+                                    st.closed = true;
+                                }
+                            }
+                        }
+                    }
+                });
                 LRESULT(0)
             }
             WM_MOUSEMOVE => {
@@ -437,7 +743,21 @@ unsafe extern "system" fn fr_wnd_proc(
                     if let Ok(mut g) = c.try_borrow_mut() {
                         if let Some(st) = g.as_mut() {
                             st.tracking_mouse = false;
-                            if st.hovered.take().is_some() {
+                            let changed =
+                                st.hovered.take().is_some() || st.pressed.take().is_some();
+                            if changed {
+                                render_first_run(st);
+                            }
+                        }
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_CAPTURECHANGED => {
+                FR_STATE.with(|c| {
+                    if let Ok(mut g) = c.try_borrow_mut() {
+                        if let Some(st) = g.as_mut() {
+                            if st.pressed.take().is_some() {
                                 render_first_run(st);
                             }
                         }
@@ -448,43 +768,55 @@ unsafe extern "system" fn fr_wnd_proc(
             WM_LBUTTONDOWN => {
                 let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
                 let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                let mut should_capture = false;
                 FR_STATE.with(|c| {
                     if let Ok(mut g) = c.try_borrow_mut() {
                         if let Some(st) = g.as_mut() {
                             let x = x_px as f32 * 96.0 / st.dpi;
                             let y = y_px as f32 * 96.0 / st.dpi;
-                            if let Some((_, hit)) = st.hits.iter().rev().find(|(r, _)| pt_in(*r, x, y)).copied() {
-                                match hit {
-                                    HitId::ToggleDock => st.sel.dock_enabled = !st.sel.dock_enabled,
-                                    HitId::ToggleTopBar => st.sel.topbar_enabled = !st.sel.topbar_enabled,
-                                    HitId::ToggleBattery => st.sel.show_battery = !st.sel.show_battery,
-                                    HitId::ToggleWifi => st.sel.show_wifi = !st.sel.show_wifi,
-                                    HitId::ToggleBluetooth => st.sel.show_bluetooth = !st.sel.show_bluetooth,
-                                    HitId::ToggleKeyboard => {
-                                        st.sel.show_keyboard_layout = !st.sel.show_keyboard_layout
-                                    }
-                                    HitId::ToggleGlassIsland => {
-                                        st.sel.glass_island_enabled = !st.sel.glass_island_enabled
-                                    }
-                                    HitId::Perf(i) => {
-                                        st.sel.perf_profile = match i {
-                                            0 => PerformanceProfile::LowResource,
-                                            2 => PerformanceProfile::HighQuality,
-                                            _ => PerformanceProfile::Balanced,
-                                        };
-                                    }
-                                    HitId::Skip => {
-                                        st.accepted = false;
-                                        st.closed = true;
-                                    }
-                                    HitId::Apply => {
-                                        st.accepted = true;
-                                        st.closed = true;
-                                    }
+                            let hit = st
+                                .hits
+                                .iter()
+                                .rev()
+                                .find(|(r, _)| pt_in(*r, x, y))
+                                .map(|(_, id)| *id);
+                            st.pressed = hit;
+                            if hit.is_some() {
+                                st.focused = hit;
+                                should_capture = true;
+                            }
+                            render_first_run(st);
+                        }
+                    }
+                });
+                if should_capture {
+                    let _ = SetCapture(hwnd);
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
+                let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                let _ = ReleaseCapture();
+                FR_STATE.with(|c| {
+                    if let Ok(mut g) = c.try_borrow_mut() {
+                        if let Some(st) = g.as_mut() {
+                            let pressed = st.pressed.take();
+                            let x = x_px as f32 * 96.0 / st.dpi;
+                            let y = y_px as f32 * 96.0 / st.dpi;
+                            let hit = st
+                                .hits
+                                .iter()
+                                .rev()
+                                .find(|(r, _)| pt_in(*r, x, y))
+                                .map(|(_, id)| *id);
+                            if let (Some(p), Some(h)) = (pressed, hit) {
+                                if p == h {
+                                    apply_hit_action(st, h);
                                 }
-                                if !st.closed {
-                                    render_first_run(st);
-                                }
+                            }
+                            if !st.closed {
+                                render_first_run(st);
                             }
                         }
                     }
@@ -497,41 +829,62 @@ unsafe extern "system" fn fr_wnd_proc(
     .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
-/// Shows the hardware-aware First-Run Setup modal and returns the confirmed selection
-/// (or the recommended `default_sel` if dismissed/skipped).
+/// Shows the hardware-aware First-Run Setup modal.
+/// Returns `Some(selection)` if confirmed ("Get Started" or "Use Recommended"),
+/// or `None` if dismissed via `Esc` / window close (so re-running from Settings never clobbers config).
 pub fn show_first_run_setup(
     theme: &ThemeConfig,
     lang: UiLang,
     input: &DevicePresetInput,
     default_sel: &FirstRunPresetSelection,
-) -> FirstRunPresetSelection {
+) -> Option<FirstRunPresetSelection> {
+    let already_open = FR_STATE.with(|c| c.try_borrow().map(|g| g.is_some()).unwrap_or(true));
+    if already_open {
+        return None;
+    }
+
+    // SAFETY: Win32 window registration/creation, backdrop attachment, and modal message loop
+    // confined strictly to the STA UI thread with RAII cleanup before `DestroyWindow`.
     unsafe {
         let Ok(hinst) = GetModuleHandleW(None) else {
-            return *default_sel;
+            return None;
         };
         FR_REG.with(|r| {
-            if !*r.borrow() {
-                let wc = WNDCLASSEXW {
-                    cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                    lpfnWndProc: Some(fr_wnd_proc),
-                    hInstance: hinst.into(),
-                    hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-                    lpszClassName: w!("GlassShellFirstRun"),
-                    ..Default::default()
-                };
-                if RegisterClassExW(&wc) != 0 {
-                    *r.borrow_mut() = true;
+            if let Ok(mut reg) = r.try_borrow_mut() {
+                if !*reg {
+                    let wc = WNDCLASSEXW {
+                        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                        lpfnWndProc: Some(fr_wnd_proc),
+                        hInstance: hinst.into(),
+                        hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                        lpszClassName: w!("GlassShellFirstRun"),
+                        ..Default::default()
+                    };
+                    if RegisterClassExW(&wc) != 0 {
+                        *reg = true;
+                    }
                 }
             }
         });
 
         let mon = monitor_from_cursor();
-        let dpi = mon.dpi;
+        let dpi = mon.dpi.max(96.0);
         let scale = dpi / 96.0;
-        let w_px = (MODAL_W_DIP * scale).round() as i32;
-        let h_px = (MODAL_H_DIP * scale).round() as i32;
-        let x_px = mon.work_rect.left + ((mon.work_rect.right - mon.work_rect.left) - w_px) / 2;
-        let y_px = mon.work_rect.top + ((mon.work_rect.bottom - mon.work_rect.top) - h_px) / 2;
+        let want_w = (MODAL_W_DIP * scale).round() as i32;
+        let want_h = (MODAL_H_DIP * scale).round() as i32;
+        let margin_px = (12.0 * scale).round() as i32;
+        let (x_px, y_px, w_px, h_px) = clamp_popup_rect_in_work_area(
+            0,
+            0,
+            want_w,
+            want_h,
+            mon.work_rect,
+            margin_px,
+            PopupAlignX::CenterInWorkArea,
+            PopupAlignY::CenterInWorkArea,
+        );
+        let width_dip = (w_px as f32 / scale).max(320.0);
+        let height_dip = (h_px as f32 / scale).max(320.0);
 
         let Ok(hwnd) = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
@@ -547,35 +900,85 @@ pub fn show_first_run_setup(
             hinst,
             None,
         ) else {
-            return *default_sel;
+            return None;
         };
 
-        let surface = GfxSurface::new(hwnd, w_px as u32, h_px as u32, dpi).ok();
+        let Ok(surface) = GfxSurface::new(hwnd, w_px as u32, h_px as u32, dpi) else {
+            let _ = DestroyWindow(hwnd);
+            return None;
+        };
+
+        let tokens = DesignTokens::from_theme(theme);
+        let rad_px = tokens.radii.window * scale;
+        let mut win11_blur = None;
+        let mut win10_backdrop = None;
+        if theme.blur_enabled {
+            if is_windows_11_or_newer() {
+                if let Ok(mut b) = RoundedBlurBackdrop::new(hwnd, tokens.effects.blur_sigma) {
+                    b.update_pill(0.0, 0.0, w_px as f32, h_px as f32, rad_px);
+                    win11_blur = Some(b);
+                }
+            }
+            if win11_blur.is_none() {
+                win10_backdrop = GlassBackdropWindow::new(theme.dark_mode);
+            }
+        }
+
         let mut st = FirstRunState {
-            surface,
+            hwnd,
+            surface: Some(surface),
+            win11_blur,
+            win10_backdrop,
+            blur_enabled: theme.blur_enabled,
             dpi,
-            tokens: DesignTokens::from_theme(theme),
+            width_dip,
+            height_dip,
+            tokens,
             lang,
             input: input.clone(),
             sel: *default_sel,
             hovered: None,
+            pressed: None,
+            focused: None,
             hits: Vec::new(),
             tracking_mouse: false,
             closed: false,
-            accepted: false,
+            outcome: Outcome::Cancelled,
         };
         render_first_run(&mut st);
-        FR_STATE.with(|c| *c.borrow_mut() = Some(st));
+
+        let has_win10_bd = st.win10_backdrop.is_some();
+        if let Some(ref bd) = st.win10_backdrop {
+            bd.sync_pair_rounded(
+                hwnd,
+                HWND_TOPMOST,
+                x_px,
+                y_px,
+                w_px,
+                h_px,
+                rad_px.round() as i32,
+                SWP_SHOWWINDOW,
+                theme.blur_enabled,
+            );
+        }
+
+        let stored = FR_STATE.with(|c| {
+            if let Ok(mut g) = c.try_borrow_mut() {
+                *g = Some(st);
+                true
+            } else {
+                false
+            }
+        });
+        if !stored {
+            let _ = DestroyWindow(hwnd);
+            return None;
+        }
+
         let _modal = ActiveModalGuard::register(hwnd);
-        let _ = SetWindowPos(
-            hwnd,
-            HWND_TOPMOST,
-            x_px,
-            y_px,
-            w_px,
-            h_px,
-            SWP_SHOWWINDOW,
-        );
+        if !has_win10_bd {
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
+        }
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
 
@@ -605,17 +1008,21 @@ pub fn show_first_run_setup(
             c.try_borrow_mut()
                 .ok()
                 .and_then(|mut g| g.take())
-                .map(|mut s| {
+                .and_then(|mut s| {
+                    let _ = s.hwnd;
+                    s.win11_blur = None;
+                    s.win10_backdrop = None;
                     s.surface = None;
-                    if s.accepted {
-                        s.sel
-                    } else {
-                        *default_sel
+                    match s.outcome {
+                        Outcome::ApplyCustom => Some(s.sel),
+                        Outcome::UseRecommended => Some(*default_sel),
+                        Outcome::Cancelled => None,
                     }
                 })
-                .unwrap_or(*default_sel)
         });
-        let _ = DestroyWindow(hwnd);
+        if IsWindow(hwnd).as_bool() {
+            let _ = DestroyWindow(hwnd);
+        }
         glass_gfx::trim_gpu_memory();
         result
     }

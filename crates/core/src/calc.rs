@@ -38,23 +38,35 @@ pub fn eval_calc_input(input: &str) -> Option<f64> {
     if let Some(v) = eval_math_expression(&normalized) {
         return Some(v);
     }
-    normalized
-        .parse::<f64>()
-        .ok()
-        .filter(|v| v.is_finite())
+    normalized.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
-/// Formats a calculator result cleanly without noisy trailing zeros or `-0`.
+/// Formats a calculator result cleanly without noisy trailing zeros, `-0`, or 300-digit overflow.
 pub fn format_calc_number(val: f64) -> String {
     if !val.is_finite() {
         return "Error".to_string();
     }
-    let v = if val.abs() < 1e-12 { 0.0 } else { val };
-    if v.abs() < 1e12 && (v - v.round()).abs() < 1e-9 {
-        return format!("{}", v.round() as i64);
+    let v = if val == 0.0 { 0.0 } else { val };
+    if v.abs() >= 1e12 || (v != 0.0 && v.abs() < 1e-6) {
+        let raw = format!("{v:.6e}");
+        if let Some((mant, exp)) = raw.split_once('e') {
+            let trimmed_m = mant.trim_end_matches('0').trim_end_matches('.');
+            let clean_m = if trimmed_m == "-0" { "0" } else { trimmed_m };
+            return format!("{clean_m}e{exp}");
+        }
+        return raw;
+    }
+    if (v - v.round()).abs() < 1e-9 {
+        let n = v.round() as i64;
+        return format!("{n}");
     }
     let s = format!("{v:.8}");
-    s.trim_end_matches('0').trim_end_matches('.').to_string()
+    let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+    if trimmed == "-0" || trimmed.is_empty() {
+        "0".to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 fn skip_ws(b: &[u8], pos: &mut usize) {
@@ -100,7 +112,7 @@ fn parse_term(b: &[u8], pos: &mut usize, depth: usize) -> Option<f64> {
             b'/' => {
                 *pos += 1;
                 let rhs = parse_factor(b, pos, depth)?;
-                if rhs.abs() < f64::EPSILON {
+                if rhs == 0.0 {
                     return None;
                 }
                 left /= rhs;
@@ -140,9 +152,11 @@ fn parse_factor(b: &[u8], pos: &mut usize, depth: usize) -> Option<f64> {
 
     let start = *pos;
     let mut has_dot = false;
+    let mut has_digits = false;
     while *pos < b.len() {
         let ch = b[*pos];
         if ch.is_ascii_digit() {
+            has_digits = true;
             *pos += 1;
         } else if ch == b'.' && !has_dot {
             has_dot = true;
@@ -151,11 +165,28 @@ fn parse_factor(b: &[u8], pos: &mut usize, depth: usize) -> Option<f64> {
             break;
         }
     }
-    if *pos == start {
+    if !has_digits {
         return None;
     }
+    // Optional scientific exponent (e.g. `1.5e12`, `3e-7`) so formatted sci results re-evaluate cleanly.
+    if *pos < b.len() && (b[*pos] == b'e' || b[*pos] == b'E') {
+        let exp_start = *pos;
+        let mut p = *pos + 1;
+        if p < b.len() && (b[p] == b'+' || b[p] == b'-') {
+            p += 1;
+        }
+        let digit_start = p;
+        while p < b.len() && b[p].is_ascii_digit() {
+            p += 1;
+        }
+        if p > digit_start {
+            *pos = p;
+        } else {
+            *pos = exp_start;
+        }
+    }
     let s = std::str::from_utf8(&b[start..*pos]).ok()?;
-    s.parse::<f64>().ok()
+    s.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
 #[cfg(test)]
@@ -172,6 +203,15 @@ mod tests {
         assert_eq!(eval_calc_input("12×3−6÷2"), Some(33.0));
         assert_eq!(format_calc_number(42.0), "42");
         assert_eq!(format_calc_number(-0.0), "0");
+        assert_eq!(format_calc_number(-1e-13), "-1e-13");
+        let huge = format_calc_number(1e300);
+        assert!(
+            huge.contains('e'),
+            "large values must format scientifically: {huge}"
+        );
+        assert!(huge.len() <= 16);
+        assert_eq!(eval_calc_input("1e12 + 5"), Some(1e12 + 5.0));
+        assert_eq!(eval_calc_input("1 / 1e-17"), Some(1e17));
     }
 
     #[test]

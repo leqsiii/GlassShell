@@ -86,10 +86,35 @@ fn get_pid_exe_path(pid: u32) -> Option<String> {
 }
 
 fn get_process_exe_path(hwnd: HWND) -> Option<String> {
+    // SAFETY: Queries the process image path for `hwnd`. For UWP windows hosted by
+    // `ApplicationFrameHost.exe`, enumerates child windows synchronously to resolve the
+    // real hosted app PID so Dock/TopBar/Spaces match Store apps accurately.
     unsafe {
         let mut pid: u32 = 0;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        get_pid_exe_path(pid)
+        let path = get_pid_exe_path(pid)?;
+        let fname = path
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if fname == "applicationframehost.exe" {
+            let mut probe = UwpChildPidProbe {
+                host_pid: pid,
+                found_pid: 0,
+            };
+            let _ = EnumChildWindows(
+                hwnd,
+                Some(enum_uwp_child_pid_cb),
+                LPARAM(&mut probe as *mut UwpChildPidProbe as isize),
+            );
+            if probe.found_pid != 0 {
+                if let Some(child_path) = get_pid_exe_path(probe.found_pid) {
+                    return Some(child_path);
+                }
+            }
+        }
+        Some(path)
     }
 }
 

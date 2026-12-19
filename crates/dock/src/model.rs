@@ -1,5 +1,5 @@
 use glass_core::{AppConfig, PinnedApp, Spring, SpringConfig};
-use glass_win_shell::WindowInfo;
+use glass_win_shell::{detect_os_lang, WindowInfo};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -106,8 +106,8 @@ fn normalize_exe_key(path: &str) -> String {
 
 fn alnum_lower(s: &str) -> String {
     s.chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .map(|c| c.to_ascii_lowercase())
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
         .collect()
 }
 
@@ -119,14 +119,70 @@ fn exe_stem_from_key(key: &str) -> String {
     fname.strip_suffix(".exe").unwrap_or(fname).to_string()
 }
 
-/// Extracts `<target>.exe` from Squirrel/launcher args like `--processStart Discord.exe`.
+fn split_cmd_tokens(args: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    for ch in args.chars() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            c if c.is_whitespace() && !in_quotes => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn is_generic_launcher_host(exe_lower: &str) -> bool {
+    matches!(
+        exe_lower,
+        "update.exe"
+            | "cmd.exe"
+            | "powershell.exe"
+            | "pwsh.exe"
+            | "wscript.exe"
+            | "cscript.exe"
+            | "java.exe"
+            | "javaw.exe"
+            | "python.exe"
+            | "pythonw.exe"
+            | "msedge_proxy.exe"
+            | "chrome_proxy.exe"
+            | "rundll32.exe"
+    )
+}
+
+fn is_shell_icon_host(exe_lower: &str) -> bool {
+    is_generic_launcher_host(exe_lower)
+        || matches!(
+            exe_lower,
+            "explorer.exe" | "shell32.dll" | "imageres.dll" | "applicationframehost.exe"
+        )
+}
+
+fn has_scoping_args(args_lower: &str) -> bool {
+    args_lower.contains("--app-id=")
+        || args_lower.contains("--app=")
+        || args_lower.contains("--profile-directory=")
+}
+
+/// Extracts `<target>.exe` from Squirrel/launcher args like `--processStart Discord.exe`
+/// or `--processStart "My App.exe"` (respecting quoted filenames).
 fn extract_process_start_exe(args: &str) -> Option<String> {
-    let mut parts = args.split_whitespace();
-    while let Some(tok) = parts.next() {
-        let low = tok.to_ascii_lowercase();
-        if low == "--processstart" || low == "--process-start" {
-            if let Some(next) = parts.next() {
-                let exe = next.trim_matches('"').trim().to_ascii_lowercase();
+    let tokens = split_cmd_tokens(args);
+    let mut i = 0;
+    while i < tokens.len() {
+        let low = tokens[i].trim().to_ascii_lowercase();
+        if low == "--processstart" || low == "--process-start" || low == "-processstart" {
+            if let Some(next) = tokens.get(i + 1) {
+                let exe = next.trim().to_ascii_lowercase();
                 if exe.ends_with(".exe") {
                     return Some(normalize_exe_key(&exe));
                 }
@@ -134,33 +190,73 @@ fn extract_process_start_exe(args: &str) -> Option<String> {
         } else if let Some(val) = low
             .strip_prefix("--processstart=")
             .or_else(|| low.strip_prefix("--process-start="))
+            .or_else(|| low.strip_prefix("-processstart="))
         {
-            let exe = val.trim_matches('"').trim();
+            let exe = val.trim();
             if exe.ends_with(".exe") {
                 return Some(normalize_exe_key(exe));
             }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Computes a stable identity key for a `PinnedApp` that separates multi-app launchers
+/// (`Update.exe --processStart Discord.exe` vs `Slack.exe`, `cmd.exe`, browser `--app-id=`
+/// shortcuts, `.lnk` and `shell:AppsFolder\` entries) while cleanly deduplicating exact `.exe` pins.
+pub fn pinned_identity_key(entry: &PinnedApp) -> String {
+    if entry.is_separator() {
+        return String::new();
+    }
+    if let Some(target_exe) = extract_process_start_exe(&entry.args) {
+        return format!("exe:{target_exe}");
+    }
+    let low_path = entry.path.trim().to_ascii_lowercase();
+    let args_norm = split_cmd_tokens(&entry.args).join(" ").to_ascii_lowercase();
+    if low_path.ends_with(".exe") {
+        let fname = normalize_exe_key(&low_path);
+        if is_generic_launcher_host(&fname) || has_scoping_args(&args_norm) {
+            format!("host:{low_path}|{args_norm}")
+        } else {
+            format!("exe:{fname}")
+        }
+    } else if args_norm.is_empty() {
+        format!("path:{low_path}")
+    } else {
+        format!("path:{low_path}|{args_norm}")
+    }
+}
+
+/// Pass 1 exact key: matches direct `.exe` pins and Squirrel `--processStart <exe>`.
+fn pinned_exact_exe_key(pinned: &PinnedApp) -> Option<String> {
+    if let Some(target_exe) = extract_process_start_exe(&pinned.args) {
+        return Some(target_exe);
+    }
+    let low_path = pinned.path.trim().to_ascii_lowercase();
+    if low_path.ends_with(".exe") {
+        let fname = normalize_exe_key(&low_path);
+        if !is_generic_launcher_host(&fname) {
+            return Some(fname);
         }
     }
     None
 }
 
-/// Resolves whether a live window group matches an existing `PinnedApp` entry —
-/// handles `.exe`, Squirrel `Update.exe --processStart`, `.lnk` shortcuts, and
-/// `shell:AppsFolder\` UWP/Store AUMIDs without merging unrelated apps.
-fn pinned_matches_group(pinned: &PinnedApp, group_key: &str, sample: &WindowInfo) -> bool {
-    let norm_path = normalize_exe_key(&pinned.path);
-    if norm_path == group_key {
-        return true;
-    }
-    if let Some(target_exe) = extract_process_start_exe(&pinned.args) {
-        if target_exe == group_key {
-            return true;
-        }
-    }
+/// Pass 2 heuristic matcher for `.lnk`, `.appref-ms`, `shell:AppsFolder\` AUMIDs, and
+/// non-shell `.exe` icon paths — only invoked after Pass 1 claims all exact matches.
+fn pinned_matches_group_heuristic(
+    pinned: &PinnedApp,
+    group_key: &str,
+    sample: &WindowInfo,
+) -> bool {
     if let Some(ref ic) = pinned.icon_path {
         let ic_low = ic.trim().to_ascii_lowercase();
-        if ic_low.ends_with(".exe") && normalize_exe_key(&ic_low) == group_key {
-            return true;
+        if ic_low.ends_with(".exe") {
+            let ic_exe = normalize_exe_key(&ic_low);
+            if !is_shell_icon_host(&ic_exe) && ic_exe == group_key {
+                return true;
+            }
         }
     }
 
@@ -186,8 +282,13 @@ fn pinned_matches_group(pinned: &PinnedApp, group_key: &str, sample: &WindowInfo
             }
         }
         if low_path.starts_with("shell:appsfolder\\") && g_stem.len() >= 4 {
-            let aumid_alnum = alnum_lower(&low_path["shell:appsfolder\\".len()..]);
-            if aumid_alnum.contains(&g_stem) {
+            let suffix = &low_path["shell:appsfolder\\".len()..];
+            // Whole-token matching prevents false substring collisions (e.g. "code" inside "barcode").
+            let matched_token = suffix
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|t| !t.is_empty())
+                .any(|tok| alnum_lower(tok) == g_stem);
+            if matched_token {
                 return true;
             }
         }
@@ -310,12 +411,14 @@ impl DockModel {
             }
         };
 
+        let lang = detect_os_lang(&self.config.general.language);
+
         // 0a. Start Menu button (leftmost, matching user's screenshot)
         if self.config.dock.show_start_button {
             let (s, b) = make_springs("sys:start");
             new_items.push(DockItem {
                 id: "sys:start".to_string(),
-                label: "Start Menu".to_string(),
+                label: lang.t("dock.start_menu").to_string(),
                 kind: DockItemKind::StartMenu,
                 icon_key: String::new(),
                 windows: Vec::new(),
@@ -332,7 +435,7 @@ impl DockModel {
             let (s, b) = make_springs("sys:launchpad");
             new_items.push(DockItem {
                 id: "sys:launchpad".to_string(),
-                label: "Launchpad".to_string(),
+                label: lang.t("set.launchpad_title").to_string(),
                 kind: DockItemKind::Launchpad,
                 icon_key: String::new(),
                 windows: Vec::new(),
@@ -349,7 +452,7 @@ impl DockModel {
             let (s, b) = make_springs("sys:search");
             new_items.push(DockItem {
                 id: "sys:search".to_string(),
-                label: "Search".to_string(),
+                label: lang.t("dock.search").to_string(),
                 kind: DockItemKind::Search,
                 icon_key: String::new(),
                 windows: Vec::new(),
@@ -361,7 +464,42 @@ impl DockModel {
             });
         }
 
-        // 1. Pinned apps & user-inserted custom separators
+        // 1. Pinned apps & user-inserted custom separators — two-pass matching so
+        // exact `.exe` / Squirrel pins always claim their windows before heuristic `.lnk`/AUMID fallbacks.
+        let mut pinned_matched_key: Vec<Option<String>> =
+            vec![None; self.config.dock.pinned_apps.len()];
+        for (pinned_idx, pinned) in self.config.dock.pinned_apps.iter().enumerate() {
+            if pinned.is_separator() {
+                continue;
+            }
+            if let Some(exact_k) = pinned_exact_exe_key(pinned) {
+                if !consumed_keys.contains_key(&exact_k) && groups.contains_key(&exact_k) {
+                    consumed_keys.insert(exact_k.clone(), true);
+                    pinned_matched_key[pinned_idx] = Some(exact_k);
+                }
+            }
+        }
+        for (pinned_idx, pinned) in self.config.dock.pinned_apps.iter().enumerate() {
+            if pinned.is_separator() || pinned_matched_key[pinned_idx].is_some() {
+                continue;
+            }
+            let matched_key = group_order
+                .iter()
+                .find(|k| {
+                    !consumed_keys.contains_key(*k)
+                        && groups
+                            .get(*k)
+                            .and_then(|ws| ws.first())
+                            .map(|sample| pinned_matches_group_heuristic(pinned, k, sample))
+                            .unwrap_or(false)
+                })
+                .cloned();
+            if let Some(mk) = matched_key {
+                consumed_keys.insert(mk.clone(), true);
+                pinned_matched_key[pinned_idx] = Some(mk);
+            }
+        }
+
         for (pinned_idx, pinned) in self.config.dock.pinned_apps.iter().enumerate() {
             if pinned.is_separator() {
                 new_items.push(DockItem {
@@ -378,30 +516,12 @@ impl DockModel {
                 });
                 continue;
             }
-            let norm = extract_process_start_exe(&pinned.args)
-                .unwrap_or_else(|| normalize_exe_key(&pinned.path));
-            let id = format!("pinned:{}", norm);
-            let mut windows = Vec::new();
-            if let Some(ws) = groups.get(&norm) {
-                windows = ws.clone();
-                consumed_keys.insert(norm.clone(), true);
-            } else {
-                // Match legacy/Launchpad .lnk, Squirrel Update.exe, or Store shell:AppsFolder\ pins
-                let matched_key = group_order.iter().find(|k| {
-                    !consumed_keys.contains_key(*k)
-                        && groups
-                            .get(*k)
-                            .and_then(|ws| ws.first())
-                            .map(|sample| pinned_matches_group(pinned, k, sample))
-                            .unwrap_or(false)
-                });
-                if let Some(mk) = matched_key {
-                    if let Some(ws) = groups.get(mk) {
-                        windows = ws.clone();
-                        consumed_keys.insert(mk.clone(), true);
-                    }
-                }
-            }
+            let id = format!("pinned:{}", pinned_identity_key(pinned));
+            let windows = pinned_matched_key[pinned_idx]
+                .as_ref()
+                .and_then(|mk| groups.get(mk))
+                .cloned()
+                .unwrap_or_default();
 
             let (size_spring, bounce_spring) = make_springs(&id);
             new_items.push(DockItem {
@@ -457,8 +577,10 @@ impl DockModel {
             }
         }
 
-        if !unpinned_running.is_empty() && !new_items.is_empty() {
-            new_items.push(Self::make_separator("sep:running"));
+        if !unpinned_running.is_empty() {
+            if !new_items.is_empty() {
+                new_items.push(Self::make_separator("sep:running"));
+            }
             new_items.extend(unpinned_running);
         }
 
@@ -495,7 +617,7 @@ impl DockModel {
                 let (s, b) = make_springs("sys:calendar");
                 new_items.push(DockItem {
                     id: "sys:calendar".to_string(),
-                    label: "Calendar".to_string(),
+                    label: lang.t("widgets.kind_calendar").to_string(),
                     kind: DockItemKind::Calendar,
                     icon_key: String::new(),
                     windows: Vec::new(),
@@ -536,7 +658,7 @@ impl DockModel {
                 let (trash_size, trash_bounce) = make_springs("sys:recycle_bin");
                 new_items.push(DockItem {
                     id: "sys:recycle_bin".to_string(),
-                    label: "Recycle Bin".to_string(),
+                    label: lang.t("dock.recycle_bin").to_string(),
                     kind: DockItemKind::RecycleBin,
                     icon_key: "sys:recycle_bin".to_string(),
                     windows: Vec::new(),
@@ -611,13 +733,16 @@ impl DockModel {
     /// Pins an app (from Desktop drag-drop, Launchpad, or context menu) at an optional index.
     /// Returns `Some(pinned_index)` if newly inserted (or moved), `None` if already pinned at the same spot.
     pub fn pin_app_entry(&mut self, entry: PinnedApp, insert_at: Option<usize>) -> Option<usize> {
-        let norm = normalize_exe_key(&entry.path);
+        let key = pinned_identity_key(&entry);
+        if key.is_empty() {
+            return None;
+        }
         if let Some(existing_idx) = self
             .config
             .dock
             .pinned_apps
             .iter()
-            .position(|p| normalize_exe_key(&p.path) == norm)
+            .position(|p| !p.is_separator() && pinned_identity_key(p) == key)
         {
             if let Some(target_idx) = insert_at {
                 let clamped = target_idx.min(self.config.dock.pinned_apps.len().saturating_sub(1));
@@ -703,7 +828,12 @@ impl DockModel {
         let pinned_items: Vec<&DockItem> = self
             .items
             .iter()
-            .filter(|it| matches!(it.kind, DockItemKind::Pinned { .. }))
+            .filter(|it| {
+                matches!(
+                    it.kind,
+                    DockItemKind::Pinned { .. } | DockItemKind::UserSeparator { .. }
+                )
+            })
             .collect();
         if pinned_items.is_empty() {
             // Place right after Start/Launchpad if no pinned apps exist
@@ -727,11 +857,24 @@ impl DockModel {
     }
 
     pub fn unpin_app(&mut self, path: &str) {
-        let norm = normalize_exe_key(path);
+        self.unpin_app_entry(path, "");
+    }
+
+    pub fn unpin_app_entry(&mut self, path: &str, args: &str) {
+        let probe = PinnedApp {
+            name: String::new(),
+            path: path.to_string(),
+            args: args.to_string(),
+            icon_path: None,
+        };
+        let target_key = pinned_identity_key(&probe);
+        if target_key.is_empty() {
+            return;
+        }
         self.config
             .dock
             .pinned_apps
-            .retain(|p| normalize_exe_key(&p.path) != norm);
+            .retain(|p| p.is_separator() || pinned_identity_key(p) != target_key);
         #[cfg(not(test))]
         let _ = self.config.save();
     }
@@ -1427,8 +1570,16 @@ mod tests {
         ];
         model.sync_windows(&live);
 
-        let tg = model.items.iter().find(|it| it.label == "Telegram").unwrap();
-        let ag = model.items.iter().find(|it| it.label == "Antigravity").unwrap();
+        let tg = model
+            .items
+            .iter()
+            .find(|it| it.label == "Telegram")
+            .unwrap();
+        let ag = model
+            .items
+            .iter()
+            .find(|it| it.label == "Antigravity")
+            .unwrap();
         let dc = model.items.iter().find(|it| it.label == "Discord").unwrap();
         let cd = model.items.iter().find(|it| it.label == "Code").unwrap();
         assert_eq!(tg.windows.len(), 1);
@@ -1443,5 +1594,97 @@ mod tests {
             .collect();
         assert_eq!(running.len(), 1);
         assert_eq!(running[0].label, "Codex");
+    }
+
+    #[test]
+    fn unpinned_running_apps_stay_visible_when_all_sys_buttons_and_pins_are_empty() {
+        let mut cfg = AppConfig::default();
+        cfg.dock.show_start_button = false;
+        cfg.dock.show_launchpad_button = false;
+        cfg.dock.show_search_button = false;
+        cfg.dock.show_right_section = false;
+        cfg.dock.pinned_apps.clear();
+
+        let mut model = DockModel::new(cfg);
+        model.sync_windows(&[WindowInfo {
+            hwnd: 77,
+            title: "Notepad".into(),
+            exe_path: r"C:\Windows\System32\notepad.exe".into(),
+            exe_name: "Notepad".into(),
+            is_minimized: false,
+            is_active: true,
+        }]);
+        assert_eq!(model.items.len(), 1);
+        assert!(matches!(
+            model.items[0].kind,
+            DockItemKind::RunningApp { .. }
+        ));
+        assert_eq!(model.items[0].label, "Notepad");
+    }
+
+    #[test]
+    fn squirrel_update_exe_pins_do_not_collide_on_pin_or_unpin() {
+        let mut cfg = AppConfig::default();
+        cfg.dock.pinned_apps.clear();
+        let mut model = DockModel::new(cfg);
+
+        let discord = PinnedApp {
+            name: "Discord".into(),
+            path: r"C:\Users\u\AppData\Local\Discord\Update.exe".into(),
+            args: r#"--processStart "Discord.exe""#.into(),
+            icon_path: None,
+        };
+        let slack = PinnedApp {
+            name: "Slack".into(),
+            path: r"C:\Users\u\AppData\Local\Slack\Update.exe".into(),
+            args: "--processStart Slack.exe".into(),
+            icon_path: None,
+        };
+        assert_eq!(model.pin_app_entry(discord.clone(), None), Some(0));
+        assert_eq!(model.pin_app_entry(slack.clone(), None), Some(1));
+        assert_eq!(model.config.dock.pinned_apps.len(), 2);
+
+        // Unpinning Discord must leave Slack intact!
+        model.unpin_app_entry(&discord.path, &discord.args);
+        assert_eq!(model.config.dock.pinned_apps.len(), 1);
+        assert_eq!(model.config.dock.pinned_apps[0].name, "Slack");
+    }
+
+    #[test]
+    fn exact_exe_pin_claims_window_before_earlier_heuristic_pin() {
+        let mut cfg = AppConfig::default();
+        cfg.dock.show_start_button = false;
+        cfg.dock.show_launchpad_button = false;
+        cfg.dock.show_search_button = false;
+        cfg.dock.show_right_section = false;
+        cfg.dock.pinned_apps = vec![
+            // Earlier shortcut whose name could loosely match
+            PinnedApp {
+                name: "Barcode".into(),
+                path: r"shell:AppsFolder\Vendor.Barcode_123!Barcode.App".into(),
+                args: String::new(),
+                icon_path: Some(r"C:\Windows\explorer.exe".into()),
+            },
+            // Exact pin for Code.exe
+            PinnedApp {
+                name: "Code".into(),
+                path: r"C:\Apps\Code.exe".into(),
+                args: String::new(),
+                icon_path: None,
+            },
+        ];
+        let mut model = DockModel::new(cfg);
+        model.sync_windows(&[WindowInfo {
+            hwnd: 99,
+            title: "Code".into(),
+            exe_path: r"C:\Apps\Code.exe".into(),
+            exe_name: "Code".into(),
+            is_minimized: false,
+            is_active: true,
+        }]);
+        let barcode = model.items.iter().find(|i| i.label == "Barcode").unwrap();
+        let code = model.items.iter().find(|i| i.label == "Code").unwrap();
+        assert!(barcode.windows.is_empty());
+        assert_eq!(code.windows.len(), 1);
     }
 }

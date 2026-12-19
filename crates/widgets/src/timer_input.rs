@@ -923,7 +923,10 @@ impl TimerInputState {
 
             ctx.SetTransform(&Matrix3x2::identity());
         }
-        let _ = frame.finish_immediate(&self.surface);
+        if let Err(e) = frame.finish_immediate(&self.surface) {
+            self.fonts = None;
+            let _ = self.surface.recover_after_error(self.hwnd, e.code().0);
+        }
     }
 }
 
@@ -1406,7 +1409,7 @@ pub fn show_custom_timer_dialog(
         let tokens = DesignTokens::from_theme(theme);
         let backdrop = if tokens.effects.blur_enabled {
             if is_windows_11_or_newer() {
-                match RoundedBlurBackdrop::new(hwnd, 26.0) {
+                match RoundedBlurBackdrop::new(hwnd, tokens.effects.blur_sigma) {
                     Ok(rb) => TiBackdrop::Win11(rb),
                     Err(_) => GlassBackdropWindow::new_with_blur(tokens.dark, true)
                         .map(TiBackdrop::Win10)

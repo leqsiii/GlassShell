@@ -761,7 +761,7 @@ impl PreviewStripState {
                 return;
             };
 
-            let scale = tokens.typography.secondary / 12.5;
+            let scale = tokens.text_scale.clamp(0.85, 1.25);
             let scale_q = (scale * 100.0).round() as u16;
             let gfx_gen = surface.generation();
             let (title_font, nav_font, badge_font) = {
@@ -846,7 +846,7 @@ impl PreviewStripState {
                     radiusX: card_rad,
                     radiusY: card_rad,
                 };
-                let inner_vp_rad = (card_rad - 1.0).max(5.5);
+                let inner_vp_rad = (card_rad - 1.0).clamp(2.0, card_rad);
 
                 // Soft card elevation shadow
                 ctx.FillRoundedRectangle(
@@ -1118,6 +1118,7 @@ impl PreviewStripState {
                     };
                     if let Some(hr) = hi_rect {
                         let in_pad = if hi_pressed { 3.0 } else { 2.0 };
+                        let hi_rad = tokens.radii.inner(tokens.radii.card, in_pad);
                         ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
                                 rect: D2D_RECT_F {
@@ -1126,8 +1127,8 @@ impl PreviewStripState {
                                     right: hr.right - in_pad,
                                     bottom: hr.bottom - in_pad,
                                 },
-                                radiusX: tokens.radii.card,
-                                radiusY: tokens.radii.card,
+                                radiusX: hi_rad,
+                                radiusY: hi_rad,
                             },
                             if hi_pressed { &pill_press } else { &pill_hi },
                         );
@@ -1229,7 +1230,7 @@ impl PreviewStripState {
                             &nav_bg
                         },
                     );
-                    draw_specular_rim(surface, rr_nav, 7.0, &tokens, 0.85);
+                    draw_specular_rim(surface, rr_nav, tokens.radii.sm, &tokens, 0.85);
                     let rw: Vec<u16> = "›".encode_utf16().collect();
                     ctx.DrawText(
                         &rw,
@@ -1279,8 +1280,13 @@ impl PreviewStripState {
             }
         }
         let (x, y, w, h) = self.win_rect_px;
-        // Include a 26px downward hover-bridge toward the dock icons so moving up never flickers
-        pt.x >= x - 8 && pt.x <= x + w + 8 && pt.y >= y - 8 && pt.y <= y + h + 28
+        let pad_xy = dip_to_px(8.0, self.dpi);
+        let bridge_down = dip_to_px(28.0, self.dpi);
+        // Include a DPI-scaled downward hover-bridge toward the dock icons so moving up never flickers
+        pt.x >= x - pad_xy
+            && pt.x <= x + w + pad_xy
+            && pt.y >= y - pad_xy
+            && pt.y <= y + h + bridge_down
     }
 
     fn hide(&mut self) {

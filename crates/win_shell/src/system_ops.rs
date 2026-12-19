@@ -2354,6 +2354,9 @@ pub struct UninstallReport {
 }
 
 pub fn clean_uninstall(delete_exe: bool) -> UninstallReport {
+    if glass_core::paths::data_dir().join("identity").exists() {
+        let _ = crate::notification_bridge::unregister_sparse_package_identity();
+    }
     let rep = perform_safe_cleanup(
         &CleanupOptions {
             clear_cache: true,
@@ -2522,6 +2525,20 @@ pub fn detect_hardware_capabilities() -> HardwareProfile {
     }
 }
 
+/// Returns `true` if the optional `HKCU\Software\GlassShell` registry key currently exists.
+pub fn has_app_registry_key() -> bool {
+    // SAFETY: Read-only registry existence probe with immediate `RegCloseKey` cleanup.
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, APP_REG_SUBKEY, 0, KEY_READ, &mut hkey).is_ok() {
+            let _ = RegCloseKey(hkey);
+            true
+        } else {
+            false
+        }
+    }
+}
+
 /// Probes real hardware capabilities in <5 ms (zero PowerShell, zero Location prompt)
 /// to build a safe, device-tailored first-run preset.
 pub fn detect_device_preset_input() -> glass_core::DevicePresetInput {
@@ -2532,13 +2549,16 @@ pub fn detect_device_preset_input() -> glass_core::DevicePresetInput {
             && sps.BatteryFlag != 255
             && (sps.BatteryFlag & 128) == 0
     };
-    let has_wifi = crate::get_network_summary_no_location().has_wifi_adapter;
+    let net = crate::get_network_summary_no_location();
+    let has_wifi = net.has_wifi_adapter;
+    let has_ethernet = net.ethernet_connected;
     let has_bluetooth = crate::query_bluetooth_radio_state().0;
     let keyboard_layout_count = crate::list_installed_keyboard_layouts(0).len().max(1);
     let monitor_count = crate::enumerate_monitors().len().max(1);
     glass_core::DevicePresetInput {
         has_battery,
         has_wifi,
+        has_ethernet,
         has_bluetooth,
         keyboard_layout_count,
         monitor_count,
@@ -2739,7 +2759,11 @@ fn unlink_symlink_or_junction(
     }
 }
 
-fn remove_dir_best_effort(dir: &Path, bytes_freed: &mut u64, failures: &mut Vec<String>) -> bool {
+pub(crate) fn remove_dir_best_effort(
+    dir: &Path,
+    bytes_freed: &mut u64,
+    failures: &mut Vec<String>,
+) -> bool {
     remove_dir_best_effort_inner(dir, bytes_freed, failures, 0)
 }
 
@@ -3212,7 +3236,7 @@ pub fn pick_image_path(owner: HWND) -> Option<PathBuf> {
 
 // --- Live System Telemetry for Top Finder Bar ---
 
-/// Returns the active 2-letter keyboard layout code (e.g. "EN", "RU", "UK", "DE").
+/// Returns the active 2-letter ISO-639-1 keyboard layout code (e.g. "EN", "RU", "UK", "AR", "CS").
 pub fn get_keyboard_layout_code() -> String {
     unsafe {
         let fg = GetForegroundWindow();
@@ -3223,21 +3247,47 @@ pub fn get_keyboard_layout_code() -> String {
         };
         let hkl = GetKeyboardLayout(tid);
         let lang_id = (hkl.0 as usize & 0xFFFF) as u16;
+        if lang_id != 0 {
+            let mut buf = [0u16; 16];
+            let len = windows::Win32::Globalization::GetLocaleInfoW(
+                lang_id as u32,
+                windows::Win32::Globalization::LOCALE_SISO639LANGNAME,
+                Some(&mut buf),
+            );
+            if len > 1 {
+                let code = String::from_utf16_lossy(&buf[..(len as usize - 1)])
+                    .trim()
+                    .to_ascii_uppercase();
+                if !code.is_empty() && code.len() <= 3 {
+                    return code;
+                }
+            }
+        }
         let primary = lang_id & 0x03FF;
         match primary {
-            0x09 => "EN".to_string(),
-            0x19 => "RU".to_string(),
-            0x22 => "UK".to_string(),
-            0x07 => "DE".to_string(),
-            0x0C => "FR".to_string(),
-            0x0A => "ES".to_string(),
-            0x15 => "PL".to_string(),
-            0x11 => "JA".to_string(),
+            0x01 => "AR".to_string(),
+            0x02 => "BG".to_string(),
             0x04 => "ZH".to_string(),
-            0x12 => "KO".to_string(),
+            0x05 => "CS".to_string(),
+            0x07 => "DE".to_string(),
+            0x08 => "EL".to_string(),
+            0x09 => "EN".to_string(),
+            0x0A => "ES".to_string(),
+            0x0C => "FR".to_string(),
+            0x0E => "HU".to_string(),
             0x10 => "IT".to_string(),
+            0x11 => "JA".to_string(),
+            0x12 => "KO".to_string(),
+            0x13 => "NL".to_string(),
+            0x15 => "PL".to_string(),
             0x16 => "PT".to_string(),
+            0x19 => "RU".to_string(),
+            0x1B => "SK".to_string(),
+            0x1D => "SV".to_string(),
+            0x1E => "TH".to_string(),
             0x1F => "TR".to_string(),
+            0x22 => "UK".to_string(),
+            0x2A => "VI".to_string(),
             _ => "EN".to_string(),
         }
     }
@@ -3498,8 +3548,7 @@ pub fn is_energy_saver_effective() -> bool {
 }
 
 /// Windows `GUID_POWER_SAVING_STATUS` (`{E00958C0-C213-4ACE-AC77-FECCED2EEEA5}`).
-pub const GUID_POWER_SAVING_STATUS: GUID =
-    GUID::from_u128(0xE00958C0_C213_4ACE_AC77_FECCED2EEEA5);
+pub const GUID_POWER_SAVING_STATUS: GUID = GUID::from_u128(0xE00958C0_C213_4ACE_AC77_FECCED2EEEA5);
 
 /// RAII registration for Windows `PBT_POWERSETTINGCHANGE` Energy Saver notifications on an `HWND`.
 /// Delivers zero-polling `WM_POWERBROADCAST` events when Energy Saver turns on or off.

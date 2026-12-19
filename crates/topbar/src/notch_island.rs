@@ -4,28 +4,27 @@
 //! `y = bar_h` with cubic-Bézier concave "ear" fillets and deep obsidian frosted glass
 //! (guaranteed WCAG AAA contrast regardless of adaptive TopBar tab colors).
 //!
-//! - Click-through safety: while `ext_h > 0`, applies an OS `HRGN` uniting `[0..w, 0..bar_h]`
-//!   and the padded notch rect so browser/IDE tabs left & right of the notch stay 100% clickable.
-//! - Zero-idle CPU: shrinks back to `bar_h`, clears `HRGN`, and sleeps WASAPI loopback capture
-//!   the instant playback pauses, fullscreen engages, or the notch settles in `Resting`.
-//! - Features: live WASAPI 4-band beat-synced equalizer, center-cropped SMTC album art
-//!   (click to focus player), seekable progress bar, `‹ / −15 / ❚❚ / +15 / ›` transport controls,
-//!   1-click Calendar pill, live widget Timer/Stopwatch chip, macOS orange/green Mic/Camera
-//!   privacy LEDs, incoming notifications, layout flashes, and compact system HUD toasts.
+//! - Click-through safety: whenever `bar_hwnd` is expanded beyond `bar_h` (including Frame 0),
+//!   applies an OS `HRGN` uniting `[0..w, 0..bar_h]` and the live notch rect so browser/IDE tabs
+//!   left & right of the notch stay 100% clickable.
+//! - Zero-idle CPU & zero per-frame D2D allocations: caches `ID2D1PathGeometry` & rounded art
+//!   mask by quantized geometry + `surface.generation()`, wraps content in a single `PushLayer`
+//!   opacity pass (no brush-cache churn), schedules a single one-shot Win32 timer for revert
+//!   deadlines, and sleeps WASAPI loopback capture on pause/fullscreen/disable.
 
-use glass_core::{Spring, SpringConfig};
+use glass_core::{Spring, SpringConfig, UiLang};
 use glass_gfx::{
-    color_with_alpha, draw_vec_media_next, draw_vec_media_pause, draw_vec_media_play,
-    draw_vec_media_prev, draw_vec_music_note, DesignTokens, FontWeight, GfxSurface, IconBitmap,
-    TextAlign,
+    color_with_alpha, contrasting_text_on, draw_vec_media_next, draw_vec_media_pause,
+    draw_vec_media_play, draw_vec_media_prev, draw_vec_music_note, DesignTokens, FontWeight,
+    GfxSurface, IconBitmap, TextAlign,
 };
 use glass_powertools::{IslandEvent, IslandTimerSnapshot};
 use glass_win_shell::{
-    audio_viz_beat_pulse, audio_viz_levels, control_media_session_async,
-    focus_media_source_window, get_keyboard_layout_code, is_camera_in_use,
-    open_windows_notification_center, seek_media_session, LocalDateTime, MediaControlCmd,
-    MediaTrackInfo, MicrophoneUsageState,
+    audio_viz_beat_pulse, audio_viz_levels, control_media_session_async, focus_media_source_window,
+    get_keyboard_layout_code, is_camera_in_use, open_windows_notification_center,
+    seek_media_session, LocalDateTime, MediaControlCmd, MediaTrackInfo, MicrophoneUsageState,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::HWND;
@@ -34,9 +33,9 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D_POINT_2F, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
-    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
-    D2D1_ROUNDED_RECT,
+    ID2D1PathGeometry, ID2D1RoundedRectangleGeometry, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 use windows::Win32::Graphics::Gdi::{
@@ -50,6 +49,9 @@ const HUD_TTL: Duration = Duration::from_millis(2_300);
 const NOTIF_TTL: Duration = Duration::from_millis(5_500);
 const HOVER_LEAVE_GRACE: Duration = Duration::from_millis(210);
 pub const NOTCH_MAX_EXT_DIP: f32 = 152.0;
+
+static CAM_PROBE_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static CAM_ACTIVE_CACHED: AtomicBool = AtomicBool::new(false);
 
 // Apple Dynamic Island-inspired asymmetric springs: snappy organic open, crisp fast tuck-in.
 const NOTCH_WIDTH_OPEN: SpringConfig = SpringConfig {
@@ -136,7 +138,7 @@ pub(crate) fn compute_obsidian_notch_bg(bar_bg: [f32; 4]) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r, g, b, a: 0.94 }
 }
 
-/// Ensures accent color pops cleanly against obsidian glass (e.g. if user chose a dark accent).
+/// Ensures accent color pops cleanly against obsidian glass.
 fn readable_notch_accent(c: D2D1_COLOR_F) -> D2D1_COLOR_F {
     let lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
     if lum < 0.24 {
@@ -150,6 +152,19 @@ fn readable_notch_accent(c: D2D1_COLOR_F) -> D2D1_COLOR_F {
         color_with_alpha(c, 0.98)
     }
 }
+
+/// Safe `+15` seek target that never overflows `u32` and always clamps to `duration_secs` when known.
+pub(crate) fn compute_seek_forward_target(pos: u32, dur: u32, delta: u32) -> u32 {
+    let next = pos.saturating_add(delta);
+    if dur > 0 {
+        next.min(dur)
+    } else {
+        next
+    }
+}
+
+type NotchGeoKey = (u64, i32, i32, i32, i32, i32, i32);
+type ArtClipKey = (u64, i32, i32, i32, i32, i32);
 
 pub struct NotchIsland {
     pub view: NotchView,
@@ -174,6 +189,8 @@ pub struct NotchIsland {
     pub last_notch_rect: D2D_RECT_F,
     hit_rects: Vec<(D2D_RECT_F, NotchHitAction)>,
     seek_bar_rect: Option<(D2D_RECT_F, u32)>,
+    cached_geo: Option<(NotchGeoKey, ID2D1PathGeometry, ID2D1PathGeometry)>,
+    cached_art_clip: Option<(ArtClipKey, ID2D1RoundedRectangleGeometry)>,
 }
 
 impl Default for NotchIsland {
@@ -207,7 +224,15 @@ impl NotchIsland {
             last_notch_rect: D2D_RECT_F::default(),
             hit_rects: Vec::new(),
             seek_bar_rect: None,
+            cached_geo: None,
+            cached_art_clip: None,
         }
+    }
+
+    pub fn clear_gpu_caches(&mut self) {
+        self.clear_artwork();
+        self.cached_geo = None;
+        self.cached_art_clip = None;
     }
 
     pub fn current_ext_h_dip(&self) -> f32 {
@@ -228,6 +253,58 @@ impl NotchIsland {
         self.retarget();
     }
 
+    pub fn snap_collapsed(&mut self) {
+        self.collapse_to_resting();
+        self.ext_h.snap(0.0);
+        self.width.snap(220.0);
+        self.content_alpha.snap(0.0);
+        self.last_notch_rect = D2D_RECT_F::default();
+        self.hit_rects.clear();
+        self.seek_bar_rect = None;
+    }
+
+    /// Returns milliseconds until the next revert/hover-leave deadline so TopBar can arm a
+    /// single one-shot Win32 timer instead of spinning the 60–360 Hz VSync loop while stationary.
+    pub fn next_deadline_ms(&self) -> Option<u32> {
+        let now = Instant::now();
+        let earliest = match (self.revert_at, self.hover_leave_at) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }?;
+        let rem = earliest.saturating_duration_since(now).as_millis() as u32;
+        Some(rem.clamp(20, 35_000))
+    }
+
+    /// Processes any elapsed revert/hover-leave deadlines (called from `WM_TIMER` & `step()`).
+    /// Returns `true` if the notch changed target state and needs animation.
+    pub fn check_deadlines(&mut self) -> bool {
+        let now = Instant::now();
+        let mut changed = false;
+        if let Some(leave_at) = self.hover_leave_at {
+            if now >= leave_at {
+                self.hover_leave_at = None;
+                if !self.hovered && matches!(self.view, NotchView::HoverPeek) {
+                    self.view = NotchView::Resting;
+                    self.retarget();
+                    changed = true;
+                }
+            }
+        }
+        if let Some(at) = self.revert_at {
+            if now >= at {
+                self.revert_at = None;
+                if !self.hovered && !matches!(self.view, NotchView::Resting) {
+                    self.view = NotchView::Resting;
+                    self.retarget();
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
     pub fn set_hovered(&mut self, inside: bool) -> bool {
         if inside {
             self.hover_leave_at = None;
@@ -242,7 +319,7 @@ impl NotchIsland {
             }
             // Pause transient auto-revert while cursor rests on the notch.
             if self.revert_at.is_some() {
-                self.revert_at = Some(Instant::now() + Duration::from_secs(30));
+                self.revert_at = None;
             }
             return false;
         }
@@ -252,8 +329,6 @@ impl NotchIsland {
         self.hovered = false;
         self.hover_action = None;
         if matches!(self.view, NotchView::HoverPeek) {
-            // Grace delay keeps HoverPeek open while gliding down from clock into the notch
-            // across 1px gaps or fast animation ticks.
             self.hover_leave_at = Some(Instant::now() + HOVER_LEAVE_GRACE);
             return true;
         }
@@ -264,6 +339,7 @@ impl NotchIsland {
                 | NotchView::Notification { .. }
         ) {
             self.revert_at = Some(Instant::now() + Duration::from_millis(900));
+            return true;
         }
         false
     }
@@ -314,7 +390,11 @@ impl NotchIsland {
                 return true;
             }
             IslandEvent::MediaUpdate { track_changed } => {
-                if track_changed && media.map(|m| m.is_playing && m.has_track()).unwrap_or(false) {
+                if track_changed
+                    && media
+                        .map(|m| m.is_playing && m.has_track())
+                        .unwrap_or(false)
+                {
                     if matches!(self.view, NotchView::Resting | NotchView::HoverPeek) {
                         self.view = NotchView::HoverPeek;
                         self.revert_at = Some(Instant::now() + MEDIA_GLANCE_TTL);
@@ -322,17 +402,35 @@ impl NotchIsland {
                         return true;
                     }
                 }
-                return true;
+                return false;
             }
         }
         false
     }
 
-    pub fn refresh_camera_if_stale(&mut self) {
-        if self.last_cam_check.elapsed() >= Duration::from_secs(4) {
-            self.last_cam_check = Instant::now();
-            self.camera_active = is_camera_in_use();
+    /// Triggers a non-blocking background webcam ConsentStore probe at most once every 5s.
+    /// Never blocks the UI thread inside `render()`.
+    pub fn refresh_camera_async_if_stale(&mut self) {
+        self.camera_active = CAM_ACTIVE_CACHED.load(Ordering::Relaxed);
+        if self.last_cam_check.elapsed() < Duration::from_secs(5) {
+            return;
         }
+        if CAM_PROBE_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.last_cam_check = Instant::now();
+        let _ = std::thread::Builder::new()
+            .name("glass-cam-probe".into())
+            .spawn(|| {
+                struct Guard;
+                impl Drop for Guard {
+                    fn drop(&mut self) {
+                        CAM_PROBE_IN_FLIGHT.store(false, Ordering::Release);
+                    }
+                }
+                let _g = Guard;
+                CAM_ACTIVE_CACHED.store(is_camera_in_use(), Ordering::Relaxed);
+            });
     }
 
     pub fn can_fetch_artwork(&self, key: &str) -> bool {
@@ -389,22 +487,7 @@ impl NotchIsland {
     }
 
     pub fn step(&mut self, dt: f32, reduced_motion: bool, media_playing: bool) -> bool {
-        let now = Instant::now();
-        if let Some(leave_at) = self.hover_leave_at {
-            if now >= leave_at && !self.hovered && matches!(self.view, NotchView::HoverPeek) {
-                self.hover_leave_at = None;
-                self.view = NotchView::Resting;
-                self.retarget();
-            }
-        }
-        if let Some(at) = self.revert_at {
-            if now >= at && !self.hovered {
-                self.revert_at = None;
-                self.view = NotchView::Resting;
-                self.retarget();
-            }
-        }
-
+        let _ = self.check_deadlines();
         let mut active = false;
         if reduced_motion {
             self.width.snap(self.width.target);
@@ -422,34 +505,36 @@ impl NotchIsland {
             }
         }
 
-        // Real WASAPI loopback 4-band beat-synced equalizer — runs even in Resting for the
-        // crisp inline TopBar EQ indicator while music is playing, stopping at 0% CPU on pause!
+        // Frame-rate-independent exponential smoothing (identical dynamics at 60–360+ Hz).
         if media_playing && !reduced_motion {
             let (levels, real_capture) = audio_viz_levels();
             let raw_pulse = audio_viz_beat_pulse();
+            let atk = 1.0 - (-dt * 42.0).exp();
+            let rel = 1.0 - (-dt * 16.0).exp();
+            let p_k = 1.0 - (-dt * 18.0).exp();
             if real_capture {
-                self.beat_pulse = self.beat_pulse * 0.72 + raw_pulse * 0.28;
+                self.beat_pulse += (raw_pulse - self.beat_pulse) * p_k;
                 for i in 0..4 {
                     let target = levels[i].clamp(0.0, 1.0);
-                    let rate = if target > self.eq_bars[i] { 0.68 } else { 0.34 };
-                    self.eq_bars[i] += (target - self.eq_bars[i]) * rate;
+                    let k = if target > self.eq_bars[i] { atk } else { rel };
+                    self.eq_bars[i] += (target - self.eq_bars[i]) * k;
                 }
             } else {
-                // Gentle low-amplitude fallback before first WASAPI packet arrives
                 self.eq_phase = (self.eq_phase + dt * 5.2).rem_euclid(std::f32::consts::TAU);
                 for i in 0..4 {
                     self.eq_bars[i] =
                         0.22 + 0.22 * ((self.eq_phase + i as f32 * 1.15).sin() * 0.5 + 0.5);
                 }
-                self.beat_pulse *= 0.85;
+                self.beat_pulse *= (-dt * 12.0).exp();
             }
             active = true;
         } else {
+            let k = 1.0 - (-dt * 18.0).exp();
             let mut settling = false;
             for bar in &mut self.eq_bars {
                 let target = 0.20;
                 if (*bar - target).abs() > 0.015 {
-                    *bar += (target - *bar) * 0.35;
+                    *bar += (target - *bar) * k;
                     settling = true;
                 } else {
                     *bar = target;
@@ -461,9 +546,6 @@ impl NotchIsland {
             }
         }
 
-        if self.revert_at.is_some() || self.hover_leave_at.is_some() {
-            active = true;
-        }
         active
     }
 
@@ -525,7 +607,7 @@ impl NotchIsland {
                 NotchActionResult::Redraw
             }
             NotchHitAction::OpenCalendar => {
-                self.collapse_to_resting();
+                self.snap_collapsed();
                 NotchActionResult::OpenCalendar
             }
             NotchHitAction::OpenNotificationCenter => {
@@ -559,27 +641,20 @@ impl NotchIsland {
             }
             NotchHitAction::SeekBack15 => {
                 if let Some(m) = media {
-                    let src = m.source_app.clone();
-                    let next = m.position_secs.saturating_sub(15);
-                    std::thread::spawn(move || seek_media_session(&src, next));
+                    seek_media_session(&m.source_app, m.position_secs.saturating_sub(15));
                 }
                 NotchActionResult::None
             }
             NotchHitAction::SeekFwd15 => {
                 if let Some(m) = media {
-                    let src = m.source_app.clone();
-                    let next = m
-                        .position_secs
-                        .saturating_add(15)
-                        .min(m.duration_secs.max(m.position_secs + 15));
-                    std::thread::spawn(move || seek_media_session(&src, next));
+                    let target = compute_seek_forward_target(m.position_secs, m.duration_secs, 15);
+                    seek_media_session(&m.source_app, target);
                 }
                 NotchActionResult::None
             }
             NotchHitAction::SeekAt(sec) => {
                 if let Some(m) = media {
-                    let src = m.source_app.clone();
-                    std::thread::spawn(move || seek_media_session(&src, sec));
+                    seek_media_session(&m.source_app, sec);
                 }
                 NotchActionResult::None
             }
@@ -587,10 +662,18 @@ impl NotchIsland {
     }
 
     /// Updates OS click-through `HRGN` so browser/IDE tabs left & right of the notch stay
-    /// 100% clickable while the notch is dropped down.
-    pub fn sync_window_rgn(&mut self, hwnd: HWND, screen_w_px: i32, bar_h_px: i32, dpi: f32) {
+    /// 100% clickable on every frame (including Frame 0 when `window_expanded == true` and
+    /// `ext_h == 0`, where a bar-only region prevents a full-width invisible click shield).
+    pub fn sync_window_rgn(
+        &mut self,
+        hwnd: HWND,
+        screen_w_px: i32,
+        bar_h_px: i32,
+        dpi: f32,
+        window_expanded: bool,
+    ) {
         let ext_dip = self.ext_h.value.max(0.0);
-        if ext_dip <= 0.5 {
+        if !window_expanded && ext_dip <= 0.5 {
             if self.last_applied_rgn.take().is_some() {
                 unsafe {
                     let _ = SetWindowRgn(hwnd, None, true);
@@ -599,40 +682,53 @@ impl NotchIsland {
             return;
         }
         let s = dpi / 96.0;
-        let ext_px = (ext_dip * s).ceil() as i32;
+        let ext_px = if ext_dip <= 0.5 {
+            0
+        } else {
+            (ext_dip * s).ceil() as i32
+        };
         let ear_px = (REST_EAR_PAD_DIP * s).ceil() as i32;
-        let left = ((self.last_notch_rect.left * s).floor() as i32 - ear_px).max(0);
-        let right = ((self.last_notch_rect.right * s).ceil() as i32 + ear_px).min(screen_w_px);
-        if right <= left {
-            return;
-        }
+        let (left, right) = if ext_px > 0 && self.last_notch_rect.right > self.last_notch_rect.left
+        {
+            (
+                ((self.last_notch_rect.left * s).floor() as i32 - ear_px).max(0),
+                ((self.last_notch_rect.right * s).ceil() as i32 + ear_px).min(screen_w_px),
+            )
+        } else {
+            (0, 0)
+        };
         let key = (screen_w_px, bar_h_px, left, right, ext_px);
         if self.last_applied_rgn == Some(key) {
             return;
         }
         unsafe {
             let r_bar = CreateRectRgn(0, 0, screen_w_px, bar_h_px);
-            let r_notch = CreateRectRgn(left, bar_h_px - 2, right, bar_h_px + ext_px + 4);
-            if !r_bar.is_invalid() && !r_notch.is_invalid() {
-                let _ = CombineRgn(r_bar, r_bar, r_notch, RGN_OR);
-                let _ = DeleteObject(r_notch);
-                if SetWindowRgn(hwnd, r_bar, true) == 0 {
-                    let _ = DeleteObject(r_bar);
-                } else {
-                    self.last_applied_rgn = Some(key);
-                }
-            } else {
-                if !r_bar.is_invalid() {
-                    let _ = DeleteObject(r_bar);
-                }
+            if r_bar.is_invalid() {
+                return;
+            }
+            if ext_px > 0 && right > left {
+                let r_notch = CreateRectRgn(left, bar_h_px - 2, right, bar_h_px + ext_px + 4);
                 if !r_notch.is_invalid() {
+                    let _ = CombineRgn(r_bar, r_bar, r_notch, RGN_OR);
                     let _ = DeleteObject(r_notch);
                 }
+            }
+            if SetWindowRgn(hwnd, r_bar, true) == 0 {
+                let _ = DeleteObject(r_bar);
+            } else {
+                self.last_applied_rgn = Some(key);
             }
         }
     }
 
-    pub fn update_artwork(&mut self, surface: &GfxSurface, key: String, w: u32, h: u32, bgra: &[u8]) {
+    pub fn update_artwork(
+        &mut self,
+        surface: &GfxSurface,
+        key: String,
+        w: u32,
+        h: u32,
+        bgra: &[u8],
+    ) {
         self.last_art_key = key;
         self.art_retry_after = None;
         self.art_bitmap = surface.create_icon_bitmap(w, h, bgra).ok();
@@ -644,12 +740,40 @@ impl NotchIsland {
         self.art_bitmap = None;
     }
 
+    /// Estimates inline indicator strip width so TopBar can prevent overlap with Right-zone icons.
+    pub fn estimated_inline_width(
+        &self,
+        media: Option<&MediaTrackInfo>,
+        mic: &MicrophoneUsageState,
+        timer: Option<&IslandTimerSnapshot>,
+    ) -> f32 {
+        let mut w = 0.0;
+        if mic.active {
+            w += 11.0;
+        }
+        if self.camera_active {
+            w += 11.0;
+        }
+        if media
+            .map(|m| m.is_playing && m.has_track())
+            .unwrap_or(false)
+        {
+            w += 17.0;
+        }
+        if timer.is_some() {
+            w += 48.0;
+        }
+        w
+    }
+
     /// Renders compact inline privacy LEDs, live WASAPI equalizer, and running widget timer
-    /// directly to the trailing side of TopBar's real center group bounds.
+    /// directly to the trailing side of TopBar's real center group bounds (clipped before `max_x`).
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_inline_indicators(
         &mut self,
         surface: &GfxSurface,
         anchor_x: f32,
+        max_x: f32,
         bar_h_dip: f32,
         media: Option<&MediaTrackInfo>,
         mic: &MicrophoneUsageState,
@@ -660,16 +784,15 @@ impl NotchIsland {
         let mut cx = anchor_x;
         let cy = bar_h_dip * 0.5;
         let eq_col = color_with_alpha(accent_on_bar, 0.98);
-        let playing = media.map(|m| m.is_playing && m.has_track()).unwrap_or(false);
+        let playing = media
+            .map(|m| m.is_playing && m.has_track())
+            .unwrap_or(false);
+        let pill_rad = tokens.radii.sm.clamp(4.0, 8.5);
+        let ts = tokens.text_scale.clamp(0.85, 1.25);
         unsafe {
             let ctx = &surface.d2d_ctx;
-            if mic.active {
-                if let Ok(b) = surface.get_or_create_brush(D2D1_COLOR_F {
-                    r: 1.0,
-                    g: 0.62,
-                    b: 0.04,
-                    a: 0.96,
-                }) {
+            if mic.active && cx + 11.0 <= max_x {
+                if let Ok(b) = surface.get_or_create_brush(tokens.warning) {
                     ctx.FillEllipse(
                         &D2D1_ELLIPSE {
                             point: D2D_POINT_2F { x: cx + 4.0, y: cy },
@@ -681,13 +804,8 @@ impl NotchIsland {
                 }
                 cx += 11.0;
             }
-            if self.camera_active {
-                if let Ok(b) = surface.get_or_create_brush(D2D1_COLOR_F {
-                    r: 0.19,
-                    g: 0.82,
-                    b: 0.35,
-                    a: 0.96,
-                }) {
+            if self.camera_active && cx + 11.0 <= max_x {
+                if let Ok(b) = surface.get_or_create_brush(tokens.success) {
                     ctx.FillEllipse(
                         &D2D1_ELLIPSE {
                             point: D2D_POINT_2F { x: cx + 4.0, y: cy },
@@ -699,59 +817,61 @@ impl NotchIsland {
                 }
                 cx += 11.0;
             }
-            if playing {
+            if playing && cx + 17.0 <= max_x {
                 draw_eq_bars(surface, cx + 2.0, cy, 13.0, self.eq_bars, eq_col);
                 cx += 17.0;
             }
             if let Some(t) = timer {
-                let txt = fmt_mmss(t.display_secs);
-                let pill_w = 42.0;
-                let pr = D2D_RECT_F {
-                    left: cx + 2.0,
-                    top: cy - 8.5,
-                    right: cx + 2.0 + pill_w,
-                    bottom: cy + 8.5,
-                };
-                let bg = if t.finished {
-                    color_with_alpha(tokens.danger, 0.88)
-                } else {
-                    color_with_alpha(eq_col, 0.24)
-                };
-                if let Ok(pb) = surface.get_or_create_brush(bg) {
-                    ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: pr,
-                            radiusX: 8.5,
-                            radiusY: 8.5,
-                        },
-                        &pb,
-                    );
-                }
-                let fg = if t.finished {
-                    D2D1_COLOR_F {
-                        r: 1.0,
-                        g: 1.0,
-                        b: 1.0,
-                        a: 0.98,
+                let pill_w = (42.0 * ts).min(52.0);
+                if cx + pill_w + 6.0 <= max_x {
+                    let txt = fmt_mmss(t.display_secs);
+                    let pr = D2D_RECT_F {
+                        left: cx + 2.0,
+                        top: cy - 8.5,
+                        right: cx + 2.0 + pill_w,
+                        bottom: cy + 8.5,
+                    };
+                    let bg = if t.finished {
+                        color_with_alpha(tokens.danger, 0.88)
+                    } else {
+                        color_with_alpha(eq_col, 0.22)
+                    };
+                    if let Ok(pb) = surface.get_or_create_brush(bg) {
+                        ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: pr,
+                                radiusX: pill_rad,
+                                radiusY: pill_rad,
+                            },
+                            &pb,
+                        );
                     }
-                } else {
-                    eq_col
-                };
-                if let (Ok(fmt), Ok(tb)) = (
-                    surface.create_font_ex(10.5, FontWeight::Bold, TextAlign::Center, false),
-                    surface.get_or_create_brush(fg),
-                ) {
-                    let w: Vec<u16> = txt.encode_utf16().collect();
-                    ctx.DrawText(
-                        &w,
-                        &fmt,
-                        &pr,
-                        &tb,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
+                    let fg = if t.finished {
+                        contrasting_text_on(tokens.danger)
+                    } else {
+                        eq_col
+                    };
+                    if let (Ok(fmt), Ok(tb)) = (
+                        surface.create_font_ex(
+                            (10.5 * ts).min(12.5),
+                            FontWeight::Bold,
+                            TextAlign::Center,
+                            false,
+                        ),
+                        surface.get_or_create_brush(fg),
+                    ) {
+                        let w: Vec<u16> = txt.encode_utf16().collect();
+                        ctx.DrawText(
+                            &w,
+                            &fmt,
+                            &pr,
+                            &tb,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                    }
+                    cx += pill_w + 6.0;
                 }
-                cx += pill_w + 6.0;
             }
         }
         let used = cx - anchor_x;
@@ -768,7 +888,225 @@ impl NotchIsland {
         used
     }
 
+    fn get_or_build_notch_geos(
+        &mut self,
+        surface: &GfxSurface,
+        left: f32,
+        right: f32,
+        top: f32,
+        bottom: f32,
+        ear_r: f32,
+        bot_r: f32,
+    ) -> Option<(ID2D1PathGeometry, ID2D1PathGeometry)> {
+        let key: NotchGeoKey = (
+            surface.generation(),
+            (left * 4.0).round() as i32,
+            (right * 4.0).round() as i32,
+            (top * 4.0).round() as i32,
+            (bottom * 4.0).round() as i32,
+            (ear_r * 4.0).round() as i32,
+            (bot_r * 4.0).round() as i32,
+        );
+        if let Some((k, ref fill_g, ref rim_g)) = self.cached_geo {
+            if k == key {
+                return Some((fill_g.clone(), rim_g.clone()));
+            }
+        }
+        unsafe {
+            let fill_geo = surface.d2d_factory.CreatePathGeometry().ok()?;
+            let sink = fill_geo.Open().ok()?;
+            sink.BeginFigure(
+                D2D_POINT_2F {
+                    x: left - ear_r,
+                    y: top,
+                },
+                D2D1_FIGURE_BEGIN_FILLED,
+            );
+            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: D2D_POINT_2F { x: left, y: top },
+                point2: D2D_POINT_2F {
+                    x: left,
+                    y: top + ear_r * 0.35,
+                },
+                point3: D2D_POINT_2F {
+                    x: left,
+                    y: top + ear_r,
+                },
+            });
+            sink.AddLine(D2D_POINT_2F {
+                x: left,
+                y: bottom - bot_r,
+            });
+            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: D2D_POINT_2F { x: left, y: bottom },
+                point2: D2D_POINT_2F {
+                    x: left + bot_r * 0.3,
+                    y: bottom,
+                },
+                point3: D2D_POINT_2F {
+                    x: left + bot_r,
+                    y: bottom,
+                },
+            });
+            sink.AddLine(D2D_POINT_2F {
+                x: right - bot_r,
+                y: bottom,
+            });
+            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: D2D_POINT_2F {
+                    x: right,
+                    y: bottom,
+                },
+                point2: D2D_POINT_2F {
+                    x: right,
+                    y: bottom - bot_r * 0.3,
+                },
+                point3: D2D_POINT_2F {
+                    x: right,
+                    y: bottom - bot_r,
+                },
+            });
+            sink.AddLine(D2D_POINT_2F {
+                x: right,
+                y: top + ear_r,
+            });
+            sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: D2D_POINT_2F {
+                    x: right,
+                    y: top + ear_r * 0.35,
+                },
+                point2: D2D_POINT_2F { x: right, y: top },
+                point3: D2D_POINT_2F {
+                    x: right + ear_r,
+                    y: top,
+                },
+            });
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            let _ = sink.Close();
+
+            let rim_geo = surface.d2d_factory.CreatePathGeometry().ok()?;
+            let rs = rim_geo.Open().ok()?;
+            rs.BeginFigure(
+                D2D_POINT_2F {
+                    x: left - ear_r,
+                    y: top + 0.5,
+                },
+                D2D1_FIGURE_BEGIN_HOLLOW,
+            );
+            rs.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: D2D_POINT_2F {
+                    x: left,
+                    y: top + 0.5,
+                },
+                point2: D2D_POINT_2F {
+                    x: left,
+                    y: top + ear_r * 0.35,
+                },
+                point3: D2D_POINT_2F {
+                    x: left,
+                    y: top + ear_r,
+                },
+            });
+            rs.AddLine(D2D_POINT_2F {
+                x: left,
+                y: bottom - bot_r,
+            });
+            rs.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: D2D_POINT_2F {
+                    x: left,
+                    y: bottom - 0.5,
+                },
+                point2: D2D_POINT_2F {
+                    x: left + bot_r * 0.3,
+                    y: bottom - 0.5,
+                },
+                point3: D2D_POINT_2F {
+                    x: left + bot_r,
+                    y: bottom - 0.5,
+                },
+            });
+            rs.AddLine(D2D_POINT_2F {
+                x: right - bot_r,
+                y: bottom - 0.5,
+            });
+            rs.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: D2D_POINT_2F {
+                    x: right,
+                    y: bottom - 0.5,
+                },
+                point2: D2D_POINT_2F {
+                    x: right,
+                    y: bottom - bot_r * 0.3,
+                },
+                point3: D2D_POINT_2F {
+                    x: right,
+                    y: bottom - bot_r,
+                },
+            });
+            rs.AddLine(D2D_POINT_2F {
+                x: right,
+                y: top + ear_r,
+            });
+            rs.AddBezier(&D2D1_BEZIER_SEGMENT {
+                point1: D2D_POINT_2F {
+                    x: right,
+                    y: top + ear_r * 0.35,
+                },
+                point2: D2D_POINT_2F {
+                    x: right,
+                    y: top + 0.5,
+                },
+                point3: D2D_POINT_2F {
+                    x: right + ear_r,
+                    y: top + 0.5,
+                },
+            });
+            rs.EndFigure(D2D1_FIGURE_END_OPEN);
+            let _ = rs.Close();
+
+            let fill_geo: ID2D1PathGeometry = fill_geo.into();
+            let rim_geo: ID2D1PathGeometry = rim_geo.into();
+            self.cached_geo = Some((key, fill_geo.clone(), rim_geo.clone()));
+            Some((fill_geo, rim_geo))
+        }
+    }
+
+    fn get_or_build_art_clip(
+        &mut self,
+        surface: &GfxSurface,
+        r: D2D_RECT_F,
+        rad: f32,
+    ) -> Option<ID2D1RoundedRectangleGeometry> {
+        let key: ArtClipKey = (
+            surface.generation(),
+            (r.left * 4.0).round() as i32,
+            (r.top * 4.0).round() as i32,
+            (r.right * 4.0).round() as i32,
+            (r.bottom * 4.0).round() as i32,
+            (rad * 4.0).round() as i32,
+        );
+        if let Some((k, ref geo)) = self.cached_art_clip {
+            if k == key {
+                return Some(geo.clone());
+            }
+        }
+        let rr = D2D1_ROUNDED_RECT {
+            rect: r,
+            radiusX: rad,
+            radiusY: rad,
+        };
+        let geo = unsafe {
+            surface
+                .d2d_factory
+                .CreateRoundedRectangleGeometry(&rr)
+                .ok()?
+        };
+        self.cached_art_clip = Some((key, geo.clone()));
+        Some(geo)
+    }
+
     /// Renders the seamless downward-flowing obsidian concave Notch attached directly below TopBar.
+    #[allow(clippy::too_many_arguments)]
     pub fn render_notch_dropdown(
         &mut self,
         surface: &GfxSurface,
@@ -779,7 +1117,7 @@ impl NotchIsland {
         mic: &MicrophoneUsageState,
         timer: Option<&IslandTimerSnapshot>,
         tokens: &DesignTokens,
-        rtl: bool,
+        lang: UiLang,
     ) {
         self.hit_rects.clear();
         self.seek_bar_rect = None;
@@ -788,7 +1126,11 @@ impl NotchIsland {
             self.last_notch_rect = D2D_RECT_F::default();
             return;
         }
-        let w = self.width.value.clamp(120.0, screen_w_dip - 32.0);
+        let rtl = lang.is_rtl();
+        let ts = tokens.text_scale.clamp(0.85, 1.25);
+        let rs = tokens.radii.scale.clamp(0.40, 1.50);
+        let max_w = (screen_w_dip - 32.0).max(120.0);
+        let w = self.width.value.clamp(120.0, max_w);
         let cx = screen_w_dip * 0.5;
         let left = cx - w * 0.5;
         let right = cx + w * 0.5;
@@ -801,7 +1143,6 @@ impl NotchIsland {
             bottom,
         };
 
-        // Dedicated high-contrast obsidian palette (immune to neon/white tab tints!)
         let fill_col = compute_obsidian_notch_bg(bar_bg);
         let fg_primary = D2D1_COLOR_F {
             r: 0.97,
@@ -816,6 +1157,7 @@ impl NotchIsland {
             a: 0.92,
         };
         let accent = readable_notch_accent(tokens.accent);
+        let on_accent = contrasting_text_on(accent);
         let glass_hover = D2D1_COLOR_F {
             r: 1.0,
             g: 1.0,
@@ -835,188 +1177,33 @@ impl NotchIsland {
             a: 0.22,
         };
 
-        let ear_r = (ext_h * 0.28).clamp(6.0, 14.0);
-        let bot_r = (ext_h * 0.36).clamp(11.0, 22.0);
-        // Fast content settle: materialize immediately as soon as the notch clears 4 DIP.
+        let ear_r = (ext_h * 0.28 * rs.clamp(0.75, 1.25)).clamp(6.0, 16.0);
+        let bot_r = (ext_h * 0.36 * rs.clamp(0.65, 1.25)).clamp(6.0, 24.0);
         let height_vis = ((ext_h - 4.0) / 22.0).clamp(0.0, 1.0);
         let alpha = (self.content_alpha.value * height_vis).clamp(0.0, 1.0);
         let y_settle = -5.0 * (1.0 - alpha);
 
+        let geos = self.get_or_build_notch_geos(surface, left, right, top, bottom, ear_r, bot_r);
         unsafe {
             let ctx = &surface.d2d_ctx;
-            if let Ok(geo) = surface.d2d_factory.CreatePathGeometry() {
-                if let Ok(sink) = geo.Open() {
-                    sink.BeginFigure(
-                        D2D_POINT_2F {
-                            x: left - ear_r,
-                            y: top,
-                        },
-                        D2D1_FIGURE_BEGIN_FILLED,
-                    );
-                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                        point1: D2D_POINT_2F { x: left, y: top },
-                        point2: D2D_POINT_2F {
-                            x: left,
-                            y: top + ear_r * 0.35,
-                        },
-                        point3: D2D_POINT_2F {
-                            x: left,
-                            y: top + ear_r,
-                        },
-                    });
-                    sink.AddLine(D2D_POINT_2F {
-                        x: left,
-                        y: bottom - bot_r,
-                    });
-                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                        point1: D2D_POINT_2F { x: left, y: bottom },
-                        point2: D2D_POINT_2F {
-                            x: left + bot_r * 0.3,
-                            y: bottom,
-                        },
-                        point3: D2D_POINT_2F {
-                            x: left + bot_r,
-                            y: bottom,
-                        },
-                    });
-                    sink.AddLine(D2D_POINT_2F {
-                        x: right - bot_r,
-                        y: bottom,
-                    });
-                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                        point1: D2D_POINT_2F {
-                            x: right,
-                            y: bottom,
-                        },
-                        point2: D2D_POINT_2F {
-                            x: right,
-                            y: bottom - bot_r * 0.3,
-                        },
-                        point3: D2D_POINT_2F {
-                            x: right,
-                            y: bottom - bot_r,
-                        },
-                    });
-                    sink.AddLine(D2D_POINT_2F {
-                        x: right,
-                        y: top + ear_r,
-                    });
-                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                        point1: D2D_POINT_2F {
-                            x: right,
-                            y: top + ear_r * 0.35,
-                        },
-                        point2: D2D_POINT_2F { x: right, y: top },
-                        point3: D2D_POINT_2F {
-                            x: right + ear_r,
-                            y: top,
-                        },
-                    });
-                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                    let _ = sink.Close();
-                    if let Ok(fb) = surface.get_or_create_brush(fill_col) {
-                        ctx.FillGeometry(&geo, &fb, None);
-                    }
+            if let Some((ref fill_geo, ref rim_geo)) = geos {
+                if let Ok(fb) = surface.get_or_create_brush(fill_col) {
+                    ctx.FillGeometry(fill_geo, &fb, None);
                 }
-            }
-
-            // Crisp specular outer curve with subtle beat-synced glow when audio hits bass kick.
-            if let Ok(rim_geo) = surface.d2d_factory.CreatePathGeometry() {
-                if let Ok(sink) = rim_geo.Open() {
-                    sink.BeginFigure(
-                        D2D_POINT_2F {
-                            x: left - ear_r,
-                            y: top + 0.5,
-                        },
-                        D2D1_FIGURE_BEGIN_HOLLOW,
-                    );
-                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                        point1: D2D_POINT_2F {
-                            x: left,
-                            y: top + 0.5,
-                        },
-                        point2: D2D_POINT_2F {
-                            x: left,
-                            y: top + ear_r * 0.35,
-                        },
-                        point3: D2D_POINT_2F {
-                            x: left,
-                            y: top + ear_r,
-                        },
-                    });
-                    sink.AddLine(D2D_POINT_2F {
-                        x: left,
-                        y: bottom - bot_r,
-                    });
-                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                        point1: D2D_POINT_2F {
-                            x: left,
-                            y: bottom - 0.5,
-                        },
-                        point2: D2D_POINT_2F {
-                            x: left + bot_r * 0.3,
-                            y: bottom - 0.5,
-                        },
-                        point3: D2D_POINT_2F {
-                            x: left + bot_r,
-                            y: bottom - 0.5,
-                        },
-                    });
-                    sink.AddLine(D2D_POINT_2F {
-                        x: right - bot_r,
-                        y: bottom - 0.5,
-                    });
-                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                        point1: D2D_POINT_2F {
-                            x: right,
-                            y: bottom - 0.5,
-                        },
-                        point2: D2D_POINT_2F {
-                            x: right,
-                            y: bottom - bot_r * 0.3,
-                        },
-                        point3: D2D_POINT_2F {
-                            x: right,
-                            y: bottom - bot_r,
-                        },
-                    });
-                    sink.AddLine(D2D_POINT_2F {
-                        x: right,
-                        y: top + ear_r,
-                    });
-                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
-                        point1: D2D_POINT_2F {
-                            x: right,
-                            y: top + ear_r * 0.35,
-                        },
-                        point2: D2D_POINT_2F {
-                            x: right,
-                            y: top + 0.5,
-                        },
-                        point3: D2D_POINT_2F {
-                            x: right + ear_r,
-                            y: top + 0.5,
-                        },
-                    });
-                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
-                    let _ = sink.Close();
-                    let rim_col = if self.beat_pulse > 0.08 && media.map(|m| m.is_playing).unwrap_or(false) {
-                        D2D1_COLOR_F {
-                            r: 0.72 + (accent.r - 0.72) * (self.beat_pulse * 0.65),
-                            g: 0.75 + (accent.g - 0.75) * (self.beat_pulse * 0.65),
-                            b: 0.82 + (accent.b - 0.82) * (self.beat_pulse * 0.65),
-                            a: 0.16 + self.beat_pulse * 0.24,
-                        }
-                    } else {
-                        D2D1_COLOR_F {
-                            r: 1.0,
-                            g: 1.0,
-                            b: 1.0,
-                            a: 0.14,
-                        }
-                    };
-                    if let Ok(rb) = surface.get_or_create_brush(rim_col) {
-                        ctx.DrawGeometry(&rim_geo, &rb, 1.0, None);
+                if let Ok(rb) = surface.get_or_create_brush(D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.14,
+                }) {
+                    ctx.DrawGeometry(rim_geo, &rb, 1.0, None);
+                }
+                // Beat-synced accent rim glow via SetOpacity (zero brush-cache churn!)
+                if self.beat_pulse > 0.08 && media.map(|m| m.is_playing).unwrap_or(false) {
+                    if let Ok(ab) = surface.get_or_create_brush(accent) {
+                        ab.SetOpacity((self.beat_pulse * 0.38).clamp(0.0, 0.42));
+                        ctx.DrawGeometry(rim_geo, &ab, 1.15, None);
+                        ab.SetOpacity(1.0);
                     }
                 }
             }
@@ -1031,32 +1218,46 @@ impl NotchIsland {
                 bottom: bottom - 8.0 + y_settle,
             };
 
-            match &self.view {
+            // Single opacity layer wraps all Notch content -> zero per-frame alpha brush churn!
+            let use_layer = alpha < 0.995;
+            if use_layer {
+                let layer_params = D2D1_LAYER_PARAMETERS1 {
+                    contentBounds: self.last_notch_rect,
+                    geometricMask: std::mem::ManuallyDrop::new(None),
+                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform: Matrix3x2::identity(),
+                    opacity: alpha,
+                    opacityBrush: std::mem::ManuallyDrop::new(None),
+                    layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                };
+                ctx.PushLayer(&layer_params, None);
+            }
+
+            let view_clone = self.view.clone();
+            match view_clone {
                 NotchView::Resting => {}
                 NotchView::LayoutFlash { code } => {
-                    draw_text_op(
+                    draw_text_solid(
                         surface,
-                        code,
-                        14.0,
+                        &code,
+                        (14.0 * ts).min(17.0),
                         FontWeight::Bold,
                         TextAlign::Center,
                         false,
                         content,
                         accent,
-                        alpha,
                     );
                 }
                 NotchView::HudToast { message } => {
-                    draw_text_op(
+                    draw_text_solid(
                         surface,
-                        message,
-                        12.5,
+                        &message,
+                        (12.5 * ts).min(15.0),
                         FontWeight::SemiBold,
                         TextAlign::Center,
                         rtl,
                         content,
                         fg_primary,
-                        alpha,
                     );
                 }
                 NotchView::Notification {
@@ -1071,7 +1272,6 @@ impl NotchIsland {
                         content.left + 4.0
                     };
                     if let Ok(ab) = surface.get_or_create_brush(accent) {
-                        ab.SetOpacity(alpha);
                         ctx.FillEllipse(
                             &D2D1_ELLIPSE {
                                 point: D2D_POINT_2F {
@@ -1083,7 +1283,6 @@ impl NotchIsland {
                             },
                             &ab,
                         );
-                        ab.SetOpacity(1.0);
                     }
                     let tl = if rtl {
                         content.left
@@ -1095,10 +1294,10 @@ impl NotchIsland {
                     } else {
                         content.right
                     };
-                    draw_text_op(
+                    draw_text_solid(
                         surface,
-                        app_name,
-                        11.0,
+                        &app_name,
+                        (11.0 * ts).min(13.0),
                         FontWeight::SemiBold,
                         TextAlign::Leading,
                         rtl,
@@ -1109,12 +1308,11 @@ impl NotchIsland {
                             bottom: content.top + 16.0,
                         },
                         fg_secondary,
-                        alpha,
                     );
-                    draw_text_op(
+                    draw_text_solid(
                         surface,
-                        title,
-                        13.0,
+                        &title,
+                        (13.0 * ts).min(15.5),
                         FontWeight::SemiBold,
                         TextAlign::Leading,
                         rtl,
@@ -1125,13 +1323,12 @@ impl NotchIsland {
                             bottom: content.top + 36.0,
                         },
                         fg_primary,
-                        alpha,
                     );
                     if !body.is_empty() {
-                        draw_text_op(
+                        draw_text_solid(
                             surface,
-                            body,
-                            11.5,
+                            &body,
+                            (11.5 * ts).min(13.5),
                             FontWeight::Regular,
                             TextAlign::Leading,
                             rtl,
@@ -1142,7 +1339,6 @@ impl NotchIsland {
                                 bottom: content.bottom,
                             },
                             fg_secondary,
-                            alpha,
                         );
                     }
                     self.hit_rects
@@ -1151,20 +1347,37 @@ impl NotchIsland {
                 NotchView::HoverPeek => {
                     if let Some(m) = media.filter(|m| m.has_track()) {
                         let art_sz = 36.0;
-                        let art_r = D2D_RECT_F {
-                            left: content.left,
-                            top: content.top + (content.bottom - content.top - art_sz) * 0.5,
-                            right: content.left + art_sz,
-                            bottom: content.top + (content.bottom - content.top + art_sz) * 0.5,
+                        let art_top = content.top + (content.bottom - content.top - art_sz) * 0.5;
+                        let art_r = if rtl {
+                            D2D_RECT_F {
+                                left: content.right - art_sz,
+                                top: art_top,
+                                right: content.right,
+                                bottom: art_top + art_sz,
+                            }
+                        } else {
+                            D2D_RECT_F {
+                                left: content.left,
+                                top: art_top,
+                                right: content.left + art_sz,
+                                bottom: art_top + art_sz,
+                            }
                         };
-                        self.draw_artwork(surface, art_r, 8.5, accent, alpha);
+                        self.draw_artwork(surface, art_r, tokens.radii.sm.clamp(4.0, 10.0), accent);
                         self.hit_rects.push((art_r, NotchHitAction::FocusMediaApp));
-                        let tx_l = art_r.right + 10.0;
-                        let tx_r = content.right - 94.0;
-                        draw_text_op(
+                        let (tx_l, tx_r, ctrl_start_x) = if rtl {
+                            (content.left + 94.0, art_r.left - 10.0, content.left)
+                        } else {
+                            (
+                                art_r.right + 10.0,
+                                content.right - 94.0,
+                                content.right - 84.0,
+                            )
+                        };
+                        draw_text_solid(
                             surface,
                             &m.title,
-                            12.5,
+                            (12.5 * ts).min(14.5),
                             FontWeight::SemiBold,
                             TextAlign::Leading,
                             rtl,
@@ -1175,12 +1388,11 @@ impl NotchIsland {
                                 bottom: art_r.top + 19.0,
                             },
                             fg_primary,
-                            alpha,
                         );
-                        draw_text_op(
+                        draw_text_solid(
                             surface,
                             &m.artist,
-                            11.0,
+                            (11.0 * ts).min(13.0),
                             FontWeight::Regular,
                             TextAlign::Leading,
                             rtl,
@@ -1191,54 +1403,45 @@ impl NotchIsland {
                                 bottom: art_r.bottom,
                             },
                             fg_secondary,
-                            alpha,
                         );
                         let cy = (art_r.top + art_r.bottom) * 0.5;
                         self.draw_compact_transport(
                             surface,
-                            content.right - 84.0,
+                            ctrl_start_x,
                             cy,
                             m.is_playing,
                             fg_primary,
                             glass_hover,
                             glass_press,
-                            alpha,
                         );
                     } else if let Some(t) = timer {
-                        let txt = format!(
-                            "{}  •  {}",
-                            if t.is_stopwatch { "Stopwatch" } else { "Timer" },
-                            fmt_mmss(t.display_secs)
-                        );
-                        draw_text_op(
+                        let lbl = if t.is_stopwatch {
+                            lang.t("widgets.clock_stopwatch")
+                        } else {
+                            lang.t("widgets.clock_timer")
+                        };
+                        let txt = format!("{lbl}  •  {}", fmt_mmss(t.display_secs));
+                        draw_text_solid(
                             surface,
                             &txt,
-                            13.5,
+                            (13.5 * ts).min(16.0),
                             FontWeight::SemiBold,
                             TextAlign::Center,
                             rtl,
                             content,
                             if t.finished { tokens.danger } else { accent },
-                            alpha,
                         );
                     } else {
-                        let now = LocalDateTime::now();
-                        let kb = get_keyboard_layout_code();
-                        let summary = if kb.is_empty() {
-                            format!("{:02}.{:02}.{}", now.day, now.month, now.year)
-                        } else {
-                            format!("{:02}.{:02}.{}   •   {}", now.day, now.month, now.year, kb)
-                        };
-                        draw_text_op(
+                        let summary = format_date_kb_summary();
+                        draw_text_solid(
                             surface,
                             &summary,
-                            12.5,
+                            (12.5 * ts).min(15.0),
                             FontWeight::SemiBold,
                             TextAlign::Center,
                             rtl,
                             content,
                             fg_primary,
-                            alpha,
                         );
                     }
                 }
@@ -1251,21 +1454,37 @@ impl NotchIsland {
                         } else {
                             0.0
                         };
+                        let art_base_l = if rtl {
+                            content.right - art_sz
+                        } else {
+                            content.left
+                        };
                         let art_r = D2D_RECT_F {
-                            left: content.left - pulse_grow * 0.5,
+                            left: art_base_l - pulse_grow * 0.5,
                             top: y - pulse_grow * 0.5,
-                            right: content.left + art_sz + pulse_grow * 0.5,
+                            right: art_base_l + art_sz + pulse_grow * 0.5,
                             bottom: y + art_sz + pulse_grow * 0.5,
                         };
-                        self.draw_artwork(surface, art_r, 10.5, accent, alpha);
+                        self.draw_artwork(surface, art_r, tokens.radii.md.clamp(5.0, 12.0), accent);
                         self.hit_rects.push((art_r, NotchHitAction::FocusMediaApp));
 
-                        let tx_l = content.left + art_sz + 12.0;
-                        let tx_r = content.right - 26.0;
-                        draw_text_op(
+                        let (tx_l, tx_r, eq_x) = if rtl {
+                            (
+                                content.left + 26.0,
+                                content.right - art_sz - 12.0,
+                                content.left + 2.0,
+                            )
+                        } else {
+                            (
+                                content.left + art_sz + 12.0,
+                                content.right - 26.0,
+                                content.right - 14.0,
+                            )
+                        };
+                        draw_text_solid(
                             surface,
                             &m.title,
-                            14.0,
+                            (14.0 * ts).min(16.5),
                             FontWeight::SemiBold,
                             TextAlign::Leading,
                             rtl,
@@ -1276,12 +1495,11 @@ impl NotchIsland {
                                 bottom: y + 25.0,
                             },
                             fg_primary,
-                            alpha,
                         );
-                        draw_text_op(
+                        draw_text_solid(
                             surface,
                             &m.artist,
-                            11.5,
+                            (11.5 * ts).min(13.5),
                             FontWeight::Regular,
                             TextAlign::Leading,
                             rtl,
@@ -1292,7 +1510,6 @@ impl NotchIsland {
                                 bottom: y + 44.0,
                             },
                             fg_secondary,
-                            alpha,
                         );
                         self.hit_rects.push((
                             D2D_RECT_F {
@@ -1305,7 +1522,7 @@ impl NotchIsland {
                         ));
                         draw_eq_bars(
                             surface,
-                            content.right - 14.0,
+                            eq_x,
                             y + art_sz * 0.5,
                             16.0,
                             if m.is_playing {
@@ -1313,17 +1530,17 @@ impl NotchIsland {
                             } else {
                                 [0.18; 4]
                             },
-                            color_with_alpha(accent, alpha),
+                            accent,
                         );
 
-                        // Seekable progress bar
+                        // Seekable progress bar (timeline always progresses left -> right)
                         let bar_y = y + art_sz + 14.0;
                         let pos_txt = fmt_mmss(m.position_secs);
                         let dur_txt = fmt_mmss(m.duration_secs);
-                        draw_text_op(
+                        draw_text_solid(
                             surface,
                             &pos_txt,
-                            10.0,
+                            (10.0 * ts).min(11.5),
                             FontWeight::Medium,
                             TextAlign::Leading,
                             false,
@@ -1334,12 +1551,11 @@ impl NotchIsland {
                                 bottom: bar_y + 8.0,
                             },
                             fg_secondary,
-                            alpha,
                         );
-                        draw_text_op(
+                        draw_text_solid(
                             surface,
                             &dur_txt,
-                            10.0,
+                            (10.0 * ts).min(11.5),
                             FontWeight::Medium,
                             TextAlign::Trailing,
                             false,
@@ -1350,7 +1566,6 @@ impl NotchIsland {
                                 bottom: bar_y + 8.0,
                             },
                             fg_secondary,
-                            alpha,
                         );
                         let track_r = D2D_RECT_F {
                             left: content.left + 40.0,
@@ -1363,15 +1578,12 @@ impl NotchIsland {
                         } else {
                             0.0
                         };
-                        if let Ok(trb) =
-                            surface.get_or_create_brush(D2D1_COLOR_F {
-                                r: 1.0,
-                                g: 1.0,
-                                b: 1.0,
-                                a: 0.22,
-                            })
-                        {
-                            trb.SetOpacity(alpha);
+                        if let Ok(trb) = surface.get_or_create_brush(D2D1_COLOR_F {
+                            r: 1.0,
+                            g: 1.0,
+                            b: 1.0,
+                            a: 0.22,
+                        }) {
                             ctx.FillRoundedRectangle(
                                 &D2D1_ROUNDED_RECT {
                                     rect: track_r,
@@ -1380,7 +1592,6 @@ impl NotchIsland {
                                 },
                                 &trb,
                             );
-                            trb.SetOpacity(1.0);
                         }
                         if prog > 0.005 {
                             let fill_r = D2D_RECT_F {
@@ -1388,7 +1599,6 @@ impl NotchIsland {
                                 ..track_r
                             };
                             if let Ok(fb) = surface.get_or_create_brush(accent) {
-                                fb.SetOpacity(alpha);
                                 ctx.FillRoundedRectangle(
                                     &D2D1_ROUNDED_RECT {
                                         rect: fill_r,
@@ -1397,14 +1607,14 @@ impl NotchIsland {
                                     },
                                     &fb,
                                 );
-                                fb.SetOpacity(1.0);
                             }
                         }
                         self.seek_bar_rect = Some((track_r, m.duration_secs));
 
-                        // 5-button transport row with instant press scale feedback
+                        // 5-button transport row with WCAG AA contrast on Play/Pause & instant press inset
                         let btn_cy = bar_y + 25.0;
                         let mid = (content.left + content.right) * 0.5;
+                        let btn_rad = tokens.radii.control.max(10.0).min(14.0);
                         let specs: [(f32, f32, NotchHitAction); 5] = [
                             (mid - 94.0, 28.0, NotchHitAction::Prev),
                             (mid - 49.0, 34.0, NotchHitAction::SeekBack15),
@@ -1444,18 +1654,16 @@ impl NotchIsland {
                                 glass_idle
                             };
                             if let Ok(bb) = surface.get_or_create_brush(bg) {
-                                bb.SetOpacity(alpha);
                                 ctx.FillRoundedRectangle(
                                     &D2D1_ROUNDED_RECT {
                                         rect: br,
-                                        radiusX: 14.0,
-                                        radiusY: 14.0,
+                                        radiusX: btn_rad,
+                                        radiusY: btn_rad,
                                     },
                                     &bb,
                                 );
-                                bb.SetOpacity(1.0);
                             }
-                            let fg = color_with_alpha(fg_primary, alpha);
+                            let fg = if is_play { on_accent } else { fg_primary };
                             match act {
                                 NotchHitAction::Prev => {
                                     let _ = draw_vec_media_prev(surface, bx, btn_cy, 12.0, fg);
@@ -1471,29 +1679,27 @@ impl NotchIsland {
                                     let _ = draw_vec_media_next(surface, bx, btn_cy, 12.0, fg);
                                 }
                                 NotchHitAction::SeekBack15 => {
-                                    draw_text_op(
+                                    draw_text_solid(
                                         surface,
                                         "−15",
-                                        10.5,
+                                        (10.5 * ts).min(12.0),
                                         FontWeight::SemiBold,
                                         TextAlign::Center,
                                         false,
                                         br,
                                         fg_primary,
-                                        alpha,
                                     );
                                 }
                                 NotchHitAction::SeekFwd15 => {
-                                    draw_text_op(
+                                    draw_text_solid(
                                         surface,
                                         "+15",
-                                        10.5,
+                                        (10.5 * ts).min(12.0),
                                         FontWeight::SemiBold,
                                         TextAlign::Center,
                                         false,
                                         br,
                                         fg_primary,
-                                        alpha,
                                     );
                                 }
                                 _ => {}
@@ -1510,13 +1716,11 @@ impl NotchIsland {
                         }
                         y = btn_cy + 18.0;
                     } else {
-                        let now = LocalDateTime::now();
-                        let kb = get_keyboard_layout_code();
-                        let hdr = format!("{:02}.{:02}.{}   •   {}", now.day, now.month, now.year, kb);
-                        draw_text_op(
+                        let hdr = format_date_kb_summary();
+                        draw_text_solid(
                             surface,
                             &hdr,
-                            14.0,
+                            (14.0 * ts).min(16.5),
                             FontWeight::SemiBold,
                             TextAlign::Center,
                             rtl,
@@ -1527,12 +1731,11 @@ impl NotchIsland {
                                 bottom: y + 36.0,
                             },
                             fg_primary,
-                            alpha,
                         );
                         y += 48.0;
                     }
 
-                    // Bottom strip: clickable Calendar pill + live timer / Mic / Camera badges
+                    // Bottom strip: clickable Calendar date pill + localized Timer / Mic / Camera
                     let strip_h = (content.bottom - y).max(18.0);
                     let cal_w = 78.0;
                     let cal_r = if rtl {
@@ -1557,29 +1760,27 @@ impl NotchIsland {
                     } else {
                         glass_idle
                     };
+                    let cal_rad = tokens.radii.sm.clamp(5.0, 10.0);
                     if let Ok(cb) = surface.get_or_create_brush(cal_bg) {
-                        cb.SetOpacity(alpha);
                         ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
                                 rect: cal_r,
-                                radiusX: 10.0,
-                                radiusY: 10.0,
+                                radiusX: cal_rad,
+                                radiusY: cal_rad,
                             },
                             &cb,
                         );
-                        cb.SetOpacity(1.0);
                     }
                     let now = LocalDateTime::now();
-                    draw_text_op(
+                    draw_text_solid(
                         surface,
                         &format!("{:02}.{:02}", now.day, now.month),
-                        10.5,
+                        (10.5 * ts).min(12.0),
                         FontWeight::SemiBold,
                         TextAlign::Center,
                         false,
                         cal_r,
                         fg_primary,
-                        alpha,
                     );
                     self.hit_rects.push((cal_r, NotchHitAction::OpenCalendar));
 
@@ -1600,108 +1801,113 @@ impl NotchIsland {
                     };
                     let mut parts: Vec<String> = Vec::new();
                     if let Some(t) = timer {
-                        parts.push(format!(
-                            "{} {}",
-                            if t.is_stopwatch { "Stopwatch" } else { "Timer" },
-                            fmt_mmss(t.display_secs)
-                        ));
+                        let lbl = if t.is_stopwatch {
+                            lang.t("widgets.clock_stopwatch")
+                        } else {
+                            lang.t("widgets.clock_timer")
+                        };
+                        parts.push(format!("{lbl} {}", fmt_mmss(t.display_secs)));
                     }
                     if mic.active {
+                        let mic_lbl = lang.t("tb.microphone_label");
                         let n = mic.primary_app_names();
                         parts.push(if n.is_empty() {
-                            "Mic".into()
+                            mic_lbl.to_string()
                         } else {
-                            format!("Mic: {n}")
+                            format!("{mic_lbl}: {n}")
                         });
                     }
                     if self.camera_active {
-                        parts.push("Camera".into());
+                        parts.push(lang.t("island.camera").to_string());
                     }
                     if !parts.is_empty() {
-                        draw_text_op(
+                        draw_text_solid(
                             surface,
                             &parts.join("   •   "),
-                            10.5,
+                            (10.5 * ts).min(12.0),
                             FontWeight::Medium,
                             TextAlign::Leading,
                             rtl,
                             info_r,
                             fg_secondary,
-                            alpha,
                         );
                     }
                 }
             }
+
+            if use_layer {
+                ctx.PopLayer();
+            }
         }
     }
 
-    /// Uses the proven `media_banner.rs` rounded-mask pattern (`PushLayer(..., None)` +
-    /// center-square crop) so album artwork is crisp and never clipped blank.
     fn draw_artwork(
-        &self,
+        &mut self,
         surface: &GfxSurface,
         r: D2D_RECT_F,
         rad: f32,
         accent: D2D1_COLOR_F,
-        alpha: f32,
     ) {
         let rr = D2D1_ROUNDED_RECT {
             rect: r,
             radiusX: rad,
             radiusY: rad,
         };
+        let clip_geom = if self.art_bitmap.is_some() {
+            self.get_or_build_art_clip(surface, r, rad)
+        } else {
+            None
+        };
         unsafe {
             let ctx = &surface.d2d_ctx;
-            if let Some(ref bmp) = self.art_bitmap {
-                if let Ok(clip_geom) = surface.d2d_factory.CreateRoundedRectangleGeometry(&rr) {
-                    let mut layer_params = D2D1_LAYER_PARAMETERS1 {
-                        contentBounds: r,
-                        geometricMask: std::mem::ManuallyDrop::new(Some(clip_geom.into())),
-                        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                        maskTransform: Matrix3x2::identity(),
-                        opacity: alpha,
-                        opacityBrush: std::mem::ManuallyDrop::new(None),
-                        layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-                    };
-                    ctx.PushLayer(&layer_params, None);
-                    let bw = bmp.width as f32;
-                    let bh = bmp.height as f32;
-                    let side = bw.min(bh);
-                    let sx = (bw - side) * 0.5;
-                    let sy = (bh - side) * 0.5;
-                    let src = D2D_RECT_F {
-                        left: sx,
-                        top: sy,
-                        right: sx + side,
-                        bottom: sy + side,
-                    };
-                    ctx.DrawBitmap(
-                        &bmp.bitmap,
-                        Some(&r),
-                        1.0,
-                        D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-                        Some(&src),
-                        None,
-                    );
-                    ctx.PopLayer();
-                    std::mem::ManuallyDrop::drop(&mut layer_params.geometricMask);
-                    if let Ok(rb) = surface.get_or_create_brush(D2D1_COLOR_F {
-                        r: 1.0,
-                        g: 1.0,
-                        b: 1.0,
-                        a: 0.16 * alpha,
-                    }) {
-                        ctx.DrawRoundedRectangle(&rr, &rb, 1.0, None);
-                    }
-                    return;
+            if let (Some(ref bmp), Some(geo)) = (&self.art_bitmap, clip_geom) {
+                let mut layer_params = D2D1_LAYER_PARAMETERS1 {
+                    contentBounds: r,
+                    geometricMask: std::mem::ManuallyDrop::new(Some(geo.into())),
+                    maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform: Matrix3x2::identity(),
+                    opacity: 1.0,
+                    opacityBrush: std::mem::ManuallyDrop::new(None),
+                    layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                };
+                ctx.PushLayer(&layer_params, None);
+                let bw = bmp.width as f32;
+                let bh = bmp.height as f32;
+                let side = bw.min(bh);
+                let sx = (bw - side) * 0.5;
+                let sy = (bh - side) * 0.5;
+                let src = D2D_RECT_F {
+                    left: sx,
+                    top: sy,
+                    right: sx + side,
+                    bottom: sy + side,
+                };
+                ctx.DrawBitmap(
+                    &bmp.bitmap,
+                    Some(&r),
+                    1.0,
+                    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                    Some(&src),
+                    None,
+                );
+                ctx.PopLayer();
+                std::mem::ManuallyDrop::drop(&mut layer_params.geometricMask);
+                if let Ok(rb) = surface.get_or_create_brush(D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.16,
+                }) {
+                    ctx.DrawRoundedRectangle(&rr, &rb, 1.0, None);
                 }
+                return;
             }
-            let art_top = color_with_alpha(accent, 0.86 * alpha);
+            let art_top = color_with_alpha(accent, 0.86);
             let art_bot = D2D1_COLOR_F {
                 r: accent.r * 0.35,
                 g: accent.g * 0.35,
                 b: accent.b * 0.45,
-                a: 0.92 * alpha,
+                a: 0.92,
             };
             if let Ok(gb) =
                 surface.get_or_create_vertical_gradient(art_top, art_bot, r.top, r.bottom)
@@ -1713,12 +1919,7 @@ impl NotchIsland {
                 (r.left + r.right) * 0.5,
                 (r.top + r.bottom) * 0.5,
                 (r.bottom - r.top) * 0.46,
-                D2D1_COLOR_F {
-                    r: 1.0,
-                    g: 1.0,
-                    b: 1.0,
-                    a: 0.95 * alpha,
-                },
+                contrasting_text_on(accent),
             );
         }
     }
@@ -1733,7 +1934,6 @@ impl NotchIsland {
         fg_primary: D2D1_COLOR_F,
         glass_hover: D2D1_COLOR_F,
         glass_press: D2D1_COLOR_F,
-        alpha: f32,
     ) {
         let items = [
             (NotchHitAction::Prev, start_x + 12.0),
@@ -1753,7 +1953,6 @@ impl NotchIsland {
                 if pressed || hov {
                     let col = if pressed { glass_press } else { glass_hover };
                     if let Ok(hb) = surface.get_or_create_brush(col) {
-                        hb.SetOpacity(alpha);
                         surface.d2d_ctx.FillEllipse(
                             &D2D1_ELLIPSE {
                                 point: D2D_POINT_2F { x: cx, y: cy },
@@ -1762,29 +1961,37 @@ impl NotchIsland {
                             },
                             &hb,
                         );
-                        hb.SetOpacity(1.0);
                     }
                 }
-                let fg = color_with_alpha(fg_primary, alpha);
                 match act {
                     NotchHitAction::Prev => {
-                        let _ = draw_vec_media_prev(surface, cx, cy, 10.5, fg);
+                        let _ = draw_vec_media_prev(surface, cx, cy, 10.5, fg_primary);
                     }
                     NotchHitAction::PlayPause => {
                         if is_playing {
-                            let _ = draw_vec_media_pause(surface, cx, cy, 10.5, fg);
+                            let _ = draw_vec_media_pause(surface, cx, cy, 10.5, fg_primary);
                         } else {
-                            let _ = draw_vec_media_play(surface, cx, cy, 10.5, fg);
+                            let _ = draw_vec_media_play(surface, cx, cy, 10.5, fg_primary);
                         }
                     }
                     NotchHitAction::Next => {
-                        let _ = draw_vec_media_next(surface, cx, cy, 10.5, fg);
+                        let _ = draw_vec_media_next(surface, cx, cy, 10.5, fg_primary);
                     }
                     _ => {}
                 }
                 self.hit_rects.push((br, act));
             }
         }
+    }
+}
+
+fn format_date_kb_summary() -> String {
+    let now = LocalDateTime::now();
+    let kb = get_keyboard_layout_code();
+    if kb.is_empty() {
+        format!("{:02}.{:02}.{}", now.day, now.month, now.year)
+    } else {
+        format!("{:02}.{:02}.{}   •   {}", now.day, now.month, now.year, kb)
     }
 }
 
@@ -1823,7 +2030,8 @@ unsafe fn draw_eq_bars(
     }
 }
 
-unsafe fn draw_text_op(
+#[allow(clippy::too_many_arguments)]
+unsafe fn draw_text_solid(
     surface: &GfxSurface,
     text: &str,
     size: f32,
@@ -1832,16 +2040,11 @@ unsafe fn draw_text_op(
     rtl: bool,
     rect: D2D_RECT_F,
     color: D2D1_COLOR_F,
-    opacity: f32,
 ) {
-    if opacity <= 0.01 {
-        return;
-    }
     if let (Ok(fmt), Ok(b)) = (
         surface.create_font_ex(size, weight, align, rtl),
         surface.get_or_create_brush(color),
     ) {
-        b.SetOpacity(opacity.clamp(0.0, 1.0));
         let w: Vec<u16> = text.encode_utf16().collect();
         surface.d2d_ctx.DrawText(
             &w,
@@ -1851,7 +2054,6 @@ unsafe fn draw_text_op(
             D2D1_DRAW_TEXT_OPTIONS_CLIP,
             DWRITE_MEASURING_MODE_NATURAL,
         );
-        b.SetOpacity(1.0);
     }
 }
 
@@ -1864,7 +2066,17 @@ mod tests {
         let neon_pink = [1.0, 0.25, 0.65, 0.95];
         let bg = compute_obsidian_notch_bg(neon_pink);
         let lum = 0.2126 * bg.r + 0.7152 * bg.g + 0.0722 * bg.b;
-        assert!(lum < 0.12, "Notch must remain dark obsidian glass, got lum={lum}");
+        assert!(
+            lum < 0.12,
+            "Notch must remain dark obsidian glass, got lum={lum}"
+        );
         assert!(bg.a >= 0.90);
+    }
+
+    #[test]
+    fn seek_forward_clamps_to_duration_without_overflow() {
+        assert_eq!(compute_seek_forward_target(115, 120, 15), 120);
+        assert_eq!(compute_seek_forward_target(u32::MAX - 5, 0, 15), u32::MAX);
+        assert_eq!(compute_seek_forward_target(30, 0, 15), 45);
     }
 }

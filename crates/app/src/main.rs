@@ -2,7 +2,7 @@
 
 use glass_core::backup::{create_backup_zip, restore_backup, BackupCategory};
 use glass_core::diagnostics::export_diagnostics_zip;
-use glass_core::footprint::{collect_system_footprint, save_manifest};
+use glass_core::footprint::{collect_system_footprint_with_registry, save_manifest};
 use glass_core::logging::{log_msg, set_log_level};
 use glass_core::meta::{build_bug_report_url, APP_NAME, APP_VERSION, GITHUB_FEATURE_REQUEST_URL};
 use glass_core::paths::{self, PathInitOptions};
@@ -17,12 +17,11 @@ use glass_powertools::{
     apply_glass_island_config, apply_layout_indicator_config, destroy_glass_island,
     destroy_layout_indicator, destroy_notification_banners, dispatch_hotkey_with_config,
     glass_island_set_fullscreen_hidden, glass_island_show_notification, glass_island_show_toast,
-    is_glass_island_animating, schedule_layout_check, set_glass_island_notification_callback,
-    set_glass_island_top_clearance, set_glass_island_wake_hwnd,
-    set_layout_indicator_fullscreen_hidden,
-    set_notification_banner_callbacks, show_hud_toast_themed, show_notification_banner,
-    show_update_toast_themed, step_glass_island_frame, LayoutIndicatorConfig, PowerToolsManager,
-    WM_APP_POWERTOOL_HOTKEY,
+    schedule_layout_check, set_glass_island_notification_callback, set_glass_island_top_clearance,
+    set_layout_indicator_fullscreen_hidden, set_notification_banner_callbacks,
+    set_notification_banner_fullscreen_hidden, show_hud_toast_themed, show_notification_banner,
+    show_update_toast_themed, update_notification_banner_style, LayoutIndicatorConfig,
+    PowerToolsManager, WM_APP_POWERTOOL_HOTKEY,
 };
 use glass_settings_ui::{
     set_discovered_update, show_about_window_themed, show_settings_window_with_apply,
@@ -38,9 +37,9 @@ use glass_win_shell::{
     cleanup_recovery_state_for_current_process, detect_os_lang, diagnose_autostart_status,
     emergency_restore_shell, enforce_taskbar_hidden, enforce_taskbar_hidden_for_hwnd,
     force_restore_taskbar, get_system_specs, get_windows_build_number,
-    handle_end_session_window_msg, is_autostart_enabled, is_foreground_fullscreen,
-    is_os_reduced_motion_enabled, is_real_explorer_taskbar_hwnd, is_taskbar_hidden,
-    is_windows_dark_theme_enabled, launch_staged_updater, open_url_in_browser,
+    handle_end_session_window_msg, is_autostart_enabled, is_energy_saver_effective,
+    is_foreground_fullscreen, is_os_reduced_motion_enabled, is_real_explorer_taskbar_hwnd,
+    is_taskbar_hidden, is_windows_dark_theme_enabled, launch_staged_updater, open_url_in_browser,
     open_windows_notification_center, pick_export_zip_path, pick_import_backup_path,
     prewarm_installed_apps_async, restore_all_hidden_tray_windows, restore_all_monitor_work_areas,
     reveal_file_in_explorer, run_watchdog_loop, set_tray_maint_interval_ms,
@@ -81,8 +80,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART,
     EVENT_SYSTEM_MOVESIZEEND, HMENU, IDYES, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO,
     MSG, OBJID_WINDOW, PM_REMOVE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_CLOSE,
-    WM_ENDSESSION, WM_HOTKEY, WM_NULL, WM_QUERYENDSESSION, WM_QUIT, WM_SETTINGCHANGE, WM_TIMER,
-    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_ENDSESSION, WM_HOTKEY, WM_NULL, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_QUIT,
+    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 const HOTKEY_SPOTLIGHT_ID: i32 = 9001;
@@ -115,6 +114,7 @@ enum ShellCommand {
     ImportBackup,
     CleanUninstall { already_confirmed: bool },
     ApplyConfig(AppConfig),
+    ApplyWidgetsDelta(glass_core::WidgetsConfig, Option<glass_core::WeatherConfig>),
     SyncSystemSettings,
     TrimIdleMemory,
     RestartApp,
@@ -140,6 +140,7 @@ thread_local! {
 }
 
 static LAST_LOC_EVENT_MS: AtomicU64 = AtomicU64::new(0);
+static FOREGROUND_CHANGED_FLAG: AtomicBool = AtomicBool::new(false);
 static OBJ_LIFECYCLE_THROTTLE: EventThrottle = EventThrottle::new(100);
 static STARTUP_UPDATE_TOAST: Mutex<Option<glass_core::updater::ReleaseInfo>> = Mutex::new(None);
 static MAIN_WAKE_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -280,6 +281,10 @@ unsafe fn win_event_callback_inner(
         }
     }
 
+    if event == EVENT_SYSTEM_FOREGROUND {
+        FOREGROUND_CHANGED_FLAG.store(true, Ordering::Release);
+    }
+
     CMD_QUEUE.with(|q| {
         if let Ok(mut q) = q.try_borrow_mut() {
             if event == EVENT_SYSTEM_MINIMIZESTART && !hwnd.0.is_null() {
@@ -332,7 +337,11 @@ fn handle_cli_args(args: &[String]) -> (bool, Option<String>) {
     if args.iter().any(|a| a == "--check-portable") {
         let p = paths::ensure_portable_dirs().unwrap_or_else(|_| paths::current_paths());
         let cfg = AppConfig::load_or_create();
-        let manifest = collect_system_footprint(is_autostart_enabled(), None);
+        let manifest = collect_system_footprint_with_registry(
+            is_autostart_enabled(),
+            glass_win_shell::has_app_registry_key(),
+            None,
+        );
         let _ = save_manifest(&manifest);
         println!("APP={APP_NAME} v{APP_VERSION}");
         println!("MODE={}", p.mode_label());
@@ -564,6 +573,33 @@ fn dispatch_live_powertool_hotkey(hk_id: i32) {
     }
 }
 
+fn effective_theme_for(cfg: &AppConfig) -> ThemeConfig {
+    let mut t = cfg.theme.clone();
+    t.blur_enabled = cfg.effective_blur(is_energy_saver_effective());
+    t
+}
+
+fn sync_notification_bridge(
+    cfg: &AppConfig,
+    notif_bridge: &mut Option<NotificationBridgeService>,
+    session_hwnd: HWND,
+    island_active: bool,
+) {
+    let want_bridge = cfg.notifications.enabled && cfg.notifications.windows_bridge_enabled;
+    if want_bridge && notif_bridge.is_none() {
+        *notif_bridge = NotificationBridgeService::start_if_available(
+            session_hwnd.0 as isize,
+            WM_APP_NOTIF_BRIDGE_UPDATE,
+        );
+    } else if !want_bridge {
+        *notif_bridge = None;
+        destroy_notification_banners();
+    }
+    if !cfg.notifications.show_windows_banners || island_active {
+        destroy_notification_banners();
+    }
+}
+
 fn apply_shell_config_diff(
     current: &mut AppConfig,
     next: AppConfig,
@@ -572,6 +608,8 @@ fn apply_shell_config_diff(
     dock: &DockController,
     topbar: &Option<TopBarController>,
     widgets: &Option<WidgetsController>,
+    notif_bridge: &mut Option<NotificationBridgeService>,
+    session_hwnd: HWND,
 ) {
     if !diff.any() {
         return;
@@ -603,7 +641,8 @@ fn apply_shell_config_diff(
             } else {
                 lang.t("pt.awake_off")
             };
-            show_hud_toast_themed(msg, &current.theme);
+            let eff_theme = effective_theme_for(current);
+            show_hud_toast_themed(msg, &eff_theme);
         }
         if current.powertools.light_switch {
             if let Some(desired_dark) = powertools.check_light_switch(current.theme.dark_mode) {
@@ -633,14 +672,35 @@ fn apply_shell_config_diff(
         }
     }
     let lang = detect_os_lang(&current.general.language);
-    set_glass_island_top_clearance(if current.topbar.enabled && !current.topbar.reserve_work_area {
-        current.topbar.height
-    } else {
-        0.0
-    });
+    let island_active =
+        current.topbar.enabled && current.topbar.glass_island_enabled && topbar.is_some();
+    let eff_theme = effective_theme_for(current);
+    if diff.notifications || diff.topbar {
+        sync_notification_bridge(current, notif_bridge, session_hwnd, island_active);
+    }
+    if diff.theme
+        || diff.notifications
+        || diff.general
+        || diff.battery
+        || diff.performance
+        || light_switch_changed_theme
+    {
+        update_notification_banner_style(
+            current.notifications.banner_position,
+            &eff_theme,
+            lang.is_rtl(),
+        );
+    }
+    set_glass_island_top_clearance(
+        if current.topbar.enabled && !current.topbar.reserve_work_area {
+            current.topbar.height
+        } else {
+            0.0
+        },
+    );
     apply_glass_island_config(
-        current.topbar.glass_island_enabled,
-        &current.theme,
+        island_active,
+        &eff_theme,
         lang.is_rtl(),
         current.topbar.clock_24h,
     );
@@ -648,9 +708,9 @@ fn apply_shell_config_diff(
         flash_enabled: current.notifications.layout_flash_enabled,
         always_on_top: current.notifications.layout_always_on_top,
         hide_fullscreen: current.notifications.layout_hide_fullscreen,
-        glass_island_enabled: current.topbar.glass_island_enabled,
+        glass_island_enabled: island_active,
         banner_position: current.notifications.banner_position,
-        theme: current.theme.clone(),
+        theme: eff_theme,
         rtl: lang.is_rtl(),
     });
 }
@@ -753,7 +813,7 @@ unsafe extern "system" fn session_wnd_proc(
         WM_QUERYENDSESSION | WM_ENDSESSION => {
             LRESULT(handle_end_session_window_msg(msg, wparam.0).unwrap_or(0))
         }
-        WM_SETTINGCHANGE => {
+        WM_SETTINGCHANGE | WM_POWERBROADCAST => {
             push_cmd(ShellCommand::SyncSystemSettings);
             wake_main_loop();
             DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -898,12 +958,9 @@ fn main() {
         let input = glass_win_shell::detect_device_preset_input();
         let default_sel = glass_core::FirstRunPresetSelection::from_device(&input);
         let lang = detect_os_lang(&config.general.language);
-        let chosen = glass_settings_ui::show_first_run_setup(
-            &config.theme,
-            lang,
-            &input,
-            &default_sel,
-        );
+        let chosen =
+            glass_settings_ui::show_first_run_setup(&config.theme, lang, &input, &default_sel)
+                .unwrap_or(default_sel);
         let mut mods = glass_core::TopBarModulesConfig::load_or_create();
         glass_core::apply_first_run_preset(&mut config, &mut mods, &chosen, &input);
         config.general.last_seen_whats_new_version = APP_VERSION.to_string();
@@ -969,7 +1026,11 @@ fn main() {
         ),
         _ => {}
     }
-    let manifest = collect_system_footprint(autostart_status == AutostartStatus::Enabled, None);
+    let manifest = collect_system_footprint_with_registry(
+        autostart_status == AutostartStatus::Enabled,
+        glass_win_shell::has_app_registry_key(),
+        None,
+    );
     let _ = save_manifest(&manifest);
 
     // Sync performance budgets, hardware acceleration, and tray maintenance interval
@@ -1072,7 +1133,9 @@ fn main() {
     let widgets = WidgetsController::create(
         config.clone(),
         Box::new(|act| match act {
-            WidgetsAction::ConfigChanged(cfg) => push_cmd(ShellCommand::ApplyConfig(cfg)),
+            WidgetsAction::ConfigChanged(widgets_cfg, weather_opt) => {
+                push_cmd(ShellCommand::ApplyWidgetsDelta(widgets_cfg, weather_opt));
+            }
             WidgetsAction::TimerFinished(msg) => push_cmd(ShellCommand::ShowTimerToast(msg)),
             WidgetsAction::TimerSnapshot(snap) => {
                 glass_powertools::set_glass_island_timer_snapshot(snap.map(|t| {
@@ -1107,15 +1170,19 @@ fn main() {
     );
     {
         let lang = detect_os_lang(&config.general.language);
-        set_glass_island_wake_hwnd(session_hwnd.0 as isize);
-        set_glass_island_top_clearance(if config.topbar.enabled && !config.topbar.reserve_work_area {
-            config.topbar.height
-        } else {
-            0.0
-        });
+        let island_active =
+            config.topbar.enabled && config.topbar.glass_island_enabled && topbar.is_some();
+        let eff_theme = effective_theme_for(&config);
+        set_glass_island_top_clearance(
+            if config.topbar.enabled && !config.topbar.reserve_work_area {
+                config.topbar.height
+            } else {
+                0.0
+            },
+        );
         apply_glass_island_config(
-            config.topbar.glass_island_enabled,
-            &config.theme,
+            island_active,
+            &eff_theme,
             lang.is_rtl(),
             config.topbar.clock_24h,
         );
@@ -1126,9 +1193,9 @@ fn main() {
             flash_enabled: config.notifications.layout_flash_enabled,
             always_on_top: config.notifications.layout_always_on_top,
             hide_fullscreen: config.notifications.layout_hide_fullscreen,
-            glass_island_enabled: config.topbar.glass_island_enabled,
+            glass_island_enabled: island_active,
             banner_position: config.notifications.banner_position,
-            theme: config.theme.clone(),
+            theme: eff_theme,
             rtl: lang.is_rtl(),
         });
     }
@@ -1250,12 +1317,13 @@ fn main() {
                 if let Some(rel) = g.take() {
                     if config.notifications.enabled && config.notifications.update_notifications {
                         let lang = detect_os_lang(&config.general.language);
+                        let eff_theme = effective_theme_for(&config);
                         let title =
                             format!("{APP_NAME} v{} — {}", rel.version, lang.t("upd.available"));
                         show_update_toast_themed(
                             &title,
                             lang.t("upd.view_update"),
-                            &config.theme,
+                            &eff_theme,
                             lang.is_rtl(),
                             Box::new(|| {
                                 push_cmd(ShellCommand::OpenSettingsTab(SettingsTab::UpdatesAbout));
@@ -1269,9 +1337,10 @@ fn main() {
                 .try_lock()
                 .map(|mut g| std::mem::take(&mut *g))
                 .unwrap_or_default();
-            for toast_txt in bg_toasts {
-                if config.notifications.enabled {
-                    show_hud_toast_themed(&toast_txt, &config.theme);
+            if !bg_toasts.is_empty() && config.notifications.enabled {
+                let eff_theme = effective_theme_for(&config);
+                for toast_txt in bg_toasts {
+                    show_hud_toast_themed(&toast_txt, &eff_theme);
                 }
             }
 
@@ -1288,25 +1357,33 @@ fn main() {
                         }
                         glass_island_set_fullscreen_hidden(fs);
                         set_layout_indicator_fullscreen_hidden(fs);
-                        schedule_layout_check();
+                        set_notification_banner_fullscreen_hidden(fs);
+                        if FOREGROUND_CHANGED_FLAG.swap(false, Ordering::AcqRel) {
+                            schedule_layout_check();
+                        }
                         if let Some(desired_dark) =
                             powertools.check_light_switch(config.theme.dark_mode)
                         {
-                            config.theme.dark_mode = desired_dark;
-                            config.theme.mode = Some(if desired_dark {
+                            let mut next_cfg = config.clone();
+                            next_cfg.theme.dark_mode = desired_dark;
+                            next_cfg.theme.mode = Some(if desired_dark {
                                 glass_core::ThemeMode::Dark
                             } else {
                                 glass_core::ThemeMode::Light
                             });
-                            let _ = config.save();
-                            sync_live_powertools_state(&config);
-                            dock.apply_config(config.clone());
-                            if let Some(ref tb) = topbar {
-                                tb.apply_config(config.clone());
-                            }
-                            if let Some(ref w) = widgets {
-                                w.apply_config(config.clone());
-                            }
+                            let _ = next_cfg.save();
+                            let diff = config.diff(&next_cfg);
+                            apply_shell_config_diff(
+                                &mut config,
+                                next_cfg,
+                                &diff,
+                                &mut powertools,
+                                &dock,
+                                &topbar,
+                                &widgets,
+                                &mut notif_bridge,
+                                session_hwnd,
+                            );
                         }
                     }
                     ShellCommand::CheckWindowBounds => {
@@ -1320,6 +1397,7 @@ fn main() {
                         }
                         glass_island_set_fullscreen_hidden(fs);
                         set_layout_indicator_fullscreen_hidden(fs);
+                        set_notification_banner_fullscreen_hidden(fs);
                     }
                     ShellCommand::RefreshTopBar => {
                         if let Some(ref tb) = topbar {
@@ -1369,35 +1447,56 @@ fn main() {
                                         } else {
                                             (name, path, String::new(), None)
                                         };
-                                    let exists = config.dock.pinned_apps.iter().any(|p| {
-                                        p.path.eq_ignore_ascii_case(&pin_path)
-                                            || (!pin_path.is_empty()
-                                                && std::path::Path::new(&p.path)
-                                                    .file_name()
-                                                    .zip(std::path::Path::new(&pin_path).file_name())
-                                                    .map(|(a, b)| a.eq_ignore_ascii_case(b))
-                                                    .unwrap_or(false))
-                                    });
-                                    if !exists {
-                                        config.dock.pinned_apps.push(PinnedApp {
-                                            name: pin_name,
-                                            path: pin_path,
-                                            args: pin_args,
-                                            icon_path: pin_icon,
+                                    let candidate = PinnedApp {
+                                        name: pin_name,
+                                        path: pin_path,
+                                        args: pin_args,
+                                        icon_path: pin_icon,
+                                    };
+                                    let cand_key =
+                                        glass_dock::model::pinned_identity_key(&candidate);
+                                    let exists = !cand_key.is_empty()
+                                        && config.dock.pinned_apps.iter().any(|p| {
+                                            !p.is_separator()
+                                                && glass_dock::model::pinned_identity_key(p)
+                                                    == cand_key
                                         });
+                                    if !exists {
+                                        config.dock.pinned_apps.push(candidate);
                                         let _ = config.save();
                                         dock.apply_config(config.clone());
                                     }
                                 }
                                 LaunchpadOutcome::UnpinFromDock { path } => {
-                                    let resolved_path = glass_win_shell::resolve_dropped_path(&path)
-                                        .map(|r| r.path);
+                                    let resolved_key = glass_win_shell::resolve_dropped_path(&path)
+                                        .map(|item| {
+                                            glass_dock::model::pinned_identity_key(&PinnedApp {
+                                                name: item.name,
+                                                path: item.path,
+                                                args: item.args,
+                                                icon_path: item.icon_path,
+                                            })
+                                        });
+                                    let raw_key =
+                                        glass_dock::model::pinned_identity_key(&PinnedApp {
+                                            name: String::new(),
+                                            path: path.clone(),
+                                            args: String::new(),
+                                            icon_path: None,
+                                        });
                                     config.dock.pinned_apps.retain(|p| {
+                                        if p.is_separator() {
+                                            return true;
+                                        }
+                                        let pk = glass_dock::model::pinned_identity_key(p);
+                                        let matches_raw = !raw_key.is_empty() && pk == raw_key;
+                                        let matches_resolved = resolved_key
+                                            .as_deref()
+                                            .map(|rk| !rk.is_empty() && pk == rk)
+                                            .unwrap_or(false);
                                         !p.path.eq_ignore_ascii_case(&path)
-                                            && resolved_path
-                                                .as_deref()
-                                                .map(|rp| !p.path.eq_ignore_ascii_case(rp))
-                                                .unwrap_or(true)
+                                            && !matches_raw
+                                            && !matches_resolved
                                     });
                                     let _ = config.save();
                                     dock.apply_config(config.clone());
@@ -1453,17 +1552,24 @@ fn main() {
                         }
                         if let Some(ref bridge) = notif_bridge {
                             let arrived = bridge.drain_new_notifications();
-                            if config.notifications.enabled && config.notifications.show_windows_banners
+                            let fs = is_foreground_fullscreen();
+                            if !fs
+                                && config.notifications.enabled
+                                && config.notifications.show_windows_banners
                             {
                                 let lang = detect_os_lang(&config.general.language);
+                                let eff_theme = effective_theme_for(&config);
+                                let island_active = config.topbar.enabled
+                                    && config.topbar.glass_island_enabled
+                                    && topbar.is_some();
                                 for n in arrived {
-                                    if config.topbar.glass_island_enabled {
+                                    if island_active {
                                         glass_island_show_notification(
                                             n.id,
                                             &n.app_name,
                                             &n.title,
                                             &n.body,
-                                            &config.theme,
+                                            &eff_theme,
                                             lang.is_rtl(),
                                         );
                                     } else {
@@ -1473,7 +1579,7 @@ fn main() {
                                             &n.title,
                                             &n.body,
                                             config.notifications.banner_position,
-                                            &config.theme,
+                                            &eff_theme,
                                             lang.is_rtl(),
                                         );
                                     }
@@ -1492,11 +1598,17 @@ fn main() {
                         }
                     }
                     ShellCommand::ShowTimerToast(msg) => {
-                        if config.topbar.glass_island_enabled {
-                            let lang = detect_os_lang(&config.general.language);
-                            glass_island_show_toast(&msg, &config.theme, lang.is_rtl());
-                        } else {
-                            show_hud_toast_themed(&msg, &config.theme);
+                        if config.notifications.enabled {
+                            let eff_theme = effective_theme_for(&config);
+                            let island_active = config.topbar.enabled
+                                && config.topbar.glass_island_enabled
+                                && topbar.is_some();
+                            if island_active {
+                                let lang = detect_os_lang(&config.general.language);
+                                glass_island_show_toast(&msg, &eff_theme, lang.is_rtl());
+                            } else {
+                                show_hud_toast_themed(&msg, &eff_theme);
+                            }
                         }
                     }
                     ShellCommand::PowerToolHotkey(hk_id) => {
@@ -1527,6 +1639,8 @@ fn main() {
                                 &dock,
                                 &topbar,
                                 &widgets,
+                                &mut notif_bridge,
+                                session_hwnd,
                             );
                         }
                     }
@@ -1558,6 +1672,8 @@ fn main() {
                                     &dock,
                                     &topbar,
                                     &widgets,
+                                    &mut notif_bridge,
+                                    session_hwnd,
                                 );
                             },
                         );
@@ -1573,6 +1689,8 @@ fn main() {
                                     &dock,
                                     &topbar,
                                     &widgets,
+                                    &mut notif_bridge,
+                                    session_hwnd,
                                 );
                             }
                             SettingsOutcome::EnterTopBarEditMode(updated) => {
@@ -1585,6 +1703,8 @@ fn main() {
                                     &dock,
                                     &topbar,
                                     &widgets,
+                                    &mut notif_bridge,
+                                    session_hwnd,
                                 );
                                 if let Some(ref tb) = topbar {
                                     tb.enter_edit_mode();
@@ -1600,6 +1720,8 @@ fn main() {
                                     &dock,
                                     &topbar,
                                     &widgets,
+                                    &mut notif_bridge,
+                                    session_hwnd,
                                 );
                                 if let Some(ref w) = widgets {
                                     w.open_gallery();
@@ -1651,6 +1773,8 @@ fn main() {
                             &dock,
                             &topbar,
                             &widgets,
+                            &mut notif_bridge,
+                            session_hwnd,
                         );
                     }
                     ShellCommand::ExportBackup => {
@@ -1679,6 +1803,8 @@ fn main() {
                                     &dock,
                                     &topbar,
                                     &widgets,
+                                    &mut notif_bridge,
+                                    session_hwnd,
                                 );
                             }
                         }
@@ -1733,20 +1859,29 @@ fn main() {
                             &dock,
                             &topbar,
                             &widgets,
+                            &mut notif_bridge,
+                            session_hwnd,
                         );
-                        if diff.notifications {
-                            let want_bridge = config.notifications.enabled
-                                && config.notifications.windows_bridge_enabled;
-                            if want_bridge && notif_bridge.is_none() {
-                                notif_bridge = NotificationBridgeService::start_if_available(
-                                    session_hwnd.0 as isize,
-                                    WM_APP_NOTIF_BRIDGE_UPDATE,
-                                );
-                            } else if !want_bridge {
-                                notif_bridge = None;
-                                destroy_notification_banners();
-                            }
+                    }
+                    ShellCommand::ApplyWidgetsDelta(widgets_cfg, weather_opt) => {
+                        let mut updated = config.clone();
+                        updated.widgets = widgets_cfg;
+                        if let Some(w_cfg) = weather_opt {
+                            updated.topbar.weather = w_cfg;
                         }
+                        let _ = updated.save();
+                        let diff = config.diff(&updated);
+                        apply_shell_config_diff(
+                            &mut config,
+                            updated,
+                            &diff,
+                            &mut powertools,
+                            &dock,
+                            &topbar,
+                            &widgets,
+                            &mut notif_bridge,
+                            session_hwnd,
+                        );
                     }
                     ShellCommand::SyncSystemSettings => {
                         glass_gfx::set_global_motion(
@@ -1757,6 +1892,35 @@ fn main() {
                         if let Some((updated, _diff)) = compute_live_theme_update(&config, os_dark)
                         {
                             push_cmd(ShellCommand::ApplyConfig(updated));
+                        } else {
+                            let lang = detect_os_lang(&config.general.language);
+                            let eff_theme = effective_theme_for(&config);
+                            let island_active = config.topbar.enabled
+                                && config.topbar.glass_island_enabled
+                                && topbar.is_some();
+                            update_notification_banner_style(
+                                config.notifications.banner_position,
+                                &eff_theme,
+                                lang.is_rtl(),
+                            );
+                            apply_glass_island_config(
+                                island_active,
+                                &eff_theme,
+                                lang.is_rtl(),
+                                config.topbar.clock_24h,
+                            );
+                            apply_layout_indicator_config(LayoutIndicatorConfig {
+                                flash_enabled: config.notifications.layout_flash_enabled,
+                                always_on_top: config.notifications.layout_always_on_top,
+                                hide_fullscreen: config.notifications.layout_hide_fullscreen,
+                                glass_island_enabled: island_active,
+                                banner_position: config.notifications.banner_position,
+                                theme: eff_theme,
+                                rtl: lang.is_rtl(),
+                            });
+                            if let Some(ref w) = widgets {
+                                w.apply_config(config.clone());
+                            }
                         }
                     }
                     ShellCommand::TrimIdleMemory => {
@@ -1780,7 +1944,7 @@ fn main() {
             }
 
             let topbar_anim = topbar.as_ref().map(|tb| tb.is_animating()).unwrap_or(false);
-            if dock.is_animating() || topbar_anim || is_glass_island_animating() {
+            if dock.is_animating() || topbar_anim {
                 while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
                     if msg.message == WM_QUIT {
                         quit_requested = true;
@@ -1816,12 +1980,8 @@ fn main() {
                         tb.step_frame();
                     }
                 }
-                if is_glass_island_animating() {
-                    step_glass_island_frame();
-                }
                 let still_anim = dock.is_animating()
-                    || topbar.as_ref().map(|tb| tb.is_animating()).unwrap_or(false)
-                    || is_glass_island_animating();
+                    || topbar.as_ref().map(|tb| tb.is_animating()).unwrap_or(false);
                 if still_anim {
                     glass_gfx::wait_for_vblank_or_fallback();
                 }

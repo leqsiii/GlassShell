@@ -5,8 +5,9 @@ use glass_core::{
 use glass_gfx::{
     clamp_popup_rect_in_work_area, color_with_alpha, contrasting_text_on, dpi_from_wm_dpichanged,
     draw_liquid_glass_card, draw_specular_rim, force_foreground_window, is_windows_11_or_newer,
-    monitor_from_cursor, monitor_from_point, ActiveModalGuard, DesignTokens, FontWeight,
-    GfxSurface, GlassBackdropWindow, PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign,
+    monitor_from_cursor, monitor_from_point, show_macos_confirm_dialog, ActiveModalGuard,
+    ConfirmDialogIcon, ConfirmDialogOptions, DesignTokens, FontWeight, GfxSurface,
+    GlassBackdropWindow, PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign,
 };
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -67,6 +68,8 @@ struct GalleryState {
     surface: GfxSurface,
     backdrop: GalBackdrop,
     tokens: DesignTokens,
+    theme: ThemeConfig,
+    confirm_destructive: bool,
     lang: UiLang,
     dpi: f32,
     x_px: i32,
@@ -365,7 +368,7 @@ impl GalleryState {
         self.render();
     }
 
-    fn render(&self) {
+    fn render(&mut self) {
         let t = &self.tokens;
         let rtl = self.lang.is_rtl();
         let open_t = self.open_spring.value.clamp(0.0, 1.0);
@@ -876,7 +879,9 @@ impl GalleryState {
             Some(())
         })();
         let _ = draw_res;
-        let _ = frame.finish_immediate(&self.surface);
+        if let Err(e) = frame.finish_immediate(&self.surface) {
+            let _ = self.surface.recover_after_error(self.hwnd, e.code().0);
+        }
     }
 }
 
@@ -1084,6 +1089,7 @@ unsafe fn gal_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
             let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
             let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             let mut was_dragging = false;
+            let mut pending_confirm_clear: Option<(UiLang, ThemeConfig)> = None;
             GAL_STATE.with(|c| {
                 if let Ok(mut g) = c.try_borrow_mut() {
                     if let Some(st) = g.as_mut() {
@@ -1169,9 +1175,15 @@ unsafe fn gal_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
                                     st.render();
                                 }
                                 GalHit::ClearAll => {
-                                    st.cfg.items.clear();
-                                    st.added.clear();
-                                    st.render();
+                                    if st.cfg.items.is_empty() && st.added.is_empty() {
+                                        st.render();
+                                    } else if st.confirm_destructive {
+                                        pending_confirm_clear = Some((st.lang, st.theme.clone()));
+                                    } else {
+                                        st.cfg.items.clear();
+                                        st.added.clear();
+                                        st.render();
+                                    }
                                 }
                             }
                         } else {
@@ -1182,6 +1194,29 @@ unsafe fn gal_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
             });
             if was_dragging {
                 let _ = ReleaseCapture();
+            }
+            if let Some((lang, theme)) = pending_confirm_clear {
+                let ok = show_macos_confirm_dialog(&ConfirmDialogOptions {
+                    title: lang.t("widgets.clear_all"),
+                    message: lang.t("widgets.clear_all_confirm"),
+                    confirm_label: lang.t("widgets.clear_all"),
+                    cancel_label: lang.t("common.cancel"),
+                    danger: true,
+                    icon: ConfirmDialogIcon::AppQuit,
+                    theme: &theme,
+                    rtl: lang.is_rtl(),
+                });
+                if ok {
+                    GAL_STATE.with(|c| {
+                        if let Ok(mut g) = c.try_borrow_mut() {
+                            if let Some(st) = g.as_mut() {
+                                st.cfg.items.clear();
+                                st.added.clear();
+                                st.render();
+                            }
+                        }
+                    });
+                }
             }
             LRESULT(0)
         }
@@ -1234,6 +1269,16 @@ pub fn show_widget_gallery(
     current: &WidgetsConfig,
     lang: UiLang,
     theme: &ThemeConfig,
+) -> WidgetGalleryOutcome {
+    show_widget_gallery_ex(current, lang, theme, true)
+}
+
+/// Opens the Widget Gallery modal with explicit `confirm_destructive` control for Clear All.
+pub fn show_widget_gallery_ex(
+    current: &WidgetsConfig,
+    lang: UiLang,
+    theme: &ThemeConfig,
+    confirm_destructive: bool,
 ) -> WidgetGalleryOutcome {
     if GAL_OPEN.swap(true, Ordering::SeqCst) {
         return WidgetGalleryOutcome::default();
@@ -1312,7 +1357,7 @@ pub fn show_widget_gallery(
         let tokens = DesignTokens::from_theme(theme);
         let backdrop = if tokens.effects.blur_enabled {
             if is_windows_11_or_newer() {
-                match RoundedBlurBackdrop::new(hwnd, 26.0) {
+                match RoundedBlurBackdrop::new(hwnd, tokens.effects.blur_sigma) {
                     Ok(bd) => GalBackdrop::Win11(bd),
                     Err(_) => GlassBackdropWindow::new_with_blur(tokens.dark, true)
                         .map(GalBackdrop::Win10)
@@ -1350,6 +1395,8 @@ pub fn show_widget_gallery(
             surface,
             backdrop,
             tokens,
+            theme: theme.clone(),
+            confirm_destructive,
             lang,
             dpi,
             x_px,

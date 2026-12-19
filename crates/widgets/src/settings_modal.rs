@@ -52,6 +52,17 @@ const PAD: f32 = 18.0;
 const WM_APP_WS_SEARCH_DONE: u32 = WM_APP + 151;
 const PHOTO_INTERVALS: [u32; 5] = [0, 5, 15, 30, 60];
 const TIMER_PRESETS: [u32; 5] = [60, 300, 600, 1500, 2700];
+const STACKABLE_KINDS: [WidgetKind; 9] = [
+    WidgetKind::Clock,
+    WidgetKind::Calendar,
+    WidgetKind::Weather,
+    WidgetKind::Battery,
+    WidgetKind::Notes,
+    WidgetKind::Photos,
+    WidgetKind::Notifications,
+    WidgetKind::Media,
+    WidgetKind::Calculator,
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WidgetSettingsFollowUp {
@@ -104,6 +115,7 @@ enum WsHit {
     NotifToggleBattery,
     NotifToggleWeather,
     NotifOpenCenter,
+    StackToggleKind(WidgetKind),
     RemoveBtn,
     DoneBtn,
 }
@@ -459,13 +471,26 @@ fn notify_live_change(inst: &WidgetInstance) {
     }
 }
 
+fn seg_slot_rect(r: D2D_RECT_F, idx: usize, count: usize, rtl: bool) -> D2D_RECT_F {
+    let n = count.max(1);
+    let part = (r.right - r.left) / n as f32;
+    let vis = if rtl { n - 1 - idx } else { idx };
+    D2D_RECT_F {
+        left: r.left + vis as f32 * part,
+        top: r.top,
+        right: r.left + (vis + 1) as f32 * part,
+        bottom: r.bottom,
+    }
+}
+
 /// Computes the exact unified content layout for any widget kind so controls NEVER overlap
-/// each other or the footer.
+/// each other or the footer, mirroring segmented & split rows cleanly in RTL.
 fn compute_layout(
     kind: WidgetKind,
     saved_cities_len: usize,
     search_results_len: usize,
     has_search_status: bool,
+    rtl: bool,
 ) -> WsLayout {
     let inner_w = MODAL_W - PAD * 2.0;
     let gap = 8.0_f32;
@@ -586,17 +611,8 @@ fn compute_layout(
                 bottom: y + 38.0,
             };
             seg_clock_mode = Some(mode_r);
-            let mw = (mode_r.right - mode_r.left) / 3.0;
             for i in 0..3 {
-                body_hits.push((
-                    WsHit::ClockMode(i),
-                    D2D_RECT_F {
-                        left: mode_r.left + i as f32 * mw,
-                        top: mode_r.top,
-                        right: mode_r.left + (i + 1) as f32 * mw,
-                        bottom: mode_r.bottom,
-                    },
-                ));
+                body_hits.push((WsHit::ClockMode(i), seg_slot_rect(mode_r, i, 3, rtl)));
             }
             y += 46.0;
             dividers.push(y);
@@ -614,24 +630,27 @@ fn compute_layout(
             y += 38.0;
             dividers.push(y);
 
-            // Time format row (label left, 3-option segmented right)
-            let fmt_r = D2D_RECT_F {
-                left: MODAL_W - PAD - 196.0,
-                top: y + 6.0,
-                right: MODAL_W - PAD - 8.0,
-                bottom: y + 34.0,
+            // Time format row (label leading, 3-option segmented trailing; mirrored in RTL)
+            let fmt_r = if rtl {
+                D2D_RECT_F {
+                    left: PAD + 8.0,
+                    top: y + 6.0,
+                    right: PAD + 196.0,
+                    bottom: y + 34.0,
+                }
+            } else {
+                D2D_RECT_F {
+                    left: MODAL_W - PAD - 196.0,
+                    top: y + 6.0,
+                    right: MODAL_W - PAD - 8.0,
+                    bottom: y + 34.0,
+                }
             };
             seg_clock_format = Some(fmt_r);
-            let fw = (fmt_r.right - fmt_r.left) / 3.0;
             for i in 0..3u8 {
                 body_hits.push((
                     WsHit::ClockFormat(i),
-                    D2D_RECT_F {
-                        left: fmt_r.left + i as f32 * fw,
-                        top: fmt_r.top,
-                        right: fmt_r.left + (i + 1) as f32 * fw,
-                        bottom: fmt_r.bottom,
-                    },
+                    seg_slot_rect(fmt_r, i as usize, 3, rtl),
                 ));
             }
             y += 42.0;
@@ -726,25 +745,8 @@ fn compute_layout(
                 bottom: y + 38.0,
             };
             seg_cal_first_day = Some(seg_r);
-            let half = (seg_r.right - seg_r.left) * 0.5;
-            body_hits.push((
-                WsHit::CalFirstDay(false),
-                D2D_RECT_F {
-                    left: seg_r.left,
-                    top: seg_r.top,
-                    right: seg_r.left + half,
-                    bottom: seg_r.bottom,
-                },
-            ));
-            body_hits.push((
-                WsHit::CalFirstDay(true),
-                D2D_RECT_F {
-                    left: seg_r.left + half,
-                    top: seg_r.top,
-                    right: seg_r.right,
-                    bottom: seg_r.bottom,
-                },
-            ));
+            body_hits.push((WsHit::CalFirstDay(false), seg_slot_rect(seg_r, 0, 2, rtl)));
+            body_hits.push((WsHit::CalFirstDay(true), seg_slot_rect(seg_r, 1, 2, rtl)));
             y += 46.0;
             dividers.push(y);
             body_hits.push((
@@ -784,25 +786,8 @@ fn compute_layout(
                 bottom: y + 38.0,
             };
             seg_weather_mode = Some(m_r);
-            let half = (m_r.right - m_r.left) * 0.5;
-            body_hits.push((
-                WsHit::WeatherMode(false),
-                D2D_RECT_F {
-                    left: m_r.left,
-                    top: m_r.top,
-                    right: m_r.left + half,
-                    bottom: m_r.bottom,
-                },
-            ));
-            body_hits.push((
-                WsHit::WeatherMode(true),
-                D2D_RECT_F {
-                    left: m_r.left + half,
-                    top: m_r.top,
-                    right: m_r.right,
-                    bottom: m_r.bottom,
-                },
-            ));
+            body_hits.push((WsHit::WeatherMode(false), seg_slot_rect(m_r, 0, 2, rtl)));
+            body_hits.push((WsHit::WeatherMode(true), seg_slot_rect(m_r, 1, 2, rtl)));
             y += 46.0;
             dividers.push(y);
 
@@ -813,16 +798,10 @@ fn compute_layout(
                 bottom: y + 36.0,
             };
             seg_weather_unit = Some(u_r);
-            let uw = (u_r.right - u_r.left) / 3.0;
             for i in 0..3u8 {
                 body_hits.push((
                     WsHit::WeatherUnit(i),
-                    D2D_RECT_F {
-                        left: u_r.left + i as f32 * uw,
-                        top: u_r.top,
-                        right: u_r.left + (i + 1) as f32 * uw,
-                        bottom: u_r.bottom,
-                    },
+                    seg_slot_rect(u_r, i as usize, 3, rtl),
                 ));
             }
             y += 44.0;
@@ -1039,25 +1018,8 @@ fn compute_layout(
                 bottom: y + 38.0,
             };
             seg_photo_fit = Some(fit_r);
-            let half = (fit_r.right - fit_r.left) * 0.5;
-            body_hits.push((
-                WsHit::PhotoFit(true),
-                D2D_RECT_F {
-                    left: fit_r.left,
-                    top: fit_r.top,
-                    right: fit_r.left + half,
-                    bottom: fit_r.bottom,
-                },
-            ));
-            body_hits.push((
-                WsHit::PhotoFit(false),
-                D2D_RECT_F {
-                    left: fit_r.left + half,
-                    top: fit_r.top,
-                    right: fit_r.right,
-                    bottom: fit_r.bottom,
-                },
-            ));
+            body_hits.push((WsHit::PhotoFit(true), seg_slot_rect(fit_r, 0, 2, rtl)));
+            body_hits.push((WsHit::PhotoFit(false), seg_slot_rect(fit_r, 1, 2, rtl)));
             y += 46.0;
             groups.push(D2D_RECT_F {
                 left: PAD,
@@ -1085,16 +1047,10 @@ fn compute_layout(
                 bottom: y + 38.0,
             };
             seg_photo_interval = Some(int_r);
-            let iw = (int_r.right - int_r.left) / PHOTO_INTERVALS.len() as f32;
             for i in 0..PHOTO_INTERVALS.len() {
                 body_hits.push((
                     WsHit::PhotoInterval(i),
-                    D2D_RECT_F {
-                        left: int_r.left + i as f32 * iw,
-                        top: int_r.top,
-                        right: int_r.left + (i + 1) as f32 * iw,
-                        bottom: int_r.bottom,
-                    },
+                    seg_slot_rect(int_r, i, PHOTO_INTERVALS.len(), rtl),
                 ));
             }
             y += 46.0;
@@ -1159,7 +1115,47 @@ fn compute_layout(
             ));
             y += 48.0;
         }
-        WidgetKind::Media | WidgetKind::Stack | WidgetKind::Calculator | WidgetKind::PinnedWindow => {}
+        WidgetKind::Stack => {
+            section_headers.push((
+                D2D_RECT_F {
+                    left: PAD + 2.0,
+                    top: y,
+                    right: MODAL_W - PAD,
+                    bottom: y + 18.0,
+                },
+                "widgets.kind_stack",
+            ));
+            y += 22.0;
+            let st_top = y;
+            let sp = 8.0_f32;
+            let col_w = (inner_w - sp * 2.0 - gap * 2.0) / 3.0;
+            let row_h = 30.0_f32;
+            for (i, &child_kind) in STACKABLE_KINDS.iter().enumerate() {
+                let row = i / 3;
+                let col = i % 3;
+                let vis_col = if rtl { 2 - col } else { col };
+                let x0 = PAD + sp + vis_col as f32 * (col_w + gap);
+                let y0 = y + sp + row as f32 * (row_h + 7.0);
+                body_hits.push((
+                    WsHit::StackToggleKind(child_kind),
+                    D2D_RECT_F {
+                        left: x0,
+                        top: y0,
+                        right: x0 + col_w,
+                        bottom: y0 + row_h,
+                    },
+                ));
+            }
+            let st_bot = st_top + sp * 2.0 + row_h * 3.0 + 14.0;
+            groups.push(D2D_RECT_F {
+                left: PAD,
+                top: st_top,
+                right: MODAL_W - PAD,
+                bottom: st_bot,
+            });
+            y = st_bot + 12.0;
+        }
+        WidgetKind::Media | WidgetKind::Calculator | WidgetKind::PinnedWindow => {}
     }
 
     WsLayout {
@@ -1242,6 +1238,7 @@ impl SettingsModalState {
             self.weather_cfg.saved_cities.len(),
             self.search_results.len(),
             self.searching || self.search_error.is_some(),
+            self.lang.is_rtl(),
         )
     }
 
@@ -1927,16 +1924,26 @@ impl SettingsModalState {
                 );
             }
             if let Some(r) = layout.seg_clock_format {
-                // Row label on the left
-                draw_txt(
-                    self.lang.t("widgets.settings_clock_format"),
-                    &fonts.body,
+                // Row label on leading side (mirrored cleanly in RTL)
+                let lbl_r = if rtl {
+                    D2D_RECT_F {
+                        left: r.right + 8.0,
+                        top: r.top + 4.0,
+                        right: MODAL_W - PAD - 12.0,
+                        bottom: r.bottom,
+                    }
+                } else {
                     D2D_RECT_F {
                         left: PAD + 12.0,
                         top: r.top + 4.0,
                         right: r.left - 8.0,
                         bottom: r.bottom,
-                    },
+                    }
+                };
+                draw_txt(
+                    self.lang.t("widgets.settings_clock_format"),
+                    &fonts.body,
+                    lbl_r,
                     color_with_alpha(t.text, open_t),
                 );
                 let labels = [self.lang.t("common.auto"), "24h", "12h"];
@@ -2685,6 +2692,15 @@ impl SettingsModalState {
                             false,
                         );
                     }
+                    WsHit::StackToggleKind(child_kind) => {
+                        let active = self.inst.stack_items.contains(&child_kind);
+                        let lbl = if active {
+                            format!("✓ {}", widget_kind_label(child_kind, self.lang))
+                        } else {
+                            widget_kind_label(child_kind, self.lang).to_string()
+                        };
+                        draw_pill(*raw_r, &lbl, active, hov, pr, false);
+                    }
                     // Handled above via draw_segmented_control_animated or header/footer
                     WsHit::ClockMode(_)
                     | WsHit::ClockFormat(_)
@@ -2768,7 +2784,10 @@ impl SettingsModalState {
 
             ctx.SetTransform(&Matrix3x2::identity());
         }
-        let _ = frame.finish_immediate(&self.surface);
+        if let Err(e) = frame.finish_immediate(&self.surface) {
+            self.fonts = None;
+            let _ = self.surface.recover_after_error(self.hwnd, e.code().0);
+        }
     }
 }
 
@@ -3324,6 +3343,20 @@ unsafe fn ws_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                                 ext_action = 3;
                                 st.request_close();
                             }
+                            WsHit::StackToggleKind(child_kind) => {
+                                if let Some(pos) =
+                                    st.inst.stack_items.iter().position(|k| *k == child_kind)
+                                {
+                                    if st.inst.stack_items.len() > 1 {
+                                        st.inst.stack_items.remove(pos);
+                                        st.inst.stack_index %= st.inst.stack_items.len();
+                                        mutated = true;
+                                    }
+                                } else if st.inst.stack_items.len() < 8 {
+                                    st.inst.stack_items.push(child_kind);
+                                    mutated = true;
+                                }
+                            }
                             WsHit::RemoveBtn => {
                                 st.follow_up = WidgetSettingsFollowUp::RemoveWidget;
                                 st.request_close();
@@ -3558,7 +3591,13 @@ pub fn show_widget_settings_modal_live(
         let dpi = mon.dpi;
         let work_h_dip =
             ((mon.work_rect.bottom - mon.work_rect.top) as f32 * 96.0 / dpi).max(400.0);
-        let init_layout = compute_layout(inst.kind, synced_weather.saved_cities.len(), 0, false);
+        let init_layout = compute_layout(
+            inst.kind,
+            synced_weather.saved_cities.len(),
+            0,
+            false,
+            lang.is_rtl(),
+        );
         let desired_h = HEADER_H + init_layout.content_h + FOOTER_H;
         let h_dip = desired_h.min((work_h_dip - 36.0).max(360.0));
         let w_px = (MODAL_W * dpi / 96.0).round() as i32;
@@ -3596,7 +3635,7 @@ pub fn show_widget_settings_modal_live(
         let tokens = DesignTokens::from_theme(theme);
         let backdrop = if tokens.effects.blur_enabled {
             if is_windows_11_or_newer() {
-                match RoundedBlurBackdrop::new(hwnd, 26.0) {
+                match RoundedBlurBackdrop::new(hwnd, tokens.effects.blur_sigma) {
                     Ok(rb) => WsBackdrop::Win11(rb),
                     Err(_) => GlassBackdropWindow::new_with_blur(tokens.dark, true)
                         .map(WsBackdrop::Win10)
@@ -3844,7 +3883,7 @@ mod tests {
     #[test]
     fn settings_layout_never_overlaps_controls_or_footer_for_any_widget_kind() {
         for &kind in WidgetKind::ALL {
-            let layout = compute_layout(kind, 5, 2, true);
+            let layout = compute_layout(kind, 5, 2, true, false);
             assert!(
                 layout.content_h > 100.0,
                 "layout height must be positive for {kind:?}"

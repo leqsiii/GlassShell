@@ -23,7 +23,7 @@ use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_A,
-    VK_BACK, VK_CONTROL, VK_ESCAPE, VK_RETURN, VK_TAB, VK_V,
+    VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_RETURN, VK_TAB, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetWindowRect,
@@ -71,6 +71,7 @@ struct NoteEditorState {
     body: String,
     focus_body: bool,
     select_all: bool,
+    suppress_next_enter: bool,
     hovered: Option<NoteHit>,
     pressed: Option<NoteHit>,
     tracking_mouse: bool,
@@ -282,7 +283,7 @@ impl NoteEditorState {
         self.render();
     }
 
-    fn render(&self) {
+    fn render(&mut self) {
         let t = &self.tokens;
         let rtl = self.lang.is_rtl();
         let open_t = self.open_spring.value.clamp(0.0, 1.0);
@@ -619,7 +620,9 @@ impl NoteEditorState {
             Some(())
         })();
         let _ = draw_res;
-        let _ = frame.finish_immediate(&self.surface);
+        if let Err(e) = frame.finish_immediate(&self.surface) {
+            let _ = self.surface.recover_after_error(self.hwnd, e.code().0);
+        }
     }
 }
 
@@ -960,9 +963,23 @@ unsafe fn note_editor_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                             }
                         } else if vk == VK_RETURN.0 && (ctrl || !st.focus_body) {
                             if ctrl {
+                                st.suppress_next_enter = true;
                                 st.request_close(true);
                             } else {
+                                // Prevent the translated `WM_CHAR('\r')` from injecting a stray
+                                // leading newline into the body field right after switching focus.
+                                st.suppress_next_enter = true;
                                 st.focus_body = true;
+                                st.select_all = false;
+                                st.render();
+                            }
+                        } else if vk == VK_DELETE.0 {
+                            if st.select_all {
+                                if st.focus_body {
+                                    st.body.clear();
+                                } else {
+                                    st.title.clear();
+                                }
                                 st.select_all = false;
                                 st.render();
                             }
@@ -994,7 +1011,9 @@ unsafe fn note_editor_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                         if let Ok(mut g) = c.try_borrow_mut() {
                             if let Some(st) = g.as_mut() {
                                 if ch == '\r' {
-                                    if st.focus_body {
+                                    if st.suppress_next_enter {
+                                        st.suppress_next_enter = false;
+                                    } else if st.focus_body {
                                         if st.select_all {
                                             st.body.clear();
                                             st.select_all = false;
@@ -1129,7 +1148,7 @@ pub fn show_note_editor(
         let tokens = DesignTokens::from_theme(theme);
         let backdrop = if tokens.effects.blur_enabled {
             if is_windows_11_or_newer() {
-                match RoundedBlurBackdrop::new(hwnd, 26.0) {
+                match RoundedBlurBackdrop::new(hwnd, tokens.effects.blur_sigma) {
                     Ok(bd) => NoteBackdrop::Win11(bd),
                     Err(_) => GlassBackdropWindow::new_with_blur(tokens.dark, true)
                         .map(NoteBackdrop::Win10)
@@ -1173,6 +1192,7 @@ pub fn show_note_editor(
             body: initial_body.to_string(),
             focus_body: true,
             select_all: false,
+            suppress_next_enter: false,
             hovered: None,
             pressed: None,
             tracking_mouse: false,

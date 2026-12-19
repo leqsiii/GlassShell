@@ -351,11 +351,17 @@ pub fn toggle_note_checklist_line(text: &str, line_idx: usize) -> Option<String>
     let (indent, rest) = line.split_at(leading_ws_len);
     let updated = if let Some(after) = rest.strip_prefix("- [ ] ") {
         format!("{indent}- [x] {after}")
-    } else if let Some(after) = rest.strip_prefix("- [x] ").or_else(|| rest.strip_prefix("- [X] ")) {
+    } else if let Some(after) = rest
+        .strip_prefix("- [x] ")
+        .or_else(|| rest.strip_prefix("- [X] "))
+    {
         format!("{indent}- [ ] {after}")
     } else if let Some(after) = rest.strip_prefix("[ ] ") {
         format!("{indent}[x] {after}")
-    } else if let Some(after) = rest.strip_prefix("[x] ").or_else(|| rest.strip_prefix("[X] ")) {
+    } else if let Some(after) = rest
+        .strip_prefix("[x] ")
+        .or_else(|| rest.strip_prefix("[X] "))
+    {
         format!("{indent}[ ] {after}")
     } else if rest == "- [ ]" {
         format!("{indent}- [x]")
@@ -389,15 +395,24 @@ fn default_photo_interval_mins() -> u32 {
 }
 
 impl WidgetInstance {
-    pub fn new(id: u64, kind: WidgetKind, size: WidgetSize, x_dip: f32, y_dip: f32) -> Self {
-        let (note_title, note_text) = if kind == WidgetKind::Notes {
-            (
-                "Quick Note".to_string(),
-                "Click to edit your note...".to_string(),
-            )
+    /// Returns the effective active widget kind (resolving Smart Stack's current child).
+    pub fn active_stack_kind(&self) -> WidgetKind {
+        if self.kind != WidgetKind::Stack {
+            return self.kind;
+        }
+        let len = self.stack_items.len();
+        if len == 0 {
+            return WidgetKind::Clock;
+        }
+        let k = self.stack_items[self.stack_index % len];
+        if matches!(k, WidgetKind::Stack | WidgetKind::PinnedWindow) {
+            WidgetKind::Clock
         } else {
-            (String::new(), String::new())
-        };
+            k
+        }
+    }
+
+    pub fn new(id: u64, kind: WidgetKind, size: WidgetSize, x_dip: f32, y_dip: f32) -> Self {
         Self {
             id,
             kind,
@@ -412,8 +427,8 @@ impl WidgetInstance {
             timer_preset_secs: default_timer_preset_secs(),
             calendar_sunday_first: false,
             calendar_highlight_weekends: true,
-            note_title,
-            note_text,
+            note_title: String::new(),
+            note_text: String::new(),
             note_accent: NoteAccent::Amber,
             photo_path: String::new(),
             photo_interval_mins: default_photo_interval_mins(),
@@ -516,6 +531,21 @@ impl WidgetsConfig {
         max_x_dip: f32,
         max_y_dip: f32,
     ) -> u64 {
+        self.add_widget_on_monitor(kind, size, 0, min_x_dip, min_y_dip, max_x_dip, max_y_dip)
+    }
+
+    /// Places a new widget on `monitor_index` using monitor-relative DIP coordinates.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_widget_on_monitor(
+        &mut self,
+        kind: WidgetKind,
+        size: WidgetSize,
+        monitor_index: usize,
+        min_x_dip: f32,
+        min_y_dip: f32,
+        max_x_dip: f32,
+        max_y_dip: f32,
+    ) -> u64 {
         let id = self.allocate_id();
         let (w_dip, h_dip) = size.dimensions_dip();
         let pad = 16.0_f32;
@@ -529,14 +559,17 @@ impl WidgetsConfig {
             let t1 = cy - pad;
             let r1 = cx + w_dip + pad;
             let b1 = cy + h_dip + pad;
-            self.items.iter().any(|existing| {
-                let (ew, eh) = existing.size.dimensions_dip();
-                let l2 = existing.x_dip;
-                let t2 = existing.y_dip;
-                let r2 = l2 + ew;
-                let b2 = t2 + eh;
-                l1 < r2 && r1 > l2 && t1 < b2 && b1 > t2
-            })
+            self.items
+                .iter()
+                .filter(|existing| existing.monitor_index == monitor_index)
+                .any(|existing| {
+                    let (ew, eh) = existing.size.dimensions_dip();
+                    let l2 = existing.x_dip;
+                    let t2 = existing.y_dip;
+                    let r2 = l2 + ew;
+                    let b2 = t2 + eh;
+                    l1 < r2 && r1 > l2 && t1 < b2 && b1 > t2
+                })
         };
 
         let mut chosen = None;
@@ -555,7 +588,11 @@ impl WidgetsConfig {
         }
 
         let (x, y) = chosen.unwrap_or_else(|| {
-            let idx = self.items.len();
+            let idx = self
+                .items
+                .iter()
+                .filter(|w| w.monitor_index == monitor_index)
+                .count();
             let dx = ((idx % 6) as f32) * 32.0;
             let dy = ((idx / 6) as f32) * 32.0;
             (
@@ -564,7 +601,9 @@ impl WidgetsConfig {
             )
         });
 
-        self.items.push(WidgetInstance::new(id, kind, size, x, y));
+        let mut inst = WidgetInstance::new(id, kind, size, x, y);
+        inst.monitor_index = monitor_index;
+        self.items.push(inst);
         id
     }
 
@@ -587,10 +626,35 @@ impl WidgetsConfig {
             .sum()
     }
 
+    /// Computes desktop area occupied by widgets on a specific monitor.
+    pub fn occupied_area_on_monitor_dip2(&self, monitor_index: usize) -> f32 {
+        self.items
+            .iter()
+            .filter(|w| w.monitor_index == monitor_index)
+            .map(|w| {
+                let (dw, dh) = w.size.dimensions_dip();
+                (dw + 12.0) * (dh + 12.0)
+            })
+            .sum()
+    }
+
     /// Percentage of the given monitor work area currently covered by widgets (0..=100).
     pub fn desktop_usage_percent(&self, work_w_dip: f32, work_h_dip: f32) -> u8 {
         let total = (work_w_dip.max(640.0) * work_h_dip.max(400.0)).max(1.0);
         ((self.occupied_area_dip2() / total) * 100.0)
+            .round()
+            .clamp(0.0, 100.0) as u8
+    }
+
+    /// Percentage of `monitor_index`'s work area currently covered by widgets on that monitor.
+    pub fn desktop_usage_percent_on_monitor(
+        &self,
+        monitor_index: usize,
+        work_w_dip: f32,
+        work_h_dip: f32,
+    ) -> u8 {
+        let total = (work_w_dip.max(640.0) * work_h_dip.max(400.0)).max(1.0);
+        ((self.occupied_area_on_monitor_dip2(monitor_index) / total) * 100.0)
             .round()
             .clamp(0.0, 100.0) as u8
     }
@@ -604,6 +668,18 @@ impl WidgetsConfig {
         work_w_dip: f32,
         work_h_dip: f32,
     ) -> WidgetCapacityStatus {
+        self.check_can_add_on_monitor(kind, size, 0, work_w_dip, work_h_dip)
+    }
+
+    /// Per-monitor capacity check so widgets on Monitor 0 don't block Monitor 1.
+    pub fn check_can_add_on_monitor(
+        &self,
+        kind: WidgetKind,
+        size: WidgetSize,
+        monitor_index: usize,
+        work_w_dip: f32,
+        work_h_dip: f32,
+    ) -> WidgetCapacityStatus {
         let current_kind = self.count_of_kind(kind);
         let max_kind = kind.max_instances();
         if current_kind >= max_kind {
@@ -614,11 +690,16 @@ impl WidgetsConfig {
         }
         let total_area = (work_w_dip.max(640.0) * work_h_dip.max(400.0)).max(1.0);
         let (nw, nh) = size.dimensions_dip();
-        let next_area = self.occupied_area_dip2() + (nw + 12.0) * (nh + 12.0);
+        let next_area =
+            self.occupied_area_on_monitor_dip2(monitor_index) + (nw + 12.0) * (nh + 12.0);
         let next_pct = ((next_area / total_area) * 100.0).ceil().clamp(0.0, 100.0) as u8;
         if next_pct > Self::MAX_DESKTOP_COVERAGE_PCT {
             return WidgetCapacityStatus::DesktopSpaceFull {
-                used_percent: self.desktop_usage_percent(work_w_dip, work_h_dip),
+                used_percent: self.desktop_usage_percent_on_monitor(
+                    monitor_index,
+                    work_w_dip,
+                    work_h_dip,
+                ),
                 max_percent: Self::MAX_DESKTOP_COVERAGE_PCT,
             };
         }
@@ -684,11 +765,42 @@ impl WidgetsConfig {
                 w.weather_lat_override = None;
                 w.weather_lon_override = None;
             }
-            w.stack_items.retain(|k| *k != WidgetKind::Stack);
-            if w.stack_items.is_empty() {
-                w.stack_items = default_stack_items();
+            let mut dedup_stack = Vec::with_capacity(w.stack_items.len().min(8));
+            for &k in &w.stack_items {
+                if !matches!(k, WidgetKind::Stack | WidgetKind::PinnedWindow)
+                    && !dedup_stack.contains(&k)
+                {
+                    dedup_stack.push(k);
+                    if dedup_stack.len() >= 8 {
+                        break;
+                    }
+                }
             }
+            if dedup_stack.is_empty() {
+                dedup_stack = default_stack_items();
+            }
+            w.stack_items = dedup_stack;
             w.stack_index %= w.stack_items.len();
+            if w.pinned_exe_path.chars().any(|c| c.is_control())
+                || w.pinned_exe_path.chars().count() > 512
+            {
+                w.pinned_exe_path = w
+                    .pinned_exe_path
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(512)
+                    .collect();
+            }
+            if w.pinned_title_hint.chars().any(|c| c.is_control())
+                || w.pinned_title_hint.chars().count() > 120
+            {
+                w.pinned_title_hint = w
+                    .pinned_title_hint
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(120)
+                    .collect();
+            }
         }
         self.next_id = max_id;
     }

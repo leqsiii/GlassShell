@@ -57,12 +57,21 @@ pub const CALC_KEYS: [&str; 20] = [
     "=",
 ];
 
+/// Compact 4×4 key subset (indices into `CALC_KEYS`) so `Mini (1×1)` Calculator stays fully usable.
+pub const CALC_MINI_INDICES: [u8; 16] = [
+    4, 5, 6, 3, // 7 8 9 ÷
+    8, 9, 10, 7, // 4 5 6 ×
+    12, 13, 14, 11, // 1 2 3 −
+    0, 17, 19, 15, // C 0 = +
+];
+
 #[derive(Debug, Clone)]
 pub struct CalcRuntimeState {
     pub expr: String,
     pub display: String,
     pub history: String,
     pub just_evaluated: bool,
+    pub is_error: bool,
     pub copied_at: Option<Instant>,
 }
 
@@ -73,25 +82,51 @@ impl Default for CalcRuntimeState {
             display: "0".to_string(),
             history: String::new(),
             just_evaluated: false,
+            is_error: false,
             copied_at: None,
         }
     }
 }
 
+/// Splits an expression into `(prefix_ending_with_op, trailing_number)`.
+fn split_trailing_number(expr: &str) -> (&str, &str) {
+    let mut split_idx = 0usize;
+    for (idx, ch) in expr.char_indices() {
+        if matches!(ch, '+' | '−' | '×' | '÷' | '*' | '/' | '-') {
+            // Preserve a leading unary minus or unary minus right after another operator.
+            if idx == 0 {
+                continue;
+            }
+            let prev = expr[..idx].chars().last();
+            if matches!(
+                prev,
+                Some('+' | '−' | '×' | '÷' | '*' | '/' | '-' | 'e' | 'E')
+            ) {
+                continue;
+            }
+            split_idx = idx + ch.len_utf8();
+        }
+    }
+    (&expr[..split_idx], &expr[split_idx..])
+}
+
 impl CalcRuntimeState {
     pub fn press_key(&mut self, key: &str) {
+        self.copied_at = None;
         match key {
             "C" => {
                 self.expr.clear();
                 self.display = "0".to_string();
                 self.history.clear();
                 self.just_evaluated = false;
+                self.is_error = false;
             }
             "⌫" => {
-                if self.just_evaluated {
+                if self.just_evaluated || self.is_error {
                     self.expr.clear();
                     self.display = "0".to_string();
                     self.just_evaluated = false;
+                    self.is_error = false;
                 } else {
                     self.expr.pop();
                     self.display = if self.expr.is_empty() {
@@ -102,6 +137,9 @@ impl CalcRuntimeState {
                 }
             }
             "=" => {
+                if self.is_error {
+                    return;
+                }
                 let candidate = if self.expr.is_empty() {
                     self.display.clone()
                 } else {
@@ -113,54 +151,116 @@ impl CalcRuntimeState {
                     self.display = fmt.clone();
                     self.expr = fmt;
                     self.just_evaluated = true;
+                    self.is_error = false;
                 } else {
                     self.display = "Error".to_string();
+                    self.expr.clear();
                     self.just_evaluated = true;
+                    self.is_error = true;
                 }
             }
             "%" => {
-                if let Some(val) = glass_core::eval_calc_input(if self.expr.is_empty() {
-                    &self.display
+                if self.is_error {
+                    return;
+                }
+                let source = if self.expr.is_empty() {
+                    self.display.clone()
                 } else {
-                    &self.expr
-                }) {
+                    self.expr.clone()
+                };
+                let (prefix, tail) = split_trailing_number(&source);
+                if let Some(val) = glass_core::eval_calc_input(tail) {
                     let fmt = glass_core::format_calc_number(val * 0.01);
-                    self.display = fmt.clone();
-                    self.expr = fmt;
-                    self.just_evaluated = true;
+                    self.expr = format!("{prefix}{fmt}");
+                    self.display = self.expr.clone();
+                    if prefix.is_empty() {
+                        self.just_evaluated = true;
+                    }
                 }
             }
             "±" => {
-                if let Some(val) = glass_core::eval_calc_input(if self.expr.is_empty() {
-                    &self.display
+                if self.is_error {
+                    return;
+                }
+                let source = if self.expr.is_empty() {
+                    self.display.clone()
                 } else {
-                    &self.expr
-                }) {
-                    let fmt = glass_core::format_calc_number(-val);
-                    self.display = fmt.clone();
-                    self.expr = fmt;
+                    self.expr.clone()
+                };
+                let (prefix, tail) = split_trailing_number(&source);
+                if tail.is_empty() {
+                    return;
+                }
+                if let Some(val) = glass_core::eval_calc_input(tail) {
+                    let negated = -val;
+                    if let Some(before_plus) = prefix.strip_suffix('+') {
+                        if negated < 0.0 {
+                            let fmt = glass_core::format_calc_number(-negated);
+                            self.expr = format!("{before_plus}−{fmt}");
+                        } else {
+                            let fmt = glass_core::format_calc_number(negated);
+                            self.expr = format!("{prefix}{fmt}");
+                        }
+                    } else if let Some(before_minus) = prefix.strip_suffix('−') {
+                        let fmt = glass_core::format_calc_number(negated.abs());
+                        self.expr = format!("{before_minus}+{fmt}");
+                    } else {
+                        let fmt = glass_core::format_calc_number(negated);
+                        self.expr = format!("{prefix}{fmt}");
+                    }
+                    self.display = self.expr.clone();
                 }
             }
             op @ ("+" | "−" | "×" | "÷") => {
+                if self.is_error {
+                    self.is_error = false;
+                    self.expr = "0".to_string();
+                }
                 self.just_evaluated = false;
                 if self.expr.is_empty() {
                     self.expr = self.display.clone();
                 }
-                if self
-                    .expr
-                    .ends_with(['+', '−', '×', '÷', '*', '/', '-'])
-                {
+                if self.expr.ends_with(['+', '−', '×', '÷', '*', '/', '-']) {
                     self.expr.pop();
                 }
                 self.expr.push_str(op);
                 self.display = self.expr.clone();
             }
-            digit => {
-                if self.just_evaluated {
+            "." => {
+                if self.just_evaluated || self.is_error {
                     self.expr.clear();
                     self.just_evaluated = false;
+                    self.is_error = false;
                 }
-                if self.expr.len() < 48 {
+                let (_, tail) = split_trailing_number(&self.expr);
+                if tail.contains('.') {
+                    return;
+                }
+                if self.expr.chars().count() < 48 {
+                    if tail.is_empty() {
+                        self.expr.push_str("0.");
+                    } else {
+                        self.expr.push('.');
+                    }
+                    self.display = self.expr.clone();
+                }
+            }
+            digit => {
+                if self.just_evaluated || self.is_error {
+                    self.expr.clear();
+                    self.just_evaluated = false;
+                    self.is_error = false;
+                }
+                let (prefix, tail) = split_trailing_number(&self.expr);
+                if tail == "0" {
+                    if digit == "0" {
+                        return;
+                    }
+                    self.expr = format!("{prefix}{digit}");
+                    self.display = self.expr.clone();
+                    return;
+                }
+                if self.expr.chars().count() < 48 {
                     self.expr.push_str(digit);
                     self.display = self.expr.clone();
                 }
@@ -183,11 +283,17 @@ pub fn parse_note_checklist_line(line: &str) -> Option<(bool, &str)> {
     let rest = line.trim_start();
     if let Some(after) = rest.strip_prefix("- [ ] ") {
         Some((false, after))
-    } else if let Some(after) = rest.strip_prefix("- [x] ").or_else(|| rest.strip_prefix("- [X] ")) {
+    } else if let Some(after) = rest
+        .strip_prefix("- [x] ")
+        .or_else(|| rest.strip_prefix("- [X] "))
+    {
         Some((true, after))
     } else if let Some(after) = rest.strip_prefix("[ ] ") {
         Some((false, after))
-    } else if let Some(after) = rest.strip_prefix("[x] ").or_else(|| rest.strip_prefix("[X] ")) {
+    } else if let Some(after) = rest
+        .strip_prefix("[x] ")
+        .or_else(|| rest.strip_prefix("[X] "))
+    {
         Some((true, after))
     } else if rest == "- [ ]" || rest == "[ ]" {
         Some((false, ""))
@@ -518,10 +624,10 @@ pub fn format_timer_short(secs: u32, lang: UiLang) -> String {
 pub struct CalendarGrid {
     pub year: i32,
     pub month: u32,
-    pub today: u32,
+    pub today: Option<u32>,
     pub weekday_mon0: usize,
     pub days_in_month: u32,
-    /// 42 cells (6 rows x 7 cols, Monday-first). `Some(day)` for days inside current month.
+    /// 42 cells (6 rows x 7 cols, Monday-first or Sunday-first). `Some(day)` for days inside current month.
     pub cells: [Option<u32>; 42],
     pub used_rows: usize,
 }
@@ -556,18 +662,28 @@ pub fn weekday_mon0(year: i32, month: u32, day: u32) -> usize {
 
 impl CalendarGrid {
     pub fn from_local(dt: &LocalDateTime) -> Self {
-        Self::new_with_start(dt.year as i32, dt.month as u32, dt.day as u32, false)
+        Self::new_with_start(dt.year as i32, dt.month as u32, Some(dt.day as u32), false)
     }
 
     pub fn from_local_with_start(dt: &LocalDateTime, sunday_first: bool) -> Self {
-        Self::new_with_start(dt.year as i32, dt.month as u32, dt.day as u32, sunday_first)
+        Self::new_with_start(
+            dt.year as i32,
+            dt.month as u32,
+            Some(dt.day as u32),
+            sunday_first,
+        )
     }
 
     pub fn new(year: i32, month: u32, today: u32) -> Self {
-        Self::new_with_start(year, month, today, false)
+        Self::new_with_start(
+            year,
+            month,
+            if today == 0 { None } else { Some(today) },
+            false,
+        )
     }
 
-    pub fn new_with_start(year: i32, month: u32, today: u32, sunday_first: bool) -> Self {
+    pub fn new_with_start(year: i32, month: u32, today: Option<u32>, sunday_first: bool) -> Self {
         let m = month.clamp(1, 12);
         let dim = days_in_month(year, m);
         let first_mon0 = weekday_mon0(year, m, 1);
@@ -585,12 +701,12 @@ impl CalendarGrid {
         }
         let last_idx = first_col + dim as usize;
         let used_rows = last_idx.div_ceil(7).clamp(4, 6);
-        let td = today.clamp(1, dim);
+        let td = today.filter(|&d| d >= 1 && d <= dim);
         Self {
             year,
             month: m,
             today: td,
-            weekday_mon0: weekday_mon0(year, m, td),
+            weekday_mon0: weekday_mon0(year, m, td.unwrap_or(1)),
             days_in_month: dim,
             cells,
             used_rows,
@@ -598,52 +714,8 @@ impl CalendarGrid {
     }
 }
 
-pub fn month_name(month: u32, lang: UiLang) -> &'static str {
-    let idx = (month as usize).saturating_sub(1).min(11);
-    match lang {
-        UiLang::Ru => [
-            "Январь",
-            "Февраль",
-            "Март",
-            "Апрель",
-            "Май",
-            "Июнь",
-            "Июль",
-            "Август",
-            "Сентябрь",
-            "Октябрь",
-            "Ноябрь",
-            "Декабрь",
-        ][idx],
-        UiLang::Uk => [
-            "Січень",
-            "Лютий",
-            "Березень",
-            "Квітень",
-            "Травень",
-            "Червень",
-            "Липень",
-            "Серпень",
-            "Вересень",
-            "Жовтень",
-            "Листопад",
-            "Грудень",
-        ][idx],
-        _ => [
-            "January",
-            "February",
-            "March",
-            "April",
-            "May",
-            "June",
-            "July",
-            "August",
-            "September",
-            "October",
-            "November",
-            "December",
-        ][idx],
-    }
+pub fn month_name(month: u32, lang: UiLang) -> String {
+    glass_win_shell::localized_month_name(month.clamp(1, 12) as u16, lang).to_string()
 }
 
 pub fn weekday_name_mon0(idx: usize, lang: UiLang) -> &'static str {
@@ -667,7 +739,7 @@ pub fn weekday_name_mon0(idx: usize, lang: UiLang) -> &'static str {
             "Субота",
             "Неділя",
         ][i],
-        _ => [
+        UiLang::En => [
             "Monday",
             "Tuesday",
             "Wednesday",
@@ -676,24 +748,22 @@ pub fn weekday_name_mon0(idx: usize, lang: UiLang) -> &'static str {
             "Saturday",
             "Sunday",
         ][i],
+        _ => lang.weekday_short(i),
     }
 }
 
-pub fn weekday_initials_mon0(lang: UiLang) -> [&'static str; 7] {
-    match lang {
-        UiLang::Ru => ["П", "В", "С", "Ч", "П", "С", "В"],
-        UiLang::Uk => ["П", "В", "С", "Ч", "П", "С", "Н"],
-        _ => ["M", "T", "W", "T", "F", "S", "S"],
-    }
-}
-
-pub fn weekday_initials(lang: UiLang, sunday_first: bool) -> [&'static str; 7] {
-    let m = weekday_initials_mon0(lang);
+pub fn weekday_initials(lang: UiLang, sunday_first: bool) -> [String; 7] {
+    let mut mon_first: [String; 7] = std::array::from_fn(|i| {
+        let s = lang.weekday_short(i);
+        s.chars()
+            .next()
+            .map(|c| c.to_uppercase().collect::<String>())
+            .unwrap_or_else(|| "?".to_string())
+    });
     if sunday_first {
-        [m[6], m[0], m[1], m[2], m[3], m[4], m[5]]
-    } else {
-        m
+        mon_first.rotate_right(1);
     }
+    mon_first
 }
 
 pub fn is_weekend_col(col: usize, sunday_first: bool) -> bool {
@@ -996,7 +1066,7 @@ pub fn widget_settings_gear_rect(inst: &WidgetInstance, w: f32) -> D2D_RECT_F {
 /// Computes the clickable timer readout rect inside/beside the ring so users can click
 /// the countdown time directly to type a custom duration.
 pub fn clock_timer_edit_rect(inst: &WidgetInstance, w: f32, h: f32) -> Option<D2D_RECT_F> {
-    if inst.kind != WidgetKind::Clock
+    if inst.active_stack_kind() != WidgetKind::Clock
         || inst.clock_mode != ClockWidgetMode::Timer
         || inst.size.is_compact()
     {
@@ -1038,7 +1108,7 @@ pub fn clock_timer_edit_rect(inst: &WidgetInstance, w: f32, h: f32) -> Option<D2
 /// Floating pill rect shown in Clock / Stopwatch mode when a timer is actively running
 /// (or just finished) in the background. Clicking it jumps right back to the Timer tab.
 pub fn clock_bg_timer_badge_rect(inst: &WidgetInstance, w: f32, h: f32) -> Option<D2D_RECT_F> {
-    if inst.kind != WidgetKind::Clock || inst.clock_mode == ClockWidgetMode::Timer {
+    if inst.active_stack_kind() != WidgetKind::Clock || inst.clock_mode == ClockWidgetMode::Timer {
         return None;
     }
     if inst.size.is_compact() {
@@ -1079,6 +1149,57 @@ pub fn widget_action_rects(
     widget_action_rects_ex(inst, w, h, true)
 }
 
+/// Shared `(prev_rect, today_rect, next_rect)` for Calendar month navigation header,
+/// matching the exact month-grid column on all sizes including `MediumHorizontal`.
+pub fn calendar_nav_rects(
+    inst: &WidgetInstance,
+    w: f32,
+    hovered: bool,
+) -> (D2D_RECT_F, D2D_RECT_F, D2D_RECT_F) {
+    let pad = 14.0_f32;
+    let x0 = if inst.size == glass_core::WidgetSize::MediumHorizontal {
+        pad + 132.0 + 6.0
+    } else {
+        pad
+    };
+    let x1 = if hovered { w - 38.0 } else { w - pad };
+    let top = pad - 4.0;
+    let bot = pad + 16.0;
+    let btn_w = 18.0_f32;
+    let prev = D2D_RECT_F {
+        left: x0,
+        top,
+        right: (x0 + btn_w).min(x1),
+        bottom: bot,
+    };
+    let next = D2D_RECT_F {
+        left: (x1 - btn_w).max(prev.right + 2.0),
+        top,
+        right: x1,
+        bottom: bot,
+    };
+    let today = D2D_RECT_F {
+        left: prev.right + 2.0,
+        top,
+        right: (next.left - 2.0).max(prev.right + 6.0),
+        bottom: bot,
+    };
+    (prev, today, next)
+}
+
+/// Shared centered "Pick Window" pill rect shown on unconfigured, closed, or minimized PinnedWindow cards.
+pub fn pin_center_pick_rect(w: f32, h: f32) -> D2D_RECT_F {
+    let bw = (w - 28.0).clamp(84.0, 160.0);
+    let bx = (w - bw) * 0.5;
+    let by = (h * 0.5 + 10.0).min(h - 36.0).max(36.0);
+    D2D_RECT_F {
+        left: bx,
+        top: by,
+        right: bx + bw,
+        bottom: (by + 28.0).min(h - 8.0),
+    }
+}
+
 /// Hover-aware action hitboxes: hover-only controls (universal Settings Gear, Clock mode pill strip,
 /// Weather refresh, Photo chevrons) are active when `hovered == true` so widgets stay clean at rest.
 pub fn widget_action_rects_ex(
@@ -1088,7 +1209,6 @@ pub fn widget_action_rects_ex(
     hovered: bool,
 ) -> Vec<(WidgetHitAction, D2D_RECT_F)> {
     let mut out = Vec::new();
-    let pad = if inst.size.is_compact() { 10.0 } else { 14.0 };
 
     // Universal subtle Settings Gear in the top-right corner on hover for EVERY widget kind
     if hovered {
@@ -1098,7 +1218,58 @@ pub fn widget_action_rects_ex(
         ));
     }
 
-    match inst.kind {
+    if inst.kind == WidgetKind::Stack {
+        // Subtle right-edge pagination click zones for Smart Stack flipping (checked before child)
+        if hovered {
+            out.push((
+                WidgetHitAction::StackPrev,
+                D2D_RECT_F {
+                    left: w - 20.0,
+                    top: (h * 0.5 - 32.0).max(34.0),
+                    right: w - 2.0,
+                    bottom: h * 0.5,
+                },
+            ));
+            out.push((
+                WidgetHitAction::StackNext,
+                D2D_RECT_F {
+                    left: w - 20.0,
+                    top: h * 0.5,
+                    right: w - 2.0,
+                    bottom: (h * 0.5 + 32.0).min(h - 20.0),
+                },
+            ));
+        }
+        push_kind_actions(inst.active_stack_kind(), inst, w, h, hovered, &mut out);
+    } else {
+        push_kind_actions(inst.kind, inst, w, h, hovered, &mut out);
+    }
+
+    // Bottom-right subtle resize grip cycles widget sizes smoothly on hover (tucked cleanly clear of keys)
+    if hovered && !inst.size.is_compact() {
+        out.push((
+            WidgetHitAction::ResizeNext,
+            D2D_RECT_F {
+                left: w - 16.0,
+                top: h - 16.0,
+                right: w - 2.0,
+                bottom: h - 2.0,
+            },
+        ));
+    }
+    out
+}
+
+fn push_kind_actions(
+    kind: WidgetKind,
+    inst: &WidgetInstance,
+    w: f32,
+    h: f32,
+    hovered: bool,
+    out: &mut Vec<(WidgetHitAction, D2D_RECT_F)>,
+) {
+    let pad = if inst.size.is_compact() { 10.0 } else { 14.0 };
+    match kind {
         WidgetKind::Clock => {
             if inst.size.is_compact() {
                 // Mini 1×1: hover reveals bottom mode switcher pill; tapping body controls active timer/stopwatch
@@ -1362,34 +1533,10 @@ pub fn widget_action_rects_ex(
         }
         WidgetKind::Calendar => {
             if !inst.size.is_compact() && hovered {
-                // Header month navigation: ‹ Today ›
-                out.push((
-                    WidgetHitAction::CalendarPrevMonth,
-                    D2D_RECT_F {
-                        left: pad - 2.0,
-                        top: pad - 4.0,
-                        right: pad + 18.0,
-                        bottom: pad + 18.0,
-                    },
-                ));
-                out.push((
-                    WidgetHitAction::CalendarNextMonth,
-                    D2D_RECT_F {
-                        left: w - 58.0,
-                        top: pad - 4.0,
-                        right: w - 38.0,
-                        bottom: pad + 18.0,
-                    },
-                ));
-                out.push((
-                    WidgetHitAction::CalendarToday,
-                    D2D_RECT_F {
-                        left: pad + 20.0,
-                        top: pad - 4.0,
-                        right: w - 60.0,
-                        bottom: pad + 18.0,
-                    },
-                ));
+                let (prev, today, next) = calendar_nav_rects(inst, w, true);
+                out.push((WidgetHitAction::CalendarPrevMonth, prev));
+                out.push((WidgetHitAction::CalendarNextMonth, next));
+                out.push((WidgetHitAction::CalendarToday, today));
             }
         }
         WidgetKind::Media => {
@@ -1424,54 +1571,34 @@ pub fn widget_action_rects_ex(
                 },
             ));
         }
-        WidgetKind::Stack => {
-            // Subtle right-edge pagination click zones for Smart Stack flipping
-            if hovered {
-                out.push((
-                    WidgetHitAction::StackPrev,
-                    D2D_RECT_F {
-                        left: w - 22.0,
-                        top: h * 0.5 - 32.0,
-                        right: w - 2.0,
-                        bottom: h * 0.5,
-                    },
-                ));
-                out.push((
-                    WidgetHitAction::StackNext,
-                    D2D_RECT_F {
-                        left: w - 22.0,
-                        top: h * 0.5,
-                        right: w - 2.0,
-                        bottom: h * 0.5 + 32.0,
-                    },
-                ));
-            }
-        }
+        WidgetKind::Stack => {}
         WidgetKind::Calculator => {
-            let disp_h = if h >= 260.0 { 72.0 } else { 42.0 };
-            out.push((
-                WidgetHitAction::CalcCopyResult,
-                D2D_RECT_F {
-                    left: pad,
-                    top: pad,
-                    right: w - pad - if hovered { 26.0 } else { 0.0 },
-                    bottom: pad + disp_h,
-                },
-            ));
-            let grid_top = pad + disp_h + 8.0;
-            let grid_h = (h - grid_top - pad).max(40.0);
-            let grid_w = (w - pad * 2.0).max(40.0);
-            let gap = 6.0;
-            let cell_w = (grid_w - gap * 3.0) / 4.0;
-            let cell_h = (grid_h - gap * 4.0) / 5.0;
-            if cell_w >= 14.0 && cell_h >= 12.0 {
-                for idx in 0..20usize {
-                    let r = (idx / 4) as f32;
-                    let c = (idx % 4) as f32;
-                    let x0 = pad + c * (cell_w + gap);
+            if inst.size.is_compact() {
+                // Compact Mini 1×1: 24 DIP display + playable 4×4 keypad
+                let cpad = 6.0_f32;
+                let disp_h = 24.0_f32;
+                out.push((
+                    WidgetHitAction::CalcCopyResult,
+                    D2D_RECT_F {
+                        left: cpad,
+                        top: cpad,
+                        right: w - cpad - if hovered { 22.0 } else { 0.0 },
+                        bottom: cpad + disp_h,
+                    },
+                ));
+                let grid_top = cpad + disp_h + 4.0;
+                let grid_h = (h - grid_top - cpad).max(32.0);
+                let grid_w = (w - cpad * 2.0).max(32.0);
+                let gap = 3.0_f32;
+                let cell_w = (grid_w - gap * 3.0) / 4.0;
+                let cell_h = (grid_h - gap * 3.0) / 4.0;
+                for (slot, &key_idx) in CALC_MINI_INDICES.iter().enumerate() {
+                    let r = (slot / 4) as f32;
+                    let c = (slot % 4) as f32;
+                    let x0 = cpad + c * (cell_w + gap);
                     let y0 = grid_top + r * (cell_h + gap);
                     out.push((
-                        WidgetHitAction::CalcKey(idx as u8),
+                        WidgetHitAction::CalcKey(key_idx),
                         D2D_RECT_F {
                             left: x0,
                             top: y0,
@@ -1479,6 +1606,42 @@ pub fn widget_action_rects_ex(
                             bottom: y0 + cell_h,
                         },
                     ));
+                }
+            } else {
+                let disp_h = if h >= 260.0 { 70.0 } else { 40.0 };
+                out.push((
+                    WidgetHitAction::CalcCopyResult,
+                    D2D_RECT_F {
+                        left: pad,
+                        top: pad,
+                        right: w - pad - if hovered { 26.0 } else { 0.0 },
+                        bottom: pad + disp_h,
+                    },
+                ));
+                let grid_top = pad + disp_h + 6.0;
+                // Keep bottom clear of the 14×14 bottom-right ResizeNext grip so `=` never collides!
+                let bottom_pad = pad + 4.0;
+                let grid_h = (h - grid_top - bottom_pad).max(40.0);
+                let grid_w = (w - pad * 2.0).max(40.0);
+                let gap = 6.0;
+                let cell_w = (grid_w - gap * 3.0) / 4.0;
+                let cell_h = (grid_h - gap * 4.0) / 5.0;
+                if cell_w >= 14.0 && cell_h >= 12.0 {
+                    for idx in 0..20usize {
+                        let r = (idx / 4) as f32;
+                        let c = (idx % 4) as f32;
+                        let x0 = pad + c * (cell_w + gap);
+                        let y0 = grid_top + r * (cell_h + gap);
+                        out.push((
+                            WidgetHitAction::CalcKey(idx as u8),
+                            D2D_RECT_F {
+                                left: x0,
+                                top: y0,
+                                right: x0 + cell_w,
+                                bottom: y0 + cell_h,
+                            },
+                        ));
+                    }
                 }
             }
         }
@@ -1489,7 +1652,7 @@ pub fn widget_action_rects_ex(
                     D2D_RECT_F {
                         left: pad,
                         top: 8.0,
-                        right: pad + 78.0,
+                        right: (w - 68.0).max(pad + 44.0),
                         bottom: 30.0,
                     },
                 ));
@@ -1514,34 +1677,10 @@ pub fn widget_action_rects_ex(
                     },
                 ));
             } else {
-                let bw = (w - 28.0).clamp(96.0, 160.0);
-                let bx = (w - bw) * 0.5;
-                let by = (h * 0.5 + 4.0).min(h - 36.0);
-                out.push((
-                    WidgetHitAction::PinPickWindow,
-                    D2D_RECT_F {
-                        left: bx,
-                        top: by,
-                        right: bx + bw,
-                        bottom: (by + 28.0).min(h - 8.0),
-                    },
-                ));
+                out.push((WidgetHitAction::PinPickWindow, pin_center_pick_rect(w, h)));
             }
         }
     }
-    // Bottom-right subtle resize grip cycles widget sizes smoothly on hover
-    if hovered && !inst.size.is_compact() {
-        out.push((
-            WidgetHitAction::ResizeNext,
-            D2D_RECT_F {
-                left: w - 22.0,
-                top: h - 22.0,
-                right: w - 4.0,
-                bottom: h - 4.0,
-            },
-        ));
-    }
-    out
 }
 
 pub fn rect_contains(r: D2D_RECT_F, x: f32, y: f32) -> bool {
@@ -1628,10 +1767,14 @@ mod tests {
     fn calendar_grid_handles_leap_year_and_weekdays() {
         let feb_2024 = CalendarGrid::new(2024, 2, 29);
         assert_eq!(feb_2024.days_in_month, 29);
-        assert_eq!(feb_2024.today, 29);
+        assert_eq!(feb_2024.today, Some(29));
         // 2024-02-01 was Thursday (index 3 in Mon=0)
         assert_eq!(feb_2024.cells[3], Some(1));
         assert_eq!(feb_2024.cells[3 + 28], Some(29));
+
+        // Browsing another month (`None`) must NEVER highlight Day 1 as Today!
+        let other_month = CalendarGrid::new_with_start(2025, 3, None, false);
+        assert_eq!(other_month.today, None);
 
         let feb_2025 = CalendarGrid::new(2025, 2, 15);
         assert_eq!(feb_2025.days_in_month, 28);
@@ -1702,10 +1845,25 @@ mod tests {
         );
 
         // Sunday-first calendar grid: 2024-02-01 was Thursday (index 4 in Sun=0)
-        let feb_sun = CalendarGrid::new_with_start(2024, 2, 15, true);
+        let feb_sun = CalendarGrid::new_with_start(2024, 2, Some(15), true);
         assert_eq!(feb_sun.cells[4], Some(1));
         assert!(is_weekend_col(0, true) && is_weekend_col(6, true));
         assert!(!is_weekend_col(1, true));
+
+        // Calculator state rejects duplicate decimal points, leading zeros, and negates only trailing operand
+        let mut calc = CalcRuntimeState::default();
+        for k in ["0", "0", "5", ".", "2", ".", "5"] {
+            calc.press_key(k);
+        }
+        assert_eq!(calc.display, "5.25");
+        for k in ["+", "2", "0", "%"] {
+            calc.press_key(k);
+        }
+        assert_eq!(calc.display, "5.25+0.2");
+        calc.press_key("±");
+        assert_eq!(calc.display, "5.25−0.2");
+        calc.press_key("=");
+        assert_eq!(calc.display, "5.05");
     }
 
     #[test]

@@ -6,7 +6,6 @@ use crate::model::{
     ControlAction, FocusTarget, HitControl, SettingsState, SettingsTab, SliderKind, SliderTrack,
     UpdateUiStatus,
 };
-use crate::search::search_settings;
 use glass_core::backup::{active_backups_dir, BackupCategory};
 use glass_core::footprint::OwnershipStatus;
 use glass_core::meta::{has_release_signing_public_key, APP_NAME, APP_VERSION, GITHUB_REPO_URL};
@@ -593,6 +592,25 @@ fn group_slider_row(
     bat: &BatteryDetails,
     sliders: &mut Vec<SliderTrack>,
 ) {
+    group_slider_row_ex(
+        grp, p, y, setting_id, title, desc, kind, cfg, bat, sliders, true,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn group_slider_row_ex(
+    grp: &mut InsetGroup,
+    p: &mut PageCtx,
+    y: &mut f32,
+    setting_id: &'static str,
+    title: &str,
+    desc: &str,
+    kind: SliderKind,
+    cfg: &AppConfig,
+    bat: &BatteryDetails,
+    sliders: &mut Vec<SliderTrack>,
+    enabled: bool,
+) {
     let h = slider_row_h(p.tokens);
     let row = D2D_RECT_F {
         left: p.cx0,
@@ -603,10 +621,11 @@ fn group_slider_row(
     let jumped = p.note_setting_y(setting_id, *y);
     grp.divider_if_needed(p, *y);
     if p.is_visible(row) {
-        let focused = p.is_slider_focused(sliders.len());
-        let hovered = p.is_hovered(row);
-        let is_dragging =
-            p.st.dragging_slider
+        let focused = enabled && p.is_slider_focused(sliders.len());
+        let hovered = enabled && p.is_hovered(row);
+        let is_dragging = enabled
+            && p.st
+                .dragging_slider
                 .map(|(dk, _, _)| dk == kind)
                 .unwrap_or(false);
         grp.draw_row_highlight(p, row, hovered || is_dragging, jumped, false);
@@ -648,6 +667,11 @@ fn group_slider_row(
             )
         };
 
+        let title_col = if enabled {
+            p.tokens.text
+        } else {
+            p.tokens.disabled_text
+        };
         draw_text_line(
             p.st,
             title,
@@ -656,7 +680,7 @@ fn group_slider_row(
             TextAlign::Leading,
             p.rtl,
             title_r,
-            p.tokens.text,
+            title_col,
         );
         // Tabular figures (tnum) in top-right (or top-left in RTL) aligned cleanly with the title
         p.st.surface.draw_tabular_line(
@@ -666,7 +690,9 @@ fn group_slider_row(
             TextAlign::Trailing,
             p.rtl,
             val_r,
-            if is_dragging {
+            if !enabled {
+                p.tokens.disabled_text
+            } else if is_dragging {
                 p.tokens.accent
             } else {
                 p.tokens.text
@@ -685,7 +711,11 @@ fn group_slider_row(
                 right: p.cx1 - pad,
                 bottom: *y + 40.0,
             },
-            p.tokens.text_secondary,
+            if enabled {
+                p.tokens.text_secondary
+            } else {
+                p.tokens.disabled_text
+            },
         );
 
         let (min, max) = kind.range();
@@ -704,13 +734,13 @@ fn group_slider_row(
             frac,
             None,
             ControlState {
-                hovered: p.is_hovered(slider_rect) || is_dragging,
+                hovered: enabled && (p.is_hovered(slider_rect) || is_dragging),
                 pressed: is_dragging,
                 focused: false,
-                disabled: false,
+                disabled: !enabled,
             },
             p.tokens,
-            1.0,
+            if enabled { 1.0 } else { 0.55 },
             p.rtl,
         );
 
@@ -730,7 +760,7 @@ fn group_slider_row(
             );
         }
 
-        if row.bottom > CONTENT_TOP && row.top < p.view_bottom {
+        if enabled && row.bottom > CONTENT_TOP && row.top < p.view_bottom {
             sliders.push(SliderTrack {
                 hit_rect: D2D_RECT_F {
                     left: track_left - 8.0,
@@ -1036,7 +1066,7 @@ pub fn render_tab_content(
 // ── Search Results (Single Inset Grouped List) ───────────────────────────────────────────────
 
 fn render_search_results(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f32) {
-    let matches = search_settings(&p.st.search_query, p.lang);
+    let matches = p.st.cached_search_matches(p.lang);
     section_heading(p, y, p.lang.t("settings.search_results"));
 
     if matches.is_empty() {
@@ -1470,6 +1500,21 @@ fn render_dock(
     let sh = slider_row_h(p.tokens);
     let th = toggle_row_h(p.tokens);
 
+    // Master Enable Dock toggle hoisted right to the top for instant discovery
+    let mut g0 = InsetGroup::begin(p, *y, th);
+    group_toggle_row(
+        &mut g0,
+        p,
+        y,
+        "dock.enable",
+        p.lang.t("dock_cfg.enable"),
+        p.lang.t("dock_cfg.enable_desc"),
+        cfg.dock.enabled,
+        ControlAction::ToggleDockEnabled,
+        controls,
+    );
+    g0.end(p, y);
+
     section_heading(p, y, p.lang.t("set.sec_sizing"));
     let mut g1 = InsetGroup::begin(p, *y, sh * 4.0);
     group_slider_row(
@@ -1563,18 +1608,7 @@ fn render_dock(
     g2.end(p, y);
 
     section_heading(p, y, p.lang.t("set.sec_behavior"));
-    let mut g3 = InsetGroup::begin(p, *y, th * 11.0);
-    group_toggle_row(
-        &mut g3,
-        p,
-        y,
-        "dock.enable",
-        p.lang.t("dock_cfg.enable"),
-        p.lang.t("dock_cfg.enable_desc"),
-        cfg.dock.enabled,
-        ControlAction::ToggleDockEnabled,
-        controls,
-    );
+    let mut g3 = InsetGroup::begin(p, *y, th * 10.0);
     group_toggle_row(
         &mut g3,
         p,
@@ -1866,6 +1900,22 @@ fn render_topbar(
     preview_chip_rects: &mut Vec<(TopBarModuleId, TopBarZone, D2D_RECT_F)>,
     y: &mut f32,
 ) {
+    // Master Enable TopBar toggle hoisted right to the top for instant discovery
+    let th_top = toggle_row_h(p.tokens);
+    let mut g_enable = InsetGroup::begin(p, *y, th_top);
+    group_toggle_row(
+        &mut g_enable,
+        p,
+        y,
+        "topbar.enable",
+        p.lang.t("tb_cfg.enable"),
+        p.lang.t("tb_cfg.enable_desc"),
+        p.st.config.topbar.enabled,
+        ControlAction::ToggleTopBar,
+        controls,
+    );
+    g_enable.end(p, y);
+
     let _ = p.note_setting_y("topbar.modules", *y);
     section_heading(p, y, p.lang.t("topbar.modules_title"));
 
@@ -2740,18 +2790,7 @@ fn render_topbar(
     let sh = slider_row_h(p.tokens);
 
     section_heading(p, y, p.lang.t("tb_cfg.section"));
-    let mut tb_grp = InsetGroup::begin(p, *y, th * 7.0 + sh);
-    group_toggle_row(
-        &mut tb_grp,
-        p,
-        y,
-        "topbar.enable",
-        p.lang.t("tb_cfg.enable"),
-        p.lang.t("tb_cfg.enable_desc"),
-        cfg.topbar.enabled,
-        ControlAction::ToggleTopBar,
-        controls,
-    );
+    let mut tb_grp = InsetGroup::begin(p, *y, th * 6.0 + sh);
     group_toggle_row(
         &mut tb_grp,
         p,
@@ -3148,8 +3187,7 @@ fn render_appearance(
         bat,
         sliders,
     );
-    let active_preset =
-        CornerPreset::from_scale(cfg.theme.effective_radius_scale()).unwrap_or(cfg.theme.corner_preset);
+    let active_preset = CornerPreset::from_scale(cfg.theme.effective_radius_scale());
     group_segmented_row(
         &mut g2,
         p,
@@ -3159,22 +3197,22 @@ fn render_appearance(
         &[
             (
                 p.lang.t("app_cfg.corner_sharp"),
-                active_preset == CornerPreset::Sharp,
+                active_preset == Some(CornerPreset::Sharp),
                 ControlAction::SetCornerPreset(CornerPreset::Sharp),
             ),
             (
                 p.lang.t("app_cfg.corner_balanced"),
-                active_preset == CornerPreset::Balanced,
+                active_preset == Some(CornerPreset::Balanced),
                 ControlAction::SetCornerPreset(CornerPreset::Balanced),
             ),
             (
                 p.lang.t("app_cfg.corner_macos"),
-                active_preset == CornerPreset::MacOS,
+                active_preset == Some(CornerPreset::MacOS),
                 ControlAction::SetCornerPreset(CornerPreset::MacOS),
             ),
             (
                 p.lang.t("app_cfg.corner_liquid"),
-                active_preset == CornerPreset::Liquid,
+                active_preset == Some(CornerPreset::Liquid),
                 ControlAction::SetCornerPreset(CornerPreset::Liquid),
             ),
         ],
@@ -3203,7 +3241,7 @@ fn render_appearance(
         ControlAction::ToggleDockSyncRadius,
         controls,
     );
-    group_slider_row(
+    group_slider_row_ex(
         &mut g2,
         p,
         y,
@@ -3214,6 +3252,7 @@ fn render_appearance(
         cfg,
         bat,
         sliders,
+        !cfg.theme.dock_sync_radius,
     );
     group_slider_row(
         &mut g2,
@@ -5097,6 +5136,8 @@ fn render_whats_new_card(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mu
         }
     }
     *y += hdr_h;
+    // Register header row with `grp` so the first highlight row gets a clean inset divider.
+    grp.divider_if_needed(p, hdr_row.top);
 
     for item in CURRENT_HIGHLIGHTS {
         let row = D2D_RECT_F {
@@ -5108,7 +5149,22 @@ fn render_whats_new_card(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mu
         grp.divider_if_needed(p, *y);
         if p.is_visible(row) {
             let hov = p.is_hovered(row);
-            grp.draw_row_highlight(p, row, hov, false, false);
+            let focused = p.is_ctrl_focused(controls.len());
+            grp.draw_row_highlight(p, row, hov || p.is_pressed(row), false, false);
+            if focused {
+                draw_focus_ring(
+                    &p.st.surface,
+                    D2D_RECT_F {
+                        left: row.left + 3.0,
+                        top: row.top + 2.0,
+                        right: row.right - 3.0,
+                        bottom: row.bottom - 2.0,
+                    },
+                    p.tokens.radii.sm,
+                    p.tokens,
+                    1.0,
+                );
+            }
             let pad = 14.0;
             let (text_l, text_r, badge_r) = if p.rtl {
                 (
@@ -5189,11 +5245,7 @@ fn render_whats_new_card(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mu
     grp.end(p, y);
 }
 
-fn draw_preset_wireframe(
-    p: &PageCtx,
-    rect: D2D_RECT_F,
-    preset: SpaceGridPreset,
-) {
+fn draw_preset_wireframe(p: &PageCtx, rect: D2D_RECT_F, preset: SpaceGridPreset) {
     let boxes: &[(f32, f32, f32, f32)] = match preset {
         SpaceGridPreset::Split5050 => &[(0.0, 0.0, 0.48, 1.0), (0.52, 0.0, 0.48, 1.0)],
         SpaceGridPreset::ThreeColumns => &[
@@ -5228,30 +5280,29 @@ fn draw_preset_wireframe(
                 right: rect.left + 4.0 + (bx + bw) * w,
                 bottom: rect.top + 4.0 + (by + bh) * h,
             };
-            if let Ok(fb) = p
-                .st
-                .surface
-                .get_or_create_brush(color_with_alpha(p.tokens.accent_soft, 0.90))
+            let cell_r = p.tokens.radii.xs;
+            if let Ok(fb) =
+                p.st.surface
+                    .get_or_create_brush(color_with_alpha(p.tokens.accent_soft, 0.90))
             {
                 ctx.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: sr,
-                        radiusX: 2.5,
-                        radiusY: 2.5,
+                        radiusX: cell_r,
+                        radiusY: cell_r,
                     },
                     &fb,
                 );
             }
-            if let Ok(sb) = p
-                .st
-                .surface
-                .get_or_create_brush(color_with_alpha(p.tokens.accent, 0.78))
+            if let Ok(sb) =
+                p.st.surface
+                    .get_or_create_brush(color_with_alpha(p.tokens.accent, 0.78))
             {
                 ctx.DrawRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: sr,
-                        radiusX: 2.5,
-                        radiusY: 2.5,
+                        radiusX: cell_r,
+                        radiusY: cell_r,
                     },
                     &sb,
                     1.0,
@@ -5379,21 +5430,27 @@ fn render_spaces(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f32) {
                 },
                 p.tokens.accent,
             );
-            draw_text_line(
-                p.st,
-                p.lang.t("spaces.info_body"),
-                p.tokens.typography.caption,
-                FontWeight::Regular,
-                TextAlign::Leading,
-                p.rtl,
-                D2D_RECT_F {
-                    left: gr.left + 14.0,
-                    top: gr.top + 32.0,
-                    right: gr.right - 14.0,
-                    bottom: gr.bottom - 10.0,
-                },
-                p.tokens.text_secondary,
-            );
+            if let (Some(bf), Ok(bb)) = (
+                p.st.cached_font(
+                    p.tokens.typography.caption,
+                    FontWeight::Regular,
+                    TextAlign::Leading,
+                    p.rtl,
+                ),
+                p.st.surface.get_or_create_brush(p.tokens.text_secondary),
+            ) {
+                p.st.surface.draw_text_wrapped_ellipsis(
+                    p.lang.t("spaces.info_body"),
+                    &bf,
+                    D2D_RECT_F {
+                        left: gr.left + 14.0,
+                        top: gr.top + 32.0,
+                        right: gr.right - 14.0,
+                        bottom: gr.bottom - 10.0,
+                    },
+                    &bb,
+                );
+            }
         }
         *y += guide_h + p.tokens.space.sm;
     }
@@ -5420,9 +5477,16 @@ fn render_spaces(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f32) {
         if p.is_visible(card) {
             draw_inset_group(&p.st.surface, card, p.tokens, 1.0);
             let hov = p.is_hovered(card);
-            if hov {
+            let pressed = p.is_pressed(card);
+            let focused = p.is_ctrl_focused(controls.len());
+            if hov || pressed {
+                let col = if pressed {
+                    p.tokens.control_pressed
+                } else {
+                    p.tokens.surface_hover
+                };
                 unsafe {
-                    if let Ok(hb) = p.st.surface.get_or_create_brush(p.tokens.surface_hover) {
+                    if let Ok(hb) = p.st.surface.get_or_create_brush(col) {
                         p.st.surface.d2d_ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
                                 rect: card,
@@ -5433,6 +5497,9 @@ fn render_spaces(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f32) {
                         );
                     }
                 }
+            }
+            if focused {
+                draw_focus_ring(&p.st.surface, card, p.tokens.radii.card, p.tokens, 1.0);
             }
             let pv = D2D_RECT_F {
                 left: card.left + 12.0,
@@ -5477,21 +5544,27 @@ fn render_spaces(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f32) {
         };
         if p.is_visible(er) {
             draw_inset_group(&p.st.surface, er, p.tokens, 1.0);
-            draw_text_line(
-                p.st,
-                p.lang.t("spaces.empty_hint"),
-                p.tokens.typography.secondary,
-                FontWeight::Regular,
-                TextAlign::Center,
-                p.rtl,
-                D2D_RECT_F {
-                    left: er.left + 20.0,
-                    top: er.top + 16.0,
-                    right: er.right - 20.0,
-                    bottom: er.bottom - 16.0,
-                },
-                p.tokens.text_secondary,
-            );
+            if let (Some(ef), Ok(eb)) = (
+                p.st.cached_font(
+                    p.tokens.typography.secondary,
+                    FontWeight::Regular,
+                    TextAlign::Center,
+                    p.rtl,
+                ),
+                p.st.surface.get_or_create_brush(p.tokens.text_secondary),
+            ) {
+                p.st.surface.draw_text_wrapped_ellipsis(
+                    p.lang.t("spaces.empty_hint"),
+                    &ef,
+                    D2D_RECT_F {
+                        left: er.left + 20.0,
+                        top: er.top + 18.0,
+                        right: er.right - 20.0,
+                        bottom: er.bottom - 14.0,
+                    },
+                    &eb,
+                );
+            }
         }
         *y += 88.0;
         return;
@@ -5544,30 +5617,29 @@ fn render_spaces(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f32) {
                         right: pv_rect.left + 4.0 + (slot.x + slot.w) * (pv_w - 8.0),
                         bottom: pv_rect.top + 4.0 + (slot.y + slot.h) * (pv_h - 8.0),
                     };
-                    if let Ok(fb) = p
-                        .st
-                        .surface
-                        .get_or_create_brush(color_with_alpha(p.tokens.accent_soft, 0.90))
+                    let slot_r = p.tokens.radii.xs;
+                    if let Ok(fb) =
+                        p.st.surface
+                            .get_or_create_brush(color_with_alpha(p.tokens.accent_soft, 0.90))
                     {
                         ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
                                 rect: sr,
-                                radiusX: 3.0,
-                                radiusY: 3.0,
+                                radiusX: slot_r,
+                                radiusY: slot_r,
                             },
                             &fb,
                         );
                     }
-                    if let Ok(sb) = p
-                        .st
-                        .surface
-                        .get_or_create_brush(color_with_alpha(p.tokens.accent, 0.78))
+                    if let Ok(sb) =
+                        p.st.surface
+                            .get_or_create_brush(color_with_alpha(p.tokens.accent, 0.78))
                     {
                         ctx.DrawRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
                                 rect: sr,
-                                radiusX: 3.0,
-                                radiusY: 3.0,
+                                radiusX: slot_r,
+                                radiusY: slot_r,
                             },
                             &sb,
                             1.0,

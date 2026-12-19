@@ -6,6 +6,7 @@ use crate::meta::{APP_EXE_NAME, APP_NAME, APP_VERSION, PORTABLE_MARKER_FILE};
 use crate::paths;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -116,6 +117,14 @@ pub fn collect_system_footprint(
     autostart_enabled: bool,
     exe_path_override: Option<&Path>,
 ) -> InstallationManifest {
+    collect_system_footprint_with_registry(autostart_enabled, false, exe_path_override)
+}
+
+pub fn collect_system_footprint_with_registry(
+    autostart_enabled: bool,
+    app_reg_key_exists: bool,
+    exe_path_override: Option<&Path>,
+) -> InstallationManifest {
     let p = paths::current_paths();
     let exe_path = exe_path_override
         .map(PathBuf::from)
@@ -135,7 +144,9 @@ pub fn collect_system_footprint(
         user_enabled: true,
         removable: false,
         ownership: OwnershipStatus::ConfirmedOwned,
-        size_bytes: fs::metadata(&exe_path).map(|m| m.len()).unwrap_or(0),
+        size_bytes: fs::symlink_metadata(&exe_path)
+            .map(|m| m.len())
+            .unwrap_or(0),
         exists: exe_path.exists(),
     });
 
@@ -150,7 +161,7 @@ pub fn collect_system_footprint(
         user_enabled: marker.exists(),
         removable: true,
         ownership: OwnershipStatus::ConfirmedOwned,
-        size_bytes: fs::metadata(&marker).map(|m| m.len()).unwrap_or(0),
+        size_bytes: fs::symlink_metadata(&marker).map(|m| m.len()).unwrap_or(0),
         exists: marker.exists(),
     });
 
@@ -281,16 +292,19 @@ pub fn collect_system_footprint(
         purpose: "Optional app-owned Windows shell metadata key".to_string(),
         required: false,
         optional: true,
-        user_enabled: false,
+        user_enabled: app_reg_key_exists,
         removable: true,
         ownership: OwnershipStatus::ConfirmedOwned,
         size_bytes: 0,
-        exists: false,
+        exists: app_reg_key_exists,
     });
 
-    // Legacy AppData location detection (read-only check, never assumed owned blindly)
+    // Legacy AppData location detection (read-only check, case-insensitive on Windows)
     let legacy = paths::ResolvedPaths::legacy_appdata_dir();
-    if legacy.exists() && legacy != p.data_dir {
+    let same_dir = legacy
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&p.data_dir.to_string_lossy());
+    if legacy.exists() && !same_dir {
         entries.push(FootprintEntry {
             name: "Legacy %APPDATA%\\GlassShell".to_string(),
             location: legacy.display().to_string(),
@@ -322,17 +336,30 @@ pub fn collect_system_footprint(
 
 pub fn save_manifest(manifest: &InstallationManifest) -> Result<PathBuf, String> {
     let dest = paths::current_paths().manifest_path();
+    if crate::config::AppConfig::is_uninstalling() {
+        return Ok(dest);
+    }
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let text = toml::to_string_pretty(manifest).map_err(|e| e.to_string())?;
-    fs::write(&dest, text).map_err(|e| e.to_string())?;
+    let tmp = dest.with_extension("tmp");
+    {
+        let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        let _ = f.sync_all();
+    }
+    if fs::rename(&tmp, &dest).is_err() {
+        fs::write(&dest, text.as_bytes()).map_err(|e| e.to_string())?;
+        let _ = fs::remove_file(&tmp);
+    }
     Ok(dest)
 }
 
 pub fn export_manifest_to_path(manifest: &InstallationManifest, dest: &Path) -> Result<(), String> {
-    let text = toml::to_string_pretty(manifest).map_err(|e| e.to_string())?;
-    fs::write(dest, text).map_err(|e| e.to_string())
+    let raw = toml::to_string_pretty(manifest).map_err(|e| e.to_string())?;
+    let redacted = paths::redact_sensitive_text(&raw);
+    fs::write(dest, redacted).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

@@ -100,7 +100,11 @@ pub fn compute_smart_snap(
         consider_x(o.left, o.left, &mut best_dx);
         consider_x(o.right - w_dip, o.right, &mut best_dx);
         consider_x(o.cx() - w_dip * 0.5, o.cx(), &mut best_dx);
-        consider_x(o.right + WIDGET_GAP_SNAP_DIP, o.right + WIDGET_GAP_SNAP_DIP * 0.5, &mut best_dx);
+        consider_x(
+            o.right + WIDGET_GAP_SNAP_DIP,
+            o.right + WIDGET_GAP_SNAP_DIP * 0.5,
+            &mut best_dx,
+        );
         consider_x(
             o.left - WIDGET_GAP_SNAP_DIP - w_dip,
             o.left - WIDGET_GAP_SNAP_DIP * 0.5,
@@ -110,7 +114,11 @@ pub fn compute_smart_snap(
         consider_y(o.top, o.top, &mut best_dy);
         consider_y(o.bottom - h_dip, o.bottom, &mut best_dy);
         consider_y(o.cy() - h_dip * 0.5, o.cy(), &mut best_dy);
-        consider_y(o.bottom + WIDGET_GAP_SNAP_DIP, o.bottom + WIDGET_GAP_SNAP_DIP * 0.5, &mut best_dy);
+        consider_y(
+            o.bottom + WIDGET_GAP_SNAP_DIP,
+            o.bottom + WIDGET_GAP_SNAP_DIP * 0.5,
+            &mut best_dy,
+        );
         consider_y(
             o.top - WIDGET_GAP_SNAP_DIP - h_dip,
             o.top - WIDGET_GAP_SNAP_DIP * 0.5,
@@ -142,10 +150,18 @@ pub fn compute_smart_snap(
 
     let max_x = (work_w_dip - w_dip).max(0.0);
     let max_y = (work_h_dip - h_dip).max(0.0);
+    let clamped_x = x_dip.clamp(0.0, max_x);
+    let clamped_y = y_dip.clamp(0.0, max_y);
+    if (clamped_x - x_dip).abs() > 0.5 {
+        v_guides.clear();
+    }
+    if (clamped_y - y_dip).abs() > 0.5 {
+        h_guides.clear();
+    }
 
     SnapResult {
-        x_dip: x_dip.clamp(0.0, max_x),
-        y_dip: y_dip.clamp(0.0, max_y),
+        x_dip: clamped_x,
+        y_dip: clamped_y,
         v_guides,
         h_guides,
     }
@@ -179,16 +195,18 @@ impl WidgetGuideOverlay {
         unsafe {
             let hinst = GetModuleHandleW(None).ok()?;
             GUIDE_REG.with(|r| {
-                if !*r.borrow() {
-                    let wc = WNDCLASSEXW {
-                        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                        lpfnWndProc: Some(guide_wnd_proc),
-                        hInstance: hinst.into(),
-                        lpszClassName: w!("GlassShellWidgetGuides"),
-                        ..Default::default()
-                    };
-                    if RegisterClassExW(&wc) != 0 {
-                        *r.borrow_mut() = true;
+                if let Ok(mut reg) = r.try_borrow_mut() {
+                    if !*reg {
+                        let wc = WNDCLASSEXW {
+                            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                            lpfnWndProc: Some(guide_wnd_proc),
+                            hInstance: hinst.into(),
+                            lpszClassName: w!("GlassShellWidgetGuides"),
+                            ..Default::default()
+                        };
+                        if RegisterClassExW(&wc) != 0 {
+                            *reg = true;
+                        }
                     }
                 }
             });
@@ -271,7 +289,12 @@ impl WidgetGuideOverlay {
 
             // Local subtle snap-grid dots strictly within a halo around the dragged widget
             if show_grid_dots {
-                let step = (grid_dip.clamp(8.0, 32.0) * 2.0).max(24.0);
+                let base_step = grid_dip.clamp(8.0, 32.0);
+                let step = if base_step < 12.0 {
+                    base_step * 2.0
+                } else {
+                    base_step
+                };
                 let pad = 120.0;
                 let gx0 = (((drag_rect_dip.left - pad).max(0.0) / step).floor() * step).max(0.0);
                 let gy0 = (((drag_rect_dip.top - pad).max(0.0) / step).floor() * step).max(0.0);
@@ -367,7 +390,11 @@ impl WidgetGuideOverlay {
                 }
             }
         }
-        let _ = frame.finish_immediate(surface);
+        if let Err(e) = frame.finish_immediate(surface) {
+            if let Some(ref mut s) = self.surface {
+                let _ = s.recover_after_error(self.hwnd, e.code().0);
+            }
+        }
     }
 
     pub fn hide_and_release(&mut self) {
@@ -385,7 +412,9 @@ impl Drop for WidgetGuideOverlay {
     fn drop(&mut self) {
         self.surface = None;
         unsafe {
-            if !self.hwnd.0.is_null() {
+            if !self.hwnd.0.is_null()
+                && windows::Win32::UI::WindowsAndMessaging::IsWindow(self.hwnd).as_bool()
+            {
                 let _ = DestroyWindow(self.hwnd);
             }
         }
@@ -400,18 +429,48 @@ mod tests {
     fn smart_snap_aligns_to_sibling_edge_center_and_grid() {
         let sibling = WidgetRectDip::from_xywh(100.0, 100.0, 176.0, 176.0);
         // Slightly off sibling left edge -> snaps magnetically to 100.0 with guide
-        let s1 = compute_smart_snap(105.0, 310.0, 176.0, 176.0, &[sibling], 1920.0, 1080.0, 12.0, true);
+        let s1 = compute_smart_snap(
+            105.0,
+            310.0,
+            176.0,
+            176.0,
+            &[sibling],
+            1920.0,
+            1080.0,
+            12.0,
+            true,
+        );
         assert_eq!(s1.x_dip, 100.0);
         assert_eq!(s1.v_guides, vec![100.0]);
 
         // Far from sibling -> snaps to 12-DIP grid
-        let s2 = compute_smart_snap(503.0, 211.0, 176.0, 176.0, &[sibling], 1920.0, 1080.0, 12.0, true);
+        let s2 = compute_smart_snap(
+            503.0,
+            211.0,
+            176.0,
+            176.0,
+            &[sibling],
+            1920.0,
+            1080.0,
+            12.0,
+            true,
+        );
         assert_eq!(s2.x_dip, 504.0);
         assert_eq!(s2.y_dip, 216.0);
         assert!(s2.v_guides.is_empty());
 
         // Right next to sibling right edge + 12px gutter
-        let s3 = compute_smart_snap(290.0, 103.0, 176.0, 176.0, &[sibling], 1920.0, 1080.0, 12.0, false);
+        let s3 = compute_smart_snap(
+            290.0,
+            103.0,
+            176.0,
+            176.0,
+            &[sibling],
+            1920.0,
+            1080.0,
+            12.0,
+            false,
+        );
         assert_eq!(s3.x_dip, 288.0); // 100 + 176 + 12
         assert_eq!(s3.y_dip, 100.0);
     }

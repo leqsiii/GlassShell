@@ -603,6 +603,7 @@ pub struct SettingsState {
     pub search_query: String,
     pub search_focused: bool,
     pub search_selected_idx: usize,
+    pub search_cache: RefCell<Option<(String, UiLang, Vec<crate::search::SearchMatch>)>>,
     pub highlighted_setting: Option<&'static str>,
     pub pending_scroll_to_setting: Option<&'static str>,
     pub lang_dropdown_open: bool,
@@ -643,6 +644,23 @@ pub struct SettingsState {
 }
 
 impl SettingsState {
+    /// Returns cached search matches for the current `(search_query, lang)`, recomputing
+    /// only when the query string or UI language actually changes (zero per-frame rescans).
+    pub fn cached_search_matches(&self, lang: UiLang) -> Vec<crate::search::SearchMatch> {
+        if let Ok(guard) = self.search_cache.try_borrow() {
+            if let Some((ref q, cached_lang, ref hits)) = *guard {
+                if *q == self.search_query && cached_lang == lang {
+                    return hits.clone();
+                }
+            }
+        }
+        let hits = crate::search::search_settings(&self.search_query, lang);
+        if let Ok(mut guard) = self.search_cache.try_borrow_mut() {
+            *guard = Some((self.search_query.clone(), lang, hits.clone()));
+        }
+        hits
+    }
+
     /// Returns a cached `IDWriteTextFormat` tied to this `SettingsState`, automatically
     /// refreshing if the underlying `SharedGfxContext` generation changes.
     pub fn cached_font(

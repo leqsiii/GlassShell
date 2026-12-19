@@ -19,7 +19,6 @@ use crate::model::{
     ControlAction, FocusTarget, HitControl, HoverTarget, PreviewModuleDrag, SettingsState,
     SidebarGroup, SliderKind, SliderTrack, UpdateUiStatus,
 };
-use crate::search::search_settings;
 use crate::tabs::{
     render_tab_content, CONTENT_BOTTOM_PAD, CONTENT_TOP, FOOTER_H, HEADER_H, SIDE_W,
 };
@@ -28,7 +27,9 @@ use glass_core::backup::{
     BackupCategory,
 };
 use glass_core::diagnostics::export_diagnostics_zip;
-use glass_core::footprint::{collect_system_footprint, export_manifest_to_path, save_manifest};
+use glass_core::footprint::{
+    collect_system_footprint_with_registry, export_manifest_to_path, save_manifest,
+};
 use glass_core::logging::set_log_level;
 use glass_core::meta::{
     build_bug_report_url, APP_NAME, APP_VERSION, GITHUB_CHANGELOG_URL, GITHUB_DISCUSSIONS_URL,
@@ -191,6 +192,7 @@ enum DeferredAction {
     ResetDefaults,
     RunFirstRunSetup,
     ShowWhatsNewPopup,
+    DeleteSpaceConfirmed(u64),
     CleanUninstall,
     NotifyLive(AppConfig, ConfigChangeSet),
 }
@@ -370,7 +372,11 @@ impl SettingsState {
 
             fn set_autostart(&mut self, enabled: bool) -> Result<(), String> {
                 set_autostart(enabled)?;
-                let man = collect_system_footprint(enabled, None);
+                let man = collect_system_footprint_with_registry(
+                    enabled,
+                    glass_win_shell::has_app_registry_key(),
+                    None,
+                );
                 let _ = save_manifest(&man);
                 Ok(())
             }
@@ -434,7 +440,11 @@ impl SettingsState {
 
     fn refresh_footprint(&mut self) {
         self.autostart_enabled = is_autostart_enabled();
-        self.manifest = collect_system_footprint(self.autostart_enabled, None);
+        self.manifest = collect_system_footprint_with_registry(
+            self.autostart_enabled,
+            glass_win_shell::has_app_registry_key(),
+            None,
+        );
         let _ = save_manifest(&self.manifest);
     }
 
@@ -1043,7 +1053,11 @@ impl SettingsState {
                         let icon_cy = (r.top + r.bottom) * 0.5;
                         draw_sidebar_tab_icon(&self.surface, tab, icon_cx, icon_cy, 13.5, icon_col);
 
-                        let badge_pad = if tab == SettingsTab::Spaces { 44.0 } else { 0.0 };
+                        let badge_pad = if tab == SettingsTab::Spaces {
+                            44.0
+                        } else {
+                            0.0
+                        };
                         let lbl_r = if rtl {
                             D2D_RECT_F {
                                 left: r.left + 8.0 + badge_pad,
@@ -2035,6 +2049,10 @@ impl SettingsState {
             }
             ControlAction::ToggleDockEnabled => {
                 self.config.dock.enabled = !self.config.dock.enabled;
+                if !self.config.dock.enabled && !self.config.topbar.enabled {
+                    self.config.general.spotlight_enabled = true;
+                    self.status_msg = lang.t("set.last_bar_warning").into();
+                }
                 self.on_draft_mutated();
             }
             ControlAction::ToggleAutoHide => {
@@ -2088,6 +2106,10 @@ impl SettingsState {
             // TopBar
             ControlAction::ToggleTopBar => {
                 self.config.topbar.enabled = !self.config.topbar.enabled;
+                if !self.config.dock.enabled && !self.config.topbar.enabled {
+                    self.config.general.spotlight_enabled = true;
+                    self.status_msg = lang.t("set.last_bar_warning").into();
+                }
                 self.on_draft_mutated();
             }
             ControlAction::ToggleReserveWorkArea => {
@@ -2134,8 +2156,7 @@ impl SettingsState {
                 self.on_draft_mutated();
             }
             ControlAction::ToggleGlassIsland => {
-                self.config.topbar.glass_island_enabled =
-                    !self.config.topbar.glass_island_enabled;
+                self.config.topbar.glass_island_enabled = !self.config.topbar.glass_island_enabled;
                 self.on_draft_mutated();
             }
             ControlAction::ToggleSystemTray => {
@@ -2436,33 +2457,50 @@ impl SettingsState {
             }
             ControlAction::ToggleSpacesInfo => {
                 self.spaces_info_open = !self.spaces_info_open;
-                self.render();
             }
             ControlAction::OpenWhatsNewPopup => {
                 return Some(DeferredAction::ShowWhatsNewPopup);
             }
             ControlAction::CaptureSpace => {
-                let id = self.spaces_store.next_id;
-                self.spaces_store.next_id = self.spaces_store.next_id.saturating_add(1);
+                let next_id = self.spaces_store.next_id.max(1);
                 let profile =
-                    glass_win_shell::capture_current_space(id, format!("Space {id}"));
-                self.spaces_store.spaces.push(profile);
-                let _ = self.spaces_store.save_atomic();
-                self.render();
+                    glass_win_shell::capture_current_space(next_id, format!("Space {next_id}"));
+                if profile.slots.is_empty() {
+                    self.status_msg = lang.t("spaces.empty_capture").into();
+                } else if self
+                    .spaces_store
+                    .try_add_space(profile.name, profile.slots)
+                    .is_some()
+                {
+                    let _ = self.spaces_store.save_atomic();
+                    self.status_msg = lang.t("spaces.saved_ok").into();
+                } else {
+                    self.status_msg = lang.t("spaces.limit_reached").into();
+                }
             }
             ControlAction::CreateSpaceFromPreset(preset) => {
-                let id = self.spaces_store.next_id;
-                self.spaces_store.next_id = self.spaces_store.next_id.saturating_add(1);
+                let next_id = self.spaces_store.next_id.max(1);
                 let label = match preset {
-                    glass_core::SpaceGridPreset::Split5050 => format!("Space {id} · 50/50"),
-                    glass_core::SpaceGridPreset::ThreeColumns => format!("Space {id} · 3×"),
-                    glass_core::SpaceGridPreset::MainAndSide => format!("Space {id} · 65/35"),
+                    glass_core::SpaceGridPreset::Split5050 => format!("Space {next_id} · 50/50"),
+                    glass_core::SpaceGridPreset::ThreeColumns => format!("Space {next_id} · 3×"),
+                    glass_core::SpaceGridPreset::MainAndSide => format!("Space {next_id} · 65/35"),
                 };
-                let mut profile = glass_win_shell::capture_current_space(id, label);
-                profile.apply_preset(preset);
-                self.spaces_store.spaces.push(profile);
-                let _ = self.spaces_store.save_atomic();
-                self.render();
+                let mut profile = glass_win_shell::capture_current_space(next_id, label);
+                if profile.slots.is_empty() {
+                    self.status_msg = lang.t("spaces.empty_capture").into();
+                } else {
+                    profile.apply_preset(preset);
+                    if self
+                        .spaces_store
+                        .try_add_space(profile.name, profile.slots)
+                        .is_some()
+                    {
+                        let _ = self.spaces_store.save_atomic();
+                        self.status_msg = lang.t("spaces.saved_ok").into();
+                    } else {
+                        self.status_msg = lang.t("spaces.limit_reached").into();
+                    }
+                }
             }
             ControlAction::RestoreSpace(id) => {
                 if let Some(space) = self
@@ -2473,31 +2511,35 @@ impl SettingsState {
                     .cloned()
                 {
                     glass_win_shell::restore_space_layout_async(space);
+                    self.status_msg = lang.t("spaces.restored_ok").into();
                 }
             }
             ControlAction::ApplySpacePreset(id, preset) => {
                 if let Some(space) = self.spaces_store.spaces.iter_mut().find(|s| s.id == id) {
                     space.apply_preset(preset);
                     let _ = self.spaces_store.save_atomic();
-                    self.render();
+                    self.status_msg = lang.t("spaces.saved_ok").into();
                 }
             }
             ControlAction::DeleteSpace(id) => {
-                self.spaces_store.spaces.retain(|s| s.id != id);
-                let _ = self.spaces_store.save_atomic();
-                self.render();
+                if self.config.general.confirm_destructive_actions {
+                    return Some(DeferredAction::DeleteSpaceConfirmed(id));
+                }
+                if self.spaces_store.remove_space(id) {
+                    let _ = self.spaces_store.save_atomic();
+                }
             }
             ControlAction::RegisterNotifIdentity => {
                 match glass_win_shell::register_sparse_package_identity() {
                     Ok(msg) | Err(msg) => self.status_msg = msg,
                 }
-                self.render();
+                self.refresh_footprint();
             }
             ControlAction::UnregisterNotifIdentity => {
                 match glass_win_shell::unregister_sparse_package_identity() {
                     Ok(msg) | Err(msg) => self.status_msg = msg,
                 }
-                self.render();
+                self.refresh_footprint();
             }
             ControlAction::OpenWinNotifSettings => {
                 glass_win_shell::open_notifications_settings();
@@ -2813,29 +2855,75 @@ fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
         }
         DeferredAction::RunFirstRunSetup => {
             let snap = SET_ST.with(|c| {
-                c.try_borrow()
-                    .ok()
-                    .and_then(|g| g.as_ref().map(|s| (s.config.theme.clone(), s.config.general.language.clone())))
+                c.try_borrow().ok().and_then(|g| {
+                    g.as_ref()
+                        .map(|s| (s.config.theme.clone(), s.config.general.language.clone()))
+                })
             });
             if let Some((theme, lang_code)) = snap {
                 let input = glass_win_shell::detect_device_preset_input();
                 let def = glass_core::FirstRunPresetSelection::from_device(&input);
                 let lang = detect_os_lang(&lang_code);
-                let chosen = show_first_run_setup(&theme, lang, &input, &def);
-                SET_ST.with(|c| {
-                    if let Ok(mut guard) = c.try_borrow_mut() {
-                        if let Some(st) = guard.as_mut() {
-                            glass_core::apply_first_run_preset(
-                                &mut st.config,
-                                &mut st.topbar_modules,
-                                &chosen,
-                                &input,
-                            );
-                            let _ = st.topbar_modules.save_atomic();
-                            st.on_draft_mutated();
+                if let Some(chosen) = show_first_run_setup(&theme, lang, &input, &def) {
+                    SET_ST.with(|c| {
+                        if let Ok(mut guard) = c.try_borrow_mut() {
+                            if let Some(st) = guard.as_mut() {
+                                glass_core::apply_first_run_preset(
+                                    &mut st.config,
+                                    &mut st.topbar_modules,
+                                    &chosen,
+                                    &input,
+                                );
+                                st.on_draft_mutated();
+                                st.render();
+                            }
                         }
-                    }
-                });
+                    });
+                }
+            }
+        }
+        DeferredAction::DeleteSpaceConfirmed(id) => {
+            let snap = SET_ST.with(|c| {
+                c.try_borrow().ok().and_then(|g| {
+                    g.as_ref().map(|s| {
+                        let name = s
+                            .spaces_store
+                            .spaces
+                            .iter()
+                            .find(|sp| sp.id == id)
+                            .map(|sp| sp.name.clone())
+                            .unwrap_or_else(|| format!("Space {id}"));
+                        (
+                            s.config.theme.clone(),
+                            detect_os_lang(&s.config.general.language),
+                            name,
+                        )
+                    })
+                })
+            });
+            if let Some((theme, lang, name)) = snap {
+                let opts = glass_gfx::ConfirmDialogOptions {
+                    title: lang.t("common.delete"),
+                    message: &name,
+                    confirm_label: lang.t("common.delete"),
+                    cancel_label: lang.t("common.cancel"),
+                    danger: true,
+                    icon: glass_gfx::ConfirmDialogIcon::AppQuit,
+                    rtl: lang.is_rtl(),
+                    theme: &theme,
+                };
+                if glass_gfx::show_macos_confirm_dialog(&opts) {
+                    SET_ST.with(|c| {
+                        if let Ok(mut guard) = c.try_borrow_mut() {
+                            if let Some(st) = guard.as_mut() {
+                                if st.spaces_store.remove_space(id) {
+                                    let _ = st.spaces_store.save_atomic();
+                                    st.render();
+                                }
+                            }
+                        }
+                    });
+                }
             }
         }
         DeferredAction::ShowWhatsNewPopup => {
@@ -3569,7 +3657,7 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
 
                     if vk == VK_RETURN.0 && !st.search_query.trim().is_empty() {
-                        let matches = search_settings(&st.search_query, lang);
+                        let matches = st.cached_search_matches(lang);
                         if !matches.is_empty() {
                             let idx = st.search_selected_idx.min(matches.len() - 1);
                             let m = &matches[idx];
@@ -3635,7 +3723,7 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     if matches!(vk, x if x == VK_UP.0 || x == VK_DOWN.0 || x == VK_SPACE.0) {
                         if !st.search_query.trim().is_empty() && (vk == VK_UP.0 || vk == VK_DOWN.0)
                         {
-                            let matches = search_settings(&st.search_query, lang);
+                            let matches = st.cached_search_matches(lang);
                             if !matches.is_empty() {
                                 if vk == VK_UP.0 {
                                     st.search_selected_idx =
@@ -3835,8 +3923,9 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                 });
                             }
                             if autostart_changed {
-                                st.manifest = collect_system_footprint(
+                                st.manifest = collect_system_footprint_with_registry(
                                     st.draft_mgr.committed.system.autostart_enabled,
+                                    glass_win_shell::has_app_registry_key(),
                                     None,
                                 );
                             }
@@ -4108,7 +4197,11 @@ where
         }
 
         let autostart_enabled = is_autostart_enabled();
-        let manifest = collect_system_footprint(autostart_enabled, None);
+        let manifest = collect_system_footprint_with_registry(
+            autostart_enabled,
+            glass_win_shell::has_app_registry_key(),
+            None,
+        );
         let local_backups = list_local_backups(&initial);
         let update_history = load_update_history();
         let battery = get_battery_details();
@@ -4200,6 +4293,7 @@ where
             search_query: String::new(),
             search_focused: false,
             search_selected_idx: 0,
+            search_cache: RefCell::new(None),
             highlighted_setting: None,
             pending_scroll_to_setting: None,
             lang_dropdown_open: false,
@@ -4606,6 +4700,7 @@ mod tests {
             search_query: String::new(),
             search_focused: false,
             search_selected_idx: 0,
+            search_cache: RefCell::new(None),
             highlighted_setting: None,
             pending_scroll_to_setting: None,
             lang_dropdown_open: false,

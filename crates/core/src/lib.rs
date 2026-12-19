@@ -30,10 +30,10 @@ pub use config::{
     AnimationConfig, AppConfig, BackupConfig, BatteryConfig, BatteryDisplayMode, ConfigChangeSet,
     ControlCenterAppTile, ControlCenterConfig, CornerPreset, DockConfig, DockMonitorMode,
     GeneralConfig, LogLevel, MediaConfig, MemoryBudget, MigrationReport,
-    NotificationBannerPosition, NotificationConfig, PerformanceConfig, PerformanceProfile, PinnedApp, PowerToolsConfig, PrivacyConfig,
-    SavedWeatherCity, ThemeConfig, ThemeMode, TopBarConfig, TopBarMonitorMode, UiDensity,
-    UpdateChannel, UpdateConfig, WeatherConfig, CONFIG_SCHEMA_VERSION,
-    DEFAULT_CONTROL_CENTER_TILES,
+    NotificationBannerPosition, NotificationConfig, PerformanceConfig, PerformanceProfile,
+    PinnedApp, PowerToolsConfig, PrivacyConfig, SavedWeatherCity, ThemeConfig, ThemeMode,
+    TopBarConfig, TopBarMonitorMode, UiDensity, UpdateChannel, UpdateConfig, WeatherConfig,
+    CONFIG_SCHEMA_VERSION, DEFAULT_CONTROL_CENTER_TILES,
 };
 pub use i18n::{format_temperature, weekday_mon0_from_iso, UiLang};
 pub use meta::{
@@ -42,11 +42,11 @@ pub use meta::{
     GITHUB_FEATURE_REQUEST_URL, GITHUB_ISSUES_URL, GITHUB_RELEASES_URL, GITHUB_REPO_URL,
     PORTABLE_ARCH, PORTABLE_MARKER_FILE, RELEASE_SIGNING_PUBLIC_KEY_B64,
 };
-pub use preset::{
-    apply_first_run_preset, DeviceKind, DevicePresetInput, FirstRunPresetSelection,
-};
+pub use preset::{apply_first_run_preset, DeviceKind, DevicePresetInput, FirstRunPresetSelection};
 pub use semver::SemVer;
-pub use spaces::{SpaceGridPreset, SpaceProfile, SpaceWindowSlot, SpacesStore};
+pub use spaces::{
+    SpaceGridPreset, SpaceProfile, SpaceWindowSlot, SpacesStore, MAX_SLOTS_PER_SPACE, MAX_SPACES,
+};
 pub use spring::{Spring, SpringConfig};
 pub use topbar_modules::{
     ModuleVisibility, TopBarModuleEntry, TopBarModuleId, TopBarModulesConfig, TopBarZone,

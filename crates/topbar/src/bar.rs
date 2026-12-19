@@ -40,23 +40,21 @@ use glass_powertools::{
 };
 use glass_win_shell::{
     audio_viz_set_active, close_window, control_media_session_async, detect_os_lang,
-    empty_recycle_bin,
-    enumerate_monitors, extract_icon_from_path, focus_and_send_shortcut, force_toggle_show_desktop,
-    get_battery_status_full, get_cached_bluetooth_on, get_cached_network_state,
-    get_external_foreground_hwnd, get_foreground_app_name, get_foreground_exe_stem,
-    get_keyboard_layout_code, get_master_mic_volume, get_master_volume,
+    empty_recycle_bin, enumerate_monitors, extract_icon_from_path, focus_and_send_shortcut,
+    force_toggle_show_desktop, get_battery_status_full, get_cached_bluetooth_on,
+    get_cached_network_state, get_external_foreground_hwnd, get_foreground_app_name,
+    get_foreground_exe_stem, get_keyboard_layout_code, get_master_mic_volume, get_master_volume,
     handle_end_session_window_msg, has_connected_bt_device_cached, hidden_tray_count,
-    hide_window_to_tray, is_energy_saver_effective, is_foreground_fullscreen, is_light_color,
-    is_monitor_fullscreen, list_audio_output_devices, list_recent_items, open_battery_settings,
-    open_clipboard_history, open_emoji_picker, open_recent_item, open_snipping_tool,
-    open_user_folder, parse_energy_saver_broadcast, restore_all_hidden_tray_windows,
-    sample_window_top_color, set_bluetooth_radio_enabled, set_default_audio_output_device,
-    set_master_mic_volume, set_master_volume, set_tray_maint_interval_ms, set_wifi_radio_enabled,
-    snap_window_left, snap_window_right, toggle_master_mic_mute, toggle_master_mute,
-    GlobalMenuItem, GlobalMenuService, LocalDateTime, MediaControlCmd, MediaSessionService,
-    MediaTrackInfo, MicrophoneActivityService, MicrophoneUsageState, MonitorDescriptor,
-    PowerSettingNotifyGuard, SystemTrayMirror, TopAppBarGuard, TrayAppIcon, TrayIconKey,
-    TrayMouseEvent, WinXAction,
+    hide_window_to_tray, is_energy_saver_effective, is_light_color, is_monitor_fullscreen,
+    list_audio_output_devices, list_recent_items, open_battery_settings, open_clipboard_history,
+    open_emoji_picker, open_recent_item, open_snipping_tool, open_user_folder,
+    parse_energy_saver_broadcast, restore_all_hidden_tray_windows, sample_window_top_color,
+    set_bluetooth_radio_enabled, set_default_audio_output_device, set_master_mic_volume,
+    set_master_volume, set_tray_maint_interval_ms, set_wifi_radio_enabled, snap_window_left,
+    snap_window_right, toggle_master_mic_mute, toggle_master_mute, GlobalMenuItem,
+    GlobalMenuService, LocalDateTime, MediaControlCmd, MediaSessionService, MediaTrackInfo,
+    MicrophoneActivityService, MicrophoneUsageState, MonitorDescriptor, PowerSettingNotifyGuard,
+    SystemTrayMirror, TopAppBarGuard, TrayAppIcon, TrayIconKey, TrayMouseEvent, WinXAction,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -93,6 +91,7 @@ const TIMER_TELEMETRY_ID: usize = 42;
 const TIMER_ADAPTIVE_SETTLE_ID: usize = 43;
 const TIMER_ADAPTIVE_SETTLE2_ID: usize = 44;
 const TIMER_HOVER_SWITCH_ID: usize = 45;
+const TIMER_NOTCH_REVERT_ID: usize = 46;
 const WM_APP_TOPBAR_ASYNC_UPDATE: u32 = WM_APP + 10;
 const WM_APP_MEDIA_UPDATE: u32 = WM_APP + 11;
 const WM_APP_DEFERRED_LCLICK: u32 = WM_APP + 12;
@@ -817,6 +816,14 @@ impl TopBarState {
         self.hovered_zone_bounds = None;
         self.pressed_zone_bounds = None;
         self.active_zone_rect = None;
+        if self.notch.is_open_or_pending() || self.notch.last_applied_rgn.is_some() {
+            let bar_h_px = dip_to_px(self.height_dip, self.dpi).max(20);
+            self.notch.snap_collapsed();
+            self.notch
+                .sync_window_rgn(self.bar_hwnd, self.screen_w_px, bar_h_px, self.dpi, false);
+        }
+        self.last_notch_win_h_px = 0;
+        self.sync_audio_viz();
 
         let win_h_px = dip_to_px(self.effective_bar_window_height_dip(), self.dpi).max(20);
         let screen_w = self.screen_w_px.max(320);
@@ -975,14 +982,31 @@ impl TopBarState {
         self.config.effective_blur(self.energy_saver_active)
     }
 
-    fn refresh_energy_saver_state(&mut self, override_state: Option<bool>) -> bool {
-        let next = override_state.unwrap_or_else(|| {
-            if self.config.battery.reduce_effects_on_battery_saver {
-                is_energy_saver_effective()
+    fn effective_theme(&self) -> ThemeConfig {
+        let mut t = self.config.theme.clone();
+        t.blur_enabled = self.effective_blur_enabled();
+        t
+    }
+
+    fn sync_notch_deadline_timer(&self) {
+        unsafe {
+            if let Some(ms) = self.notch.next_deadline_ms() {
+                let _ = SetTimer(self.bar_hwnd, TIMER_NOTCH_REVERT_ID, ms, None);
             } else {
-                false
+                let _ = KillTimer(self.bar_hwnd, TIMER_NOTCH_REVERT_ID);
             }
-        });
+        }
+    }
+
+    fn refresh_energy_saver_state(&mut self, override_state: Option<bool>) -> bool {
+        let next = if !self.config.battery.reduce_effects_on_battery_saver {
+            false
+        } else {
+            match override_state {
+                Some(true) => true,
+                Some(false) | None => is_energy_saver_effective(),
+            }
+        };
         let old_blur = self.effective_blur_enabled();
         let changed = next != self.energy_saver_active;
         self.energy_saver_active = next;
@@ -1091,6 +1115,7 @@ impl TopBarState {
 
         let y_px = dip_to_px(self.slide_y.value, dpi);
         self.last_slide_px = y_px;
+        self.last_notch_win_h_px = 0;
         let bar_win_h_px = dip_to_px(self.effective_bar_window_height_dip(), dpi).max(20);
         let _ = self
             .surface
@@ -1218,19 +1243,29 @@ impl TopBarState {
 
     fn sync_notch_geometry(&mut self) {
         let bar_h_px = dip_to_px(self.height_dip, self.dpi).max(20);
-        let enabled = self.config.topbar.glass_island_enabled && !self.edit_mode;
+        let enabled = self.config.topbar.enabled
+            && self.config.topbar.glass_island_enabled
+            && !self.edit_mode
+            && !self.is_fullscreen_hidden;
         if !enabled {
             if self.notch.current_ext_h_dip() > 0.0 || self.notch.last_applied_rgn.is_some() {
-                self.notch.collapse_to_resting();
-                self.notch.ext_h.snap(0.0);
-                self.notch
-                    .sync_window_rgn(self.bar_hwnd, self.screen_w_px, bar_h_px, self.dpi);
+                self.notch.snap_collapsed();
+                self.notch.sync_window_rgn(
+                    self.bar_hwnd,
+                    self.screen_w_px,
+                    bar_h_px,
+                    self.dpi,
+                    false,
+                );
             }
-            if self.last_notch_win_h_px != 0 && self.last_notch_win_h_px != bar_h_px {
+            if !self.edit_mode
+                && self.last_notch_win_h_px != 0
+                && self.last_notch_win_h_px != bar_h_px
+            {
                 self.last_notch_win_h_px = bar_h_px;
-                let _ = self
-                    .surface
-                    .resize(self.screen_w_px.max(1) as u32, bar_h_px as u32, self.dpi);
+                let _ =
+                    self.surface
+                        .resize(self.screen_w_px.max(1) as u32, bar_h_px as u32, self.dpi);
                 unsafe {
                     let _ = SetWindowPos(
                         self.bar_hwnd,
@@ -1245,19 +1280,19 @@ impl TopBarState {
             }
             return;
         }
-        // Keep swapchain at full Expanded height while ANY notch view is open or animating:
-        // eliminates mid-spring swapchain resize flashes/stutters, while HRGN keeps left/right
-        // tabs 100% click-through at every frame.
-        let want_win_h_px = if self.notch.is_open_or_pending() {
+        let expanded = self.notch.is_open_or_pending();
+        let want_win_h_px = if expanded {
             dip_to_px(self.height_dip + NOTCH_MAX_EXT_DIP + 10.0, self.dpi).max(bar_h_px)
         } else {
             bar_h_px
         };
         if want_win_h_px != self.last_notch_win_h_px {
             self.last_notch_win_h_px = want_win_h_px;
-            let _ = self
-                .surface
-                .resize(self.screen_w_px.max(1) as u32, want_win_h_px as u32, self.dpi);
+            let _ = self.surface.resize(
+                self.screen_w_px.max(1) as u32,
+                want_win_h_px as u32,
+                self.dpi,
+            );
             unsafe {
                 let _ = SetWindowPos(
                     self.bar_hwnd,
@@ -1269,9 +1304,16 @@ impl TopBarState {
                     SWP_NOACTIVATE | SWP_NOREDRAW,
                 );
             }
+            // Immediately apply Frame-0 bar-only HRGN when growing window so apps below never
+            // see a full-width invisible click shield.
+            self.notch.sync_window_rgn(
+                self.bar_hwnd,
+                self.screen_w_px,
+                bar_h_px,
+                self.dpi,
+                expanded,
+            );
         }
-        self.notch
-            .sync_window_rgn(self.bar_hwnd, self.screen_w_px, bar_h_px, self.dpi);
     }
 
     fn trigger_notch_artwork_fetch(&self) {
@@ -1299,8 +1341,8 @@ impl TopBarState {
                 }
             }
             let _g = Guard;
-            let thumb = glass_win_shell::query_primary_media_with_artwork()
-                .and_then(|item| item.thumbnail);
+            let thumb =
+                glass_win_shell::query_primary_media_with_artwork().and_then(|item| item.thumbnail);
             if let Ok(mut slot) = PENDING_NOTCH_ART.lock() {
                 *slot = Some((key, thumb));
             }
@@ -1380,19 +1422,21 @@ impl TopBarState {
             self.sync_window_slide_pos();
         }
         self.sync_audio_viz();
-        if self.config.topbar.glass_island_enabled && !self.edit_mode {
+        if self.config.topbar.glass_island_enabled
+            && !self.edit_mode
+            && !self.is_fullscreen_hidden
+            && !self.bar_window_hidden
+        {
             let media_playing = self
                 .telemetry
                 .media
                 .as_ref()
                 .map(|m| m.is_playing && m.has_track())
                 .unwrap_or(false);
-            if self
-                .notch
-                .step(dt, motion.reduced_motion, media_playing)
-            {
+            if self.notch.step(dt, motion.reduced_motion, media_playing) {
                 still = true;
             }
+            self.sync_notch_deadline_timer();
         }
 
         // Complete fullscreen slide-out hide cleanly once off-screen
@@ -2225,7 +2269,7 @@ impl TopBarState {
         self.sync_backdrop_visibility();
         self.sync_notch_geometry();
         if self.config.topbar.glass_island_enabled {
-            self.notch.refresh_camera_if_stale();
+            self.notch.refresh_camera_async_if_stale();
         }
 
         let ctx = &self.surface.d2d_ctx;
@@ -4794,29 +4838,50 @@ impl TopBarState {
         }
 
         // Integrated seamless Glass Island (concave Notch attached directly below TopBar)
-        if self.config.topbar.glass_island_enabled && !self.edit_mode {
+        if self.config.topbar.glass_island_enabled && !self.edit_mode && !self.is_fullscreen_hidden
+        {
             let timer_snap = glass_powertools::get_glass_island_timer_snapshot();
             let media_ref = self.telemetry.media.as_ref();
-            let mut ind_tok = DesignTokens::from_theme(&self.config.theme);
+            let eff_theme = self.effective_theme();
+            let mut ind_tok = DesignTokens::from_theme(&eff_theme);
             ind_tok.dark = !light_surface;
             let eq_bar_accent = {
                 let dr = (self.cur_bg[0] - ind_tok.accent.r).abs();
                 let dg = (self.cur_bg[1] - ind_tok.accent.g).abs();
                 let db = (self.cur_bg[2] - ind_tok.accent.b).abs();
                 if self.cur_bg[3] > 0.45 && (dr + dg + db) < 0.70 {
-                    let lum = 0.2126 * self.cur_bg[0] + 0.7152 * self.cur_bg[1] + 0.0722 * self.cur_bg[2];
+                    let lum =
+                        0.2126 * self.cur_bg[0] + 0.7152 * self.cur_bg[1] + 0.0722 * self.cur_bg[2];
                     if lum > 0.52 {
-                        D2D1_COLOR_F { r: 0.08, g: 0.09, b: 0.12, a: 0.96 }
+                        D2D1_COLOR_F {
+                            r: 0.08,
+                            g: 0.09,
+                            b: 0.12,
+                            a: 0.96,
+                        }
                     } else {
-                        D2D1_COLOR_F { r: 0.98, g: 0.99, b: 1.0, a: 0.96 }
+                        D2D1_COLOR_F {
+                            r: 0.98,
+                            g: 0.99,
+                            b: 1.0,
+                            a: 0.96,
+                        }
                     }
                 } else {
                     color_with_alpha(ind_tok.accent, 0.96)
                 }
             };
+            let right_bound = self
+                .zones
+                .iter()
+                .filter(|z| z.left > self.notch_inline_anchor_x_dip + 4.0)
+                .map(|z| z.left)
+                .fold(w - 16.0 * s, f32::min)
+                - 6.0 * s;
             self.notch.draw_inline_indicators(
                 &self.surface,
                 self.notch_inline_anchor_x_dip,
+                right_bound,
                 h,
                 media_ref,
                 &self.telemetry.mic_usage,
@@ -4833,11 +4898,16 @@ impl TopBarState {
                 &self.telemetry.mic_usage,
                 timer_snap.as_ref(),
                 &ind_tok,
-                self.lang.is_rtl(),
+                self.lang,
             );
             let bar_h_px = dip_to_px(h, self.dpi).max(20);
-            self.notch
-                .sync_window_rgn(self.bar_hwnd, self.screen_w_px, bar_h_px, self.dpi);
+            self.notch.sync_window_rgn(
+                self.bar_hwnd,
+                self.screen_w_px,
+                bar_h_px,
+                self.dpi,
+                self.last_notch_win_h_px > bar_h_px,
+            );
         }
 
         if let Err(e) = frame.finish_immediate(&self.surface) {
@@ -4848,6 +4918,7 @@ impl TopBarState {
             {
                 self.tray_icon_cache.clear();
                 self.cached_fonts = None;
+                self.notch.clear_gpu_caches();
             }
         }
         self.render_secondary_bars();
@@ -4935,20 +5006,19 @@ impl TopBarState {
                                     SWP_SHOWWINDOW
                                 },
                         );
-                        let _ = SetWindowPos(
-                            existing.backdrop_hwnd,
-                            existing.bar_hwnd,
-                            mon.rect.left,
-                            mon.rect.top,
-                            width_px,
-                            height_px,
-                            SWP_NOACTIVATE
-                                | if existing.is_fullscreen_hidden {
-                                    SWP_NOREDRAW
-                                } else {
-                                    SWP_SHOWWINDOW
-                                },
-                        );
+                        if blur && !existing.is_fullscreen_hidden {
+                            let _ = SetWindowPos(
+                                existing.backdrop_hwnd,
+                                existing.bar_hwnd,
+                                mon.rect.left,
+                                mon.rect.top,
+                                width_px,
+                                height_px,
+                                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                            );
+                        } else {
+                            let _ = ShowWindow(existing.backdrop_hwnd, SW_HIDE);
+                        }
                     }
                 }
                 apply_backdrop_ex(
@@ -4961,6 +5031,11 @@ impl TopBarState {
                     dark,
                     false,
                 );
+                if !blur || existing.is_fullscreen_hidden {
+                    unsafe {
+                        let _ = ShowWindow(existing.backdrop_hwnd, SW_HIDE);
+                    }
+                }
             } else if let Ok(sb) =
                 create_secondary_topbar(mon, self.height_dip, reserve, blur, dark)
             {
@@ -4975,6 +5050,7 @@ impl TopBarState {
         if self.secondary_bars.is_empty() || !self.config.topbar.enabled {
             return false;
         }
+        let blur_on = self.effective_blur_enabled();
         let mut any_shown = false;
         for sb in &mut self.secondary_bars {
             let fs =
@@ -4996,15 +5072,19 @@ impl TopBarState {
                             sb.height_px,
                             SWP_NOACTIVATE | SWP_SHOWWINDOW,
                         );
-                        let _ = SetWindowPos(
-                            sb.backdrop_hwnd,
-                            sb.bar_hwnd,
-                            sb.monitor_rect.left,
-                            sb.monitor_rect.top,
-                            sb.width_px,
-                            sb.height_px,
-                            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                        );
+                        if blur_on {
+                            let _ = SetWindowPos(
+                                sb.backdrop_hwnd,
+                                sb.bar_hwnd,
+                                sb.monitor_rect.left,
+                                sb.monitor_rect.top,
+                                sb.width_px,
+                                sb.height_px,
+                                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                            );
+                        } else {
+                            let _ = ShowWindow(sb.backdrop_hwnd, SW_HIDE);
+                        }
                     }
                 }
             }
@@ -5432,10 +5512,16 @@ impl TopBarState {
                 }
             }
         }
-        let fullscreen = self.config.general.auto_hide_fullscreen && is_foreground_fullscreen();
+        let fullscreen =
+            self.config.general.auto_hide_fullscreen && is_monitor_fullscreen(self.monitor_rect);
         if fullscreen != self.is_fullscreen_hidden {
             self.is_fullscreen_hidden = fullscreen;
             if fullscreen || !self.config.topbar.enabled {
+                if self.notch.is_open_or_pending() || self.notch.last_applied_rgn.is_some() {
+                    self.notch.snap_collapsed();
+                    self.sync_notch_geometry();
+                }
+                self.sync_audio_viz();
                 self.slide_y.set_target(-self.height_dip - 4.0);
                 self.mark_animating();
             } else {
@@ -5629,16 +5715,54 @@ impl TopBarState {
         {
             unsafe {
                 if !enabled {
+                    let _ = KillTimer(self.bar_hwnd, TIMER_TELEMETRY_ID);
+                    let _ = KillTimer(self.bar_hwnd, TIMER_NOTCH_REVERT_ID);
+                    self.notch.snap_collapsed();
+                    self.notch.sync_window_rgn(
+                        self.bar_hwnd,
+                        self.screen_w_px,
+                        height_px,
+                        self.dpi,
+                        false,
+                    );
+                    self.last_notch_win_h_px = 0;
+                    self.last_audio_viz_on = false;
+                    audio_viz_set_active(false);
                     let _ = ShowWindow(self.bar_hwnd, SW_HIDE);
                     let _ = ShowWindow(self.backdrop_hwnd, SW_HIDE);
                     self.bar_window_hidden = true;
                     self.backdrop_visible = false;
+                    glass_gfx::trim_gpu_memory();
                 } else if !self.is_fullscreen_hidden {
                     self.bar_window_hidden = false;
                     self.slide_y.snap(0.0);
                     self.last_slide_px = 0;
-                    defer_window_pos_pair(
-                        (
+                    self.last_notch_win_h_px = 0;
+                    if blur {
+                        defer_window_pos_pair(
+                            (
+                                self.bar_hwnd,
+                                HWND_TOPMOST,
+                                mon.rect.left,
+                                mon.rect.top,
+                                screen_w,
+                                height_px,
+                                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                            ),
+                            (
+                                self.backdrop_hwnd,
+                                self.bar_hwnd,
+                                mon.rect.left,
+                                mon.rect.top,
+                                screen_w,
+                                height_px,
+                                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                            ),
+                        );
+                        self.backdrop_visible = true;
+                    } else {
+                        let _ = ShowWindow(self.backdrop_hwnd, SW_HIDE);
+                        let _ = SetWindowPos(
                             self.bar_hwnd,
                             HWND_TOPMOST,
                             mon.rect.left,
@@ -5646,21 +5770,19 @@ impl TopBarState {
                             screen_w,
                             height_px,
                             SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                        ),
-                        (
-                            self.backdrop_hwnd,
-                            self.bar_hwnd,
-                            mon.rect.left,
-                            mon.rect.top,
-                            screen_w,
-                            height_px,
-                            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                        ),
-                    );
+                        );
+                        self.backdrop_visible = false;
+                    }
                     let _ = self
                         .surface
                         .resize(screen_w as u32, height_px as u32, self.dpi);
-                    self.backdrop_visible = true;
+                    let base_telem_ms = self.config.performance.profile.telemetry_interval_ms();
+                    let telem_ms = if self.config.topbar.clock_show_seconds {
+                        base_telem_ms.min(1000)
+                    } else {
+                        base_telem_ms
+                    };
+                    let _ = SetTimer(self.bar_hwnd, TIMER_TELEMETRY_ID, telem_ms, None);
                 }
             }
         }
@@ -6801,7 +6923,7 @@ fn handle_topbar_click_safe_ex(x_px: i32, from_hover_switch: bool) {
             anchor_x_px,
             anchor_y_px,
             right_px,
-            theme: st.config.theme.clone(),
+            theme: st.effective_theme(),
             lang: st.lang,
             media: st.telemetry.media.clone(),
             mic_usage: st.telemetry.mic_usage.clone(),
@@ -6869,7 +6991,7 @@ fn handle_secondary_topbar_click_safe(
             anchor_x_px,
             anchor_y_px,
             right_px,
-            theme: st.config.theme.clone(),
+            theme: st.effective_theme(),
             lang: st.lang,
             media: st.telemetry.media.clone(),
             mic_usage: st.telemetry.mic_usage.clone(),
@@ -7878,6 +8000,21 @@ fn run_context_menu(
 
 fn handle_topbar_rclick_safe(x_px: i32) {
     hide_tray_tooltip();
+    // Collapse any open Notch on right-click so TopBar context menus never overlap it.
+    let mut collapsed_notch = false;
+    TOPBAR.with(|c| {
+        if let Ok(mut guard) = c.try_borrow_mut() {
+            if let Some(st) = guard.as_mut() {
+                if st.notch.is_open_or_pending() {
+                    st.notch.snap_collapsed();
+                    st.sync_notch_geometry();
+                    st.render();
+                    collapsed_notch = true;
+                }
+            }
+        }
+    });
+    let _ = collapsed_notch;
     // Right-clicking a System Tray icon dispatches the app's REAL native Windows tray context menu!
     // (Hold Shift + Right-Click to toggle "Hide under Arrow" / "Always Show in TopBar".)
     if let Some((key, ay, lang, theme)) = hit_topbar_tray_icon(x_px) {
@@ -8927,7 +9064,8 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                         if st.config.topbar.glass_island_enabled && !st.edit_mode {
                             let in_notch = st.notch.point_in_notch(x_dip, y_dip, st.height_dip);
                             let in_inline =
-                                st.notch.point_in_inline_indicators(x_dip, y_dip, st.height_dip);
+                                st.notch
+                                    .point_in_inline_indicators(x_dip, y_dip, st.height_dip);
                             let over_weather = st.zones.iter().any(|z| {
                                 x_dip >= z.left
                                     && x_dip <= z.right
@@ -9245,10 +9383,13 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                     if let Some(st) = guard.as_mut() {
                         let had_drag =
                             st.tray_drag.take().is_some() || st.edit_drag.take().is_some();
+                        let had_notch_press =
+                            st.notch_consumed_down || st.notch.pressed_action.take().is_some();
+                        st.notch_consumed_down = false;
                         if had_drag {
                             st.update_edit_neighbor_shifts();
                         }
-                        if st.pressed_zone_bounds.take().is_some() || had_drag {
+                        if st.pressed_zone_bounds.take().is_some() || had_drag || had_notch_press {
                             st.pressed_origin_bounds = None;
                             st.pressed_armed = false;
                             st.render();
@@ -9276,22 +9417,25 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                         if st.config.topbar.glass_island_enabled && !st.edit_mode {
                             let in_notch = st.notch.point_in_notch(x_dip, y_dip, st.height_dip);
                             let in_inline =
-                                st.notch.point_in_inline_indicators(x_dip, y_dip, st.height_dip);
+                                st.notch
+                                    .point_in_inline_indicators(x_dip, y_dip, st.height_dip);
                             let over_weather = st.zones.iter().any(|z| {
                                 x_dip >= z.left
                                     && x_dip <= z.right
                                     && matches!(z.kind, HitZoneKind::Weather)
                             });
-                            let over_clock = st.zones.iter().any(|z| {
-                                x_dip >= z.left
-                                    && x_dip <= z.right
-                                    && matches!(z.kind, HitZoneKind::Clock)
-                            });
+                            let over_clock = st.modules_cfg.is_clock_centered()
+                                && st.zones.iter().any(|z| {
+                                    x_dip >= z.left
+                                        && x_dip <= z.right
+                                        && matches!(z.kind, HitZoneKind::Clock)
+                                });
                             if in_notch {
                                 st.pressed_armed = false;
                                 st.pressed_zone_bounds = None;
                                 st.pressed_origin_bounds = None;
                                 st.notch_consumed_down = true;
+                                need_capture = true;
                                 if let Some(act) = st.notch.hit_test(x_dip, y_dip) {
                                     st.notch.pressed_action = Some(act);
                                     let media_clone = st.telemetry.media.clone();
@@ -9302,15 +9446,12 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                                 + dip_to_px(st.width_dip * 0.5, st.dpi);
                                             let ay = st.monitor_rect.top
                                                 + dip_to_px(st.height_dip + 4.0, st.dpi);
-                                            open_cal_from_notch = Some((
-                                                ax,
-                                                ay,
-                                                st.lang,
-                                                st.config.theme.clone(),
-                                            ));
+                                            open_cal_from_notch =
+                                                Some((ax, ay, st.lang, st.effective_theme()));
                                         }
                                         NotchActionResult::Redraw | NotchActionResult::None => {
                                             st.trigger_notch_artwork_fetch();
+                                            st.sync_notch_deadline_timer();
                                             st.mark_animating();
                                             st.render();
                                         }
@@ -9321,13 +9462,18 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                 st.render();
                                 handled_edit = true;
                                 return;
-                            } else if (in_inline || over_clock) && !over_weather && y_dip <= st.height_dip {
+                            } else if (in_inline || over_clock)
+                                && !over_weather
+                                && y_dip <= st.height_dip
+                            {
                                 st.pressed_armed = false;
                                 st.pressed_zone_bounds = None;
                                 st.pressed_origin_bounds = None;
                                 st.notch_consumed_down = true;
+                                need_capture = true;
                                 st.notch.toggle_expand();
                                 st.trigger_notch_artwork_fetch();
+                                st.sync_notch_deadline_timer();
                                 st.mark_animating();
                                 st.render();
                                 handled_edit = true;
@@ -9571,7 +9717,7 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                     if let Some(st) = guard.as_mut() {
                         let mut pt = POINT::default();
                         let hovered_kind = if unsafe { GetCursorPos(&mut pt).is_ok() } {
-                            let x_dip = pt.x as f32 * 96.0 / st.dpi;
+                            let x_dip = (pt.x - st.monitor_rect.left) as f32 * 96.0 / st.dpi;
                             st.zones
                                 .iter()
                                 .find(|z| x_dip >= z.left && x_dip <= z.right)
@@ -9633,6 +9779,7 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                     if let Some(st) = guard.as_mut() {
                         if st.notch_consumed_down {
                             st.notch_consumed_down = false;
+                            release_cap = true;
                             if st.notch.pressed_action.take().is_some() {
                                 st.render();
                             }
@@ -9937,7 +10084,10 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                             }
                             changed = true;
                         }
-                        if st.config.topbar.glass_island_enabled {
+                        if st.config.topbar.enabled
+                            && st.config.topbar.glass_island_enabled
+                            && !st.is_fullscreen_hidden
+                        {
                             let media_clone = st.telemetry.media.clone();
                             for ev in events {
                                 if st.notch.handle_event(ev, media_clone.as_ref()) {
@@ -9951,6 +10101,7 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                             }
                         }
                         if changed {
+                            st.sync_notch_deadline_timer();
                             st.mark_animating();
                             st.render();
                         }
@@ -9992,7 +10143,9 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         st.refresh_telemetry(false, false);
-                        let island_on = st.config.topbar.glass_island_enabled;
+                        let island_on = st.config.topbar.enabled
+                            && st.config.topbar.glass_island_enabled
+                            && !st.is_fullscreen_hidden;
                         match st.telemetry.media {
                             Some(ref track) if track.has_track() => {
                                 if island_on {
@@ -10015,7 +10168,7 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                         return MediaBannerAction::Show(
                                             track.clone(),
                                             dip_to_px(st.height_dip + 8.0, st.dpi),
-                                            st.config.theme.clone(),
+                                            st.effective_theme(),
                                         );
                                     } else {
                                         return MediaBannerAction::Sync(track.clone());
@@ -10151,6 +10304,19 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                     if let Ok(mut guard) = c.try_borrow_mut() {
                         if let Some(st) = guard.as_mut() {
                             st.refresh_telemetry(false, false);
+                        }
+                    }
+                });
+            } else if wparam.0 == TIMER_NOTCH_REVERT_ID {
+                let _ = KillTimer(hwnd, TIMER_NOTCH_REVERT_ID);
+                TOPBAR.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            if st.notch.check_deadlines() {
+                                st.mark_animating();
+                                st.render();
+                            }
+                            st.sync_notch_deadline_timer();
                         }
                     }
                 });
@@ -10419,15 +10585,19 @@ fn create_secondary_topbar(
             height_px,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
-        let _ = SetWindowPos(
-            backdrop_hwnd,
-            bar_hwnd,
-            mon.rect.left,
-            mon.rect.top,
-            width_px,
-            height_px,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
+        if blur {
+            let _ = SetWindowPos(
+                backdrop_hwnd,
+                bar_hwnd,
+                mon.rect.left,
+                mon.rect.top,
+                width_px,
+                height_px,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        } else {
+            let _ = ShowWindow(backdrop_hwnd, SW_HIDE);
+        }
 
         let appbar_guard = if reserve_work_area {
             Some(TopAppBarGuard::register_on_rect(
@@ -10590,26 +10760,41 @@ impl TopBarController {
                 false,
             );
 
-            defer_window_pos_pair(
-                (
-                    bar_hwnd,
-                    HWND_TOPMOST,
-                    main_mon.rect.left,
-                    main_mon.rect.top,
-                    screen_w_px,
-                    height_px,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                ),
-                (
-                    backdrop_hwnd,
-                    bar_hwnd,
-                    main_mon.rect.left,
-                    main_mon.rect.top,
-                    screen_w_px,
-                    height_px,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                ),
-            );
+            if config.topbar.enabled {
+                if initial_blur {
+                    defer_window_pos_pair(
+                        (
+                            bar_hwnd,
+                            HWND_TOPMOST,
+                            main_mon.rect.left,
+                            main_mon.rect.top,
+                            screen_w_px,
+                            height_px,
+                            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        ),
+                        (
+                            backdrop_hwnd,
+                            bar_hwnd,
+                            main_mon.rect.left,
+                            main_mon.rect.top,
+                            screen_w_px,
+                            height_px,
+                            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        ),
+                    );
+                } else {
+                    let _ = ShowWindow(backdrop_hwnd, SW_HIDE);
+                    let _ = SetWindowPos(
+                        bar_hwnd,
+                        HWND_TOPMOST,
+                        main_mon.rect.left,
+                        main_mon.rect.top,
+                        screen_w_px,
+                        height_px,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                }
+            }
 
             let appbar_guard = if config.topbar.enabled && config.topbar.reserve_work_area {
                 Some(TopAppBarGuard::register_on_rect(
@@ -10838,11 +11023,13 @@ impl TopBarController {
 impl Drop for TopBarController {
     fn drop(&mut self) {
         audio_viz_set_active(false);
+        glass_powertools::register_glass_island_topbar_hwnd(0);
         unsafe {
             let _ = KillTimer(self.hwnd, TIMER_TELEMETRY_ID);
             let _ = KillTimer(self.hwnd, TIMER_ADAPTIVE_SETTLE_ID);
             let _ = KillTimer(self.hwnd, TIMER_ADAPTIVE_SETTLE2_ID);
             let _ = KillTimer(self.hwnd, TIMER_HOVER_SWITCH_ID);
+            let _ = KillTimer(self.hwnd, TIMER_NOTCH_REVERT_ID);
         }
         TOPBAR.with(|c| {
             if let Ok(mut g) = c.try_borrow_mut() {

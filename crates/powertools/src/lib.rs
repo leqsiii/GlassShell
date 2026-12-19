@@ -28,7 +28,9 @@ pub use layout_indicator::{
     set_layout_indicator_fullscreen_hidden, LayoutIndicatorConfig, WM_APP_CHECK_LAYOUT,
 };
 pub use notif_banner::{
-    destroy_notification_banners, set_notification_banner_callbacks, show_notification_banner,
+    destroy_notification_banners, set_notification_banner_callbacks,
+    set_notification_banner_fullscreen_hidden, show_notification_banner,
+    update_notification_banner_style,
 };
 pub use screen_ruler::{show_screen_ruler, show_screen_ruler_themed};
 pub use toast::{

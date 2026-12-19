@@ -2,8 +2,9 @@
 
 use crate::model::{SettingsTab, SliderKind};
 use glass_core::{
-    AppConfig, ConfigChangeSet, LogLevel, PerformanceProfile, ThemeMode, TopBarModulesConfig,
-    UiDensity, UiLang, UpdateChannel,
+    AppConfig, ConfigChangeSet, DockMonitorMode, LogLevel, NotificationBannerPosition,
+    PerformanceProfile, ThemeMode, TopBarModulesConfig, TopBarMonitorMode, UiDensity, UiLang,
+    UpdateChannel,
 };
 use glass_gfx::ApplyBarState;
 use glass_win_shell::{BatteryDetails, PowerMode};
@@ -97,14 +98,37 @@ pub fn validate_draft(snap: &SettingsSnapshot) -> Result<(), String> {
     {
         return Err("dock.max_icon_size must be between icon_size and 144".into());
     }
+    if !cfg.dock.corner_radius.is_finite() || !(0.0..=36.0).contains(&cfg.dock.corner_radius) {
+        return Err("dock.corner_radius out of valid range (0..=36)".into());
+    }
+    if !cfg.dock.icon_spacing.is_finite() || !(1.0..=28.0).contains(&cfg.dock.icon_spacing) {
+        return Err("dock.icon_spacing out of valid range (1..=28)".into());
+    }
+    if !cfg.dock.magnification_range.is_finite()
+        || !(60.0..=320.0).contains(&cfg.dock.magnification_range)
+    {
+        return Err("dock.magnification_range out of valid range (60..=320)".into());
+    }
+    if !cfg.dock.slide_speed.is_finite() || !(0.25..=3.0).contains(&cfg.dock.slide_speed) {
+        return Err("dock.slide_speed out of valid range (0.25..=3.0)".into());
+    }
+    if !cfg.topbar.height.is_finite() || !(20.0..=48.0).contains(&cfg.topbar.height) {
+        return Err("topbar.height out of valid range (20..=48)".into());
+    }
     if !cfg.theme.text_scale.is_finite() || !(0.75..=1.5).contains(&cfg.theme.text_scale) {
         return Err("theme.text_scale out of valid range (0.75..=1.5)".into());
+    }
+    if !cfg.theme.radius_scale.is_finite() || !(0.40..=1.50).contains(&cfg.theme.radius_scale) {
+        return Err("theme.radius_scale out of valid range (0.40..=1.50)".into());
     }
     if !cfg.theme.glass_opacity.is_finite() || !(0.10..=1.0).contains(&cfg.theme.glass_opacity) {
         return Err("theme.glass_opacity out of valid range (0.10..=1.0)".into());
     }
     if !cfg.theme.border_opacity.is_finite() || !(0.0..=1.0).contains(&cfg.theme.border_opacity) {
         return Err("theme.border_opacity out of valid range (0.0..=1.0)".into());
+    }
+    if !cfg.animations.intensity.is_finite() || !(0.25..=2.0).contains(&cfg.animations.intensity) {
+        return Err("animations.intensity out of valid range (0.25..=2.0)".into());
     }
     if !(16..=1024).contains(&cfg.performance.cache_limit_mb) {
         return Err("performance.cache_limit_mb out of valid range (16..=1024)".into());
@@ -367,8 +391,8 @@ impl SettingsDraftManager {
                 tab: SettingsTab::General,
                 setting_id: "general.language",
                 label_key: "common.language",
-                old_value: fmt_lang_name(&old_c.general.language),
-                new_value: fmt_lang_name(&new_c.general.language),
+                old_value: fmt_lang_name(&old_c.general.language, lang),
+                new_value: fmt_lang_name(&new_c.general.language, lang),
                 requires_restart: false,
             });
         }
@@ -406,6 +430,27 @@ impl SettingsDraftManager {
             "set.confirm_destructive",
             old_c.general.confirm_destructive_actions,
             new_c.general.confirm_destructive_actions,
+        );
+        push_bool!(
+            SettingsTab::General,
+            "general.widgets_enabled",
+            "set.widgets_enable",
+            old_c.widgets.enabled,
+            new_c.widgets.enabled,
+        );
+        push_bool!(
+            SettingsTab::General,
+            "general.widgets_locked",
+            "widgets.lock_positions",
+            old_c.widgets.locked,
+            new_c.widgets.locked,
+        );
+        push_bool!(
+            SettingsTab::General,
+            "general.widgets_hide_fs",
+            "widgets.hide_fullscreen",
+            old_c.widgets.hide_in_fullscreen,
+            new_c.widgets.hide_in_fullscreen,
         );
 
         // Dock
@@ -521,6 +566,33 @@ impl SettingsDraftManager {
             old_c.dock.show_launchpad_button,
             new_c.dock.show_launchpad_button,
         );
+        push_bool!(
+            SettingsTab::Dock,
+            "dock.search_btn",
+            "dock_cfg.search_btn",
+            old_c.dock.show_search_button,
+            new_c.dock.show_search_button,
+        );
+        if old_c.dock.monitor_mode != new_c.dock.monitor_mode
+            || old_c.dock.monitor_index != new_c.dock.monitor_index
+        {
+            items.push(DraftChangeItem {
+                tab: SettingsTab::Dock,
+                setting_id: "dock.monitor",
+                label_key: "dock_cfg.monitor",
+                old_value: fmt_dock_monitor(
+                    old_c.dock.monitor_mode,
+                    old_c.dock.monitor_index,
+                    lang,
+                ),
+                new_value: fmt_dock_monitor(
+                    new_c.dock.monitor_mode,
+                    new_c.dock.monitor_index,
+                    lang,
+                ),
+                requires_restart: false,
+            });
+        }
         push_bool!(
             SettingsTab::Dock,
             "dock.cal_minimized",
@@ -670,6 +742,33 @@ impl SettingsDraftManager {
             old_c.topbar.glass_island_enabled,
             new_c.topbar.glass_island_enabled,
         );
+        push_bool!(
+            SettingsTab::TopBar,
+            "topbar.weather_enabled",
+            "tb_cfg.weather_title",
+            old_c.topbar.weather.enabled,
+            new_c.topbar.weather.enabled,
+        );
+        if old_c.topbar.monitor_mode != new_c.topbar.monitor_mode
+            || old_c.topbar.monitor_index != new_c.topbar.monitor_index
+        {
+            items.push(DraftChangeItem {
+                tab: SettingsTab::TopBar,
+                setting_id: "topbar.monitor",
+                label_key: "tb_cfg.monitor",
+                old_value: fmt_topbar_monitor(
+                    old_c.topbar.monitor_mode,
+                    old_c.topbar.monitor_index,
+                    lang,
+                ),
+                new_value: fmt_topbar_monitor(
+                    new_c.topbar.monitor_mode,
+                    new_c.topbar.monitor_index,
+                    lang,
+                ),
+                requires_restart: false,
+            });
+        }
         push_slider!(
             SettingsTab::TopBar,
             "topbar.height",
@@ -681,13 +780,36 @@ impl SettingsDraftManager {
         // Appearance
         let old_tm = old_c.theme.resolved_mode();
         let new_tm = new_c.theme.resolved_mode();
-        if old_tm != new_tm || old_c.theme.dark_mode != new_c.theme.dark_mode {
+        if old_tm != new_tm {
             items.push(DraftChangeItem {
                 tab: SettingsTab::Appearance,
                 setting_id: "app.theme_mode",
                 label_key: "app_cfg.theme_mode",
                 old_value: fmt_theme_mode(old_tm, lang),
                 new_value: fmt_theme_mode(new_tm, lang),
+                requires_restart: false,
+            });
+        } else if old_c.theme.dark_mode != new_c.theme.dark_mode {
+            items.push(DraftChangeItem {
+                tab: SettingsTab::Appearance,
+                setting_id: "app.theme_mode",
+                label_key: "app_cfg.theme_mode",
+                old_value: fmt_theme_mode(
+                    if old_c.theme.dark_mode {
+                        ThemeMode::Dark
+                    } else {
+                        ThemeMode::Light
+                    },
+                    lang,
+                ),
+                new_value: fmt_theme_mode(
+                    if new_c.theme.dark_mode {
+                        ThemeMode::Dark
+                    } else {
+                        ThemeMode::Light
+                    },
+                    lang,
+                ),
                 requires_restart: false,
             });
         }
@@ -859,17 +981,13 @@ impl SettingsDraftManager {
             SliderKind::LowBatteryAlertPct,
             old_c.battery.low_battery_alert_pct != new_c.battery.low_battery_alert_pct,
         );
-        if self.committed.topbar_modules == draft.topbar_modules
-            && old_c.topbar.show_battery != new_c.topbar.show_battery
-        {
-            push_bool!(
-                SettingsTab::Battery,
-                "bat.show_topbar",
-                "bat.show_topbar",
-                old_c.topbar.show_battery,
-                new_c.topbar.show_battery,
-            );
-        }
+        push_bool!(
+            SettingsTab::Battery,
+            "bat.show_topbar",
+            "bat.show_topbar",
+            old_c.topbar.show_battery,
+            new_c.topbar.show_battery,
+        );
         let old_bat_mode = old_c.battery.effective_display_mode();
         let new_bat_mode = new_c.battery.effective_display_mode();
         if old_bat_mode != new_bat_mode {
@@ -1029,8 +1147,8 @@ impl SettingsDraftManager {
                 tab: SettingsTab::NotificationsPrivacy,
                 setting_id: "notif.banner_pos",
                 label_key: "notif.banner_pos",
-                old_value: format!("{:?}", old_c.notifications.banner_position),
-                new_value: format!("{:?}", new_c.notifications.banner_position),
+                old_value: fmt_banner_pos(old_c.notifications.banner_position, lang),
+                new_value: fmt_banner_pos(new_c.notifications.banner_position, lang),
                 requires_restart: false,
             });
         }
@@ -1219,12 +1337,12 @@ fn bat_with_system(sys: &SystemDraft) -> BatteryDetails {
 }
 
 fn count_changed_modules(a: &TopBarModulesConfig, b: &TopBarModulesConfig) -> usize {
-    let mut changed = 0usize;
+    let mut changed = a.modules.len().abs_diff(b.modules.len());
     for (idx, m) in b.modules.iter().enumerate() {
         let same_slot = a
             .modules
             .get(idx)
-            .map(|am| am.id == m.id && am.mode == m.mode)
+            .map(|am| am.id == m.id && am.mode == m.mode && am.zone == m.zone)
             .unwrap_or(false);
         if !same_slot {
             changed += 1;
@@ -1233,13 +1351,37 @@ fn count_changed_modules(a: &TopBarModulesConfig, b: &TopBarModulesConfig) -> us
     changed.max(1)
 }
 
-fn fmt_lang_name(code: &str) -> String {
+fn fmt_lang_name(code: &str, lang: UiLang) -> String {
     if code.eq_ignore_ascii_case("auto") {
-        "Auto".into()
+        lang.t("common.auto").to_string()
     } else {
         UiLang::from_code(code)
             .map(|l| l.native_name().to_string())
             .unwrap_or_else(|| code.to_string())
+    }
+}
+
+fn fmt_banner_pos(pos: NotificationBannerPosition, lang: UiLang) -> String {
+    match pos {
+        NotificationBannerPosition::TopRight => lang.t("notif.pos_top_right"),
+        NotificationBannerPosition::TopCenter => lang.t("notif.pos_top_center"),
+        NotificationBannerPosition::BottomCenter => lang.t("notif.pos_bottom_center"),
+    }
+    .to_string()
+}
+
+fn fmt_dock_monitor(mode: DockMonitorMode, index: usize, lang: UiLang) -> String {
+    match mode {
+        DockMonitorMode::Primary => lang.t("monitor.primary").to_string(),
+        DockMonitorMode::Specific => format!("#{}", index + 1),
+    }
+}
+
+fn fmt_topbar_monitor(mode: TopBarMonitorMode, index: usize, lang: UiLang) -> String {
+    match mode {
+        TopBarMonitorMode::Primary => lang.t("monitor.primary").to_string(),
+        TopBarMonitorMode::Specific => format!("#{}", index + 1),
+        TopBarMonitorMode::All => lang.t("monitor.all").to_string(),
     }
 }
 

@@ -6,42 +6,56 @@
 use crate::model::SettingsTab;
 use glass_core::{meta::APP_VERSION, ThemeConfig, UiLang, CURRENT_HIGHLIGHTS};
 use glass_gfx::{
-    draw_button, draw_glass_surface, draw_inset_group, draw_inset_row_divider, draw_mini_badge,
-    monitor_from_cursor, ActiveModalGuard, ButtonVariant, ControlState, DesignTokens, FontWeight,
-    GlassSurfaceLevel, GfxSurface, StatusTone, TextAlign,
+    clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, draw_button, draw_focus_ring,
+    draw_glass_surface, draw_inset_group, draw_inset_row_divider, draw_mini_badge,
+    is_device_loss_hr, is_windows_11_or_newer, monitor_from_cursor, ActiveModalGuard,
+    ButtonVariant, ControlState, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow,
+    GlassSurfaceLevel, PopupAlignX, PopupAlignY, RoundedBlurBackdrop, StatusTone, TextAlign,
 };
 use std::cell::RefCell;
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
-use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ROUNDED_RECT,
-};
-use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
+use windows::Win32::Graphics::Direct2D::{D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ROUNDED_RECT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_RETURN,
+    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_DOWN,
+    VK_ESCAPE, VK_RETURN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, LoadCursorW,
-    PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetWindowPos, ShowWindow,
-    TranslateMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG, SWP_SHOWWINDOW, SW_SHOW, WM_CLOSE,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_QUIT, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, IsWindow,
+    LoadCursorW, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    TranslateMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG, SWP_NOACTIVATE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_SHOW, WM_CAPTURECHANGED, WM_CLOSE, WM_DPICHANGED, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-const MODAL_W: f32 = 520.0;
-const MODAL_H: f32 = 446.0;
+const MODAL_W: f32 = 532.0;
 const PAD: f32 = 24.0;
-const ROW_H: f32 = 54.0;
+const ROW_H: f32 = 58.0;
+
+fn desired_modal_height() -> f32 {
+    (168.0 + CURRENT_HIGHLIGHTS.len() as f32 * ROW_H).clamp(260.0, 640.0)
+}
 
 pub fn tab_from_id(id: &str) -> SettingsTab {
     match id {
+        "general" => SettingsTab::General,
+        "dock" => SettingsTab::Dock,
+        "previews" => SettingsTab::Previews,
         "topbar" => SettingsTab::TopBar,
         "spaces" => SettingsTab::Spaces,
-        "notifications" => SettingsTab::NotificationsPrivacy,
+        "appearance" => SettingsTab::Appearance,
         "animations" => SettingsTab::Animations,
+        "performance" => SettingsTab::Performance,
+        "battery" => SettingsTab::Battery,
+        "powertools" => SettingsTab::PowerTools,
+        "notifications" => SettingsTab::NotificationsPrivacy,
+        "backup" => SettingsTab::BackupRestore,
+        "footprint" => SettingsTab::FootprintCleanup,
+        "updates" => SettingsTab::UpdatesAbout,
         _ => SettingsTab::General,
     }
 }
@@ -53,11 +67,19 @@ enum WnHit {
 }
 
 struct WnState {
+    hwnd: HWND,
     surface: Option<GfxSurface>,
+    win11_blur: Option<RoundedBlurBackdrop>,
+    win10_backdrop: Option<GlassBackdropWindow>,
+    blur_enabled: bool,
     dpi: f32,
+    width_dip: f32,
+    height_dip: f32,
     tokens: DesignTokens,
     lang: UiLang,
     hovered: Option<WnHit>,
+    pressed: Option<WnHit>,
+    focused: Option<WnHit>,
     hits: Vec<(D2D_RECT_F, WnHit)>,
     tracking: bool,
     closed: bool,
@@ -73,15 +95,56 @@ fn pt_in(r: D2D_RECT_F, x: f32, y: f32) -> bool {
     x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
 }
 
-fn render_wn(st: &mut WnState) {
+fn apply_wn_hit(st: &mut WnState, hit: WnHit) {
+    match hit {
+        WnHit::Feature(i) => {
+            if let Some(it) = CURRENT_HIGHLIGHTS.get(i) {
+                st.jump_tab = Some(tab_from_id(it.target_tab_id));
+            }
+            st.closed = true;
+        }
+        WnHit::Close => {
+            st.closed = true;
+        }
+    }
+}
+
+fn move_wn_focus(st: &mut WnState, delta: isize) {
+    let total = CURRENT_HIGHLIGHTS.len() + 1;
+    let cur = match st.focused {
+        Some(WnHit::Feature(i)) if i < CURRENT_HIGHLIGHTS.len() => Some(i as isize),
+        Some(WnHit::Close) => Some(CURRENT_HIGHLIGHTS.len() as isize),
+        _ => None,
+    };
+    let next = match cur {
+        Some(i) => (i + delta).rem_euclid(total as isize) as usize,
+        None => {
+            if delta >= 0 {
+                0
+            } else {
+                total - 1
+            }
+        }
+    };
+    st.focused = if next < CURRENT_HIGHLIGHTS.len() {
+        Some(WnHit::Feature(next))
+    } else {
+        Some(WnHit::Close)
+    };
+}
+
+fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
     let Some(ref surface) = st.surface else {
-        return;
+        return Ok(());
     };
     st.hits.clear();
     let t = &st.tokens;
     let rtl = st.lang.is_rtl();
+    let w = st.width_dip;
+    let h = st.height_dip;
     let frame = surface.begin_frame_guard();
 
+    // SAFETY: Direct2D draw calls strictly scoped within `frame`.
     unsafe {
         let ctx = &surface.d2d_ctx;
         ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -89,65 +152,83 @@ fn render_wn(st: &mut WnState) {
         let full = D2D_RECT_F {
             left: 0.5,
             top: 0.5,
-            right: MODAL_W - 0.5,
-            bottom: MODAL_H - 0.5,
+            right: w - 0.5,
+            bottom: h - 0.5,
         };
-        draw_glass_surface(surface, full, t.radii.window, GlassSurfaceLevel::Floating, t, 1.0);
-
-        // Header + version pill
-        let title_r = if rtl {
-            D2D_RECT_F {
-                left: PAD + 86.0,
-                top: 22.0,
-                right: MODAL_W - PAD,
-                bottom: 50.0,
-            }
-        } else {
-            D2D_RECT_F {
-                left: PAD,
-                top: 22.0,
-                right: MODAL_W - PAD - 86.0,
-                bottom: 50.0,
-            }
-        };
-        if let (Ok(tf), Ok(tb)) = (
-            surface.create_font_ex(20.0, FontWeight::Bold, TextAlign::Leading, rtl),
-            surface.get_or_create_brush(t.text),
-        ) {
-            let tw: Vec<u16> = st.lang.t("wn.title").encode_utf16().collect();
-            ctx.DrawText(
-                &tw,
-                &tf,
-                &title_r,
-                &tb,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
-        }
-        let ver_r = if rtl {
-            D2D_RECT_F {
-                left: PAD,
-                top: 24.0,
-                right: PAD + 70.0,
-                bottom: 44.0,
-            }
-        } else {
-            D2D_RECT_F {
-                left: MODAL_W - PAD - 70.0,
-                top: 24.0,
-                right: MODAL_W - PAD,
-                bottom: 44.0,
-            }
-        };
-        draw_mini_badge(
+        draw_glass_surface(
             surface,
-            ver_r,
-            &format!("v{APP_VERSION}"),
-            StatusTone::Accent,
+            full,
+            t.radii.window,
+            GlassSurfaceLevel::Floating,
             t,
             1.0,
-            rtl,
         );
+
+        // Dynamically measure version pill and "NEW" badge widths for all 25 languages.
+        let ver_text = format!("v{APP_VERSION}");
+        let new_text = st.lang.t("common.new");
+        let badge_font = surface
+            .create_font_ex(
+                t.typography.badge.max(9.0),
+                FontWeight::SemiBold,
+                TextAlign::Center,
+                rtl,
+            )
+            .ok();
+        let ver_w = badge_font
+            .as_ref()
+            .map(|bf| (surface.measure_text_width(&ver_text, bf) + 20.0).clamp(58.0, 112.0))
+            .unwrap_or(72.0);
+        let new_w = badge_font
+            .as_ref()
+            .map(|bf| (surface.measure_text_width(new_text, bf) + 18.0).clamp(44.0, 96.0))
+            .unwrap_or(52.0);
+
+        // Header + version pill
+        let (title_r, ver_r) = if rtl {
+            (
+                D2D_RECT_F {
+                    left: PAD + ver_w + 12.0,
+                    top: 20.0,
+                    right: w - PAD,
+                    bottom: 50.0,
+                },
+                D2D_RECT_F {
+                    left: PAD,
+                    top: 24.0,
+                    right: PAD + ver_w,
+                    bottom: 44.0,
+                },
+            )
+        } else {
+            (
+                D2D_RECT_F {
+                    left: PAD,
+                    top: 20.0,
+                    right: w - PAD - ver_w - 12.0,
+                    bottom: 50.0,
+                },
+                D2D_RECT_F {
+                    left: w - PAD - ver_w,
+                    top: 24.0,
+                    right: w - PAD,
+                    bottom: 44.0,
+                },
+            )
+        };
+
+        if let (Ok(tf), Ok(tb)) = (
+            surface.create_font_ex(
+                t.typography.page_title,
+                FontWeight::Bold,
+                TextAlign::Leading,
+                rtl,
+            ),
+            surface.get_or_create_brush(t.text),
+        ) {
+            surface.draw_text_wrapped_ellipsis(st.lang.t("wn.title"), &tf, title_r, &tb);
+        }
+        draw_mini_badge(surface, ver_r, &ver_text, StatusTone::Accent, t, 1.0, rtl);
 
         if let (Ok(sf), Ok(sb)) = (
             surface.create_font_ex(
@@ -158,45 +239,63 @@ fn render_wn(st: &mut WnState) {
             ),
             surface.get_or_create_brush(t.text_secondary),
         ) {
-            let sw: Vec<u16> = st.lang.t("wn.subtitle").encode_utf16().collect();
-            ctx.DrawText(
-                &sw,
+            surface.draw_text_wrapped_ellipsis(
+                st.lang.t("wn.subtitle"),
                 &sf,
-                &D2D_RECT_F {
+                D2D_RECT_F {
                     left: PAD,
                     top: 50.0,
-                    right: MODAL_W - PAD,
-                    bottom: 72.0,
+                    right: w - PAD,
+                    bottom: 76.0,
                 },
                 &sb,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
             );
         }
 
         // Grouped highlights list
-        let g_top = 82.0;
+        let g_top = 84.0;
+        let max_g_bottom = (h - PAD - 52.0).max(g_top + ROW_H);
+        let row_h = if !CURRENT_HIGHLIGHTS.is_empty() {
+            ((max_g_bottom - g_top) / CURRENT_HIGHLIGHTS.len() as f32).min(ROW_H)
+        } else {
+            ROW_H
+        };
         let g_rect = D2D_RECT_F {
             left: PAD,
             top: g_top,
-            right: MODAL_W - PAD,
-            bottom: g_top + CURRENT_HIGHLIGHTS.len() as f32 * ROW_H,
+            right: w - PAD,
+            bottom: g_top + CURRENT_HIGHLIGHTS.len() as f32 * row_h,
         };
         draw_inset_group(surface, g_rect, t, 1.0);
 
         for (i, item) in CURRENT_HIGHLIGHTS.iter().enumerate() {
-            let ry = g_top + i as f32 * ROW_H;
+            let ry = g_top + i as f32 * row_h;
             let row_r = D2D_RECT_F {
                 left: g_rect.left,
                 top: ry,
                 right: g_rect.right,
-                bottom: ry + ROW_H,
+                bottom: ry + row_h,
             };
             if i > 0 {
-                draw_inset_row_divider(surface, g_rect.left + 14.0, g_rect.right - 14.0, ry, t, 1.0);
+                draw_inset_row_divider(
+                    surface,
+                    g_rect.left + 14.0,
+                    g_rect.right - 14.0,
+                    ry,
+                    t,
+                    1.0,
+                );
             }
-            if st.hovered == Some(WnHit::Feature(i)) {
-                if let Ok(hb) = surface.get_or_create_brush(t.surface_hover) {
+            let is_hov = st.hovered == Some(WnHit::Feature(i));
+            let is_press = st.pressed == Some(WnHit::Feature(i));
+            let is_foc = st.focused == Some(WnHit::Feature(i));
+            if is_hov || is_press {
+                let col = if is_press {
+                    t.control_pressed
+                } else {
+                    t.surface_hover
+                };
+                if let Ok(hb) = surface.get_or_create_brush(col) {
                     ctx.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
                             rect: D2D_RECT_F {
@@ -212,34 +311,49 @@ fn render_wn(st: &mut WnState) {
                     );
                 }
             }
+            if is_foc {
+                draw_focus_ring(
+                    surface,
+                    D2D_RECT_F {
+                        left: row_r.left + 4.0,
+                        top: row_r.top + 3.0,
+                        right: row_r.right - 4.0,
+                        bottom: row_r.bottom - 3.0,
+                    },
+                    t.radii.sm,
+                    t,
+                    1.0,
+                );
+            }
             let new_r = if rtl {
                 D2D_RECT_F {
                     left: g_rect.left + 14.0,
-                    top: ry + 11.0,
-                    right: g_rect.left + 58.0,
-                    bottom: ry + 27.0,
+                    top: ry + 10.0,
+                    right: g_rect.left + 14.0 + new_w,
+                    bottom: ry + 26.0,
                 }
             } else {
                 D2D_RECT_F {
-                    left: g_rect.right - 58.0,
-                    top: ry + 11.0,
+                    left: g_rect.right - 14.0 - new_w,
+                    top: ry + 10.0,
                     right: g_rect.right - 14.0,
-                    bottom: ry + 27.0,
+                    bottom: ry + 26.0,
                 }
             };
             if item.is_new {
-                draw_mini_badge(
-                    surface,
-                    new_r,
-                    st.lang.t("common.new"),
-                    StatusTone::Accent,
-                    t,
-                    1.0,
-                    rtl,
-                );
+                draw_mini_badge(surface, new_r, new_text, StatusTone::Accent, t, 1.0, rtl);
             }
-            let tl = if rtl { g_rect.left + 66.0 } else { g_rect.left + 14.0 };
-            let tr = if rtl { g_rect.right - 14.0 } else { g_rect.right - 66.0 };
+            let pad_badge = if item.is_new { new_w + 10.0 } else { 0.0 };
+            let tl = if rtl {
+                g_rect.left + 14.0 + pad_badge
+            } else {
+                g_rect.left + 14.0
+            };
+            let tr = if rtl {
+                g_rect.right - 14.0
+            } else {
+                g_rect.right - 14.0 - pad_badge
+            };
             if let (Ok(tf), Ok(tb)) = (
                 surface.create_font_ex(
                     t.typography.body,
@@ -249,19 +363,16 @@ fn render_wn(st: &mut WnState) {
                 ),
                 surface.get_or_create_brush(t.text),
             ) {
-                let lw: Vec<u16> = st.lang.t(item.title_key).encode_utf16().collect();
-                ctx.DrawText(
-                    &lw,
+                surface.draw_text_wrapped_ellipsis(
+                    st.lang.t(item.title_key),
                     &tf,
-                    &D2D_RECT_F {
+                    D2D_RECT_F {
                         left: tl,
-                        top: ry + 8.0,
+                        top: ry + 7.0,
                         right: tr,
-                        bottom: ry + 28.0,
+                        bottom: ry + 27.0,
                     },
                     &tb,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
                 );
             }
             if let (Ok(df), Ok(sb)) = (
@@ -273,19 +384,16 @@ fn render_wn(st: &mut WnState) {
                 ),
                 surface.get_or_create_brush(t.text_secondary),
             ) {
-                let dw: Vec<u16> = st.lang.t(item.desc_key).encode_utf16().collect();
-                ctx.DrawText(
-                    &dw,
+                surface.draw_text_wrapped_ellipsis(
+                    st.lang.t(item.desc_key),
                     &df,
-                    &D2D_RECT_F {
+                    D2D_RECT_F {
                         left: g_rect.left + 14.0,
-                        top: ry + 28.0,
+                        top: ry + 27.0,
                         right: g_rect.right - 14.0,
-                        bottom: ry + ROW_H - 6.0,
+                        bottom: ry + row_h - 5.0,
                     },
                     &sb,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
                 );
             }
             st.hits.push((row_r, WnHit::Feature(i)));
@@ -293,9 +401,9 @@ fn render_wn(st: &mut WnState) {
 
         let btn_r = D2D_RECT_F {
             left: PAD,
-            top: MODAL_H - PAD - 36.0,
-            right: MODAL_W - PAD,
-            bottom: MODAL_H - PAD,
+            top: h - PAD - 36.0,
+            right: w - PAD,
+            bottom: h - PAD,
         };
         draw_button(
             surface,
@@ -304,6 +412,8 @@ fn render_wn(st: &mut WnState) {
             ButtonVariant::Primary,
             ControlState {
                 hovered: st.hovered == Some(WnHit::Close),
+                pressed: st.pressed == Some(WnHit::Close),
+                focused: st.focused == Some(WnHit::Close),
                 ..ControlState::normal()
             },
             t,
@@ -312,7 +422,29 @@ fn render_wn(st: &mut WnState) {
         );
         st.hits.push((btn_r, WnHit::Close));
     }
-    let _ = frame.finish_immediate(surface);
+    frame.finish_immediate(surface)
+}
+
+fn render_wn(st: &mut WnState) {
+    let res = draw_wn_frame(st);
+    let lost = res
+        .as_ref()
+        .err()
+        .map(|e| is_device_loss_hr(e.code().0))
+        .unwrap_or(false)
+        || st
+            .surface
+            .as_ref()
+            .map(|s| s.is_device_lost())
+            .unwrap_or(false);
+    if lost {
+        let hwnd = st.hwnd;
+        if let Some(ref mut surface) = st.surface {
+            if surface.recover_if_device_lost(hwnd).unwrap_or(false) {
+                let _ = draw_wn_frame(st);
+            }
+        }
+    }
 }
 
 unsafe extern "system" fn wn_wnd_proc(
@@ -333,17 +465,83 @@ unsafe extern "system" fn wn_wnd_proc(
                 });
                 LRESULT(0)
             }
-            WM_KEYDOWN => {
-                let vk = wparam.0 as u16;
-                if vk == VK_ESCAPE.0 || vk == VK_RETURN.0 {
+            WM_DPICHANGED => {
+                if let Some((new_dpi, r)) = dpi_from_wm_dpichanged(wparam, lparam) {
                     WN_STATE.with(|c| {
                         if let Ok(mut g) = c.try_borrow_mut() {
                             if let Some(st) = g.as_mut() {
-                                st.closed = true;
+                                st.dpi = new_dpi;
+                                let scale = new_dpi / 96.0;
+                                let x = r.left;
+                                let y = r.top;
+                                let w_px = (r.right - r.left).max(1);
+                                let h_px = (r.bottom - r.top).max(1);
+                                st.width_dip = (w_px as f32 / scale).max(320.0);
+                                st.height_dip = (h_px as f32 / scale).max(240.0);
+                                let rad_px = st.tokens.radii.window * scale;
+                                if let Some(ref bd) = st.win10_backdrop {
+                                    bd.sync_pair_rounded(
+                                        hwnd,
+                                        HWND_TOPMOST,
+                                        x,
+                                        y,
+                                        w_px,
+                                        h_px,
+                                        rad_px.round() as i32,
+                                        SWP_NOACTIVATE | SWP_NOZORDER,
+                                        st.blur_enabled,
+                                    );
+                                } else {
+                                    let _ = SetWindowPos(
+                                        hwnd,
+                                        None,
+                                        x,
+                                        y,
+                                        w_px,
+                                        h_px,
+                                        SWP_NOACTIVATE | SWP_NOZORDER,
+                                    );
+                                }
+                                if let Some(ref mut surf) = st.surface {
+                                    let _ = surf.resize(w_px as u32, h_px as u32, new_dpi);
+                                }
+                                if let Some(ref mut blur) = st.win11_blur {
+                                    blur.update_pill(0.0, 0.0, w_px as f32, h_px as f32, rad_px);
+                                }
+                                render_wn(st);
                             }
                         }
                     });
                 }
+                LRESULT(0)
+            }
+            WM_KEYDOWN => {
+                let vk = wparam.0 as u16;
+                WN_STATE.with(|c| {
+                    if let Ok(mut g) = c.try_borrow_mut() {
+                        if let Some(st) = g.as_mut() {
+                            if vk == VK_ESCAPE.0 {
+                                st.closed = true;
+                            } else if vk == VK_TAB.0 {
+                                let shift = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
+                                move_wn_focus(st, if shift { -1 } else { 1 });
+                                render_wn(st);
+                            } else if vk == VK_DOWN.0 {
+                                move_wn_focus(st, 1);
+                                render_wn(st);
+                            } else if vk == VK_UP.0 {
+                                move_wn_focus(st, -1);
+                                render_wn(st);
+                            } else if vk == VK_RETURN.0 || vk == VK_SPACE.0 {
+                                if let Some(f) = st.focused {
+                                    apply_wn_hit(st, f);
+                                } else {
+                                    st.closed = true;
+                                }
+                            }
+                        }
+                    }
+                });
                 LRESULT(0)
             }
             WM_MOUSEMOVE => {
@@ -384,7 +582,21 @@ unsafe extern "system" fn wn_wnd_proc(
                     if let Ok(mut g) = c.try_borrow_mut() {
                         if let Some(st) = g.as_mut() {
                             st.tracking = false;
-                            if st.hovered.take().is_some() {
+                            let changed =
+                                st.hovered.take().is_some() || st.pressed.take().is_some();
+                            if changed {
+                                render_wn(st);
+                            }
+                        }
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_CAPTURECHANGED => {
+                WN_STATE.with(|c| {
+                    if let Ok(mut g) = c.try_borrow_mut() {
+                        if let Some(st) = g.as_mut() {
+                            if st.pressed.take().is_some() {
                                 render_wn(st);
                             }
                         }
@@ -395,25 +607,55 @@ unsafe extern "system" fn wn_wnd_proc(
             WM_LBUTTONDOWN => {
                 let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
                 let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                let mut capture = false;
                 WN_STATE.with(|c| {
                     if let Ok(mut g) = c.try_borrow_mut() {
                         if let Some(st) = g.as_mut() {
                             let x = x_px as f32 * 96.0 / st.dpi;
                             let y = y_px as f32 * 96.0 / st.dpi;
-                            if let Some((_, hit)) =
-                                st.hits.iter().rev().find(|(r, _)| pt_in(*r, x, y)).copied()
-                            {
-                                match hit {
-                                    WnHit::Feature(i) => {
-                                        if let Some(it) = CURRENT_HIGHLIGHTS.get(i) {
-                                            st.jump_tab = Some(tab_from_id(it.target_tab_id));
-                                        }
-                                        st.closed = true;
-                                    }
-                                    WnHit::Close => {
-                                        st.closed = true;
-                                    }
+                            let hit = st
+                                .hits
+                                .iter()
+                                .rev()
+                                .find(|(r, _)| pt_in(*r, x, y))
+                                .map(|(_, id)| *id);
+                            st.pressed = hit;
+                            if hit.is_some() {
+                                st.focused = hit;
+                                capture = true;
+                            }
+                            render_wn(st);
+                        }
+                    }
+                });
+                if capture {
+                    let _ = SetCapture(hwnd);
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
+                let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                let _ = ReleaseCapture();
+                WN_STATE.with(|c| {
+                    if let Ok(mut g) = c.try_borrow_mut() {
+                        if let Some(st) = g.as_mut() {
+                            let pressed = st.pressed.take();
+                            let x = x_px as f32 * 96.0 / st.dpi;
+                            let y = y_px as f32 * 96.0 / st.dpi;
+                            let hit = st
+                                .hits
+                                .iter()
+                                .rev()
+                                .find(|(r, _)| pt_in(*r, x, y))
+                                .map(|(_, id)| *id);
+                            if let (Some(p), Some(h)) = (pressed, hit) {
+                                if p == h {
+                                    apply_wn_hit(st, h);
                                 }
+                            }
+                            if !st.closed {
+                                render_wn(st);
                             }
                         }
                     }
@@ -428,33 +670,52 @@ unsafe extern "system" fn wn_wnd_proc(
 
 /// Shows the reusable **What's New** popup. Returns `Some(tab)` if the user clicked a feature row.
 pub fn show_whats_new_modal(theme: &ThemeConfig, lang: UiLang) -> Option<SettingsTab> {
+    let already_open = WN_STATE.with(|c| c.try_borrow().map(|g| g.is_some()).unwrap_or(true));
+    if already_open {
+        return None;
+    }
+
+    // SAFETY: Win32 window registration/creation, backdrop attachment, and modal loop on UI thread.
     unsafe {
         let Ok(hinst) = GetModuleHandleW(None) else {
             return None;
         };
         WN_REG.with(|r| {
-            if !*r.borrow() {
-                let wc = WNDCLASSEXW {
-                    cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                    lpfnWndProc: Some(wn_wnd_proc),
-                    hInstance: hinst.into(),
-                    hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-                    lpszClassName: w!("GlassShellWhatsNew"),
-                    ..Default::default()
-                };
-                if RegisterClassExW(&wc) != 0 {
-                    *r.borrow_mut() = true;
+            if let Ok(mut reg) = r.try_borrow_mut() {
+                if !*reg {
+                    let wc = WNDCLASSEXW {
+                        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                        lpfnWndProc: Some(wn_wnd_proc),
+                        hInstance: hinst.into(),
+                        hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                        lpszClassName: w!("GlassShellWhatsNew"),
+                        ..Default::default()
+                    };
+                    if RegisterClassExW(&wc) != 0 {
+                        *reg = true;
+                    }
                 }
             }
         });
 
         let mon = monitor_from_cursor();
-        let dpi = mon.dpi;
+        let dpi = mon.dpi.max(96.0);
         let scale = dpi / 96.0;
-        let w_px = (MODAL_W * scale).round() as i32;
-        let h_px = (MODAL_H * scale).round() as i32;
-        let x_px = mon.work_rect.left + ((mon.work_rect.right - mon.work_rect.left) - w_px) / 2;
-        let y_px = mon.work_rect.top + ((mon.work_rect.bottom - mon.work_rect.top) - h_px) / 2;
+        let want_w = (MODAL_W * scale).round() as i32;
+        let want_h = (desired_modal_height() * scale).round() as i32;
+        let margin_px = (12.0 * scale).round() as i32;
+        let (x_px, y_px, w_px, h_px) = clamp_popup_rect_in_work_area(
+            0,
+            0,
+            want_w,
+            want_h,
+            mon.work_rect,
+            margin_px,
+            PopupAlignX::CenterInWorkArea,
+            PopupAlignY::CenterInWorkArea,
+        );
+        let width_dip = (w_px as f32 / scale).max(320.0);
+        let height_dip = (h_px as f32 / scale).max(240.0);
 
         let Ok(hwnd) = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
@@ -473,22 +734,80 @@ pub fn show_whats_new_modal(theme: &ThemeConfig, lang: UiLang) -> Option<Setting
             return None;
         };
 
-        let surface = GfxSurface::new(hwnd, w_px as u32, h_px as u32, dpi).ok();
+        let Ok(surface) = GfxSurface::new(hwnd, w_px as u32, h_px as u32, dpi) else {
+            let _ = DestroyWindow(hwnd);
+            return None;
+        };
+
+        let tokens = DesignTokens::from_theme(theme);
+        let rad_px = tokens.radii.window * scale;
+        let mut win11_blur = None;
+        let mut win10_backdrop = None;
+        if theme.blur_enabled {
+            if is_windows_11_or_newer() {
+                if let Ok(mut b) = RoundedBlurBackdrop::new(hwnd, tokens.effects.blur_sigma) {
+                    b.update_pill(0.0, 0.0, w_px as f32, h_px as f32, rad_px);
+                    win11_blur = Some(b);
+                }
+            }
+            if win11_blur.is_none() {
+                win10_backdrop = GlassBackdropWindow::new(theme.dark_mode);
+            }
+        }
+
         let mut st = WnState {
-            surface,
+            hwnd,
+            surface: Some(surface),
+            win11_blur,
+            win10_backdrop,
+            blur_enabled: theme.blur_enabled,
             dpi,
-            tokens: DesignTokens::from_theme(theme),
+            width_dip,
+            height_dip,
+            tokens,
             lang,
             hovered: None,
+            pressed: None,
+            focused: None,
             hits: Vec::new(),
             tracking: false,
             closed: false,
             jump_tab: None,
         };
         render_wn(&mut st);
-        WN_STATE.with(|c| *c.borrow_mut() = Some(st));
+
+        let has_win10_bd = st.win10_backdrop.is_some();
+        if let Some(ref bd) = st.win10_backdrop {
+            bd.sync_pair_rounded(
+                hwnd,
+                HWND_TOPMOST,
+                x_px,
+                y_px,
+                w_px,
+                h_px,
+                rad_px.round() as i32,
+                SWP_SHOWWINDOW,
+                theme.blur_enabled,
+            );
+        }
+
+        let stored = WN_STATE.with(|c| {
+            if let Ok(mut g) = c.try_borrow_mut() {
+                *g = Some(st);
+                true
+            } else {
+                false
+            }
+        });
+        if !stored {
+            let _ = DestroyWindow(hwnd);
+            return None;
+        }
+
         let _modal = ActiveModalGuard::register(hwnd);
-        let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
+        if !has_win10_bd {
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
+        }
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
 
@@ -519,11 +838,15 @@ pub fn show_whats_new_modal(theme: &ThemeConfig, lang: UiLang) -> Option<Setting
                 .ok()
                 .and_then(|mut g| g.take())
                 .and_then(|mut s| {
+                    s.win11_blur = None;
+                    s.win10_backdrop = None;
                     s.surface = None;
                     s.jump_tab
                 })
         });
-        let _ = DestroyWindow(hwnd);
+        if IsWindow(hwnd).as_bool() {
+            let _ = DestroyWindow(hwnd);
+        }
         glass_gfx::trim_gpu_memory();
         jump
     }

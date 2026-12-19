@@ -6,8 +6,8 @@ use crate::com_guard::ComApartmentGuard;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
-use std::time::Duration;
-use windows::core::GUID;
+use std::time::{Duration, Instant};
+use windows::core::{GUID, PWSTR};
 use windows::Win32::Media::Audio::{
     eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator,
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
@@ -15,12 +15,13 @@ use windows::Win32::Media::Audio::{
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 
-const SAMPLE_BUF_LEN: usize = 512;
+const SAMPLE_BUF_LEN: usize = 1024;
 const BAND_FREQS_HZ: [f32; 4] = [68.0, 175.0, 850.0, 3400.0];
 const WAVE_FORMAT_PCM_TAG: u16 = 1;
 const WAVE_FORMAT_IEEE_FLOAT_TAG: u16 = 3;
 const WAVE_FORMAT_EXTENSIBLE_TAG: u16 = 0xFFFE;
-const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
+const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: GUID =
+    GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
 const KSDATAFORMAT_SUBTYPE_PCM: GUID = GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
 
 static LEVELS: [AtomicU32; 4] = [
@@ -40,6 +41,7 @@ struct VizControl {
 
 static CTRL: OnceLock<(Mutex<VizControl>, Condvar)> = OnceLock::new();
 static WORKER: OnceLock<Mutex<Option<JoinHandle<()>>>> = OnceLock::new();
+static HANN_WINDOW: OnceLock<[f32; SAMPLE_BUF_LEN]> = OnceLock::new();
 
 fn ctrl() -> &'static (Mutex<VizControl>, Condvar) {
     CTRL.get_or_init(|| {
@@ -57,6 +59,17 @@ fn worker_slot() -> &'static Mutex<Option<JoinHandle<()>>> {
     WORKER.get_or_init(|| Mutex::new(None))
 }
 
+fn hann_window() -> &'static [f32; SAMPLE_BUF_LEN] {
+    HANN_WINDOW.get_or_init(|| {
+        let mut table = [0.0_f32; SAMPLE_BUF_LEN];
+        let denom = (SAMPLE_BUF_LEN - 1) as f32;
+        for (i, w) in table.iter_mut().enumerate() {
+            *w = 0.5 * (1.0 - (std::f32::consts::TAU * i as f32 / denom).cos());
+        }
+        table
+    })
+}
+
 fn store_f32(slot: &AtomicU32, v: f32) {
     slot.store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
 }
@@ -70,9 +83,20 @@ fn load_f32(slot: &AtomicU32) -> f32 {
     }
 }
 
+fn reset_levels_zero() {
+    RUNNING_REAL_CAPTURE.store(false, Ordering::Release);
+    for s in &LEVELS {
+        store_f32(s, 0.0);
+    }
+    store_f32(&BEAT_PULSE, 0.0);
+}
+
 /// Returns latest smoothed 4-band energy `[sub_bass, bass, mid, treble]` in `0.0..=1.0`,
 /// plus a flag indicating whether live WASAPI loopback capture is delivering real audio.
 pub fn audio_viz_levels() -> ([f32; 4], bool) {
+    if !ACTIVE_SIGNAL.load(Ordering::Acquire) {
+        return ([0.0; 4], false);
+    }
     (
         [
             load_f32(&LEVELS[0]),
@@ -80,50 +104,61 @@ pub fn audio_viz_levels() -> ([f32; 4], bool) {
             load_f32(&LEVELS[2]),
             load_f32(&LEVELS[3]),
         ],
-        RUNNING_REAL_CAPTURE.load(Ordering::Relaxed),
+        RUNNING_REAL_CAPTURE.load(Ordering::Acquire),
     )
 }
 
 /// Returns instantaneous low-frequency kick/beat energy (`0.0..=1.0`).
 pub fn audio_viz_beat_pulse() -> f32 {
+    if !ACTIVE_SIGNAL.load(Ordering::Acquire) {
+        return 0.0;
+    }
     load_f32(&BEAT_PULSE)
 }
 
-/// Turns on-demand WASAPI loopback capture on or off. Lazily spawns the background thread
-/// only the first time it is actually requested.
+/// Turns on-demand WASAPI loopback capture on or off. Lazily spawns (or respawns if exited)
+/// the background thread only when actually requested.
 pub fn audio_viz_set_active(active: bool) {
-    let prev = ACTIVE_SIGNAL.swap(active, Ordering::Relaxed);
-    if prev == active {
+    let prev = ACTIVE_SIGNAL.swap(active, Ordering::AcqRel);
+    if prev == active && !active {
         return;
     }
     if active {
+        let (lock, cv) = ctrl();
+        if let Ok(mut st) = lock.lock() {
+            st.stop = false;
+            st.active = true;
+            cv.notify_all();
+        }
         if let Ok(mut slot) = worker_slot().lock() {
-            if slot.is_none() {
-                let spawned = std::thread::Builder::new()
+            let need_spawn = match slot.as_ref() {
+                None => true,
+                Some(jh) => jh.is_finished(),
+            };
+            if need_spawn {
+                if let Some(old) = slot.take() {
+                    let _ = old.join();
+                }
+                *slot = std::thread::Builder::new()
                     .name("glass-audio-viz".into())
                     .spawn(viz_worker_main)
                     .ok();
-                *slot = spawned;
             }
         }
     } else {
-        RUNNING_REAL_CAPTURE.store(false, Ordering::Relaxed);
-        for s in &LEVELS {
-            store_f32(s, 0.0);
+        reset_levels_zero();
+        let (lock, cv) = ctrl();
+        if let Ok(mut st) = lock.lock() {
+            st.active = false;
+            cv.notify_all();
         }
-        store_f32(&BEAT_PULSE, 0.0);
-    }
-    let (lock, cv) = ctrl();
-    if let Ok(mut st) = lock.lock() {
-        st.active = active;
-        cv.notify_all();
     }
 }
 
 /// Cleanly stops and joins the loopback worker before COM teardown.
 pub fn audio_viz_shutdown() {
-    ACTIVE_SIGNAL.store(false, Ordering::Relaxed);
-    RUNNING_REAL_CAPTURE.store(false, Ordering::Relaxed);
+    ACTIVE_SIGNAL.store(false, Ordering::Release);
+    reset_levels_zero();
     if let Some((lock, cv)) = CTRL.get() {
         if let Ok(mut st) = lock.lock() {
             st.active = false;
@@ -144,11 +179,20 @@ struct CoTaskMemGuard(*mut core::ffi::c_void);
 impl Drop for CoTaskMemGuard {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            // SAFETY: pointer was returned by WASAPI `GetMixFormat` and owned exclusively by us.
+            // SAFETY: pointer was allocated by COM (`GetMixFormat` / `GetId`) and owned by us.
             unsafe {
                 CoTaskMemFree(Some(self.0));
             }
         }
+    }
+}
+
+fn read_device_id(enumerator: &IMMDeviceEnumerator) -> Option<String> {
+    unsafe {
+        let dev = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+        let pwstr: PWSTR = dev.GetId().ok()?;
+        let _guard = CoTaskMemGuard(pwstr.0 as *mut _);
+        pwstr.to_string().ok()
     }
 }
 
@@ -220,15 +264,10 @@ fn read_mono_sample(frame: &[u8], ch: usize, kind: SampleKind) -> f32 {
             break;
         }
         let s = match kind {
-            SampleKind::F32 => f32::from_le_bytes([
-                frame[off],
-                frame[off + 1],
-                frame[off + 2],
-                frame[off + 3],
-            ]),
-            SampleKind::I16 => {
-                i16::from_le_bytes([frame[off], frame[off + 1]]) as f32 / 32768.0
+            SampleKind::F32 => {
+                f32::from_le_bytes([frame[off], frame[off + 1], frame[off + 2], frame[off + 3]])
             }
+            SampleKind::I16 => i16::from_le_bytes([frame[off], frame[off + 1]]) as f32 / 32768.0,
             SampleKind::I24 => {
                 let v = (frame[off] as i32)
                     | ((frame[off + 1] as i32) << 8)
@@ -236,12 +275,8 @@ fn read_mono_sample(frame: &[u8], ch: usize, kind: SampleKind) -> f32 {
                 v as f32 / 8388608.0
             }
             SampleKind::I32 => {
-                i32::from_le_bytes([
-                    frame[off],
-                    frame[off + 1],
-                    frame[off + 2],
-                    frame[off + 3],
-                ]) as f32
+                i32::from_le_bytes([frame[off], frame[off + 1], frame[off + 2], frame[off + 3]])
+                    as f32
                     / 2147483648.0
             }
         };
@@ -257,26 +292,25 @@ fn read_mono_sample(frame: &[u8], ch: usize, kind: SampleKind) -> f32 {
     }
 }
 
-/// Computes normalized 4-band Hann-windowed Goertzel magnitudes for `[68, 175, 850, 3400]` Hz.
+/// Computes normalized 4-band Hann-windowed Goertzel magnitudes for `[68, 175, 850, 3400]` Hz
+/// using a precomputed Hann table (zero `cos()` per sample!).
 pub(crate) fn compute_4band_energy(samples: &[f32; SAMPLE_BUF_LEN], sample_rate: f32) -> [f32; 4] {
     let n = SAMPLE_BUF_LEN as f32;
     let sr = sample_rate.max(8_000.0);
+    let win = hann_window();
     let mut out = [0.0_f32; 4];
     for (bi, &freq) in BAND_FREQS_HZ.iter().enumerate() {
-        // Clamp target frequency safely below Nyquist.
         let f = freq.min(sr * 0.45);
         let omega = std::f32::consts::TAU * f / sr;
         let coeff = 2.0 * omega.cos();
         let mut s1 = 0.0_f32;
         let mut s2 = 0.0_f32;
-        for (i, &x) in samples.iter().enumerate() {
-            let win = 0.5 * (1.0 - (std::f32::consts::TAU * i as f32 / (n - 1.0)).cos());
-            let s0 = x * win + coeff * s1 - s2;
+        for i in 0..SAMPLE_BUF_LEN {
+            let s0 = samples[i] * win[i] + coeff * s1 - s2;
             s2 = s1;
             s1 = s0;
         }
         let power = (s1 * s1 + s2 * s2 - coeff * s1 * s2).max(0.0);
-        // Scale to a perceptual dB-like curve weighted gently across bands (treble carries less raw power).
         let weight = match bi {
             0 => 1.0,
             1 => 1.25,
@@ -288,11 +322,29 @@ pub(crate) fn compute_4band_energy(samples: &[f32; SAMPLE_BUF_LEN], sample_rate:
     out
 }
 
-fn viz_worker_main() {
-    let _com = ComApartmentGuard::init_mta();
+/// Interruptible wait that wakes immediately when `active` becomes `false` or `stop` becomes `true`.
+fn wait_interruptible(dur: Duration) -> bool {
     let (lock, cv) = ctrl();
+    let Ok(st) = lock.lock() else {
+        return false;
+    };
+    if st.stop || !st.active {
+        return false;
+    }
+    let Ok((st_after, _)) = cv.wait_timeout(st, dur) else {
+        return false;
+    };
+    !st_after.stop && st_after.active
+}
+
+fn viz_worker_main() {
+    let Ok(_com) = ComApartmentGuard::init_mta() else {
+        return;
+    };
+    let (lock, cv) = ctrl();
+    let mut backoff_ms = 250u64;
     loop {
-        let should_run = match lock.lock() {
+        match lock.lock() {
             Ok(mut st) => {
                 while !st.active && !st.stop {
                     st = match cv.wait(st) {
@@ -303,17 +355,20 @@ fn viz_worker_main() {
                 if st.stop {
                     return;
                 }
-                true
             }
             Err(_) => return,
-        };
-        if !should_run {
-            break;
         }
-        // Run capture until deactivated or stopped; on transient audio-device change retry politely.
-        if run_capture_session().is_err() {
-            RUNNING_REAL_CAPTURE.store(false, Ordering::Relaxed);
-            std::thread::sleep(Duration::from_millis(250));
+        match run_capture_session() {
+            Ok(()) => {
+                backoff_ms = 250;
+            }
+            Err(_) => {
+                reset_levels_zero();
+                if !wait_interruptible(Duration::from_millis(backoff_ms)) {
+                    continue;
+                }
+                backoff_ms = (backoff_ms * 2).min(2_000);
+            }
         }
     }
 }
@@ -323,19 +378,29 @@ fn run_capture_session() -> windows::core::Result<()> {
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
+        let active_id = device
+            .GetId()
+            .ok()
+            .and_then(|pw| {
+                let _g = CoTaskMemGuard(pw.0 as *mut _);
+                pw.to_string().ok()
+            })
+            .unwrap_or_default();
+
         let audio_client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
         let pwfx = audio_client.GetMixFormat()?;
         let _fmt_guard = CoTaskMemGuard(pwfx as *mut _);
         let Some((sample_rate, channels, block_align, kind)) = parse_mix_format(pwfx) else {
-            return Err(windows::core::Error::from(windows::Win32::Foundation::E_FAIL));
+            return Err(windows::core::Error::from(
+                windows::Win32::Foundation::E_FAIL,
+            ));
         };
 
-        // 40ms shared loopback buffer — tiny footprint, crisp <15ms beat response.
-        let buffer_dur_100ns: i64 = 400_000;
+        // Pass 0 so WASAPI chooses the endpoint's safe minimum buffer (handles BT/HDMI drivers).
         audio_client.Initialize(
             AUDCLNT_SHAREMODE_SHARED,
             AUDCLNT_STREAMFLAGS_LOOPBACK,
-            buffer_dur_100ns,
+            0,
             0,
             pwfx,
             None,
@@ -353,6 +418,11 @@ fn run_capture_session() -> windows::core::Result<()> {
         }
         let _stop_guard = StopClient(&audio_client);
 
+        // Decimate ultra-high sample rates (96/192 kHz) down near 48 kHz so 1024 samples
+        // always cleanly resolves 68 Hz vs 175 Hz without extra FFT overhead.
+        let stride_frames = (sample_rate / 48_000).max(1) as usize;
+        let effective_sr = sample_rate as f32 / stride_frames as f32;
+
         let mut ring = [0.0_f32; SAMPLE_BUF_LEN];
         let mut ring_pos = 0usize;
         let mut smoothed = [0.0_f32; 4];
@@ -360,16 +430,10 @@ fn run_capture_session() -> windows::core::Result<()> {
         let mut prev_bass = 0.0_f32;
         let mut pulse = 0.0_f32;
         let mut got_audio_once = false;
+        let mut last_packet_at = Instant::now();
+        let mut last_endpoint_check = Instant::now();
 
-        RUNNING_REAL_CAPTURE.store(true, Ordering::Relaxed);
-        while ACTIVE_SIGNAL.load(Ordering::Relaxed) {
-            if let Some((lock, _)) = CTRL.get() {
-                if let Ok(st) = lock.try_lock() {
-                    if st.stop || !st.active {
-                        break;
-                    }
-                }
-            }
+        while ACTIVE_SIGNAL.load(Ordering::Acquire) {
             let mut packet_len = capture.GetNextPacketSize()?;
             let mut any_packet = false;
             while packet_len > 0 {
@@ -377,42 +441,70 @@ fn run_capture_session() -> windows::core::Result<()> {
                 let mut frames_read = 0u32;
                 let mut flags = 0u32;
                 capture.GetBuffer(&mut data_ptr, &mut frames_read, &mut flags, None, None)?;
-                let byte_len = (frames_read as usize).saturating_mul(block_align);
-                let silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 || data_ptr.is_null();
-                if silent {
-                    for _ in 0..frames_read.min(SAMPLE_BUF_LEN as u32) {
-                        ring[ring_pos] = 0.0;
-                        ring_pos = (ring_pos + 1) % SAMPLE_BUF_LEN;
-                    }
-                } else {
-                    // SAFETY: `GetBuffer` guarantees `data_ptr` is valid for `frames_read * block_align`
-                    // bytes until `ReleaseBuffer(frames_read)` below.
-                    let slice = std::slice::from_raw_parts(data_ptr, byte_len);
-                    for fi in 0..(frames_read as usize) {
-                        let start = fi * block_align;
-                        let end = start + block_align;
-                        if end > slice.len() {
-                            break;
+                let frames = frames_read as usize;
+                let byte_len = frames.saturating_mul(block_align);
+                let silent =
+                    (flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 || data_ptr.is_null();
+                if frames > 0 {
+                    if silent {
+                        let zeros = (frames / stride_frames).min(SAMPLE_BUF_LEN);
+                        for _ in 0..zeros {
+                            ring[ring_pos] = 0.0;
+                            ring_pos = (ring_pos + 1) % SAMPLE_BUF_LEN;
                         }
-                        ring[ring_pos] = read_mono_sample(&slice[start..end], channels, kind);
-                        ring_pos = (ring_pos + 1) % SAMPLE_BUF_LEN;
+                    } else {
+                        // SAFETY: `GetBuffer` guarantees `data_ptr` is valid for
+                        // `frames_read * block_align` bytes until `ReleaseBuffer(frames_read)`.
+                        let slice = std::slice::from_raw_parts(data_ptr, byte_len);
+                        // Skip directly to the tail of oversized packets so we never overwrite
+                        // the ring buffer multiple times per packet.
+                        let keep_raw = SAMPLE_BUF_LEN.saturating_mul(stride_frames);
+                        let start_frame = frames.saturating_sub(keep_raw);
+                        let mut fi = start_frame;
+                        while fi < frames {
+                            let start = fi * block_align;
+                            let end = start + block_align;
+                            if end > slice.len() {
+                                break;
+                            }
+                            ring[ring_pos] = read_mono_sample(&slice[start..end], channels, kind);
+                            ring_pos = (ring_pos + 1) % SAMPLE_BUF_LEN;
+                            fi += stride_frames;
+                        }
+                        if !got_audio_once {
+                            got_audio_once = true;
+                            RUNNING_REAL_CAPTURE.store(true, Ordering::Release);
+                        }
+                        last_packet_at = Instant::now();
                     }
-                    got_audio_once = true;
+                    any_packet = true;
                 }
                 let _ = capture.ReleaseBuffer(frames_read);
-                any_packet = true;
                 packet_len = capture.GetNextPacketSize()?;
             }
 
-            if any_packet && got_audio_once {
+            if !any_packet
+                && last_packet_at.elapsed() >= Duration::from_millis(1_200)
+                && last_endpoint_check.elapsed() >= Duration::from_millis(1_200)
+            {
+                last_endpoint_check = Instant::now();
+                // Seamlessly reconnect if the user switched default output (e.g. Speakers <-> Headphones).
+                if let Some(cur_id) = read_device_id(&enumerator) {
+                    if !active_id.is_empty() && cur_id != active_id {
+                        RUNNING_REAL_CAPTURE.store(false, Ordering::Release);
+                        return Ok(());
+                    }
+                }
+            }
+
+            if any_packet && got_audio_once && ACTIVE_SIGNAL.load(Ordering::Acquire) {
                 let mut ordered = [0.0_f32; SAMPLE_BUF_LEN];
                 let first = SAMPLE_BUF_LEN - ring_pos;
                 ordered[..first].copy_from_slice(&ring[ring_pos..]);
                 ordered[first..].copy_from_slice(&ring[..ring_pos]);
 
-                let raw = compute_4band_energy(&ordered, sample_rate as f32);
+                let raw = compute_4band_energy(&ordered, effective_sr);
                 let max_raw = raw.iter().copied().fold(0.0_f32, f32::max);
-                // Adaptive peak follower: fast rise on loud hits, gentle decay so quiet tracks still dance.
                 if max_raw > agc_peak {
                     agc_peak = max_raw;
                 } else {
@@ -420,7 +512,6 @@ fn run_capture_session() -> windows::core::Result<()> {
                 }
                 for i in 0..4 {
                     let norm = (raw[i] / agc_peak).clamp(0.0, 1.0).powf(0.82);
-                    // Snappy attack, silky exponential release matching music dynamics.
                     let next = if norm > smoothed[i] {
                         smoothed[i] + (norm - smoothed[i]) * 0.72
                     } else {
@@ -429,7 +520,6 @@ fn run_capture_session() -> windows::core::Result<()> {
                     smoothed[i] = if next < 0.015 { 0.0 } else { next };
                     store_f32(&LEVELS[i], smoothed[i]);
                 }
-                // Beat pulse highlights sudden low-end kick transients.
                 let bass = smoothed[0] * 0.65 + smoothed[1] * 0.35;
                 let transient = (bass - prev_bass).max(0.0);
                 prev_bass = bass;
@@ -439,7 +529,7 @@ fn run_capture_session() -> windows::core::Result<()> {
                     (pulse * 0.80).clamp(0.0, 1.0)
                 };
                 store_f32(&BEAT_PULSE, pulse);
-            } else {
+            } else if ACTIVE_SIGNAL.load(Ordering::Acquire) {
                 for i in 0..4 {
                     smoothed[i] *= 0.80;
                     if smoothed[i] < 0.01 {
@@ -451,9 +541,11 @@ fn run_capture_session() -> windows::core::Result<()> {
                 store_f32(&BEAT_PULSE, pulse);
             }
 
-            std::thread::sleep(Duration::from_millis(12));
+            if !wait_interruptible(Duration::from_millis(12)) {
+                break;
+            }
         }
-        RUNNING_REAL_CAPTURE.store(false, Ordering::Relaxed);
+        reset_levels_zero();
         Ok(())
     }
 }
@@ -476,11 +568,13 @@ mod tests {
         let e_sil = compute_4band_energy(&silence, 48_000.0);
         assert!(e_sil.iter().all(|&v| v == 0.0));
 
-        let kick = compute_4band_energy(&make_sine(70.0, 48_000.0), 48_000.0);
+        let kick = compute_4band_energy(&make_sine(68.0, 48_000.0), 48_000.0);
+        let bass = compute_4band_energy(&make_sine(175.0, 48_000.0), 48_000.0);
         let mid = compute_4band_energy(&make_sine(850.0, 48_000.0), 48_000.0);
         let high = compute_4band_energy(&make_sine(3_400.0, 48_000.0), 48_000.0);
 
-        assert!(kick[0] > kick[2] && kick[0] > kick[3]);
+        assert!(kick[0] > kick[1] && kick[0] > kick[2] && kick[0] > kick[3]);
+        assert!(bass[1] > bass[0] && bass[1] > bass[2] && bass[1] > bass[3]);
         assert!(mid[2] > mid[0] && mid[2] > mid[3]);
         assert!(high[3] > high[0] && high[3] > high[2]);
     }

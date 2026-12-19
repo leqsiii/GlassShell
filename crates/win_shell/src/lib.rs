@@ -76,6 +76,7 @@ pub use providers::{
     Win32PowerProvider, Win32WifiProvider,
 };
 pub use shortcut::{resolve_dropped_path, ResolvedDropItem};
+pub use spaces_win::{capture_current_space, restore_space_layout_async};
 pub use system_info::{
     activate_keyboard_layout, build_wpa_profile_xml, connect_wifi_network,
     connect_wifi_with_password, decode_cached_network_flags, detect_os_lang,
@@ -91,18 +92,18 @@ pub use system_info::{
 };
 pub use system_ops::{
     apply_battery_recommendation, clean_uninstall, copy_text_to_clipboard,
-    detect_device_preset_input, detect_hardware_capabilities, diagnose_autostart_status, empty_recycle_bin,
-    evaluate_battery_recommendations, execute_hibernate, execute_sign_out, focus_and_send_shortcut,
-    generate_and_open_battery_report, get_active_power_mode, get_battery_details,
-    get_battery_hardware_info, get_battery_hardware_info_blocking, get_battery_health_percent,
-    get_battery_health_percent_blocking, get_battery_info, get_battery_status_full,
-    get_current_display_info, get_display_topology, get_keyboard_layout_code,
-    get_master_mic_volume, get_master_volume, get_night_light_strength, get_primary_hdr_state,
-    get_system_specs, get_windows_build_number, is_airplane_mode_enabled, is_autostart_enabled,
-    is_awake_enabled, is_color_filters_enabled, is_energy_saver_effective, is_focus_dnd_active,
-    is_focus_dnd_supported, is_hibernate_supported, is_high_contrast_enabled,
-    is_live_captions_running, is_magnifier_running, is_narrator_running, is_night_light_enabled,
-    is_night_light_supported, is_os_reduced_motion_enabled, is_osk_running,
+    detect_device_preset_input, detect_hardware_capabilities, diagnose_autostart_status,
+    empty_recycle_bin, evaluate_battery_recommendations, execute_hibernate, execute_sign_out,
+    focus_and_send_shortcut, generate_and_open_battery_report, get_active_power_mode,
+    get_battery_details, get_battery_hardware_info, get_battery_hardware_info_blocking,
+    get_battery_health_percent, get_battery_health_percent_blocking, get_battery_info,
+    get_battery_status_full, get_current_display_info, get_display_topology,
+    get_keyboard_layout_code, get_master_mic_volume, get_master_volume, get_night_light_strength,
+    get_primary_hdr_state, get_system_specs, get_windows_build_number, has_app_registry_key,
+    is_airplane_mode_enabled, is_autostart_enabled, is_awake_enabled, is_color_filters_enabled,
+    is_energy_saver_effective, is_focus_dnd_active, is_focus_dnd_supported, is_hibernate_supported,
+    is_high_contrast_enabled, is_live_captions_running, is_magnifier_running, is_narrator_running,
+    is_night_light_enabled, is_night_light_supported, is_os_reduced_motion_enabled, is_osk_running,
     is_owned_autostart_value, is_startup_approved_enabled, is_user_notification_listener_available,
     is_windows_dark_theme_enabled, launch_app_as_admin, launch_magnifier, list_power_plans,
     list_recent_items, localized_month_name, media_next, media_play_pause, media_prev,
@@ -133,7 +134,6 @@ pub use system_ops::{
     PowerPlanEntry, PowerSettingNotifyGuard, RecentItem, SystemSpecs, UninstallReport, WinXAction,
     MIN_SUPPORTED_WINDOWS_BUILD,
 };
-pub use spaces_win::{capture_current_space, restore_space_layout_async};
 pub use taskbar::{
     classify_end_session_message, emergency_restore_shell, enforce_taskbar_hidden,
     enforce_taskbar_hidden_for_hwnd, find_real_explorer_tray_hwnd, force_restore_taskbar,

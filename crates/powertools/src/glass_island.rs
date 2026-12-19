@@ -1,9 +1,5 @@
 //! Zero-HWND event & timer bus connecting `app`, `widgets`, and `layout_indicator`
 //! to the **TopBar-Integrated Glass Island (Seamless Notch)** inside `glass_topbar`.
-//!
-//! Eliminates the duplicate detached floating pill window completely: when
-//! `topbar.glass_island_enabled` is `true`, Glass Island renders directly inside the
-//! TopBar's own `GfxSurface` with smooth downward concave-ear morphing.
 
 use glass_core::ThemeConfig;
 use std::collections::VecDeque;
@@ -45,8 +41,8 @@ pub struct IslandTimerSnapshot {
 }
 
 static ISLAND_ENABLED_FLAG: AtomicBool = AtomicBool::new(false);
+static ISLAND_FULLSCREEN_HIDDEN: AtomicBool = AtomicBool::new(false);
 static ISLAND_TARGET_TOPBAR_HWND: AtomicIsize = AtomicIsize::new(0);
-static ISLAND_WAKE_HWND: AtomicIsize = AtomicIsize::new(0);
 static ISLAND_TOP_CLEARANCE_TENTHS: AtomicU32 = AtomicU32::new(0);
 
 static EVENT_QUEUE: OnceLock<Mutex<VecDeque<IslandEvent>>> = OnceLock::new();
@@ -63,6 +59,8 @@ fn timer_cell() -> &'static Mutex<Option<IslandTimerSnapshot>> {
 fn notify_topbar() {
     let raw = ISLAND_TARGET_TOPBAR_HWND.load(Ordering::Acquire);
     if raw != 0 {
+        // SAFETY: `raw` is registered by `TopBarController` and cleared to `0` on drop;
+        // `IsWindow` additionally guards against stale/destroyed HWNDs.
         unsafe {
             let h = HWND(raw as *mut _);
             if IsWindow(h).as_bool() {
@@ -73,7 +71,7 @@ fn notify_topbar() {
 }
 
 fn push_event(ev: IslandEvent) {
-    if !ISLAND_ENABLED_FLAG.load(Ordering::Acquire) {
+    if !is_glass_island_enabled() || ISLAND_FULLSCREEN_HIDDEN.load(Ordering::Acquire) {
         return;
     }
     if let Ok(mut q) = event_queue().lock() {
@@ -85,7 +83,7 @@ fn push_event(ev: IslandEvent) {
     notify_topbar();
 }
 
-/// Registers the primary TopBar HWND that hosts the integrated Glass Island Notch.
+/// Registers (or clears with `0`) the primary TopBar HWND hosting the integrated Glass Island Notch.
 pub fn register_glass_island_topbar_hwnd(hwnd: isize) {
     ISLAND_TARGET_TOPBAR_HWND.store(hwnd, Ordering::Release);
 }
@@ -110,7 +108,7 @@ pub fn set_glass_island_timer_snapshot(snap: Option<IslandTimerSnapshot>) {
     } else {
         false
     };
-    if changed && ISLAND_ENABLED_FLAG.load(Ordering::Acquire) {
+    if changed && is_glass_island_enabled() && !ISLAND_FULLSCREEN_HIDDEN.load(Ordering::Acquire) {
         notify_topbar();
     }
 }
@@ -120,10 +118,8 @@ pub fn get_glass_island_timer_snapshot() -> Option<IslandTimerSnapshot> {
     timer_cell().lock().ok().and_then(|g| g.clone())
 }
 
-/// Keeps the legacy wake-HWND API valid (no floating HWND spawned).
-pub fn set_glass_island_wake_hwnd(hwnd: isize) {
-    ISLAND_WAKE_HWND.store(hwnd, Ordering::Release);
-}
+/// Legacy compatibility no-op (notch animates inside TopBar's own frame loop).
+pub fn set_glass_island_wake_hwnd(_hwnd: isize) {}
 
 /// Sets optional extra top clearance (in DIPs) when TopBar is visible without reserving work area.
 pub fn set_glass_island_top_clearance(dip: f32) {
@@ -136,19 +132,29 @@ pub fn glass_island_top_clearance() -> f32 {
     ISLAND_TOP_CLEARANCE_TENTHS.load(Ordering::Relaxed) as f32 / 10.0
 }
 
-/// Enables/disables integrated Glass Island routing (actual notch lives inside TopBar).
-pub fn apply_glass_island_config(enabled: bool, _theme: &ThemeConfig, _rtl: bool, _clock_24h: bool) {
+/// Enables/disables integrated Glass Island routing (pass `topbar.enabled && topbar.glass_island_enabled`).
+pub fn apply_glass_island_config(
+    enabled: bool,
+    _theme: &ThemeConfig,
+    _rtl: bool,
+    _clock_24h: bool,
+) {
     ISLAND_ENABLED_FLAG.store(enabled, Ordering::Release);
     if !enabled {
         if let Ok(mut q) = event_queue().lock() {
             q.clear();
         }
+        if let Ok(mut t) = timer_cell().lock() {
+            *t = None;
+        }
     }
     notify_topbar();
 }
 
+/// Returns `true` only when Glass Island is enabled AND hosted by a live TopBar HWND.
 pub fn is_glass_island_enabled() -> bool {
     ISLAND_ENABLED_FLAG.load(Ordering::Acquire)
+        && ISLAND_TARGET_TOPBAR_HWND.load(Ordering::Acquire) != 0
 }
 
 pub fn is_glass_island_animating() -> bool {
@@ -199,10 +205,19 @@ pub fn glass_island_show_notification(
     });
 }
 
-pub fn glass_island_set_fullscreen_hidden(_hidden: bool) {}
+/// Suppresses event queueing & TopBar wakeups while a fullscreen game is active.
+pub fn glass_island_set_fullscreen_hidden(hidden: bool) {
+    ISLAND_FULLSCREEN_HIDDEN.store(hidden, Ordering::Release);
+    if hidden {
+        if let Ok(mut q) = event_queue().lock() {
+            q.clear();
+        }
+    }
+}
 
 pub fn destroy_glass_island() {
     ISLAND_ENABLED_FLAG.store(false, Ordering::Release);
+    ISLAND_FULLSCREEN_HIDDEN.store(false, Ordering::Release);
     ISLAND_TARGET_TOPBAR_HWND.store(0, Ordering::Release);
     if let Ok(mut q) = event_queue().lock() {
         q.clear();

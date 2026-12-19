@@ -1638,8 +1638,7 @@ impl AppConfig {
     /// `theme.blur_enabled` preference, the active `PerformanceProfile`, and the
     /// optional `battery.reduce_effects_on_battery_saver` override.
     pub fn effective_blur(&self, energy_saver_active: bool) -> bool {
-        let disable_for_saver =
-            self.battery.reduce_effects_on_battery_saver && energy_saver_active;
+        let disable_for_saver = self.battery.reduce_effects_on_battery_saver && energy_saver_active;
         self.performance
             .profile
             .effective_blur(self.theme.blur_enabled, disable_for_saver)
@@ -1804,6 +1803,9 @@ impl AppConfig {
             if !w.photo_path.is_empty() {
                 w.photo_path = normalize_portable_path(&w.photo_path, exe_dir);
             }
+            if !w.pinned_exe_path.is_empty() {
+                w.pinned_exe_path = normalize_portable_path(&w.pinned_exe_path, exe_dir);
+            }
         }
         if !cloned.backup.custom_backup_dir.is_empty() {
             cloned.backup.custom_backup_dir =
@@ -1830,6 +1832,9 @@ impl AppConfig {
         for w in &mut self.widgets.items {
             if !w.photo_path.is_empty() {
                 w.photo_path = expand_portable_path(&w.photo_path, exe_dir);
+            }
+            if !w.pinned_exe_path.is_empty() {
+                w.pinned_exe_path = expand_portable_path(&w.pinned_exe_path, exe_dir);
             }
         }
         if !self.backup.custom_backup_dir.is_empty() {

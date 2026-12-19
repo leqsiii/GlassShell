@@ -8,6 +8,7 @@ use crate::topbar_modules::{ModuleVisibility, TopBarModuleId, TopBarModulesConfi
 pub struct DevicePresetInput {
     pub has_battery: bool,
     pub has_wifi: bool,
+    pub has_ethernet: bool,
     pub has_bluetooth: bool,
     pub keyboard_layout_count: usize,
     pub monitor_count: usize,
@@ -79,7 +80,8 @@ impl FirstRunPresetSelection {
             dock_enabled: true,
             topbar_enabled: true,
             show_battery: input.has_battery,
-            show_wifi: input.has_wifi,
+            // TopBar's Network module renders both Wi-Fi and wired Ethernet indicators.
+            show_wifi: input.has_wifi || input.has_ethernet,
             show_bluetooth: input.has_bluetooth,
             show_keyboard_layout: input.keyboard_layout_count >= 2,
             glass_island_enabled: false,
@@ -97,6 +99,10 @@ pub fn apply_first_run_preset(
 ) {
     cfg.dock.enabled = sel.dock_enabled;
     cfg.topbar.enabled = sel.topbar_enabled;
+    // Never leave the user with zero entry points to Settings if both Dock and TopBar are disabled.
+    if !sel.dock_enabled && !sel.topbar_enabled {
+        cfg.general.spotlight_enabled = true;
+    }
     cfg.topbar.glass_island_enabled = sel.glass_island_enabled;
     cfg.topbar.show_battery = sel.show_battery;
     cfg.topbar.show_bluetooth = sel.show_bluetooth;
@@ -121,8 +127,13 @@ pub fn apply_first_run_preset(
     if input.is_software_warp_only {
         cfg.theme.blur_enabled = false;
     }
-    cfg.theme.mode = Some(ThemeMode::System);
-    cfg.theme.dark_mode = input.os_dark_theme;
+    // Sync OS theme on initial setup or when following System; preserve explicit Dark/Light on re-run.
+    if !cfg.general.first_run_preset_applied
+        || matches!(cfg.theme.mode, None | Some(ThemeMode::System))
+    {
+        cfg.theme.mode = Some(ThemeMode::System);
+        cfg.theme.dark_mode = input.os_dark_theme;
+    }
     cfg.animations.respect_os_reduced_motion = true;
     cfg.general.first_run_preset_applied = true;
     cfg.validate_and_clamp();
@@ -137,6 +148,7 @@ mod tests {
         let pc = DevicePresetInput {
             has_battery: false,
             has_wifi: false,
+            has_ethernet: false,
             has_bluetooth: false,
             keyboard_layout_count: 1,
             monitor_count: 2,
@@ -161,9 +173,15 @@ mod tests {
         let mut mods = TopBarModulesConfig::default_minimal();
         apply_first_run_preset(&mut cfg, &mut mods, &sel, &pc);
         assert!(!cfg.topbar.show_battery);
-        assert_eq!(mods.mode_of(TopBarModuleId::Battery), ModuleVisibility::Hidden);
+        assert_eq!(
+            mods.mode_of(TopBarModuleId::Battery),
+            ModuleVisibility::Hidden
+        );
         assert_eq!(mods.mode_of(TopBarModuleId::Wifi), ModuleVisibility::Hidden);
-        assert_eq!(mods.mode_of(TopBarModuleId::Bluetooth), ModuleVisibility::Hidden);
+        assert_eq!(
+            mods.mode_of(TopBarModuleId::Bluetooth),
+            ModuleVisibility::Hidden
+        );
         assert_eq!(
             mods.mode_of(TopBarModuleId::KeyboardLayout),
             ModuleVisibility::Hidden
@@ -172,10 +190,49 @@ mod tests {
     }
 
     #[test]
+    fn wired_desktop_pc_keeps_network_module_and_preserves_explicit_theme_on_rerun() {
+        let pc = DevicePresetInput {
+            has_battery: false,
+            has_wifi: false,
+            has_ethernet: true,
+            has_bluetooth: false,
+            keyboard_layout_count: 2,
+            monitor_count: 1,
+            logical_cores: 8,
+            total_ram_mb: 16_384,
+            is_software_warp_only: false,
+            os_dark_theme: false,
+            os_reduced_motion: false,
+            gpu_name: "RX 7800 XT".into(),
+        };
+        let mut sel = FirstRunPresetSelection::from_device(&pc);
+        assert!(sel.show_wifi);
+        assert!(sel.show_keyboard_layout);
+        assert!(!sel.show_battery);
+
+        // Simulate re-run when user already chose explicit Dark theme & disables both bars
+        sel.dock_enabled = false;
+        sel.topbar_enabled = false;
+        let mut cfg = AppConfig::default();
+        cfg.general.first_run_preset_applied = true;
+        cfg.general.spotlight_enabled = false;
+        cfg.theme.mode = Some(ThemeMode::Dark);
+        cfg.theme.dark_mode = true;
+        let mut mods = TopBarModulesConfig::default_minimal();
+        apply_first_run_preset(&mut cfg, &mut mods, &sel, &pc);
+
+        assert_eq!(cfg.theme.mode, Some(ThemeMode::Dark));
+        assert!(cfg.theme.dark_mode);
+        assert!(cfg.general.spotlight_enabled);
+        assert_eq!(mods.mode_of(TopBarModuleId::Wifi), ModuleVisibility::Show);
+    }
+
+    #[test]
     fn laptop_enables_battery_wifi_bt_and_multiple_layouts() {
         let laptop = DevicePresetInput {
             has_battery: true,
             has_wifi: true,
+            has_ethernet: false,
             has_bluetooth: true,
             keyboard_layout_count: 3,
             monitor_count: 1,
@@ -188,15 +245,23 @@ mod tests {
         };
         assert_eq!(laptop.kind(), DeviceKind::Laptop);
         let sel = FirstRunPresetSelection::from_device(&laptop);
-        assert!(sel.show_battery && sel.show_wifi && sel.show_bluetooth && sel.show_keyboard_layout);
+        assert!(
+            sel.show_battery && sel.show_wifi && sel.show_bluetooth && sel.show_keyboard_layout
+        );
 
         let mut cfg = AppConfig::default();
         let mut mods = TopBarModulesConfig::default_minimal();
         apply_first_run_preset(&mut cfg, &mut mods, &sel, &laptop);
         assert!(cfg.topbar.show_battery);
-        assert_eq!(mods.mode_of(TopBarModuleId::Battery), ModuleVisibility::Show);
+        assert_eq!(
+            mods.mode_of(TopBarModuleId::Battery),
+            ModuleVisibility::Show
+        );
         assert_eq!(mods.mode_of(TopBarModuleId::Wifi), ModuleVisibility::Show);
-        assert_eq!(mods.mode_of(TopBarModuleId::Bluetooth), ModuleVisibility::Show);
+        assert_eq!(
+            mods.mode_of(TopBarModuleId::Bluetooth),
+            ModuleVisibility::Show
+        );
         assert_eq!(
             mods.mode_of(TopBarModuleId::KeyboardLayout),
             ModuleVisibility::Show
@@ -209,6 +274,7 @@ mod tests {
         let vm = DevicePresetInput {
             has_battery: false,
             has_wifi: false,
+            has_ethernet: false,
             has_bluetooth: false,
             keyboard_layout_count: 1,
             monitor_count: 1,

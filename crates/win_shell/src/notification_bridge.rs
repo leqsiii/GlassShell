@@ -22,8 +22,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use windows::core::HSTRING;
 use windows::Foundation::TypedEventHandler;
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{IsWindow, PostMessageW};
 use windows::UI::Notifications::Management::{
     UserNotificationListener, UserNotificationListenerAccessStatus,
 };
@@ -31,8 +32,6 @@ use windows::UI::Notifications::{
     KnownNotificationBindings, NotificationKinds, UserNotification,
     UserNotificationChangedEventArgs,
 };
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{IsWindow, PostMessageW};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -209,8 +208,8 @@ fn clear_global_state(status: NotificationBridgeStatus) {
     }
 }
 
-fn post_notify(hwnd_raw: isize, msg: u32) {
-    if hwnd_raw == 0 {
+fn post_notify(alive: &AtomicBool, hwnd_raw: isize, msg: u32) {
+    if hwnd_raw == 0 || !alive.load(Ordering::Acquire) {
         return;
     }
     // SAFETY: `IsWindow` verifies target HWND validity before posting asynchronously.
@@ -305,10 +304,18 @@ impl NotificationBridgeService {
     pub fn stop(&mut self) {
         self.shared.alive.store(false, Ordering::SeqCst);
         push_cmd(&self.wake, BridgeCmd::Stop);
-        if let Some(handle) = self.worker.take() {
-            let _ = handle.join();
-        }
         clear_global_state(NotificationBridgeStatus::Disabled);
+        if let Some(handle) = self.worker.take() {
+            // Bounded wait prevents freezing the UI thread if the OS access prompt is blocking
+            // `RequestAccessAsync().get()`; normal Condvar wakeups finish in <1 ms.
+            let deadline = std::time::Instant::now() + Duration::from_millis(120);
+            while !handle.is_finished() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            }
+        }
     }
 }
 
@@ -327,25 +334,40 @@ fn set_status(shared: &SharedState, status: NotificationBridgeStatus) {
     }
 }
 
-fn fetch_all_toasts(listener: &UserNotificationListener) -> Result<Vec<CapturedNotification>, String> {
+/// Fetches all active toast notifications, returning `(all_active_ids, top_32_sorted)` so
+/// dismissing a recent notification never causes toast #33 to resurface as a brand-new banner.
+fn fetch_all_toasts(
+    listener: &UserNotificationListener,
+) -> Result<(Vec<u32>, Vec<CapturedNotification>), String> {
     let op = listener
         .GetNotificationsAsync(NotificationKinds::Toast)
         .map_err(|e| format!("GetNotificationsAsync failed: {e}"))?;
-    let view = op.get().map_err(|e| format!("GetNotifications wait failed: {e}"))?;
+    let view = op
+        .get()
+        .map_err(|e| format!("GetNotifications wait failed: {e}"))?;
     let count = view.Size().unwrap_or(0);
-    let mut items: Vec<CapturedNotification> = Vec::with_capacity(count.min(MAX_CAPTURED_NOTIFICATIONS as u32) as usize);
+    let mut items: Vec<CapturedNotification> =
+        Vec::with_capacity(count.min(MAX_CAPTURED_NOTIFICATIONS as u32) as usize);
+    let mut all_ids: Vec<u32> = Vec::with_capacity(count.min(256) as usize);
     for i in 0..count {
         if let Ok(n) = view.GetAt(i) {
+            if let Ok(id) = n.Id() {
+                all_ids.push(id);
+            }
             if let Some(parsed) = extract_notification(&n) {
                 items.push(parsed);
             }
         }
     }
-    items.sort_by(|a, b| b.timestamp_unix_secs.cmp(&a.timestamp_unix_secs).then_with(|| b.id.cmp(&a.id)));
+    items.sort_by(|a, b| {
+        b.timestamp_unix_secs
+            .cmp(&a.timestamp_unix_secs)
+            .then_with(|| b.id.cmp(&a.id))
+    });
     if items.len() > MAX_CAPTURED_NOTIFICATIONS {
         items.truncate(MAX_CAPTURED_NOTIFICATIONS);
     }
-    Ok(items)
+    Ok((all_ids, items))
 }
 
 fn run_bridge_worker(
@@ -359,6 +381,7 @@ fn run_bridge_worker(
             &shared,
             NotificationBridgeStatus::Error("COM MTA initialization failed".to_string()),
         );
+        post_notify(&shared.alive, notify_hwnd, notify_msg);
         return;
     };
 
@@ -366,6 +389,7 @@ fn run_bridge_worker(
         Ok(l) => l,
         Err(e) => {
             set_status(&shared, NotificationBridgeStatus::Error(e.to_string()));
+            post_notify(&shared.alive, notify_hwnd, notify_msg);
             return;
         }
     };
@@ -377,9 +401,12 @@ fn run_bridge_worker(
         .or_else(|| listener.RequestAccessAsync().and_then(|op| op.get()).ok())
         .unwrap_or(UserNotificationListenerAccessStatus::Denied);
 
+    if !shared.alive.load(Ordering::Acquire) {
+        return;
+    }
     if access != UserNotificationListenerAccessStatus::Allowed {
         set_status(&shared, NotificationBridgeStatus::AccessDenied);
-        post_notify(notify_hwnd, notify_msg);
+        post_notify(&shared.alive, notify_hwnd, notify_msg);
         return;
     }
 
@@ -389,29 +416,43 @@ fn run_bridge_worker(
     // Event-driven wakeup: 0% idle CPU while no notifications arrive.
     let wake_cb = Arc::clone(&wake);
     let alive_cb = Arc::clone(&shared);
-    let handler = TypedEventHandler::<UserNotificationListener, UserNotificationChangedEventArgs>::new(
-        move |_, _| {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                if alive_cb.alive.load(Ordering::Acquire) {
-                    push_cmd(&wake_cb, BridgeCmd::Refresh);
-                }
-            }));
-            Ok(())
-        },
-    );
+    let handler =
+        TypedEventHandler::<UserNotificationListener, UserNotificationChangedEventArgs>::new(
+            move |_, _| {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if alive_cb.alive.load(Ordering::Acquire) {
+                        push_cmd(&wake_cb, BridgeCmd::Refresh);
+                    }
+                }));
+                Ok(())
+            },
+        );
     let event_token = listener.NotificationChanged(&handler).ok();
 
-    let sync_once =
-        |is_initial: bool, seen: &mut HashSet<u32>| match fetch_all_toasts(&listener) {
-            Ok(items) => {
+    let sync_once = |is_initial: bool, seen: &mut HashSet<u32>| -> bool {
+        if !shared.alive.load(Ordering::Acquire) {
+            return false;
+        }
+        match fetch_all_toasts(&listener) {
+            Ok((all_ids, items)) => {
+                if !shared.alive.load(Ordering::Acquire) {
+                    return false;
+                }
                 if is_initial {
                     seen.clear();
+                    for id in all_ids {
+                        seen.insert(id);
+                    }
                     for it in &items {
                         seen.insert(it.id);
                     }
                 } else {
                     let mut added: Vec<CapturedNotification> = Vec::new();
-                    let mut next_seen: HashSet<u32> = HashSet::with_capacity(items.len());
+                    let mut next_seen: HashSet<u32> =
+                        HashSet::with_capacity(all_ids.len().max(items.len()));
+                    for id in all_ids {
+                        next_seen.insert(id);
+                    }
                     for it in &items {
                         next_seen.insert(it.id);
                         if !seen.contains(&it.id) {
@@ -435,26 +476,29 @@ fn run_bridge_worker(
                     snap.extend(items.iter().cloned());
                 }
                 let st = NotificationBridgeStatus::Active { count: items.len() };
-                update_global_state(&items, st.clone());
-                set_status(&shared, st);
-                post_notify(notify_hwnd, notify_msg);
+                if let Ok(mut g) = shared.status.lock() {
+                    *g = st.clone();
+                }
+                update_global_state(&items, st);
+                post_notify(&shared.alive, notify_hwnd, notify_msg);
+                true
             }
             Err(e) => {
                 set_status(&shared, NotificationBridgeStatus::Error(e));
+                post_notify(&shared.alive, notify_hwnd, notify_msg);
+                false
             }
-        };
-
-    sync_once(initial_sync, &mut seen_ids);
-    initial_sync = false;
-
-    // Fallback refresh timeout only if NotificationChanged registration failed.
-    let wait_timeout = if event_token.is_some() {
-        None
-    } else {
-        Some(Duration::from_secs(6))
+        }
     };
 
-    loop {
+    if sync_once(initial_sync, &mut seen_ids) {
+        initial_sync = false;
+    }
+
+    // Backoff fallback refresh only if WinRT NotificationChanged subscription failed.
+    let mut fallback_secs = 10u64;
+
+    'outer: loop {
         if !shared.alive.load(Ordering::Acquire) {
             break;
         }
@@ -463,30 +507,35 @@ fn run_bridge_worker(
                 break;
             };
             while guard.cmds.is_empty() && !guard.stopped && shared.alive.load(Ordering::Acquire) {
-                if let Some(t) = wait_timeout {
-                    let (next_g, timeout_res) = match wake.1.wait_timeout(guard, t) {
+                if event_token.is_none() {
+                    let (next_g, timeout_res) = match wake
+                        .1
+                        .wait_timeout(guard, Duration::from_secs(fallback_secs))
+                    {
                         Ok(r) => r,
-                        Err(_) => return,
+                        Err(_) => break 'outer,
                     };
                     guard = next_g;
                     if timeout_res.timed_out() {
+                        fallback_secs = (fallback_secs.saturating_mul(2)).min(60);
                         guard.cmds.push_back(BridgeCmd::Refresh);
                         break;
                     }
                 } else {
                     guard = match wake.1.wait(guard) {
                         Ok(g) => g,
-                        Err(_) => return,
+                        Err(_) => break 'outer,
                     };
                 }
             }
-            if guard.stopped {
+            if guard.stopped || !shared.alive.load(Ordering::Acquire) {
                 break;
             }
             guard.cmds.drain(..).collect()
         };
 
         let mut need_refresh = false;
+        let mut stop_now = false;
         for cmd in cmds {
             match cmd {
                 BridgeCmd::Refresh => need_refresh = true,
@@ -501,15 +550,18 @@ fn run_bridge_worker(
                     need_refresh = true;
                 }
                 BridgeCmd::Stop => {
-                    if let Some(tok) = event_token {
-                        let _ = listener.RemoveNotificationChanged(tok);
-                    }
-                    return;
+                    stop_now = true;
+                    break;
                 }
             }
         }
+        if stop_now {
+            break;
+        }
         if need_refresh && shared.alive.load(Ordering::Acquire) {
-            sync_once(initial_sync, &mut seen_ids);
+            if sync_once(initial_sync, &mut seen_ids) {
+                initial_sync = false;
+            }
         }
     }
 
@@ -581,7 +633,14 @@ pub fn register_sparse_package_identity() -> Result<String, String> {
     fs::create_dir_all(&id_dir).map_err(|e| format!("Failed creating Data/identity: {e}"))?;
 
     let manifest_path = id_dir.join("AppxManifest.xml");
-    let xml = build_sparse_package_manifest_xml(exe_name, "1.0.2.0");
+    let ver_4part = format!(
+        "{}.0",
+        glass_core::meta::APP_VERSION
+            .split('-')
+            .next()
+            .unwrap_or("1.0.0")
+    );
+    let xml = build_sparse_package_manifest_xml(exe_name, &ver_4part);
     fs::write(&manifest_path, xml).map_err(|e| format!("Failed writing AppxManifest.xml: {e}"))?;
 
     // Minimal valid 1x1 transparent PNG placeholder only if user has no icon.png yet
@@ -608,23 +667,35 @@ pub fn register_sparse_package_identity() -> Result<String, String> {
         .map_err(|e| format!("Failed launching PowerShell: {e}"))?;
 
     if output.status.success() {
-        Ok("Identity registered — restart GlassShell to activate live Windows notifications."
-            .to_string())
+        Ok(
+            "Identity registered — restart GlassShell to activate live Windows notifications."
+                .to_string(),
+        )
     } else {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let raw_err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stderr = paths::redact_sensitive_text(&raw_err);
         let hint = if stderr.contains("0x80073CFF") || stderr.to_lowercase().contains("developer") {
             " (Enable Windows Developer Mode or sign the package to allow external-location identity.)"
         } else {
             ""
         };
-        Err(format!("{}{}", if stderr.is_empty() { "Add-AppxPackage failed".to_string() } else { stderr }, hint))
+        Err(format!(
+            "{}{}",
+            if stderr.is_empty() {
+                "Add-AppxPackage failed".to_string()
+            } else {
+                stderr
+            },
+            hint
+        ))
     }
 }
 
-/// Removes the optional Sparse Package Identity registration and cleans up `Data/identity`.
+/// Removes the optional Sparse Package Identity registration and cleans up `Data/identity`
+/// safely without following NTFS junctions or symlinks.
 pub fn unregister_sparse_package_identity() -> Result<String, String> {
     let ps_cmd = format!(
-        "Get-AppxPackage -Name '{SPARSE_PACKAGE_NAME}' | Remove-AppxPackage -ErrorAction SilentlyContinue"
+        "$p = Get-AppxPackage -Name '{SPARSE_PACKAGE_NAME}' -ErrorAction SilentlyContinue; if ($p) {{ $p | Remove-AppxPackage -ErrorAction Stop }}"
     );
     let output = Command::new(pwsh_51_exe())
         .args(["-NoProfile", "-NonInteractive", "-Command", &ps_cmd])
@@ -634,14 +705,17 @@ pub fn unregister_sparse_package_identity() -> Result<String, String> {
 
     let id_dir = paths::data_dir().join("identity");
     if id_dir.exists() {
-        let _ = fs::remove_dir_all(&id_dir);
+        let mut freed = 0u64;
+        let mut errs = Vec::new();
+        let _ = crate::system_ops::remove_dir_best_effort(&id_dir, &mut freed, &mut errs);
     }
 
     if output.status.success() {
         clear_global_state(NotificationBridgeStatus::UnavailableUnpackaged);
         Ok("Identity unregistered and Data/identity removed.".to_string())
     } else {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let raw_err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stderr = paths::redact_sensitive_text(&raw_err);
         Err(if stderr.is_empty() {
             "Remove-AppxPackage failed".to_string()
         } else {
@@ -649,10 +723,6 @@ pub fn unregister_sparse_package_identity() -> Result<String, String> {
         })
     }
 }
-
-/// Helper verifying unused import cleanliness if needed.
-#[allow(dead_code)]
-fn _touch_hstring(_: HSTRING) {}
 
 #[cfg(test)]
 mod tests {

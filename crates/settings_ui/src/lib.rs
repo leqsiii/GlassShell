@@ -577,6 +577,21 @@ impl SettingsState {
             .window
             .clamp(6.0, R_WINDOW + 8.0)
     }
+    fn commit_usable_width_edit(&mut self) {
+        let Some(buf) = self.usable_width_edit.take() else {
+            return;
+        };
+        let Ok(parsed) = buf.trim().parse::<f32>() else {
+            return;
+        };
+        let (min, max) = SliderKind::TopBarUsableWidth.effective_range(&self.config);
+        let value = parsed.round().clamp(min, max);
+        if (self.config.topbar.usable_width - value).abs() > 0.1 {
+            let bat = &mut self.battery;
+            SliderKind::TopBarUsableWidth.write(&mut self.config, bat, value);
+            self.on_draft_mutated();
+        }
+    }
 
     fn request_close(&mut self) {
         self.pending_tab = None;
@@ -796,7 +811,7 @@ impl SettingsState {
     fn update_slider_from_x(&mut self, kind: SliderKind, left: f32, right: f32, x: f32, rtl: bool) {
         let raw_t = ((x - left) / (right - left).max(1.0)).clamp(0.0, 1.0);
         let t = if rtl { 1.0 - raw_t } else { raw_t };
-        let (min, max) = kind.range(&self.config);
+        let (min, max) = kind.effective_range(&self.config);
         let val = min + (max - min) * t;
         let old_val = kind.read(&self.config, &self.battery);
         kind.write(&mut self.config, &mut self.battery, val);
@@ -2607,10 +2622,17 @@ impl SettingsState {
             })
             .map(|c| c.action.clone())
         else {
+            self.commit_usable_width_edit();
             self.search_focused = false;
             return None;
         };
-        if !matches!(act, ControlAction::FocusSearch) {
+        if !matches!(act, ControlAction::FocusTopBarUsableWidth) {
+            self.commit_usable_width_edit();
+        }
+        if !matches!(
+            act,
+            ControlAction::FocusSearch | ControlAction::FocusTopBarUsableWidth
+        ) {
             self.search_focused = false;
         }
         self.kb_nav = false;
@@ -2632,6 +2654,7 @@ impl SettingsState {
                 self.snap_scroll(0.0);
                 self.search_query.clear();
                 self.search_focused = false;
+                self.usable_width_edit = None;
                 self.search_selected_idx = 0;
                 self.highlighted_setting = None;
                 self.pending_scroll_to_setting = None;
@@ -2663,6 +2686,7 @@ impl SettingsState {
                 self.snap_scroll(0.0);
                 self.search_query.clear();
                 self.search_focused = false;
+                self.usable_width_edit = None;
                 self.search_selected_idx = 0;
                 self.draft_mgr.review_open = false;
                 self.highlighted_setting = Some(setting_id);
@@ -3026,6 +3050,23 @@ impl SettingsState {
                 self.config.topbar.adaptive_disable_glass =
                     !self.config.topbar.adaptive_disable_glass;
                 self.on_draft_mutated();
+            }
+            ControlAction::ToggleTopBarUsableWidth => {
+                let next = !self.config.topbar.usable_width_enabled;
+                self.config.topbar.usable_width_enabled = next;
+                if !next {
+                    self.usable_width_edit = None;
+                }
+                self.on_draft_mutated();
+            }
+            ControlAction::FocusTopBarUsableWidth => {
+                if self.usable_width_edit.is_none() {
+                    let (min, max) = SliderKind::TopBarUsableWidth.effective_range(&self.config);
+                    let cur = self.config.topbar.usable_width.clamp(min, max);
+                    self.usable_width_edit = Some(format!("{:.0}", cur));
+                    self.search_focused = false;
+                    self.kb_nav = false;
+                }
             }
             ControlAction::ToggleDisplayIcon => {
                 self.config.topbar.show_display_icon = !self.config.topbar.show_display_icon;
@@ -5605,6 +5646,17 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                 if st.draft_mgr.close_confirm_open {
                                     return;
                                 }
+                                if st.usable_width_edit.is_some() {
+                                    if ch.is_ascii_digit() {
+                                        if let Some(buf) = st.usable_width_edit.as_mut() {
+                                            if buf.len() < 5 && !(buf.is_empty() && ch == '0') {
+                                                buf.push(ch);
+                                            }
+                                        }
+                                        st.render();
+                                    }
+                                    return;
+                                }
                                 if ch == ' '
                                     && !st.search_focused
                                     && ((st.kb_nav && st.focus_idx.is_some())
@@ -5641,6 +5693,21 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     let Some(st) = guard.as_mut() else { return };
                     let lang = detect_os_lang(&st.config.general.language);
+                    if st.usable_width_edit.is_some() {
+                        if vk == VK_RETURN.0 {
+                            st.commit_usable_width_edit();
+                            st.render();
+                        } else if vk == VK_ESCAPE.0 {
+                            st.usable_width_edit = None;
+                            st.render();
+                        } else if vk == VK_BACK.0 {
+                            if let Some(buf) = st.usable_width_edit.as_mut() {
+                                buf.pop();
+                            }
+                            st.render();
+                        }
+                        return;
+                    }
 
                     if ctrl_held && vk == VK_F.0 && !st.draft_mgr.close_confirm_open {
                         st.search_focused = true;
@@ -5814,7 +5881,7 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     if (vk == VK_LEFT.0 || vk == VK_RIGHT.0) && st.kb_nav {
                         if let Some(FocusTarget::Slider(si)) = st.focused_target() {
                             if let Some(sl) = st.sliders.get(si).copied() {
-                                let (min, max) = sl.kind.range(&st.config);
+                                let (min, max) = sl.kind.effective_range(&st.config);
                                 let cur = sl.kind.read(&st.config, &st.battery);
                                 let step = ((max - min) * 0.05).max(0.05);
                                 let rtl = lang.is_rtl();
@@ -6746,6 +6813,7 @@ where
             tab: initial_tab,
             search_query: String::new(),
             search_focused: false,
+            usable_width_edit: None,
             search_selected_idx: 0,
             search_cache: RefCell::new(None),
             highlighted_setting: None,
@@ -7194,6 +7262,7 @@ mod tests {
             tab: SettingsTab::General,
             search_query: String::new(),
             search_focused: false,
+            usable_width_edit: None,
             search_selected_idx: 0,
             search_cache: RefCell::new(None),
             highlighted_setting: None,

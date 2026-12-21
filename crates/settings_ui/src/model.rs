@@ -446,6 +446,7 @@ pub enum SliderKind {
     PreviewShowDelay,
     PreviewHideDelay,
     TopBarHeight,
+    TopBarUsableWidth,
     IslandStandaloneOffsetY,
     IslandStandaloneScale,
     GlassOpacity,
@@ -484,6 +485,10 @@ impl SliderKind {
             Self::PreviewShowDelay => (0.0, 1500.0),
             Self::PreviewHideDelay => (60.0, 800.0),
             Self::TopBarHeight => (22.0, 44.0),
+            Self::TopBarUsableWidth => (
+                glass_core::TOPBAR_USABLE_WIDTH_MIN,
+                glass_core::TOPBAR_USABLE_WIDTH_MAX,
+            ),
             Self::IslandStandaloneOffsetY => (0.0, 64.0),
             Self::IslandStandaloneScale => (0.80, 1.35),
             Self::GlassOpacity => (0.15, 0.95),
@@ -503,6 +508,16 @@ impl SliderKind {
         }
     }
 
+    /// Range clamped to the monitor's current max width for the usable-width setting.
+    pub fn effective_range(self, cfg: &AppConfig) -> (f32, f32) {
+        let (min, max) = self.range(cfg);
+        if matches!(self, Self::TopBarUsableWidth) {
+            let m = glass_win_shell::topbar_monitor_max_width_dip();
+            return (min, if m.is_finite() { m.max(min) } else { max });
+        }
+        (min, max)
+    }
+
     pub fn read(self, cfg: &AppConfig, bat: &BatteryDetails) -> f32 {
         match self {
             Self::DockIconSize => cfg.dock.icon_size,
@@ -519,6 +534,7 @@ impl SliderKind {
             Self::PreviewShowDelay => cfg.dock.preview_show_delay_ms as f32,
             Self::PreviewHideDelay => cfg.dock.preview_hide_delay_ms as f32,
             Self::TopBarHeight => cfg.topbar.height,
+            Self::TopBarUsableWidth => cfg.topbar.usable_width,
             Self::IslandStandaloneOffsetY => cfg.topbar.glass_island.standalone_offset_y,
             Self::IslandStandaloneScale => cfg.topbar.glass_island.standalone_scale,
             Self::GlassOpacity => cfg.theme.glass_opacity,
@@ -571,6 +587,12 @@ impl SliderKind {
                 cfg.dock.preview_hide_delay_ms = ((v / 10.0).round() * 10.0) as u32
             }
             Self::TopBarHeight => cfg.topbar.height = v.round(),
+            Self::TopBarUsableWidth => {
+                cfg.topbar.usable_width = v.round().clamp(
+                    glass_core::TOPBAR_USABLE_WIDTH_MIN,
+                    glass_core::TOPBAR_USABLE_WIDTH_MAX,
+                )
+            }
             Self::IslandStandaloneOffsetY => {
                 cfg.topbar.glass_island.standalone_offset_y = v.round()
             }
@@ -630,6 +652,7 @@ impl SliderKind {
             Self::PreviewShowDelay => format!("{} ms", cfg.dock.preview_show_delay_ms),
             Self::PreviewHideDelay => format!("{} ms", cfg.dock.preview_hide_delay_ms),
             Self::TopBarHeight => format!("{:.0} px", cfg.topbar.height),
+            Self::TopBarUsableWidth => format!("{:.0} px", cfg.topbar.usable_width),
             Self::IslandStandaloneOffsetY => {
                 format!("{:.0} px", cfg.topbar.glass_island.standalone_offset_y)
             }
@@ -772,6 +795,8 @@ pub enum ControlAction {
     TogglePreviewMedia,
     // TopBar
     ToggleTopBar,
+    ToggleTopBarUsableWidth,
+    FocusTopBarUsableWidth,
     ToggleReserveWorkArea,
     ToggleAdaptiveBar,
     ToggleAdaptiveSolid,
@@ -1167,6 +1192,7 @@ pub struct SettingsState {
     pub tab: SettingsTab,
     pub search_query: String,
     pub search_focused: bool,
+    pub usable_width_edit: Option<String>,
     pub search_selected_idx: usize,
     pub search_cache: RefCell<Option<(String, UiLang, Vec<crate::search::SearchMatch>)>>,
     pub highlighted_setting: Option<&'static str>,
@@ -1705,6 +1731,22 @@ mod tests {
                 assert!(!t.description(lang).trim().is_empty());
             }
         }
+    }
+
+    #[test]
+    fn topbar_usable_width_slider_reads_writes_and_clamps() {
+        let mut cfg = AppConfig::default();
+        let mut bat = test_battery();
+        cfg.topbar.usable_width = 2500.0;
+        assert_eq!(SliderKind::TopBarUsableWidth.read(&cfg, &bat), 2500.0);
+        assert_eq!(
+            SliderKind::TopBarUsableWidth.format_value(&cfg, &bat, UiLang::En),
+            "2500 px"
+        );
+        SliderKind::TopBarUsableWidth.write(&mut cfg, &mut bat, 99999.0);
+        assert_eq!(cfg.topbar.usable_width, glass_core::TOPBAR_USABLE_WIDTH_MAX);
+        SliderKind::TopBarUsableWidth.write(&mut cfg, &mut bat, 10.0);
+        assert_eq!(cfg.topbar.usable_width, glass_core::TOPBAR_USABLE_WIDTH_MIN);
     }
 
     #[test]

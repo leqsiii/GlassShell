@@ -924,7 +924,36 @@ fn group_slider_row(
     sliders: &mut Vec<SliderTrack>,
 ) {
     group_slider_row_ex(
-        grp, p, y, setting_id, title, desc, kind, cfg, bat, sliders, true,
+        grp, p, y, setting_id, title, desc, kind, cfg, bat, sliders, true, None,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn group_usable_width_row(
+    grp: &mut InsetGroup,
+    p: &mut PageCtx,
+    y: &mut f32,
+    setting_id: &'static str,
+    title: &str,
+    desc: &str,
+    cfg: &AppConfig,
+    bat: &BatteryDetails,
+    sliders: &mut Vec<SliderTrack>,
+    controls: &mut Vec<HitControl>,
+) {
+    group_slider_row_ex(
+        grp,
+        p,
+        y,
+        setting_id,
+        title,
+        desc,
+        SliderKind::TopBarUsableWidth,
+        cfg,
+        bat,
+        sliders,
+        true,
+        Some(controls),
     );
 }
 
@@ -941,6 +970,7 @@ fn group_slider_row_ex(
     bat: &BatteryDetails,
     sliders: &mut Vec<SliderTrack>,
     enabled: bool,
+    controls: Option<&mut Vec<HitControl>>,
 ) {
     let h = slider_row_h(p.tokens);
     let row = D2D_RECT_F {
@@ -951,6 +981,17 @@ fn group_slider_row_ex(
     };
     let jumped = p.note_setting_y(setting_id, *y);
     grp.divider_if_needed(p, *y);
+    let (min, max) = kind.effective_range(cfg);
+    let editable = kind == SliderKind::TopBarUsableWidth && controls.is_some();
+    let cur = kind.read(cfg, bat).clamp(min, max);
+    let val_str = if editable {
+        match p.st.usable_width_edit.as_deref() {
+            Some(buf) => format!("{buf}_"),
+            None => format!("{cur:.0} px"),
+        }
+    } else {
+        kind.format_value(cfg, bat, p.lang)
+    };
     if p.is_visible(row) {
         let focused = enabled && p.is_slider_focused(sliders.len());
         let hovered = enabled && p.is_hovered(row);
@@ -962,7 +1003,6 @@ fn group_slider_row_ex(
         grp.draw_row_highlight(p, row, hovered || is_dragging, jumped, false);
 
         let pad = p.tokens.metrics.card_padding;
-        let val_str = kind.format_value(cfg, bat, p.lang);
         let val_w = (measure_label_w(p, &val_str) + 4.0).max(58.0);
         // The track gives way to a long title, never the other way round.
         let room = p.cx1 - p.cx0 - pad * 2.0;
@@ -1018,8 +1058,6 @@ fn group_slider_row_ex(
                 p.tokens.text_secondary
             },
         );
-        let (min, max) = kind.range(cfg);
-        let cur = kind.read(cfg, bat);
         let frac = ((cur - min) / (max - min).max(0.001)).clamp(0.0, 1.0);
         let (track_left, track_right) = draw_slider(
             &p.st.surface,
@@ -1037,6 +1075,20 @@ fn group_slider_row_ex(
             p.rtl,
         );
 
+        if editable {
+            if let Some(ctrls) = controls {
+                ctrls.push(HitControl {
+                    rect: D2D_RECT_F {
+                        left: val_r.left - 6.0,
+                        top: val_r.top - 3.0,
+                        right: val_r.right + 6.0,
+                        bottom: val_r.bottom + 3.0,
+                    },
+                    action: ControlAction::FocusTopBarUsableWidth,
+                    focusable: true,
+                });
+            }
+        }
         if focused {
             let focus_r = D2D_RECT_F {
                 left: row.left + 3.0,
@@ -2779,6 +2831,7 @@ fn render_appearance(
             bat,
             sliders,
             !cfg.theme.dock_sync_radius,
+            None,
         );
     }
     g5.end(p, y);

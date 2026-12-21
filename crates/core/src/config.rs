@@ -1775,6 +1775,10 @@ pub struct TopBarConfig {
     pub adaptive_preserve_bright_dark: bool,
     #[serde(default = "default_true")]
     pub show_global_menu: bool,
+    #[serde(default)]
+    pub usable_width_enabled: bool,
+    #[serde(default = "default_topbar_usable_width")]
+    pub usable_width: f32,
     #[serde(default = "default_true")]
     pub show_system_tray: bool,
     #[serde(default = "default_true")]
@@ -2093,6 +2097,37 @@ fn default_preview_show_delay_ms() -> u32 {
 fn default_preview_hide_delay_ms() -> u32 {
     200
 }
+pub const TOPBAR_USABLE_WIDTH_MIN: f32 = 480.0;
+pub const TOPBAR_USABLE_WIDTH_MAX: f32 = 10240.0;
+pub const TOPBAR_USABLE_WIDTH_DEFAULT: f32 = 1920.0;
+
+fn default_topbar_usable_width() -> f32 {
+    TOPBAR_USABLE_WIDTH_DEFAULT
+}
+
+/// Effective usable TopBar width (DIP) for a monitor `monitor_w` DIP wide.
+/// Disabled or a width at least as wide as the monitor means full monitor width.
+pub fn topbar_effective_width(enabled: bool, configured: f32, monitor_w: f32) -> f32 {
+    if !monitor_w.is_finite() || monitor_w <= 0.0 {
+        return 0.0;
+    }
+    if !enabled {
+        return monitor_w;
+    }
+    let width = if configured.is_finite() {
+        configured.clamp(TOPBAR_USABLE_WIDTH_MIN, TOPBAR_USABLE_WIDTH_MAX)
+    } else {
+        TOPBAR_USABLE_WIDTH_DEFAULT
+    };
+    width.min(monitor_w)
+}
+
+/// Centered TopBar usable rect in DIP relative to the monitor: `(left_offset, width)`.
+pub fn topbar_usable_rect(enabled: bool, configured: f32, monitor_w: f32) -> (f32, f32) {
+    let width = topbar_effective_width(enabled, configured, monitor_w);
+    ((monitor_w - width) * 0.5, width)
+}
+
 fn default_topbar_height() -> f32 {
     28.0
 }
@@ -2241,6 +2276,8 @@ impl Default for TopBarConfig {
             split_right: None,
             split_center: SplitCenter::All,
             height: default_topbar_height(),
+            usable_width_enabled: false,
+            usable_width: default_topbar_usable_width(),
             reserve_work_area: true,
             adaptive_color: true,
             adaptive_disable_glass: true,
@@ -2565,6 +2602,12 @@ impl AppConfig {
             0.80,
             1.35,
             default_island_scale(),
+        );
+        self.topbar.usable_width = clamp_finite_f32(
+            self.topbar.usable_width,
+            TOPBAR_USABLE_WIDTH_MIN,
+            TOPBAR_USABLE_WIDTH_MAX,
+            default_topbar_usable_width(),
         );
         if !self.topbar.weather.latitude.is_finite() || !self.topbar.weather.longitude.is_finite() {
             self.topbar.weather.latitude = 0.0;
@@ -3359,6 +3402,31 @@ clock_centered = true
 
         let _ = fs::remove_file(&dest);
         let _ = fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn topbar_usable_width_defaults_clamps_and_centers() {
+        let cfg = AppConfig::default();
+        assert!(!cfg.topbar.usable_width_enabled);
+        assert_eq!(cfg.topbar.usable_width, TOPBAR_USABLE_WIDTH_DEFAULT);
+        let mut cfg = AppConfig::default();
+        cfg.topbar.usable_width = 10.0;
+        cfg.validate_and_clamp();
+        assert_eq!(cfg.topbar.usable_width, TOPBAR_USABLE_WIDTH_MIN);
+        cfg.topbar.usable_width = 99999.0;
+        cfg.validate_and_clamp();
+        assert_eq!(cfg.topbar.usable_width, TOPBAR_USABLE_WIDTH_MAX);
+        cfg.topbar.usable_width = f32::NAN;
+        cfg.validate_and_clamp();
+        assert_eq!(cfg.topbar.usable_width, TOPBAR_USABLE_WIDTH_DEFAULT);
+
+        assert_eq!(topbar_effective_width(false, 1000.0, 5000.0), 5000.0);
+        assert_eq!(topbar_effective_width(true, 1000.0, 5000.0), 1000.0);
+        assert_eq!(topbar_usable_rect(true, 1000.0, 5000.0), (2000.0, 1000.0));
+        assert_eq!(topbar_effective_width(true, 1920.0, 1280.0), 1280.0);
+        assert_eq!(topbar_usable_rect(true, 1920.0, 1280.0), (0.0, 1280.0));
+        assert_eq!(topbar_effective_width(true, 6000.0, 5000.0), 5000.0);
+        assert_eq!(topbar_usable_rect(true, f32::NAN, 5000.0), (1540.0, 1920.0));
     }
 
     #[test]

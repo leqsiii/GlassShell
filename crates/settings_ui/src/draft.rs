@@ -170,6 +170,12 @@ pub fn validate_draft(snap: &SettingsSnapshot) -> Result<(), String> {
     {
         return Err("topbar.glass_island.standalone_scale out of valid range (0.80..=1.35)".into());
     }
+    if !cfg.topbar.usable_width.is_finite()
+        || !(glass_core::TOPBAR_USABLE_WIDTH_MIN..=glass_core::TOPBAR_USABLE_WIDTH_MAX)
+            .contains(&cfg.topbar.usable_width)
+    {
+        return Err("topbar.usable_width out of valid range (480..=10240)".into());
+    }
     if !cfg.theme.text_scale.is_finite() || !(0.75..=1.5).contains(&cfg.theme.text_scale) {
         return Err("theme.text_scale out of valid range (0.75..=1.5)".into());
     }
@@ -1387,6 +1393,34 @@ impl SettingsDraftManager {
             SliderKind::TopBarHeight,
             old_c.topbar.height != new_c.topbar.height,
         );
+        if old_c.topbar.usable_width_enabled != new_c.topbar.usable_width_enabled {
+            let fmt = |enabled: bool, width: f32| {
+                if enabled {
+                    format!("{:.0} px", width)
+                } else {
+                    "—".to_string()
+                }
+            };
+            items.push(DraftChangeItem {
+                tab: SettingsTab::TopBar,
+                setting_id: "topbar.usable_width",
+                label_key: "tb_cfg.usable_width",
+                old_value: fmt(old_c.topbar.usable_width_enabled, old_c.topbar.usable_width),
+                new_value: fmt(new_c.topbar.usable_width_enabled, new_c.topbar.usable_width),
+                requires_restart: false,
+            });
+        } else if new_c.topbar.usable_width_enabled
+            && (old_c.topbar.usable_width - new_c.topbar.usable_width).abs() > 0.01
+        {
+            items.push(DraftChangeItem {
+                tab: SettingsTab::TopBar,
+                setting_id: "topbar.usable_width_value",
+                label_key: "tb_cfg.usable_width_value",
+                old_value: format!("{:.0} px", old_c.topbar.usable_width),
+                new_value: format!("{:.0} px", new_c.topbar.usable_width),
+                requires_restart: false,
+            });
+        }
 
         // Appearance
         let old_tm = old_c.theme.resolved_mode();

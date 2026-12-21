@@ -2701,6 +2701,54 @@ pub(crate) const EXTRA_CATALOG: &[ExtraEntry] = &[
         ],
     ),
     (
+        "tb_cfg.usable_width",
+        [
+            "Limit Top Bar usable width", "Обмежити корисну ширину верхньої панелі", "Ограничить полезную ширину верхней панели", "تحديد عرض الاستخدام المفيد للشريط العلوي",
+            "Ограничаване полезната ширина на горната лента", "限制顶部栏可用宽度", "限制頂部欄可用寬度", "Omezit použitelnou šířku horní lišty",
+            "Bruikbare breedte van TopBar beperken", "Limiter la largeur utile de la TopBar", "Nutzbare Breite der TopBar begrenzen", "Περιορισμός ωφέλιμου πλάτους της επάνω μπάρας",
+            "A felső sáv hasznos szélességének korlátozása", "Limita larghezza utile della barra superiore", "トップバーの有効幅を制限", "상단 바 사용 가능 너비 제한",
+            "Ogranicz użyteczną szerokość górnego paska", "Limitar largura útil da Barra Superior", "Limitar largura útil da Barra Superior",
+            "Obmedziť použiteľnú šírku hornej lišty", "Limitar ancho útil de la barra superior", "Begränsa TopBars användbara bredd",
+            "จำกัดความกว้างใช้งานของแถบบน", "Üst Çubuğun kullanılabilir genişliğini sınırla", "Giới hạn chiều rộng khả dụng của Thanh trên",
+        ],
+    ),
+    (
+        "tb_cfg.usable_width_desc",
+        [
+            "Safe centered width for AMD Eyefinity / NVIDIA Surround; shows slider and numeric entry", "Безпечна центрована ширина для AMD Eyefinity / NVIDIA Surround; показує повзунок і поле числа", "Безопасная центрированная ширина для AMD Eyefinity / NVIDIA Surround; показывает ползунок и поле числа", "عرض آمن ومتمركز لـ AMD Eyefinity / NVIDIA Surround؛ يعرض شريط التمرير وإدخال الرقم",
+            "Безопасна центрирана ширина за AMD Eyefinity / NVIDIA Surround; показва плъзгач и поле за число", "适用于 AMD Eyefinity / NVIDIA Surround 的安全居中宽度；显示滑块和数字输入", "適用於 AMD Eyefinity / NVIDIA Surround 的安全置中寬度；顯示滑桿與數字輸入", "Bezpečná vycentrovaná šířka pro AMD Eyefinity / NVIDIA Surround; zobrazí posuvník a číselné pole",
+            "Veilige gecentreerde breedte voor AMD Eyefinity / NVIDIA Surround; toont schuif en numeriek veld", "Largeur centrée sûre pour AMD Eyefinity / NVIDIA Surround ; affiche le curseur et la saisie numérique", "Sichere zentrierte Breite für AMD Eyefinity / NVIDIA Surround; zeigt Schieber und Zahlenfeld", "Ασφαλές κεντραρισμένο πλάτος για AMD Eyefinity / NVIDIA Surround· εμφανίζει ρυθμιστή και πεδίο αριθμού",
+            "Biztonságos középre igazított szélesség AMD Eyefinity / NVIDIA Surroundhoz; csúszkát és számmezőt mutat", "Larghezza centrata sicura per AMD Eyefinity / NVIDIA Surround; mostra cursore e campo numerico", "AMD Eyefinity / NVIDIA Surround 向けの安全な中央揃え幅。スライダーと数値入力欄を表示します", "AMD Eyefinity / NVIDIA Surround용 안전한 중앙 정렬 너비; 슬라이더와 숫자 입력란 표시",
+            "Bezpieczna wyśrodkowana szerokość dla AMD Eyefinity / NVIDIA Surround; pokazuje suwak i pole liczbowe", "Largura centralizada segura para AMD Eyefinity / NVIDIA Surround; mostra controle deslizante e campo numérico", "Largura centrada segura para AMD Eyefinity / NVIDIA Surround; mostra controlo deslizante e campo numérico",
+            "Bezpečná vycentrovaná šírka pre AMD Eyefinity / NVIDIA Surround; zobrazí posúvač a číselné pole", "Ancho centrado seguro para AMD Eyefinity / NVIDIA Surround; muestra el deslizador y el campo numérico", "Säker centrerad bredd för AMD Eyefinity / NVIDIA Surround; visar reglage och nummerfält",
+            "ความกว้างกึ่งกลางปลอดภัยสำหรับ AMD Eyefinity / NVIDIA Surround แสดงแถบเลื่อนและช่องตัวเลข", "AMD Eyefinity / NVIDIA Surround için güvenli ortalanmış genişlik; kaydırıcı ve sayı alanını gösterir", "Chiều rộng căn giữa an toàn cho AMD Eyefinity / NVIDIA Surround; hiển thị thanh trượt và ô số",
+        ],
+    ),
+    (
+        "tb_cfg.usable_width_hint",
+        [
+            "Drag the slider or click the value to type it with the keyboard (numbers only). Current max", "Перетягніть повзунок або натисніть значення, щоб ввести його з клавіатури (лише цифри). Поточний максимум", "Перетащите ползунок или нажмите значение, чтобы ввести его с клавиатуры (только цифры). Текущий максимум", "اسحب شريط التمرير أو انقر على القيمة لكتابتها بلوحة المفاتيح (أرقام فقط). الحد الأقصى الحالي",
+            "Плъзнете плъзгача или щракнете стойността, за да я въведете с клавиатурата (само цифри). Текущ максимум", "拖动滑块或点击数值用键盘输入（仅数字）。当前最大值", "拖曳滑桿或點擊數值以鍵盤輸入（僅數字）。目前最大值", "Posuňte posuvník nebo klikněte na hodnotu a zadejte ji klávesnicí (jen číslice). Aktuální maximum",
+            "Sleep de schuif of klik op de waarde om deze met het toetsenbord te typen (alleen cijfers). Huidig maximum", "Faites glisser le curseur ou cliquez sur la valeur pour la saisir au clavier (chiffres uniquement). Maximum actuel", "Schieber ziehen oder auf den Wert klicken, um ihn per Tastatur einzugeben (nur Zahlen). Aktuelles Maximum", "Σύρετε τον ρυθμιστή ή κάντε κλικ στην τιμή για πληκτρολόγηση (μόνο αριθμοί). Τρέχον μέγιστο",
+            "Húzza a csúszkát, vagy kattintson az értékre a billentyűzetes bevitelhez (csak számok). Aktuális maximum", "Trascina il cursore o fai clic sul valore per digitarlo da tastiera (solo numeri). Massimo attuale", "スライダーをドラッグするか数値をクリックしてキーボード入力（数字のみ）。現在の最大値", "슬라이더를 끌거나 값을 클릭해 키보드로 입력하세요(숫자만). 현재 최대값",
+            "Przeciągnij suwak lub kliknij wartość, aby wpisać ją z klawiatury (tylko cyfry). Bieżące maksimum", "Arraste o controle ou clique no valor para digitá-lo no teclado (apenas números). Máximo atual", "Arraste o controlo ou clique no valor para o introduzir no teclado (apenas números). Máximo atual",
+            "Posuňte posúvač alebo kliknite na hodnotu a zadajte ju klávesnicou (len číslice). Aktuálne maximum", "Arrastra el deslizador o haz clic en el valor para escribirlo con el teclado (solo números). Máximo actual", "Dra reglaget eller klicka på värdet för att skriva det med tangentbordet (endast siffror). Nuvarande max",
+            "ลากแถบเลื่อนหรือคลิกค่าเพื่อพิมพ์ด้วยแป้นพิมพ์ (ตัวเลขเท่านั้น) ค่าสูงสุดปัจจุบัน", "Kaydırıcıyı sürükleyin veya değere tıklayıp klavyeyle yazın (yalnızca sayılar). Geçerli en fazla", "Kéo thanh trượt hoặc nhấp vào giá trị để nhập bằng bàn phím (chỉ số). Tối đa hiện tại",
+        ],
+    ),
+    (
+        "tb_cfg.usable_width_value",
+        [
+            "Usable width", "Корисна ширина", "Полезная ширина", "العرض المفيد",
+            "Полезна ширина", "可用宽度", "可用寬度", "Použitelná šířka",
+            "Bruikbare breedte", "Largeur utile", "Nutzbare Breite", "Ωφέλιμο πλάτος",
+            "Hasznos szélesség", "Larghezza utile", "有効幅", "사용 가능 너비",
+            "Użyteczna szerokość", "Largura útil", "Largura útil",
+            "Použiteľná šírka", "Ancho útil", "Användbar bredd",
+            "ความกว้างใช้งาน", "Kullanılabilir genişlik", "Chiều rộng khả dụng",
+        ],
+    ),
+    (
         "app_cfg.theme_mode",
         [
             "Theme",

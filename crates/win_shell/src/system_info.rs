@@ -752,12 +752,12 @@ fn query_winrt_active_wifi_profile() -> Option<(String, u8)> {
     .flatten()
 }
 
-/// Queries Wi-Fi + Ethernet status, radio state, active network name, AND saved profiles on demand
-/// using strictly privacy-safe, zero-location APIs (`iphlpapi.dll`, WinRT `Devices.Radios`,
-/// WinRT `NetworkInformation`, and saved-profile enumeration via `WlanGetProfileList`).
+/// Queries Wi-Fi + Ethernet status, radio state, active network name, saved profiles and the
+/// networks nearby.
 ///
-/// Never calls `WlanGetAvailableNetworkList` or `WlanScan`, so Windows 11 NEVER prompts for
-/// or logs Location / Geolocation service access for GlassShell.
+/// Reads the current connection and the network list from the WLAN API, so Windows 11 24H2 may
+/// show its location prompt. Call it only after the user opens the Wi-Fi flyout or acts in it;
+/// background code uses `get_network_summary_no_location` or `get_connected_wifi_ssid`.
 pub fn get_wifi_status() -> WifiStatus {
     let ip_info = query_network_adapters_iphlp();
     let fallback_ip = if !ip_info.wifi_ipv4.is_empty() {
@@ -2527,83 +2527,14 @@ pub fn should_emit_wifi_connect_notice(ssid: &str) -> bool {
     }
 }
 
-/// Fast, non-scanning native WLAN query returning the currently connected Wi-Fi SSID (if any).
-/// Never invokes `netsh.exe` and never scans nearby access points.
+/// Name of the connected Wi-Fi network (if any), for the background "connected" notice.
+///
+/// Reads the WinRT connection profile. The WLAN API gives the same name, but Windows 11 24H2
+/// shows its location prompt for it, and nobody asked for that at startup.
 pub fn get_connected_wifi_ssid() -> Option<String> {
-    struct WlanHandle(HANDLE);
-    impl Drop for WlanHandle {
-        fn drop(&mut self) {
-            if !self.0.is_invalid() {
-                // SAFETY: `WlanHandle` exclusively owns the handle returned by `WlanOpenHandle`.
-                unsafe {
-                    let _ = WlanCloseHandle(self.0, None);
-                }
-            }
-        }
-    }
-
-    // SAFETY: Queries WLAN interface enumeration and current connection attributes; all returned
-    // pointers are null/size-checked and freed with `WlanFreeMemory`.
-    unsafe {
-        let mut neg_ver = 0u32;
-        let mut raw_handle = HANDLE::default();
-        if WlanOpenHandle(2, None, &mut neg_ver, &mut raw_handle) != ERROR_SUCCESS.0
-            || raw_handle.is_invalid()
-        {
-            return None;
-        }
-        let _handle_guard = WlanHandle(raw_handle);
-
-        let mut iface_list_ptr: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
-        if WlanEnumInterfaces(raw_handle, None, &mut iface_list_ptr) != ERROR_SUCCESS.0
-            || iface_list_ptr.is_null()
-        {
-            return None;
-        }
-        let ifaces = std::slice::from_raw_parts(
-            (*iface_list_ptr).InterfaceInfo.as_ptr(),
-            (*iface_list_ptr).dwNumberOfItems as usize,
-        );
-        let chosen_guid = ifaces
-            .iter()
-            .find(|info| info.isState == wlan_interface_state_connected)
-            .map(|info| info.InterfaceGuid);
-        WlanFreeMemory(iface_list_ptr as *mut _);
-
-        let guid = chosen_guid?;
-        let mut conn_sz = 0u32;
-        let mut conn_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
-        if WlanQueryInterface(
-            raw_handle,
-            &guid,
-            wlan_intf_opcode_current_connection,
-            None,
-            &mut conn_sz,
-            &mut conn_ptr,
-            None,
-        ) != ERROR_SUCCESS.0
-            || conn_ptr.is_null()
-        {
-            return None;
-        }
-        let ssid = if conn_sz as usize >= std::mem::size_of::<WLAN_CONNECTION_ATTRIBUTES>() {
-            let attr = &*(conn_ptr as *const WLAN_CONNECTION_ATTRIBUTES);
-            let dot = &attr.wlanAssociationAttributes.dot11Ssid;
-            let len = (dot.uSSIDLength as usize).min(dot.ucSSID.len());
-            if len > 0 {
-                let s = String::from_utf8_lossy(&dot.ucSSID[..len])
-                    .trim()
-                    .to_string();
-                (!s.is_empty()).then_some(s)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        WlanFreeMemory(conn_ptr);
-        ssid
-    }
+    query_winrt_active_wifi_profile()
+        .map(|(name, _)| name.trim().to_string())
+        .filter(|name| !name.is_empty())
 }
 
 /// RAII registration guard for WinRT `NetworkInformation::NetworkStatusChanged`.
@@ -2828,6 +2759,25 @@ SSID 2 : CafeFree
     fn network_summary_no_location_runs_and_populates_cache_safely() {
         let _summary = get_network_summary_no_location();
         assert!(is_wifi_cache_initialized());
+    }
+
+    #[test]
+    fn background_wifi_checks_never_reach_the_location_prompt() {
+        let source = include_str!("system_info.rs");
+        for name in [
+            "pub fn get_connected_wifi_ssid()",
+            "pub fn get_network_summary_no_location()",
+            "fn query_winrt_active_wifi_profile()",
+        ] {
+            let start = source.find(name).expect("function exists");
+            let body = &source[start..];
+            let body = &body[..body.find("\n}").expect("function ends")];
+            assert!(!body.contains("WlanOpenHandle"), "{name} uses the WLAN API");
+            assert!(
+                !body.contains("get_wifi_status"),
+                "{name} reads the full status"
+            );
+        }
     }
 
     #[test]

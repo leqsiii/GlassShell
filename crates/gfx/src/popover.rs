@@ -537,9 +537,9 @@ unsafe extern "system" fn outside_click_mouse_proc(
     .unwrap_or_else(|_| CallNextHookEx(HHOOK::default(), code, wparam, lparam))
 }
 
-/// Reliably brings a popup/modal window (Launchpad, Spotlight, Settings, Flyouts) to foreground
-/// even when triggered from a `WS_EX_NOACTIVATE` dock or topbar window.
 fn thread_capture_for_window(hwnd: HWND) -> HWND {
+    // SAFETY: `hwnd` is only queried for its owning thread; `GetGUIThreadInfo`
+    // reads that thread's capture atomically without touching its message queue.
     let tid = unsafe { GetWindowThreadProcessId(hwnd, None) };
     if tid == 0 {
         return HWND::default();
@@ -548,6 +548,7 @@ fn thread_capture_for_window(hwnd: HWND) -> HWND {
         cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
         ..Default::default()
     };
+    // SAFETY: `info` is a valid zeroed GUITHREADINFO with `cbSize` set.
     if unsafe { GetGUIThreadInfo(tid, &mut info) }.is_ok() {
         info.hwndCapture
     } else {
@@ -576,17 +577,24 @@ impl TransientMouseHook {
         let mut state = MOUSE_HOOK_THREAD.lock().unwrap_or_else(|e| e.into_inner());
         if state.refs == 0 {
             let (tx, rx) = std::sync::mpsc::sync_channel::<Option<u32>>(1);
-            let join = std::thread::Builder::new()
+            // SAFETY: the hook thread owns the message loop for its lifetime; the
+            // hook callback only uses atomics and thread-safe Win32 queries/posts.
+            let join = match std::thread::Builder::new()
                 .name("glass-mouse-hook".into())
                 .spawn(move || {
+                    // SAFETY: installing a global low-level mouse hook on this
+                    // thread, which immediately enters a GetMessage loop below.
                     let hook = unsafe {
                         SetWindowsHookExW(WH_MOUSE_LL, Some(outside_click_mouse_proc), None, 0)
                     };
                     match hook {
                         Ok(hook) => {
+                            // SAFETY: `GetCurrentThreadId` is always valid.
                             let tid = unsafe { GetCurrentThreadId() };
                             let _ = tx.send(Some(tid));
                             let mut msg = MSG::default();
+                            // SAFETY: `msg` is a valid MSG buffer; the loop ends on
+                            // WM_QUIT before unhooking the hook installed above.
                             unsafe {
                                 while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                                     let _ = TranslateMessage(&msg);
@@ -595,18 +603,41 @@ impl TransientMouseHook {
                                 let _ = UnhookWindowsHookEx(hook);
                             }
                         }
-                        Err(_) => {
+                        Err(e) => {
+                            log_msg(
+                                LogLevel::Warn,
+                                "popover",
+                                &format!("WH_MOUSE_LL hook install failed: {e}"),
+                            );
                             let _ = tx.send(None);
                         }
                     }
-                })
-                .ok()?;
+                }) {
+                Ok(join) => join,
+                Err(e) => {
+                    log_msg(
+                        LogLevel::Warn,
+                        "popover",
+                        &format!("glass-mouse-hook thread spawn failed: {e}"),
+                    );
+                    return None;
+                }
+            };
             match rx.recv_timeout(std::time::Duration::from_secs(2)) {
                 Ok(Some(tid)) => {
                     state.tid = tid;
                     state.join = Some(join);
                 }
-                _ => {
+                Ok(None) => {
+                    let _ = join.join();
+                    return None;
+                }
+                Err(e) => {
+                    log_msg(
+                        LogLevel::Warn,
+                        "popover",
+                        &format!("glass-mouse-hook did not become ready: {e}"),
+                    );
                     let _ = join.join();
                     return None;
                 }
@@ -623,8 +654,16 @@ impl Drop for TransientMouseHook {
         state.refs = state.refs.saturating_sub(1);
         if state.refs == 0 {
             if state.tid != 0 {
+                // SAFETY: `state.tid` is a live thread id owned by this guard;
+                // posting WM_QUIT wakes its GetMessage loop to unhook and exit.
                 unsafe {
-                    let _ = PostThreadMessageW(state.tid, WM_QUIT, WPARAM(0), LPARAM(0));
+                    if let Err(e) = PostThreadMessageW(state.tid, WM_QUIT, WPARAM(0), LPARAM(0)) {
+                        log_msg(
+                            LogLevel::Warn,
+                            "popover",
+                            &format!("glass-mouse-hook WM_QUIT failed: {e}"),
+                        );
+                    }
                 }
                 state.tid = 0;
             }
@@ -635,6 +674,8 @@ impl Drop for TransientMouseHook {
     }
 }
 
+/// Reliably brings a popup/modal window (Launchpad, Spotlight, Settings, Flyouts) to foreground
+/// even when triggered from a `WS_EX_NOACTIVATE` dock or topbar window.
 pub fn force_foreground_window(hwnd: HWND) {
     if hwnd.0.is_null() {
         return;

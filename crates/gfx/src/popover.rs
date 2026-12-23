@@ -17,6 +17,7 @@ use glass_core::{
 };
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering};
+use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use windows::core::w;
@@ -33,10 +34,10 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetCapture, GetKeyState, GetKeyboardLayout, MapVirtualKeyExW, ReleaseCapture,
-    SetCapture, SetFocus, ToUnicodeEx, TrackMouseEvent, MAPVK_VK_TO_VSC, TME_LEAVE,
-    TRACKMOUSEEVENT, VK_CAPITAL, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN,
-    VK_MENU, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    GetAsyncKeyState, GetKeyState, GetKeyboardLayout, MapVirtualKeyExW, ReleaseCapture, SetCapture,
+    SetFocus, ToUnicodeEx, TrackMouseEvent, MAPVK_VK_TO_VSC, TME_LEAVE, TRACKMOUSEEVENT,
+    VK_CAPITAL, VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_LWIN, VK_MENU,
+    VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
@@ -52,6 +53,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEFIRST, WM_MOUSELAST, WM_MOUSEMOVE, WM_QUIT,
     WM_RBUTTONDOWN, WM_SETCURSOR, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetGUIThreadInfo, GetMessageW, PostThreadMessageW, GUITHREADINFO,
 };
 
 static ACTIVE_MODAL_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -492,11 +496,16 @@ unsafe extern "system" fn outside_click_mouse_proc(
                     } else {
                         HWND::default()
                     };
-                    let cap = GetCapture();
-                    if IsWindow(hwnd).as_bool()
-                        && cap != hwnd
-                        && (extra_hwnd.0.is_null() || cap != extra_hwnd)
-                    {
+                    let cap = thread_capture_for_window(hwnd);
+                    let extra_cap = if extra_hwnd.0.is_null() {
+                        HWND::default()
+                    } else {
+                        thread_capture_for_window(extra_hwnd)
+                    };
+                    let capture_held = cap == hwnd
+                        || (!extra_hwnd.0.is_null()
+                            && (cap == extra_hwnd || extra_cap == extra_hwnd));
+                    if IsWindow(hwnd).as_bool() && !capture_held {
                         let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
                         let mut rect = RECT::default();
                         let mut inside = false;
@@ -530,6 +539,102 @@ unsafe extern "system" fn outside_click_mouse_proc(
 
 /// Reliably brings a popup/modal window (Launchpad, Spotlight, Settings, Flyouts) to foreground
 /// even when triggered from a `WS_EX_NOACTIVATE` dock or topbar window.
+fn thread_capture_for_window(hwnd: HWND) -> HWND {
+    let tid = unsafe { GetWindowThreadProcessId(hwnd, None) };
+    if tid == 0 {
+        return HWND::default();
+    }
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetGUIThreadInfo(tid, &mut info) }.is_ok() {
+        info.hwndCapture
+    } else {
+        HWND::default()
+    }
+}
+
+struct MouseHookThreadState {
+    refs: usize,
+    tid: u32,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+static MOUSE_HOOK_THREAD: Mutex<MouseHookThreadState> = Mutex::new(MouseHookThreadState {
+    refs: 0,
+    tid: 0,
+    join: None,
+});
+
+/// Dedicated-thread WH_MOUSE_LL owner. Keeping the hook off the UI thread means
+/// cursor input stays responsive while modal animations block on vblank waits.
+struct TransientMouseHook;
+
+impl TransientMouseHook {
+    fn install() -> Option<Self> {
+        let mut state = MOUSE_HOOK_THREAD.lock().unwrap_or_else(|e| e.into_inner());
+        if state.refs == 0 {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<Option<u32>>(1);
+            let join = std::thread::Builder::new()
+                .name("glass-mouse-hook".into())
+                .spawn(move || {
+                    let hook = unsafe {
+                        SetWindowsHookExW(WH_MOUSE_LL, Some(outside_click_mouse_proc), None, 0)
+                    };
+                    match hook {
+                        Ok(hook) => {
+                            let tid = unsafe { GetCurrentThreadId() };
+                            let _ = tx.send(Some(tid));
+                            let mut msg = MSG::default();
+                            unsafe {
+                                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                                    let _ = TranslateMessage(&msg);
+                                    DispatchMessageW(&msg);
+                                }
+                                let _ = UnhookWindowsHookEx(hook);
+                            }
+                        }
+                        Err(_) => {
+                            let _ = tx.send(None);
+                        }
+                    }
+                })
+                .ok()?;
+            match rx.recv_timeout(std::time::Duration::from_secs(2)) {
+                Ok(Some(tid)) => {
+                    state.tid = tid;
+                    state.join = Some(join);
+                }
+                _ => {
+                    let _ = join.join();
+                    return None;
+                }
+            }
+        }
+        state.refs += 1;
+        Some(Self)
+    }
+}
+
+impl Drop for TransientMouseHook {
+    fn drop(&mut self) {
+        let mut state = MOUSE_HOOK_THREAD.lock().unwrap_or_else(|e| e.into_inner());
+        state.refs = state.refs.saturating_sub(1);
+        if state.refs == 0 {
+            if state.tid != 0 {
+                unsafe {
+                    let _ = PostThreadMessageW(state.tid, WM_QUIT, WPARAM(0), LPARAM(0));
+                }
+                state.tid = 0;
+            }
+            if let Some(join) = state.join.take() {
+                let _ = join.join();
+            }
+        }
+    }
+}
+
 pub fn force_foreground_window(hwnd: HWND) {
     if hwnd.0.is_null() {
         return;
@@ -845,7 +950,7 @@ pub fn quits_on_close(msg: u32) -> bool {
 pub struct ActiveModalGuard {
     prev: isize,
     prev_hook_hwnd: isize,
-    mouse_hook: HHOOK,
+    mouse_hook: Option<TransientMouseHook>,
     popup_hwnd: HWND,
     prev_ext_fg: HWND,
     persistent: bool,
@@ -876,7 +981,7 @@ impl ActiveModalGuard {
         Self {
             prev,
             prev_hook_hwnd: 0,
-            mouse_hook: HHOOK::default(),
+            mouse_hook: None,
             popup_hwnd: HWND::default(),
             prev_ext_fg: HWND::default(),
             persistent: false,
@@ -903,10 +1008,7 @@ impl ActiveModalGuard {
                 HWND::default()
             }
         };
-        let mouse_hook = unsafe {
-            SetWindowsHookExW(WH_MOUSE_LL, Some(outside_click_mouse_proc), None, 0)
-                .unwrap_or_default()
-        };
+        let mouse_hook = TransientMouseHook::install();
         Self {
             prev,
             prev_hook_hwnd,
@@ -964,11 +1066,7 @@ impl ActiveModalGuard {
 
 impl Drop for ActiveModalGuard {
     fn drop(&mut self) {
-        if !self.mouse_hook.0.is_null() {
-            unsafe {
-                let _ = UnhookWindowsHookEx(self.mouse_hook);
-            }
-        }
+        drop(self.mouse_hook.take());
         if !self.popup_hwnd.0.is_null() {
             TRANSIENT_HOOK_HWND.store(self.prev_hook_hwnd, Ordering::SeqCst);
             TRANSIENT_HOOK_EXTRA_HWND.store(0, Ordering::SeqCst);
@@ -3276,7 +3374,7 @@ mod tests {
         let _guard_clear = ActiveModalGuard {
             prev: 0,
             prev_hook_hwnd: 0,
-            mouse_hook: HHOOK::default(),
+            mouse_hook: None,
             popup_hwnd: HWND::default(),
             prev_ext_fg: HWND::default(),
             persistent: false,

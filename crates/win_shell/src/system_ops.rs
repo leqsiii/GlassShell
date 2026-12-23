@@ -170,7 +170,7 @@ pub fn pwsh_51_exe() -> String {
         .to_string()
 }
 
-fn shell_exec(verb: &str, file: &str, params: &str) {
+pub(crate) fn shell_exec(verb: &str, file: &str, params: &str) {
     let v = to_wide(verb);
     let f = to_wide(file);
     let p = to_wide(params);
@@ -2718,6 +2718,12 @@ fn write_startup_approved_state(enabled: bool) {
 /// Inspects `HKCU\...\Run\GlassShell`, `StartupApproved\Run`, file existence, and path match
 /// against the running executable so the UI never shows a false-positive enabled state.
 pub fn diagnose_autostart_status() -> AutostartStatus {
+    if crate::package::is_packaged() {
+        return crate::package::startup_task_status().unwrap_or_else(|e| {
+            glass_core::logging::log_msg(glass_core::LogLevel::Warn, "autostart", &e);
+            AutostartStatus::Disabled
+        });
+    }
     let Some(raw) = read_run_autostart_value() else {
         return AutostartStatus::Disabled;
     };
@@ -2760,6 +2766,9 @@ fn autostart_command_line(exe: &Path, storage_args: &[String]) -> String {
 }
 
 pub fn set_autostart(enabled: bool) -> Result<(), String> {
+    if crate::package::is_packaged() {
+        return crate::package::set_startup_task(enabled);
+    }
     let exe_opt = if enabled {
         Some(std::env::current_exe().map_err(|e| e.to_string())?)
     } else {
@@ -2855,6 +2864,10 @@ fn desktop_menu_exe(command: &str) -> Option<PathBuf> {
 /// alone: which of the two starts is for the user to choose. Returns the repaired entries.
 pub fn repair_dead_startup_entries() -> Vec<&'static str> {
     let mut repaired = Vec::new();
+    // The package has no entries of its own, and those of a portable copy are not ours.
+    if crate::package::is_packaged() {
+        return repaired;
+    }
     // A run with its own data folder is a guest: it must not take over the system entries.
     if matches!(
         glass_core::paths::current_paths().mode,
@@ -3771,7 +3784,8 @@ fn perform_safe_cleanup_internal(
         }
     }
 
-    if opts.remove_verified_registry {
+    // In a package these entries belong to a portable copy on the same PC.
+    if opts.remove_verified_registry && !crate::package::is_packaged() {
         let found_val = simulated_autostart_val.map(|s| s.to_string()).or_else(|| {
             if apply_live_os_ops {
                 read_run_autostart_value()
@@ -3959,7 +3973,7 @@ fn perform_safe_cleanup_internal(
         }
     }
 
-    if opts.delete_exe && apply_live_os_ops {
+    if opts.delete_exe && apply_live_os_ops && !crate::package::is_packaged() {
         if let Ok(exe) = std::env::current_exe() {
             rep.exe_deletion_scheduled = build_self_delete_command(&exe, std::process::id())
                 .spawn()

@@ -7,9 +7,20 @@ use std::sync::{OnceLock, RwLock};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StorageMode {
-    Portable { root: PathBuf },
-    CustomDataDir { root: PathBuf },
-    AppDataFallback { roaming: PathBuf, local: PathBuf },
+    Portable {
+        root: PathBuf,
+    },
+    CustomDataDir {
+        root: PathBuf,
+    },
+    AppDataFallback {
+        roaming: PathBuf,
+        local: PathBuf,
+    },
+    /// Microsoft Store package: the install folder is read-only, Windows owns the data folder.
+    StorePackage {
+        root: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -51,6 +62,7 @@ impl ResolvedPaths {
             StorageMode::Portable { .. } => "set.mode_portable",
             StorageMode::CustomDataDir { .. } => "set.mode_custom",
             StorageMode::AppDataFallback { .. } => "set.mode_appdata",
+            StorageMode::StorePackage { .. } => "set.mode_store",
         }
     }
 
@@ -59,6 +71,7 @@ impl ResolvedPaths {
             StorageMode::Portable { .. } => "Portable",
             StorageMode::CustomDataDir { .. } => "Custom Data Directory",
             StorageMode::AppDataFallback { .. } => "AppData Fallback",
+            StorageMode::StorePackage { .. } => "Microsoft Store",
         }
     }
 
@@ -198,6 +211,8 @@ pub struct PathInitOptions {
     pub force_portable: bool,
     pub custom_data_dir: Option<PathBuf>,
     pub allow_appdata_fallback: bool,
+    /// Data folder of the Store package when this process runs in one.
+    pub store_data_dir: Option<PathBuf>,
 }
 
 static PATH_STATE: OnceLock<RwLock<ResolvedPaths>> = OnceLock::new();
@@ -281,6 +296,21 @@ pub fn resolve_paths_for_exe_dir(exe_dir: &Path, opts: &PathInitOptions) -> Reso
                 marker_present,
             };
         }
+    }
+
+    // Never beside the exe and never the AppData of an older copy: the first is read-only and the
+    // second stays behind when Windows removes the package.
+    if let Some(root) = &opts.store_data_dir {
+        return ResolvedPaths {
+            mode: StorageMode::StorePackage { root: root.clone() },
+            exe_dir: exe_dir.to_path_buf(),
+            data_dir: root.clone(),
+            cache_dir: root.join("Cache"),
+            updates_dir: root.join("Updates"),
+            // Expected here, so Settings has nothing to warn about.
+            portable_dir_readonly: false,
+            marker_present: false,
+        };
     }
 
     let legacy_cfg_exists = legacy_roaming.join("config.toml").exists();
@@ -910,6 +940,7 @@ mod tests {
                 force_portable: false,
                 custom_data_dir: None,
                 allow_appdata_fallback: false,
+                store_data_dir: None,
             },
         );
         assert!(res.is_portable());
@@ -965,6 +996,36 @@ mod tests {
     }
 
     #[test]
+    fn a_store_package_keeps_its_data_in_the_package_folder() {
+        let tmp = std::env::temp_dir().join(format!("glass_store_{}", std::process::id()));
+        fs::create_dir_all(&tmp).unwrap();
+        // The marker of the portable ZIP must not win inside a package.
+        fs::write(tmp.join(PORTABLE_MARKER_FILE), "portable=1\n").unwrap();
+        let root = tmp.join("LocalState");
+        let store = |custom: Option<PathBuf>| {
+            resolve_paths_for_exe_dir(
+                &tmp,
+                &PathInitOptions {
+                    custom_data_dir: custom,
+                    store_data_dir: Some(root.clone()),
+                    ..Default::default()
+                },
+            )
+        };
+        let res = store(None);
+        assert_eq!(res.mode, StorageMode::StorePackage { root: root.clone() });
+        assert_eq!(res.data_dir, root);
+        assert!(res.cache_dir.starts_with(&root) && res.updates_dir.starts_with(&root));
+        assert!(!res.is_portable() && !res.portable_dir_readonly);
+        assert!(res.storage_args().is_empty());
+
+        // `--data-dir` still wins: test runs use it.
+        let custom = tmp.join("custom");
+        assert_eq!(store(Some(custom.clone())).data_dir, custom);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
     fn custom_data_dir_overrides_portable_and_handles_readonly_exe_dir() {
         let pid = std::process::id();
         let exe_file_as_dir = std::env::temp_dir().join(format!("glass_ro_file_{pid}"));
@@ -980,6 +1041,7 @@ mod tests {
                 force_portable: true,
                 custom_data_dir: None,
                 allow_appdata_fallback: true,
+                store_data_dir: None,
             },
         );
         assert!(fallback.portable_dir_readonly);
@@ -991,6 +1053,7 @@ mod tests {
                 force_portable: true,
                 custom_data_dir: Some(custom.clone()),
                 allow_appdata_fallback: false,
+                store_data_dir: None,
             },
         );
         assert_eq!(

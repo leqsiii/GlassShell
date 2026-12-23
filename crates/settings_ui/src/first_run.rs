@@ -198,7 +198,13 @@ fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
                 right: w - PAD_DIP,
                 bottom: 82.0,
             };
-            surface.draw_text_wrapped_ellipsis(st.lang.t("setup.subtitle"), &sf, sub_r, &sb);
+            // The Store asks for consent before an app changes the desktop.
+            let subtitle = if glass_win_shell::package::is_packaged() {
+                "setup.store_consent"
+            } else {
+                "setup.subtitle"
+            };
+            surface.draw_text_wrapped_ellipsis(st.lang.t(subtitle), &sf, sub_r, &sb);
         }
 
         // Borderless hairline toggles (zero nested box!), hiding absent hardware rows

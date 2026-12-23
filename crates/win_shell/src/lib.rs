@@ -21,6 +21,7 @@ pub mod microphone;
 mod net_guard;
 pub mod notification_bridge;
 pub mod ocr;
+pub mod package;
 pub mod providers;
 pub mod requirements;
 pub mod shortcut;

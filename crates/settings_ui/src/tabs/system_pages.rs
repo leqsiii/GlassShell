@@ -38,7 +38,12 @@ pub(super) fn render_general(p: &mut PageCtx, controls: &mut Vec<HitControl>, y:
     g.end(p, y);
 
     section_heading(p, y, t("set.sec_launch"));
-    let mut g = InsetGroup::begin(p, *y, th * 4.0);
+    // The entry would stay in the registry after Windows removes the package.
+    let desktop_menu = !p.st.store_package;
+    if !desktop_menu {
+        p.note_setting_y("general.desktop_context_menu", *y);
+    }
+    let mut g = InsetGroup::begin(p, *y, th * if desktop_menu { 4.0 } else { 3.0 });
     let target = cfg
         .general
         .win_key_opens_menu
@@ -82,7 +87,10 @@ pub(super) fn render_general(p: &mut PageCtx, controls: &mut Vec<HitControl>, y:
             p.st.desktop_context_menu_enabled,
             ControlAction::ToggleDesktopContextMenu,
         ),
-    ] {
+    ]
+    .into_iter()
+    .take(if desktop_menu { 3 } else { 2 })
+    {
         group_toggle_row(
             &mut g,
             p,

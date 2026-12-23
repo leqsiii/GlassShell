@@ -588,7 +588,7 @@ fn check_for_updates_with_timeouts(
     cfg: &UpdateConfig,
     timeouts_ms: (i32, i32, i32, i32),
 ) -> UpdateCheckResult {
-    if !cfg.updates_enabled {
+    if !cfg.updates_enabled || crate::package::is_packaged() {
         return UpdateCheckResult::Disabled;
     }
     let url = releases_api_url(cfg);
@@ -846,6 +846,9 @@ pub fn stage_portable_update(
     cfg: &AppConfig,
     mut on_progress: impl FnMut(u64, u64),
 ) -> Result<StagedUpdate, String> {
+    if crate::package::is_packaged() {
+        return Err("The Microsoft Store installs the updates of this copy".into());
+    }
     let asset = release
         .portable_asset
         .as_ref()

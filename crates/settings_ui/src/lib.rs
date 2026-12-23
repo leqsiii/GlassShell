@@ -4049,6 +4049,9 @@ impl SettingsState {
             ControlAction::OpenGitHubReleases => {
                 open_url_in_browser(GITHUB_RELEASES_URL);
             }
+            ControlAction::OpenStoreUpdates => {
+                glass_win_shell::package::open_store_updates();
+            }
             ControlAction::OpenChangelog => {
                 let target = self
                     .latest_release
@@ -5014,6 +5017,17 @@ fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
                     notify_apply_cb(&applied_cfg, &diff);
                 }
             }
+        }
+        // Windows removes the package. The shell asks before it closes and opens the list of apps.
+        DeferredAction::CleanUninstall if glass_win_shell::package::is_packaged() => {
+            SET_ST.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        st.uninstall_requested = true;
+                        st.closed = true;
+                    }
+                }
+            });
         }
         DeferredAction::CleanUninstall => {
             let snap = SET_ST.with(|c| {
@@ -6547,6 +6561,7 @@ where
             last_anim_tick: None,
             config: initial.clone(),
             autostart_enabled,
+            store_package: glass_win_shell::package::is_packaged(),
             desktop_context_menu_enabled,
             win_taskbar,
             battery,
@@ -6883,6 +6898,7 @@ mod tests {
             last_anim_tick: None,
             config: AppConfig::default(),
             autostart_enabled: false,
+            store_package: false,
             desktop_context_menu_enabled: false,
             win_taskbar: WindowsTaskbarSettings::default(),
             battery: bat_init,
@@ -7001,16 +7017,20 @@ mod tests {
             }
 
             // A search result must have a row to jump to on its page.
+            // The Store package hides some rows, and search must still lead somewhere.
             let mut lost = Vec::new();
-            for entry in crate::search::SEARCH_INDEX {
-                st.tab = entry.tab;
-                st.scroll_y = 0.0;
-                st.pending_scroll_to_setting = Some(entry.id);
-                st.advanced_geometry_open = tabs::is_advanced_appearance(entry.id);
-                if st.render_pass().is_none() {
-                    lost.push((entry.tab, entry.id));
+            for store_package in [true, false] {
+                st.store_package = store_package;
+                for entry in crate::search::SEARCH_INDEX {
+                    st.tab = entry.tab;
+                    st.scroll_y = 0.0;
+                    st.pending_scroll_to_setting = Some(entry.id);
+                    st.advanced_geometry_open = tabs::is_advanced_appearance(entry.id);
+                    if st.render_pass().is_none() {
+                        lost.push((store_package, entry.tab, entry.id));
+                    }
+                    st.pending_scroll_to_setting = None;
                 }
-                st.pending_scroll_to_setting = None;
             }
             assert!(lost.is_empty(), "no row for {lost:?}");
 

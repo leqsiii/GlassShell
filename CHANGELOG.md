@@ -2,6 +2,15 @@
 
 All notable changes to GlassShell are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Microsoft Store package** (`packaging/msix`, `scripts/build-msix.ps1`, `glass_win_shell::package`): the same program in an MSIX. Data lives in the package folder, *Start with Windows* uses a startup task, and the Store installs updates. The first start explains that the Windows taskbar will be hidden, and closing that window changes nothing.
+- **Privacy policy** ([PRIVACY.md](PRIVACY.md)).
+
+### Fixed
+- Windows 11 no longer asks for your location when GlassShell starts. The background check for the "Wi-Fi connected" notice now reads the network name in a way that needs no permission.
+
 ## [1.1.0] - 2026-12-23
 
 The big update after `1.0.2`: a full visual rework, a GlassShell Start menu and much better multi-monitor support.

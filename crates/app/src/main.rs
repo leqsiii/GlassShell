@@ -957,6 +957,7 @@ fn path_options_from_args(args: &[String], env_dir: Option<&str>) -> PathInitOpt
         force_portable,
         custom_data_dir,
         allow_appdata_fallback: false,
+        store_data_dir: glass_win_shell::package::packaged_data_root(),
     }
 }
 
@@ -2814,13 +2815,30 @@ fn main() {
         let default_sel = glass_core::FirstRunPresetSelection::from_device(&input);
         let lang = detect_os_lang(&config.general.language);
         let eff_theme = effective_theme_for(&config);
+        let answer =
+            glass_settings_ui::show_first_run_setup(&eff_theme, lang, &input, &default_sel);
+        // The Store wants consent before the desktop changes, so closing the window means "no".
+        // Nothing has been changed yet; the window comes again at the next start.
+        if answer.is_none() && glass_win_shell::package::is_packaged() {
+            if let Err(e) = std::fs::remove_file(AppConfig::config_path()) {
+                log_msg(
+                    LogLevel::Warn,
+                    "startup",
+                    &format!("Setup was closed, but the new config stays: {e}"),
+                );
+            }
+            drop(session_window);
+            shutdown_ui_caches_and_gfx();
+            shutdown_audio_thread_locals();
+            unsafe { OleUninitialize() };
+            drop(single_instance_guard);
+            return;
+        }
         // Closing the window is not consent to start with Windows.
-        let chosen =
-            glass_settings_ui::show_first_run_setup(&eff_theme, lang, &input, &default_sel)
-                .unwrap_or(glass_core::FirstRunPresetSelection {
-                    autostart: false,
-                    ..default_sel
-                });
+        let chosen = answer.unwrap_or(glass_core::FirstRunPresetSelection {
+            autostart: false,
+            ..default_sel
+        });
         let mut mods = glass_core::TopBarModulesConfig::load_or_create();
         glass_core::apply_first_run_preset(&mut config, &mut mods, &chosen, &input);
         if chosen.autostart {
@@ -3260,7 +3278,12 @@ fn main() {
 
     // Background update check ~3s after launch, then daily (short timeouts, silent on
     // error/up-to-date). The settings are re-read each round, so the switches apply live.
-    std::thread::spawn(|| {
+    // The Store updates its own package.
+    let self_updates = !glass_win_shell::package::is_packaged();
+    std::thread::spawn(move || {
+        if !self_updates {
+            return;
+        }
         let mut offered: Option<String> = None;
         let mut delays = vec![3u64, 20, 60].into_iter();
         loop {
@@ -4694,6 +4717,26 @@ fn main() {
                                     session_locked || display_off,
                                 );
                             }
+                        }
+                    }
+                    // Windows removes the package. The shell gives the taskbar back and closes first:
+                    // Windows would end the process, and its watchdog, without that.
+                    ShellCommand::CleanUninstall { .. }
+                        if glass_win_shell::package::is_packaged() =>
+                    {
+                        let lang = detect_os_lang(&config.general.language);
+                        let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+                        let msg_w = wide(lang.t("store.uninstall_prompt"));
+                        let title_w = wide("GlassShell");
+                        if MessageBoxW(
+                            dock.hwnd,
+                            PCWSTR(msg_w.as_ptr()),
+                            PCWSTR(title_w.as_ptr()),
+                            MB_YESNO | MB_ICONWARNING,
+                        ) == IDYES
+                        {
+                            glass_win_shell::package::open_installed_apps();
+                            push_cmd(ShellCommand::Quit);
                         }
                     }
                     ShellCommand::CleanUninstall { already_confirmed } => {

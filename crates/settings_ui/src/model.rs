@@ -895,6 +895,7 @@ pub enum ControlAction {
     DownloadAndStageUpdate,
     SkipLatestVersion,
     OpenGitHubReleases,
+    OpenStoreUpdates,
     OpenChangelog,
     ReportBug,
     RequestFeature,
@@ -1086,6 +1087,8 @@ pub struct SettingsState {
     pub last_anim_tick: Option<Instant>,
     pub config: AppConfig,
     pub autostart_enabled: bool,
+    /// Runs from the Microsoft Store package: no own updates, no desktop menu entry.
+    pub store_package: bool,
     pub desktop_context_menu_enabled: bool,
     pub win_taskbar: WindowsTaskbarSettings,
     pub battery: BatteryDetails,

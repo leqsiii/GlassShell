@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Microsoft Store package of GlassShell. `scripts/build-msix.ps1` fills in {VERSION}. The identity comes from Partner Center, Product identity. -->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap7="http://schemas.microsoft.com/appx/manifest/uap/windows10/7"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap7 desktop desktop6 rescap">
+
+  <Identity
+    Name="leqsiii.GlassShell"
+    Publisher="CN=FBC068D0-26EC-4EDF-B1EB-88C4D0A3C850"
+    Version="{VERSION}"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>GlassShell</DisplayName>
+    <PublisherDisplayName>leqsiii</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <!-- The user changes real Windows settings here (dark theme, color filters, taskbar). A private copy of the registry would hide these changes from Windows. Needs Windows 10 1903, so MinVersion is higher than in the portable app. -->
+    <desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.18362.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-US" />
+    <Resource Language="uk-UA" />
+    <Resource Language="ru-RU" />
+    <Resource Language="ar-SA" />
+    <Resource Language="bg-BG" />
+    <Resource Language="zh-CN" />
+    <Resource Language="zh-TW" />
+    <Resource Language="cs-CZ" />
+    <Resource Language="nl-NL" />
+    <Resource Language="fr-FR" />
+    <Resource Language="de-DE" />
+    <Resource Language="el-GR" />
+    <Resource Language="hu-HU" />
+    <Resource Language="it-IT" />
+    <Resource Language="ja-JP" />
+    <Resource Language="ko-KR" />
+    <Resource Language="pl-PL" />
+    <Resource Language="pt-BR" />
+    <Resource Language="pt-PT" />
+    <Resource Language="sk-SK" />
+    <Resource Language="es-ES" />
+    <Resource Language="sv-SE" />
+    <Resource Language="th-TH" />
+    <Resource Language="tr-TR" />
+    <Resource Language="vi-VN" />
+  </Resources>
+
+  <Applications>
+    <Application Id="GlassShell" Executable="glass_shell.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="GlassShell"
+        Description="A glass Dock, Top Bar, widgets and search for the Windows desktop"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png" />
+      <Extensions>
+        <!-- Off until the user switches it on: crates/win_shell/src/package.rs -->
+        <desktop:Extension Category="windows.startupTask" Executable="glass_shell.exe" EntryPoint="Windows.FullTrustApplication">
+          <desktop:StartupTask TaskId="GlassShellStartup" Enabled="false" DisplayName="GlassShell" />
+        </desktop:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <Capability Name="internetClient" />
+    <uap7:Capability Name="globalMediaControl" />
+    <rescap:Capability Name="runFullTrust" />
+    <rescap:Capability Name="unvirtualizedResources" />
+    <DeviceCapability Name="radios" />
+    <DeviceCapability Name="bluetooth" />
+  </Capabilities>
+</Package>

@@ -4675,7 +4675,7 @@ fn render_footprint_cleanup(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: 
                 ControlAction::ClearUpdates,
                 ButtonVariant::Secondary,
             ),
-        ],
+        ][..if p.st.store_package { 2 } else { 3 }],
         controls,
     );
     let _ = p.note_setting_y("fp.uninstall", *y);
@@ -4694,6 +4694,47 @@ fn render_footprint_cleanup(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: 
 // ── 13. Updates & About ──────────────────────────────────────────────────────────────────────
 
 fn render_updates_about(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f32) {
+    if p.st.store_package {
+        render_store_updates(p, controls, y);
+    } else {
+        render_own_updates(p, controls, y);
+    }
+
+    render_whats_new_card(p, controls, y);
+    render_community(p, controls, y);
+}
+
+/// The Store installs the updates of its package, so there is nothing to choose here.
+fn render_store_updates(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f32) {
+    // Search knows these rows of the portable copy. Here all of them lead to this group.
+    for id in ["upd.channel", "upd.auto_checks", "upd.check_now"] {
+        p.note_setting_y(id, *y);
+    }
+    let title = format!("{APP_NAME} {APP_VERSION}");
+    let desc = p.lang.t("upd.store_desc");
+    let mut g = InsetGroup::begin(p, *y, info_row_h(p.tokens));
+    group_info_row(&mut g, p, y, None, &title, desc, false);
+    g.end(p, y);
+    button_row(
+        p,
+        y,
+        &[
+            (
+                p.lang.t("upd.open_store"),
+                ControlAction::OpenStoreUpdates,
+                ButtonVariant::Primary,
+            ),
+            (
+                p.lang.t("upd.changelog"),
+                ControlAction::OpenChangelog,
+                ButtonVariant::Secondary,
+            ),
+        ],
+        controls,
+    );
+}
+
+fn render_own_updates(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f32) {
     let status_title = match &p.st.update_status {
         UpdateUiStatus::Idle => format!("{APP_NAME} {APP_VERSION}"),
         UpdateUiStatus::Checking => p.lang.t("upd.checking").to_string(),
@@ -5112,9 +5153,9 @@ fn render_updates_about(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut
         }
         h_grp.end(p, y);
     }
+}
 
-    render_whats_new_card(p, controls, y);
-
+fn render_community(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f32) {
     section_heading(p, y, p.lang.t("upd.sec_community"));
     let _ = p.note_setting_y("upd.report_bug", *y);
     let _ = p.note_setting_y("upd.feedback", *y);

@@ -61,3 +61,25 @@ The **single source of truth** is `[workspace.package].version` in root `Cargo.t
      - `release-manifest.toml`
      - `release-manifest.sig`
    - Open an existing Portable instance → **Settings → Updates & About → Check for Updates** → verify the release is detected, `SHA-256` + `ECDSA P-256` verified, and applied with `Data/` preserved.
+
+## Microsoft Store Package
+
+The Store version is the same `glass_shell.exe` in an MSIX. `crates/win_shell/src/package.rs` finds out at run time that it is in a package. The differences:
+
+| | Portable | Store |
+|---|---|---|
+| Data | `Data/` beside the exe | `%LOCALAPPDATA%\Packages\<family name>\LocalState` |
+| Start with Windows | `HKCU\...\Run` | startup task in the manifest |
+| Updates | own signed updater | Microsoft Store |
+| Desktop menu entry | yes | no, it would stay after an uninstall |
+| Oldest Windows | 10 1809 | 10 1903, because of `RegistryWriteVirtualization` |
+
+1. Run the **Store package** workflow on GitHub (Actions, Run workflow) and download `GlassShell-Store-x64`. On a PC with the Windows SDK, `./scripts/build-msix.ps1` does the same.
+2. Test it first. Turn on Developer Mode in Windows, then:
+   ```powershell
+   ./scripts/build-msix.ps1 -LayoutOnly
+   Add-AppxPackage -Register .\dist\msix-layout\AppxManifest.xml
+   ```
+   Close the portable copy before the start: only one GlassShell runs at a time. Remove the test with `Get-AppxPackage leqsiii.GlassShell | Remove-AppxPackage`.
+3. Upload the unsigned `.msix` in Partner Center. Microsoft signs it. Each upload needs a higher version in `Cargo.toml`.
+4. Partner Center asks why the package needs `runFullTrust` and `unvirtualizedResources`: it is a desktop app, and it changes Windows settings that the user picks in it.

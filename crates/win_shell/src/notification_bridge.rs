@@ -8,9 +8,13 @@
 //!   immediately after parsing.
 //! - Resolves AUMID -> friendly name & icon across 160+ desktop/laptop/OEM/system apps, Registry
 //!   `AppUserModelId`, `FOLDERID_AppsFolder`, and browser web-notification `attribution` domains.
+//!
+//! The Microsoft Store build never opens that database: `ToastSource` reads the supported
+//! `UserNotificationListener` there (`notification_listener.rs`).
 
 use crate::adaptive_profiles::{lookup_profile_by_aumid_or_name, AppProfileCategory};
 use crate::com_guard::ComApartmentGuard;
+use crate::notification_listener::ListenerSource;
 use crate::state_watch::{Event, Key};
 use crate::wpn_sqlite::{
     extract_site_domain_from_attribution, parse_toast_xml, read_wpn_notifications_from_dir,
@@ -1063,6 +1067,8 @@ pub enum NotificationBridgeStatus {
         received: usize,
         last_app: Option<String>,
     },
+    /// Store build only: the user has not allowed notification access in Windows.
+    NeedsAccess,
     Error(String),
 }
 
@@ -1153,6 +1159,12 @@ pub fn clear_windows_notification_center() {
     let spawned = std::thread::Builder::new()
         .name("clear-notifications".into())
         .spawn(|| {
+            if crate::package::is_packaged() {
+                if let Err(e) = crate::notification_listener::clear_all() {
+                    log_msg(LogLevel::Warn, "notifications", &format!("clear: {e}"));
+                }
+                return;
+            }
             let rows = match resolve_windows_notifications_dir()
                 .and_then(|dir| read_wpn_notifications_from_dir(&dir))
             {
@@ -1673,7 +1685,8 @@ pub struct NotificationBridgeService {
 }
 
 impl NotificationBridgeService {
-    /// Starts the notification bridge: the portable `wpndatabase.db` + WAL kernel watcher.
+    /// Starts the notification bridge: the `wpndatabase.db` watcher, or the Windows listener in
+    /// the Store build. Call it on the UI thread: Windows may ask the user for access.
     pub fn start_if_available(notify_hwnd: isize, notify_msg: u32) -> Option<Self> {
         let shared = Arc::new(SharedState {
             snapshot: Mutex::new(VecDeque::new()),
@@ -1695,9 +1708,14 @@ impl NotificationBridgeService {
         if let Ok(mut gw) = global_wake_cell().lock() {
             *gw = Some(Arc::downgrade(&wake));
         }
+        let listener = if crate::package::is_packaged() {
+            Some(ListenerSource::request()?)
+        } else {
+            None
+        };
         let worker = thread::Builder::new()
             .name("glass-notif-bridge".to_string())
-            .spawn(move || run_portable_wpn_worker(shared_w, wake_w, notify_hwnd, notify_msg))
+            .spawn(move || run_bridge_worker(listener, shared_w, wake_w, notify_hwnd, notify_msg))
             .ok()?;
 
         Some(Self {
@@ -2147,13 +2165,101 @@ fn resolve_windows_notifications_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// Portable single-exe Windows Notification Bridge worker.
+/// Where the worker gets its rows from. Both kinds wake it through one kernel handle.
+enum ToastSource {
+    /// `wpndatabase.db` + WAL behind a directory watcher (portable build).
+    Database {
+        dir: PathBuf,
+        change: ChangeNotifyGuard,
+        shm_path: PathBuf,
+        seen_shm: Option<[u8; 48]>,
+    },
+    /// The supported Windows API (Store build).
+    Listener(ListenerSource),
+}
+
+impl ToastSource {
+    fn open_database() -> Result<Self, String> {
+        let dir = resolve_windows_notifications_dir()?;
+        let dir_wide: Vec<u16> = dir
+            .as_os_str()
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        // SAFETY: Valid NUL-terminated directory path; handle is closed via `ChangeNotifyGuard`.
+        let change = unsafe {
+            FindFirstChangeNotificationW(
+                PCWSTR(dir_wide.as_ptr()),
+                false,
+                FILE_NOTIFY_CHANGE_LAST_WRITE
+                    | FILE_NOTIFY_CHANGE_SIZE
+                    | FILE_NOTIFY_CHANGE_FILE_NAME,
+            )
+        }
+        .map_err(|e| format!("Notifications directory watch failed: {e}"))?;
+        if change.is_invalid() {
+            return Err("FindFirstChangeNotificationW returned invalid handle".to_string());
+        }
+        Ok(Self::Database {
+            shm_path: dir.join("wpndatabase.db-shm"),
+            dir,
+            change: ChangeNotifyGuard(change),
+            seen_shm: None,
+        })
+    }
+
+    fn wait_handle(&self) -> HANDLE {
+        match self {
+            Self::Database { change, .. } => change.0,
+            Self::Listener(listener) => listener.event().handle(),
+        }
+    }
+
+    /// Watches again after a wake-up. The event of the listener resets by itself.
+    fn rearm(&self) {
+        if let Self::Database { change, .. } = self {
+            // SAFETY: Valid change-notification handle.
+            let _ = unsafe { FindNextChangeNotification(change.0) };
+        }
+    }
+
+    /// Whether a timed check finds something the wake-up handle did not announce.
+    fn moved(&self) -> bool {
+        match self {
+            Self::Database {
+                shm_path, seen_shm, ..
+            } => wal_moved(*seen_shm, read_shm_header(shm_path)),
+            Self::Listener(listener) => listener.needs_follow_up(),
+        }
+    }
+
+    /// Remembers the state before a read, so a write that races it is picked up later.
+    fn mark(&mut self) {
+        if let Self::Database {
+            shm_path, seen_shm, ..
+        } = self
+        {
+            *seen_shm = read_shm_header(shm_path);
+        }
+    }
+
+    fn read(&mut self) -> Result<Vec<WpnRawNotification>, NotificationBridgeStatus> {
+        match self {
+            Self::Database { dir, .. } => {
+                read_wpn_notifications_from_dir(dir).map_err(NotificationBridgeStatus::Error)
+            }
+            Self::Listener(listener) => listener.read(),
+        }
+    }
+}
+
+/// Windows Notification Bridge worker.
 ///
-/// Uses a blocking kernel directory watcher (`FindFirstChangeNotificationW` +
-/// `WaitForMultipleObjects`, strictly 0% idle CPU) on
-/// `%LOCALAPPDATA%\Microsoft\Windows\Notifications\` to read `wpndatabase.db` + `-wal` + `-shm`
-/// with zero registration, zero admin rights, and zero external DLLs.
-fn run_portable_wpn_worker(
+/// Sleeps in `WaitForMultipleObjects` (strictly 0% idle CPU) until its `ToastSource` or a command
+/// wakes it.
+fn run_bridge_worker(
+    listener: Option<ListenerSource>,
     shared: Arc<SharedState>,
     wake: Arc<(Mutex<WakeState>, Condvar)>,
     notify_hwnd: isize,
@@ -2162,8 +2268,11 @@ fn run_portable_wpn_worker(
     // STA COM enables `IShellItem` (`FOLDERID_AppsFolder`) and `IShellItemImageFactory` icons.
     let _com = ComApartmentGuard::ensure_sta();
 
-    let notif_dir = match resolve_windows_notifications_dir() {
-        Ok(d) => d,
+    let mut source = match listener
+        .map(|l| Ok(ToastSource::Listener(l)))
+        .unwrap_or_else(ToastSource::open_database)
+    {
+        Ok(source) => source,
         Err(e) => {
             set_status(&shared, NotificationBridgeStatus::Error(e));
             post_notify(&shared.alive, notify_hwnd, notify_msg);
@@ -2194,45 +2303,6 @@ fn run_portable_wpn_worker(
     GLOBAL_CMD_EVENT.store(raw_ev, Ordering::Release);
     let _clear_ev = ClearEventRaw(&shared);
 
-    // Open blocking kernel directory watcher on `%LOCALAPPDATA%\Microsoft\Windows\Notifications\`.
-    let dir_wide: Vec<u16> = notif_dir
-        .as_os_str()
-        .to_string_lossy()
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
-    // SAFETY: Valid NUL-terminated directory path; handle is closed via `ChangeNotifyGuard`.
-    let change_handle = match unsafe {
-        FindFirstChangeNotificationW(
-            PCWSTR(dir_wide.as_ptr()),
-            false,
-            FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_FILE_NAME,
-        )
-    } {
-        Ok(h) if !h.is_invalid() => h,
-        Ok(_) => {
-            set_status(
-                &shared,
-                NotificationBridgeStatus::Error(
-                    "FindFirstChangeNotificationW returned invalid handle".to_string(),
-                ),
-            );
-            post_notify(&shared.alive, notify_hwnd, notify_msg);
-            return;
-        }
-        Err(e) => {
-            set_status(
-                &shared,
-                NotificationBridgeStatus::Error(format!(
-                    "Notifications directory watch failed: {e}"
-                )),
-            );
-            post_notify(&shared.alive, notify_hwnd, notify_msg);
-            return;
-        }
-    };
-    let _change_guard = ChangeNotifyGuard(change_handle);
-
     // Optional UIA handle kept only to verify/hide native toast popups if `suppress_native` is on.
     // SAFETY: Standard in-proc UIA client created on this dedicated worker thread.
     let uia: Option<IUIAutomation> =
@@ -2244,12 +2314,13 @@ fn run_portable_wpn_worker(
     let mut tracker = WpnNotificationTracker::new();
     let mut manual_tests: VecDeque<CapturedNotification> = VecDeque::new();
 
-    let sync_from_db = |tracker: &mut WpnNotificationTracker,
-                        manual: &VecDeque<CapturedNotification>| {
+    let sync = |source: &mut ToastSource,
+                tracker: &mut WpnNotificationTracker,
+                manual: &VecDeque<CapturedNotification>| {
         if !shared.alive.load(Ordering::Acquire) {
             return;
         }
-        match read_wpn_notifications_from_dir(&notif_dir) {
+        match source.read() {
             Ok(raw_rows) => {
                 let now_ft = current_windows_filetime_100ns();
                 let (mut snap, newly) = tracker.ingest_raw_rows(&raw_rows, now_ft, true, true);
@@ -2269,7 +2340,7 @@ fn run_portable_wpn_worker(
                 }
                 for n in &forward {
                     log_toast(&format!(
-                        "new in database: id={} app={} needs_native={}",
+                        "new: id={} app={} needs_native={}",
                         n.id, n.app_name, n.needs_native
                     ));
                 }
@@ -2315,10 +2386,10 @@ fn run_portable_wpn_worker(
                 update_global_state(&snap, st);
                 post_notify(&shared.alive, notify_hwnd, notify_msg);
             }
-            Err(e) => {
-                log_toast(&format!("database read failed: {e}"));
+            Err(status) => {
+                log_toast(&format!("notifications not read: {status:?}"));
                 if shared.alive.load(Ordering::Acquire) {
-                    set_status(&shared, NotificationBridgeStatus::Error(e));
+                    set_status(&shared, status);
                     post_notify(&shared.alive, notify_hwnd, notify_msg);
                 }
             }
@@ -2326,27 +2397,29 @@ fn run_portable_wpn_worker(
     };
 
     // Initial startup sync (populates existing notifications and sets startup watermark).
-    sync_from_db(&mut tracker, &manual_tests);
+    source.mark();
+    sync(&mut source, &mut tracker, &manual_tests);
 
     // Windows stamps `LastNotificationAddedTime` under this key for every notification, popup or
-    // not, while a write into an already open WAL raises no directory notification.
-    let added = Event::new().zip(Key::open(
+    // not, while a write into an already open WAL raises no directory notification. The listener
+    // has an event of its own.
+    let is_database = matches!(source, ToastSource::Database { .. });
+    let added = Event::new().filter(|_| is_database).zip(Key::open(
         HKEY_CURRENT_USER,
         w!("Software\\Microsoft\\Windows\\CurrentVersion\\Notifications\\Settings"),
     ));
-    let mut wait_handles = vec![cmd_event, change_handle];
+    let mut wait_handles = vec![cmd_event, source.wait_handle()];
     match &added {
         Some((event, key)) => {
             key.arm(event);
             wait_handles.push(event.handle());
         }
+        None if !is_database => {}
         None => log_toast("no registry signal: a toast without a popup waits for the database"),
     }
     // Windows queues popups behind one another and may commit after it announced a toast, so for
     // a while after either hint the WAL header is checked on a timer.
-    let shm_path = notif_dir.join("wpndatabase.db-shm");
     let mut follow_up_until: Option<Instant> = None;
-    let mut seen_shm = read_shm_header(&shm_path);
     let mut pending_popups: Vec<PendingPopup> = Vec::new();
 
     'outer: loop {
@@ -2382,8 +2455,7 @@ fn run_portable_wpn_worker(
             if res.0 == WAIT_OBJECT_0.0 + 1 {
                 dir_changed = true;
                 // Re-arm directory watcher immediately BEFORE reading so zero writes are missed.
-                // SAFETY: Valid change-notification handle.
-                let _ = unsafe { FindNextChangeNotification(change_handle) };
+                source.rearm();
                 // Brief 80 ms one-shot coalesce so multi-write WAL commits parse once.
                 // Wakes instantly if a Stop/Dismiss command arrives.
                 // SAFETY: Valid auto-reset event handle.
@@ -2395,12 +2467,12 @@ fn run_portable_wpn_worker(
                 // SAFETY: Valid auto-reset event handle.
                 let _ = unsafe { WaitForSingleObject(cmd_event, 80) };
                 follow_up_until = Some(Instant::now() + FOLLOW_UP_WINDOW);
-                dir_changed = wal_moved(seen_shm, read_shm_header(&shm_path));
+                dir_changed = source.moved();
             } else if res == WAIT_TIMEOUT {
                 if follow_up_until.is_some_and(|until| Instant::now() >= until) {
                     follow_up_until = None;
                 }
-                dir_changed = wal_moved(seen_shm, read_shm_header(&shm_path));
+                dir_changed = source.moved();
             } else if res.0 != WAIT_OBJECT_0.0 {
                 break;
             }
@@ -2481,7 +2553,7 @@ fn run_portable_wpn_worker(
                     // Any popup of the shell host is a hint that a notification was written, so
                     // the database is watched even if the window cannot be verified yet.
                     follow_up_until = Some(Instant::now() + FOLLOW_UP_WINDOW);
-                    need_db_sync |= wal_moved(seen_shm, read_shm_header(&shm_path));
+                    need_db_sync |= source.moved();
                     pending_popups.retain(|p| p.hwnd_raw != hwnd_raw);
                     if pending_popups.len() >= MAX_PENDING_POPUPS {
                         pending_popups.remove(0);
@@ -2496,10 +2568,9 @@ fn run_portable_wpn_worker(
         }
 
         if need_db_sync && shared.alive.load(Ordering::Acquire) {
-            log_toast("database sync");
-            // Taken before reading, so a write that races the read is picked up by the next tick.
-            seen_shm = read_shm_header(&shm_path);
-            sync_from_db(&mut tracker, &manual_tests);
+            log_toast("sync");
+            source.mark();
+            sync(&mut source, &mut tracker, &manual_tests);
         }
 
         // After the read: a popup is hidden only once its notification is known. The window can
@@ -2524,7 +2595,7 @@ fn run_portable_wpn_worker(
     }
 }
 
-fn xml_escape(raw: &str) -> String {
+pub(crate) fn xml_escape(raw: &str) -> String {
     raw.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")

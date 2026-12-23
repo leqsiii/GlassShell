@@ -45,6 +45,8 @@ windows = { version = "0.58", features = [
     "UI_Composition_Desktop",
     "UI_Composition_Effects",
     "UI_Notifications",
+    "UI_Notifications_Management",
+    "Security_Authorization_AppCapabilityAccess",
     "Devices_Bluetooth",
     "Devices_Bluetooth_Advertisement",
     "Win32_Devices_Bluetooth",

@@ -6,6 +6,7 @@ All notable changes to GlassShell are documented in this file.
 
 ### Added
 - **Microsoft Store package** (`packaging/msix`, `scripts/build-msix.ps1`, `glass_win_shell::package`): the same program in an MSIX. Data lives in the package folder, *Start with Windows* uses a startup task, and the Store installs updates. The first start explains that the Windows taskbar will be hidden, and closing that window changes nothing.
+- **Notifications in the Store package** come from `UserNotificationListener`, so they follow the notification access permission of Windows. The portable version works as before.
 - **Privacy policy** ([PRIVACY.md](PRIVACY.md)).
 
 ### Fixed

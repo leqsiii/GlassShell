@@ -5698,6 +5698,11 @@ pub fn execute_sign_out() -> bool {
     unsafe { ExitWindowsEx(EWX_LOGOFF, SHUTDOWN_REASON(0)).is_ok() }
 }
 
+/// The Windows page where the user allows apps to read notifications.
+pub fn open_notification_access_settings() {
+    shell_exec("open", "ms-settings:privacy-notifications", "");
+}
+
 pub fn open_notifications_settings() {
     shell_exec("open", "ms-settings:notifications", "");
 }

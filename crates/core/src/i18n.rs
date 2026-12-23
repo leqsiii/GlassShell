@@ -457,6 +457,7 @@ mod tests {
     fn notification_bridge_and_battery_strings_exist_in_all_25_langs_without_dashes() {
         const KEYS: &[&str] = &[
             "notif.bridge_enable",
+            "notif.needs_access",
             "notif.bridge_desc",
             "notif.bridge_status",
             "notif.bridge_active_portable",

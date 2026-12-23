@@ -780,6 +780,7 @@ pub(super) fn render_notifications(p: &mut PageCtx, controls: &mut Vec<HitContro
             Status::ActivePortable {
                 received, last_app, ..
             } => active(received, last_app),
+            Status::NeedsAccess => t("notif.needs_access").to_string(),
             Status::Error(e) => e,
             Status::Disabled => active(0, None),
         };

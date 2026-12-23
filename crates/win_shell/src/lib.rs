@@ -20,6 +20,7 @@ pub mod media_session;
 pub mod microphone;
 mod net_guard;
 pub mod notification_bridge;
+mod notification_listener;
 pub mod ocr;
 pub mod package;
 pub mod providers;
@@ -216,11 +217,12 @@ pub use system_ops::{
     open_file_location, open_focus_assist, open_folder_in_explorer, open_hdr_settings,
     open_high_contrast_settings, open_hotspot_settings, open_keyboard_settings,
     open_location_privacy_settings, open_narrator_settings, open_night_light,
-    open_notifications_settings, open_osk, open_projection, open_recent_item, open_snipping_tool,
-    open_url_in_browser, open_user_folder, open_windows_notification_center,
-    parse_acdc_power_source_broadcast, parse_autostart_exe_path, parse_display_state_broadcast,
-    parse_energy_saver_broadcast, parse_monitor_brightness_broadcast, parse_wts_session_change,
-    paths_match_exe, perform_safe_cleanup, perform_safe_cleanup_with_paths, pick_executable_path,
+    open_notification_access_settings, open_notifications_settings, open_osk, open_projection,
+    open_recent_item, open_snipping_tool, open_url_in_browser, open_user_folder,
+    open_windows_notification_center, parse_acdc_power_source_broadcast, parse_autostart_exe_path,
+    parse_display_state_broadcast, parse_energy_saver_broadcast,
+    parse_monitor_brightness_broadcast, parse_wts_session_change, paths_match_exe,
+    perform_safe_cleanup, perform_safe_cleanup_with_paths, pick_executable_path,
     pick_export_config_path, pick_export_zip_path, pick_image_path, pick_import_backup_path,
     pick_import_config_path, play_windows_notification_sound, press_volume_key, pwsh_51_exe,
     read_text_from_clipboard, region_first_weekday, region_uses_24h, remove_all_registry_entries,

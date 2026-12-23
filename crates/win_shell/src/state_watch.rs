@@ -77,20 +77,25 @@ pub fn toggle_changes(old: SystemToggles, new: SystemToggles) -> Vec<ToggleChang
 
 pub(crate) struct Event(HANDLE);
 
+// SAFETY: An event handle may be waited on and signalled from any thread; only `Drop` closes it.
+unsafe impl Send for Event {}
+// SAFETY: As above; `&Event` only signals or reads the handle value.
+unsafe impl Sync for Event {}
+
 impl Event {
     pub(crate) fn new() -> Option<Self> {
         // SAFETY: Unnamed auto-reset event, closed by `Drop`.
         unsafe { CreateEventW(None, false, false, None).ok().map(Self) }
     }
 
-    fn set(raw: isize) {
+    pub(crate) fn set(raw: isize) {
         // SAFETY: Signalling a handle; a stale one only makes the call fail.
         if unsafe { SetEvent(HANDLE(raw as *mut _)) }.is_err() {
             log_msg(LogLevel::Debug, "toggles", "could not signal the watcher");
         }
     }
 
-    fn raw(&self) -> isize {
+    pub(crate) fn raw(&self) -> isize {
         self.0 .0 as isize
     }
 

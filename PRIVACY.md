@@ -37,6 +37,8 @@ Nothing from this folder is sent anywhere. A diagnostics file is created only wh
 | [Open-Meteo](https://open-meteo.com/en/terms) | Only after you choose a city for the weather | The city name you search for, the coordinates of that city, your IP address |
 | [GitHub](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement) | Portable version only: when it checks for updates or downloads one. You can turn the check off | Your IP address and the usual data of a web request |
 
+The Microsoft Store version reads the notifications of other apps only if you turn this on in GlassShell and Windows allows it. You can change the permission in Windows Settings at any time.
+
 GlassShell does not use your location. Windows 11 counts the list of nearby Wi-Fi networks as location data, so it may ask for this permission when you open the Wi-Fi window. If you say no, the rest of the program works as usual. The Microsoft Store version gets its updates from the Microsoft Store and does not contact GitHub.
 
 A web search from the search window opens in your browser. From there the policy of your browser and of the search site applies.

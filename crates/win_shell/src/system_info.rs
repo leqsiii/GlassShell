@@ -611,7 +611,7 @@ fn utf16_z_string(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..len]).trim().to_string()
 }
 
-fn run_on_mta<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+pub(crate) fn run_on_mta<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     if let Ok(guard) = ComApartmentGuard::init_mta() {
         let res = f();
         drop(guard);

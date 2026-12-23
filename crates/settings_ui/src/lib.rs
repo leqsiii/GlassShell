@@ -3781,7 +3781,14 @@ impl SettingsState {
                 }
             }
             ControlAction::OpenWinNotifSettings => {
-                glass_win_shell::open_notifications_settings();
+                // Without access the general page would not help: the switch is on another one.
+                if glass_win_shell::current_notification_bridge_status()
+                    == glass_win_shell::NotificationBridgeStatus::NeedsAccess
+                {
+                    glass_win_shell::open_notification_access_settings();
+                } else {
+                    glass_win_shell::open_notifications_settings();
+                }
             }
             ControlAction::SendTestNotification => {
                 return Some(DeferredAction::SendTestNotification);

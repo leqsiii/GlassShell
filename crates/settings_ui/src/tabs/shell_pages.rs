@@ -128,6 +128,15 @@ pub(super) fn render_displays(p: &mut PageCtx, controls: &mut Vec<HitControl>, y
     let th = toggle_row_h(p.tokens);
     p.note_setting_y("general.displays", *y);
     if count < 2 {
+        // No choice of a screen here, so search leads to the row that says why.
+        for id in [
+            "topbar.monitor",
+            "dock.monitor",
+            "general.dock_follow",
+            "island.screen",
+        ] {
+            p.note_setting_y(id, *y);
+        }
         let mut grp = InsetGroup::begin(p, *y, SCREEN_MAP_H + th);
         group_screen_map(&mut grp, p, y, &monitors);
         let (title, desc) = (lang.t("disp.title"), lang.t("disp.one"));

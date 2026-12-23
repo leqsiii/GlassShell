@@ -1,6 +1,6 @@
 use glass_core::logging::log_msg;
 use glass_core::LogLevel;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT, WPARAM};
@@ -13,9 +13,10 @@ use windows::Win32::UI::Shell::{
     SHAppBarMessage, ABE_BOTTOM, ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetSystemMetrics, GetWindowThreadProcessId, SendNotifyMessageW,
-    SystemParametersInfoW, MONITORINFOF_PRIMARY, SM_CXSCREEN, SM_CYSCREEN, SPIF_SENDCHANGE,
-    SPI_SETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_SETTINGCHANGE,
+    EnumWindows, GetClassNameW, GetSystemMetrics, GetWindowThreadProcessId, KillTimer,
+    SendNotifyMessageW, SetTimer, SystemParametersInfoW, MONITORINFOF_PRIMARY, SM_CXSCREEN,
+    SM_CYSCREEN, SPIF_SENDCHANGE, SPI_SETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    WM_SETTINGCHANGE,
 };
 
 /// Physical display descriptor used for multi-monitor TopBar orchestration.
@@ -66,41 +67,118 @@ const WORK_AREA_BURST_MS: u64 = 10_000;
 /// More corrections than a start, a monitor change or a Dock mode change needs.
 const WORK_AREA_BURST_LIMIT: u32 = 12;
 
+/// First wait before a paused correction is tried again. Every further wait is twice as long.
+const WORK_AREA_RETRY_MS: u32 = 1_500;
+/// Retries before the exchange is left alone until the next quiet period.
+const WORK_AREA_RETRY_LIMIT: u32 = 5;
+
 #[derive(Debug, PartialEq, Eq)]
 enum BurstStep {
     Go,
-    /// The first correction over the limit.
-    Stop,
+    /// Too many corrections: try once more after this many milliseconds.
+    Wait(u32),
+    /// The retries are used up. Said once.
+    GiveUp,
     Skip,
 }
 
 /// Counts work area corrections. Each one is answered by a `WM_SETTINGCHANGE`, so a program that
 /// keeps setting its own work area would otherwise hold the UI thread in an endless exchange.
+///
+/// Explorer alone can use up the limit while it settles after a start or a scale change, and its
+/// last change may come during the pause. So a pause always ends with a retry, otherwise the
+/// space of the Dock stays lost.
 struct WorkAreaBurst {
     start: Option<Instant>,
+    last: Option<Instant>,
     count: u32,
+    retries: u32,
 }
 
 impl WorkAreaBurst {
     const fn new() -> Self {
         Self {
             start: None,
+            last: None,
             count: 0,
+            retries: 0,
         }
     }
 
-    fn step(&mut self, now: Instant) -> BurstStep {
+    /// A correction is needed. `retry` is true when the timer of a `Wait` asks.
+    fn step(&mut self, now: Instant, retry: bool) -> BurstStep {
         let window = Duration::from_millis(WORK_AREA_BURST_MS);
-        if self.start.is_none_or(|s| now.duration_since(s) >= window) {
+        let paused = self.count > WORK_AREA_BURST_LIMIT;
+        // A pause ends after a quiet period, not with the window: a program that answers every
+        // retry must not get a new set of corrections.
+        let since = if paused { self.last } else { self.start };
+        if !retry && since.is_none_or(|s| now.duration_since(s) >= window) {
+            *self = Self::new();
             self.start = Some(now);
-            self.count = 0;
+        }
+        self.last = Some(now);
+        if retry {
+            self.retries = self.retries.saturating_add(1);
+            return BurstStep::Go;
         }
         self.count = self.count.saturating_add(1);
-        match self.count {
-            0..=WORK_AREA_BURST_LIMIT => BurstStep::Go,
-            n if n == WORK_AREA_BURST_LIMIT + 1 => BurstStep::Stop,
+        if self.count <= WORK_AREA_BURST_LIMIT {
+            return BurstStep::Go;
+        }
+        match self.retries {
+            n if n < WORK_AREA_RETRY_LIMIT => BurstStep::Wait(WORK_AREA_RETRY_MS << n),
+            WORK_AREA_RETRY_LIMIT => {
+                self.retries += 1;
+                BurstStep::GiveUp
+            }
             _ => BurstStep::Skip,
         }
+    }
+}
+
+/// Id of the running retry timer, 0 when there is none.
+static WORK_AREA_RETRY_TIMER: AtomicUsize = AtomicUsize::new(0);
+
+/// Starts the one-shot retry timer of the UI thread. A running one is kept, so a steady stream of
+/// changes cannot push the retry away for ever.
+fn schedule_work_area_retry(ms: u32) {
+    if WORK_AREA_RETRY_TIMER.load(Ordering::Acquire) != 0 {
+        return;
+    }
+    log_msg(
+        LogLevel::Info,
+        "appbar",
+        &format!("The work area keeps changing, next correction in {ms} ms"),
+    );
+    // SAFETY: a thread timer without a window; the callback is a plain function of this module.
+    let id = unsafe { SetTimer(None, 0, ms, Some(work_area_retry)) };
+    if id == 0 {
+        log_msg(
+            LogLevel::Warn,
+            "appbar",
+            &format!(
+                "No timer for the work area retry: {}",
+                windows::core::Error::from_win32()
+            ),
+        );
+    }
+    WORK_AREA_RETRY_TIMER.store(id, Ordering::Release);
+}
+
+unsafe extern "system" fn work_area_retry(_: HWND, _: u32, id: usize, _: u32) {
+    let done = std::panic::catch_unwind(|| {
+        if let Err(e) = KillTimer(None, id) {
+            log_msg(
+                LogLevel::Warn,
+                "appbar",
+                &format!("The work area retry timer was not stopped: {e}"),
+            );
+        }
+        WORK_AREA_RETRY_TIMER.store(0, Ordering::Release);
+        correct_work_areas(true);
+    });
+    if done.is_err() {
+        log_msg(LogLevel::Error, "appbar", "The work area retry failed");
     }
 }
 
@@ -278,6 +356,10 @@ fn remove_managed_appbar_entry(hwnd: HWND) {
 /// Auto-Hide / Hide-over-Maximized (`bottom_reserved == 0`) and reserves the exact Dock bar height
 /// (never `48 + dock_h`) when Dock is pinned (`Always Show`).
 pub fn sync_managed_monitor_work_areas() {
+    correct_work_areas(false);
+}
+
+fn correct_work_areas(retry: bool) {
     if !crate::taskbar::is_taskbar_hidden() {
         return;
     }
@@ -324,10 +406,14 @@ pub fn sync_managed_monitor_work_areas() {
     let step = WORK_AREA_BURST
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .step(Instant::now());
+        .step(Instant::now(), retry);
     match step {
         BurstStep::Go => {}
-        BurstStep::Stop => {
+        BurstStep::Wait(ms) => {
+            schedule_work_area_retry(ms);
+            return;
+        }
+        BurstStep::GiveUp => {
             log_msg(
                 LogLevel::Warn,
                 "appbar",
@@ -783,17 +869,40 @@ mod tests {
         assert!(monitors[0].dpi >= 96);
     }
 
+    /// Uses up the limit at one moment.
+    fn full_burst(t: Instant) -> WorkAreaBurst {
+        let mut burst = WorkAreaBurst::new();
+        for _ in 0..WORK_AREA_BURST_LIMIT {
+            assert_eq!(burst.step(t, false), BurstStep::Go);
+        }
+        burst
+    }
+
+    #[test]
+    fn a_paused_work_area_correction_is_tried_again() {
+        let t = Instant::now();
+        let mut burst = full_burst(t);
+        // The last change of Explorer comes during the pause and nothing follows it.
+        assert_eq!(burst.step(t, false), BurstStep::Wait(WORK_AREA_RETRY_MS));
+        let later = t + Duration::from_millis(WORK_AREA_RETRY_MS.into());
+        assert_eq!(burst.step(later, true), BurstStep::Go);
+    }
+
     #[test]
     fn work_area_corrections_stop_in_an_endless_exchange_and_resume_later() {
-        let mut burst = WorkAreaBurst::new();
-        let t = Instant::now();
-        for _ in 0..WORK_AREA_BURST_LIMIT {
-            assert_eq!(burst.step(t), BurstStep::Go);
+        let mut t = Instant::now();
+        let mut burst = full_burst(t);
+        // The other program answers every correction at once.
+        for n in 0..WORK_AREA_RETRY_LIMIT {
+            let ms = WORK_AREA_RETRY_MS << n;
+            assert_eq!(burst.step(t, false), BurstStep::Wait(ms));
+            t += Duration::from_millis(ms.into());
+            assert_eq!(burst.step(t, true), BurstStep::Go);
         }
-        assert_eq!(burst.step(t), BurstStep::Stop, "logged once");
-        assert_eq!(burst.step(t), BurstStep::Skip);
+        assert_eq!(burst.step(t, false), BurstStep::GiveUp, "logged once");
+        assert_eq!(burst.step(t, false), BurstStep::Skip);
         let later = t + Duration::from_millis(WORK_AREA_BURST_MS);
-        assert_eq!(burst.step(later), BurstStep::Go);
+        assert_eq!(burst.step(later, false), BurstStep::Go);
     }
 
     #[test]

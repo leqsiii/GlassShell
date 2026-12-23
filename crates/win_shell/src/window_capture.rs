@@ -2,8 +2,8 @@ use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
-    SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, COLORONCOLOR,
-    DIB_RGB_COLORS, HALFTONE, SRCCOPY,
+    SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HALFTONE,
+    SRCCOPY,
 };
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, IsIconic};
@@ -19,7 +19,59 @@ pub struct WindowSnapshot {
     pub window_rect: (i32, i32, i32, i32),
 }
 
-/// Captures a crisp downscaled snapshot of a non-minimized window for minimized-dock thumbnails.
+/// Returns `true` when the interior 10% inset region of `snap` is essentially blank / solid-black
+/// (`mean_luma < 3.0 && variance < 1.0`), catching Win11 Explorer/WinUI 3 `PrintWindow` black frames.
+pub fn is_snapshot_blank_or_solid_black(snap: &WindowSnapshot) -> bool {
+    let w = snap.width as usize;
+    let h = snap.height as usize;
+    if w < 4 || h < 4 {
+        return true;
+    }
+    let Some(expected) = w.checked_mul(h).and_then(|px| px.checked_mul(4)) else {
+        return true;
+    };
+    if snap.bgra.len() < expected {
+        return true;
+    }
+    let x0 = (w / 10).min(w.saturating_sub(1));
+    let x1 = (w - x0).max(x0 + 1);
+    let y0 = (h / 10).min(h.saturating_sub(1));
+    let y1 = (h - y0).max(y0 + 1);
+
+    let step_x = ((x1 - x0) / 32).max(1);
+    let step_y = ((y1 - y0) / 32).max(1);
+
+    let mut count = 0u64;
+    let mut sum = 0.0_f64;
+    let mut sum_sq = 0.0_f64;
+
+    let mut y = y0;
+    while y < y1 {
+        let row_off = y * w * 4;
+        let mut x = x0;
+        while x < x1 {
+            let i = row_off + x * 4;
+            let b = snap.bgra[i] as f64;
+            let g = snap.bgra[i + 1] as f64;
+            let r = snap.bgra[i + 2] as f64;
+            let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            sum += luma;
+            sum_sq += luma * luma;
+            count += 1;
+            x += step_x;
+        }
+        y += step_y;
+    }
+    if count == 0 {
+        return true;
+    }
+    let mean = sum / count as f64;
+    let var = (sum_sq / count as f64 - mean * mean).max(0.0);
+    mean < 3.0 && var < 1.0
+}
+
+/// Captures a crisp downscaled snapshot of a non-minimized window for minimized-dock thumbnails
+/// or fallback minimize animation frames (cropped cleanly to `DWMWA_EXTENDED_FRAME_BOUNDS`).
 pub fn capture_window_snapshot(
     hwnd_val: isize,
     max_width: u32,
@@ -35,19 +87,25 @@ pub fn capture_window_snapshot(
             return None;
         }
 
-        let mut rect = RECT::default();
-        let got_ext = DwmGetWindowAttribute(
-            hwnd,
-            DWMWA_EXTENDED_FRAME_BOUNDS,
-            &mut rect as *mut _ as *mut _,
-            std::mem::size_of::<RECT>() as u32,
-        )
-        .is_ok();
-        if !got_ext && GetWindowRect(hwnd, &mut rect).is_err() {
+        let mut win_rect = RECT::default();
+        if GetWindowRect(hwnd, &mut win_rect).is_err() {
             return None;
         }
-        let src_w = (rect.right - rect.left).max(1) as u32;
-        let src_h = (rect.bottom - rect.top).max(1) as u32;
+        let mut ext_rect = win_rect;
+        let _ = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut ext_rect as *mut _ as *mut _,
+            std::mem::size_of::<RECT>() as u32,
+        );
+        let full_w = (win_rect.right - win_rect.left).max(1);
+        let full_h = (win_rect.bottom - win_rect.top).max(1);
+        let crop_l = (ext_rect.left - win_rect.left).clamp(0, full_w - 1);
+        let crop_t = (ext_rect.top - win_rect.top).clamp(0, full_h - 1);
+        let crop_r = (ext_rect.right - win_rect.left).clamp(crop_l + 1, full_w);
+        let crop_b = (ext_rect.bottom - win_rect.top).clamp(crop_t + 1, full_h);
+        let src_w = (crop_r - crop_l).max(1) as u32;
+        let src_h = (crop_b - crop_t).max(1) as u32;
         if src_w < 32 || src_h < 32 {
             return None;
         }
@@ -58,8 +116,7 @@ pub fn capture_window_snapshot(
         let dst_w = ((src_w as f32 * scale).round() as u32).max(16);
         let dst_h = ((src_h as f32 * scale).round() as u32).max(16);
 
-        // Ultra-fast 1ms capture path when the window is currently foreground on screen:
-        // avoids 50..120ms synchronous PrintWindow stalls in Chrome/Electron/VS Code!
+        // Fast foreground capture with HALFTONE downscale.
         if GetForegroundWindow() == hwnd {
             let screen_dc = GetDC(HWND::default());
             if !screen_dc.0.is_null() {
@@ -82,7 +139,7 @@ pub fn capture_window_snapshot(
                         CreateDIBSection(dst_dc, &dst_bmi, DIB_RGB_COLORS, &mut dst_bits, None, 0)
                     {
                         let old_dst = SelectObject(dst_dc, dst_bm);
-                        SetStretchBltMode(dst_dc, COLORONCOLOR);
+                        SetStretchBltMode(dst_dc, HALFTONE);
                         let ok = StretchBlt(
                             dst_dc,
                             0,
@@ -90,8 +147,8 @@ pub fn capture_window_snapshot(
                             dst_w as i32,
                             dst_h as i32,
                             screen_dc,
-                            rect.left,
-                            rect.top,
+                            ext_rect.left,
+                            ext_rect.top,
                             src_w as i32,
                             src_h as i32,
                             SRCCOPY,
@@ -111,20 +168,22 @@ pub fn capture_window_snapshot(
                         let _ = ReleaseDC(HWND::default(), screen_dc);
 
                         if ok {
-                            let mut any_non_black = false;
                             for px in bgra.as_chunks_mut::<4>().0 {
-                                if px[0] != 0 || px[1] != 0 || px[2] != 0 {
-                                    any_non_black = true;
-                                }
                                 px[3] = 255;
                             }
-                            if any_non_black {
-                                return Some(WindowSnapshot {
-                                    width: dst_w,
-                                    height: dst_h,
-                                    bgra,
-                                    window_rect: (rect.left, rect.top, rect.right, rect.bottom),
-                                });
+                            let snap = WindowSnapshot {
+                                width: dst_w,
+                                height: dst_h,
+                                bgra,
+                                window_rect: (
+                                    ext_rect.left,
+                                    ext_rect.top,
+                                    ext_rect.right,
+                                    ext_rect.bottom,
+                                ),
+                            };
+                            if !is_snapshot_blank_or_solid_black(&snap) {
+                                return Some(snap);
                             }
                         }
                     } else {
@@ -137,7 +196,7 @@ pub fn capture_window_snapshot(
             }
         }
 
-        // 1. Capture full window into an offscreen DC via PrintWindow(PW_RENDERFULLCONTENT)
+        // 1. Capture full window (`GetWindowRect`) via PrintWindow(PW_RENDERFULLCONTENT)
         let src_dc = CreateCompatibleDC(None);
         if src_dc.0.is_null() {
             return None;
@@ -146,8 +205,8 @@ pub fn capture_window_snapshot(
         let src_bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: src_w as i32,
-                biHeight: -(src_h as i32),
+                biWidth: full_w,
+                biHeight: -full_h,
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB.0,
@@ -174,7 +233,7 @@ pub fn capture_window_snapshot(
             return None;
         }
 
-        // 2. High-quality halftone downscale into destination DIB
+        // 2. High-quality HALFTONE downscale cropping away invisible Win11 shadow/resize borders
         let dst_dc = CreateCompatibleDC(None);
         if dst_dc.0.is_null() {
             SelectObject(src_dc, old_src);
@@ -215,8 +274,8 @@ pub fn capture_window_snapshot(
             dst_w as i32,
             dst_h as i32,
             src_dc,
-            0,
-            0,
+            crop_l,
+            crop_t,
             src_w as i32,
             src_h as i32,
             SRCCOPY,
@@ -224,7 +283,9 @@ pub fn capture_window_snapshot(
 
         let byte_len = (dst_w * dst_h * 4) as usize;
         let mut bgra = vec![0u8; byte_len];
-        std::ptr::copy_nonoverlapping(dst_bits as *const u8, bgra.as_mut_ptr(), byte_len);
+        if !dst_bits.is_null() {
+            std::ptr::copy_nonoverlapping(dst_bits as *const u8, bgra.as_mut_ptr(), byte_len);
+        }
 
         SelectObject(dst_dc, old_dst);
         let _ = DeleteObject(dst_bm);
@@ -234,23 +295,68 @@ pub fn capture_window_snapshot(
         let _ = DeleteDC(src_dc);
 
         // Force opaque alpha for captured window contents (PrintWindow leaves alpha 0 on GDI windows)
-        let mut any_non_black = false;
         for px in bgra.as_chunks_mut::<4>().0 {
-            if px[0] != 0 || px[1] != 0 || px[2] != 0 {
-                any_non_black = true;
-            }
             px[3] = 255;
         }
 
-        if !any_non_black {
-            return None;
-        }
-
-        Some(WindowSnapshot {
+        let snap = WindowSnapshot {
             width: dst_w,
             height: dst_h,
             bgra,
-            window_rect: (rect.left, rect.top, rect.right, rect.bottom),
-        })
+            window_rect: (ext_rect.left, ext_rect.top, ext_rect.right, ext_rect.bottom),
+        };
+        if is_snapshot_blank_or_solid_black(&snap) {
+            return None;
+        }
+        Some(snap)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blank_and_solid_black_snapshots_are_rejected() {
+        let black = WindowSnapshot {
+            width: 64,
+            height: 64,
+            bgra: vec![0u8; 64 * 64 * 4],
+            window_rect: (0, 0, 64, 64),
+        };
+        assert!(is_snapshot_blank_or_solid_black(&black));
+
+        // Near-black uniform frame (e.g. dark WinUI 3 black buffer with alpha 255)
+        let mut near_black = vec![0u8; 64 * 64 * 4];
+        for px in near_black.as_chunks_mut::<4>().0 {
+            px[0] = 2;
+            px[1] = 2;
+            px[2] = 2;
+            px[3] = 255;
+        }
+        let nb = WindowSnapshot {
+            width: 64,
+            height: 64,
+            bgra: near_black,
+            window_rect: (0, 0, 64, 64),
+        };
+        assert!(is_snapshot_blank_or_solid_black(&nb));
+
+        // Real window content with light/dark variance is accepted.
+        let mut real = vec![0u8; 64 * 64 * 4];
+        for (idx, px) in real.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let v = if idx % 2 == 0 { 220u8 } else { 24u8 };
+            px[0] = v;
+            px[1] = v;
+            px[2] = v;
+            px[3] = 255;
+        }
+        let rsnap = WindowSnapshot {
+            width: 64,
+            height: 64,
+            bgra: real,
+            window_rect: (0, 0, 64, 64),
+        };
+        assert!(!is_snapshot_blank_or_solid_black(&rsnap));
     }
 }

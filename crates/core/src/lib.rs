@@ -3,6 +3,7 @@ pub mod cache;
 pub mod calc;
 pub mod coalesce;
 pub mod config;
+pub mod design;
 pub mod diagnostics;
 pub mod footprint;
 pub mod i18n;
@@ -12,12 +13,14 @@ pub mod json;
 pub mod logging;
 pub mod meta;
 pub mod paths;
+pub mod pods;
 pub mod preset;
 pub mod semver;
 pub mod spaces;
 pub mod spring;
 pub mod topbar_modules;
 pub mod updater;
+pub mod weather;
 pub mod whats_new;
 pub mod widgets;
 pub mod zip_store;
@@ -26,14 +29,33 @@ pub use cache::BoundedLruCache;
 pub use calc::{eval_calc_input, eval_math_expression, format_calc_number};
 pub use coalesce::{should_allow_event, EventThrottle, LatestValueWorker};
 pub use config::{
-    resolve_dock_monitor_index, resolve_topbar_primary_index, topbar_uses_secondary_monitors,
-    AnimationConfig, AppConfig, BackupConfig, BatteryConfig, BatteryDisplayMode, ConfigChangeSet,
+    resolve_dock_monitor_index, resolve_topbar_primary_index, topbar_split_screens,
+    topbar_uses_secondary_monitors, topbar_zone_mask, AnimationConfig, AppConfig, BackupConfig,
+    BatteryConfig, BatteryDisplayMode, BeatRimIntensity, ChromaticEdgeMode, ConfigChangeSet,
     ControlCenterAppTile, ControlCenterConfig, CornerPreset, DockConfig, DockMonitorMode,
-    GeneralConfig, LogLevel, MediaConfig, MemoryBudget, MigrationReport,
-    NotificationBannerPosition, NotificationConfig, PerformanceConfig, PerformanceProfile,
-    PinnedApp, PowerToolsConfig, PrivacyConfig, SavedWeatherCity, ThemeConfig, ThemeMode,
-    TopBarConfig, TopBarMonitorMode, UiDensity, UpdateChannel, UpdateConfig, WeatherConfig,
-    CONFIG_SCHEMA_VERSION, DEFAULT_CONTROL_CENTER_TILES,
+    GeneralConfig, GlassIslandConfig, GlassIslandMode, GlassPreset, IslandScreen, LogLevel,
+    MediaConfig, MemoryBudget, MigrationReport, NotificationBannerPosition, NotificationConfig,
+    PerformanceConfig, PerformanceProfile, PinnedApp, PowerToolsConfig, PrivacyConfig,
+    SavedWeatherCity, SplitCenter, ThemeConfig, ThemeMode, TopBarConfig, TopBarMonitorMode,
+    UiDensity, UpdateChannel, UpdateConfig, VisualizerPalette, WallpaperConfig, WallpaperFit,
+    WallpaperMode, WeatherConfig, WinKeyTarget, ZoneMask, CONFIG_SCHEMA_VERSION,
+    DEFAULT_CONTROL_CENTER_TILES, MAX_RECENT_ACCENTS, MAX_WALLPAPER_SLIDESHOW_FOLDERS,
+    WALLPAPER_SLIDESHOW_INTERVALS,
+};
+pub use design::{
+    adaptive_is_dark, adaptive_popover_alpha, classify_device, concentric_radius,
+    corner_preset_multiplier, icon_tile, modal_scrim_rgba, wcag_contrast_ratio,
+    wcag_relative_luminance, AccentPalette, BackdropLuma, DeviceClass, SemanticBadgeTone,
+    SolidWindowGreys, SurfaceRole, WindowLayer, CURSOR_LIGHT_ALPHA, CURSOR_LIGHT_REACH_DIP,
+    DARK_BASE_RGB, DOCK_CAPSULE_HALF_H, DOCK_CAPSULE_HALF_W, DOCK_DOT_R, DOCK_GLOW_DARK,
+    DOCK_GLOW_LIGHT, DOCK_MARK_ALPHA, DOCK_MARK_KEYLINE, DOCK_MARK_KEYLINE_ALPHA, DOCK_RING_STROKE,
+    DOCK_SEPARATOR_LIGHT_ALPHA, DOCK_SEPARATOR_SHADE_ALPHA, FLIPPED_DARK_ALPHA,
+    FLIP_TO_DARK_ZONE_BELOW, FROST_LIGHT_ALPHA, FROST_LIGHT_HOVER_ALPHA, HAIRLINE_DARK_ALPHA,
+    HAIRLINE_LIGHT_ALPHA, LIGHT_BASE_RGB, LIGHT_INK_RGB, PREVIEW_WALLPAPER_DARK,
+    PREVIEW_WALLPAPER_LIGHT, ROSE_PINK_RGB, R_CAPSULE, R_COMPACT, R_HERO, R_KEYCAP, R_POPOVER,
+    R_WIDGET, R_WINDOW, SOLID_WINDOW_DARK, SOLID_WINDOW_LIGHT, SPLIT_DARK_ALPHA, SPLIT_LIGHT_ALPHA,
+    TOOLTIP_ALPHA_DARK, TOOLTIP_ALPHA_LIGHT, T_BODY, T_CAPTION, T_DISPLAY, T_PAGE, T_SECONDARY,
+    T_TITLE,
 };
 pub use i18n::{format_temperature, weekday_mon0_from_iso, UiLang};
 pub use meta::{
@@ -42,6 +64,8 @@ pub use meta::{
     GITHUB_FEATURE_REQUEST_URL, GITHUB_ISSUES_URL, GITHUB_RELEASES_URL, GITHUB_REPO_URL,
     PORTABLE_ARCH, PORTABLE_MARKER_FILE, RELEASE_SIGNING_PUBLIC_KEY_B64,
 };
+pub use pods::{low_battery_due, probe_cadence, ProbeCadence, ProbeContext, PODS_SCAN_WINDOW};
+pub use pods::{DeviceGlyph, PartBattery, PodsBattery, LOW_BATTERY_PCT};
 pub use preset::{apply_first_run_preset, DeviceKind, DevicePresetInput, FirstRunPresetSelection};
 pub use semver::SemVer;
 pub use spaces::{
@@ -56,6 +80,7 @@ pub use topbar_modules::{
 };
 pub use whats_new::{should_show_whats_new_popup, FeatureHighlight, CURRENT_HIGHLIGHTS};
 pub use widgets::{
-    toggle_note_checklist_line, ClockTheme, ClockWidgetMode, NoteAccent, WidgetCapacityStatus,
-    WidgetInstance, WidgetKind, WidgetSize, WidgetsConfig,
+    can_merge_into_stack, toggle_note_checklist_line, ClockTheme, ClockWidgetMode, NoteAccent,
+    WidgetCapacityStatus, WidgetInstance, WidgetKind, WidgetNote, WidgetSize, WidgetsConfig,
+    MAX_NOTES,
 };

@@ -2,6 +2,122 @@
 
 All notable changes to GlassShell are documented in this file.
 
+## [1.1.0] - 2026-12-23
+
+The big update after `1.0.2`: a full visual rework, a GlassShell Start menu and much better multi-monitor support.
+
+### Added
+- **GlassShell Start menu** (`glass_spotlight::start`, `glass_win_shell::{file_search, user_profile}`):
+  - Thanks to [xCDZ4](https://github.com/xCDZ4) for the idea of a custom Start menu.
+  - Pinned and recent items, all apps, the account picture and user folders, power, and one search over apps, settings and files. It uses the Windows Search index and falls back to a bounded folder walk.
+  - Opens from the Dock Start button. A lone `Win` tap can open it, or keep doing what Windows does.
+- **Multi-monitor** (`glass_topbar`, `glass_dock`, `glass_core::config`):
+  - A Top Bar on every screen with its own module layout, or one bar split over two screens.
+  - Choice of screens for the Glass Island, and a Dock that follows the pointer to the screen's bottom edge.
+- **Windows requirements** (`glass_win_shell::requirements`): Settings shows what Windows has to have switched on and opens the right page.
+- **Copy Specs** (`glass_win_shell::spec_report`): a detailed hardware and OS report with no serial numbers, user names or MAC addresses.
+- **Timers and stopwatches survive a restart** (`glass_widgets::clock_store`).
+- **Notification history in the Island**, a `Win+P` projection menu and system switch pills.
+- **Wireless earphone battery** (`glass_win_shell::airpods`, `glass_gfx::pods_view`):
+  - Left, right and case charge of AirPods and Beats, read from their Bluetooth LE broadcast. Windows does not report it. Scanning is passive, in 10 second windows: every minute on AC, every 3 minutes on battery, every 10 minutes in Energy Saver. Wireless batteries are not read at all in fullscreen games, on a locked session or with the display off.
+  - Shown in the Glass Island, banners, the Bluetooth flyout, the Control Center tile and the Battery widget, with a low battery notice.
+  - The broadcast format is not published by Apple. Charge comes in steps of 10%.
+- **2.4 GHz mouse battery** (`glass_win_shell::dongle_mouse`): charge of mice on CompX receivers (GamePro Asgard Odin; ATK models are untested) in the Battery widget, the Glass Island and a low battery notice.
+- **New Settings pages** (`glass_settings_ui::{model, tabs}`): *Displays* and *Glass Island*. Settings now has 17 pages in 4 groups.
+- **Pictures in Settings** (`glass_settings_ui::tabs`): tiles with pictures for the theme, corners, Dock, Top Bar, Island and performance, small pictures of the tools and a map of the screens.
+
+### Changed
+- **Settings redesign** (`glass_settings_ui`, `glass_core::{i18n_catalog, i18n_catalog_extra}`):
+  - The preview stays pinned while the page scrolls. The Dock and Top Bar previews follow the real buttons, calendar, date, battery and weather.
+  - One row height, sliders on the row, drop-down lists and no setting shown twice.
+  - About 120 names and descriptions are shorter in all 25 languages.
+  - Resetting a page changes only the settings of that page. Every search result leads to its row.
+- **New app icon** (`crates/app/build.rs`), drawn at build time for every size.
+- **New icons** (`glass_gfx::{icons_vec, weather_icon}`): one stroke, even sizes and a pixel grid. One set of weather icons instead of two, and new sidebar icons.
+- **Motion** (`glass_gfx::{motion, control_anim}`, every UI crate):
+  - Popups, dialogs and Dock previews open and close the same way, and a closing window takes no clicks or keys. Hover in popups fades.
+  - The animation speed setting works everywhere. Reduced Motion uses a short fade.
+- **A full Dock shrinks to fit its screen** (`glass_dock::model`): icons, gaps and the wave get smaller together.
+- **Default accent** is now *Malina* (`#D61F69`) for new users (`glass_core::config`).
+- **Dock reveal delay** starts at 120 ms when the Dock follows the pointer. Shorter values had no effect there.
+- **Less load while music plays** (`glass_win_shell::audio_viz`, `glass_widgets::renderer`): repaints happen only on new sound data, and the Media widget redraws only the parts that move.
+- **Several notes in one Notes widget:** a list with its own titles beside the editor, up to 8 notes, and `2/3` on the widget to flip between them.
+- **One motion for every dialog:** content and blur fade and scale in and out together, and Cancel closes at once.
+- **Menus and tooltips** no longer have a pointer arrow.
+- **Clear All** now empties the Windows Notification Center too, and it is there even when GlassShell's own list is empty.
+- **Dialogs** share one logic: questions are a title, a text and buttons; editors use Cancel and Done at the top. The custom timer is a wheel picker without preset buttons, widget settings are grouped cards, switches are animated, and every dialog scales to fit the monitor it is on.
+- **Defaults:** a lone `Win` tap opens the new Start menu, and the first-run setup offers *Start with Windows* (ticked; closing the window leaves it off).
+- **Updates** are checked after launch and then once a day.
+- **Visual rework** (`glass_gfx`, every UI crate): solid Settings window, lighter light glass that follows the backdrop, denser popovers over busy backgrounds, AA status colours, concentric radii, instant tooltips, and redesigned About, Launchpad, Power menu, Media Flyout and Dock state indicators.
+- **Liquid Glass, colors and wallpapers** (`glass_core::{config, design}`, `glass_gfx::{theme, color_editor, composition_blur, backdrop, surface}`):
+  - A new neutral dark (`#1A1A1C`) and light (`#F5F6F8`) glass palette, native blur on Windows 11 with a fallback on Windows 10, edge modes (`Off` / `Subtle` / `Prism`), a color editor (RGB/HSL/HEX, eyedropper, contrast check), `Glass Tint 0-15%`, the `Visualizer Duo` palette and built-in wallpaper management.
+- **Smoother animations** (`glass_gfx::{surface, perf_trace, motion}`, `glass_dock::minimize_anim`, `glass_app`):
+  - One shared composition host, fewer extra mouse move events, faster Dock hiding and an optional smooth minimize/restore animation into the Dock icon. Idle use is close to `30-40 MB` of RAM and `0.02%` CPU. Audio visualizers add some CPU load and can be turned off in Settings.
+- **Glass Alt+Tab is on by default** (`glass_core::config`, `glass_powertools::{alt_tab, window_tools, quick_look, spaces_snap}`, `glass_settings_ui::tabs`):
+  - `powertools.alt_tab_switcher` is now enabled (`Center Window` stays off for new users), with an `Alt+Tab` key badge in *Settings → PowerTools*. `Center Window` skips dialogs, tooltips, popups, fullscreen windows and GlassShell windows. `Glass Alt+Tab` stays out of the way of exclusive fullscreen games.
+  - The PowerTools set also has the live `Alt+Tab` grid with a `Desktop` tile, `Quick Look` with text recognition, encrypted clipboard history (`cb`) with a 5-minute pause, `Screen Ruler`, `Color Picker` and `Spaces Grid`.
+- **Adaptive Top Bar and smarter Dock** (`glass_topbar::{bar, control_center}`, `glass_dock::{window, renderer, preview}`):
+  - The bar merges into maximized apps, plus `Top Bar Style`, a drag-and-drop editor, a fixed `Launchpad` menu, `Start → System Tools`, `+ Add Item` sync, cleaner window previews and a Dock rim that reacts to the beat.
+- **Audio Visualizer, separate controls and Glass Island (Beta)** (`glass_core::{config, topbar_modules, i18n_catalog_extra}`, `glass_win_shell::audio_viz`, `glass_topbar::{bar, flyouts, notch_island, standalone_island, media_banner}`, `glass_settings_ui::{tabs, model, lib, draft, search}`):
+  - **Audio Equalizer** is now called **Audio Visualizer** in all 25 languages. The old module IDs in `topbar_modules.json` still work.
+  - *Settings → Top Bar* has two separate switches: **Visualizer in active player** (`media.visualizer_in_player`) and **Standalone Top Bar visualizer** (`TopBarModuleId::AudioEqualizer`). Search finds both the old and the new name.
+  - Better 8-band audio analysis (`62 Hz - 4.65 kHz`). When the visualizer is off or nothing plays, it uses no CPU, threads or capture memory.
+  - Smooth 5-bar and 28-bar waves, a beat-reactive rim (`Subtle` / `Medium` / `Strong`), Glass Island tabs (`Home` / `Shelf` / `Devices`), live timer controls, Wi-Fi disconnect and location prompt, Bluetooth discovery, an Energy Saver switch and a `LIVE` label for streams.
+- **Control Center, notifications and widgets** (`glass_topbar::{control_center, flyouts}`, `glass_powertools::notif_banner`, `glass_widgets::{gallery, settings_modal, state, renderer}`):
+  - Control Center subpages with a two-step `Esc`, brightness for several displays and `Night Light`, a combined `Calendar + Notification Center`, Windows sound sync, a `Widget Gallery` with live preview, `Inspector`, `Edit Mode` and `Smart Stack`.
+- **Settings cleanup, What's New and migration** (`glass_core::whats_new`, `crates/settings_ui/src/{whats_new_modal, sheets, tabs, search, draft}`):
+  - Duplicate settings removed, `↺ Reset Section`, `Ctrl+F` search (English, Russian, hotkeys), live previews, safe migration from `%APPDATA%\GlassShell` and a new **What's New** screen in all 25 languages (the `BETA` label is only on Glass Island).
+- **Portable package and checks** (`scripts/build-portable.ps1`, `assets/wallpapers/`):
+  - 18 built-in wallpapers in `Wallpapers\`. Checked with `728` passing tests, `0` clippy warnings (`-D warnings`) and no new dependencies.
+
+### Fixed
+- **Windows taskbar** (`glass_win_shell::{watchdog, taskbar, appbar}`):
+  - After a crash or a power loss, the next start restores the user's own auto-hide setting.
+  - GlassShell no longer hangs when auto-hide is turned off in Windows Settings while it runs.
+- **Night Light:** the watchdog restores the screen colors after a crash.
+- **Maximized windows** are no longer taken for fullscreen games, so the Island, the widgets and the Dock stay.
+- **Low battery warning** comes once, at the level from Settings.
+- **Light and dark switch smoothly:** the wallpaper, the Dock, the Top Bar and the widgets now change in one fade. Before, each jumped at its own moment, and widgets could keep the colors of the old wallpaper.
+- **Glass follows a changing wallpaper:** it used to show the old picture for a second and then jump.
+- **Widgets no longer lose a repaint** when the graphics card is busy.
+- **Light theme** (`glass_gfx::{theme, weather_icon, components}`):
+  - Menus, Spotlight, widgets and banners no longer look grey: their own shadow showed through the glass.
+  - Weather icons, notification cards, the selected search row, shortcuts and window dots are easy to see on light glass.
+- **Blur behind menus and banners** reaches full strength on fast displays. At 360 Hz sharp text could show through a menu.
+- **Weather flyout** no longer shows a double colon after `H` and `L`.
+- **Dark Mode tile** in Control Center shows the right state.
+- **Glass of popups** (`glass_gfx::theme`, `glass_core::design`): text stays readable over bright backgrounds, and a popup that grows checks the new area too.
+- **Flicker:** a half painted frame no longer reaches the screen.
+- **Start menu:** no broken links in Recent, and Store apps such as AcerSense have their icon.
+- **Settings:** buttons, shortcuts and page names are no longer cut in any language at 100% and 125% text. Displays have the same numbers on every page, and the wallpaper preview is readable in the light theme.
+- **Translations:** 25 texts that were in English or in the wrong language, and the volume percent in right-to-left languages.
+- **Errors in the log:** a failed save, hook or window is now logged. `--import` and `--export` return exit code 1 on failure, and user names at the end of a path are removed from the log.
+- **Settings from `%APPDATA%\GlassShell`** are now offered for import before the first-run setup, so a fresh default file no longer blocks them.
+- **Never lose a Windows toast:** notifications are queued in the Island and kept in the history.
+- **Windows of programs run as administrator** can now be restored, minimized, closed and focused (`glass_win_shell::window_control`).
+- **Top Bar and Settings:** fixed a Settings crash on the Top Bar tab, the Chameleon color now follows the top window, island hover rim and light layers.
+- **Lower load:** fewer redraws, a parked visualizer when it is quiet, a cheaper tray refresh, weather retries with a backoff.
+- **`Alt+Tab` with Settings open** (`glass_powertools::alt_tab`, `glass_settings_ui`, `glass_win_shell::windows_tracker`, `glass_app`):
+  - The glass switcher now opens over Settings and other GlassShell windows. Settings has its own tile, no longer covers the app you switch to, and comes back to the front when you open it again.
+  - The switcher closes even when the release of `Alt` is missed, and from the desktop the first press selects the top window.
+- **Less CPU load while music plays** (`glass_dock::window`, `glass_topbar::{bar, eq_redraw}`, `glass_gfx::surface`):
+  - The Dock rim pulse draws 60 frames per second instead of the full monitor rate, and the Top Bar repaints only the visualizer bars.
+- **Correct app and game icons in the Dock** (`glass_core::{config, backup}`, `glass_win_shell::{shortcut, apps_index, windows_tracker, icons}`, `glass_dock::{model, renderer, window}`, `glass_app`):
+  - Launchers, file managers, terminals and Steam no longer absorb the games they start (for example Counter-Strike 2), and the launcher icon is no longer overwritten. The app no longer guesses by parent process or install folder.
+- **Panels of the Top Bar leave the active app alone** (`glass_gfx::popover`, `glass_topbar`): Control Center, the power menu, weather, calendar and network no longer take the focus, so the app does not blink and the bar does not say "Finder" for a moment. Typing a city or a Wi-Fi password still works.
+- **The theme changes everywhere at once** (`glass_gfx::theme_fade`, `glass_shell`): a theme picked in Control Center now reaches the Dock, the widgets and the wallpaper at once, not after the panel closes. The fade no longer jumps in the middle when the wallpaper changes too.
+- **Spotlight works over Settings:** `Alt+Space` opens it at once, and its theme, wallpaper and page commands work there.
+- **Volume keys show one card:** the Windows volume window no longer appears next to ours. With notifications off, in fullscreen games and in Do Not Disturb Windows shows its own.
+- **Glass follows what lies under it everywhere** (`glass_powertools::{alt_tab, quick_look}`, `glass_spotlight`, `glass_topbar::{power_menu, tray_tooltip}`): the light theme over a dark app no longer gives dark text on dark glass.
+- **Dock** (`glass_dock`): the wave no longer shakes under a moving pointer, the music pulse keeps its frame rate while Settings is open, and the glass under it is fresh after a window is minimized.
+- **Autostart and the desktop menu** (`glass_win_shell::system_ops`): an entry whose program is gone starts this copy again. An entry of another copy that still exists stays, and its switch in Settings shows as off.
+- **Recovery after a crash** (`glass_win_shell::watchdog`): the taskbar comes back first, and an app that hangs no longer delays it. `taskkill` without `/F` now closes GlassShell properly.
+- **Icon:** the README shows the icon of the app, not the old blue one.
+  - Apps are now identified the way Windows does it (AppUserModelID and Start Menu / Desktop shortcuts), with an optional saved `PinnedApp.aumid`.
+
+### Development
+- `docs/PROJECT_CANON.md` with the rules of the project, tests that guard it (`crates/core/tests/canon.rs`), and the feature audit in `docs/audit/`.
+
 ## [1.0.2] - 2026-12-19
 
 ### Added
@@ -22,11 +138,11 @@ All notable changes to GlassShell are documented in this file.
 - **25-Language Localization & Search/Draft Integration** (`crates/core/src/i18n_catalog_extra.rs`, `crates/settings_ui/src/{draft.rs, search.rs}`): full 25-language translations (including Arabic RTL) across all new controls, clarified **Touchpad haptics (Force-Pad)** copy, and scrubbed stray third-party wording (`FancyZones` → `Window Snap Zones`, etc.).
 
 ### Changed
-- **Ultra-Low-CPU Equalizer & Exact Analytical Springs (60–720+ Hz)** (`glass_core::spring`, `glass_gfx::motion`, `glass_win_shell::audio_viz`, `glass_topbar::{bar, notch_island}`, `glass_app`, workspace-wide):
-  - Replaced semi-implicit Euler stepping in `Spring::step(dt)` with an exact closed-form analytical damped harmonic oscillator solver in `f64` precision (identical dynamics across 60–720+ Hz), lowered `dt` clamp floor to `0.0002 s`, and moved Glass Island animation into the unified `DwmFlush()` VSync loop.
-  - Decoupled equalizer redraws from the 360 Hz `DwmFlush()` loop (`TIMER_EQ_TICK_ID` at `55 ms` / ~18 FPS, dirty-check threshold `0.015` skipping silent frames) and shrank the WASAPI loopback Goertzel analyzer to zero-copy 256-sample `~12 kHz` ring indexing (`AGC_FLOOR = 0.012`, `NOISE_GATE_RAW = 0.0015`, `powf(0.62)`, `100 ms` buffer w/ fallback, `48 ms` sleep, silence skip, `THREAD_PRIORITY_BELOW_NORMAL`).
-- **VisionOS Liquid Glass, Control Center Carousel, Spring Animations & Unified Minimalist Icon** (`glass_gfx::{theme, components, popover, icons_vec}`, `glass_topbar::{control_center, flyouts, weather_flyout, media_banner}`, `glass_powertools::notif_banner`, `glass_dock::window`, `glass_settings_ui::{first_run, whats_new_modal}`, `glass_app::build`, `assets/icon.svg`): unified +15–20% clearer translucent glass (`blur_sigma = 26.0`, inner refraction bevel & top Fresnel glint while preserving solid High Contrast & Reduced Transparency); restored default 2-page Control Center tile carousel with decluttered footer + hover tooltips; added zero-idle spring entrance/exit on Notification Banners, Media Banner & TopBar flyouts; refined minimalist GlassShell icon across Windows tray (`APP_ICON_RES_ID`), modals, `build.rs`, `icons_vec.rs`, and `assets/icon.svg`.
-- **Tests**: expanded workspace unit test suite to **365 passing tests** (`glass_win_shell` 132, `glass_core` 83, `glass_gfx` 36, `glass_topbar` 36, `glass_dock` 24, `glass_powertools` 24, `glass_settings_ui` 17, `glass_widgets` 9, `glass_launchpad` 3, `glass_shell` 1, `glass_spotlight` 0 — calc tests live in `glass_core`), with `cargo clippy --workspace --all-targets -- -D warnings` clean.
+- **Ultra-Low-CPU Equalizer & Exact Analytical Springs** (`glass_core::spring`, `glass_gfx::motion`, `glass_win_shell::audio_viz`, `glass_topbar::{bar, notch_island}`, `glass_app`, workspace-wide):
+  - Replaced semi-implicit Euler stepping in `Spring::step(dt)` with an exact closed-form analytical damped harmonic oscillator solver in `f64` precision (consistent dynamics across frame rates), lowered `dt` clamp floor to `0.0002 s`, and moved Glass Island animation into the unified `DwmFlush()` VSync loop.
+  - Decoupled equalizer redraws from the main `DwmFlush()` loop (`TIMER_EQ_TICK_ID` at `55 ms` / ~18 FPS, dirty-check threshold `0.015` skipping silent frames) and shrank the WASAPI loopback Goertzel analyzer to zero-copy 256-sample `~12 kHz` ring indexing (`AGC_FLOOR = 0.012`, `NOISE_GATE_RAW = 0.0015`, `powf(0.62)`, `100 ms` buffer w/ fallback, `48 ms` sleep, silence skip, `THREAD_PRIORITY_BELOW_NORMAL`).
+- **VisionOS Liquid Glass, Control Center Carousel, Spring Animations & Unified Minimalist Icon** (`glass_gfx::{theme, components, popover, icons_vec}`, `glass_topbar::{control_center, flyouts, weather_flyout, media_banner}`, `glass_powertools::notif_banner`, `glass_dock::window`, `glass_settings_ui::{first_run, whats_new_modal}`, `glass_app::build`, `assets/icon.svg`): unified +15-20% clearer translucent glass (`blur_sigma = 26.0`, inner refraction bevel & top Fresnel glint while preserving solid High Contrast & Reduced Transparency); restored default 2-page Control Center tile carousel with decluttered footer + hover tooltips; added zero-idle spring entrance/exit on Notification Banners, Media Banner & TopBar flyouts; refined minimalist GlassShell icon across Windows tray (`APP_ICON_RES_ID`), modals, `build.rs`, `icons_vec.rs`, and `assets/icon.svg`.
+- **Tests**: expanded workspace unit test suite to **365 passing tests** (`glass_win_shell` 132, `glass_core` 83, `glass_gfx` 36, `glass_topbar` 36, `glass_dock` 24, `glass_powertools` 24, `glass_settings_ui` 17, `glass_widgets` 9, `glass_launchpad` 3, `glass_shell` 1, `glass_spotlight` 0; calc tests live in `glass_core`), with `cargo clippy --workspace --all-targets -- -D warnings` clean.
 
 ### Fixed
 - **Windows Startup / Autostart Reliability & Zero-Trace Clean Uninstall** (`glass_win_shell::{system_ops, taskbar}`, `glass_app`): verified `StartupApproved\Run` + executable path on disk in `is_autostart_enabled()` / `diagnose_autostart_status()`, waited for Explorer's real `Shell_TrayWnd` on logon, and removed `StartupApproved\Run\GlassShell`, `DesktopBackground\Shell\GlassShellSettings`, `Data/identity`, and `portable.mode` during `clean_uninstall()`.
@@ -47,9 +163,9 @@ All notable changes to GlassShell are documented in this file.
 
 ### Added & Improved
 - **Unified Registry of 45+ Popular Media Players & Browsers** (`glass_win_shell::media_session`, `glass_win_shell::audio_mixer`, `glass_topbar::bar`): added built-in first-class support (pretty names, Store AUMID matching, WASAPI fallback with `"Artist - Title"` parsing, per-app Audio Mixer volume binding, window focus/restore, and TopBar `Controls / Previous / Next` menus) for Spotify, YouTube Music Desktop, Apple Music / iTunes, TIDAL, Deezer, Yandex Music, SoundCloud, Amazon Music, Qobuz, Cider, VK Music, Zvuk, Plexamp, Jellyfin / Feishin, Roon, Audible, Pocket Casts, AIMP, foobar2000, MusicBee, Winamp / WACUP, MediaMonkey, Dopamine, Strawberry / Clementine, Audacious, Audirvana, JRiver, Windows Media Player, VLC, mpv / mpv.net, PotPlayer, MPC-HC, MPC-BE, KMPlayer, GOM Player, SMPlayer / Haruna, Kodi, Stremio, Netflix / Prime Video / Disney+ / Twitch, and major browsers/messengers.
-- **Custom Timer Input & Background Operation** (`glass_widgets`, `glass_app`): click the timer readout or **Custom** preset to enter any duration (`1s–24h`, supporting `MM:SS`, `HH:MM:SS`, and `1h 30m` / `15хв` / `45с` formats) in a draggable spring-animated Liquid Glass popup. Timers and stopwatches now run drift-free in the background across tabs and fullscreen apps, with a live background countdown badge and themed HUD toast on completion.
+- **Custom Timer Input & Background Operation** (`glass_widgets`, `glass_app`): click the timer readout or **Custom** preset to enter any duration (`1s-24h`, supporting `MM:SS`, `HH:MM:SS`, and `1h 30m` / `15хв` / `45с` formats) in a draggable spring-animated Liquid Glass popup. Timers and stopwatches now run drift-free in the background across tabs and fullscreen apps, with a live background countdown badge and themed HUD toast on completion.
 - **macOS-Style TopBar Weather Flyout & 25-Language Localization** (`glass_topbar::weather_flyout`, `glass_core`, `glass_gfx`, `glass_win_shell::weather`): redesigned main & search views with dynamic sky gradients, 3-column metrics card, 5-day Apple Weather temperature spectrum bars, auto-localized saved city names across all 25 languages, debounced live search, and typographic minus (`−`) temperature formatting.
-- **Flagship Draggable Widget Modals & Upgraded Weather Widget** (`glass_widgets`): upgraded Widget Settings, Add Widget Gallery, and Note Editor (with `Ctrl+V` paste & `Ctrl+A`) to draggable, spring-animated Win11 `RoundedBlurBackdrop` modals with adaptive frost scrims and `WM_DPICHANGED` support; upgraded Weather desktop widget with vector glyphs, sky tint, and gradient temperature range bars.
+- **Flagship Draggable Widget Modals & Upgraded Weather Widget** (`glass_widgets`): upgraded Widget Settings, Add Widget Gallery, and Note Editor (with `Ctrl+V` paste & `Ctrl+A`) to draggable, spring-animated Win11 Native Blur modals with adaptive frost scrims and `WM_DPICHANGED` support; upgraded Weather desktop widget with vector glyphs, sky tint, and gradient temperature range bars.
 
 ## [1.0.0] - 2026-12-15
 

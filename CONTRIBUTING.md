@@ -10,8 +10,11 @@ Thank you for your interest in contributing to GlassShell!
    git clone https://github.com/leqsiii/GlassShell.git
    cd GlassShell
    ```
-3. Run tests and build:
+3. Run the same checks as CI, then build:
    ```powershell
+   cargo fmt --all -- --check
+   cargo check --workspace --all-targets
+   cargo clippy --workspace --all-targets -- -D warnings
    cargo test --workspace
    ./scripts/build-portable.ps1
    ```
@@ -26,4 +29,4 @@ Thank you for your interest in contributing to GlassShell!
 
 ## Submitting Pull Requests
 
-Use the provided Pull Request template and ensure `cargo test --workspace` and `scripts/build-portable.ps1` succeed cleanly.
+Use the provided Pull Request template and ensure `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test --workspace` and `scripts/build-portable.ps1` succeed cleanly.

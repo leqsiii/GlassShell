@@ -10,7 +10,7 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
 name = "glass_core"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "serde",
  "toml",
@@ -18,7 +18,7 @@ dependencies = [
 
 [[package]]
 name = "glass_dock"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "glass_core",
  "glass_gfx",
@@ -29,7 +29,7 @@ dependencies = [
 
 [[package]]
 name = "glass_gfx"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "glass_core",
  "windows",
@@ -38,7 +38,7 @@ dependencies = [
 
 [[package]]
 name = "glass_launchpad"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "glass_core",
  "glass_gfx",
@@ -49,7 +49,7 @@ dependencies = [
 
 [[package]]
 name = "glass_powertools"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "glass_core",
  "glass_gfx",
@@ -60,7 +60,7 @@ dependencies = [
 
 [[package]]
 name = "glass_settings_ui"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "glass_core",
  "glass_gfx",
@@ -71,7 +71,7 @@ dependencies = [
 
 [[package]]
 name = "glass_shell"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "glass_core",
  "glass_dock",
@@ -89,7 +89,7 @@ dependencies = [
 
 [[package]]
 name = "glass_spotlight"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "glass_core",
  "glass_gfx",
@@ -100,7 +100,7 @@ dependencies = [
 
 [[package]]
 name = "glass_topbar"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "glass_core",
  "glass_gfx",
@@ -112,7 +112,7 @@ dependencies = [
 
 [[package]]
 name = "glass_widgets"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "glass_core",
  "glass_gfx",
@@ -123,7 +123,7 @@ dependencies = [
 
 [[package]]
 name = "glass_win_shell"
-version = "1.0.2"
+version = "1.1.0"
 dependencies = [
  "glass_core",
  "windows",

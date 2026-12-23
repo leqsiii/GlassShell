@@ -1,18 +1,20 @@
-use crate::calc::eval_math_expression;
-use glass_core::{MemoryBudget, Spring, ThemeConfig, UiLang};
+use crate::calc::{eval_math_expression, format_calc_number};
+use glass_core::{MemoryBudget, Spring, ThemeConfig, UiLang, R_POPOVER};
 use glass_gfx::{
-    clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged, draw_specular_rim,
-    draw_vec_bolt, draw_vec_lock, draw_vec_search, draw_vec_theme, force_foreground_window,
-    monitor_from_cursor, ActiveModalGuard, DesignTokens, FontWeight, GfxSurface,
-    GlassBackdropWindow, IconBitmap, PopupAlignX, PopupAlignY, TextAlign,
+    clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged, draw_glass_surface,
+    draw_keycap_badge, draw_vec_bolt, draw_vec_lock, draw_vec_search, draw_vec_theme,
+    force_foreground_window, monitor_from_cursor, os_backdrop_tier, ActiveModalGuard, DesignTokens,
+    FontWeight, GfxSurface, GlassBackdropWindow, GlassSurfaceLevel, IconBitmap, OsBackdropTier,
+    PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign, HAIRLINE_DARK, HAIRLINE_LIGHT,
 };
 use glass_win_shell::{
     activate_or_toggle_window, clear_clipboard_history, copy_text_to_clipboard,
     enumerate_app_windows, extract_icon_for_app, extract_icon_from_hwnd,
     get_cached_installed_apps_with_rev, is_apps_scan_in_progress, is_clipboard_history_enabled,
-    is_installed_apps_cache_fresh, launch_app, request_apps_scan_notify, restore_clipboard_entry,
-    search_clipboard_history, ClipboardEntry, ClipboardEntryKind, ComApartmentGuard, InstalledApp,
-    WinXAction, WindowInfo,
+    is_clipboard_paused, is_installed_apps_cache_fresh, launch_app,
+    load_clipboard_image_thumbnail_bgra, request_apps_scan_notify, restore_clipboard_entry,
+    search_clipboard_history, set_clipboard_paused_until_unix, ClipboardEntry, ClipboardEntryKind,
+    ComApartmentGuard, InstalledApp, WinXAction, WindowInfo,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -25,31 +27,31 @@ use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NONE,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NONE,
     D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL, VK_DOWN,
-    VK_ESCAPE, VK_MENU, VK_RETURN, VK_SPACE, VK_UP,
+    GetDoubleClickTime, GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK,
+    VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_MENU, VK_RETURN, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, IsWindow, LoadCursorW, PeekMessageW,
-    PostMessageW, PostQuitMessage, RegisterClassExW, SetWindowPos, ShowWindow, TranslateMessage,
-    WaitMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SW_HIDE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY,
-    WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_SYSKEYDOWN,
-    WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, GetForegroundWindow, IsWindow, LoadCursorW, PostMessageW,
+    RegisterClassExW, SetWindowPos, ShowWindow, HMENU, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE,
+    WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_SYSKEYDOWN, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 
 const WM_APP_SPOT_APPS_READY: u32 = WM_APP + 61;
-const WM_APP_SPOT_ICON_READY: u32 = WM_APP + 62;
+pub(crate) const WM_APP_SPOT_ICON_READY: u32 = WM_APP + 62;
 
-type SpotRawIcon = Option<(u32, u32, Vec<u8>)>;
+pub(crate) type SpotRawIcon = Option<(u32, u32, Vec<u8>)>;
 
-enum SpotIconJobKind {
+pub(crate) enum SpotIconJobKind {
     App {
         launch_path: String,
         icon_path: Option<String>,
@@ -58,20 +60,23 @@ enum SpotIconJobKind {
         hwnd: isize,
         exe_path: String,
     },
+    ClipImage {
+        image_id: String,
+    },
 }
 
-struct SpotIconJob {
-    key: String,
-    kind: SpotIconJobKind,
+pub(crate) struct SpotIconJob {
+    pub(crate) key: String,
+    pub(crate) kind: SpotIconJobKind,
 }
 
-struct SpotIconWorker {
-    tx: Sender<SpotIconJob>,
-    ready: Arc<Mutex<Vec<(String, SpotRawIcon)>>>,
+pub(crate) struct SpotIconWorker {
+    pub(crate) tx: Sender<SpotIconJob>,
+    pub(crate) ready: Arc<Mutex<Vec<(String, SpotRawIcon)>>>,
 }
 
 impl SpotIconWorker {
-    fn start(notify_hwnd: isize, alive: Arc<AtomicBool>) -> Self {
+    pub(crate) fn start(notify_hwnd: isize, alive: Arc<AtomicBool>) -> Self {
         let (tx, rx) = mpsc::channel::<SpotIconJob>();
         let ready = Arc::new(Mutex::new(Vec::<(String, SpotRawIcon)>::new()));
         let ready_bg = Arc::clone(&ready);
@@ -90,6 +95,9 @@ impl SpotIconWorker {
                         } => extract_icon_for_app(&launch_path, icon_path.as_deref(), 24),
                         SpotIconJobKind::Window { hwnd, exe_path } => {
                             extract_icon_from_hwnd(hwnd, &exe_path, 24)
+                        }
+                        SpotIconJobKind::ClipImage { image_id } => {
+                            load_clipboard_image_thumbnail_bgra(&image_id, 64)
                         }
                     };
                     if !alive.load(Ordering::Acquire) {
@@ -138,6 +146,8 @@ pub enum SpotlightOutcome {
     ReportBug,
     RequestFeature,
     ToggleTheme,
+    NextWallpaper,
+    ToggleWallpaperBlur,
     ExportBackup,
     ImportBackup,
     CleanUninstall,
@@ -153,6 +163,8 @@ enum SpotSystemCmd {
     ReportBug,
     RequestFeature,
     ToggleTheme,
+    NextWallpaper,
+    ToggleWallpaperBlur,
     ExportBackup,
     ImportBackup,
     Uninstall,
@@ -174,6 +186,8 @@ impl SpotSystemCmd {
         Self::ReportBug,
         Self::RequestFeature,
         Self::ToggleTheme,
+        Self::NextWallpaper,
+        Self::ToggleWallpaperBlur,
         Self::ExportBackup,
         Self::ImportBackup,
         Self::Uninstall,
@@ -195,6 +209,8 @@ impl SpotSystemCmd {
             Self::ReportBug => "spot.cmd_report_bug",
             Self::RequestFeature => "spot.cmd_request_feature",
             Self::ToggleTheme => "spot.cmd_toggle_theme",
+            Self::NextWallpaper => "spot.cmd_next_wallpaper",
+            Self::ToggleWallpaperBlur => "spot.cmd_toggle_wallpaper_blur",
             Self::ExportBackup => "spot.cmd_export_backup",
             Self::ImportBackup => "spot.cmd_import_backup",
             Self::Uninstall => "spot.cmd_uninstall",
@@ -220,6 +236,8 @@ impl SpotSystemCmd {
                 "feature request idea discussions github фича идея ідея пропозиція"
             }
             Self::ToggleTheme => "theme dark light appearance тема темная светлая",
+            Self::NextWallpaper => "wallpaper next background slideshow обои следующие шпалери фон",
+            Self::ToggleWallpaperBlur => "wallpaper blur focus размытие обоев блюр шпалери",
             Self::ExportBackup => "backup export бэкап экспорт",
             Self::ImportBackup => "import restore импорт",
             Self::Uninstall => "uninstall remove удалить видалити",
@@ -230,6 +248,29 @@ impl SpotSystemCmd {
             Self::Restart => "restart reboot перезагрузка",
             Self::ClearClipboard => "clear clipboard history clip cb очистить буфер обміну обмена",
         }
+    }
+
+    /// Commands that can lose work or data run only after a second Enter or click.
+    fn needs_confirm(self) -> bool {
+        matches!(self, Self::Sleep | Self::Restart | Self::ClearClipboard)
+    }
+
+    /// Relevance on the same scale as `fuzzy_app_score`. Only word starts match, so `start`
+    /// does not find `restart`.
+    fn score(self, lang: UiLang, ql: &str) -> Option<i32> {
+        let localized = self.title(lang).to_lowercase();
+        let en = self.title(UiLang::En).to_lowercase();
+        let keywords = self.keywords();
+        if localized == ql || en == ql || keywords.split(' ').any(|w| w == ql) {
+            return Some(900);
+        }
+        if localized.starts_with(ql) || en.starts_with(ql) {
+            return Some(740);
+        }
+        [localized.as_str(), en.as_str(), keywords]
+            .iter()
+            .any(|text| matches_at_word_start(text, ql))
+            .then_some(600)
     }
 }
 
@@ -245,6 +286,7 @@ enum SearchResult {
 
 struct SpotHost {
     hwnd: HWND,
+    comp_blur: Option<RoundedBlurBackdrop>,
     backdrop: Option<GlassBackdropWindow>,
     dark_mode: bool,
     blur_enabled: bool,
@@ -252,6 +294,7 @@ struct SpotHost {
 
 struct SpotlightState {
     hwnd: HWND,
+    comp_blur: Option<RoundedBlurBackdrop>,
     backdrop: Option<GlassBackdropWindow>,
     surface: GfxSurface,
     cached_fonts: RefCell<Option<CachedSpotFonts>>,
@@ -274,6 +317,12 @@ struct SpotlightState {
     windows: Vec<WindowInfo>,
     results: Vec<SearchResult>,
     selected: usize,
+    /// Command waiting for its second Enter or click, and when the first one came.
+    armed: Option<(SpotSystemCmd, Instant)>,
+    pause_pill_rect: Option<D2D_RECT_F>,
+    hover_pause_pill: bool,
+    clip_paused: bool,
+    now_unix: u64,
     open_spring: Spring,
     closing: bool,
     animating: bool,
@@ -282,6 +331,8 @@ struct SpotlightState {
     activated: bool,
     tracking_mouse: bool,
     opened_at: Instant,
+    prev_fg: HWND,
+    executed_action: bool,
     outcome: SpotlightOutcome,
     closed: bool,
     destroyed: bool,
@@ -305,9 +356,78 @@ pub fn set_spotlight_memory_budget(budget: MemoryBudget) {
 
 const INPUT_H: f32 = 54.0;
 const ROW_H: f32 = 38.0;
+const SECTION_HDR_H: f32 = 24.0;
 const MAX_RESULTS: usize = 7;
 
-fn url_encode_query(s: &str) -> String {
+/// Pure helper computing the next `paused_until_unix` value when toggling the `Pause 5m` pill.
+pub fn toggle_clipboard_pause_5m(now_unix: u64, currently_paused: bool) -> Option<u64> {
+    if currently_paused {
+        None
+    } else {
+        Some(now_unix.saturating_add(300))
+    }
+}
+
+fn format_clip_age(ts_unix: u64, now_unix: u64) -> String {
+    if ts_unix == 0 || now_unix <= ts_unix {
+        return "now".to_string();
+    }
+    let delta = now_unix.saturating_sub(ts_unix);
+    if delta < 60 {
+        "now".to_string()
+    } else if delta < 3_600 {
+        format!("{}m", delta / 60)
+    } else if delta < 86_400 {
+        format!("{}h", delta / 3_600)
+    } else {
+        format!("{}d", delta / 86_400)
+    }
+}
+
+fn spot_radius_dip(tokens: &DesignTokens) -> f32 {
+    (R_POPOVER * tokens.radii.scale).clamp(10.0, R_POPOVER + 6.0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpotSection {
+    OpenWindows,
+    Clipboard,
+}
+
+fn row_section(res: &SearchResult) -> Option<SpotSection> {
+    match res {
+        SearchResult::Window(_) => Some(SpotSection::OpenWindows),
+        SearchResult::Clipboard(_) => Some(SpotSection::Clipboard),
+        _ => None,
+    }
+}
+
+fn compute_row_slots(results: &[SearchResult]) -> (Vec<(f32, Option<SpotSection>)>, f32) {
+    if results.is_empty() {
+        return (Vec::new(), INPUT_H + 4.0);
+    }
+    let mut slots = Vec::with_capacity(results.len());
+    let mut y = INPUT_H + 8.0;
+    let mut prev_sec: Option<SpotSection> = None;
+    for (i, r) in results.iter().enumerate() {
+        let sec = row_section(r);
+        let emit_hdr = if sec.is_some() && sec != prev_sec {
+            if i > 0 {
+                y += 6.0;
+            }
+            y += SECTION_HDR_H;
+            sec
+        } else {
+            None
+        };
+        slots.push((y, emit_hdr));
+        y += ROW_H;
+        prev_sec = sec;
+    }
+    (slots, y + 10.0)
+}
+
+pub(crate) fn url_encode_query(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 2);
     for b in s.as_bytes() {
         match *b {
@@ -324,15 +444,61 @@ fn url_encode_query(s: &str) -> String {
     out
 }
 
-fn looks_like_url(q: &str) -> bool {
-    let ql = q.to_ascii_lowercase();
+/// Endings that name a file far more often than a site.
+const FILE_EXTENSIONS: &[&str] = &[
+    "7z", "avi", "bak", "bat", "bmp", "c", "cmd", "conf", "cpp", "cs", "css", "csv", "dat", "dll",
+    "doc", "docx", "exe", "gif", "gz", "h", "htm", "html", "ini", "iso", "java", "jpeg", "jpg",
+    "js", "json", "jsx", "lnk", "log", "md", "mkv", "mov", "mp3", "mp4", "msi", "pdf", "php",
+    "png", "ppt", "pptx", "ps1", "py", "rar", "reg", "rs", "rtf", "sh", "sql", "svg", "tar", "tmp",
+    "toml", "ts", "tsx", "txt", "wav", "webp", "xls", "xlsx", "xml", "yaml", "yml", "zip",
+];
+
+pub(crate) fn looks_like_url(q: &str) -> bool {
+    let ql = q.to_lowercase();
     if ql.starts_with("http://") || ql.starts_with("https://") {
         return true;
     }
-    !q.contains(' ') && q.contains('.') && q.len() >= 4 && !q.ends_with('.')
+    if ql.contains(char::is_whitespace) {
+        return false;
+    }
+    let authority = ql.split(['/', '?', '#']).next().unwrap_or("");
+    let has_path = authority.len() < ql.len();
+    let host = match authority.rsplit_once(':') {
+        Some((host, port)) if port.parse::<u16>().is_ok() => host,
+        Some(_) => return false,
+        None => authority,
+    };
+    if host.parse::<std::net::Ipv4Addr>().is_ok() {
+        return true;
+    }
+    let Some((name, tld)) = host.rsplit_once('.') else {
+        return false;
+    };
+    let labels_ok = name
+        .split('.')
+        .all(|label| !label.is_empty() && label.chars().all(|c| c.is_alphanumeric() || c == '-'));
+    let tld_ok = tld.starts_with("xn--")
+        || (tld.chars().count() >= 2 && tld.chars().all(char::is_alphabetic));
+    labels_ok && tld_ok && (has_path || name.starts_with("www.") || !FILE_EXTENSIONS.contains(&tld))
 }
 
-fn fuzzy_app_score(name: &str, ql: &str) -> Option<i32> {
+/// Scripts written without spaces, where a word start cannot be found.
+fn is_unspaced_script(c: char) -> bool {
+    matches!(c as u32, 0x0E00..=0x0E7F | 0x2E80..=0xD7FF | 0xF900..=0xFAFF)
+}
+
+fn matches_at_word_start(text: &str, ql: &str) -> bool {
+    let unspaced = ql.chars().next().is_some_and(is_unspaced_script);
+    text.match_indices(ql).any(|(pos, _)| {
+        unspaced
+            || text[..pos]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_alphanumeric())
+    })
+}
+
+pub(crate) fn fuzzy_app_score(name: &str, ql: &str) -> Option<i32> {
     let nl = name.to_lowercase();
     if nl == ql {
         return Some(1000);
@@ -404,6 +570,12 @@ impl SpotlightState {
                 .filter_map(|res| match res {
                     SearchResult::App(app) => Some(app.launch_path.clone()),
                     SearchResult::Window(win) => Some(format!("win:{}", win.exe_path)),
+                    SearchResult::Clipboard(entry) => match &entry.kind {
+                        ClipboardEntryKind::Image { image_id, .. } => {
+                            Some(format!("clip:{image_id}"))
+                        }
+                        _ => None,
+                    },
                     _ => None,
                 })
                 .collect();
@@ -463,6 +635,31 @@ impl SpotlightState {
                         }
                     }
                 }
+                SearchResult::Clipboard(entry) => {
+                    if let ClipboardEntryKind::Image { ref image_id, .. } = entry.kind {
+                        let key = format!("clip:{image_id}");
+                        if !self.icons.contains_key(&key) && !self.in_flight_icons.contains(&key) {
+                            let worker = self.icon_worker.get_or_insert_with(|| {
+                                SpotIconWorker::start(
+                                    self.hwnd.0 as isize,
+                                    Arc::clone(&self.loader_alive),
+                                )
+                            });
+                            if worker
+                                .tx
+                                .send(SpotIconJob {
+                                    key: key.clone(),
+                                    kind: SpotIconJobKind::ClipImage {
+                                        image_id: image_id.clone(),
+                                    },
+                                })
+                                .is_ok()
+                            {
+                                self.in_flight_icons.insert(key);
+                            }
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -470,30 +667,36 @@ impl SpotlightState {
 
     fn rebuild_results(&mut self) {
         self.results.clear();
+        self.armed = None;
         let q = self.query.trim();
 
         if let Some(val) = eval_math_expression(q) {
-            let formatted = if (val - val.round()).abs() < 1e-9 {
-                format!("= {}", val.round() as i64)
-            } else {
-                format!("= {:.4}", val)
-                    .trim_end_matches('0')
-                    .trim_end_matches('.')
-                    .to_string()
-            };
-            self.results.push(SearchResult::Calc(formatted));
+            self.results
+                .push(SearchResult::Calc(format!("= {}", format_calc_number(val))));
         }
 
         let ql = q.to_lowercase();
 
         if ql.is_empty() {
-            // Empty query: show active open windows first, then quick system actions (no OEM bloat list!)
-            for win in self.windows.iter().take(4) {
+            // Empty query: show active open windows, recent DPAPI clipboard entries (if enabled),
+            // and quick system actions matching Card 4D.
+            let win_cap = if is_clipboard_history_enabled() { 3 } else { 4 };
+            for win in self.windows.iter().take(win_cap) {
                 self.results.push(SearchResult::Window(win.clone()));
+            }
+            if is_clipboard_history_enabled() {
+                for entry in search_clipboard_history("", 2) {
+                    if self.results.len() >= MAX_RESULTS {
+                        break;
+                    }
+                    self.results.push(SearchResult::Clipboard(entry));
+                }
             }
             for cmd in [
                 SpotSystemCmd::Settings,
                 SpotSystemCmd::ToggleTheme,
+                SpotSystemCmd::NextWallpaper,
+                SpotSystemCmd::ToggleWallpaperBlur,
                 SpotSystemCmd::TaskManager,
             ] {
                 if self.results.len() >= MAX_RESULTS {
@@ -540,35 +743,28 @@ impl SpotlightState {
                     }
                 }
 
-                // System commands (match localized title, English title, and multilingual keywords)
-                for &cmd in SpotSystemCmd::ALL {
-                    if self.results.len() >= MAX_RESULTS {
-                        break;
-                    }
-                    let localized = cmd.title(self.lang).to_lowercase();
-                    let en = cmd.title(UiLang::En).to_lowercase();
-                    if localized.contains(&ql) || en.contains(&ql) || cmd.keywords().contains(&ql) {
-                        self.results.push(SearchResult::SystemCmd(cmd));
-                    }
-                }
+                // Apps and system commands share one relevance order; apps win ties.
+                let apps = self.apps.iter().filter_map(|app| {
+                    let score = fuzzy_app_score(&app.name, &ql)?;
+                    Some((score, app.name.as_str(), SearchResult::App(app.clone())))
+                });
+                let cmds = SpotSystemCmd::ALL.iter().filter_map(|&cmd| {
+                    let score = cmd.score(self.lang, &ql)?;
+                    Some((score, "", SearchResult::SystemCmd(cmd)))
+                });
+                let mut scored: Vec<(i32, &str, SearchResult)> = apps.chain(cmds).collect();
+                scored.sort_by(|a, b| {
+                    let is_cmd = |r: &SearchResult| matches!(r, SearchResult::SystemCmd(_));
+                    b.0.cmp(&a.0)
+                        .then_with(|| is_cmd(&a.2).cmp(&is_cmd(&b.2)))
+                        .then_with(|| a.1.cmp(b.1))
+                });
 
-                // Fuzzy/relevance ranked apps
-                let mut scored: Vec<(i32, &InstalledApp)> = self
-                    .apps
-                    .iter()
-                    .filter_map(|app| fuzzy_app_score(&app.name, &ql).map(|sc| (sc, app)))
-                    .collect();
-                scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
-
-                // Always reserve 1 slot for the web/URL search action (whether URL-like or general query)
-                let _is_url = looks_like_url(q);
+                // Always reserve 1 slot for the web/URL search action
                 let app_cap = MAX_RESULTS.saturating_sub(1);
-                for (_, app) in scored {
-                    if self.results.len() >= app_cap {
-                        break;
-                    }
-                    self.results.push(SearchResult::App(app.clone()));
-                }
+                let free = app_cap.saturating_sub(self.results.len());
+                self.results
+                    .extend(scored.into_iter().take(free).map(|(_, _, res)| res));
 
                 // Optional Clipboard History matches appended only into spare slots (never displaces calc/windows/apps)
                 if is_clipboard_history_enabled() && self.results.len() < app_cap && ql.len() >= 2 {
@@ -591,6 +787,27 @@ impl SpotlightState {
         self.ensure_visible_icons();
     }
 
+    fn select(&mut self, idx: usize) {
+        if idx != self.selected {
+            self.selected = idx;
+            self.armed = None;
+        }
+    }
+
+    /// First call arms the command, a later one confirms it. The second half of a double-click
+    /// is too early to count.
+    fn confirm_command(&mut self, cmd: SpotSystemCmd) -> bool {
+        match self.armed {
+            Some((armed, since)) if armed == cmd => {
+                since.elapsed().as_millis() > u128::from(unsafe { GetDoubleClickTime() })
+            }
+            _ => {
+                self.armed = Some((cmd, Instant::now()));
+                false
+            }
+        }
+    }
+
     fn execute_selected(&mut self) {
         let Some(item) = self.results.get(self.selected).cloned() else {
             return;
@@ -602,14 +819,21 @@ impl SpotlightState {
                 self.closed = true;
             }
             SearchResult::Window(win) => {
+                self.executed_action = true;
                 activate_or_toggle_window(win.hwnd);
                 self.closed = true;
             }
             SearchResult::App(app) => {
+                self.executed_action = true;
                 launch_app(&app.launch_path, "");
                 self.closed = true;
             }
             SearchResult::SystemCmd(cmd) => {
+                if cmd.needs_confirm() && !self.confirm_command(cmd) {
+                    self.render();
+                    return;
+                }
+                self.executed_action = true;
                 match cmd {
                     SpotSystemCmd::Settings => self.outcome = SpotlightOutcome::OpenSettings,
                     SpotSystemCmd::Updates => self.outcome = SpotlightOutcome::OpenUpdates,
@@ -623,6 +847,10 @@ impl SpotlightState {
                         self.outcome = SpotlightOutcome::RequestFeature
                     }
                     SpotSystemCmd::ToggleTheme => self.outcome = SpotlightOutcome::ToggleTheme,
+                    SpotSystemCmd::NextWallpaper => self.outcome = SpotlightOutcome::NextWallpaper,
+                    SpotSystemCmd::ToggleWallpaperBlur => {
+                        self.outcome = SpotlightOutcome::ToggleWallpaperBlur
+                    }
                     SpotSystemCmd::ExportBackup => self.outcome = SpotlightOutcome::ExportBackup,
                     SpotSystemCmd::ImportBackup => self.outcome = SpotlightOutcome::ImportBackup,
                     SpotSystemCmd::Uninstall => self.outcome = SpotlightOutcome::CleanUninstall,
@@ -642,6 +870,7 @@ impl SpotlightState {
                 self.closed = true;
             }
             SearchResult::Web(q) => {
+                self.executed_action = true;
                 let target = if q.to_ascii_lowercase().starts_with("http://")
                     || q.to_ascii_lowercase().starts_with("https://")
                 {
@@ -660,15 +889,7 @@ impl SpotlightState {
     fn request_close(&mut self) {
         if !self.closing {
             self.closing = true;
-            if !self.tokens.motion.enabled {
-                self.closed = true;
-                self.animating = false;
-                if let Some(ref bd) = self.backdrop {
-                    bd.hide();
-                }
-                return;
-            }
-            self.open_spring.config = self.tokens.motion.close_spring;
+            self.open_spring.config = self.tokens.motion.popover_preset(false);
             self.open_spring.set_target(0.0);
             if !self.animating {
                 self.last_frame = Instant::now();
@@ -679,17 +900,18 @@ impl SpotlightState {
 
     fn step_frame(&mut self) {
         let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0002, 0.018);
+        let dt = glass_gfx::FrameClock::clamp_dt((now - self.last_frame).as_secs_f32());
         self.last_frame = now;
 
-        let still = self.tokens.motion.step_spring(&mut self.open_spring, dt);
+        let still = self.tokens.motion.step_presence(&mut self.open_spring, dt);
         let t = self.open_spring.value.clamp(0.0, 1.0);
         if self.closing && t <= 0.05 {
             self.closed = true;
             self.animating = false;
             return;
         }
-        let slide_y = ((1.0 - t) * -14.0 * self.dpi / 96.0).round() as i32;
+        let slide_y =
+            ((1.0 - self.tokens.motion.travel(t)) * -14.0 * self.dpi / 96.0).round() as i32;
         let new_y_px = self.target_y_px + slide_y;
         let moved = new_y_px != self.last_win_y_px;
         if self.closing && t <= 0.25 {
@@ -777,18 +999,29 @@ impl SpotlightState {
     fn render(&mut self) {
         let ctx = &self.surface.d2d_ctx;
         let a = self.open_spring.value.clamp(0.0, 1.0);
-        let visible_h = if self.results.is_empty() {
-            INPUT_H + 4.0
-        } else {
-            INPUT_H + 10.0 + (self.results.len() as f32 * ROW_H) + 8.0
-        };
+        let (slots, visible_h) = compute_row_slots(&self.results);
         let vis_h_px = (visible_h * self.dpi / 96.0).round() as i32;
+        let rad_dip = spot_radius_dip(&self.tokens);
         if vis_h_px != self.last_rgn_h_px {
             self.last_rgn_h_px = vis_h_px;
-            if let Some(ref bd) = self.backdrop {
-                let rad_px = (self.tokens.radius_popover * self.dpi / 96.0).round() as i32;
+            let rad_px = (rad_dip * self.dpi / 96.0).round() as i32;
+            if let Some(ref mut cb) = self.comp_blur {
+                if self.tokens.effects.blur_enabled {
+                    cb.set_dark(self.tokens.dark);
+                    cb.update_pill(
+                        0.0,
+                        0.0,
+                        self.w_px as f32,
+                        vis_h_px.max(20) as f32,
+                        rad_px as f32,
+                    );
+                } else {
+                    cb.set_visible(false);
+                }
+            } else if let Some(ref bd) = self.backdrop {
                 let t = self.open_spring.value.clamp(0.0, 1.0);
-                let slide_y = ((1.0 - t) * -14.0 * self.dpi / 96.0).round() as i32;
+                let slide_y =
+                    ((1.0 - self.tokens.motion.travel(t)) * -14.0 * self.dpi / 96.0).round() as i32;
                 bd.sync_rounded(
                     self.hwnd,
                     self.x_px,
@@ -803,6 +1036,7 @@ impl SpotlightState {
         let tokens = &self.tokens;
         let ts = tokens.text_scale.clamp(0.8, 1.4);
         let rtl = self.lang.is_rtl();
+        self.pause_pill_rect = None;
         let frame = self.surface.begin_frame_guard();
         unsafe {
             let bounds = D2D_RECT_F {
@@ -812,23 +1046,32 @@ impl SpotlightState {
                 bottom: visible_h,
             };
             let _opacity_layer = self.surface.push_opacity_layer(a, bounds);
-            let top_c = tokens.surface_elevated;
-            let bot_c = tokens.surface_glass;
-            let border_c = tokens.hairline_divider;
-            let text_c = tokens.text;
-            let placeholder_c = color_with_alpha(tokens.muted, 0.85);
-            let tag_c = color_with_alpha(tokens.muted, 0.72);
-            let sel_c = color_with_alpha(tokens.accent, 0.90);
-            let inv_c = tokens.accent_text;
-            let inv_sub_c = color_with_alpha(tokens.accent_text, 0.78);
-            let badge_c = tokens.surface_idle;
-
-            let Ok(bg_b) = self
-                .surface
-                .get_or_create_vertical_gradient(top_c, bot_c, 0.0, visible_h)
-            else {
-                return;
+            let border_c = if tokens.dark {
+                HAIRLINE_DARK
+            } else {
+                HAIRLINE_LIGHT
             };
+            let text_c = tokens.text;
+            let placeholder_c = color_with_alpha(tokens.muted, 0.92);
+            let tag_c = color_with_alpha(tokens.muted, 0.90);
+            // An accent wash turns muddy on light glass; the selected row is frosted there.
+            let sel_c = tokens.frosted(color_with_alpha(tokens.accent, 0.22), false, 1.0);
+            let badge_c = if tokens.dark {
+                windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.08,
+                }
+            } else {
+                windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+                    r: 12.0 / 255.0,
+                    g: 14.0 / 255.0,
+                    b: 18.0 / 255.0,
+                    a: 0.06,
+                }
+            };
+            let badge_c = tokens.frosted(badge_c, false, 1.0);
 
             let Ok(border_b) = self.surface.get_or_create_brush(border_c) else {
                 return;
@@ -845,15 +1088,33 @@ impl SpotlightState {
             let Ok(sel_b) = self.surface.get_or_create_brush(sel_c) else {
                 return;
             };
-            let Ok(white_b) = self.surface.get_or_create_brush(inv_c) else {
-                return;
-            };
-            let Ok(white_sub_b) = self.surface.get_or_create_brush(inv_sub_c) else {
-                return;
-            };
             let Ok(badge_bg_b) = self.surface.get_or_create_brush(badge_c) else {
                 return;
             };
+            let Ok(spec_line_b) = self
+                .surface
+                .get_or_create_brush(color_with_alpha(tokens.specular_top, 0.34))
+            else {
+                return;
+            };
+            let mono_font = self
+                .surface
+                .create_mono_font(
+                    glass_core::T_SECONDARY * ts,
+                    FontWeight::Medium,
+                    TextAlign::Leading,
+                    false,
+                )
+                .ok();
+            let sec_font = self
+                .surface
+                .create_font_ex(
+                    glass_core::T_CAPTION * ts,
+                    FontWeight::SemiBold,
+                    TextAlign::Leading,
+                    rtl,
+                )
+                .ok();
 
             let ts_q = (ts * 100.0).round() as u16;
             let gfx_gen = self.surface.generation();
@@ -868,19 +1129,19 @@ impl SpotlightState {
                 if need {
                     let (Ok(input), Ok(row), Ok(tag)) = (
                         self.surface.create_font_ex(
-                            19.0 * ts,
+                            glass_core::T_PAGE * ts,
                             FontWeight::Regular,
                             TextAlign::Leading,
                             rtl,
                         ),
                         self.surface.create_font_ex(
-                            13.5 * ts,
+                            glass_core::T_BODY * ts,
                             FontWeight::Medium,
                             TextAlign::Leading,
                             rtl,
                         ),
                         self.surface.create_font_ex(
-                            11.5 * ts,
+                            glass_core::T_CAPTION * ts,
                             FontWeight::Regular,
                             TextAlign::Leading,
                             rtl,
@@ -903,18 +1164,21 @@ impl SpotlightState {
                 (cf.input.clone(), cf.row.clone(), cf.tag.clone())
             };
 
-            let card = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: 0.5,
-                    top: 0.5,
-                    right: self.width_dip - 0.5,
-                    bottom: visible_h - 0.5,
-                },
-                radiusX: tokens.radii.popover,
-                radiusY: tokens.radii.popover,
+            let card_rect = D2D_RECT_F {
+                left: 0.5,
+                top: 0.5,
+                right: self.width_dip - 0.5,
+                bottom: visible_h - 0.5,
             };
-            ctx.FillRoundedRectangle(&card, &bg_b);
-            draw_specular_rim(&self.surface, card.rect, tokens.radii.popover, tokens, 0.86);
+            // Single-layer neutral crystal glass shell (R_POPOVER = 24 DIP, Light parity).
+            draw_glass_surface(
+                &self.surface,
+                card_rect,
+                rad_dip,
+                GlassSurfaceLevel::Floating,
+                tokens,
+                1.0,
+            );
 
             // Crisp vector magnifying glass inside the input bar (mirrored in RTL)
             let search_cx = if rtl { self.width_dip - 26.0 } else { 26.0 };
@@ -922,13 +1186,34 @@ impl SpotlightState {
                 &self.surface,
                 search_cx,
                 INPUT_H * 0.5 + 1.0,
-                17.0,
+                16.0,
                 placeholder_c,
             );
 
+            // Crisp Alt+Space keycap badge
+            let kc_w = 72.0;
+            let kc_h = 22.0;
+            let kc_top = (INPUT_H - kc_h) * 0.5;
+            let kc_rect = if rtl {
+                D2D_RECT_F {
+                    left: 16.0,
+                    top: kc_top,
+                    right: 16.0 + kc_w,
+                    bottom: kc_top + kc_h,
+                }
+            } else {
+                D2D_RECT_F {
+                    left: self.width_dip - 16.0 - kc_w,
+                    top: kc_top,
+                    right: self.width_dip - 16.0,
+                    bottom: kc_top + kc_h,
+                }
+            };
+            draw_keycap_badge(&self.surface, kc_rect, "Alt+Space", tokens);
+
             let input_rect = if rtl {
                 D2D_RECT_F {
-                    left: 20.0,
+                    left: kc_rect.right + 12.0,
                     top: 4.0,
                     right: self.width_dip - 46.0,
                     bottom: INPUT_H,
@@ -937,7 +1222,7 @@ impl SpotlightState {
                 D2D_RECT_F {
                     left: 46.0,
                     top: 4.0,
-                    right: self.width_dip - 20.0,
+                    right: kc_rect.left - 12.0,
                     bottom: INPUT_H,
                 }
             };
@@ -968,47 +1253,218 @@ impl SpotlightState {
                 ctx.DrawLine(
                     D2D_POINT_2F {
                         x: 16.0,
-                        y: INPUT_H + 3.0,
+                        y: INPUT_H + 1.0,
                     },
                     D2D_POINT_2F {
                         x: self.width_dip - 16.0,
-                        y: INPUT_H + 3.0,
+                        y: INPUT_H + 1.0,
                     },
                     &border_b,
                     1.0,
                     None,
                 );
 
-                let mut y = INPUT_H + 10.0;
-                for (i, res) in self.results.iter().enumerate() {
+                for (i, (res, &(y, hdr_opt))) in self.results.iter().zip(slots.iter()).enumerate() {
+                    if let Some(sec) = hdr_opt {
+                        let hdr_top = y - SECTION_HDR_H;
+                        if i > 0 {
+                            ctx.DrawLine(
+                                D2D_POINT_2F {
+                                    x: 16.0,
+                                    y: hdr_top - 3.0,
+                                },
+                                D2D_POINT_2F {
+                                    x: self.width_dip - 16.0,
+                                    y: hdr_top - 3.0,
+                                },
+                                &border_b,
+                                1.0,
+                                None,
+                            );
+                        }
+                        if let Some(ref sf) = sec_font {
+                            let hdr_lbl = match sec {
+                                SpotSection::OpenWindows => {
+                                    self.lang.t("spot.open_windows").to_uppercase()
+                                }
+                                SpotSection::Clipboard => {
+                                    format!(
+                                        "{} (cb)",
+                                        self.lang
+                                            .t("pt_cfg.clipboard_history_title")
+                                            .to_uppercase()
+                                    )
+                                }
+                            };
+                            let hr = if rtl {
+                                D2D_RECT_F {
+                                    left: 200.0,
+                                    top: hdr_top,
+                                    right: self.width_dip - 18.0,
+                                    bottom: y,
+                                }
+                            } else {
+                                D2D_RECT_F {
+                                    left: 18.0,
+                                    top: hdr_top,
+                                    right: self.width_dip - 200.0,
+                                    bottom: y,
+                                }
+                            };
+                            let hw: Vec<u16> = hdr_lbl.encode_utf16().collect();
+                            ctx.DrawText(
+                                &hw,
+                                sf,
+                                &hr,
+                                &tag_b,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                        }
+                        if sec == SpotSection::Clipboard {
+                            let pause_lbl = if self.clip_paused {
+                                self.lang.t("spot.clip_resume")
+                            } else {
+                                self.lang.t("spot.clip_pause")
+                            };
+                            let pr_w = 64.0;
+                            let pr_top = hdr_top + 2.0;
+                            let pr_bot = y - 2.0;
+                            let pr = if rtl {
+                                D2D_RECT_F {
+                                    left: 18.0,
+                                    top: pr_top,
+                                    right: 18.0 + pr_w,
+                                    bottom: pr_bot,
+                                }
+                            } else {
+                                D2D_RECT_F {
+                                    left: self.width_dip - 18.0 - pr_w,
+                                    top: pr_top,
+                                    right: self.width_dip - 18.0,
+                                    bottom: pr_bot,
+                                }
+                            };
+                            self.pause_pill_rect = Some(pr);
+                            let prr = D2D1_ROUNDED_RECT {
+                                rect: pr,
+                                radiusX: tokens.radii.control,
+                                radiusY: tokens.radii.control,
+                            };
+                            let pfill = if self.clip_paused {
+                                color_with_alpha(tokens.accent, 0.22)
+                            } else if self.hover_pause_pill {
+                                tokens.surface_hover
+                            } else {
+                                badge_c
+                            };
+                            if let Ok(pfb) = self.surface.get_or_create_brush(pfill) {
+                                ctx.FillRoundedRectangle(&prr, &pfb);
+                            }
+                            if let Ok(pf) = self.surface.create_font_ex(
+                                glass_core::T_CAPTION * ts,
+                                FontWeight::SemiBold,
+                                TextAlign::Center,
+                                false,
+                            ) {
+                                let pw: Vec<u16> = pause_lbl.encode_utf16().collect();
+                                ctx.DrawText(
+                                    &pw,
+                                    &pf,
+                                    &pr,
+                                    if self.clip_paused { &text_b } else { &tag_b },
+                                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                    windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                                );
+                            }
+                            // Lock icon + DPAPI Local badge next to Pause 5m pill
+                            let lock_lbl = "DPAPI Local";
+                            let dpapi_r = if rtl {
+                                D2D_RECT_F {
+                                    left: pr.right + 20.0,
+                                    top: hdr_top,
+                                    right: pr.right + 96.0,
+                                    bottom: y,
+                                }
+                            } else {
+                                D2D_RECT_F {
+                                    left: pr.left - 80.0,
+                                    top: hdr_top,
+                                    right: pr.left - 8.0,
+                                    bottom: y,
+                                }
+                            };
+                            let lock_cx = if rtl {
+                                pr.right + 12.0
+                            } else {
+                                dpapi_r.left - 8.0
+                            };
+                            let _ = draw_vec_lock(
+                                &self.surface,
+                                lock_cx,
+                                (hdr_top + y) * 0.5,
+                                10.0,
+                                tag_c,
+                            );
+                            if let Some(ref sf) = sec_font {
+                                let lw: Vec<u16> = lock_lbl.encode_utf16().collect();
+                                ctx.DrawText(
+                                    &lw,
+                                    sf,
+                                    &dpapi_r,
+                                    &tag_b,
+                                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                    windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                                );
+                            }
+                        }
+                    }
+
                     let is_sel = i == self.selected;
                     if is_sel {
                         let sel_r = D2D_RECT_F {
-                            left: 10.0,
+                            left: 12.0,
                             top: y + 1.0,
-                            right: self.width_dip - 10.0,
+                            right: self.width_dip - 12.0,
                             bottom: y + ROW_H - 1.0,
                         };
                         ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
                                 rect: sel_r,
-                                radiusX: tokens.radii.control,
-                                radiusY: tokens.radii.control,
+                                radiusX: tokens.radii.card,
+                                radiusY: tokens.radii.card,
                             },
                             &sel_b,
                         );
-                        draw_specular_rim(&self.surface, sel_r, tokens.radii.control, tokens, 0.42);
+                        // Soft top catchlight only (matches Card 4D, zero harsh solid blue block).
+                        ctx.DrawLine(
+                            D2D_POINT_2F {
+                                x: sel_r.left + 12.0,
+                                y: sel_r.top + 0.6,
+                            },
+                            D2D_POINT_2F {
+                                x: sel_r.right - 12.0,
+                                y: sel_r.top + 0.6,
+                            },
+                            &spec_line_b,
+                            0.9,
+                            None,
+                        );
                     }
 
-                    let icon_cx = if rtl { self.width_dip - 28.0 } else { 28.0 };
+                    let icon_cx = if rtl { self.width_dip - 30.0 } else { 30.0 };
                     let icon_cy = y + ROW_H * 0.5;
                     let icon_rect = D2D_RECT_F {
-                        left: icon_cx - 10.0,
-                        top: icon_cy - 10.0,
-                        right: icon_cx + 10.0,
-                        bottom: icon_cy + 10.0,
+                        left: icon_cx - 11.0,
+                        top: icon_cy - 11.0,
+                        right: icon_cx + 11.0,
+                        bottom: icon_cy + 11.0,
                     };
-                    let icon_color = if is_sel { tokens.accent_text } else { text_c };
+                    let icon_color = if is_sel {
+                        tokens.text
+                    } else {
+                        tokens.text_secondary
+                    };
 
                     match res {
                         SearchResult::App(app) => {
@@ -1079,8 +1535,13 @@ impl SpotlightState {
                             ctx.DrawText(
                                 &eq,
                                 &font_row,
-                                &D2D_RECT_F { left: icon_rect.left + 5.5, top: y, right: icon_rect.right, bottom: y + ROW_H },
-                                if is_sel { &white_b } else { &text_b },
+                                &D2D_RECT_F {
+                                    left: icon_rect.left + 6.5,
+                                    top: y,
+                                    right: icon_rect.right,
+                                    bottom: y + ROW_H,
+                                },
+                                &text_b,
                                 D2D1_DRAW_TEXT_OPTIONS_NONE,
                                 windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
                             );
@@ -1112,120 +1573,243 @@ impl SpotlightState {
                                 );
                             }
                         }
-                        SearchResult::Clipboard(_) => {
-                            ctx.FillRoundedRectangle(
-                                &D2D1_ROUNDED_RECT {
+                        SearchResult::Clipboard(entry) => match entry.kind {
+                            ClipboardEntryKind::Text(_) => {
+                                let chip_rr = D2D1_ROUNDED_RECT {
                                     rect: icon_rect,
                                     radiusX: tokens.radii.sm,
                                     radiusY: tokens.radii.sm,
-                                },
-                                &badge_bg_b,
-                            );
-                            let _ =
-                                draw_vec_bolt(&self.surface, icon_cx, icon_cy, 12.5, icon_color);
-                        }
+                                };
+                                ctx.FillRoundedRectangle(&chip_rr, &badge_bg_b);
+                                if let Ok(cf) = self.surface.create_mono_font(
+                                    glass_core::T_CAPTION * ts,
+                                    FontWeight::SemiBold,
+                                    TextAlign::Center,
+                                    false,
+                                ) {
+                                    let gw: Vec<u16> = ">_".encode_utf16().collect();
+                                    ctx.DrawText(
+                                        &gw,
+                                        &cf,
+                                        &icon_rect,
+                                        &tag_b,
+                                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                        windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                                    );
+                                }
+                            }
+                            ClipboardEntryKind::Image { ref image_id, .. } => {
+                                let thumb_rr = D2D1_ROUNDED_RECT {
+                                    rect: icon_rect,
+                                    radiusX: tokens.radii.sm,
+                                    radiusY: tokens.radii.sm,
+                                };
+                                let cache_key = format!("clip:{image_id}");
+                                if let Some(Some(bmp)) = self.icons.get(&cache_key) {
+                                    let bw = bmp.width.max(1) as f32;
+                                    let bh = bmp.height.max(1) as f32;
+                                    let src_aspect = bw / bh;
+                                    let src = if src_aspect > 1.0 {
+                                        let crop_w = bh;
+                                        let ox = (bw - crop_w) * 0.5;
+                                        D2D_RECT_F {
+                                            left: ox,
+                                            top: 0.0,
+                                            right: ox + crop_w,
+                                            bottom: bh,
+                                        }
+                                    } else {
+                                        let crop_h = bw;
+                                        let oy = (bh - crop_h) * 0.5;
+                                        D2D_RECT_F {
+                                            left: 0.0,
+                                            top: oy,
+                                            right: bw,
+                                            bottom: oy + crop_h,
+                                        }
+                                    };
+                                    ctx.PushAxisAlignedClip(
+                                        &icon_rect,
+                                        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                    );
+                                    ctx.DrawBitmap(
+                                        &bmp.bitmap,
+                                        Some(&icon_rect),
+                                        1.0,
+                                        D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                                        Some(&src),
+                                        None,
+                                    );
+                                    ctx.PopAxisAlignedClip();
+                                } else if let Ok(tb) = self.surface.get_or_create_vertical_gradient(
+                                    color_with_alpha(tokens.accent, 0.85),
+                                    windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F {
+                                        r: 0.62,
+                                        g: 0.13,
+                                        b: 0.21,
+                                        a: 0.92,
+                                    },
+                                    icon_rect.top,
+                                    icon_rect.bottom,
+                                ) {
+                                    ctx.FillRoundedRectangle(&thumb_rr, &tb);
+                                }
+                                ctx.DrawRoundedRectangle(&thumb_rr, &border_b, 0.9, None);
+                            }
+                        },
                         SearchResult::Web(_) => {
                             let _ =
                                 draw_vec_search(&self.surface, icon_cx, icon_cy, 15.0, icon_color);
                         }
                     }
 
-                    let (label, tag): (String, &str) = match res {
-                        SearchResult::Calc(ans) => (
-                            format!("{}  {ans}", self.lang.t("spot.calc_prefix")),
-                            self.lang.t("spot.tag_copy"),
-                        ),
-                        SearchResult::Window(w) => (
-                            if w.title.chars().count() > 54 {
-                                format!("{}...", w.title.chars().take(52).collect::<String>())
-                            } else {
-                                w.title.clone()
-                            },
-                            self.lang.t("spot.tag_window"),
-                        ),
-                        SearchResult::App(app) => (app.name.clone(), self.lang.t("spot.tag_app")),
-                        SearchResult::SystemCmd(cmd) => (
-                            cmd.title(self.lang).to_string(),
-                            self.lang.t("spot.tag_command"),
-                        ),
-                        SearchResult::Clipboard(entry) => {
-                            let label = match &entry.kind {
-                                ClipboardEntryKind::Text(_) => {
-                                    let p = entry.preview_line(52);
-                                    if p.is_empty() {
-                                        self.lang.t("spot.tag_clipboard").to_string()
-                                    } else {
-                                        p
+                    let (label, tag, is_mono, is_tabular_tag): (String, String, bool, bool) =
+                        match res {
+                            SearchResult::Calc(ans) => (
+                                format!("{}  {ans}", self.lang.t("spot.calc_prefix")),
+                                self.lang.t("spot.tag_copy").to_string(),
+                                false,
+                                true,
+                            ),
+                            SearchResult::Window(w) => (
+                                if w.title.chars().count() > 54 {
+                                    format!("{}…", w.title.chars().take(52).collect::<String>())
+                                } else {
+                                    w.title.clone()
+                                },
+                                self.lang.t("spot.tag_window").to_string(),
+                                false,
+                                false,
+                            ),
+                            SearchResult::App(app) => (
+                                app.name.clone(),
+                                self.lang.t("spot.tag_app").to_string(),
+                                false,
+                                false,
+                            ),
+                            SearchResult::SystemCmd(cmd) => (
+                                cmd.title(self.lang).to_string(),
+                                if matches!(self.armed, Some((armed, _)) if armed == *cmd) {
+                                    self.lang.t("power.confirm_restart").to_string()
+                                } else {
+                                    self.lang.t("spot.tag_command").to_string()
+                                },
+                                false,
+                                false,
+                            ),
+                            SearchResult::Clipboard(entry) => {
+                                let age = format_clip_age(entry.timestamp_unix, self.now_unix);
+                                match &entry.kind {
+                                    ClipboardEntryKind::Text(_) => {
+                                        let p = entry.preview_line(52);
+                                        let lbl = if p.is_empty() {
+                                            self.lang.t("spot.tag_clipboard").to_string()
+                                        } else {
+                                            p
+                                        };
+                                        (lbl, age, true, true)
                                     }
+                                    ClipboardEntryKind::Image { width, height, .. } => (
+                                        format!(
+                                            "{} · {width}×{height}",
+                                            self.lang.t("spot.clip_image_label")
+                                        ),
+                                        age,
+                                        false,
+                                        true,
+                                    ),
                                 }
-                                ClipboardEntryKind::Image { width, height, .. } => format!(
-                                    "{} ({width}×{height})",
-                                    self.lang.t("spot.clip_image_label")
-                                ),
-                            };
-                            (label, self.lang.t("spot.tag_clipboard"))
-                        }
-                        SearchResult::Web(q) => (
-                            if looks_like_url(q) {
-                                format!("{}  {q}", self.lang.t("spot.open_url_prefix"))
-                            } else {
-                                format!("{} \"{q}\"", self.lang.t("spot.search_web_prefix"))
-                            },
-                            self.lang.t("spot.tag_web"),
-                        ),
-                    };
+                            }
+                            SearchResult::Web(q) => (
+                                if looks_like_url(q) {
+                                    format!("{}  {q}", self.lang.t("spot.open_url_prefix"))
+                                } else {
+                                    format!("{} \"{q}\"", self.lang.t("spot.search_web_prefix"))
+                                },
+                                self.lang.t("spot.tag_web").to_string(),
+                                false,
+                                false,
+                            ),
+                        };
 
-                    let tag_w = self.surface.measure_text_width(tag, &font_tag);
+                    let tag_w = self.surface.measure_text_width(&tag, &font_tag).max(28.0);
                     let (tag_rect, label_rect) = if rtl {
                         let tr = D2D_RECT_F {
-                            left: 18.0,
+                            left: 20.0,
                             top: y,
-                            right: (18.0 + tag_w + 4.0).min(self.width_dip - 120.0),
+                            right: (20.0 + tag_w + 4.0).min(self.width_dip - 120.0),
                             bottom: y + ROW_H,
                         };
                         let lr = D2D_RECT_F {
                             left: tr.right + 12.0,
                             top: y,
-                            right: self.width_dip - 46.0,
+                            right: self.width_dip - 48.0,
                             bottom: y + ROW_H,
                         };
                         (tr, lr)
                     } else {
-                        let tag_left = (self.width_dip - 18.0 - tag_w).max(60.0);
+                        let tag_left = (self.width_dip - 20.0 - tag_w).max(60.0);
                         let tr = D2D_RECT_F {
                             left: tag_left,
                             top: y,
-                            right: self.width_dip - 18.0,
+                            right: self.width_dip - 20.0,
                             bottom: y + ROW_H,
                         };
                         let lr = D2D_RECT_F {
-                            left: 46.0,
+                            left: 48.0,
                             top: y,
-                            right: (tag_left - 12.0).max(46.0),
+                            right: (tag_left - 12.0).max(48.0),
                             bottom: y + ROW_H,
                         };
                         (tr, lr)
                     };
-                    let tw: Vec<u16> = tag.encode_utf16().collect();
-                    ctx.DrawText(
-                        &tw,
-                        &font_tag,
-                        &tag_rect,
-                        if is_sel { &white_sub_b } else { &tag_b },
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-                    );
+                    if is_tabular_tag {
+                        self.surface.draw_tabular_line(
+                            &tag,
+                            glass_core::T_CAPTION * ts,
+                            FontWeight::Regular,
+                            if rtl {
+                                TextAlign::Leading
+                            } else {
+                                TextAlign::Trailing
+                            },
+                            false,
+                            tag_rect,
+                            if is_sel { tokens.text_secondary } else { tag_c },
+                        );
+                    } else {
+                        let tw: Vec<u16> = tag.encode_utf16().collect();
+                        let is_armed = matches!(
+                            (res, self.armed),
+                            (SearchResult::SystemCmd(cmd), Some((armed, _))) if armed == *cmd
+                        );
+                        let armed_b = is_armed
+                            .then(|| self.surface.get_or_create_brush(tokens.danger_text).ok())
+                            .flatten();
+                        ctx.DrawText(
+                            &tw,
+                            &font_tag,
+                            &tag_rect,
+                            armed_b.as_ref().unwrap_or(&tag_b),
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                    }
 
+                    let use_font = if is_mono {
+                        mono_font.as_ref().unwrap_or(&font_row)
+                    } else {
+                        &font_row
+                    };
                     let lw: Vec<u16> = label.encode_utf16().collect();
                     ctx.DrawText(
                         &lw,
-                        &font_row,
+                        use_font,
                         &label_rect,
-                        if is_sel { &white_b } else { &text_b },
+                        &text_b,
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
                         windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
                     );
-                    y += ROW_H;
                 }
             }
         }
@@ -1246,7 +1830,29 @@ unsafe extern "system" fn spot_wnd_proc(
 }
 
 unsafe fn spot_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if glass_gfx::is_user_input(msg)
+        && SPOT.with(|cell| {
+            cell.try_borrow()
+                .is_ok_and(|st| st.as_ref().is_some_and(|st| st.closing || st.closed))
+        })
+    {
+        return glass_gfx::ignore_input_while_closing(msg);
+    }
     match msg {
+        glass_gfx::WM_APP_GFX_DEVICE_LOST => {
+            SPOT.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        if st.surface.recover_from_device_loss(hwnd, "spotlight") {
+                            st.icons.clear();
+                            st.ensure_visible_icons();
+                            st.render();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
         WM_APP_SPOT_ICON_READY => {
             SPOT.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
@@ -1309,17 +1915,20 @@ unsafe fn spot_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                             st.rebuild_results();
                             st.render();
                         } else if vk == VK_DOWN.0 && !st.results.is_empty() {
-                            st.selected = (st.selected + 1) % st.results.len();
+                            st.select((st.selected + 1) % st.results.len());
                             st.render();
                         } else if vk == VK_UP.0 && !st.results.is_empty() {
-                            st.selected = if st.selected == 0 {
+                            st.select(if st.selected == 0 {
                                 st.results.len() - 1
                             } else {
                                 st.selected - 1
-                            };
+                            });
                             st.render();
                         } else if vk == VK_RETURN.0 {
-                            st.execute_selected();
+                            // Bit 30: auto-repeat of a held key, which must not confirm anything.
+                            if lparam.0 & (1 << 30) == 0 {
+                                st.execute_selected();
+                            }
                         }
                     }
                 }
@@ -1327,6 +1936,7 @@ unsafe fn spot_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
+            let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
             let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             SPOT.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
@@ -1341,13 +1951,29 @@ unsafe fn spot_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                             let _ = TrackMouseEvent(&mut tme);
                             st.tracking_mouse = true;
                         }
+                        let x = x_px as f32 * 96.0 / st.dpi;
                         let y = y_px as f32 * 96.0 / st.dpi;
-                        if y >= INPUT_H + 10.0 {
-                            let idx = ((y - (INPUT_H + 10.0)) / ROW_H) as usize;
-                            if idx < st.results.len() && idx != st.selected {
-                                st.selected = idx;
-                                st.render();
+                        let hov_pause = st
+                            .pause_pill_rect
+                            .map(|pr| {
+                                x >= pr.left && x <= pr.right && y >= pr.top && y <= pr.bottom
+                            })
+                            .unwrap_or(false);
+                        let mut dirty = hov_pause != st.hover_pause_pill;
+                        st.hover_pause_pill = hov_pause;
+                        if !hov_pause {
+                            let (slots, _) = compute_row_slots(&st.results);
+                            if let Some(idx) =
+                                slots.iter().position(|&(sy, _)| y >= sy && y < sy + ROW_H)
+                            {
+                                if idx != st.selected {
+                                    st.select(idx);
+                                    dirty = true;
+                                }
                             }
+                        }
+                        if dirty {
+                            st.render();
                         }
                     }
                 }
@@ -1429,19 +2055,35 @@ unsafe fn spot_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             LRESULT(0)
         }
         WM_LBUTTONUP => {
+            let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
             let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             SPOT.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
+                        let x = x_px as f32 * 96.0 / st.dpi;
                         let y = y_px as f32 * 96.0 / st.dpi;
-                        if y >= INPUT_H + 10.0 {
-                            let idx = ((y - (INPUT_H + 10.0)) / ROW_H) as usize;
-                            if idx < st.results.len() {
-                                st.selected = idx;
-                                st.execute_selected();
-                            } else {
-                                st.request_close();
+                        if let Some(pr) = st.pause_pill_rect {
+                            if x >= pr.left && x <= pr.right && y >= pr.top && y <= pr.bottom {
+                                let now = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map(|d| d.as_secs())
+                                    .unwrap_or(0);
+                                let next_until = toggle_clipboard_pause_5m(now, st.clip_paused);
+                                set_clipboard_paused_until_unix(next_until);
+                                st.clip_paused = next_until.is_some();
+                                st.now_unix = now;
+                                st.render();
+                                return;
                             }
+                        }
+                        let (slots, _) = compute_row_slots(&st.results);
+                        if let Some(idx) =
+                            slots.iter().position(|&(sy, _)| y >= sy && y < sy + ROW_H)
+                        {
+                            st.select(idx);
+                            st.execute_selected();
+                        } else if y > INPUT_H + 8.0 {
+                            st.request_close();
                         }
                     }
                 }
@@ -1516,8 +2158,6 @@ pub fn show_spotlight(dark_mode: bool) -> SpotlightOutcome {
 }
 
 pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutcome {
-    let tokens = DesignTokens::from_theme(theme);
-    let dark_mode = tokens.dark;
     if SPOT_OPEN.swap(true, Ordering::SeqCst) {
         return SpotlightOutcome::None;
     }
@@ -1548,7 +2188,7 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
         });
 
         let width_dip = 620.0_f32;
-        let height_dip = INPUT_H + 18.0 + (MAX_RESULTS as f32 * ROW_H);
+        let height_dip = INPUT_H + 24.0 + SECTION_HDR_H * 2.0 + (MAX_RESULTS as f32 * ROW_H);
         let mon = monitor_from_cursor();
         let dpi = mon.dpi;
         let raw_w_px = (width_dip * dpi / 96.0).round() as i32;
@@ -1565,10 +2205,14 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
             PopupAlignY::UpperFraction(0.22),
         );
         let width_dip = w_px as f32 * 96.0 / dpi;
+        // Read while the window is still hidden: ink and glass follow what lies under it.
+        let tokens = DesignTokens::sampled(theme, x_px, y_px, w_px, h_px);
+        let dark_mode = tokens.dark;
         let blur_enabled = tokens.effects.blur_enabled;
+        let prev_fg = GetForegroundWindow();
 
         let mut host_opt = SPOT_HOST.with(|h| h.borrow_mut().take());
-        let (hwnd, backdrop, mut surface) = if let Some(host) = host_opt.take() {
+        let (hwnd, comp_blur, backdrop, mut surface) = if let Some(host) = host_opt.take() {
             if IsWindow(host.hwnd).as_bool() {
                 if host.dark_mode != dark_mode || host.blur_enabled != blur_enabled {
                     if let Some(ref bd) = host.backdrop {
@@ -1584,7 +2228,7 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
                     let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(host.hwnd);
                     return SpotlightOutcome::None;
                 };
-                (host.hwnd, host.backdrop, surface)
+                (host.hwnd, host.comp_blur, host.backdrop, surface)
             } else {
                 drop(host);
                 let Ok(hwnd) = CreateWindowExW(
@@ -1603,7 +2247,16 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
                 ) else {
                     return SpotlightOutcome::None;
                 };
-                let backdrop = GlassBackdropWindow::new_with_blur(dark_mode, blur_enabled);
+                let comp_blur = if matches!(os_backdrop_tier(), OsBackdropTier::Win11RoundedBlur) {
+                    RoundedBlurBackdrop::new(hwnd, tokens.effects.blur_sigma).ok()
+                } else {
+                    None
+                };
+                let backdrop = if comp_blur.is_none() {
+                    GlassBackdropWindow::new_with_blur(dark_mode, blur_enabled)
+                } else {
+                    None
+                };
                 let Ok(surface) =
                     GfxSurface::new(hwnd, w_px.max(1) as u32, h_px.max(1) as u32, dpi)
                 else {
@@ -1613,7 +2266,7 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
                     let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
                     return SpotlightOutcome::None;
                 };
-                (hwnd, backdrop, surface)
+                (hwnd, comp_blur, backdrop, surface)
             }
         } else {
             let Ok(hwnd) = CreateWindowExW(
@@ -1632,7 +2285,16 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
             ) else {
                 return SpotlightOutcome::None;
             };
-            let backdrop = GlassBackdropWindow::new_with_blur(dark_mode, blur_enabled);
+            let comp_blur = if matches!(os_backdrop_tier(), OsBackdropTier::Win11RoundedBlur) {
+                RoundedBlurBackdrop::new(hwnd, tokens.effects.blur_sigma).ok()
+            } else {
+                None
+            };
+            let backdrop = if comp_blur.is_none() {
+                GlassBackdropWindow::new_with_blur(dark_mode, blur_enabled)
+            } else {
+                None
+            };
             let Ok(surface) = GfxSurface::new(hwnd, w_px.max(1) as u32, h_px.max(1) as u32, dpi)
             else {
                 if let Some(ref bd) = backdrop {
@@ -1641,7 +2303,7 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
                 let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
                 return SpotlightOutcome::None;
             };
-            (hwnd, backdrop, surface)
+            (hwnd, comp_blur, backdrop, surface)
         };
         let icons = HashMap::new();
 
@@ -1664,16 +2326,18 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
         } else {
             0
         };
-        let mut open_spring = Spring::new(0.0, tokens.motion.open_spring);
-        if anim_on {
-            open_spring.set_target(1.0);
-        } else {
-            open_spring.snap(1.0);
-        }
+        let mut open_spring = Spring::new(0.0, tokens.motion.popover_preset(true));
+        open_spring.set_target(1.0);
 
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let clip_paused = is_clipboard_paused();
         let _ = &mut surface;
         let mut st = SpotlightState {
             hwnd,
+            comp_blur,
             backdrop,
             surface,
             cached_fonts: RefCell::new(None),
@@ -1696,14 +2360,21 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
             windows,
             results: Vec::new(),
             selected: 0,
+            pause_pill_rect: None,
+            hover_pause_pill: false,
+            clip_paused,
+            now_unix,
             open_spring,
             closing: false,
-            animating: anim_on,
+            animating: true,
             last_frame: Instant::now(),
             loader_alive: Arc::clone(&loader_alive),
             activated: false,
             tracking_mouse: false,
             opened_at: Instant::now(),
+            prev_fg,
+            armed: None,
+            executed_action: false,
             outcome: SpotlightOutcome::None,
             closed: false,
             destroyed: false,
@@ -1740,7 +2411,7 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
                         y_px + slide_y0,
                         w_px,
                         st_ref.last_rgn_h_px.max(20),
-                        (14.0 * dpi / 96.0).round() as i32,
+                        (spot_radius_dip(&st_ref.tokens) * dpi / 96.0).round() as i32,
                     );
                 }
             }
@@ -1752,32 +2423,17 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
             }
         });
 
-        let mut msg = MSG::default();
-        let mut quit_received = false;
-        loop {
-            let (closed, animating) = SPOT.with(|c| {
-                c.borrow()
-                    .as_ref()
-                    .map(|s| (s.closed, s.animating))
-                    .unwrap_or((true, false))
-            });
-            if closed {
-                break;
-            }
-            if animating {
-                while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
-                    if msg.message == WM_QUIT {
-                        PostQuitMessage(msg.wParam.0 as i32);
-                        quit_received = true;
-                        break;
-                    }
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-                if quit_received {
-                    break;
-                }
-                let still_anim = SPOT.with(|c| {
+        glass_gfx::run_modal_frame_loop(
+            || {
+                SPOT.with(|c| {
+                    c.try_borrow()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|s| (s.closed, s.animating)))
+                        .unwrap_or((true, false))
+                })
+            },
+            || {
+                SPOT.with(|c| {
                     if let Ok(mut guard) = c.try_borrow_mut() {
                         if let Some(st) = guard.as_mut() {
                             if !st.closed {
@@ -1787,31 +2443,39 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
                         }
                     }
                     false
-                });
-                if still_anim {
-                    glass_gfx::wait_for_vblank_or_fallback();
-                }
-            } else {
-                let _ = WaitMessage();
-                while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
-                    if msg.message == WM_QUIT {
-                        PostQuitMessage(msg.wParam.0 as i32);
-                        quit_received = true;
-                        break;
-                    }
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-                if quit_received {
-                    break;
-                }
-            }
-        }
+                })
+            },
+        );
 
-        let (outcome, host_back) = SPOT.with(|c| {
-            if let Some(s) = c.borrow_mut().take() {
+        let (outcome, restore_fg, host_back) = SPOT.with(|c| {
+            if let Some(mut s) = c.borrow_mut().take() {
                 s.loader_alive.store(false, Ordering::Relaxed);
                 let outcome = s.outcome;
+                // Commands that only change the look leave the user where they were.
+                let stays = !s.executed_action
+                    || matches!(
+                        outcome,
+                        SpotlightOutcome::ToggleTheme
+                            | SpotlightOutcome::NextWallpaper
+                            | SpotlightOutcome::ToggleWallpaperBlur
+                    );
+                let restore = if stays
+                    && !s.prev_fg.0.is_null()
+                    && s.prev_fg != s.hwnd
+                    && IsWindow(s.prev_fg).as_bool()
+                {
+                    Some(s.prev_fg)
+                } else {
+                    None
+                };
+                if let Some(ref mut cb) = s.comp_blur {
+                    cb.set_visible(false);
+                }
+                // While Spotlight still is the foreground window. Hidden first, Windows picks the
+                // next app itself, and the desktop never gets the focus back.
+                if let Some(fg) = restore {
+                    force_foreground_window(fg);
+                }
                 let host = if !s.destroyed && IsWindow(s.hwnd).as_bool() {
                     let _ = ShowWindow(s.hwnd, SW_HIDE);
                     let _ = SetWindowPos(s.hwnd, HWND::default(), 0, 0, 1, 1, SWP_NOACTIVATE);
@@ -1820,6 +2484,7 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
                     }
                     Some(SpotHost {
                         hwnd: s.hwnd,
+                        comp_blur: s.comp_blur,
                         backdrop: s.backdrop,
                         dark_mode: s.tokens.dark,
                         blur_enabled: s.tokens.effects.blur_enabled,
@@ -1832,13 +2497,16 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
                 drop(s.apps);
                 drop(s.windows);
                 drop(s.results);
-                (outcome, host)
+                (outcome, restore, host)
             } else {
-                (SpotlightOutcome::None, None)
+                (SpotlightOutcome::None, None, None)
             }
         });
         SPOT_HOST.with(|h| *h.borrow_mut() = host_back);
         glass_gfx::trim_gpu_memory();
+        if let Some(fg) = restore_fg.filter(|fg| GetForegroundWindow() != *fg) {
+            force_foreground_window(fg);
+        }
         outcome
     }
 }
@@ -1846,7 +2514,11 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
 /// Destroys any cached hidden Spotlight window and clears pending buffers on shutdown.
 pub fn destroy_spotlight() {
     SPOT_HOST.with(|h| {
-        if let Some(host) = h.borrow_mut().take() {
+        if let Some(mut host) = h.borrow_mut().take() {
+            if let Some(ref mut cb) = host.comp_blur {
+                cb.set_visible(false);
+            }
+            host.comp_blur = None;
             if let Some(ref bd) = host.backdrop {
                 bd.hide();
             }
@@ -1857,4 +2529,67 @@ pub fn destroy_spotlight() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restart_is_not_found_by_the_middle_of_a_word() {
+        let restart = |q: &str| SpotSystemCmd::Restart.score(UiLang::En, q);
+        assert_eq!(restart("start"), None);
+        assert_eq!(restart("boot"), None);
+        assert!(restart("rest").is_some());
+        assert!(restart("перезаг").is_some());
+        // An app whose name starts with the query goes above a command that does too.
+        assert!(fuzzy_app_score("Restaurant", "rest") > restart("rest"));
+        assert!(SpotSystemCmd::Restart.needs_confirm() && SpotSystemCmd::Sleep.needs_confirm());
+    }
+
+    #[test]
+    fn word_start_matching_handles_phrases_and_unspaced_scripts() {
+        assert!(matches_at_word_start(
+            "export glassshell backup",
+            "glassshell b"
+        ));
+        assert!(!matches_at_word_start("restart", "start"));
+        assert!(matches_at_word_start("重新启动", "启动"));
+    }
+
+    #[test]
+    fn file_names_and_versions_are_not_urls() {
+        for q in [
+            "readme.txt",
+            "node.js",
+            "v1.1",
+            "main.rs",
+            "a..b",
+            "3.14",
+            "e.g.",
+        ] {
+            assert!(!looks_like_url(q), "{q}");
+        }
+        for q in [
+            "github.com",
+            "https://x",
+            "192.168.1.1",
+            "192.168.1.1:8080/admin",
+            "docs.rs/windows",
+            "пример.рф",
+        ] {
+            assert!(looks_like_url(q), "{q}");
+        }
+    }
+
+    #[test]
+    fn spotlight_clipboard_pause_5m_toggle_and_age_formatting() {
+        assert_eq!(toggle_clipboard_pause_5m(1_000, false), Some(1_300));
+        assert_eq!(toggle_clipboard_pause_5m(1_000, true), None);
+        assert_eq!(format_clip_age(0, 1_000), "now");
+        assert_eq!(format_clip_age(970, 1_000), "now");
+        assert_eq!(format_clip_age(940, 1_000), "1m");
+        assert_eq!(format_clip_age(760, 1_000), "4m");
+        assert_eq!(format_clip_age(10_000 - 3_600, 10_000), "1h");
+    }
 }

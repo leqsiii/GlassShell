@@ -76,8 +76,36 @@ pub fn crossed_slider_detent(prev: f32, next: f32) -> bool {
 
 static HAPTICS_ENABLED: AtomicBool = AtomicBool::new(true);
 static NO_HAPTIC_HARDWARE: AtomicBool = AtomicBool::new(false);
+static HAS_HAPTIC_TOUCHPAD: OnceLock<bool> = OnceLock::new();
 static LAST_FIRED: Mutex<Option<Instant>> = Mutex::new(None);
 static SENDER: OnceLock<Mutex<Option<SyncSender<HapticCue>>>> = OnceLock::new();
+
+/// Returns `true` if a Windows Precision Haptic Touchpad / `SimpleHapticsController` is present.
+/// Cached after the first probe so Settings UI queries incur zero repeated WinRT overhead.
+pub fn has_haptic_touchpad() -> bool {
+    if cfg!(test) {
+        return false;
+    }
+    *HAS_HAPTIC_TOUCHPAD.get_or_init(|| {
+        if NO_HAPTIC_HARDWARE.load(Ordering::Acquire) {
+            return false;
+        }
+        let detected = catch_unwind(AssertUnwindSafe(|| {
+            let _ = ensure_process_mta_alive();
+            let Ok(_com) = ComApartmentGuard::init_mta() else {
+                return false;
+            };
+            let found = probe_controller().is_some();
+            drop(_com);
+            found
+        }))
+        .unwrap_or(false);
+        if !detected {
+            NO_HAPTIC_HARDWARE.store(true, Ordering::Release);
+        }
+        detected
+    })
+}
 
 /// Updates the process-wide haptics preference (caller combines user toggle & OS Reduced Motion).
 pub fn set_haptics_enabled(enabled: bool) {

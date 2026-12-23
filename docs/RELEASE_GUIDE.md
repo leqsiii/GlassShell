@@ -1,4 +1,4 @@
-# Release Guide — Publishing a New Version of GlassShell
+# Release Guide: Publishing a New Version of GlassShell
 
 Version numbers follow **Semantic Versioning** (`MAJOR.MINOR.PATCH`, optionally `-beta.1` for prereleases).
 The **single source of truth** is `[workspace.package].version` in root `Cargo.toml`.
@@ -38,25 +38,25 @@ The **single source of truth** is `[workspace.package].version` in root `Cargo.t
 2. **Bump centralized version** in `Cargo.toml`:
    ```toml
    [workspace.package]
-   version = "1.0.0"
+   version = "X.Y.Z"
    ```
-3. **Update `CHANGELOG.md`** with accurate changes for `[1.0.0]`.
+3. **Update `CHANGELOG.md`** with accurate changes for `[X.Y.Z]`.
 4. **Commit & push to `main`**:
    ```powershell
    git add Cargo.toml Cargo.lock CHANGELOG.md
-   git commit -m "release: v1.0.0"
+   git commit -m "release: vX.Y.Z"
    git push origin main
    ```
 5. **Create & push the release tag** (must match `Cargo.toml` version prefixed with `v`):
    ```powershell
-   git tag v1.0.0
-   git push origin v1.0.0
+   git tag vX.Y.Z
+   git push origin vX.Y.Z
    ```
 6. **Monitor GitHub Actions**:
    - `.github/workflows/release.yml` validates tag vs `Cargo.toml`, runs `cargo test --workspace`, builds the `x86_64-pc-windows-msvc` release binary, runs `./scripts/build-portable.ps1`, signs & verifies `dist/release-manifest.toml` → `dist/release-manifest.sig` using `secrets.RELEASE_SIGNING_PRIVATE_KEY`, and publishes the GitHub Release (tags containing `-` are marked as GitHub Prerelease for the `Beta` update channel).
 7. **Verify Release Assets & In-App Updater**:
    - Confirm the GitHub Release contains all 4 assets:
-     - `GlassShell-v1.0.0-Windows-x64-Portable.zip`
+     - `GlassShell-vX.Y.Z-Windows-x64-Portable.zip`
      - `SHA256SUMS.txt`
      - `release-manifest.toml`
      - `release-manifest.sig`

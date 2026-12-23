@@ -452,4 +452,33 @@ mod tests {
             missing.join("\n")
         );
     }
+
+    #[test]
+    fn notification_bridge_and_battery_strings_exist_in_all_25_langs_without_dashes() {
+        const KEYS: &[&str] = &[
+            "notif.bridge_enable",
+            "notif.bridge_desc",
+            "notif.bridge_status",
+            "notif.bridge_active_portable",
+            "notif.bridge_received",
+            "notif.bridge_last",
+            "notif.test_btn",
+            "notif.test_title",
+            "notif.test_body",
+            "bat.charging_ac",
+            "bat.on_battery",
+        ];
+        assert_eq!(UiLang::ALL.len(), 25);
+        for &key in KEYS {
+            for &lang in UiLang::ALL {
+                let text = crate::i18n_catalog::translate(lang, key)
+                    .unwrap_or_else(|| panic!("missing key {key} for {lang:?}"));
+                assert!(!text.trim().is_empty(), "empty key {key} for {lang:?}");
+                assert!(
+                    !text.contains('\u{2014}') && !text.contains('\u{2013}'),
+                    "key {key} ({lang:?}) contains forbidden em/en-dash: {text:?}"
+                );
+            }
+        }
+    }
 }

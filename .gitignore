@@ -1,3 +1,6 @@
+# A rework copy nested in the main project
+/glassshell-rework/
+
 # Build & Packaging Artifacts
 /target/
 /dist/
@@ -20,8 +23,10 @@ portable.mode
 *.log.*
 *.bak
 *.bak.toml
+config.pre-v3.bak.toml
 *.tmp
 *.zip.part
+*.wav
 
 # Environment & Secrets (never commit credentials or signing keys)
 .env
@@ -42,6 +47,22 @@ release-signing*
 .idea/
 .agents/
 _audit/
+_qa_artifacts/
 .rust-review-results/
 Thumbs.db
 Desktop.ini
+
+# Local working documents. In git stays only what the tests, the build or the README need.
+/CLAUDE.md
+/GEMINI.md
+/docs/promo/
+/docs/audit/
+/docs/AUDIT_REPORT.md
+/docs/PORTING.md
+/docs/REQUIREMENTS.md
+/docs/RELEASE_VALIDATION_CHECKLIST.md
+/docs/design/*
+!/docs/design/DESIGN.md
+!/docs/design/MOTION.md
+!/docs/design/PLATFORM.md
+!/docs/design/WIDGETS.md

@@ -1,3 +1,5 @@
+use glass_core::logging::log_msg;
+use glass_core::LogLevel;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -6,7 +8,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
-use windows::core::{Interface, Result, HSTRING};
+use windows::core::{s, w, Interface, Result, HSTRING};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{BOOL, E_FAIL, E_INVALIDARG, HWND};
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -16,20 +18,24 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap1, ID2D1Brush, ID2D1Device, ID2D1DeviceContext, ID2D1Factory,
     ID2D1Factory1, ID2D1GeometrySink, ID2D1LinearGradientBrush, ID2D1PathGeometry,
-    ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    ID2D1RadialGradientBrush, ID2D1RenderTarget, ID2D1RoundedRectangleGeometry,
+    ID2D1SolidColorBrush, ID2D1StrokeStyle, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
     D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET,
     D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_ROUND, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_GAMMA_2_2, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_LINE_JOIN_ROUND, D2D1_STROKE_STYLE_PROPERTIES,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, D2D1_EXTEND_MODE_CLAMP,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+    D2D1_LINE_JOIN_ROUND, D2D1_PRIMITIVE_BLEND, D2D1_PRIMITIVE_BLEND_COPY,
+    D2D1_PRIMITIVE_BLEND_SOURCE_OVER, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
+    D2D1_STROKE_STYLE_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
 };
 use windows::Win32::Graphics::DirectComposition::{
-    DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
+    DCompositionCreateDevice, IDCompositionDevice, IDCompositionEffectGroup, IDCompositionTarget,
+    IDCompositionVisual,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteInlineObject,
@@ -40,7 +46,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
     DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWRITE_READING_DIRECTION_RIGHT_TO_LEFT,
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
-    DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+    DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
     DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dwm::{DwmFlush, DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
@@ -52,6 +58,7 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
     DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Memory::{
     SetProcessWorkingSetSizeEx, SETPROCESSWORKINGSETSIZEEX_FLAGS,
 };
@@ -60,12 +67,55 @@ use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThreadId};
 
 const MAX_SHARED_FONT_CACHE: usize = 96;
 const MAX_SHARED_PATH_CACHE: usize = 128;
+const MAX_SHARED_ROUNDED_RECT_CACHE: usize = 64;
 const MAX_SURFACE_BRUSH_CACHE: usize = 64;
+
+thread_local! {
+    /// Number of finished waits for the next refresh on this thread.
+    static REFRESH_COUNT: Cell<u64> = const { Cell::new(0) };
+}
+
+fn create_swap_chain(
+    shared: &SharedGfxContext,
+    width: u32,
+    height: u32,
+) -> Result<IDXGISwapChain1> {
+    let desc = DXGI_SWAP_CHAIN_DESC1 {
+        Width: width,
+        Height: height,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        Stereo: false.into(),
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+        BufferCount: 2,
+        Scaling: DXGI_SCALING_STRETCH,
+        SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+        AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+        Flags: 0,
+    };
+    // SAFETY: a live factory and device of the UI thread, and a description that outlives the call.
+    unsafe {
+        shared
+            .dxgi_factory
+            .CreateSwapChainForComposition(&shared.dxgi_device, &desc, None)
+    }
+}
+
+/// True when a frame sent at `refresh`, `age` ago, may still be waiting for the screen. The age
+/// covers windows that paint from messages only, where nobody counts the refreshes.
+fn frame_is_pending(refresh: u64, now_refresh: u64, age: Duration) -> bool {
+    refresh == now_refresh && age < DEFAULT_VSYNC_INTERVAL
+}
 const MAX_SURFACE_GRADIENT_CACHE: usize = 32;
 
 const HRESULT_D2DERR_RECREATE_TARGET: i32 = 0x8899_000Cu32 as i32;
 const HRESULT_DXGI_ERROR_DEVICE_REMOVED: i32 = 0x887A_0005u32 as i32;
 const HRESULT_DXGI_ERROR_DEVICE_RESET: i32 = 0x887A_0007u32 as i32;
+const HRESULT_DXGI_ERROR_WAS_STILL_DRAWING: i32 = 0x887A_000Au32 as i32;
+const DXGI_PRESENT_DO_NOT_WAIT_FLAG: u32 = 0x0000_0008;
 
 const DEFAULT_D2D_MAX_TEXTURE_MEMORY_BYTES: u64 = 16 * 1024 * 1024;
 const MIN_D2D_MAX_TEXTURE_MEMORY_BYTES: u64 = 4 * 1024 * 1024;
@@ -206,26 +256,63 @@ thread_local! {
     static DWM_PACER: RefCell<DwmFramePacer> = const { RefCell::new(DwmFramePacer::new()) };
 }
 
-/// Waits for the next DWM VBlank composition frame, sleeping for the cached DWM refresh
-/// interval (2 s TTL, `16_666 us` fallback) when DWM is unavailable or spins instantaneously.
+type DCompositionWaitForCompositorClockFn =
+    unsafe extern "system" fn(u32, *const windows::Win32::Foundation::HANDLE, u32) -> u32;
+
+static DCOMP_WAIT_FN: OnceLock<Option<DCompositionWaitForCompositorClockFn>> = OnceLock::new();
+static DCOMP_WAIT_FAILED: AtomicBool = AtomicBool::new(false);
+
+const WAIT_FAILED_VAL: u32 = 0xFFFF_FFFF;
+
+fn resolve_dcomp_wait_fn() -> Option<DCompositionWaitForCompositorClockFn> {
+    if DCOMP_WAIT_FAILED.load(Ordering::Relaxed) {
+        return None;
+    }
+    *DCOMP_WAIT_FN.get_or_init(|| unsafe {
+        let dcomp = GetModuleHandleW(w!("dcomp.dll")).ok()?;
+        let proc = GetProcAddress(dcomp, s!("DCompositionWaitForCompositorClock"))?;
+        Some(std::mem::transmute::<
+            unsafe extern "system" fn() -> isize,
+            DCompositionWaitForCompositorClockFn,
+        >(proc))
+    })
+}
+
+/// Waits for the next compositor VBlank (`DCompositionWaitForCompositorClock` on Win11 with
+/// automatic `DwmFlush()` fallback on Win10), sleeping for the cached DWM refresh interval
+/// (2 s TTL, `16_666 us` fallback) when DWM is unavailable or spins instantaneously.
 pub fn wait_for_vblank_or_fallback() {
     let start = Instant::now();
-    // SAFETY: `DwmFlush` takes no pointers and is safe to call on any thread.
-    let res = unsafe { DwmFlush() };
+    let mut waited_ok = false;
+    if let Some(wait_fn) = resolve_dcomp_wait_fn() {
+        // SAFETY: `count = 0`, `handles = null`, `timeout_ms = 100` is the documented Win11
+        // compositor-clock wait signature (returns WAIT_OBJECT_0 or WAIT_FAILED).
+        let wr = unsafe { wait_fn(0, std::ptr::null(), 100) };
+        if wr != WAIT_FAILED_VAL {
+            waited_ok = true;
+        } else {
+            DCOMP_WAIT_FAILED.store(true, Ordering::Relaxed);
+        }
+    }
+    if !waited_ok {
+        // SAFETY: `DwmFlush` takes no pointers and is safe to call on any thread.
+        waited_ok = unsafe { DwmFlush().is_ok() };
+    }
     let elapsed = start.elapsed();
     let sleep_dur = DWM_PACER.with(|cell| match cell.try_borrow_mut() {
         Ok(mut p) => {
-            if p.should_sleep_fallback(res.is_ok(), elapsed) {
+            if p.should_sleep_fallback(waited_ok, elapsed) {
                 Some(p.fallback_interval_with(Instant::now(), query_dwm_vsync_interval))
             } else {
                 None
             }
         }
-        Err(_) => res.is_err().then_some(DEFAULT_VSYNC_INTERVAL),
+        Err(_) => (!waited_ok).then_some(DEFAULT_VSYNC_INTERVAL),
     });
     if let Some(dur) = sleep_dur {
         std::thread::sleep(dur);
     }
+    REFRESH_COUNT.set(REFRESH_COUNT.get().wrapping_add(1));
 }
 
 /// Configures the process-wide hardware acceleration preference used by `GfxSurface::new`.
@@ -369,7 +456,17 @@ impl SurfaceBrushCache {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct GradientKey(BrushKey, BrushKey, Option<(BrushKey, u8)>, i32, i32, bool);
+enum GradientKey {
+    Axis(BrushKey, BrushKey, Option<(BrushKey, u8)>, i32, i32, bool),
+    Multi {
+        sx_q: i32,
+        sy_q: i32,
+        ex_q: i32,
+        ey_q: i32,
+        count: u8,
+        stops: [(BrushKey, u8); 6],
+    },
+}
 
 /// Thread-confined, bounded LRU cache of vertical `ID2D1LinearGradientBrush` instances tied to one `GfxSurface`.
 struct SurfaceGradientCache {
@@ -447,12 +544,17 @@ struct SharedGfxContext {
     font_cache: RefCell<BoundedLru<(u16, u8, u8, bool, u8), IDWriteTextFormat>>,
     trimming_cache: RefCell<BoundedLru<usize, IDWriteInlineObject>>,
     path_cache: RefCell<BoundedLru<u64, ID2D1PathGeometry>>,
+    rounded_rect_geom_cache:
+        RefCell<BoundedLru<(i32, i32, i32, i32, i32), ID2D1RoundedRectangleGeometry>>,
     is_warp: bool,
     requested_hw: bool,
 }
 
 thread_local! {
-    static SHARED_GFX: RefCell<Option<Rc<SharedGfxContext>>> = const { RefCell::new(None) };
+    // `ManuallyDrop`: no TLS destructor. Releasing D3D/D2D while the process is exiting raises
+    // DXGI 0x87A, which hides the real failure. `shutdown_shared_gfx` is the only teardown.
+    static SHARED_GFX: ManuallyDrop<RefCell<Option<Rc<SharedGfxContext>>>> =
+        const { ManuallyDrop::new(RefCell::new(None)) };
 }
 
 fn create_shared_gfx_context(hardware_acceleration: bool) -> Result<SharedGfxContext> {
@@ -566,6 +668,7 @@ fn create_shared_gfx_context(hardware_acceleration: bool) -> Result<SharedGfxCon
             font_cache: RefCell::new(BoundedLru::new(MAX_SHARED_FONT_CACHE)),
             trimming_cache: RefCell::new(BoundedLru::new(MAX_SHARED_FONT_CACHE)),
             path_cache: RefCell::new(BoundedLru::new(MAX_SHARED_PATH_CACHE)),
+            rounded_rect_geom_cache: RefCell::new(BoundedLru::new(MAX_SHARED_ROUNDED_RECT_CACHE)),
             is_warp,
             requested_hw: hardware_acceleration,
         })
@@ -574,7 +677,9 @@ fn create_shared_gfx_context(hardware_acceleration: bool) -> Result<SharedGfxCon
 
 fn acquire_shared_gfx(hardware_acceleration: bool) -> Result<Rc<SharedGfxContext>> {
     SHARED_GFX.with(|cell| {
-        let mut slot = cell.borrow_mut();
+        let mut slot = cell
+            .try_borrow_mut()
+            .map_err(|_| windows::core::Error::from(E_FAIL))?;
         if let Some(existing) = slot.as_ref() {
             let device_ok = unsafe { existing.d3d_device.GetDeviceRemovedReason().is_ok() };
             if device_ok && existing.requested_hw == hardware_acceleration {
@@ -593,10 +698,22 @@ fn invalidate_shared_gfx_if_matching(target: &Rc<SharedGfxContext>) {
             if let Some(existing) = slot.as_ref() {
                 if Rc::ptr_eq(existing, target) {
                     *slot = None;
+                    crate::device_loss::notify_thread_windows();
                 }
             }
         }
     });
+}
+
+/// Notices a device lost while nothing was being drawn (open windows would stay blank).
+pub fn check_shared_device() {
+    let current = SHARED_GFX.with(|cell| cell.try_borrow().ok().and_then(|slot| slot.clone()));
+    if let Some(shared) = current {
+        // SAFETY: plain status query on a live device.
+        if unsafe { shared.d3d_device.GetDeviceRemovedReason() }.is_err() {
+            invalidate_shared_gfx_if_matching(&shared);
+        }
+    }
 }
 
 /// Returns `true` for Direct2D/DXGI HRESULTs that require rebuilding the target or device.
@@ -712,6 +829,14 @@ pub struct IconBitmap {
 
 /// Hardware-accelerated Direct3D11 + Direct2D + DirectComposition surface
 /// with true per-pixel premultiplied alpha and VSync presentation, sharing one GPU/D2D/DComp stack per UI thread.
+/// Copy of a painted frame, see [`GfxSurface::capture_frame`].
+pub struct FrameSnapshot {
+    bitmap: ID2D1Bitmap1,
+    generation: u64,
+    width: u32,
+    dpi: f32,
+}
+
 pub struct GfxSurface {
     shared: Rc<SharedGfxContext>,
     pub d2d_factory: ID2D1Factory1,
@@ -721,9 +846,17 @@ pub struct GfxSurface {
     brush_cache: RefCell<SurfaceBrushCache>,
     gradient_cache: RefCell<SurfaceGradientCache>,
     needs_recovery: Rc<Cell<bool>>,
+    /// Refresh count and time of the last frame sent to the screen.
+    /// The visual still shows the swap chain from before the last [`Self::resize`].
+    content_waits: Cell<bool>,
+    last_present: Cell<Option<(u64, Instant)>>,
+    pointer: Cell<Option<D2D_POINT_2F>>,
+    glow_brush: RefCell<Option<ID2D1RadialGradientBrush>>,
     swap_chain: IDXGISwapChain1,
     _dcomp_target: Option<IDCompositionTarget>,
     _dcomp_visual: Option<IDCompositionVisual>,
+    dcomp_effect_group: Option<IDCompositionEffectGroup>,
+    winrt_visual: Option<crate::composition_blur::WinRtSwapChainVisual>,
     width: u32,
     height: u32,
     dpi: f32,
@@ -739,9 +872,12 @@ impl Drop for GfxSurface {
         }
         unsafe {
             self.d2d_ctx.SetTarget(None);
+            self.winrt_visual = None;
             if let Some(vis) = self._dcomp_visual.take() {
+                let _ = vis.SetEffect(None);
                 let _ = vis.SetContent(None);
             }
+            self.dcomp_effect_group = None;
             if let Some(tgt) = self._dcomp_target.take() {
                 let _ = tgt.SetRoot(None);
             }
@@ -772,7 +908,7 @@ impl GfxSurface {
         let height = height.max(1);
 
         let shared = acquire_shared_gfx(hardware_acceleration)?;
-        let (swap_chain, _dcomp_target, _dcomp_visual, d2d_ctx) =
+        let (swap_chain, _dcomp_target, _dcomp_visual, winrt_visual, d2d_ctx) =
             Self::create_surface_pipeline(&shared, hwnd, width, height, dpi)?;
 
         let mut surface = Self {
@@ -783,10 +919,16 @@ impl GfxSurface {
             brush_cache: RefCell::new(SurfaceBrushCache::new(MAX_SURFACE_BRUSH_CACHE)),
             gradient_cache: RefCell::new(SurfaceGradientCache::new(MAX_SURFACE_GRADIENT_CACHE)),
             needs_recovery: Rc::new(Cell::new(false)),
+            last_present: Cell::new(None),
+            content_waits: Cell::new(false),
+            pointer: Cell::new(None),
+            glow_brush: RefCell::new(None),
             shared,
             swap_chain,
-            _dcomp_target: Some(_dcomp_target),
-            _dcomp_visual: Some(_dcomp_visual),
+            _dcomp_target,
+            _dcomp_visual,
+            dcomp_effect_group: None,
+            winrt_visual,
             width,
             height,
             dpi,
@@ -796,6 +938,65 @@ impl GfxSurface {
         Ok(surface)
     }
 
+    /// Creates a `GfxSurface` bound inside a dedicated atomic `CompositionCardLayer` on `hwnd`
+    /// (Windows 11 host composition tree) so the card's backdrop blur visual and swapchain content
+    /// visual share one `ContainerVisual` and animate together with zero relative frame lag.
+    pub fn new_for_card_layer(
+        hwnd: HWND,
+        width: u32,
+        height: u32,
+        dpi: f32,
+        blur_sigma: f32,
+    ) -> Result<(Self, crate::composition_blur::CompositionCardLayer)> {
+        let width = width.max(1);
+        let height = height.max(1);
+        let hardware_acceleration = DEFAULT_HW_ACCEL.load(Ordering::Relaxed);
+        let shared = acquire_shared_gfx(hardware_acceleration)?;
+        // SAFETY: Creates a composition swapchain and D2D context on the UI thread's shared device.
+        let (swap_chain, layer, winrt_visual, d2d_ctx) = unsafe {
+            let swap_chain = create_swap_chain(&shared, width, height)?;
+            let sc_unk = swap_chain.cast::<windows::core::IUnknown>()?;
+            let (layer, winrt_visual) =
+                crate::composition_blur::CompositionCardLayer::create_with_swap_chain(
+                    hwnd, &sc_unk, width, height, blur_sigma,
+                )?;
+            let d2d_ctx = shared
+                .d2d_device
+                .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            d2d_ctx.SetDpi(dpi, dpi);
+            d2d_ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            d2d_ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            (swap_chain, layer, winrt_visual, d2d_ctx)
+        };
+
+        let mut surface = Self {
+            d2d_factory: shared.d2d_factory.clone(),
+            d2d_ctx,
+            dwrite_factory: shared.dwrite_factory.clone(),
+            tooltip_font: shared.tooltip_font.clone(),
+            brush_cache: RefCell::new(SurfaceBrushCache::new(MAX_SURFACE_BRUSH_CACHE)),
+            gradient_cache: RefCell::new(SurfaceGradientCache::new(MAX_SURFACE_GRADIENT_CACHE)),
+            needs_recovery: Rc::new(Cell::new(false)),
+            last_present: Cell::new(None),
+            content_waits: Cell::new(false),
+            pointer: Cell::new(None),
+            glow_brush: RefCell::new(None),
+            shared,
+            swap_chain,
+            _dcomp_target: None,
+            _dcomp_visual: None,
+            dcomp_effect_group: None,
+            winrt_visual: Some(winrt_visual),
+            width,
+            height,
+            dpi,
+        };
+
+        surface.bind_backbuffer()?;
+        Ok((surface, layer))
+    }
+
+    #[allow(clippy::type_complexity)]
     fn create_surface_pipeline(
         shared: &SharedGfxContext,
         hwnd: HWND,
@@ -804,47 +1005,170 @@ impl GfxSurface {
         dpi: f32,
     ) -> Result<(
         IDXGISwapChain1,
-        IDCompositionTarget,
-        IDCompositionVisual,
+        Option<IDCompositionTarget>,
+        Option<IDCompositionVisual>,
+        Option<crate::composition_blur::WinRtSwapChainVisual>,
         ID2D1DeviceContext,
     )> {
         unsafe {
-            let swap_desc = DXGI_SWAP_CHAIN_DESC1 {
-                Width: width,
-                Height: height,
-                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                Stereo: false.into(),
-                SampleDesc: DXGI_SAMPLE_DESC {
-                    Count: 1,
-                    Quality: 0,
-                },
-                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                BufferCount: 2,
-                Scaling: DXGI_SCALING_STRETCH,
-                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
-                Flags: 0,
+            let swap_chain = create_swap_chain(shared, width, height)?;
+
+            // On Windows 11, share a single `Windows.UI.Composition` `ContainerVisual` host
+            // with `RoundedBlurBackdrop` so `HostBackdropBrush` never collides with a separate
+            // `IDCompositionTarget` on the same `HWND` (which renders black on Win11 24H2/26H2).
+            let winrt_visual = if crate::backdrop::os_backdrop_tier()
+                == crate::backdrop::OsBackdropTier::Win11RoundedBlur
+            {
+                swap_chain
+                    .cast::<windows::core::IUnknown>()
+                    .ok()
+                    .and_then(|sc_unk| {
+                        crate::composition_blur::WinRtSwapChainVisual::attach(
+                            hwnd, &sc_unk, width, height,
+                        )
+                        .map_err(|e| {
+                            glass_core::logging::log_once(
+                                glass_core::config::LogLevel::Warn,
+                                "blur",
+                                &format!(
+                                    "WinRT swapchain attach FAILED, using DComp: window={} {e}",
+                                    crate::composition_blur::window_label(hwnd)
+                                ),
+                            );
+                        })
+                        .ok()
+                    })
+            } else {
+                None
             };
 
-            let swap_chain = shared.dxgi_factory.CreateSwapChainForComposition(
-                &shared.dxgi_device,
-                &swap_desc,
-                None,
-            )?;
-
-            let dcomp_target = shared.dcomp_device.CreateTargetForHwnd(hwnd, true)?;
-            let dcomp_visual = shared.dcomp_device.CreateVisual()?;
-            dcomp_visual.SetContent(&swap_chain)?;
-            dcomp_target.SetRoot(&dcomp_visual)?;
-            shared.dcomp_device.Commit()?;
+            let (dcomp_target, dcomp_visual) = if winrt_visual.is_none() {
+                let dcomp_target = shared.dcomp_device.CreateTargetForHwnd(hwnd, true)?;
+                let dcomp_visual = shared.dcomp_device.CreateVisual()?;
+                dcomp_visual.SetContent(&swap_chain)?;
+                dcomp_target.SetRoot(&dcomp_visual)?;
+                shared.dcomp_device.Commit()?;
+                (Some(dcomp_target), Some(dcomp_visual))
+            } else {
+                (None, None)
+            };
 
             let d2d_ctx = shared
                 .d2d_device
                 .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             d2d_ctx.SetDpi(dpi, dpi);
+            d2d_ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
             d2d_ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 
-            Ok((swap_chain, dcomp_target, dcomp_visual, d2d_ctx))
+            Ok((
+                swap_chain,
+                dcomp_target,
+                dcomp_visual,
+                winrt_visual,
+                d2d_ctx,
+            ))
+        }
+    }
+
+    /// Applies a GPU-composited scale + translation transform around `(center_x_px, center_y_px)`
+    /// and an opacity multiplier via `SpriteVisual` (Win11 unified host) or `IDCompositionEffectGroup`,
+    /// committing immediately without reallocating swapchains or re-rasterizing Direct2D content.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_visual_transform_and_opacity(
+        &mut self,
+        scale_x: f32,
+        scale_y: f32,
+        center_x_px: f32,
+        center_y_px: f32,
+        offset_x_px: f32,
+        offset_y_px: f32,
+        opacity: f32,
+    ) -> Result<()> {
+        let sx = if scale_x.is_finite() {
+            scale_x.clamp(0.05, 4.0)
+        } else {
+            1.0
+        };
+        let sy = if scale_y.is_finite() {
+            scale_y.clamp(0.05, 4.0)
+        } else {
+            1.0
+        };
+        let cx = if center_x_px.is_finite() {
+            center_x_px
+        } else {
+            0.0
+        };
+        let cy = if center_y_px.is_finite() {
+            center_y_px
+        } else {
+            0.0
+        };
+        let ox = if offset_x_px.is_finite() {
+            offset_x_px
+        } else {
+            0.0
+        };
+        let oy = if offset_y_px.is_finite() {
+            offset_y_px
+        } else {
+            0.0
+        };
+        let op = if opacity.is_finite() {
+            opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        if let Some(ref winrt) = self.winrt_visual {
+            return winrt.set_transform_and_opacity(sx, sy, cx, cy, ox, oy, op);
+        }
+        let Some(ref vis) = self._dcomp_visual else {
+            return Ok(());
+        };
+        let mat = Matrix3x2 {
+            M11: sx,
+            M12: 0.0,
+            M21: 0.0,
+            M22: sy,
+            M31: cx * (1.0 - sx) + ox,
+            M32: cy * (1.0 - sy) + oy,
+        };
+        // SAFETY: `_dcomp_visual` and `shared.dcomp_device` are thread-confined UI COM objects
+        // alive for `&mut self`; `mat` is a valid stack `Matrix3x2`.
+        unsafe {
+            vis.SetTransform2(&mat)?;
+            if op < 0.999 || self.dcomp_effect_group.is_some() {
+                if self.dcomp_effect_group.is_none() {
+                    let eg = self.shared.dcomp_device.CreateEffectGroup()?;
+                    vis.SetEffect(&eg)?;
+                    self.dcomp_effect_group = Some(eg);
+                }
+                if let Some(ref eg) = self.dcomp_effect_group {
+                    eg.SetOpacity2(op)?;
+                }
+            }
+            self.shared.dcomp_device.Commit()?;
+        }
+        Ok(())
+    }
+
+    /// Resets the surface's composition visual transform to identity and opacity to `1.0`.
+    pub fn reset_visual_transform_and_opacity(&mut self) {
+        if let Some(ref winrt) = self.winrt_visual {
+            winrt.reset_transform_and_opacity();
+            return;
+        }
+        let Some(ref vis) = self._dcomp_visual else {
+            return;
+        };
+        let identity = Matrix3x2::identity();
+        // SAFETY: Thread-confined UI COM objects alive for `&mut self`.
+        unsafe {
+            let _ = vis.SetTransform2(&identity);
+            if let Some(ref eg) = self.dcomp_effect_group {
+                let _ = eg.SetOpacity2(1.0);
+            }
+            let _ = self.shared.dcomp_device.Commit();
         }
     }
 
@@ -893,6 +1217,32 @@ impl GfxSurface {
             .unwrap_or(0)
     }
 
+    /// Returns a cached `ID2D1RoundedRectangleGeometry` keyed by 0.5-DIP quantized bounds and radius.
+    pub fn get_or_create_rounded_rect_geometry(
+        &self,
+        rr: D2D1_ROUNDED_RECT,
+    ) -> Result<ID2D1RoundedRectangleGeometry> {
+        let q = |v: f32| (v * 2.0).round() as i32;
+        let key = (
+            q(rr.rect.left),
+            q(rr.rect.top),
+            q(rr.rect.right),
+            q(rr.rect.bottom),
+            q(rr.radiusX),
+        );
+        if let Ok(mut cache) = self.shared.rounded_rect_geom_cache.try_borrow_mut() {
+            if let Some(existing) = cache.get(&key) {
+                return Ok(existing.clone());
+            }
+        }
+        // SAFETY: Thread-confined D2D factory creating a rounded rectangle geometry.
+        let geom = unsafe { self.d2d_factory.CreateRoundedRectangleGeometry(&rr)? };
+        if let Ok(mut cache) = self.shared.rounded_rect_geom_cache.try_borrow_mut() {
+            cache.insert(key, geom.clone());
+        }
+        Ok(geom)
+    }
+
     /// Returns a cached DirectWrite ellipsis trimming sign for `font` (zero per-frame COM allocation).
     pub fn get_or_create_trimming_sign(
         &self,
@@ -938,15 +1288,33 @@ impl GfxSurface {
         }
     }
 
-    /// Temporarily sets `ID2D1Brush::SetOpacity` on a cached brush and restores `1.0` on drop.
-    pub fn with_brush_opacity(brush: &ID2D1SolidColorBrush, opacity: f32) -> BrushOpacityGuard {
-        // SAFETY: Setting opacity on a live D2D brush is thread-confined to the UI thread;
-        // `BrushOpacityGuard::drop` always restores `1.0`.
-        unsafe {
-            brush.SetOpacity(opacity.clamp(0.0, 1.0));
-        }
+    /// Pointer position (DIP) for this frame. Hovered controls put their moving glint there;
+    /// a surface that never sets it draws them without one.
+    pub fn set_pointer(&self, pos: Option<(f32, f32)>) {
+        self.pointer.set(pos.map(|(x, y)| D2D_POINT_2F { x, y }));
+    }
+
+    pub fn pointer(&self) -> Option<D2D_POINT_2F> {
+        self.pointer.get()
+    }
+
+    /// Temporarily sets `ID2D1Brush::SetOpacity` on any cached D2D brush (solid, linear, or radial)
+    /// and restores its previous opacity on drop (zero cache churn during fade animations).
+    pub fn with_brush_opacity<B: Interface>(brush: &B, opacity: f32) -> BrushOpacityGuard {
+        let base: Option<ID2D1Brush> = brush.cast().ok();
+        let prev = if let Some(ref b) = base {
+            // SAFETY: Thread-confined UI brush; `BrushOpacityGuard::drop` restores `prev`.
+            unsafe {
+                let p = b.GetOpacity();
+                b.SetOpacity(opacity.clamp(0.0, 1.0));
+                p
+            }
+        } else {
+            1.0
+        };
         BrushOpacityGuard {
-            brush: brush.clone(),
+            brush: base,
+            prev_opacity: prev,
         }
     }
 
@@ -1004,9 +1372,12 @@ impl GfxSurface {
         self.clear_brush_cache();
         unsafe {
             self.d2d_ctx.SetTarget(None);
+            self.winrt_visual = None;
             if let Some(vis) = self._dcomp_visual.take() {
+                let _ = vis.SetEffect(None);
                 let _ = vis.SetContent(None);
             }
+            self.dcomp_effect_group = None;
             if let Some(tgt) = self._dcomp_target.take() {
                 let _ = tgt.SetRoot(None);
             }
@@ -1015,7 +1386,7 @@ impl GfxSurface {
         invalidate_shared_gfx_if_matching(&self.shared);
 
         let shared = acquire_shared_gfx(self.shared.requested_hw)?;
-        let (swap_chain, dcomp_target, dcomp_visual, d2d_ctx) =
+        let (swap_chain, dcomp_target, dcomp_visual, winrt_visual, d2d_ctx) =
             Self::create_surface_pipeline(&shared, hwnd, self.width, self.height, self.dpi)?;
 
         self.d2d_factory = shared.d2d_factory.clone();
@@ -1024,11 +1395,32 @@ impl GfxSurface {
         self.tooltip_font = shared.tooltip_font.clone();
         self.shared = shared;
         self.swap_chain = swap_chain;
-        self._dcomp_target = Some(dcomp_target);
-        self._dcomp_visual = Some(dcomp_visual);
+        self._dcomp_target = dcomp_target;
+        self._dcomp_visual = dcomp_visual;
+        self.winrt_visual = winrt_visual;
         self.bind_backbuffer()?;
         self.needs_recovery.set(false);
         Ok(true)
+    }
+
+    /// Handler side of `WM_APP_GFX_DEVICE_LOST`: rebuilds the surface if its device is gone and logs
+    /// the outcome. Returns `true` when rebuilt: the caller must drop its bitmaps and repaint.
+    pub fn recover_from_device_loss(&mut self, hwnd: HWND, module: &str) -> bool {
+        match self.recover_if_device_lost(hwnd) {
+            Ok(false) => false,
+            Ok(true) => {
+                log_msg(LogLevel::Warn, module, "GPU device lost, surface rebuilt");
+                true
+            }
+            Err(e) => {
+                log_msg(
+                    LogLevel::Error,
+                    module,
+                    &format!("GPU device lost, surface was not rebuilt: {e}"),
+                );
+                false
+            }
+        }
     }
 
     /// Returns a cached `ID2D1SolidColorBrush` for `color` from this surface's bounded LRU cache.
@@ -1115,7 +1507,7 @@ impl GfxSurface {
             let pq = (p.clamp(0.0, 1.0) * 100.0).round() as u8;
             (BrushKey::from_color(c), pq)
         });
-        let key = GradientKey(
+        let key = GradientKey::Axis(
             BrushKey::from_color(top),
             BrushKey::from_color(bot),
             mid_key,
@@ -1214,7 +1606,140 @@ impl GfxSurface {
         Ok(brush)
     }
 
+    /// Returns a cached arbitrary-angle multi-stop (2..=6 stops) `ID2D1LinearGradientBrush`
+    /// backed by the surface's bounded stack-keyed LRU `gradient_cache` (zero heap allocations).
+    pub fn get_or_create_multi_stop_gradient(
+        &self,
+        start_pt: D2D_POINT_2F,
+        end_pt: D2D_POINT_2F,
+        stops: &[D2D1_GRADIENT_STOP],
+    ) -> Result<ID2D1LinearGradientBrush> {
+        if stops.len() < 2 || stops.len() > 6 {
+            return Err(windows::core::Error::from(E_INVALIDARG));
+        }
+        let q = |v: f32| {
+            let safe = if v.is_finite() { v } else { 0.0 };
+            (safe * 10.0).round().clamp(-100_000.0, 100_000.0) as i32
+        };
+        let sx_q = q(start_pt.x);
+        let sy_q = q(start_pt.y);
+        let ex_q = q(end_pt.x);
+        let ey_q = q(end_pt.y);
+        let mut key_stops = [(BrushKey([0; 4]), 0u8); 6];
+        let mut norm_stops = [D2D1_GRADIENT_STOP {
+            position: 0.0,
+            color: D2D1_COLOR_F::default(),
+        }; 6];
+        for (i, s) in stops.iter().enumerate() {
+            let pos = if s.position.is_finite() {
+                s.position.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            key_stops[i] = (BrushKey::from_color(s.color), (pos * 100.0).round() as u8);
+            norm_stops[i] = D2D1_GRADIENT_STOP {
+                position: pos,
+                color: s.color,
+            };
+        }
+        let key = GradientKey::Multi {
+            sx_q,
+            sy_q,
+            ex_q,
+            ey_q,
+            count: stops.len() as u8,
+            stops: key_stops,
+        };
+        {
+            let mut cache = self
+                .gradient_cache
+                .try_borrow_mut()
+                .map_err(|_| windows::core::Error::from(E_FAIL))?;
+            cache.verify_thread()?;
+            if let Some(existing) = cache.lru.get(&key) {
+                return Ok(existing.clone());
+            }
+        }
+        let brush = unsafe {
+            let stop_col = ID2D1RenderTarget::CreateGradientStopCollection(
+                &self.d2d_ctx,
+                &norm_stops[..stops.len()],
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            )?;
+            self.d2d_ctx.CreateLinearGradientBrush(
+                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: D2D_POINT_2F {
+                        x: sx_q as f32 / 10.0,
+                        y: sy_q as f32 / 10.0,
+                    },
+                    endPoint: D2D_POINT_2F {
+                        x: ex_q as f32 / 10.0,
+                        y: ey_q as f32 / 10.0,
+                    },
+                },
+                None,
+                &stop_col,
+            )?
+        };
+        if let Ok(mut cache) = self.gradient_cache.try_borrow_mut() {
+            if cache.verify_thread().is_ok() {
+                cache.lru.insert(key, brush.clone());
+            }
+        }
+        Ok(brush)
+    }
+
+    /// White radial falloff of radius 1 around the origin; callers place it with a transform.
+    pub fn unit_glow_brush(&self) -> Result<ID2D1RadialGradientBrush> {
+        if let Ok(slot) = self.glow_brush.try_borrow() {
+            if let Some(brush) = slot.as_ref() {
+                return Ok(brush.clone());
+            }
+        }
+        let stop = |position: f32, a: f32| D2D1_GRADIENT_STOP {
+            position,
+            color: D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a,
+            },
+        };
+        // SAFETY: plain resource creation on the UI-thread device context.
+        let brush = unsafe {
+            let stops = ID2D1RenderTarget::CreateGradientStopCollection(
+                &self.d2d_ctx,
+                &[
+                    stop(0.0, 1.0),
+                    stop(0.35, 0.55),
+                    stop(0.7, 0.14),
+                    stop(1.0, 0.0),
+                ],
+                D2D1_GAMMA_2_2,
+                D2D1_EXTEND_MODE_CLAMP,
+            )?;
+            self.d2d_ctx.CreateRadialGradientBrush(
+                &D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                    center: D2D_POINT_2F { x: 0.0, y: 0.0 },
+                    gradientOriginOffset: D2D_POINT_2F { x: 0.0, y: 0.0 },
+                    radiusX: 1.0,
+                    radiusY: 1.0,
+                },
+                None,
+                &stops,
+            )?
+        };
+        if let Ok(mut slot) = self.glow_brush.try_borrow_mut() {
+            *slot = Some(brush.clone());
+        }
+        Ok(brush)
+    }
+
     pub fn clear_brush_cache(&self) {
+        if let Ok(mut slot) = self.glow_brush.try_borrow_mut() {
+            *slot = None;
+        }
         if let Ok(mut cache) = self.brush_cache.try_borrow_mut() {
             cache.clear();
         }
@@ -1341,9 +1866,11 @@ impl GfxSurface {
         let family = if mono {
             &self.shared.mono_family
         } else {
-            match weight {
-                FontWeight::Bold => &self.shared.display_family,
-                _ => &self.shared.text_family,
+            // Optical size, not weight, picks the cut: Display is drawn for large text only.
+            if size_key >= (glass_core::T_PAGE * 10.0) as u16 {
+                &self.shared.display_family
+            } else {
+                &self.shared.text_family
             }
         };
         let fmt = Self::make_font_with_family(
@@ -1510,6 +2037,72 @@ impl GfxSurface {
         text.chars().count() as f32 * 7.2
     }
 
+    /// Draws a single line of text vertically centered inside `rect` with automatic `…` ellipsis
+    /// trimming so compact status pills (layout codes, Caps Lock, short notices) stay optically
+    /// centered without ever jamming against the top edge.
+    pub fn draw_text_single_line_centered_ellipsis(
+        &self,
+        text: &str,
+        font: &IDWriteTextFormat,
+        rect: D2D_RECT_F,
+        brush: &ID2D1Brush,
+    ) {
+        if text.is_empty() {
+            return;
+        }
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let max_w = (rect.right - rect.left).max(1.0);
+        let max_h = (rect.bottom - rect.top).max(1.0);
+        // SAFETY: `dwrite_factory` and `d2d_ctx` are owned by `self` and active inside a frame.
+        unsafe {
+            if let Ok(layout) = self
+                .dwrite_factory
+                .CreateTextLayout(&wide, font, max_w, max_h)
+            {
+                let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                let _ = layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                if let Some(sign) = self.get_or_create_trimming_sign(font) {
+                    let trimming = DWRITE_TRIMMING {
+                        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                        delimiter: 0,
+                        delimiterCount: 0,
+                    };
+                    let _ = layout.SetTrimming(&trimming, Some(&sign));
+                }
+                self.d2d_ctx.DrawTextLayout(
+                    D2D_POINT_2F {
+                        x: rect.left,
+                        y: rect.top,
+                    },
+                    &layout,
+                    brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                );
+            }
+        }
+    }
+
+    /// Height `text` takes when wrapped to `max_w`, so a window can grow instead of clipping it.
+    pub fn measure_wrapped_height(&self, text: &str, font: &IDWriteTextFormat, max_w: f32) -> f32 {
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        // SAFETY: a layout object that is only measured.
+        unsafe {
+            let Ok(layout) =
+                self.dwrite_factory
+                    .CreateTextLayout(&wide, font, max_w.max(1.0), 4096.0)
+            else {
+                return 0.0;
+            };
+            let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            let _ = layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            if layout.GetMetrics(&mut metrics).is_err() {
+                return 0.0;
+            }
+            metrics.height.ceil()
+        }
+    }
+
     /// Draws wrapped multi-line text top-aligned inside `rect` with automatic `…` ellipsis
     /// trimming so long titles never collide vertically with neighboring controls.
     pub fn draw_text_wrapped_ellipsis(
@@ -1586,16 +2179,11 @@ impl GfxSurface {
             return Ok(());
         }
 
-        unsafe {
-            self.d2d_ctx.SetTarget(None);
-            let res = self.swap_chain.ResizeBuffers(
-                2,
-                width,
-                height,
-                DXGI_FORMAT_B8G8R8A8_UNORM,
-                windows::Win32::Graphics::Dxgi::DXGI_SWAP_CHAIN_FLAG(0),
-            );
-            if let Err(e) = res {
+        // `ResizeBuffers` empties the picture on screen until the next frame, and the window blinks.
+        // A second swap chain takes its place together with its first frame.
+        let swap_chain = match create_swap_chain(&self.shared, width, height) {
+            Ok(swap_chain) => swap_chain,
+            Err(e) => {
                 if is_device_loss_hr(e.code().0) {
                     self.needs_recovery.set(true);
                     self.clear_brush_cache();
@@ -1603,17 +2191,44 @@ impl GfxSurface {
                 }
                 return Err(e);
             }
-            self.width = width;
-            self.height = height;
-            self.dpi = dpi;
-            self.d2d_ctx.SetDpi(dpi, dpi);
-            self.bind_backbuffer()?;
-            self.shared.dcomp_device.Commit()?;
-            Ok(())
+        };
+        self.swap_chain = swap_chain;
+        self.width = width;
+        self.height = height;
+        self.dpi = dpi;
+        self.last_present.set(None);
+        self.content_waits.set(true);
+        // SAFETY: a plain property of the live context of this surface.
+        unsafe { self.d2d_ctx.SetDpi(dpi, dpi) };
+        self.bind_backbuffer()
+    }
+
+    /// Puts the swap chain made by [`Self::resize`] on screen. Its first frame is ready.
+    fn show_new_content(&self) -> Result<()> {
+        if let Some(ref winrt) = self.winrt_visual {
+            winrt.set_swap_chain(&self.swap_chain.cast()?, self.width, self.height)?;
+        }
+        if let Some(ref visual) = self._dcomp_visual {
+            // SAFETY: both are live objects of the UI thread. The caller commits.
+            unsafe { visual.SetContent(&self.swap_chain)? };
+        }
+        self.content_waits.set(false);
+        Ok(())
+    }
+
+    /// Waits for the next refresh when this surface has already sent a frame in the current one.
+    /// Painting at once would go into the buffer the compositor still reads, and the screen would
+    /// show the new frame half painted.
+    fn wait_for_free_buffer(&self) {
+        if let Some((refresh, at)) = self.last_present.get() {
+            if frame_is_pending(refresh, REFRESH_COUNT.get(), at.elapsed()) {
+                wait_for_vblank_or_fallback();
+            }
         }
     }
 
     pub fn begin_frame(&self) {
+        self.wait_for_free_buffer();
         unsafe {
             self.d2d_ctx.BeginDraw();
             self.d2d_ctx.Clear(Some(&D2D1_COLOR_F {
@@ -1637,6 +2252,23 @@ impl GfxSurface {
         }
     }
 
+    /// Starts a Direct2D frame **without** clearing the swapchain backbuffer.
+    ///
+    /// Callers MUST overwrite the entire backbuffer (e.g. using `D2D1_PRIMITIVE_BLEND_COPY`
+    /// or an explicit `Clear`) before presenting so stale pixels never bleed through.
+    pub fn begin_frame_guard_no_clear(&self) -> FrameGuard {
+        self.wait_for_free_buffer();
+        unsafe {
+            self.d2d_ctx.BeginDraw();
+        }
+        FrameGuard {
+            d2d_ctx: self.d2d_ctx.clone(),
+            shared: Rc::clone(&self.shared),
+            needs_recovery: Rc::clone(&self.needs_recovery),
+            finished: false,
+        }
+    }
+
     pub fn end_frame(&self) -> Result<()> {
         self.end_frame_with_sync(1)
     }
@@ -1648,7 +2280,26 @@ impl GfxSurface {
         self.end_frame_with_sync(0)
     }
 
+    /// Like [`Self::end_frame_immediate`], but waits when the GPU is still busy with the previous
+    /// frame instead of dropping this one. For repaints that no other frame follows.
+    pub fn end_frame_always_shown(&self) -> Result<()> {
+        self.present_frame(0, windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0))
+    }
+
     fn end_frame_with_sync(&self, sync_interval: u32) -> Result<()> {
+        let flags = if sync_interval == 0 {
+            windows::Win32::Graphics::Dxgi::DXGI_PRESENT(DXGI_PRESENT_DO_NOT_WAIT_FLAG)
+        } else {
+            windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0)
+        };
+        self.present_frame(sync_interval, flags)
+    }
+
+    fn present_frame(
+        &self,
+        sync_interval: u32,
+        flags: windows::Win32::Graphics::Dxgi::DXGI_PRESENT,
+    ) -> Result<()> {
         unsafe {
             if let Err(e) = self.d2d_ctx.EndDraw(None, None) {
                 if is_device_loss_hr(e.code().0) {
@@ -1658,11 +2309,20 @@ impl GfxSurface {
                 }
                 return Err(e);
             }
-            let pres = self.swap_chain.Present(
-                sync_interval,
-                windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0),
-            );
+            // The first frame of a new swap chain must not be dropped: it brings the new size.
+            let flags = if self.content_waits.get() {
+                windows::Win32::Graphics::Dxgi::DXGI_PRESENT(0)
+            } else {
+                flags
+            };
+            let pres = self.swap_chain.Present(sync_interval, flags);
+            self.last_present
+                .set(Some((REFRESH_COUNT.get(), Instant::now())));
             if pres.is_err() {
+                if pres.0 == HRESULT_DXGI_ERROR_WAS_STILL_DRAWING {
+                    // Swapchain queue already full for this VBlank; drop cleanly without stalling.
+                    return Ok(());
+                }
                 if is_device_loss_hr(pres.0) {
                     self.needs_recovery.set(true);
                     self.clear_brush_cache();
@@ -1670,13 +2330,18 @@ impl GfxSurface {
                 }
                 return pres.ok();
             }
-            if let Err(e) = self.shared.dcomp_device.Commit() {
-                if is_device_loss_hr(e.code().0) {
-                    self.needs_recovery.set(true);
-                    self.clear_brush_cache();
-                    invalidate_shared_gfx_if_matching(&self.shared);
+            if self.content_waits.get() {
+                self.show_new_content()?;
+            }
+            if self._dcomp_target.is_some() {
+                if let Err(e) = self.shared.dcomp_device.Commit() {
+                    if is_device_loss_hr(e.code().0) {
+                        self.needs_recovery.set(true);
+                        self.clear_brush_cache();
+                        invalidate_shared_gfx_if_matching(&self.shared);
+                    }
+                    return Err(e);
                 }
-                return Err(e);
             }
             Ok(())
         }
@@ -1716,6 +2381,78 @@ impl GfxSurface {
                 height,
             })
         }
+    }
+
+    /// Copies the top `height_px` rows of the frame being drawn. Call inside a frame, outside clips.
+    pub fn capture_frame(&self, height_px: u32) -> Result<FrameSnapshot> {
+        let (width, height) = (self.width, height_px.clamp(1, self.height));
+        // SAFETY: Bitmap creation and a same-device copy; the source rectangle is inside the target.
+        unsafe {
+            let target: ID2D1Bitmap1 = self.d2d_ctx.GetTarget()?.cast()?;
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: target.GetPixelFormat(),
+                dpiX: self.dpi,
+                dpiY: self.dpi,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+                ..Default::default()
+            };
+            let size = windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U { width, height };
+            let bitmap = self.d2d_ctx.CreateBitmap(size, None, 0, &props)?;
+            self.d2d_ctx.Flush(None, None)?;
+            let src = windows::Win32::Graphics::Direct2D::Common::D2D_RECT_U {
+                left: 0,
+                top: 0,
+                right: width,
+                bottom: height,
+            };
+            bitmap.CopyFromBitmap(None, &target, Some(&src))?;
+            Ok(FrameSnapshot {
+                bitmap,
+                generation: self.generation(),
+                width,
+                dpi: self.dpi,
+            })
+        }
+    }
+
+    /// `true` while `snapshot` still matches this surface (same device, width and DPI).
+    pub fn snapshot_is_current(&self, snapshot: &FrameSnapshot) -> bool {
+        snapshot.generation == self.generation()
+            && snapshot.width == self.width
+            && snapshot.dpi == self.dpi
+    }
+
+    /// Paints a captured frame back, pixel for pixel. Call inside a frame.
+    pub fn draw_snapshot(&self, snapshot: &FrameSnapshot) {
+        self.draw_snapshot_with(snapshot, D2D1_PRIMITIVE_BLEND_COPY);
+    }
+
+    /// Paints a captured layer over what the frame already holds. Call inside a frame.
+    pub fn draw_snapshot_over(&self, snapshot: &FrameSnapshot) {
+        self.draw_snapshot_with(snapshot, D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+    }
+
+    fn draw_snapshot_with(&self, snapshot: &FrameSnapshot, blend: D2D1_PRIMITIVE_BLEND) {
+        // SAFETY: The bitmap belongs to the current device (`snapshot_is_current`).
+        unsafe {
+            self.d2d_ctx.SetPrimitiveBlend(blend);
+            self.d2d_ctx.DrawBitmap(
+                &snapshot.bitmap,
+                None,
+                1.0,
+                D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                None,
+                None,
+            );
+            self.d2d_ctx
+                .SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        }
+    }
+
+    /// Empties the frame being drawn. Call inside a frame.
+    pub fn clear_frame(&self) {
+        // SAFETY: Plain call on the live device context of this surface.
+        unsafe { self.d2d_ctx.Clear(Some(&D2D1_COLOR_F::default())) };
     }
 
     pub fn dpi(&self) -> f32 {
@@ -1768,15 +2505,18 @@ impl Drop for OpacityLayerGuard {
 }
 
 /// RAII guard returned by [`GfxSurface::with_brush_opacity`].
-/// Restores `ID2D1Brush::SetOpacity(1.0)` on drop so cached brushes never retain stale opacity.
+/// Restores the brush's previous opacity on drop so cached brushes never retain stale opacity.
 pub struct BrushOpacityGuard {
-    brush: ID2D1SolidColorBrush,
+    brush: Option<ID2D1Brush>,
+    prev_opacity: f32,
 }
 
 impl Drop for BrushOpacityGuard {
     fn drop(&mut self) {
-        unsafe {
-            self.brush.SetOpacity(1.0);
+        if let Some(ref b) = self.brush {
+            unsafe {
+                b.SetOpacity(self.prev_opacity);
+            }
         }
     }
 }
@@ -1803,6 +2543,12 @@ impl FrameGuard {
         self.finished = true;
         surface.end_frame_immediate()
     }
+
+    /// Presents a frame that must not be lost (`surface.end_frame_always_shown()`).
+    pub fn finish_always_shown(mut self, surface: &GfxSurface) -> Result<()> {
+        self.finished = true;
+        surface.end_frame_always_shown()
+    }
 }
 
 impl Drop for FrameGuard {
@@ -1827,12 +2573,23 @@ pub(crate) mod tests {
     use windows::core::w;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW, HMENU, WNDCLASSEXW,
-        WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, PeekMessageW, RegisterClassExW, HMENU, MSG,
+        PM_REMOVE, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_POPUP,
     };
 
     pub(crate) static TEST_GFX_LOCK: Mutex<()> = Mutex::new(());
     static TEST_CLASS_REG: OnceLock<()> = OnceLock::new();
+
+    #[test]
+    fn a_second_frame_waits_only_within_the_same_refresh() {
+        let short = Duration::from_millis(1);
+        assert!(frame_is_pending(7, 7, short));
+        assert!(!frame_is_pending(7, 8, short), "the loop has waited");
+        assert!(
+            !frame_is_pending(7, 7, Duration::from_millis(17)),
+            "an old frame"
+        );
+    }
 
     #[test]
     fn bounded_lru_evicts_oldest_without_clearing_hot_entries() {
@@ -2143,8 +2900,92 @@ pub(crate) mod tests {
         assert!(surf.generation() > gen_before);
         assert!(!surf.is_device_lost());
 
+        // An idle surface learns about the loss from a posted message, exactly once.
+        let posted = || unsafe {
+            let mut msg = MSG::default();
+            let id = crate::device_loss::WM_APP_GFX_DEVICE_LOST;
+            let mut count = 0;
+            while PeekMessageW(&mut msg, hwnd, id, id, PM_REMOVE).as_bool() {
+                count += 1;
+            }
+            count
+        };
+        posted();
+        crate::device_loss::reset_throttle_for_test();
+        surf.mark_needs_recovery();
+        invalidate_shared_gfx_if_matching(&surf.shared.clone());
+        assert_eq!(posted(), 1);
+        assert!(surf.recover_from_device_loss(hwnd, "test"));
+        assert!(!surf.recover_from_device_loss(hwnd, "test"));
+
         drop(surf);
         shutdown_shared_gfx();
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+
+    #[test]
+    fn captured_frame_paints_back_the_same_pixels() {
+        use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_U;
+        use windows::Win32::Graphics::Direct2D::{
+            D2D1_BITMAP_OPTIONS_CPU_READ, D2D1_MAP_OPTIONS_READ,
+        };
+        let _lock = TEST_GFX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let hwnd = create_headless_test_hwnd();
+        let surf = GfxSurface::new_with_options(hwnd, 64, 64, 120.0, false)
+            .expect("WARP GfxSurface should initialize");
+        // Pixel (10, 10) is inside the captured rows, (10, 50) below them.
+        let read = |x: u32, y: u32| unsafe {
+            let target: ID2D1Bitmap1 = surf.d2d_ctx.GetTarget().unwrap().cast().unwrap();
+            surf.d2d_ctx.Flush(None, None).unwrap();
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: target.GetPixelFormat(),
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                ..Default::default()
+            };
+            let size = windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U {
+                width: 1,
+                height: 1,
+            };
+            let cpu = surf.d2d_ctx.CreateBitmap(size, None, 0, &props).unwrap();
+            let src = D2D_RECT_U {
+                left: x,
+                top: y,
+                right: x + 1,
+                bottom: y + 1,
+            };
+            cpu.CopyFromBitmap(None, &target, Some(&src)).unwrap();
+            let map = cpu.Map(D2D1_MAP_OPTIONS_READ).unwrap();
+            let px = *(map.bits as *const [u8; 4]);
+            cpu.Unmap().unwrap();
+            px
+        };
+        let translucent = crate::HAIRLINE_DARK;
+
+        let frame = surf.begin_frame_guard();
+        // SAFETY: Inside an open frame.
+        unsafe { surf.d2d_ctx.Clear(Some(&translucent)) };
+        let painted = read(10, 10);
+        assert_ne!(painted, [0; 4]);
+        let snapshot = surf.capture_frame(32).unwrap();
+        frame.finish_immediate(&surf).unwrap();
+
+        assert!(surf.snapshot_is_current(&snapshot));
+        for _ in 0..3 {
+            let frame = surf.begin_frame_guard();
+            surf.draw_snapshot(&snapshot);
+            assert_eq!(read(10, 10), painted);
+            assert_eq!(read(10, 50), [0; 4]);
+            frame.finish_immediate(&surf).unwrap();
+        }
+
+        drop(snapshot);
+        drop(surf);
+        shutdown_shared_gfx();
+        // SAFETY: Destroys the test window created above.
         unsafe {
             let _ = DestroyWindow(hwnd);
         }

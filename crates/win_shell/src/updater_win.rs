@@ -3,6 +3,7 @@
 use crate::net_guard::{is_blocked_hostname, parse_authority_host_port, validate_host_public_dns};
 use crate::system_ops::{pwsh_51_exe, sys32_exe};
 use glass_core::backup::create_auto_backup;
+use glass_core::logging::log_msg;
 use glass_core::meta::{
     user_agent, APP_EXE_NAME, APP_VERSION, PORTABLE_ARCH, RELEASE_SIGNING_PUBLIC_KEY_B64,
 };
@@ -14,7 +15,7 @@ use glass_core::updater::{
     ReleaseAsset, ReleaseInfo, UpdateCheckResult,
 };
 use glass_core::zip_store::{read_zip_archive, validate_zip_archive_for_extraction};
-use glass_core::{AppConfig, UpdateConfig};
+use glass_core::{AppConfig, LogLevel, UpdateConfig};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
@@ -359,6 +360,22 @@ fn winhttp_get_bytes(
     url: &str,
     cfg: &UpdateConfig,
     extra_headers: Option<&str>,
+    on_chunk: impl FnMut(&[u8], u64) -> Result<(), String>,
+) -> Result<(u32, String), String> {
+    winhttp_get_bytes_with_timeouts(
+        url,
+        cfg,
+        extra_headers,
+        (10_000, 10_000, 15_000, 20_000),
+        on_chunk,
+    )
+}
+
+fn winhttp_get_bytes_with_timeouts(
+    url: &str,
+    cfg: &UpdateConfig,
+    extra_headers: Option<&str>,
+    timeouts_ms: (i32, i32, i32, i32),
     mut on_chunk: impl FnMut(&[u8], u64) -> Result<(), String>,
 ) -> Result<(u32, String), String> {
     const MAX_REDIRECTS: usize = 5;
@@ -378,7 +395,13 @@ fn winhttp_get_bytes(
             return Err("WinHttpOpen failed".into());
         }
         let _sess_g = WinHttpHandle(session);
-        let _ = WinHttpSetTimeouts(session, 10_000, 10_000, 15_000, 20_000);
+        let _ = WinHttpSetTimeouts(
+            session,
+            timeouts_ms.0,
+            timeouts_ms.1,
+            timeouts_ms.2,
+            timeouts_ms.3,
+        );
 
         for hop in 0..=MAX_REDIRECTS {
             if !is_allowed_update_url(&current_url, cfg) {
@@ -523,15 +546,20 @@ fn winhttp_get_bytes(
     }
 }
 
-pub fn fetch_text_https(url: &str, cfg: &UpdateConfig) -> Result<String, String> {
+fn fetch_text_https_with_timeouts(
+    url: &str,
+    cfg: &UpdateConfig,
+    timeouts_ms: (i32, i32, i32, i32),
+) -> Result<String, String> {
     if !is_allowed_update_url(url, cfg) {
         return Err(format!("Blocked untrusted update URL: {url}"));
     }
     let mut body = Vec::new();
-    let (status, rate_rem) = winhttp_get_bytes(
+    let (status, rate_rem) = winhttp_get_bytes_with_timeouts(
         url,
         cfg,
         Some("Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n"),
+        timeouts_ms,
         |chunk, total| {
             if total > 4 * 1024 * 1024 {
                 return Err("API response exceeded 4 MiB safety limit".into());
@@ -552,12 +580,19 @@ pub fn fetch_text_https(url: &str, cfg: &UpdateConfig) -> Result<String, String>
     String::from_utf8(body).map_err(|_| "Response was not valid UTF-8".to_string())
 }
 
-pub fn check_for_updates_sync(cfg: &UpdateConfig) -> UpdateCheckResult {
+pub fn fetch_text_https(url: &str, cfg: &UpdateConfig) -> Result<String, String> {
+    fetch_text_https_with_timeouts(url, cfg, (10_000, 10_000, 15_000, 20_000))
+}
+
+fn check_for_updates_with_timeouts(
+    cfg: &UpdateConfig,
+    timeouts_ms: (i32, i32, i32, i32),
+) -> UpdateCheckResult {
     if !cfg.updates_enabled {
         return UpdateCheckResult::Disabled;
     }
     let url = releases_api_url(cfg);
-    match fetch_text_https(&url, cfg) {
+    match fetch_text_https_with_timeouts(&url, cfg, timeouts_ms) {
         Ok(json) => match parse_github_releases_json(&json) {
             Ok(releases) => {
                 select_best_release(&releases, APP_VERSION, cfg.channel, &cfg.skipped_version)
@@ -566,6 +601,15 @@ pub fn check_for_updates_sync(cfg: &UpdateConfig) -> UpdateCheckResult {
         },
         Err(e) => UpdateCheckResult::OfflineOrError(e),
     }
+}
+
+pub fn check_for_updates_sync(cfg: &UpdateConfig) -> UpdateCheckResult {
+    check_for_updates_with_timeouts(cfg, (10_000, 10_000, 15_000, 20_000))
+}
+
+/// Fast-timeout update check intended for silent background startup checks.
+pub fn check_for_updates_startup_sync(cfg: &UpdateConfig) -> UpdateCheckResult {
+    check_for_updates_with_timeouts(cfg, (5_000, 5_000, 8_000, 10_000))
 }
 
 pub fn download_file_https(
@@ -808,6 +852,14 @@ pub fn stage_portable_update(
         .ok_or_else(|| "Release contains no compatible Windows-x64 Portable ZIP".to_string())?;
     let safe_asset_name = validate_asset_filename(&asset.name)?;
 
+    let exe_dir = paths::current_paths().exe_dir;
+    if !paths::is_dir_writable(&exe_dir) {
+        return Err(format!(
+            "Cannot write to {}: the update cannot be installed there",
+            exe_dir.display()
+        ));
+    }
+
     let updates_root = paths::updates_dir();
     let staged_dir = updates_root.join("staging");
     let rollback_dir = updates_root.join("rollback");
@@ -839,7 +891,13 @@ pub fn stage_portable_update(
     };
 
     if cfg.backup.auto_backup_before_update || cfg.updates.auto_backup_before_update {
-        let _ = create_auto_backup(cfg, &format!("pre-update-v{}", release.version));
+        if let Err(e) = create_auto_backup(cfg, &format!("pre-update-v{}", release.version)) {
+            log_msg(
+                LogLevel::Warn,
+                "updater",
+                &format!("Settings backup before update failed: {e}"),
+            );
+        }
     }
 
     extract_zip_to_dir(&zip_path, &staged_dir)?;
@@ -872,8 +930,63 @@ fn locate_extracted_root(dir: &Path) -> Option<PathBuf> {
     None
 }
 
+/// How long the helper waits for the running shell before it gives up on the update.
+const PARENT_EXIT_TIMEOUT_MS: u32 = 12_000;
+/// How much longer it then waits, only to bring the shell back once the old one is gone.
+const PARENT_LATE_EXIT_TIMEOUT_MS: u32 = 120_000;
+
+/// Starts `exe` as a fresh shell. Used by restart and by every failed-update path.
+/// `storage_args` keep the data folder (`ResolvedPaths::storage_args`).
+pub fn spawn_relaunch(exe: &Path, args: &[&str], storage_args: &[String]) -> Result<(), String> {
+    Command::new(exe)
+        .args(args)
+        .args(storage_args)
+        .spawn()
+        .map(drop)
+        .map_err(|e| format!("Failed to relaunch {}: {e}", exe.display()))
+}
+
+/// `true` once process `pid` is gone (or there is nothing to wait for).
+fn wait_for_exit(pid: u32, timeout_ms: u32) -> bool {
+    if pid == 0 {
+        return true;
+    }
+    // SAFETY: Waits on a synchronize-only handle that is closed before returning.
+    unsafe {
+        let Ok(hproc) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else {
+            return true;
+        };
+        let wait = WaitForSingleObject(hproc, timeout_ms);
+        let _ = CloseHandle(hproc);
+        wait == WAIT_OBJECT_0
+    }
+}
+
+/// Runs `apply` once the old shell has exited and never leaves the user without one: any
+/// failure brings the current executable back (`recover`).
+fn apply_with_recovery(
+    mut parent_exited: impl FnMut(u32) -> bool,
+    apply: impl FnOnce() -> Result<(), String>,
+    recover: impl FnOnce(),
+    relaunch: bool,
+) -> Result<(), String> {
+    if !parent_exited(PARENT_EXIT_TIMEOUT_MS) {
+        // Starting a second shell now would just hit the single-instance mutex.
+        if relaunch && parent_exited(PARENT_LATE_EXIT_TIMEOUT_MS) {
+            recover();
+        }
+        return Err("Timed out waiting for running GlassShell process to exit".into());
+    }
+    let result = apply();
+    if result.is_err() && relaunch {
+        recover();
+    }
+    result
+}
+
 pub fn launch_staged_updater(staged: &StagedUpdate) -> Result<(), String> {
-    let target_dir = paths::current_paths().exe_dir;
+    let current = paths::current_paths();
+    let target_dir = &current.exe_dir;
     let helper_exe = staged.staged_dir.join(APP_EXE_NAME);
     let pid = std::process::id().to_string();
 
@@ -886,6 +999,7 @@ pub fn launch_staged_updater(staged: &StagedUpdate) -> Result<(), String> {
             &staged.rollback_dir.to_string_lossy(),
             &staged.version,
         ])
+        .args(current.storage_args())
         .creation_flags(CREATE_NO_WINDOW.0)
         .spawn()
         .map_err(|e| format!("Failed to spawn staged updater: {e}"))?;
@@ -899,7 +1013,12 @@ fn record_target_update_history(
     status: &str,
     notes: &str,
 ) {
-    if target_dir.join("Data").exists() || target_dir.join("portable.mode").exists() {
+    // The helper runs from the staging folder, so only an explicit data folder is known to it.
+    let custom = matches!(
+        paths::current_paths().mode,
+        paths::StorageMode::CustomDataDir { .. }
+    );
+    if !custom && (target_dir.join("Data").exists() || target_dir.join("portable.mode").exists()) {
         let hist_path = target_dir
             .join("Data")
             .join("Config")
@@ -910,25 +1029,9 @@ fn record_target_update_history(
     }
 }
 
-/// Executed inside the staged new binary (`--apply-update <pid> <target_dir> <staged_dir> <rollback_dir> <new_ver>`).
-/// Preserves `Data/` and `portable.mode`, keeps a rollback backup, verifies SHA-256, and rolls back on failure.
-pub fn apply_staged_update_cli(
-    parent_pid: u32,
-    target_dir: &Path,
-    staged_dir: &Path,
-    rollback_dir: &Path,
-    new_version: &str,
-) -> Result<(), String> {
-    apply_staged_update_cli_with_options(
-        parent_pid,
-        target_dir,
-        staged_dir,
-        rollback_dir,
-        new_version,
-        true,
-    )
-}
-
+/// Executed inside the staged new binary (`--apply-update <pid> <target_dir> <staged_dir> <rollback_dir> <new_ver> [storage flags]`).
+/// Preserves `Data/` and `portable.mode`, keeps a rollback copy, verifies SHA-256, and leaves the
+/// current executable in place on failure.
 pub fn apply_staged_update_cli_with_options(
     parent_pid: u32,
     target_dir: &Path,
@@ -936,26 +1039,94 @@ pub fn apply_staged_update_cli_with_options(
     rollback_dir: &Path,
     new_version: &str,
     relaunch: bool,
+    storage_args: &[String],
 ) -> Result<(), String> {
-    if parent_pid != 0 {
-        unsafe {
-            if let Ok(hproc) = OpenProcess(PROCESS_SYNCHRONIZE, false, parent_pid) {
-                let wait = WaitForSingleObject(hproc, 12_000);
-                let _ = CloseHandle(hproc);
-                if wait != WAIT_OBJECT_0 {
-                    return Err("Timed out waiting for running GlassShell process to exit".into());
-                }
+    apply_with_recovery(
+        |timeout_ms| wait_for_exit(parent_pid, timeout_ms),
+        || {
+            apply_staged_update_core(target_dir, staged_dir, rollback_dir, new_version, None)?;
+            if relaunch {
+                spawn_relaunch(
+                    &target_dir.join(APP_EXE_NAME),
+                    &["--post-update", new_version],
+                    storage_args,
+                )?;
+            }
+            Ok(())
+        },
+        || {
+            if let Err(e) = spawn_relaunch(&target_dir.join(APP_EXE_NAME), &[], storage_args) {
+                log_msg(LogLevel::Error, "updater", &e);
+            }
+        },
+        relaunch,
+    )
+}
+
+/// Puts `new_exe` in place of `current_exe` by a rename on the same volume, so a power loss leaves
+/// either the old or the new file, never a partial one. On error the old file is untouched.
+fn swap_executable(new_exe: &Path, current_exe: &Path, expected_hash: &str) -> Result<(), String> {
+    let incoming = current_exe.with_extension("exe.new");
+    let result = (|| {
+        fs::copy(new_exe, &incoming)
+            .map_err(|e| format!("Failed to copy new {APP_EXE_NAME}: {e}"))?;
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&incoming)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| format!("Failed to flush new {APP_EXE_NAME}: {e}"))?;
+        if !constant_time_hex_eq(&sha256_file(&incoming)?, expected_hash) {
+            return Err("New executable hash verification failed".to_string());
+        }
+        // Retry briefly in case antivirus holds the just-exited exe for a few milliseconds
+        let mut last_err = String::new();
+        for _ in 0..10 {
+            match fs::rename(&incoming, current_exe) {
+                Ok(()) => return Ok(()),
+                Err(e) => last_err = e.to_string(),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        Err(format!("Failed to replace {APP_EXE_NAME}: {last_err}"))
+    })();
+    if result.is_err() {
+        // Best effort: a leftover copy is overwritten by the next update.
+        let _ = fs::remove_file(&incoming);
+    }
+    result
+}
+
+/// Copies docs and resources, folders included, without touching user data. A file that cannot be
+/// copied does not undo the update: it is returned for the log and the update history.
+fn copy_companion_files(staged_dir: &Path, target_dir: &Path) -> Vec<String> {
+    fn copy_tree(src: &Path, dst: &Path, is_root: bool, failures: &mut Vec<String>) {
+        let entries = match fs::read_dir(src) {
+            Ok(rd) => rd,
+            Err(e) => return failures.push(format!("{}: {e}", src.display())),
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let keep = ["Data", "Updates", "portable.mode", APP_EXE_NAME];
+            if is_root && keep.iter().any(|k| name.eq_ignore_ascii_case(k)) {
+                continue;
+            }
+            let (from, to) = (entry.path(), dst.join(&name));
+            let copied = match entry.file_type() {
+                Ok(t) if t.is_dir() => fs::create_dir_all(&to).map(|()| {
+                    copy_tree(&from, &to, false, failures);
+                }),
+                Ok(t) if t.is_file() => fs::copy(&from, &to).map(drop),
+                Ok(_) => Ok(()),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = copied {
+                failures.push(format!("{}: {e}", to.display()));
             }
         }
     }
-    apply_staged_update_core(
-        target_dir,
-        staged_dir,
-        rollback_dir,
-        new_version,
-        relaunch,
-        None,
-    )
+    let mut failures = Vec::new();
+    copy_tree(staged_dir, target_dir, true, &mut failures);
+    failures
 }
 
 fn apply_staged_update_core(
@@ -963,7 +1134,6 @@ fn apply_staged_update_core(
     staged_dir: &Path,
     rollback_dir: &Path,
     new_version: &str,
-    relaunch: bool,
     expected_hash_override: Option<&str>,
 ) -> Result<(), String> {
     let current_exe = target_dir.join(APP_EXE_NAME);
@@ -984,79 +1154,27 @@ fn apply_staged_update_core(
             .map_err(|e| format!("Failed to create rollback backup: {e}"))?;
     }
 
-    // Copy updated binary & companion files (NEVER overwrite Data/, Updates/, or portable.mode)
-    let apply_res: Result<(), String> = (|| {
-        // Retry briefly in case antivirus holds the just-exited exe for a few milliseconds
-        let mut last_err = String::new();
-        let mut copied = false;
-        for _ in 0..10 {
-            match fs::copy(&new_exe, &current_exe) {
-                Ok(_) => {
-                    copied = true;
-                    break;
-                }
-                Err(e) => {
-                    last_err = e.to_string();
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                }
-            }
-        }
-        if !copied {
-            return Err(format!("Failed to replace {APP_EXE_NAME}: {last_err}"));
-        }
-
-        let actual_hash = sha256_file(&current_exe)?;
-        if !constant_time_hex_eq(&actual_hash, &expected_hash) {
-            return Err("Swapped executable hash verification failed".into());
-        }
-
-        // Copy updated docs/resources if present without touching Data/ or portable.mode
-        if let Ok(rd) = fs::read_dir(staged_dir) {
-            for entry in rd.flatten() {
-                let p = entry.path();
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name.eq_ignore_ascii_case("Data")
-                    || name.eq_ignore_ascii_case("Updates")
-                    || name.eq_ignore_ascii_case("portable.mode")
-                    || name.eq_ignore_ascii_case(APP_EXE_NAME)
-                {
-                    continue;
-                }
-                let dest = target_dir.join(&name);
-                if p.is_file() {
-                    let _ = fs::copy(&p, &dest);
-                }
-            }
-        }
-        Ok(())
-    })();
-
-    if let Err(err) = apply_res {
-        // Automatic rollback
-        let rb_exe = rollback_dir.join(APP_EXE_NAME);
-        if rb_exe.exists() {
-            let _ = fs::copy(&rb_exe, &current_exe);
-        }
+    if let Err(err) = swap_executable(&new_exe, &current_exe, &expected_hash) {
         record_target_update_history(target_dir, APP_VERSION, new_version, "RolledBack", &err);
-        if relaunch {
-            let _ = Command::new(&current_exe).spawn();
-        }
         return Err(err);
     }
 
-    record_target_update_history(
-        target_dir,
-        APP_VERSION,
-        new_version,
-        "Installed",
-        "Portable self-update applied and verified",
-    );
-
-    if relaunch {
-        let _ = Command::new(&current_exe)
-            .args(["--post-update", new_version])
-            .spawn();
-    }
+    let failures = copy_companion_files(staged_dir, target_dir);
+    let notes = if failures.is_empty() {
+        "Portable self-update applied and verified".to_string()
+    } else {
+        let list = failures.join("; ");
+        log_msg(
+            LogLevel::Warn,
+            "updater",
+            &format!("Some update files were not copied: {list}"),
+        );
+        format!(
+            "Update applied; {} additional file(s) were not copied",
+            failures.len()
+        )
+    };
+    record_target_update_history(target_dir, APP_VERSION, new_version, "Installed", &notes);
     Ok(())
 }
 
@@ -1228,10 +1346,19 @@ mod tests {
 
         fs::write(staged.join("glass_shell.exe"), b"BINARY_V101_NEW").unwrap();
         fs::write(staged.join("README.md"), b"New README 1.0.1").unwrap();
+        for (dir, name, body) in [
+            (&staged, "new.jpg", "new"),
+            (&staged, "both.jpg", "updated"),
+            (&target, "both.jpg", "old"),
+            (&target, "mine.jpg", "user"),
+        ] {
+            fs::create_dir_all(dir.join("Wallpapers")).unwrap();
+            fs::write(dir.join("Wallpapers").join(name), body).unwrap();
+        }
         // Even if staged has default Data/ or portable.mode, target's must NOT be overwritten
         fs::write(staged.join("portable.mode"), b"OVERWRITE_ATTEMPT").unwrap();
 
-        apply_staged_update_core(&target, &staged, &rollback, "1.0.1", false, None).unwrap();
+        apply_staged_update_core(&target, &staged, &rollback, "1.0.1", None).unwrap();
 
         assert_eq!(
             fs::read(target.join("glass_shell.exe")).unwrap(),
@@ -1249,6 +1376,15 @@ mod tests {
             fs::read_to_string(target.join("README.md")).unwrap(),
             "New README 1.0.1"
         );
+        for (name, body) in [
+            ("new.jpg", "new"),
+            ("both.jpg", "updated"),
+            ("mine.jpg", "user"),
+        ] {
+            let got = fs::read_to_string(target.join("Wallpapers").join(name)).unwrap();
+            assert_eq!(got, body);
+        }
+        assert!(!target.join("glass_shell.exe.new").exists());
         assert_eq!(
             fs::read(rollback.join("glass_shell.exe")).unwrap(),
             b"BINARY_V100"
@@ -1264,6 +1400,40 @@ mod tests {
         assert!(hist.contains("1.0.1"));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Runs the recovery wrapper with scripted parent waits; returns `(applied, recovered, ok)`.
+    fn recovery_run(waits: &[bool], apply_ok: bool, relaunch: bool) -> (bool, bool, bool) {
+        let mut waits = waits.iter().copied();
+        let (mut applied, mut recovered) = (false, false);
+        let result = apply_with_recovery(
+            |_| waits.next().expect("unexpected wait"),
+            || {
+                applied = true;
+                apply_ok.then_some(()).ok_or_else(|| "boom".to_string())
+            },
+            || recovered = true,
+            relaunch,
+        );
+        (applied, recovered, result.is_ok())
+    }
+
+    #[test]
+    fn failed_update_always_brings_the_shell_back() {
+        assert_eq!(recovery_run(&[true], true, true), (true, false, true));
+        assert_eq!(recovery_run(&[true], false, true), (true, true, false));
+        // Old shell exits late: no update, but the current executable is started again.
+        assert_eq!(
+            recovery_run(&[false, true], true, true),
+            (false, true, false)
+        );
+        // Old shell never exits: it is still there, so nothing is started.
+        assert_eq!(
+            recovery_run(&[false, false], true, true),
+            (false, false, false)
+        );
+        assert_eq!(recovery_run(&[true], false, false), (true, false, false));
+        assert_eq!(recovery_run(&[false], true, false), (false, false, false));
     }
 
     #[test]
@@ -1289,7 +1459,6 @@ mod tests {
             &staged,
             &rollback,
             "1.0.1",
-            false,
             Some("0000000000000000000000000000000000000000000000000000000000000000"),
         )
         .unwrap_err();

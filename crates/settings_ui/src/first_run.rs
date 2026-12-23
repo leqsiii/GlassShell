@@ -5,15 +5,15 @@
 //! automatically when absent on a desktop PC). Releases `GfxSurface` & trims GPU memory on exit.
 
 use glass_core::{
-    DevicePresetInput, FirstRunPresetSelection, PerformanceProfile, ThemeConfig, UiLang,
+    DevicePresetInput, FirstRunPresetSelection, PerformanceProfile, SemanticBadgeTone, SurfaceRole,
+    ThemeConfig, UiLang,
 };
 use glass_gfx::{
-    clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, draw_button, draw_focus_ring,
-    draw_glass_surface, draw_inset_group, draw_inset_row_divider, draw_mini_badge,
-    draw_segmented_control, draw_toggle, is_device_loss_hr, is_windows_11_or_newer,
-    monitor_from_cursor, ActiveModalGuard, ButtonVariant, ControlState, DesignTokens, FontWeight,
-    GfxSurface, GlassBackdropWindow, GlassSurfaceLevel, PopupAlignX, PopupAlignY,
-    RoundedBlurBackdrop, StatusTone, TextAlign,
+    clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, draw_button, draw_dialog_frame,
+    draw_focus_ring, draw_inset_row_divider, draw_segmented_control_animated, draw_semantic_badge,
+    draw_toggle, is_device_loss_hr, monitor_from_cursor, os_backdrop_tier, ActiveModalGuard,
+    ButtonVariant, ControlAnims, ControlState, DesignTokens, FontWeight, GfxSurface,
+    GlassBackdropWindow, OsBackdropTier, PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign,
 };
 use std::cell::RefCell;
 use windows::core::w;
@@ -30,18 +30,19 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, IsWindow,
-    LoadCursorW, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetWindowPos, ShowWindow,
-    TranslateMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG, SWP_NOACTIVATE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_SHOW, WM_CAPTURECHANGED, WM_CLOSE, WM_DPICHANGED, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, IsWindow, LoadCursorW, RegisterClassExW,
+    SetForegroundWindow, SetWindowPos, ShowWindow, HMENU, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOW, WM_CAPTURECHANGED, WM_CLOSE, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const MODAL_W_DIP: f32 = 548.0;
-const MODAL_H_DIP: f32 = 560.0;
+const MODAL_H_DIP: f32 = 552.0;
 const PAD_DIP: f32 = 24.0;
 const ROW_H_DIP: f32 = 38.0;
+/// Spring key of the profile selector, past every `HitId` discriminant.
+const PERF_ANIM: u32 = 100;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HitId {
@@ -52,6 +53,7 @@ enum HitId {
     ToggleBluetooth,
     ToggleKeyboard,
     ToggleGlassIsland,
+    ToggleAutostart,
     Perf(usize),
     Skip,
     Apply,
@@ -65,6 +67,7 @@ const FOCUS_ORDER: &[HitId] = &[
     HitId::ToggleBluetooth,
     HitId::ToggleKeyboard,
     HitId::ToggleGlassIsland,
+    HitId::ToggleAutostart,
     HitId::Perf(0),
     HitId::Perf(1),
     HitId::Perf(2),
@@ -100,6 +103,7 @@ struct FirstRunState {
     tracking_mouse: bool,
     closed: bool,
     outcome: Outcome,
+    anims: ControlAnims,
 }
 
 thread_local! {
@@ -120,6 +124,7 @@ fn apply_hit_action(st: &mut FirstRunState, hit: HitId) {
         HitId::ToggleBluetooth => st.sel.show_bluetooth = !st.sel.show_bluetooth,
         HitId::ToggleKeyboard => st.sel.show_keyboard_layout = !st.sel.show_keyboard_layout,
         HitId::ToggleGlassIsland => st.sel.glass_island_enabled = !st.sel.glass_island_enabled,
+        HitId::ToggleAutostart => st.sel.autostart = !st.sel.autostart,
         HitId::Perf(i) => {
             st.sel.perf_profile = match i {
                 0 => PerformanceProfile::LowResource,
@@ -138,16 +143,6 @@ fn apply_hit_action(st: &mut FirstRunState, hit: HitId) {
     }
 }
 
-fn format_first_run_specs(input: &DevicePresetInput, lang: UiLang) -> String {
-    format!(
-        "{} GB RAM  •  {}× {}  •  {}",
-        (input.total_ram_mb as f32 / 1024.0).round().max(1.0) as u32,
-        input.monitor_count,
-        lang.t("about.display"),
-        input.gpu_name
-    )
-}
-
 fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
     let Some(ref surface) = st.surface else {
         return Ok(());
@@ -164,89 +159,35 @@ fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
         let ctx = &surface.d2d_ctx;
         ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
-        let full = D2D_RECT_F {
-            left: 0.5,
-            top: 0.5,
-            right: w - 0.5,
-            bottom: h - 0.5,
-        };
-        draw_glass_surface(
-            surface,
-            full,
-            t.radii.window,
-            GlassSurfaceLevel::Floating,
-            t,
-            1.0,
-        );
-
-        // Measure device class badge first so Title never collides with it in any language.
-        let badge_lbl = st.lang.t(st.input.kind_i18n_key());
-        let badge_w = surface
-            .create_font_ex(
-                t.typography.badge.max(9.0),
-                FontWeight::SemiBold,
-                TextAlign::Center,
-                rtl,
-            )
-            .map(|bf| (surface.measure_text_width(badge_lbl, &bf) + 22.0).clamp(84.0, 196.0))
-            .unwrap_or(132.0);
-
-        let (title_r, badge_r) = if rtl {
-            (
-                D2D_RECT_F {
-                    left: PAD_DIP + badge_w + 12.0,
-                    top: 20.0,
-                    right: w - PAD_DIP,
-                    bottom: 50.0,
-                },
-                D2D_RECT_F {
-                    left: PAD_DIP,
-                    top: 24.0,
-                    right: PAD_DIP + badge_w,
-                    bottom: 46.0,
-                },
-            )
-        } else {
-            (
-                D2D_RECT_F {
-                    left: PAD_DIP,
-                    top: 20.0,
-                    right: w - PAD_DIP - badge_w - 12.0,
-                    bottom: 50.0,
-                },
-                D2D_RECT_F {
-                    left: w - PAD_DIP - badge_w,
-                    top: 24.0,
-                    right: w - PAD_DIP,
-                    bottom: 46.0,
-                },
-            )
-        };
-
+        draw_dialog_frame(surface, w, h, t, 1.0);
         if let (Ok(tf), Ok(tb)) = (
             surface.create_font_ex(
-                t.typography.page_title,
+                glass_core::T_DISPLAY,
                 FontWeight::Bold,
-                TextAlign::Leading,
+                TextAlign::Center,
                 rtl,
             ),
             surface.get_or_create_brush(t.text),
         ) {
-            surface.draw_text_wrapped_ellipsis(st.lang.t("setup.title"), &tf, title_r, &tb);
+            surface.draw_text_single_line_centered_ellipsis(
+                st.lang.t("setup.title"),
+                &tf,
+                D2D_RECT_F {
+                    left: PAD_DIP,
+                    top: 22.0,
+                    right: w - PAD_DIP,
+                    bottom: 52.0,
+                },
+                &tb,
+            );
         }
 
-        let tone = match st.input.kind() {
-            glass_core::DeviceKind::LowResource => StatusTone::Warning,
-            _ => StatusTone::Accent,
-        };
-        draw_mini_badge(surface, badge_r, badge_lbl, tone, t, 1.0, rtl);
-
-        // Wrapped subtitle (up to 2 lines) + dedicated single-line hardware specs summary
+        // Wrapped subtitle + live OS backend/specs caption
         if let (Ok(sf), Ok(sb)) = (
             surface.create_font_ex(
                 t.typography.caption,
                 FontWeight::Regular,
-                TextAlign::Leading,
+                TextAlign::Center,
                 rtl,
             ),
             surface.get_or_create_brush(t.text_secondary),
@@ -255,95 +196,90 @@ fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
                 left: PAD_DIP,
                 top: 52.0,
                 right: w - PAD_DIP,
-                bottom: 84.0,
+                bottom: 82.0,
             };
             surface.draw_text_wrapped_ellipsis(st.lang.t("setup.subtitle"), &sf, sub_r, &sb);
         }
 
-        let specs = format_first_run_specs(&st.input, st.lang);
-        if let (Ok(mf), Ok(mb)) = (
-            surface.create_font_ex(
-                t.typography.badge.max(10.0),
-                FontWeight::Medium,
-                TextAlign::Leading,
-                rtl,
-            ),
-            surface.get_or_create_brush(t.muted),
-        ) {
-            let specs_r = D2D_RECT_F {
-                left: PAD_DIP,
-                top: 86.0,
-                right: w - PAD_DIP,
-                bottom: 106.0,
-            };
-            surface.draw_text_wrapped_ellipsis(&specs, &mf, specs_r, &mb);
-        }
-
-        // Inset grouped module toggles
-        let rows: [(&str, bool, HitId); 7] = [
+        // Borderless hairline toggles (zero nested box!), hiding absent hardware rows
+        let mut rows: Vec<(&str, bool, HitId, bool)> = vec![
             (
                 st.lang.t("dock_cfg.enable"),
                 st.sel.dock_enabled,
                 HitId::ToggleDock,
+                false,
             ),
             (
                 st.lang.t("tb_cfg.enable"),
                 st.sel.topbar_enabled,
                 HitId::ToggleTopBar,
+                false,
             ),
-            (
+        ];
+        if st.input.has_battery {
+            rows.push((
                 st.lang.t("setup.mod_battery"),
                 st.sel.show_battery,
                 HitId::ToggleBattery,
-            ),
-            (
+                false,
+            ));
+        }
+        if st.input.has_wifi || st.input.has_ethernet {
+            rows.push((
                 st.lang.t("setup.mod_wifi"),
                 st.sel.show_wifi,
                 HitId::ToggleWifi,
-            ),
-            (
+                false,
+            ));
+        }
+        if st.input.has_bluetooth {
+            rows.push((
                 st.lang.t("setup.mod_bluetooth"),
                 st.sel.show_bluetooth,
                 HitId::ToggleBluetooth,
-            ),
-            (
-                st.lang.t("setup.mod_keyboard"),
-                st.sel.show_keyboard_layout,
-                HitId::ToggleKeyboard,
-            ),
-            (
-                st.lang.t("island.enable"),
-                st.sel.glass_island_enabled,
-                HitId::ToggleGlassIsland,
-            ),
-        ];
+                false,
+            ));
+        }
+        rows.push((
+            st.lang.t("setup.mod_keyboard"),
+            st.sel.show_keyboard_layout,
+            HitId::ToggleKeyboard,
+            false,
+        ));
+        rows.push((
+            st.lang.t("island.enable"),
+            st.sel.glass_island_enabled,
+            HitId::ToggleGlassIsland,
+            true,
+        ));
+        rows.push((
+            st.lang.t("common.autostart"),
+            st.sel.autostart,
+            HitId::ToggleAutostart,
+            false,
+        ));
 
-        let group_top = 116.0;
+        let group_top = 92.0;
+        // Short screens clamp the window: the rows give way, the footer stays clear.
+        let rows_room = h - PAD_DIP - 36.0 - 12.0 - 32.0 - 18.0 - group_top;
+        let row_h = (rows_room / rows.len() as f32).clamp(26.0, ROW_H_DIP);
         let group_r = D2D_RECT_F {
             left: PAD_DIP,
             top: group_top,
             right: w - PAD_DIP,
-            bottom: group_top + ROW_H_DIP * rows.len() as f32,
+            bottom: group_top + row_h * rows.len() as f32,
         };
-        draw_inset_group(surface, group_r, t, 1.0);
 
-        for (i, (label, on, hit)) in rows.iter().enumerate() {
-            let ry = group_top + i as f32 * ROW_H_DIP;
+        for (i, (label, on, hit, is_beta)) in rows.iter().enumerate() {
+            let ry = group_top + i as f32 * row_h;
             let row_rect = D2D_RECT_F {
                 left: group_r.left,
                 top: ry,
                 right: group_r.right,
-                bottom: ry + ROW_H_DIP,
+                bottom: ry + row_h,
             };
             if i > 0 {
-                draw_inset_row_divider(
-                    surface,
-                    group_r.left + 14.0,
-                    group_r.right - 14.0,
-                    ry,
-                    t,
-                    1.0,
-                );
+                draw_inset_row_divider(surface, group_r.left, group_r.right, ry, t, 1.0);
             }
             let is_hov = st.hovered == Some(*hit);
             let is_press = st.pressed == Some(*hit);
@@ -358,9 +294,9 @@ fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
                     ctx.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
                             rect: D2D_RECT_F {
-                                left: row_rect.left + 4.0,
+                                left: row_rect.left,
                                 top: row_rect.top + 2.0,
-                                right: row_rect.right - 4.0,
+                                right: row_rect.right,
                                 bottom: row_rect.bottom - 2.0,
                             },
                             radiusX: t.radii.sm,
@@ -370,19 +306,20 @@ fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
                     );
                 }
             }
+            let txt_pad_right = if *is_beta { 108.0 } else { 62.0 };
             let txt_r = if rtl {
                 D2D_RECT_F {
-                    left: group_r.left + 62.0,
+                    left: group_r.left + txt_pad_right,
                     top: ry,
-                    right: group_r.right - 14.0,
-                    bottom: ry + ROW_H_DIP,
+                    right: group_r.right - 4.0,
+                    bottom: ry + row_h,
                 }
             } else {
                 D2D_RECT_F {
-                    left: group_r.left + 14.0,
+                    left: group_r.left + 4.0,
                     top: ry,
-                    right: group_r.right - 62.0,
-                    bottom: ry + ROW_H_DIP,
+                    right: group_r.right - txt_pad_right,
+                    bottom: ry + row_h,
                 }
             };
             if let (Ok(rf), Ok(rb)) = (
@@ -404,25 +341,47 @@ fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
                     DWRITE_MEASURING_MODE_NATURAL,
                 );
             }
+            if *is_beta {
+                let beta_r = if rtl {
+                    D2D_RECT_F {
+                        left: group_r.left + 58.0,
+                        top: ry + (row_h - 16.0) * 0.5,
+                        right: group_r.left + 98.0,
+                        bottom: ry + (row_h + 16.0) * 0.5,
+                    }
+                } else {
+                    D2D_RECT_F {
+                        left: group_r.right - 98.0,
+                        top: ry + (row_h - 16.0) * 0.5,
+                        right: group_r.right - 58.0,
+                        bottom: ry + (row_h + 16.0) * 0.5,
+                    }
+                };
+                draw_semantic_badge(surface, beta_r, "BETA", SemanticBadgeTone::Amber, t);
+            }
             let tog_r = if rtl {
                 D2D_RECT_F {
-                    left: group_r.left + 14.0,
-                    top: ry + 9.0,
-                    right: group_r.left + 50.0,
-                    bottom: ry + ROW_H_DIP - 9.0,
+                    left: group_r.left + 4.0,
+                    top: ry + (row_h - 20.0) * 0.5,
+                    right: group_r.left + 40.0,
+                    bottom: ry + (row_h + 20.0) * 0.5,
                 }
             } else {
                 D2D_RECT_F {
-                    left: group_r.right - 50.0,
-                    top: ry + 9.0,
-                    right: group_r.right - 14.0,
-                    bottom: ry + ROW_H_DIP - 9.0,
+                    left: group_r.right - 40.0,
+                    top: ry + (row_h - 20.0) * 0.5,
+                    right: group_r.right - 4.0,
+                    bottom: ry + (row_h + 20.0) * 0.5,
                 }
             };
             draw_toggle(
                 surface,
                 tog_r,
-                if *on { 1.0 } else { 0.0 },
+                st.anims.value(
+                    FOCUS_ORDER.iter().position(|h| h == hit).unwrap_or(0) as u32,
+                    if *on { 1.0 } else { 0.0 },
+                    t.motion.toggle_spring,
+                ),
                 ControlState {
                     hovered: is_hov,
                     pressed: is_press,
@@ -436,9 +395,9 @@ fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
                 draw_focus_ring(
                     surface,
                     D2D_RECT_F {
-                        left: row_rect.left + 4.0,
+                        left: row_rect.left,
                         top: row_rect.top + 3.0,
-                        right: row_rect.right - 4.0,
+                        right: row_rect.right,
                         bottom: row_rect.bottom - 3.0,
                     },
                     t.radii.sm,
@@ -471,11 +430,15 @@ fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
             Some(HitId::Perf(i)) => Some(i),
             _ => None,
         };
-        let seg_rects = draw_segmented_control(
+        let perf_pos = st
+            .anims
+            .value(PERF_ANIM, sel_idx as f32, t.motion.snappy_spring);
+        let seg_rects = draw_segmented_control_animated(
             surface,
             seg_r,
             &perf_labels,
             sel_idx,
+            Some(perf_pos),
             hov_idx,
             false,
             t,
@@ -489,45 +452,24 @@ fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
             st.hits.push((r, HitId::Perf(i)));
         }
 
-        // Footer action buttons: Use Recommended & Get Started
-        let btn_y = h - PAD_DIP - 36.0;
-        let btn_w = (w - PAD_DIP * 2.0 - 12.0) * 0.5;
-        let (skip_r, apply_r) = if rtl {
-            (
-                D2D_RECT_F {
-                    left: PAD_DIP + btn_w + 12.0,
-                    top: btn_y,
-                    right: w - PAD_DIP,
-                    bottom: btn_y + 36.0,
-                },
-                D2D_RECT_F {
-                    left: PAD_DIP,
-                    top: btn_y,
-                    right: PAD_DIP + btn_w,
-                    bottom: btn_y + 36.0,
-                },
-            )
-        } else {
-            (
-                D2D_RECT_F {
-                    left: PAD_DIP,
-                    top: btn_y,
-                    right: PAD_DIP + btn_w,
-                    bottom: btn_y + 36.0,
-                },
-                D2D_RECT_F {
-                    left: PAD_DIP + btn_w + 12.0,
-                    top: btn_y,
-                    right: w - PAD_DIP,
-                    bottom: btn_y + 36.0,
-                },
-            )
+        // One primary action; the alternative is a quiet link under it.
+        let apply_r = D2D_RECT_F {
+            left: PAD_DIP,
+            top: h - 82.0,
+            right: w - PAD_DIP,
+            bottom: h - 46.0,
+        };
+        let skip_r = D2D_RECT_F {
+            left: w * 0.5 - 110.0,
+            top: h - 40.0,
+            right: w * 0.5 + 110.0,
+            bottom: h - 12.0,
         };
         draw_button(
             surface,
             skip_r,
             st.lang.t("setup.skip"),
-            ButtonVariant::Secondary,
+            ButtonVariant::Ghost,
             ControlState {
                 hovered: st.hovered == Some(HitId::Skip),
                 pressed: st.pressed == Some(HitId::Skip),
@@ -581,11 +523,28 @@ fn render_first_run(st: &mut FirstRunState) {
     }
 }
 
+fn focus_id_visible(id: HitId, input: &DevicePresetInput) -> bool {
+    match id {
+        HitId::ToggleBattery => input.has_battery,
+        HitId::ToggleWifi => input.has_wifi || input.has_ethernet,
+        HitId::ToggleBluetooth => input.has_bluetooth,
+        _ => true,
+    }
+}
+
 fn move_focus(st: &mut FirstRunState, delta: isize) {
-    let len = FOCUS_ORDER.len() as isize;
+    let visible: Vec<HitId> = FOCUS_ORDER
+        .iter()
+        .copied()
+        .filter(|&id| focus_id_visible(id, &st.input))
+        .collect();
+    if visible.is_empty() {
+        return;
+    }
+    let len = visible.len() as isize;
     let cur = st
         .focused
-        .and_then(|f| FOCUS_ORDER.iter().position(|&x| x == f))
+        .and_then(|f| visible.iter().position(|&x| x == f))
         .map(|i| i as isize);
     let next_idx = match cur {
         Some(i) => (i + delta).rem_euclid(len) as usize,
@@ -597,7 +556,39 @@ fn move_focus(st: &mut FirstRunState, delta: isize) {
             }
         }
     };
-    st.focused = Some(FOCUS_ORDER[next_idx]);
+    st.focused = Some(visible[next_idx]);
+}
+
+/// Brings the dialog in, or takes it away, blur and content together.
+fn fade(hwnd: HWND, opening: bool) {
+    glass_gfx::fade_dialog(hwnd, opening, |frame| {
+        FR_STATE.with(|c| {
+            // Let go before the next message is pumped.
+            if let Some(s) = c.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
+                frame(glass_gfx::DialogLayers {
+                    surface: s.surface.as_mut(),
+                    blur: s.win11_blur.as_mut(),
+                    win10: s.win10_backdrop.as_ref(),
+                    animate: s.tokens.motion.enabled,
+                });
+            }
+        });
+    });
+}
+
+/// Fits the dialog again for the monitor it is on now.
+///
+/// # Safety
+/// `hwnd` is this dialog's window and its state must not be borrowed.
+unsafe fn refit(hwnd: HWND) {
+    let size = FR_STATE.with(|c| {
+        c.try_borrow()
+            .ok()
+            .and_then(|g| g.as_ref().map(|s| (MODAL_W_DIP, MODAL_H_DIP, s.dpi)))
+    });
+    if let Some((w, h, dpi)) = size {
+        glass_gfx::refit_dialog(hwnd, w, h, dpi);
+    }
 }
 
 unsafe extern "system" fn fr_wnd_proc(
@@ -619,11 +610,17 @@ unsafe extern "system" fn fr_wnd_proc(
                 });
                 LRESULT(0)
             }
+            WM_DISPLAYCHANGE | WM_EXITSIZEMOVE => {
+                refit(hwnd);
+                LRESULT(0)
+            }
             WM_DPICHANGED => {
                 if let Some((new_dpi, r)) = dpi_from_wm_dpichanged(wparam, lparam) {
                     FR_STATE.with(|c| {
                         if let Ok(mut g) = c.try_borrow_mut() {
                             if let Some(st) = g.as_mut() {
+                                let (new_dpi, r) =
+                                    glass_gfx::fit_dpi_change(new_dpi, r, MODAL_W_DIP, MODAL_H_DIP);
                                 st.dpi = new_dpi;
                                 let scale = new_dpi / 96.0;
                                 let x = r.left;
@@ -632,7 +629,7 @@ unsafe extern "system" fn fr_wnd_proc(
                                 let h_px = (r.bottom - r.top).max(1);
                                 st.width_dip = (w_px as f32 / scale).max(320.0);
                                 st.height_dip = (h_px as f32 / scale).max(320.0);
-                                let rad_px = st.tokens.radii.window * scale;
+                                let rad_px = glass_gfx::dialog_radius(&st.tokens) * scale;
                                 if let Some(ref bd) = st.win10_backdrop {
                                     bd.sync_pair_rounded(
                                         hwnd,
@@ -660,6 +657,7 @@ unsafe extern "system" fn fr_wnd_proc(
                                     let _ = surf.resize(w_px as u32, h_px as u32, new_dpi);
                                 }
                                 if let Some(ref mut blur) = st.win11_blur {
+                                    blur.set_window_dark(st.tokens.dark);
                                     blur.update_pill(0.0, 0.0, w_px as f32, h_px as f32, rad_px);
                                 }
                                 render_first_run(st);
@@ -890,7 +888,7 @@ pub fn show_first_run_setup(
         });
 
         let mon = monitor_from_cursor();
-        let dpi = mon.dpi.max(96.0);
+        let dpi = glass_gfx::fit_dpi(mon.dpi.max(96.0), MODAL_W_DIP, MODAL_H_DIP, mon.work_rect);
         let scale = dpi / 96.0;
         let want_w = (MODAL_W_DIP * scale).round() as i32;
         let want_h = (MODAL_H_DIP * scale).round() as i32;
@@ -925,6 +923,7 @@ pub fn show_first_run_setup(
             return None;
         };
 
+        glass_gfx::cloak_dialog(hwnd, true);
         let Ok(surface) = GfxSurface::new(hwnd, w_px as u32, h_px as u32, dpi) else {
             let _ = DestroyWindow(hwnd);
             return None;
@@ -932,18 +931,25 @@ pub fn show_first_run_setup(
 
         let tokens = DesignTokens::from_theme(theme);
         let blur_on = tokens.effects.blur_enabled;
-        let rad_px = tokens.radii.window * scale;
+        let pop_r = glass_gfx::dialog_radius(&tokens);
+        let rad_px = pop_r * scale;
         let mut win11_blur = None;
         let mut win10_backdrop = None;
         if blur_on {
-            if is_windows_11_or_newer() {
-                if let Ok(mut b) = RoundedBlurBackdrop::new(hwnd, tokens.effects.blur_sigma) {
-                    b.update_pill(0.0, 0.0, w_px as f32, h_px as f32, rad_px);
-                    win11_blur = Some(b);
+            match os_backdrop_tier() {
+                OsBackdropTier::Win11RoundedBlur => {
+                    if let Ok(mut b) =
+                        RoundedBlurBackdrop::new(hwnd, SurfaceRole::ModalSheet.blur_dip())
+                    {
+                        b.set_window_dark(tokens.dark);
+                        b.update_pill(0.0, 0.0, w_px as f32, h_px as f32, rad_px);
+                        win11_blur = Some(b);
+                    }
                 }
-            }
-            if win11_blur.is_none() {
-                win10_backdrop = GlassBackdropWindow::new(theme.dark_mode);
+                OsBackdropTier::Win10ClippedGlass => {
+                    win10_backdrop = GlassBackdropWindow::new_with_blur(theme.dark_mode, true);
+                }
+                OsBackdropTier::BasicFallback => {}
             }
         }
 
@@ -967,6 +973,7 @@ pub fn show_first_run_setup(
             hits: Vec::new(),
             tracking_mouse: false,
             closed: false,
+            anims: ControlAnims::default(),
             outcome: Outcome::Cancelled,
         };
         render_first_run(&mut st);
@@ -1004,30 +1011,33 @@ pub fn show_first_run_setup(
             let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
         }
         let _ = ShowWindow(hwnd, SW_SHOW);
+        fade(hwnd, true);
         let _ = SetForegroundWindow(hwnd);
 
-        let mut msg = MSG::default();
-        loop {
-            let done = FR_STATE.with(|c| {
-                c.try_borrow()
-                    .ok()
-                    .and_then(|g| g.as_ref().map(|s| s.closed))
-                    .unwrap_or(true)
-            });
-            if done {
-                break;
-            }
-            let ret = GetMessageW(&mut msg, HWND::default(), 0, 0);
-            if ret.0 <= 0 {
-                if msg.message == WM_QUIT {
-                    PostQuitMessage(msg.wParam.0 as i32);
-                }
-                break;
-            }
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+        glass_gfx::run_modal_frame_loop(
+            || {
+                FR_STATE.with(|c| {
+                    c.try_borrow()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|s| (s.closed, s.anims.is_moving())))
+                        .unwrap_or((true, false))
+                })
+            },
+            || {
+                FR_STATE.with(|c| {
+                    if let Ok(mut g) = c.try_borrow_mut() {
+                        if let Some(st) = g.as_mut() {
+                            let moving = st.anims.step(&st.tokens.motion);
+                            render_first_run(st);
+                            return moving;
+                        }
+                    }
+                    false
+                })
+            },
+        );
 
+        fade(hwnd, false);
         let result = FR_STATE.with(|c| {
             c.try_borrow_mut()
                 .ok()
@@ -1092,6 +1102,7 @@ mod tests {
             hits: Vec::new(),
             tracking_mouse: false,
             closed: false,
+            anims: ControlAnims::default(),
             outcome: Outcome::Cancelled,
         };
 
@@ -1114,27 +1125,5 @@ mod tests {
         apply_hit_action(&mut st, HitId::Apply);
         assert!(st.closed);
         assert!(matches!(st.outcome, Outcome::ApplyCustom));
-    }
-
-    #[test]
-    fn first_run_specs_line_includes_ram_and_display_label() {
-        let input = DevicePresetInput {
-            has_battery: true,
-            has_wifi: true,
-            has_ethernet: false,
-            has_bluetooth: true,
-            keyboard_layout_count: 2,
-            monitor_count: 1,
-            logical_cores: 16,
-            total_ram_mb: 16384,
-            is_software_warp_only: false,
-            os_dark_theme: true,
-            os_reduced_motion: false,
-            gpu_name: "NVIDIA GeForce RTX 5070 Ti Laptop GPU".into(),
-        };
-        assert_eq!(
-            format_first_run_specs(&input, UiLang::En),
-            "16 GB RAM  •  1× Display  •  NVIDIA GeForce RTX 5070 Ti Laptop GPU"
-        );
     }
 }

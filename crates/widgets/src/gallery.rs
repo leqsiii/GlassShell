@@ -1,13 +1,14 @@
-use crate::settings_modal::clean_size_short_name;
+use crate::preview::draw_widget_preview;
 use glass_core::{
-    Spring, ThemeConfig, UiLang, WidgetCapacityStatus, WidgetKind, WidgetSize, WidgetsConfig,
+    Spring, ThemeConfig, UiLang, WidgetCapacityStatus, WidgetInstance, WidgetKind, WidgetSize,
+    WidgetsConfig,
 };
 use glass_gfx::{
     clamp_popup_rect_in_work_area, color_with_alpha, contrasting_text_on, dpi_from_wm_dpichanged,
-    draw_liquid_glass_card, draw_specular_rim, force_foreground_window, is_windows_11_or_newer,
-    monitor_from_cursor, monitor_from_point, show_macos_confirm_dialog, ActiveModalGuard,
-    ConfirmDialogIcon, ConfirmDialogOptions, DesignTokens, FontWeight, GfxSurface,
-    GlassBackdropWindow, PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign,
+    draw_liquid_glass_card, draw_traffic_lights, draw_vec_search, force_foreground_window,
+    is_windows_11_or_newer, monitor_from_cursor, monitor_from_point, ActiveModalGuard,
+    DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, PopupAlignX, PopupAlignY,
+    RoundedBlurBackdrop, TextAlign, TrafficLightKind,
 };
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,46 +16,45 @@ use std::time::Instant;
 use windows::core::w;
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ROUNDED_RECT};
 use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_RETURN,
+    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_ESCAPE,
+    VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetWindowRect,
-    LoadCursorW, PeekMessageW, PostQuitMessage, RegisterClassExW, SetCursor, SetWindowPos,
-    SetWindowTextW, ShowWindow, TranslateMessage, WaitMessage, HMENU, HTCLIENT, HWND_TOPMOST,
-    IDC_ARROW, IDC_SIZEALL, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_SHOW, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_SETCURSOR, WM_WINDOWPOSCHANGED,
-    WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowRect, LoadCursorW,
+    RegisterClassExW, SetCursor, SetWindowPos, SetWindowTextW, ShowWindow, HMENU, HTCLIENT,
+    HWND_TOPMOST, IDC_ARROW, IDC_SIZEALL, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SW_SHOW, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETCURSOR, WM_WINDOWPOSCHANGED, WNDCLASSEXW,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-const GAL_W: f32 = 668.0;
-const GAL_H: f32 = 556.0;
+const GAL_W: f32 = 640.0;
+const GAL_H: f32 = 500.0;
 const SIDEBAR_W: f32 = 186.0;
 
 #[derive(Debug, Clone, Default)]
 pub struct WidgetGalleryOutcome {
     pub added: Vec<(WidgetKind, WidgetSize)>,
     pub updated_config: Option<WidgetsConfig>,
+    pub enter_edit_mode: bool,
+    pub drop_pos_px: Option<(i32, i32)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GalHit {
     CloseBtn,
+    SearchBox,
+    EditDesktop,
     Kind(usize),
+    PreviewCard,
     Size(usize),
     AddBtn,
-    ToggleLock,
-    ToggleHideFullscreen,
-    ToggleSnapGrid,
-    ToggleGridGuides,
-    ClearAll,
-    DoneBtn,
 }
 
 enum GalBackdrop {
@@ -68,8 +68,6 @@ struct GalleryState {
     surface: GfxSurface,
     backdrop: GalBackdrop,
     tokens: DesignTokens,
-    theme: ThemeConfig,
-    confirm_destructive: bool,
     lang: UiLang,
     dpi: f32,
     x_px: i32,
@@ -78,10 +76,16 @@ struct GalleryState {
     h_px: i32,
     work_w_dip: f32,
     work_h_dip: f32,
+    monitor_index: usize,
     cfg: WidgetsConfig,
     initial_cfg: WidgetsConfig,
     selected_kind: WidgetKind,
     selected_size: WidgetSize,
+    search_query: String,
+    search_focused: bool,
+    enter_edit_mode: bool,
+    drop_pos_px: Option<(i32, i32)>,
+    dragging_preview: bool,
     added: Vec<(WidgetKind, WidgetSize)>,
     hovered: Option<GalHit>,
     pressed: Option<GalHit>,
@@ -147,128 +151,116 @@ fn kind_desc(kind: WidgetKind, lang: UiLang) -> &'static str {
     }
 }
 
-fn gallery_hit_rects() -> Vec<(GalHit, D2D_RECT_F)> {
+fn gallery_filtered_kinds(query: &str, lang: UiLang) -> Vec<usize> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return (0..WidgetKind::ALL.len()).collect();
+    }
+    WidgetKind::ALL
+        .iter()
+        .enumerate()
+        .filter(|(_, &k)| {
+            widget_kind_label(k, lang).to_lowercase().contains(&q) || k.id().contains(&q)
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+fn gallery_hit_rects_for(kind: WidgetKind, query: &str, lang: UiLang) -> Vec<(GalHit, D2D_RECT_F)> {
     let mut out = Vec::new();
-    // Circular close button in top-right header
+    // FixedUtility red macOS traffic-light dot top-left inside sidebar (Card 7A)
     out.push((
         GalHit::CloseBtn,
         D2D_RECT_F {
-            left: GAL_W - 42.0,
-            top: 16.0,
-            right: GAL_W - 16.0,
-            bottom: 42.0,
+            left: 14.0,
+            top: 12.0,
+            right: 36.0,
+            bottom: 34.0,
         },
     ));
-
-    // Left sidebar kind buttons (all 11 widget kinds)
-    let mut y = 58.0;
-    for (idx, _) in WidgetKind::ALL.iter().enumerate() {
+    // Sidebar search pill
+    out.push((
+        GalHit::SearchBox,
+        D2D_RECT_F {
+            left: 14.0,
+            top: 44.0,
+            right: SIDEBAR_W - 14.0,
+            bottom: 72.0,
+        },
+    ));
+    // Left sidebar category list (all 11 or filtered by search)
+    let mut y = 84.0;
+    for idx in gallery_filtered_kinds(query, lang) {
         out.push((
             GalHit::Kind(idx),
             D2D_RECT_F {
-                left: 16.0,
+                left: 14.0,
                 top: y,
-                right: SIDEBAR_W - 10.0,
-                bottom: y + 32.0,
+                right: SIDEBAR_W - 14.0,
+                bottom: y + 29.0,
             },
         ));
-        y += 36.0;
+        y += 32.0;
     }
 
-    // Right 3x2 grid of all 6 size/orientation cards
-    let gx = SIDEBAR_W + 16.0;
-    let gy = 108.0;
+    // Right pane top-right circular frosted `✎` button (Enter Desktop Edit Mode)
+    out.push((
+        GalHit::EditDesktop,
+        D2D_RECT_F {
+            left: GAL_W - 48.0,
+            top: 20.0,
+            right: GAL_W - 18.0,
+            bottom: 50.0,
+        },
+    ));
+
+    // Live mini-preview card stage (draggable onto desktop!)
+    let gx = SIDEBAR_W + 20.0;
     let gw = GAL_W - gx - 20.0;
-    let gap = 10.0;
-    let col_w = (gw - gap * 2.0) / 3.0;
-    let card_h = 106.0;
-    for (idx, _) in WidgetSize::ALL.iter().enumerate() {
-        let r = idx / 3;
-        let c = idx % 3;
-        let x0 = gx + c as f32 * (col_w + gap);
-        let y0 = gy + r as f32 * (card_h + gap);
+    out.push((
+        GalHit::PreviewCard,
+        D2D_RECT_F {
+            left: gx,
+            top: 72.0,
+            right: gx + gw,
+            bottom: 312.0,
+        },
+    ));
+
+    // Supported-sizes-only calm segmented pill (no useless 6×4 where unsupported!)
+    let supported = kind.supported_sizes();
+    let count = supported.len().max(1);
+    let seg_top = 336.0;
+    let seg_h = 34.0;
+    let slot_w = gw / count as f32;
+    for i in 0..count {
         out.push((
-            GalHit::Size(idx),
+            GalHit::Size(i),
             D2D_RECT_F {
-                left: x0,
-                top: y0,
-                right: x0 + col_w,
-                bottom: y0 + card_h,
+                left: gx + i as f32 * slot_w,
+                top: seg_top,
+                right: gx + (i + 1) as f32 * slot_w,
+                bottom: seg_top + seg_h,
             },
         ));
     }
 
-    // Primary "+ Add Widget" button
+    // ONE solid Primary CTA button (`+ Add to Desktop`)
     out.push((
         GalHit::AddBtn,
         D2D_RECT_F {
             left: gx,
-            top: gy + card_h * 2.0 + gap + 18.0,
-            right: GAL_W - 20.0,
-            bottom: gy + card_h * 2.0 + gap + 56.0,
-        },
-    ));
-
-    // Grid snapping & alignment guide management pills above footer
-    let gy_mgmt = GAL_H - 86.0;
-    out.push((
-        GalHit::ToggleSnapGrid,
-        D2D_RECT_F {
-            left: gx,
-            top: gy_mgmt,
-            right: gx + 172.0,
-            bottom: gy_mgmt + 28.0,
-        },
-    ));
-    out.push((
-        GalHit::ToggleGridGuides,
-        D2D_RECT_F {
-            left: gx + 182.0,
-            top: gy_mgmt,
-            right: gx + 362.0,
-            bottom: gy_mgmt + 28.0,
-        },
-    ));
-
-    // Bottom footer controls
-    let fy = GAL_H - 48.0;
-    out.push((
-        GalHit::ToggleLock,
-        D2D_RECT_F {
-            left: 16.0,
-            top: fy,
-            right: 176.0,
-            bottom: fy + 30.0,
-        },
-    ));
-    out.push((
-        GalHit::ToggleHideFullscreen,
-        D2D_RECT_F {
-            left: 186.0,
-            top: fy,
-            right: 354.0,
-            bottom: fy + 30.0,
-        },
-    ));
-    out.push((
-        GalHit::ClearAll,
-        D2D_RECT_F {
-            left: 366.0,
-            top: fy,
-            right: 492.0,
-            bottom: fy + 30.0,
-        },
-    ));
-    out.push((
-        GalHit::DoneBtn,
-        D2D_RECT_F {
-            left: GAL_W - 116.0,
-            top: fy,
-            right: GAL_W - 20.0,
-            bottom: fy + 30.0,
+            top: 398.0,
+            right: gx + gw,
+            bottom: 438.0,
         },
     ));
     out
+}
+
+#[cfg(test)]
+fn gallery_hit_rects() -> Vec<(GalHit, D2D_RECT_F)> {
+    gallery_hit_rects_for(WidgetKind::Weather, "", UiLang::En)
 }
 
 fn contains(r: D2D_RECT_F, x: f32, y: f32) -> bool {
@@ -290,7 +282,7 @@ fn scale_rect(r: D2D_RECT_F, factor: f32) -> D2D_RECT_F {
 
 impl GalleryState {
     fn hit_test(&self, x: f32, y: f32) -> Option<GalHit> {
-        for (h, r) in gallery_hit_rects() {
+        for (h, r) in gallery_hit_rects_for(self.selected_kind, &self.search_query, self.lang) {
             if contains(r, x, y) {
                 return Some(h);
             }
@@ -315,7 +307,7 @@ impl GalleryState {
             self.animating = false;
             return;
         }
-        self.open_spring.config = self.tokens.motion.close_spring;
+        self.open_spring.config = self.tokens.motion.space_preset(false);
         self.open_spring.set_target(0.0);
         self.kick_anim();
     }
@@ -325,6 +317,7 @@ impl GalleryState {
         match &mut self.backdrop {
             GalBackdrop::Win11(bd) => {
                 if show && self.tokens.effects.blur_enabled {
+                    bd.set_dark(self.tokens.dark);
                     bd.update_pill(0.0, 0.0, self.w_px as f32, self.h_px as f32, rad_px);
                 } else {
                     bd.set_visible(false);
@@ -353,10 +346,10 @@ impl GalleryState {
 
     fn step_frame(&mut self) {
         let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0002, 0.05);
+        let dt = glass_gfx::FrameClock::clamp_dt((now - self.last_frame).as_secs_f32());
         self.last_frame = now;
         let m = self.tokens.motion;
-        let a1 = m.step_spring(&mut self.open_spring, dt);
+        let a1 = m.step_presence(&mut self.open_spring, dt);
         let a2 = m.step_spring(&mut self.press_spring, dt);
         if self.closing && self.open_spring.value <= 0.04 {
             self.closed = true;
@@ -378,8 +371,11 @@ impl GalleryState {
         let draw_res = (|| -> Option<()> {
             unsafe {
                 let ctx = &self.surface.d2d_ctx;
-                let scale = 0.95 + 0.05 * open_t;
-                let lift_y = (1.0 - open_t) * 10.0;
+                let scale = self
+                    .tokens
+                    .motion
+                    .enter_scale(glass_gfx::WINDOW_ENTER_SCALE, open_t);
+                let lift_y = (1.0 - self.tokens.motion.travel(open_t)) * 10.0;
                 let cx = GAL_W * 0.5;
                 let cy = GAL_H * 0.5;
                 let root_mat = Matrix3x2 {
@@ -408,7 +404,7 @@ impl GalleryState {
                     open_t,
                 );
 
-                // Adaptive frost scrim for crisp readability over vivid wallpapers
+                // Adaptive frost scrim inset 1 DIP so single-pass specular rim stays razor-sharp (zero double-draw!)
                 let scrim_col = if t.dark {
                     D2D1_COLOR_F {
                         r: 0.07,
@@ -427,14 +423,18 @@ impl GalleryState {
                 if let Ok(scrim_b) = self.surface.get_or_create_brush(scrim_col) {
                     ctx.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
-                            rect: full,
-                            radiusX: t.radius_window,
-                            radiusY: t.radius_window,
+                            rect: D2D_RECT_F {
+                                left: full.left + 1.0,
+                                top: full.top + 1.0,
+                                right: full.right - 1.0,
+                                bottom: full.bottom - 1.0,
+                            },
+                            radiusX: (t.radius_window - 1.0).max(4.0),
+                            radiusY: (t.radius_window - 1.0).max(4.0),
                         },
                         &scrim_b,
                     );
                 }
-                draw_specular_rim(&self.surface, full, t.radius_window, t, 0.85 * open_t);
 
                 // Top-center macOS drag grabber pill
                 let pill_r = D2D_RECT_F {
@@ -459,23 +459,39 @@ impl GalleryState {
 
                 let f_h1 = self
                     .surface
-                    .create_font_ex(17.5, FontWeight::Bold, TextAlign::Leading, rtl)
-                    .ok()?;
-                let f_title = self
-                    .surface
-                    .create_font_ex(13.5, FontWeight::SemiBold, TextAlign::Leading, rtl)
+                    .create_font_ex(
+                        glass_core::T_PAGE,
+                        FontWeight::Bold,
+                        TextAlign::Leading,
+                        rtl,
+                    )
                     .ok()?;
                 let f_body = self
                     .surface
-                    .create_font_ex(11.8, FontWeight::Regular, TextAlign::Leading, rtl)
+                    .create_font_ex(
+                        glass_core::T_SECONDARY,
+                        FontWeight::Regular,
+                        TextAlign::Leading,
+                        rtl,
+                    )
                     .ok()?;
                 let f_center = self
                     .surface
-                    .create_font_ex(12.2, FontWeight::SemiBold, TextAlign::Center, rtl)
+                    .create_font_ex(
+                        glass_core::T_SECONDARY,
+                        FontWeight::SemiBold,
+                        TextAlign::Center,
+                        rtl,
+                    )
                     .ok()?;
                 let f_micro = self
                     .surface
-                    .create_font_ex(10.5, FontWeight::Medium, TextAlign::Center, rtl)
+                    .create_font_ex(
+                        glass_core::T_CAPTION,
+                        FontWeight::Medium,
+                        TextAlign::Center,
+                        rtl,
+                    )
                     .ok()?;
 
                 let tb = self
@@ -486,7 +502,7 @@ impl GalleryState {
                     .surface
                     .get_or_create_brush(color_with_alpha(t.text_secondary, open_t))
                     .ok()?;
-                let ab = self
+                let _ab = self
                     .surface
                     .get_or_create_brush(color_with_alpha(t.accent, open_t))
                     .ok()?;
@@ -495,85 +511,127 @@ impl GalleryState {
                     .get_or_create_brush(color_with_alpha(contrasting_text_on(t.accent), open_t))
                     .ok()?;
 
-                // Header
-                let hdr_w: Vec<u16> = self
-                    .lang
-                    .t("widgets.gallery_title")
-                    .encode_utf16()
-                    .collect();
-                ctx.DrawText(
-                    &hdr_w,
-                    &f_h1,
-                    &D2D_RECT_F {
-                        left: 20.0,
-                        top: 18.0,
-                        right: GAL_W - 220.0,
-                        bottom: 46.0,
+                // Sidebar divider hairline (single-layer Card 7A)
+                if let Ok(div_b) = self.surface.get_or_create_brush(color_with_alpha(
+                    if t.dark {
+                        D2D1_COLOR_F {
+                            r: 1.0,
+                            g: 1.0,
+                            b: 1.0,
+                            a: 0.07,
+                        }
+                    } else {
+                        D2D1_COLOR_F {
+                            r: 12.0 / 255.0,
+                            g: 14.0 / 255.0,
+                            b: 18.0 / 255.0,
+                            a: 0.08,
+                        }
                     },
-                    &tb,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-                let active_count = self.cfg.items.len() + self.added.len();
-                let used_pct = self
-                    .cfg
-                    .desktop_usage_percent(self.work_w_dip, self.work_h_dip);
-                let count_txt = format!(
-                    "{} {active_count} · {used_pct}%/{}%",
-                    self.lang.t("widgets.active_count"),
-                    WidgetsConfig::MAX_DESKTOP_COVERAGE_PCT
-                );
-                let cw: Vec<u16> = count_txt.encode_utf16().collect();
-                ctx.DrawText(
-                    &cw,
-                    &f_micro,
-                    &D2D_RECT_F {
-                        left: GAL_W - 224.0,
-                        top: 20.0,
-                        right: GAL_W - 50.0,
-                        bottom: 40.0,
-                    },
-                    &sb,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
+                    open_t,
+                )) {
+                    ctx.DrawLine(
+                        D2D_POINT_2F {
+                            x: SIDEBAR_W,
+                            y: 1.0,
+                        },
+                        D2D_POINT_2F {
+                            x: SIDEBAR_W,
+                            y: GAL_H - 1.0,
+                        },
+                        &div_b,
+                        1.0,
+                        None,
+                    );
+                }
+
+                // FixedUtility macOS Traffic Lights top-left (1 active red + 2 dimmed glass)
+                draw_traffic_lights(
+                    &self.surface,
+                    D2D_POINT_2F { x: 18.0, y: 18.0 },
+                    TrafficLightKind::FixedUtility,
+                    true,
+                    self.hovered == Some(GalHit::CloseBtn),
+                    self.tokens.dark,
                 );
 
-                // Right stage title + description
-                let stage_l = SIDEBAR_W + 16.0;
+                // Right stage title
+                let stage_l = SIDEBAR_W + 20.0;
                 let k_lbl = widget_kind_label(self.selected_kind, self.lang);
                 let kw: Vec<u16> = k_lbl.encode_utf16().collect();
                 ctx.DrawText(
                     &kw,
-                    &f_title,
+                    &f_h1,
                     &D2D_RECT_F {
                         left: stage_l,
-                        top: 60.0,
-                        right: GAL_W - 20.0,
-                        bottom: 80.0,
+                        top: 20.0,
+                        right: GAL_W - 60.0,
+                        bottom: 50.0,
                     },
                     &tb,
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
                     DWRITE_MEASURING_MODE_NATURAL,
                 );
-                let desc_w: Vec<u16> = kind_desc(self.selected_kind, self.lang)
+
+                // Segmented pill track behind supported sizes
+                let seg_track = D2D_RECT_F {
+                    left: stage_l,
+                    top: 336.0,
+                    right: GAL_W - 20.0,
+                    bottom: 370.0,
+                };
+                if let Ok(tr_b) = self.surface.get_or_create_brush(color_with_alpha(
+                    if t.dark {
+                        D2D1_COLOR_F {
+                            r: 1.0,
+                            g: 1.0,
+                            b: 1.0,
+                            a: 0.06,
+                        }
+                    } else {
+                        D2D1_COLOR_F {
+                            r: 12.0 / 255.0,
+                            g: 14.0 / 255.0,
+                            b: 18.0 / 255.0,
+                            a: 0.06,
+                        }
+                    },
+                    open_t,
+                )) {
+                    ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: seg_track,
+                            radiusX: 17.0,
+                            radiusY: 17.0,
+                        },
+                        &tr_b,
+                    );
+                }
+
+                // Helper caption below primary CTA: "or drag preview to desktop"
+                let hint_w: Vec<u16> = self
+                    .lang
+                    .t("widgets.or_drag_preview")
                     .encode_utf16()
                     .collect();
                 ctx.DrawText(
-                    &desc_w,
-                    &f_body,
+                    &hint_w,
+                    &f_micro,
                     &D2D_RECT_F {
                         left: stage_l,
-                        top: 80.0,
+                        top: 446.0,
                         right: GAL_W - 20.0,
-                        bottom: 102.0,
+                        bottom: 468.0,
                     },
                     &sb,
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
                     DWRITE_MEASURING_MODE_NATURAL,
                 );
 
-                // Render all controls
-                for (hit, raw_r) in gallery_hit_rects() {
+                let supported = self.selected_kind.supported_sizes();
+                for (hit, raw_r) in
+                    gallery_hit_rects_for(self.selected_kind, &self.search_query, self.lang)
+                {
                     let hov = self.hovered == Some(hit);
                     let pr = self.pressed == Some(hit);
                     let r = if pr {
@@ -582,160 +640,353 @@ impl GalleryState {
                         raw_r
                     };
                     match hit {
-                        GalHit::CloseBtn => {
-                            let bg = if hov {
-                                color_with_alpha(t.surface_hover, 0.96 * open_t)
+                        GalHit::CloseBtn => {}
+                        GalHit::SearchBox => {
+                            let bg = if self.search_focused {
+                                color_with_alpha(t.surface_hover, 0.90 * open_t)
                             } else {
                                 color_with_alpha(t.pill_glass_bg, 0.72 * open_t)
                             };
-                            if let Ok(cb) = self.surface.get_or_create_brush(bg) {
+                            if let Ok(sb_b) = self.surface.get_or_create_brush(bg) {
                                 ctx.FillRoundedRectangle(
                                     &D2D1_ROUNDED_RECT {
                                         rect: r,
-                                        radiusX: 13.0,
-                                        radiusY: 13.0,
+                                        radiusX: 14.0,
+                                        radiusY: 14.0,
                                     },
-                                    &cb,
+                                    &sb_b,
                                 );
                             }
-                            let xw: Vec<u16> = "×".encode_utf16().collect();
+                            let _ = draw_vec_search(
+                                &self.surface,
+                                r.left + 13.0,
+                                (r.top + r.bottom) * 0.5,
+                                11.0,
+                                color_with_alpha(t.text_secondary, 0.78 * open_t),
+                            );
+                            let txt = if self.search_query.is_empty() {
+                                self.lang.t("widgets.search_placeholder")
+                            } else {
+                                self.search_query.as_str()
+                            };
+                            let sw: Vec<u16> = txt.encode_utf16().collect();
                             ctx.DrawText(
-                                &xw,
-                                &f_center,
-                                &r,
-                                if hov { &tb } else { &sb },
+                                &sw,
+                                &f_body,
+                                &D2D_RECT_F {
+                                    left: r.left + 26.0,
+                                    top: r.top + 5.0,
+                                    right: r.right - 8.0,
+                                    bottom: r.bottom - 4.0,
+                                },
+                                if self.search_query.is_empty() {
+                                    &sb
+                                } else {
+                                    &tb
+                                },
                                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
                                 DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                        }
+                        GalHit::EditDesktop => {
+                            let bg = if hov {
+                                color_with_alpha(t.surface_hover, 0.96 * open_t)
+                            } else {
+                                color_with_alpha(t.pill_glass_bg, 0.80 * open_t)
+                            };
+                            if let Ok(eb) = self.surface.get_or_create_brush(bg) {
+                                ctx.FillRoundedRectangle(
+                                    &D2D1_ROUNDED_RECT {
+                                        rect: r,
+                                        radiusX: 15.0,
+                                        radiusY: 15.0,
+                                    },
+                                    &eb,
+                                );
+                            }
+                            let _ = glass_gfx::draw_vec_pencil(
+                                &self.surface,
+                                (r.left + r.right) * 0.5,
+                                (r.top + r.bottom) * 0.5,
+                                14.0,
+                                glass_gfx::brush_ink(if hov { &tb } else { &sb }),
                             );
                         }
                         GalHit::Kind(idx) => {
                             let kind = WidgetKind::ALL[idx];
                             let sel = kind == self.selected_kind;
                             let bg = if sel {
-                                color_with_alpha(t.accent, 0.92 * open_t)
+                                color_with_alpha(t.accent, 0.22 * open_t)
                             } else if hov {
-                                color_with_alpha(t.surface_hover, open_t)
+                                color_with_alpha(t.surface_hover, 0.72 * open_t)
                             } else {
-                                color_with_alpha(t.pill_glass_bg, open_t)
+                                D2D1_COLOR_F {
+                                    r: 0.0,
+                                    g: 0.0,
+                                    b: 0.0,
+                                    a: 0.0,
+                                }
                             };
-                            if let Ok(bb) = self.surface.get_or_create_brush(bg) {
-                                ctx.FillRoundedRectangle(
-                                    &D2D1_ROUNDED_RECT {
-                                        rect: r,
-                                        radiusX: t.radii.control,
-                                        radiusY: t.radii.control,
-                                    },
-                                    &bb,
-                                );
+                            if bg.a > 0.01 {
+                                if let Ok(bb) = self.surface.get_or_create_brush(bg) {
+                                    ctx.FillRoundedRectangle(
+                                        &D2D1_ROUNDED_RECT {
+                                            rect: r,
+                                            radiusX: t.radii.control,
+                                            radiusY: t.radii.control,
+                                        },
+                                        &bb,
+                                    );
+                                }
                             }
-                            if sel || hov {
-                                draw_specular_rim(
-                                    &self.surface,
-                                    r,
-                                    t.radii.control,
-                                    t,
-                                    0.75 * open_t,
-                                );
+                            if sel {
+                                if let Ok(rb) = self
+                                    .surface
+                                    .get_or_create_brush(color_with_alpha(t.accent, 0.34 * open_t))
+                                {
+                                    ctx.DrawRoundedRectangle(
+                                        &D2D1_ROUNDED_RECT {
+                                            rect: r,
+                                            radiusX: t.radii.control,
+                                            radiusY: t.radii.control,
+                                        },
+                                        &rb,
+                                        1.0,
+                                        None,
+                                    );
+                                }
                             }
                             let lw: Vec<u16> =
                                 widget_kind_label(kind, self.lang).encode_utf16().collect();
                             ctx.DrawText(
                                 &lw,
-                                &f_title,
+                                &f_body,
                                 &D2D_RECT_F {
                                     left: r.left + 12.0,
-                                    top: r.top + 8.0,
+                                    top: r.top + 6.0,
                                     right: r.right - 8.0,
-                                    bottom: r.bottom - 6.0,
+                                    bottom: r.bottom - 4.0,
                                 },
-                                if sel { &on_acc } else { &tb },
+                                if sel || hov { &tb } else { &sb },
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                DWRITE_MEASURING_MODE_NATURAL,
+                            );
+                        }
+                        GalHit::PreviewCard => {
+                            let bg_rr = D2D1_ROUNDED_RECT {
+                                rect: r,
+                                radiusX: 18.0,
+                                radiusY: 18.0,
+                            };
+                            if let Ok(bg_grad) = self.surface.get_or_create_horizontal_gradient(
+                                D2D1_COLOR_F {
+                                    r: 0.42,
+                                    g: 0.14,
+                                    b: 0.22,
+                                    a: 0.56 * open_t,
+                                },
+                                D2D1_COLOR_F {
+                                    r: 0.78,
+                                    g: 0.36,
+                                    b: 0.16,
+                                    a: 0.44 * open_t,
+                                },
+                                r.left,
+                                r.right,
+                            ) {
+                                ctx.FillRoundedRectangle(&bg_rr, &bg_grad);
+                            }
+                            // Soft warm bokeh blooms behind the live miniature widget card.
+                            let bokeh_layers = [
+                                (
+                                    0.24,
+                                    0.30,
+                                    74.0,
+                                    D2D1_COLOR_F {
+                                        r: 1.0,
+                                        g: 0.48,
+                                        b: 0.34,
+                                        a: 0.26 * open_t,
+                                    },
+                                ),
+                                (
+                                    0.76,
+                                    0.28,
+                                    66.0,
+                                    D2D1_COLOR_F {
+                                        r: 1.0,
+                                        g: 0.76,
+                                        b: 0.38,
+                                        a: 0.22 * open_t,
+                                    },
+                                ),
+                                (
+                                    0.62,
+                                    0.76,
+                                    82.0,
+                                    D2D1_COLOR_F {
+                                        r: 0.94,
+                                        g: 0.32,
+                                        b: 0.48,
+                                        a: 0.22 * open_t,
+                                    },
+                                ),
+                                (
+                                    0.28,
+                                    0.74,
+                                    56.0,
+                                    D2D1_COLOR_F {
+                                        r: 0.42,
+                                        g: 0.58,
+                                        b: 0.98,
+                                        a: 0.16 * open_t,
+                                    },
+                                ),
+                            ];
+                            ctx.PushAxisAlignedClip(&r, windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                            for (fx, fy, rad, col) in bokeh_layers {
+                                let bx = r.left + (r.right - r.left) * fx;
+                                let by = r.top + (r.bottom - r.top) * fy;
+                                if let Ok(bb) = self
+                                    .surface
+                                    .get_or_create_brush(color_with_alpha(col, col.a * 0.45))
+                                {
+                                    ctx.FillEllipse(
+                                        &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                                            point: D2D_POINT_2F { x: bx, y: by },
+                                            radiusX: rad,
+                                            radiusY: rad,
+                                        },
+                                        &bb,
+                                    );
+                                }
+                                if let Ok(bc) = self.surface.get_or_create_brush(col) {
+                                    ctx.FillEllipse(
+                                        &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                                            point: D2D_POINT_2F { x: bx, y: by },
+                                            radiusX: rad * 0.56,
+                                            radiusY: rad * 0.56,
+                                        },
+                                        &bc,
+                                    );
+                                }
+                            }
+                            ctx.PopAxisAlignedClip();
+
+                            let (dw, dh) = self.selected_size.dimensions_dip();
+                            let sc = ((r.right - r.left - 48.0) / dw)
+                                .min((r.bottom - r.top - 52.0) / dh)
+                                .clamp(0.32, 0.96);
+                            let pw = dw * sc;
+                            let ph = dh * sc;
+                            let pcx = (r.left + r.right) * 0.5;
+                            let pcy = (r.top + r.bottom - 18.0) * 0.5;
+                            let pr_left = pcx - pw * 0.5;
+                            let pr_top = pcy - ph * 0.5;
+
+                            let mut sample_inst = WidgetInstance::new(
+                                0,
+                                self.selected_kind,
+                                self.selected_size,
+                                0.0,
+                                0.0,
+                            );
+                            if self.selected_kind == WidgetKind::Notes {
+                                sample_inst.note_text =
+                                    "GlassShell v1.1\n• Fluid glass UI\n• Zero-idle CPU".into();
+                            }
+                            let area = D2D_RECT_F {
+                                left: pr_left,
+                                top: pr_top,
+                                right: pr_left + pw,
+                                bottom: pr_top + ph,
+                            };
+                            draw_widget_preview(
+                                &self.surface,
+                                &sample_inst,
+                                *t,
+                                self.lang,
+                                area,
+                                root_mat,
+                                open_t,
+                            );
+
+                            // One-line description below the live miniature widget.
+                            let cap = kind_desc(self.selected_kind, self.lang);
+                            let cap_w: Vec<u16> = cap.encode_utf16().collect();
+                            ctx.DrawText(
+                                &cap_w,
+                                &f_micro,
+                                &D2D_RECT_F {
+                                    left: r.left + 12.0,
+                                    top: (r.bottom - 24.0).max(r.top + 8.0),
+                                    right: r.right - 12.0,
+                                    bottom: r.bottom - 5.0,
+                                },
+                                &tb,
                                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
                                 DWRITE_MEASURING_MODE_NATURAL,
                             );
                         }
                         GalHit::Size(idx) => {
-                            let sz = WidgetSize::ALL[idx];
+                            let Some(&sz) = supported.get(idx) else {
+                                continue;
+                            };
                             let sel = sz == self.selected_size;
-                            draw_liquid_glass_card(
-                                &self.surface,
-                                r,
-                                t.radii.card,
-                                t,
-                                hov,
-                                false,
-                                open_t,
-                            );
-                            if sel {
-                                ctx.DrawRoundedRectangle(
-                                    &D2D1_ROUNDED_RECT {
-                                        rect: r,
-                                        radiusX: t.radii.card,
-                                        radiusY: t.radii.card,
-                                    },
-                                    &ab,
-                                    2.0,
-                                    None,
-                                );
+                            if sel || hov {
+                                let fill = if sel {
+                                    color_with_alpha(
+                                        if t.dark {
+                                            D2D1_COLOR_F {
+                                                r: 1.0,
+                                                g: 1.0,
+                                                b: 1.0,
+                                                a: 0.18,
+                                            }
+                                        } else {
+                                            D2D1_COLOR_F {
+                                                r: 1.0,
+                                                g: 1.0,
+                                                b: 1.0,
+                                                a: 0.88,
+                                            }
+                                        },
+                                        open_t,
+                                    )
+                                } else {
+                                    color_with_alpha(t.surface_hover, 0.55 * open_t)
+                                };
+                                if let Ok(pb) = self.surface.get_or_create_brush(fill) {
+                                    ctx.FillRoundedRectangle(
+                                        &D2D1_ROUNDED_RECT {
+                                            rect: D2D_RECT_F {
+                                                left: r.left + 2.0,
+                                                top: r.top + 2.0,
+                                                right: r.right - 2.0,
+                                                bottom: r.bottom - 2.0,
+                                            },
+                                            radiusX: 15.0,
+                                            radiusY: 15.0,
+                                        },
+                                        &pb,
+                                    );
+                                }
                             }
-                            // Proportional mini glass shape preview inside the card
-                            let (dw, dh) = sz.dimensions_dip();
-                            let sc = (74.0 / dw).min(48.0 / dh);
-                            let pw = dw * sc;
-                            let ph = dh * sc;
-                            let pcx = (r.left + r.right) * 0.5;
-                            let pcy = r.top + 38.0;
-                            let prev_r = D2D_RECT_F {
-                                left: pcx - pw * 0.5,
-                                top: pcy - ph * 0.5,
-                                right: pcx + pw * 0.5,
-                                bottom: pcy + ph * 0.5,
-                            };
-                            let preview_col = if sel {
-                                color_with_alpha(t.accent, 0.42 * open_t)
-                            } else {
-                                color_with_alpha(t.surface_hover, 0.92 * open_t)
-                            };
-                            if let Ok(pb) = self.surface.get_or_create_brush(preview_col) {
-                                ctx.FillRoundedRectangle(
-                                    &D2D1_ROUNDED_RECT {
-                                        rect: prev_r,
-                                        radiusX: 6.0,
-                                        radiusY: 6.0,
-                                    },
-                                    &pb,
-                                );
-                            }
-                            draw_specular_rim(&self.surface, prev_r, 6.0, t, 0.85 * open_t);
-                            let grid_w: Vec<u16> = sz.short_grid_label().encode_utf16().collect();
-                            ctx.DrawText(
-                                &grid_w,
-                                &f_micro,
-                                &prev_r,
-                                &tb,
-                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                                DWRITE_MEASURING_MODE_NATURAL,
-                            );
-
-                            let short_name = clean_size_short_name(sz, self.lang);
-                            let sl_w: Vec<u16> = short_name.encode_utf16().collect();
+                            let sl_w: Vec<u16> = sz.short_grid_label().encode_utf16().collect();
                             ctx.DrawText(
                                 &sl_w,
-                                &f_center,
-                                &D2D_RECT_F {
-                                    left: r.left + 6.0,
-                                    top: r.bottom - 28.0,
-                                    right: r.right - 6.0,
-                                    bottom: r.bottom - 6.0,
-                                },
+                                if sel { &f_center } else { &f_micro },
+                                &r,
                                 if sel { &tb } else { &sb },
                                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
                                 DWRITE_MEASURING_MODE_NATURAL,
                             );
                         }
                         GalHit::AddBtn => {
-                            let cap = self.cfg.check_can_add(
+                            let cap = self.cfg.check_can_add_on_monitor(
                                 self.selected_kind,
                                 self.selected_size,
+                                self.monitor_index,
                                 self.work_w_dip,
                                 self.work_h_dip,
                             );
@@ -743,27 +994,24 @@ impl GalleryState {
                             let bg = if !allowed {
                                 color_with_alpha(t.surface_idle, open_t)
                             } else if hov {
-                                color_with_alpha(t.accent, open_t)
+                                color_with_alpha(t.accent_hover, open_t)
                             } else {
-                                color_with_alpha(t.accent, 0.90 * open_t)
+                                color_with_alpha(t.accent, 0.94 * open_t)
                             };
                             if let Ok(bb) = self.surface.get_or_create_brush(bg) {
                                 ctx.FillRoundedRectangle(
                                     &D2D1_ROUNDED_RECT {
                                         rect: r,
-                                        radiusX: t.radii.card,
-                                        radiusY: t.radii.card,
+                                        radiusX: 20.0,
+                                        radiusY: 20.0,
                                     },
                                     &bb,
                                 );
                             }
                             let txt = match cap {
-                                WidgetCapacityStatus::Allowed => format!(
-                                    "+  {} ({} · {})",
-                                    self.lang.t("widgets.add_to_desktop"),
-                                    widget_kind_label(self.selected_kind, self.lang),
-                                    self.selected_size.short_grid_label()
-                                ),
+                                WidgetCapacityStatus::Allowed => {
+                                    format!("+ {}", self.lang.t("widgets.add_to_desktop"))
+                                }
                                 WidgetCapacityStatus::KindLimitReached { current, max } => format!(
                                     "{} ({current}/{max})",
                                     self.lang.t("widgets.limit_kind_reached")
@@ -776,100 +1024,18 @@ impl GalleryState {
                                     self.lang.t("widgets.limit_space_full")
                                 ),
                             };
-                            let tw: Vec<u16> = txt.encode_utf16().collect();
-                            ctx.DrawText(
-                                &tw,
+                            let ink = glass_gfx::brush_ink(if allowed { &on_acc } else { &sb });
+                            let rtl = self.lang.is_rtl();
+                            glass_gfx::draw_symbol_text(
+                                &self.surface,
+                                &txt,
                                 &f_center,
-                                &r,
-                                if allowed { &on_acc } else { &sb },
-                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                                DWRITE_MEASURING_MODE_NATURAL,
+                                r,
+                                14.0,
+                                ink,
+                                true,
+                                rtl,
                             );
-                        }
-                        GalHit::ToggleLock
-                        | GalHit::ToggleHideFullscreen
-                        | GalHit::ToggleSnapGrid
-                        | GalHit::ToggleGridGuides
-                        | GalHit::ClearAll
-                        | GalHit::DoneBtn => {
-                            let active = match hit {
-                                GalHit::ToggleLock => self.cfg.locked,
-                                GalHit::ToggleHideFullscreen => self.cfg.hide_in_fullscreen,
-                                GalHit::ToggleSnapGrid => self.cfg.snap_to_grid,
-                                GalHit::ToggleGridGuides => self.cfg.show_grid_overlay,
-                                _ => false,
-                            };
-                            let danger = hit == GalHit::ClearAll;
-                            let bg = if active {
-                                color_with_alpha(t.accent, 0.28 * open_t)
-                            } else if danger && hov {
-                                color_with_alpha(t.danger_glass_hover, open_t)
-                            } else if hov {
-                                color_with_alpha(t.surface_hover, open_t)
-                            } else {
-                                color_with_alpha(t.pill_glass_bg, open_t)
-                            };
-                            if let Ok(bb) = self.surface.get_or_create_brush(bg) {
-                                ctx.FillRoundedRectangle(
-                                    &D2D1_ROUNDED_RECT {
-                                        rect: r,
-                                        radiusX: t.radii.control,
-                                        radiusY: t.radii.control,
-                                    },
-                                    &bb,
-                                );
-                            }
-                            draw_specular_rim(&self.surface, r, t.radii.control, t, 0.75 * open_t);
-                            let lbl = match hit {
-                                GalHit::ToggleLock => {
-                                    if self.cfg.locked {
-                                        format!("✓ {}", self.lang.t("widgets.lock_positions"))
-                                    } else {
-                                        self.lang.t("widgets.lock_positions").to_string()
-                                    }
-                                }
-                                GalHit::ToggleHideFullscreen => {
-                                    if self.cfg.hide_in_fullscreen {
-                                        format!("✓ {}", self.lang.t("widgets.hide_fullscreen"))
-                                    } else {
-                                        self.lang.t("widgets.hide_fullscreen").to_string()
-                                    }
-                                }
-                                GalHit::ToggleSnapGrid => {
-                                    if self.cfg.snap_to_grid {
-                                        format!("✓ {}", self.lang.t("widgets.snap_grid"))
-                                    } else {
-                                        self.lang.t("widgets.snap_grid").to_string()
-                                    }
-                                }
-                                GalHit::ToggleGridGuides => {
-                                    if self.cfg.show_grid_overlay {
-                                        format!("✓ {}", self.lang.t("widgets.grid_guides"))
-                                    } else {
-                                        self.lang.t("widgets.grid_guides").to_string()
-                                    }
-                                }
-                                GalHit::ClearAll => self.lang.t("widgets.clear_all").to_string(),
-                                _ => self.lang.t("common.done").to_string(),
-                            };
-                            let lw: Vec<u16> = lbl.encode_utf16().collect();
-                            let col = if danger {
-                                color_with_alpha(t.danger_text, open_t)
-                            } else if active || hov || hit == GalHit::DoneBtn {
-                                color_with_alpha(t.text, open_t)
-                            } else {
-                                color_with_alpha(t.text_secondary, open_t)
-                            };
-                            if let Ok(cb) = self.surface.get_or_create_brush(col) {
-                                ctx.DrawText(
-                                    &lw,
-                                    &f_micro,
-                                    &r,
-                                    &cb,
-                                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                                    DWRITE_MEASURING_MODE_NATURAL,
-                                );
-                            }
                         }
                     }
                 }
@@ -898,6 +1064,14 @@ unsafe extern "system" fn gal_proc(
 }
 
 unsafe fn gal_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if glass_gfx::is_user_input(msg)
+        && GAL_STATE.with(|cell| {
+            cell.try_borrow()
+                .is_ok_and(|st| st.as_ref().is_some_and(|st| st.closing || st.closed))
+        })
+    {
+        return glass_gfx::ignore_input_while_closing(msg);
+    }
     match msg {
         WM_SETCURSOR => {
             if (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
@@ -1059,6 +1233,10 @@ unsafe fn gal_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
                         let x = x_px as f32 * 96.0 / st.dpi;
                         let y = y_px as f32 * 96.0 / st.dpi;
                         if let Some(hit) = st.hit_test(x, y) {
+                            st.search_focused = hit == GalHit::SearchBox;
+                            if hit == GalHit::PreviewCard {
+                                st.dragging_preview = true;
+                            }
                             st.pressed = Some(hit);
                             if st.tokens.motion.enabled {
                                 st.press_spring.set_target(0.96);
@@ -1066,6 +1244,7 @@ unsafe fn gal_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
                             }
                             st.render();
                         } else {
+                            st.search_focused = false;
                             let mut cur = POINT::default();
                             let _ = GetCursorPos(&mut cur);
                             st.dragging = true;
@@ -1089,7 +1268,6 @@ unsafe fn gal_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
             let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
             let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             let mut was_dragging = false;
-            let mut pending_confirm_clear: Option<(UiLang, ThemeConfig)> = None;
             GAL_STATE.with(|c| {
                 if let Ok(mut g) = c.try_borrow_mut() {
                     if let Some(st) = g.as_mut() {
@@ -1124,14 +1302,48 @@ unsafe fn gal_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
                             return;
                         }
                         let pressed = st.pressed.take();
+                        let was_preview_drag = st.dragging_preview;
+                        st.dragging_preview = false;
                         st.press_spring.set_target(1.0);
                         st.kick_anim();
                         let x = x_px as f32 * 96.0 / st.dpi;
                         let y = y_px as f32 * 96.0 / st.dpi;
+                        if was_preview_drag && (x < 0.0 || y < 0.0 || x > GAL_W || y > GAL_H) {
+                            if st
+                                .cfg
+                                .check_can_add_on_monitor(
+                                    st.selected_kind,
+                                    st.selected_size,
+                                    st.monitor_index,
+                                    st.work_w_dip,
+                                    st.work_h_dip,
+                                )
+                                .is_allowed()
+                            {
+                                let mut cur = POINT::default();
+                                let _ = GetCursorPos(&mut cur);
+                                st.cfg.enabled = true;
+                                st.added.push((st.selected_kind, st.selected_size));
+                                st.drop_pos_px = Some((cur.x, cur.y));
+                                st.request_close();
+                            }
+                            return;
+                        }
                         if let Some(hit) = st.hit_test(x, y).filter(|&h| pressed == Some(h)) {
                             match hit {
-                                GalHit::CloseBtn | GalHit::DoneBtn => {
+                                GalHit::CloseBtn => {
                                     st.request_close();
+                                }
+                                GalHit::SearchBox => {
+                                    st.search_focused = true;
+                                    st.render();
+                                }
+                                GalHit::EditDesktop => {
+                                    st.enter_edit_mode = true;
+                                    st.request_close();
+                                }
+                                GalHit::PreviewCard => {
+                                    st.render();
                                 }
                                 GalHit::Kind(idx) => {
                                     st.selected_kind = WidgetKind::ALL[idx];
@@ -1139,15 +1351,18 @@ unsafe fn gal_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
                                     st.render();
                                 }
                                 GalHit::Size(idx) => {
-                                    st.selected_size = WidgetSize::ALL[idx];
+                                    if let Some(&sz) = st.selected_kind.supported_sizes().get(idx) {
+                                        st.selected_size = sz;
+                                    }
                                     st.render();
                                 }
                                 GalHit::AddBtn => {
                                     if st
                                         .cfg
-                                        .check_can_add(
+                                        .check_can_add_on_monitor(
                                             st.selected_kind,
                                             st.selected_size,
+                                            st.monitor_index,
                                             st.work_w_dip,
                                             st.work_h_dip,
                                         )
@@ -1156,33 +1371,6 @@ unsafe fn gal_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
                                         st.cfg.enabled = true;
                                         st.added.push((st.selected_kind, st.selected_size));
                                         st.request_close();
-                                    }
-                                }
-                                GalHit::ToggleLock => {
-                                    st.cfg.locked = !st.cfg.locked;
-                                    st.render();
-                                }
-                                GalHit::ToggleHideFullscreen => {
-                                    st.cfg.hide_in_fullscreen = !st.cfg.hide_in_fullscreen;
-                                    st.render();
-                                }
-                                GalHit::ToggleSnapGrid => {
-                                    st.cfg.snap_to_grid = !st.cfg.snap_to_grid;
-                                    st.render();
-                                }
-                                GalHit::ToggleGridGuides => {
-                                    st.cfg.show_grid_overlay = !st.cfg.show_grid_overlay;
-                                    st.render();
-                                }
-                                GalHit::ClearAll => {
-                                    if st.cfg.items.is_empty() && st.added.is_empty() {
-                                        st.render();
-                                    } else if st.confirm_destructive {
-                                        pending_confirm_clear = Some((st.lang, st.theme.clone()));
-                                    } else {
-                                        st.cfg.items.clear();
-                                        st.added.clear();
-                                        st.render();
                                     }
                                 }
                             }
@@ -1195,28 +1383,23 @@ unsafe fn gal_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
             if was_dragging {
                 let _ = ReleaseCapture();
             }
-            if let Some((lang, theme)) = pending_confirm_clear {
-                let ok = show_macos_confirm_dialog(&ConfirmDialogOptions {
-                    title: lang.t("widgets.clear_all"),
-                    message: lang.t("widgets.clear_all_confirm"),
-                    confirm_label: lang.t("widgets.clear_all"),
-                    cancel_label: lang.t("common.cancel"),
-                    danger: true,
-                    icon: ConfirmDialogIcon::AppQuit,
-                    theme: &theme,
-                    rtl: lang.is_rtl(),
-                });
-                if ok {
-                    GAL_STATE.with(|c| {
-                        if let Ok(mut g) = c.try_borrow_mut() {
-                            if let Some(st) = g.as_mut() {
-                                st.cfg.items.clear();
-                                st.added.clear();
+            LRESULT(0)
+        }
+        WM_CHAR => {
+            if let Some(ch) = char::from_u32(wparam.0 as u32) {
+                GAL_STATE.with(|c| {
+                    if let Ok(mut g) = c.try_borrow_mut() {
+                        if let Some(st) = g.as_mut() {
+                            if st.search_focused
+                                && !ch.is_control()
+                                && st.search_query.chars().count() < 32
+                            {
+                                st.search_query.push(ch);
                                 st.render();
                             }
                         }
-                    });
-                }
+                    }
+                });
             }
             LRESULT(0)
         }
@@ -1225,14 +1408,18 @@ unsafe fn gal_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -
             GAL_STATE.with(|c| {
                 if let Ok(mut g) = c.try_borrow_mut() {
                     if let Some(st) = g.as_mut() {
-                        if vk == VK_ESCAPE.0 {
+                        if vk == VK_BACK.0 && st.search_focused {
+                            st.search_query.pop();
+                            st.render();
+                        } else if vk == VK_ESCAPE.0 {
                             st.request_close();
                         } else if vk == VK_RETURN.0
                             && st
                                 .cfg
-                                .check_can_add(
+                                .check_can_add_on_monitor(
                                     st.selected_kind,
                                     st.selected_size,
+                                    st.monitor_index,
                                     st.work_w_dip,
                                     st.work_h_dip,
                                 )
@@ -1278,7 +1465,7 @@ pub fn show_widget_gallery_ex(
     current: &WidgetsConfig,
     lang: UiLang,
     theme: &ThemeConfig,
-    confirm_destructive: bool,
+    _confirm_destructive: bool,
 ) -> WidgetGalleryOutcome {
     if GAL_OPEN.swap(true, Ordering::SeqCst) {
         return WidgetGalleryOutcome::default();
@@ -1306,21 +1493,28 @@ pub fn show_widget_gallery_ex(
             return WidgetGalleryOutcome::default();
         };
         GAL_REG.with(|reg| {
-            if !*reg.borrow() {
-                let wc = WNDCLASSEXW {
-                    cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                    lpfnWndProc: Some(gal_proc),
-                    hInstance: hinst.into(),
-                    hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-                    lpszClassName: w!("GlassShellWidgetGallery"),
-                    ..Default::default()
-                };
-                RegisterClassExW(&wc);
-                *reg.borrow_mut() = true;
+            if let Ok(mut r) = reg.try_borrow_mut() {
+                if !*r {
+                    let wc = WNDCLASSEXW {
+                        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                        lpfnWndProc: Some(gal_proc),
+                        hInstance: hinst.into(),
+                        hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                        lpszClassName: w!("GlassShellWidgetGallery"),
+                        ..Default::default()
+                    };
+                    if RegisterClassExW(&wc) != 0 {
+                        *r = true;
+                    }
+                }
             }
         });
 
         let mon = monitor_from_cursor();
+        let monitor_index = glass_win_shell::enumerate_monitors()
+            .iter()
+            .position(|m| m.hmonitor == mon.hmonitor)
+            .unwrap_or(0);
         let dpi = mon.dpi;
         let w_px = (GAL_W * dpi / 96.0).round() as i32;
         let h_px = (GAL_H * dpi / 96.0).round() as i32;
@@ -1377,13 +1571,8 @@ pub fn show_widget_gallery_ex(
             return WidgetGalleryOutcome::default();
         };
 
-        let motion_on = tokens.motion.enabled;
-        let mut open_spring = Spring::new(0.0, tokens.motion.open_spring);
-        if motion_on {
-            open_spring.set_target(1.0);
-        } else {
-            open_spring.snap(1.0);
-        }
+        let mut open_spring = Spring::new(0.0, tokens.motion.space_preset(true));
+        open_spring.set_target(1.0);
         let press_spring = Spring::new(1.0, tokens.motion.snappy_spring);
 
         let work_w_dip =
@@ -1395,8 +1584,6 @@ pub fn show_widget_gallery_ex(
             surface,
             backdrop,
             tokens,
-            theme: theme.clone(),
-            confirm_destructive,
             lang,
             dpi,
             x_px,
@@ -1405,10 +1592,16 @@ pub fn show_widget_gallery_ex(
             h_px,
             work_w_dip,
             work_h_dip,
+            monitor_index,
             cfg: current.clone(),
             initial_cfg: current.clone(),
-            selected_kind: WidgetKind::Clock,
-            selected_size: WidgetKind::Clock.default_size(),
+            selected_kind: WidgetKind::Weather,
+            selected_size: WidgetKind::Weather.default_size(),
+            search_query: String::new(),
+            search_focused: false,
+            enter_edit_mode: false,
+            drop_pos_px: None,
+            dragging_preview: false,
             added: Vec::new(),
             hovered: None,
             pressed: None,
@@ -1419,46 +1612,35 @@ pub fn show_widget_gallery_ex(
             open_spring,
             press_spring,
             closing: false,
-            animating: motion_on,
+            animating: true,
             last_frame: Instant::now(),
             closed: false,
             destroyed: false,
         };
         st.sync_backdrop(true);
         st.render();
-        GAL_STATE.with(|c| *c.borrow_mut() = Some(st));
+        GAL_STATE.with(|c| {
+            if let Ok(mut g) = c.try_borrow_mut() {
+                *g = Some(st);
+            }
+        });
         let _modal = ActiveModalGuard::register_transient(hwnd);
         let _ = SetWindowTextW(hwnd, w!("GlassShell Widget Gallery"));
         let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
         let _ = ShowWindow(hwnd, SW_SHOW);
         force_foreground_window(hwnd);
 
-        let mut msg = MSG::default();
-        let mut quit_received = false;
-        loop {
-            let (closed, animating) = GAL_STATE.with(|c| {
-                c.try_borrow()
-                    .ok()
-                    .and_then(|g| g.as_ref().map(|s| (s.closed, s.animating)))
-                    .unwrap_or((true, false))
-            });
-            if closed {
-                break;
-            }
-            if animating {
-                while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
-                    if msg.message == WM_QUIT {
-                        PostQuitMessage(msg.wParam.0 as i32);
-                        quit_received = true;
-                        break;
-                    }
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-                if quit_received {
-                    break;
-                }
-                let still = GAL_STATE.with(|c| {
+        glass_gfx::run_modal_frame_loop(
+            || {
+                GAL_STATE.with(|c| {
+                    c.try_borrow()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|s| (s.closed, s.animating)))
+                        .unwrap_or((true, false))
+                })
+            },
+            || {
+                GAL_STATE.with(|c| {
                     if let Ok(mut g) = c.try_borrow_mut() {
                         if let Some(st) = g.as_mut() {
                             if !st.closed {
@@ -1468,34 +1650,19 @@ pub fn show_widget_gallery_ex(
                         }
                     }
                     false
-                });
-                if still {
-                    glass_gfx::wait_for_vblank_or_fallback();
-                }
-            } else {
-                let _ = WaitMessage();
-                while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
-                    if msg.message == WM_QUIT {
-                        PostQuitMessage(msg.wParam.0 as i32);
-                        quit_received = true;
-                        break;
-                    }
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-                if quit_received {
-                    break;
-                }
-            }
-        }
+                })
+            },
+        );
 
         let (outcome, already_destroyed) = GAL_STATE.with(|c| {
-            if let Some(s) = c.borrow_mut().take() {
+            if let Some(s) = c.try_borrow_mut().ok().and_then(|mut g| g.take()) {
                 let updated_config = (s.cfg != s.initial_cfg).then_some(s.cfg);
                 (
                     WidgetGalleryOutcome {
                         added: s.added,
                         updated_config,
+                        enter_edit_mode: s.enter_edit_mode,
+                        drop_pos_px: s.drop_pos_px,
                     },
                     s.destroyed,
                 )
@@ -1517,7 +1684,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gallery_covers_all_9_kinds_and_all_6_sizes() {
+    fn gallery_covers_all_11_kinds_and_supported_sizes_only() {
         let rects = gallery_hit_rects();
         let kind_count = rects
             .iter()
@@ -1528,8 +1695,9 @@ mod tests {
             .filter(|(h, _)| matches!(h, GalHit::Size(_)))
             .count();
         assert_eq!(kind_count, WidgetKind::ALL.len());
-        assert_eq!(size_count, WidgetSize::ALL.len());
-        assert!(rects.iter().any(|(h, _)| *h == GalHit::ToggleSnapGrid));
-        assert!(rects.iter().any(|(h, _)| *h == GalHit::ToggleGridGuides));
+        assert_eq!(size_count, WidgetKind::Weather.supported_sizes().len());
+        assert!(rects.iter().any(|(h, _)| *h == GalHit::EditDesktop));
+        assert!(rects.iter().any(|(h, _)| *h == GalHit::SearchBox));
+        assert!(rects.iter().any(|(h, _)| *h == GalHit::PreviewCard));
     }
 }

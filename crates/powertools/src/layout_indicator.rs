@@ -15,11 +15,18 @@
 //!   Glass Island instead of spawning a separate flash pill.
 
 use crate::glass_island::glass_island_flash_layout;
-use glass_core::{NotificationBannerPosition, Spring, ThemeConfig};
+use crate::input_hooks;
+use crate::toast::{
+    current_routing_context, emit_system_status, resolve_notification_route,
+    wake_overlay_frame_clock, NotificationChannel, NotificationRouteTarget, StatusEventKind,
+    StatusNoticePayload,
+};
+use glass_core::{NotificationBannerPosition, SemanticBadgeTone, Spring, ThemeConfig};
 use glass_gfx::{
-    color_with_alpha, dpi_from_wm_dpichanged, draw_glass_surface, is_windows_11_or_newer,
-    monitor_from_cursor, monitor_from_window, DesignTokens, FontWeight, GfxSurface,
-    GlassBackdropWindow, GlassSurfaceLevel, RoundedBlurBackdrop, TextAlign,
+    color_with_alpha, dpi_from_wm_dpichanged, draw_specular_rim, draw_vec_keyboard,
+    floating_card_palette, is_windows_11_or_newer, monitor_from_cursor, monitor_from_window,
+    semantic_icon_badge_colors, DesignTokens, FontWeight, FrameClock, GfxSurface,
+    GlassBackdropWindow, RoundedBlurBackdrop, TextAlign, REDUCED_MOTION_FADE_MS,
 };
 use glass_win_shell::get_keyboard_layout_code;
 use std::cell::RefCell;
@@ -29,10 +36,7 @@ use std::time::Instant;
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
-use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ROUNDED_RECT,
-};
-use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
+use windows::Win32::Graphics::Direct2D::{D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ROUNDED_RECT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VIRTUAL_KEY, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_RCONTROL,
@@ -40,38 +44,37 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, IsWindow,
-    KillTimer, PostMessageW, RegisterClassExW, SetTimer, SetWindowPos, SetWindowsHookExW,
-    ShowWindow, UnhookWindowsHookEx, HHOOK, HMENU, HWND_TOPMOST, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WH_KEYBOARD_LL, WM_APP,
-    WM_DPICHANGED, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    IsWindowVisible, KillTimer, PostMessageW, RegisterClassExW, SetTimer, SetWindowPos, ShowWindow,
+    HMENU, HWND_TOPMOST, KBDLLHOOKSTRUCT, LLKHF_INJECTED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
+    SW_SHOWNOACTIVATE, WM_APP, WM_DPICHANGED, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 /// Async notification posted from the low-level hook when a layout-switch chord completes.
 pub const WM_APP_CHECK_LAYOUT: u32 = WM_APP + 246;
-/// Async notification posted when an active Notification or Media banner changes bounds.
-pub const WM_APP_LAYOUT_OBSTACLES: u32 = WM_APP + 247;
+/// Async notification posted when an active Notification banner, Media banner, or Floating Island changes bounds.
+pub const WM_APP_LAYOUT_OBSTACLES: u32 = WM_APP + 248;
 
 const TIMER_LAYOUT_HIDE: usize = 531;
 const TIMER_LAYOUT_DEBOUNCE: usize = 532;
-const TIMER_LAYOUT_ANIM: usize = 533;
+const TIMER_LAYOUT_COOLDOWN: usize = 533;
 const FLASH_DURATION_MS: u32 = 1_350;
 const DEBOUNCE_DELAY_MS: u32 = 90;
-const ANIM_INTERVAL_MS: u32 = 16;
-const BASE_PILL_W_DIP: f32 = 52.0;
-const BASE_PILL_H_DIP: f32 = 28.0;
-const SHADOW_PAD_X: f32 = 2.0;
-const SHADOW_PAD_TOP: f32 = 2.0;
-const SHADOW_PAD_BOT: f32 = 4.0;
+const LAYOUT_COOLDOWN_MS: u32 = 12_000;
+const BASE_PILL_W_DIP: f32 = 74.0;
+const BASE_PILL_H_DIP: f32 = 34.0;
+const SHADOW_PAD_X: f32 = 4.0;
+const SHADOW_PAD_TOP: f32 = 4.0;
+const SHADOW_PAD_BOT: f32 = 6.0;
 const EDGE_MARGIN_DIP: f32 = 14.0;
 const OBSTACLE_GAP_DIP: f32 = 10.0;
-const DOCK_CLEAR_BOTTOM_DIP: f32 = 76.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BannerObstacleSource {
     NotificationBanner,
     MediaBanner,
+    GlassIsland,
 }
 
 #[derive(Debug, Clone)]
@@ -95,6 +98,8 @@ struct LayoutIndicatorHost {
     dpi: f32,
     cfg: LayoutIndicatorConfig,
     tokens: DesignTokens,
+    backdrop_luma: Option<glass_core::BackdropLuma>,
+    theme: ThemeConfig,
     last_code: String,
     fullscreen_hidden: bool,
     flash_active: bool,
@@ -103,15 +108,22 @@ struct LayoutIndicatorHost {
     pos_y: Spring,
     opacity: Spring,
     pos_initialized: bool,
-    last_anim_tick: Option<Instant>,
-    anim_timer_armed: bool,
-    hook: HHOOK,
+    frame_clock: FrameClock,
 }
 
 static LAYOUT_TARGET_HWND: AtomicIsize = AtomicIsize::new(0);
 static LAYOUT_HOOK_ENABLED: AtomicBool = AtomicBool::new(false);
 static WIN_SPACE_ARMED: AtomicBool = AtomicBool::new(false);
-static BANNER_OBSTACLES: Mutex<[Option<RECT>; 2]> = Mutex::new([None, None]);
+static BANNER_OBSTACLES: Mutex<[Option<RECT>; 3]> = Mutex::new([None, None, None]);
+static LAYOUT_CHANGE_CB: Mutex<Option<Box<dyn Fn() + Send + Sync>>> = Mutex::new(None);
+
+/// Registers an async callback fired whenever a keyboard layout switch is detected,
+/// allowing the Top Bar layout badge to update immediately without background polling.
+pub fn set_layout_change_callback(cb: Option<Box<dyn Fn() + Send + Sync>>) {
+    if let Ok(mut g) = LAYOUT_CHANGE_CB.lock() {
+        *g = cb;
+    }
+}
 
 thread_local! {
     static LAYOUT_HOST: RefCell<Option<LayoutIndicatorHost>> = const { RefCell::new(None) };
@@ -124,6 +136,7 @@ pub fn report_banner_obstacle(source: BannerObstacleSource, rect: Option<RECT>) 
     let idx = match source {
         BannerObstacleSource::NotificationBanner => 0,
         BannerObstacleSource::MediaBanner => 1,
+        BannerObstacleSource::GlassIsland => 2,
     };
     let changed = if let Ok(mut g) = BANNER_OBSTACLES.lock() {
         let prev = g[idx];
@@ -154,8 +167,29 @@ pub fn report_banner_obstacle(source: BannerObstacleSource, rect: Option<RECT>) 
     }
 }
 
-fn current_obstacles() -> Vec<RECT> {
+/// Returns the live screen bounding rects of all active banner obstacles (Island, MediaBanner,
+/// NotificationBanner) so floating banners never collide with one another.
+pub fn current_banner_obstacles() -> Vec<RECT> {
+    current_obstacles()
+}
+
+pub(crate) fn current_obstacles_excluding(exclude: BannerObstacleSource) -> Vec<RECT> {
+    let skip = exclude as usize;
     let mut out = Vec::with_capacity(2);
+    if let Ok(g) = BANNER_OBSTACLES.lock() {
+        for (i, slot) in g.iter().enumerate() {
+            if i != skip {
+                if let Some(rc) = slot {
+                    out.push(*rc);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn current_obstacles() -> Vec<RECT> {
+    let mut out = Vec::with_capacity(3);
     if let Ok(g) = BANNER_OBSTACLES.lock() {
         for slot in g.iter().flatten() {
             out.push(*slot);
@@ -443,11 +477,14 @@ unsafe extern "system" fn layout_wnd_proc(
                             }
                         });
                     }
-                    TIMER_LAYOUT_ANIM => {
+                    TIMER_LAYOUT_COOLDOWN => {
+                        let _ = KillTimer(hwnd, TIMER_LAYOUT_COOLDOWN);
                         LAYOUT_HOST.with(|c| {
                             if let Ok(mut g) = c.try_borrow_mut() {
                                 if let Some(st) = g.as_mut() {
-                                    st.step_animation();
+                                    if !st.should_show_pill() && st.surface.take().is_some() {
+                                        glass_gfx::trim_gpu_memory();
+                                    }
                                 }
                             }
                         });
@@ -495,7 +532,8 @@ impl LayoutIndicatorHost {
         } else {
             0
         };
-        let dock_clear_px = (DOCK_CLEAR_BOTTOM_DIP * scale).round() as i32;
+        let dock_clear_px =
+            (crate::glass_island::glass_island_dock_clearance() * scale).round() as i32;
         let obstacles = current_obstacles();
         let (tx, ty) = compute_layout_pill_target_px(
             mon.work_rect,
@@ -516,25 +554,20 @@ impl LayoutIndicatorHost {
 
     fn has_active_anim(&self) -> bool {
         if !self.tokens.motion.enabled {
-            return false;
+            return (self.opacity.target - self.opacity.value).abs() > 0.005;
         }
         !self.pos_x.is_settled() || !self.pos_y.is_settled() || !self.opacity.is_settled()
     }
 
     fn sync_anim_timer(&mut self) {
         let want = self.should_show_pill() && self.has_active_anim();
-        if want && !self.anim_timer_armed {
-            self.last_anim_tick = Some(Instant::now());
-            unsafe {
-                let _ = SetTimer(self.coord_hwnd, TIMER_LAYOUT_ANIM, ANIM_INTERVAL_MS, None);
+        if want {
+            if !self.frame_clock.is_armed() {
+                self.frame_clock.arm(Instant::now());
             }
-            self.anim_timer_armed = true;
-        } else if !want && self.anim_timer_armed {
-            unsafe {
-                let _ = KillTimer(self.coord_hwnd, TIMER_LAYOUT_ANIM);
-            }
-            self.anim_timer_armed = false;
-            self.last_anim_tick = None;
+            wake_overlay_frame_clock();
+        } else {
+            self.frame_clock.disarm();
         }
     }
 
@@ -559,16 +592,15 @@ impl LayoutIndicatorHost {
             self.pos_y.set_target(ty as f32);
         }
         self.opacity.config = motion.snappy_spring;
-        if !motion.enabled {
-            self.opacity.snap(1.0);
-        } else if !self.was_visible {
-            self.opacity.snap(0.0);
-            self.opacity.set_target(1.0);
-        } else {
-            self.opacity.set_target(1.0);
+        if !self.was_visible {
+            self.opacity.snap(if motion.enabled { 0.18 } else { 0.0 });
         }
+        self.opacity.set_target(1.0);
         self.was_visible = true;
         self.flash_active = true;
+        unsafe {
+            let _ = KillTimer(self.coord_hwnd, TIMER_LAYOUT_COOLDOWN);
+        }
         self.render_pill();
         self.sync_anim_timer();
         unsafe {
@@ -579,7 +611,7 @@ impl LayoutIndicatorHost {
     fn begin_hide(&mut self) {
         self.flash_active = false;
         let motion = self.tokens.motion;
-        if !motion.enabled || !self.was_visible {
+        if !self.was_visible {
             self.hide_and_release();
             return;
         }
@@ -609,30 +641,67 @@ impl LayoutIndicatorHost {
         self.sync_anim_timer();
     }
 
-    fn step_animation(&mut self) {
+    fn step_animation(&mut self) -> bool {
         if !self.should_show_pill() {
             self.hide_and_release();
-            return;
+            return false;
         }
-        let now = Instant::now();
-        let dt = self
-            .last_anim_tick
-            .map(|prev| now.duration_since(prev).as_secs_f32())
-            .unwrap_or(1.0 / 60.0)
-            .clamp(0.0002, 0.05);
-        self.last_anim_tick = Some(now);
+        let Some(dt) = self.frame_clock.tick(Instant::now()) else {
+            if self.frame_clock.take_watchdog_tripped() {
+                self.pos_x.snap(if self.pos_x.target.is_finite() {
+                    self.pos_x.target
+                } else {
+                    0.0
+                });
+                self.pos_y.snap(if self.pos_y.target.is_finite() {
+                    self.pos_y.target
+                } else {
+                    0.0
+                });
+                let op_t = if self.opacity.target.is_finite() {
+                    self.opacity.target.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                self.opacity.snap(op_t);
+                if !self.flash_active || op_t <= 0.02 {
+                    self.hide_and_release();
+                } else {
+                    self.render_pill();
+                }
+            }
+            return false;
+        };
 
         let motion = self.tokens.motion;
-        let _ = motion.step_spring(&mut self.pos_x, dt);
-        let _ = motion.step_spring(&mut self.pos_y, dt);
-        let _ = motion.step_spring(&mut self.opacity, dt);
+        if motion.enabled {
+            let _ = motion.step_spring(&mut self.pos_x, dt);
+            let _ = motion.step_spring(&mut self.pos_y, dt);
+            let _ = motion.step_spring(&mut self.opacity, dt);
+        } else {
+            // Reduced Motion: short clean opacity-only fade (~105 ms) with zero slides.
+            self.pos_x.snap(self.pos_x.target);
+            self.pos_y.snap(self.pos_y.target);
+            let step_a = (dt * 1000.0) / REDUCED_MOTION_FADE_MS.max(1.0);
+            let diff = self.opacity.target - self.opacity.value;
+            if diff.abs() <= step_a {
+                self.opacity.snap(self.opacity.target);
+            } else {
+                self.opacity.value = (self.opacity.value + diff.signum() * step_a).clamp(0.0, 1.0);
+                self.opacity.velocity = 0.0;
+            }
+        }
 
         if !self.flash_active && self.opacity.value <= 0.02 {
             self.hide_and_release();
-            return;
+            return false;
         }
         self.render_pill();
-        self.sync_anim_timer();
+        let still = self.has_active_anim();
+        if !still {
+            self.frame_clock.disarm();
+        }
+        still
     }
 
     fn hide_and_release(&mut self) {
@@ -640,13 +709,7 @@ impl LayoutIndicatorHost {
         self.was_visible = false;
         self.pos_initialized = false;
         self.opacity.snap(0.0);
-        if self.anim_timer_armed {
-            unsafe {
-                let _ = KillTimer(self.coord_hwnd, TIMER_LAYOUT_ANIM);
-            }
-            self.anim_timer_armed = false;
-            self.last_anim_tick = None;
-        }
+        self.frame_clock.disarm();
         if !self.pill_hwnd.0.is_null() {
             unsafe {
                 let _ = KillTimer(self.coord_hwnd, TIMER_LAYOUT_HIDE);
@@ -659,8 +722,17 @@ impl LayoutIndicatorHost {
         if let Some(ref mut bd) = self.backdrop {
             bd.hide();
         }
-        if self.surface.take().is_some() {
-            glass_gfx::trim_gpu_memory();
+        if self.surface.is_some() && !self.coord_hwnd.0.is_null() {
+            // Defer full GPU release/trim to a one-shot 12 s idle cooldown so rapid layout
+            // switches never pay swapchain teardown/recreation stutter while idle RAM stays low.
+            unsafe {
+                let _ = SetTimer(
+                    self.coord_hwnd,
+                    TIMER_LAYOUT_COOLDOWN,
+                    LAYOUT_COOLDOWN_MS,
+                    None,
+                );
+            }
         }
     }
 
@@ -708,7 +780,7 @@ impl LayoutIndicatorHost {
     }
 
     fn render_pill(&mut self) {
-        if !self.should_show_pill() {
+        if !self.should_show_pill() || self.last_code.trim().is_empty() {
             self.hide_and_release();
             return;
         }
@@ -725,6 +797,12 @@ impl LayoutIndicatorHost {
         }
         let x_px = self.pos_x.value.round() as i32;
         let y_px = self.pos_y.value.round() as i32;
+        // Read while the pill is still hidden; the flag survives token rebuilds.
+        // SAFETY: querying a window this struct owns.
+        if !unsafe { IsWindowVisible(self.pill_hwnd) }.as_bool() {
+            self.backdrop_luma = glass_gfx::backdrop_luma::sample_screen(x_px, y_px, w_px, h_px);
+        }
+        self.tokens = DesignTokens::over_backdrop(&self.theme, self.backdrop_luma);
         let win_h_dip = pill_h_dip + SHADOW_PAD_TOP + SHADOW_PAD_BOT;
 
         // Resize existing GfxSurface safely; drop BEFORE recreating to avoid
@@ -745,17 +823,142 @@ impl LayoutIndicatorHost {
         }
 
         let alpha = self.opacity.value.clamp(0.0, 1.0);
-        let rad_dip = self.tokens.radii.pill.min(pill_h_dip * 0.5);
+        let rad_dip = pill_h_dip * 0.5;
         let pad_x_px = (SHADOW_PAD_X * scale).round();
         let pad_top_px = (SHADOW_PAD_TOP * scale).round();
         let pill_w_px = (pill_w_dip * scale).round();
         let pill_h_px = (pill_h_dip * scale).round();
         let rad_px = (rad_dip * scale).round();
 
-        let blur_on = self.tokens.effects.blur_enabled && (self.flash_active || alpha > 0.25);
+        // Paint & Present Frame FIRST before revealing the HWND or backdrop blur (zero blank card flash).
+        let Some(ref surface) = self.surface else {
+            return;
+        };
+        let t = &self.tokens;
+        let pal = floating_card_palette(t);
+        let frame = surface.begin_frame_guard();
+        let full_bounds = D2D_RECT_F {
+            left: 0.0,
+            top: 0.0,
+            right: win_w_dip,
+            bottom: win_h_dip,
+        };
+        let _op_layer = surface.push_opacity_layer(alpha, full_bounds);
+        let rect = D2D_RECT_F {
+            left: SHADOW_PAD_X,
+            top: SHADOW_PAD_TOP,
+            right: SHADOW_PAD_X + pill_w_dip,
+            bottom: SHADOW_PAD_TOP + pill_h_dip,
+        };
+        let rr = D2D1_ROUNDED_RECT {
+            rect,
+            radiusX: rad_dip,
+            radiusY: rad_dip,
+        };
+        let badge_sz = (pill_h_dip - 12.0).clamp(20.0, 26.0);
+        let pad_lead = ((pill_h_dip - badge_sz) * 0.5).max(5.0);
+        let pad_trail = t.space.md;
+        let gap = 7.5_f32;
+        let badge_x = if self.cfg.rtl {
+            rect.right - pad_lead - badge_sz
+        } else {
+            rect.left + pad_lead
+        };
+        let badge_cy = (rect.top + rect.bottom) * 0.5;
+        let badge_y = badge_cy - badge_sz * 0.5;
+        let badge_rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: badge_x,
+                top: badge_y,
+                right: badge_x + badge_sz,
+                bottom: badge_y + badge_sz,
+            },
+            radiusX: badge_sz * 0.5,
+            radiusY: badge_sz * 0.5,
+        };
+        let (badge_col, glyph_ink) = semantic_icon_badge_colors(SemanticBadgeTone::Neutral, t);
+
+        // SAFETY: Active D2D draw session inside `begin_frame_guard`.
+        unsafe {
+            let ctx = &surface.d2d_ctx;
+            ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            if !t.effects.high_contrast {
+                let sh_mult = if t.dark { 0.65 } else { 0.40 };
+                let sh_a = (t.effects.shadow_opacity * sh_mult).clamp(0.0, 0.36);
+                let reach = glass_gfx::theme::ShadowReach {
+                    side: 0.5,
+                    top: 1.4,
+                    bottom: 3.0,
+                };
+                glass_gfx::theme::draw_ambient_shadow(surface, rect, rad_dip, reach, sh_a, t);
+            }
+            if let Ok(bg_b) = surface.get_or_create_brush(pal.fill) {
+                ctx.FillRoundedRectangle(&rr, &bg_b);
+            }
+            if let Ok(bb) = surface.get_or_create_brush(badge_col) {
+                ctx.FillRoundedRectangle(&badge_rr, &bb);
+            }
+            if !t.effects.high_contrast {
+                let rim_col = color_with_alpha(t.border, if t.dark { 0.55 } else { 0.45 });
+                if let Ok(rb) = surface.get_or_create_brush(rim_col) {
+                    ctx.DrawRoundedRectangle(&badge_rr, &rb, 0.75, None);
+                }
+            }
+        }
+        draw_specular_rim(surface, rect, rad_dip, t, 1.0);
+        let _ = draw_vec_keyboard(
+            surface,
+            badge_x + badge_sz * 0.5,
+            badge_cy,
+            (badge_sz * 0.60).clamp(12.0, 15.0),
+            glyph_ink,
+        );
+        let (text_left, text_right) = if self.cfg.rtl {
+            (
+                rect.left + pad_trail,
+                (badge_x - gap).max(rect.left + pad_trail + 10.0),
+            )
+        } else {
+            (
+                badge_x + badge_sz + gap,
+                (rect.right - pad_trail).max(badge_x + badge_sz + gap + 10.0),
+            )
+        };
+        if let (Ok(font), Ok(tb)) = (
+            surface.create_font_ex(
+                t.typography.body,
+                FontWeight::SemiBold,
+                TextAlign::Leading,
+                self.cfg.rtl,
+            ),
+            surface.get_or_create_brush(pal.title_ink),
+        ) {
+            surface.draw_text_single_line_centered_ellipsis(
+                &self.last_code,
+                &font,
+                D2D_RECT_F {
+                    left: text_left,
+                    top: rect.top,
+                    right: text_right,
+                    bottom: rect.bottom,
+                },
+                &tb,
+            );
+        }
+        drop(_op_layer);
+        if let Err(e) = frame.finish_immediate(surface) {
+            if let Some(ref mut s) = self.surface {
+                let _ = s.recover_after_error(self.pill_hwnd, e.code().0);
+            }
+            return;
+        }
+
+        let blur_on = self.tokens.effects.blur_enabled && alpha > 0.02;
         let use_win11_blur = blur_on && self.comp_blur.is_some();
         if let Some(ref mut cb) = self.comp_blur {
             if use_win11_blur {
+                cb.set_opacity(alpha);
+                cb.set_dark(self.tokens.dark);
                 cb.update_pill(pad_x_px, pad_top_px, pill_w_px, pill_h_px, rad_px);
             } else {
                 cb.set_visible(false);
@@ -795,87 +998,18 @@ impl LayoutIndicatorHost {
             }
             let _ = ShowWindow(self.pill_hwnd, SW_SHOWNOACTIVATE);
         }
-
-        let Some(ref surface) = self.surface else {
-            return;
-        };
-        let t = &self.tokens;
-        let frame = surface.begin_frame_guard();
-        let full_bounds = D2D_RECT_F {
-            left: 0.0,
-            top: 0.0,
-            right: win_w_dip,
-            bottom: win_h_dip,
-        };
-        let _op_layer = surface.push_opacity_layer(alpha, full_bounds);
-        unsafe {
-            let ctx = &surface.d2d_ctx;
-            ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            let rect = D2D_RECT_F {
-                left: SHADOW_PAD_X,
-                top: SHADOW_PAD_TOP,
-                right: SHADOW_PAD_X + pill_w_dip,
-                bottom: SHADOW_PAD_TOP + pill_h_dip,
-            };
-            draw_glass_surface(surface, rect, rad_dip, GlassSurfaceLevel::Floating, t, 1.0);
-            if let Ok(ab) = surface.get_or_create_brush(color_with_alpha(t.accent, 0.80)) {
-                ctx.DrawRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect,
-                        radiusX: rad_dip,
-                        radiusY: rad_dip,
-                    },
-                    &ab,
-                    1.2,
-                    None,
-                );
-            }
-            if let (Ok(font), Ok(tb)) = (
-                surface.create_font_ex(
-                    t.typography.badge.max(11.0),
-                    FontWeight::Bold,
-                    TextAlign::Center,
-                    self.cfg.rtl,
-                ),
-                surface.get_or_create_brush(t.text),
-            ) {
-                let code_w: Vec<u16> = self.last_code.encode_utf16().collect();
-                ctx.DrawText(
-                    &code_w,
-                    &font,
-                    &rect,
-                    &tb,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-            }
-        }
-        drop(_op_layer);
-        if let Err(e) = frame.finish_immediate(surface) {
-            if let Some(ref mut s) = self.surface {
-                let _ = s.recover_after_error(self.pill_hwnd, e.code().0);
-            }
-        }
     }
 
     fn sync_hook(&mut self) {
         let want = self.cfg.flash_enabled;
         LAYOUT_HOOK_ENABLED.store(want, Ordering::Release);
-        if want && self.hook.0.is_null() {
-            unsafe {
-                let hinst = GetModuleHandleW(None).unwrap_or_default();
-                if let Ok(h) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(layout_kb_ll_proc), hinst, 0)
-                {
-                    self.hook = h;
-                }
-            }
-        } else if !want && !self.hook.0.is_null() {
+        if !want {
             WIN_SPACE_ARMED.store(false, Ordering::Relaxed);
-            unsafe {
-                let _ = UnhookWindowsHookEx(self.hook);
-            }
-            self.hook = HHOOK::default();
         }
+        input_hooks::set(
+            input_hooks::Slot::Layout,
+            want.then_some(layout_kb_ll_proc as input_hooks::HookProc),
+        );
     }
 }
 
@@ -902,29 +1036,102 @@ fn ensure_class_registered() {
     });
 }
 
+enum LayoutFlashDispatch {
+    Island(ThemeConfig, bool),
+    BannerStatus(ThemeConfig, bool),
+}
+
 fn poll_and_update_layout_inner() {
     let code = get_keyboard_layout_code();
-    LAYOUT_HOST.with(|c| {
+    let mut notify_cb = false;
+    let dispatch = LAYOUT_HOST.with(|c| {
         let Ok(mut g) = c.try_borrow_mut() else {
-            return;
+            return None;
         };
-        let Some(st) = g.as_mut() else {
-            return;
-        };
+        let st = g.as_mut()?;
         let changed = !code.is_empty() && code != st.last_code;
         if !code.is_empty() {
             st.last_code = code.clone();
         }
+        if changed {
+            notify_cb = true;
+        }
         let allow_fs = !st.fullscreen_hidden || st.cfg.show_over_fullscreen;
         if changed && st.cfg.flash_enabled && allow_fs {
             if st.cfg.glass_island_enabled {
-                glass_island_flash_layout(&code, &st.cfg.theme, st.cfg.rtl);
                 st.hide_and_release();
-            } else {
-                st.begin_flash();
+                return Some(LayoutFlashDispatch::Island(
+                    st.cfg.theme.clone(),
+                    st.cfg.rtl,
+                ));
+            }
+            // When not forcing over a fullscreen app and Glass Banners are enabled, route into
+            // the Channel 1 replaceable single status slot in the top-right Glass Banner stack.
+            let ctx = current_routing_context(false, false);
+            let route = resolve_notification_route(
+                NotificationChannel::SystemStatus,
+                StatusEventKind::Layout,
+                ctx,
+            );
+            if !st.fullscreen_hidden && route == NotificationRouteTarget::BannerStatusSlot {
+                st.hide_and_release();
+                return Some(LayoutFlashDispatch::BannerStatus(
+                    st.cfg.theme.clone(),
+                    st.cfg.rtl,
+                ));
+            }
+            st.begin_flash();
+        }
+        None
+    });
+    // Fire cross-module Island / Banner events strictly after releasing `LAYOUT_HOST` borrow.
+    match dispatch {
+        Some(LayoutFlashDispatch::Island(theme, rtl)) => {
+            glass_island_flash_layout(&code, &theme, rtl);
+        }
+        Some(LayoutFlashDispatch::BannerStatus(theme, rtl)) => {
+            let _ = emit_system_status(StatusNoticePayload {
+                kind: StatusEventKind::Layout,
+                title: &code,
+                subtitle: "",
+                dwell_ms: FLASH_DURATION_MS,
+                theme: &theme,
+                rtl,
+                suppressed: false,
+            });
+        }
+        None => {}
+    }
+    if notify_cb {
+        if let Ok(g) = LAYOUT_CHANGE_CB.lock() {
+            if let Some(ref cb) = *g {
+                cb();
             }
         }
-    });
+    }
+}
+
+/// Returns `true` ONLY while the standalone layout pill has an active animation.
+pub fn is_layout_indicator_animating() -> bool {
+    LAYOUT_HOST.with(|c| {
+        c.try_borrow()
+            .ok()
+            .and_then(|g| g.as_ref().map(|st| st.frame_clock.is_armed()))
+            .unwrap_or(false)
+    })
+}
+
+/// Advances the layout pill animation by one display-synced frame (`FrameClock` monotonic `dt`).
+pub fn step_layout_indicator_frame() -> bool {
+    LAYOUT_HOST.with(|c| {
+        let Ok(mut g) = c.try_borrow_mut() else {
+            return false;
+        };
+        let Some(st) = g.as_mut() else {
+            return false;
+        };
+        st.step_animation()
+    })
 }
 
 /// Applies layout indicator settings (creates or tears down the hook and badge immediately).
@@ -965,6 +1172,8 @@ pub fn apply_layout_indicator_config(cfg: LayoutIndicatorConfig) {
             let pill_cfg = tokens.motion.pill_spring;
             let snappy_cfg = tokens.motion.snappy_spring;
             *g = Some(LayoutIndicatorHost {
+                backdrop_luma: None,
+                theme: cfg.theme.clone(),
                 coord_hwnd,
                 pill_hwnd: HWND::default(),
                 comp_blur: None,
@@ -981,11 +1190,10 @@ pub fn apply_layout_indicator_config(cfg: LayoutIndicatorConfig) {
                 pos_y: Spring::new(0.0, pill_cfg),
                 opacity: Spring::new(0.0, snappy_cfg),
                 pos_initialized: false,
-                last_anim_tick: None,
-                anim_timer_armed: false,
-                hook: HHOOK::default(),
+                frame_clock: FrameClock::new(),
             });
         } else if let Some(st) = g.as_mut() {
+            st.theme = cfg.theme.clone();
             st.tokens = DesignTokens::from_theme(&cfg.theme);
             if cfg.glass_island_enabled {
                 st.hide_and_release();
@@ -1042,25 +1250,27 @@ pub fn destroy_layout_indicator() {
     LAYOUT_HOOK_ENABLED.store(false, Ordering::Release);
     WIN_SPACE_ARMED.store(false, Ordering::Relaxed);
     LAYOUT_TARGET_HWND.store(0, Ordering::Release);
+    input_hooks::set(input_hooks::Slot::Layout, None);
     LAYOUT_HOST.with(|c| {
         if let Ok(mut g) = c.try_borrow_mut() {
             if let Some(mut st) = g.take() {
                 st.hide_and_release();
+                let had_surface = st.surface.take().is_some();
                 st.comp_blur = None;
                 st.backdrop = None;
                 unsafe {
                     let _ = KillTimer(st.coord_hwnd, TIMER_LAYOUT_DEBOUNCE);
                     let _ = KillTimer(st.coord_hwnd, TIMER_LAYOUT_HIDE);
-                    let _ = KillTimer(st.coord_hwnd, TIMER_LAYOUT_ANIM);
-                    if !st.hook.0.is_null() {
-                        let _ = UnhookWindowsHookEx(st.hook);
-                    }
+                    let _ = KillTimer(st.coord_hwnd, TIMER_LAYOUT_COOLDOWN);
                     if !st.pill_hwnd.0.is_null() && IsWindow(st.pill_hwnd).as_bool() {
                         let _ = DestroyWindow(st.pill_hwnd);
                     }
                     if !st.coord_hwnd.0.is_null() && IsWindow(st.coord_hwnd).as_bool() {
                         let _ = DestroyWindow(st.coord_hwnd);
                     }
+                }
+                if had_surface {
+                    glass_gfx::trim_gpu_memory();
                 }
             }
         }

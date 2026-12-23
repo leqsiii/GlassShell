@@ -1,16 +1,24 @@
-use glass_core::{ControlCenterConfig, Spring, ThemeConfig, UiLang};
-use glass_gfx::{
-    clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged,
-    draw_glass_pill_slider_state, draw_glass_warmth_slider, draw_liquid_glass_card,
-    draw_specular_rim, draw_vec_accessibility, draw_vec_airplane, draw_vec_battery_status,
-    draw_vec_bluetooth, draw_vec_camera_sparkles, draw_vec_chevron_left, draw_vec_chevron_right,
-    draw_vec_coffee, draw_vec_ethernet, draw_vec_gear, draw_vec_hotspot, draw_vec_leaf,
-    draw_vec_mixer_sliders, draw_vec_moon, draw_vec_music_note, draw_vec_power,
-    draw_vec_projection_mode, draw_vec_speaker, draw_vec_sun, draw_vec_theme, draw_vec_wifi,
-    force_foreground_window, monitor_from_point, ActiveModalGuard, DesignTokens, FontWeight,
-    GfxSurface, GlassBackdropWindow, IconBitmap, PopupAlignX, PopupAlignY, TextAlign,
+use glass_core::{
+    concentric_radius, ControlCenterConfig, Spring, SurfaceRole, ThemeConfig, UiLang, R_HERO,
 };
-use glass_powertools::{get_ddc_brightness_state, set_ddc_brightness, BrightnessState};
+use glass_gfx::{
+    brush_ink, clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged,
+    draw_cursor_prism_rim, draw_glass_warmth_slider, draw_specular_rim, draw_symbol_text,
+    draw_vec_accessibility, draw_vec_airplane, draw_vec_battery_status, draw_vec_bluetooth,
+    draw_vec_camera_sparkles, draw_vec_chevron_left, draw_vec_chevron_right, draw_vec_coffee,
+    draw_vec_display, draw_vec_drag_grip, draw_vec_ethernet, draw_vec_gear, draw_vec_hotspot,
+    draw_vec_leaf, draw_vec_media_next, draw_vec_media_pause, draw_vec_media_play,
+    draw_vec_media_prev, draw_vec_mixer_sliders, draw_vec_moon, draw_vec_music_note,
+    draw_vec_pencil, draw_vec_power, draw_vec_projection_mode, draw_vec_speaker, draw_vec_sun,
+    draw_vec_theme, draw_vec_wifi, force_foreground_window, monitor_from_point, os_backdrop_tier,
+    ActiveModalGuard, ControlAnims, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow,
+    IconBitmap, OsBackdropTier, PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign,
+    HAIRLINE_DARK, HAIRLINE_LIGHT, SPLIT_DARK, SPLIT_LIGHT,
+};
+use glass_powertools::{
+    emit_system_status_with_tone, get_ddc_brightness_state, register_brightness_probe_listener,
+    set_ddc_brightness, BrightnessState, SemanticBadgeTone, StatusEventKind, StatusNoticePayload,
+};
 use glass_win_shell::{
     control_media_session_async, crossed_slider_detent, extract_icon_from_path,
     focus_media_source_window, get_battery_details, get_cached_bt_devices,
@@ -27,21 +35,20 @@ use glass_win_shell::{
     query_all_media_sessions_with_artwork, query_bluetooth_radio_state, set_airplane_mode_enabled,
     set_awake_enabled, set_bluetooth_radio_enabled, set_focus_dnd_active, set_master_volume,
     set_mobile_hotspot_enabled, set_night_light_enabled, set_night_light_strength_live,
-    set_wifi_radio_enabled, toggle_color_filters, toggle_energy_saver, toggle_high_contrast,
-    toggle_live_captions, toggle_magnifier, toggle_master_mic_mute, toggle_master_mute,
-    toggle_narrator, toggle_osk, trigger_haptic, BtConnectionState, HapticCue, MediaControlCmd,
-    MediaSessionItem,
+    set_wifi_radio_enabled, toggle_color_filters, toggle_energy_saver_detailed,
+    toggle_high_contrast, toggle_live_captions, toggle_magnifier, toggle_master_mic_mute,
+    toggle_master_mute, toggle_narrator, toggle_osk, trigger_haptic, BtConnectionState,
+    BtDeviceInfo, EnergySaverToggleOutcome, HapticCue, MediaControlCmd, MediaSessionItem,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::w;
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D_POINT_2F, D2D_RECT_F,
-};
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Brush, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
     D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
@@ -51,34 +58,39 @@ use windows::Win32::Graphics::DirectWrite::{IDWriteTextFormat, DWRITE_MEASURING_
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK,
-    VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_DOWN,
+    VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, IsWindow, LoadCursorW,
-    PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor, SetWindowPos,
-    SetWindowTextW, ShowWindow, TranslateMessage, WaitMessage, HMENU, HTCLIENT, HWND_TOPMOST,
-    IDC_ARROW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOW, WA_INACTIVE,
-    WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONUP, WM_SETCURSOR,
-    WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, IsWindow, LoadCursorW, PostMessageW,
+    RegisterClassExW, SetCursor, SetWindowPos, SetWindowTextW, HMENU, HTCLIENT, HWND_TOPMOST,
+    IDC_ARROW, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, WA_INACTIVE, WM_ACTIVATE, WM_APP,
+    WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WM_APP_CC_ASYNC_READY: u32 = WM_APP + 88;
-const CC_WIDTH_DIP: f32 = 364.0;
-const SECTION_INSET: f32 = 8.0;
-const SECTION_GAP: f32 = 7.0;
-const OUTER_PAD: f32 = 16.0;
-const CARD_PAD: f32 = 11.0;
-const TILE_GAP_X: f32 = 9.0;
-const TILE_GAP_Y: f32 = 9.0;
-const PAGER_W: f32 = 15.0;
-const TILE_BTN_H: f32 = 44.0;
-const TILE_LABEL_H: f32 = 21.0;
+const WM_APP_CC_BRIGHTNESS_READY: u32 = WM_APP + 92;
+const CC_WIDTH_DIP: f32 = 368.0;
+const OUTER_PAD: f32 = 18.0;
+const MEDIA_TOP_PAD: f32 = 14.0;
+const MEDIA_BOT_PAD: f32 = 13.0;
+const MEDIA_ART_SZ: f32 = 42.0;
+const MEDIA_ROW_H: f32 = MEDIA_TOP_PAD + MEDIA_ART_SZ + MEDIA_BOT_PAD;
+const GRID_PAD_TOP: f32 = 14.0;
+const GRID_PAD_BOT: f32 = 12.0;
+const TILE_GAP_X: f32 = 12.0;
+const TILE_GAP_Y: f32 = 14.0;
+const TILE_BTN_H: f32 = 48.0;
+const TILE_LABEL_H: f32 = 20.0;
 const TILE_CELL_H: f32 = TILE_BTN_H + TILE_LABEL_H;
-const SLIDER_ROW_H: f32 = 32.0;
-const FOOTER_H: f32 = 38.0;
-const MEDIA_CARD_H: f32 = 110.0;
+const PAGER_BAR_H: f32 = 18.0;
+const SLIDERS_PAD_V: f32 = 14.0;
+const SLIDER_ROW_H: f32 = 36.0;
+const SLIDER_ROW_GAP: f32 = 11.0;
+const FOOTER_H: f32 = 46.0;
+const SUBPAGE_HEADER_H: f32 = 46.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ControlCenterAction {
@@ -88,6 +100,7 @@ pub enum ControlCenterAction {
     OpenWifi,
     OpenBluetooth,
     OpenSound,
+    OpenDisplay,
     OpenBattery,
     OpenProjection,
     OpenSettings,
@@ -119,16 +132,18 @@ enum CcDragTarget {
     Brightness,
     Volume,
     NightLightStrength,
+    CustomizeTile(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CcHitTarget {
-    // Media card
+    // Media section
     MediaSourcePill,
     MediaFocus,
     MediaPrev,
     MediaPlayPause,
     MediaNext,
+    MediaOpen,
     // Page 0 tiles
     WifiToggle,
     WifiOpen,
@@ -144,13 +159,14 @@ enum CcHitTarget {
     FocusDnd,
     Hotspot,
     Projection,
+    ProjectionOpen,
     ThemeToggle,
     Awake,
-    // Pagination dots / arrow
+    // Pagination dots
     PageDot(usize),
-    PageToggle,
     // Sliders
     BrightSlider,
+    DisplayOpen,
     MuteToggle,
     VolumeSlider,
     VolumeMixer,
@@ -166,7 +182,10 @@ enum CcHitTarget {
     CustomizeBack,
     CustomizeReset,
     CustomizeToggleTile(usize),
+    CustomizeGrip(usize),
+    #[allow(dead_code)]
     CustomizeMoveTileUp(usize),
+    #[allow(dead_code)]
     CustomizeMoveTileDown(usize),
     CustomizeRemoveApp(usize),
     // Accessibility subview
@@ -191,6 +210,34 @@ enum CcHitTarget {
     NlPresetBalanced,
     NlPresetWarm,
     NlOpenWindowsSettings,
+}
+
+/// 2-step `Esc` state transition (`MOTION.md` §2):
+/// first `Esc` inside any subpage returns to `CcView::Main`; second `Esc` closes Control Center.
+fn handle_escape_step(view: CcView) -> (CcView, bool) {
+    match view {
+        CcView::Main => (CcView::Main, true),
+        CcView::Accessibility | CcView::StudioEffects | CcView::NightLight | CcView::Customize => {
+            (CcView::Main, false)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CcHardwareFlags {
+    battery_present: bool,
+    bt_available: bool,
+    wifi_has_adapter: bool,
+}
+
+impl Default for CcHardwareFlags {
+    fn default() -> Self {
+        Self {
+            battery_present: true,
+            bt_available: true,
+            wifi_has_adapter: true,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -276,6 +323,7 @@ impl Default for CcAsyncSnapshot {
 
 static CC_CACHED_SNAP: Mutex<Option<CcAsyncSnapshot>> = Mutex::new(None);
 static CC_PENDING_SNAP: Mutex<Option<CcAsyncSnapshot>> = Mutex::new(None);
+static CC_PENDING_ES_OUTCOME: Mutex<Option<EnergySaverToggleOutcome>> = Mutex::new(None);
 static NIGHT_LIGHT_WORKER: OnceLock<glass_core::LatestValueWorker<(f32, bool)>> = OnceLock::new();
 
 fn submit_night_light_strength(clamped: f32, auto_enable: bool) {
@@ -312,11 +360,7 @@ fn collect_cc_snapshot_fast() -> CcAsyncSnapshot {
     let (wifi_has_adapter, wifi_on, wifi_connected, ethernet_connected) =
         get_cached_network_state();
     let (bt_available, bt_on) = query_bluetooth_radio_state();
-    let bt_connected_name = get_cached_bt_devices()
-        .unwrap_or_default()
-        .into_iter()
-        .find(|d| d.state == BtConnectionState::Connected)
-        .map(|d| d.name);
+    let bt_connected_name = bt_tile_label(get_cached_bt_devices().unwrap_or_default());
     let (volume, muted) = get_master_volume().unwrap_or((0.5, false));
     let (_, mic_muted) = get_master_mic_volume().unwrap_or((1.0, false));
     let bat = get_battery_details();
@@ -327,6 +371,7 @@ fn collect_cc_snapshot_fast() -> CcAsyncSnapshot {
         false
     };
     let energy_saver = bat.battery_saver || is_energy_saver_effective();
+    let (nl_strength, nl_kelvin) = get_night_light_strength();
     CcAsyncSnapshot {
         wifi_has_adapter,
         wifi_on,
@@ -351,8 +396,8 @@ fn collect_cc_snapshot_fast() -> CcAsyncSnapshot {
         battery_charging: bat.is_charging,
         night_light_supported: is_night_light_supported(),
         night_light_enabled: is_night_light_enabled().unwrap_or(false),
-        night_light_strength: get_night_light_strength().0,
-        night_light_kelvin: get_night_light_strength().1,
+        night_light_strength: nl_strength,
+        night_light_kelvin: nl_kelvin,
         focus_supported,
         dnd_active,
         awake: is_awake_enabled(),
@@ -381,30 +426,193 @@ fn collect_cc_snapshot_full() -> CcAsyncSnapshot {
     snap.hotspot_enabled = hs_on;
 
     let bt_devs = list_bluetooth_devices(false);
-    snap.bt_connected_name = bt_devs
-        .into_iter()
-        .find(|d| d.state == BtConnectionState::Connected)
-        .map(|d| d.name);
+    snap.bt_connected_name = bt_tile_label(bt_devs);
     snap.media_sessions = query_all_media_sessions_with_artwork();
     snap
 }
 
+/// The first connected device on the Bluetooth tile, `+N` standing for the others.
+fn bt_tile_label(devices: Vec<BtDeviceInfo>) -> Option<String> {
+    let mut connected = devices
+        .into_iter()
+        .filter(|d| d.state == BtConnectionState::Connected);
+    let first = connected.next()?;
+    let mut label = match first.battery_pct {
+        Some(pct) => format!("{} · {pct}%", first.name),
+        None => first.name,
+    };
+    let others = connected.count();
+    if others > 0 {
+        label.push_str(&format!(" +{others}"));
+    }
+    Some(label)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum CcOpKey {
+    MediaRefresh,
+    WifiRadio,
+    BtRadio,
+    Airplane,
+    EnergySaver,
+    NightLight,
+    FocusDnd,
+    Hotspot,
+    A11yMagnifier,
+    A11yColorFilters,
+    A11yCaptions,
+    A11yHighContrast,
+    A11yNarrator,
+    A11yOsk,
+    StudioMicMute,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum CcOp {
+    MediaRefresh(isize),
+    WifiRadio(isize, bool),
+    BtRadio(isize, bool),
+    Airplane(isize, bool),
+    EnergySaver(isize, bool),
+    NightLight(isize, bool),
+    FocusDnd(isize, bool),
+    Hotspot(isize, bool),
+    Toggle(isize, CcOpKey),
+}
+
+struct CcOpsQueue {
+    order: Vec<CcOpKey>,
+    slots: HashMap<CcOpKey, CcOp>,
+}
+
+static CC_OPS_WORKER: OnceLock<Arc<(Mutex<CcOpsQueue>, Condvar)>> = OnceLock::new();
+static CC_REFRESH_WORKER: OnceLock<glass_core::LatestValueWorker<isize>> = OnceLock::new();
+
 fn spawn_async_refresh(hwnd_raw: isize) {
-    std::thread::spawn(move || {
-        let snap = collect_cc_snapshot_full();
-        if !CC_OPEN.load(Ordering::SeqCst) {
-            return;
-        }
-        if let Ok(mut pending) = CC_PENDING_SNAP.lock() {
-            *pending = Some(snap);
-        }
-        unsafe {
-            let hwnd = HWND(hwnd_raw as *mut _);
-            if IsWindow(hwnd).as_bool() {
-                let _ = PostMessageW(hwnd, WM_APP_CC_ASYNC_READY, WPARAM(0), LPARAM(0));
+    let worker = CC_REFRESH_WORKER.get_or_init(|| {
+        glass_core::LatestValueWorker::spawn("glass-cc-refresh-worker", |target_hwnd_raw: isize| {
+            let snap = collect_cc_snapshot_full();
+            if !CC_OPEN.load(Ordering::SeqCst) {
+                return;
             }
-        }
+            if let Ok(mut pending) = CC_PENDING_SNAP.lock() {
+                *pending = Some(snap);
+            }
+            unsafe {
+                let hwnd = HWND(target_hwnd_raw as *mut _);
+                if IsWindow(hwnd).as_bool() {
+                    let _ = PostMessageW(hwnd, WM_APP_CC_ASYNC_READY, WPARAM(0), LPARAM(0));
+                }
+            }
+        })
     });
+    worker.submit(hwnd_raw);
+}
+
+fn submit_cc_op(key: CcOpKey, op: CcOp) {
+    let state = CC_OPS_WORKER.get_or_init(|| {
+        let shared = Arc::new((
+            Mutex::new(CcOpsQueue {
+                order: Vec::new(),
+                slots: HashMap::new(),
+            }),
+            Condvar::new(),
+        ));
+        let bg = Arc::clone(&shared);
+        let _ = std::thread::Builder::new()
+            .name("glass-cc-ops-worker".to_string())
+            .spawn(move || loop {
+                let next_op = {
+                    let Ok(guard) = bg.0.lock() else {
+                        break;
+                    };
+                    let Ok(mut guard) = bg.1.wait_while(guard, |q| q.order.is_empty()) else {
+                        break;
+                    };
+                    let k = guard.order.remove(0);
+                    guard.slots.remove(&k)
+                };
+                let Some(op) = next_op else {
+                    continue;
+                };
+                let hwnd_raw = match op {
+                    CcOp::MediaRefresh(h) => {
+                        std::thread::sleep(Duration::from_millis(180));
+                        h
+                    }
+                    CcOp::WifiRadio(h, en) => {
+                        let _ = set_wifi_radio_enabled(en);
+                        crate::flyouts::invalidate_connectivity_flyout_caches();
+                        h
+                    }
+                    CcOp::BtRadio(h, en) => {
+                        let _ = set_bluetooth_radio_enabled(en);
+                        crate::flyouts::invalidate_connectivity_flyout_caches();
+                        h
+                    }
+                    CcOp::Airplane(h, en) => {
+                        let _ = set_airplane_mode_enabled(en);
+                        h
+                    }
+                    CcOp::EnergySaver(h, en) => {
+                        let outcome = toggle_energy_saver_detailed(en);
+                        if let Ok(mut g) = CC_PENDING_ES_OUTCOME.lock() {
+                            *g = Some(outcome);
+                        }
+                        h
+                    }
+                    CcOp::NightLight(h, en) => {
+                        let _ = set_night_light_enabled(en);
+                        h
+                    }
+                    CcOp::FocusDnd(h, en) => {
+                        let _ = set_focus_dnd_active(en);
+                        h
+                    }
+                    CcOp::Hotspot(h, en) => {
+                        let _ = set_mobile_hotspot_enabled(en);
+                        h
+                    }
+                    CcOp::Toggle(h, tk) => {
+                        match tk {
+                            CcOpKey::A11yMagnifier => {
+                                let _ = toggle_magnifier();
+                            }
+                            CcOpKey::A11yColorFilters => {
+                                let _ = toggle_color_filters();
+                            }
+                            CcOpKey::A11yCaptions => {
+                                let _ = toggle_live_captions();
+                            }
+                            CcOpKey::A11yHighContrast => {
+                                let _ = toggle_high_contrast();
+                            }
+                            CcOpKey::A11yNarrator => {
+                                let _ = toggle_narrator();
+                            }
+                            CcOpKey::A11yOsk => {
+                                let _ = toggle_osk();
+                            }
+                            CcOpKey::StudioMicMute => {
+                                toggle_master_mic_mute();
+                            }
+                            _ => {}
+                        }
+                        h
+                    }
+                };
+                spawn_async_refresh(hwnd_raw);
+            });
+        shared
+    });
+    if let Ok(mut q) = state.0.lock() {
+        if !q.slots.contains_key(&key) {
+            q.order.push(key);
+        }
+        // Coalesce rapid repeated toggles of the same control to the latest desired value.
+        q.slots.insert(key, op);
+        state.1.notify_one();
+    }
 }
 
 #[derive(Clone)]
@@ -419,9 +627,8 @@ enum CcCustomizeRowKind {
     Tile {
         idx: usize,
         visible: bool,
+        grip_rect: D2D_RECT_F,
         toggle_rect: D2D_RECT_F,
-        up_rect: D2D_RECT_F,
-        down_rect: D2D_RECT_F,
     },
     AddApp,
     CustomApp {
@@ -440,26 +647,34 @@ struct CcLayout {
     media_prev_rect: Option<D2D_RECT_F>,
     media_play_rect: Option<D2D_RECT_F>,
     media_next_rect: Option<D2D_RECT_F>,
+    media_open_rect: Option<D2D_RECT_F>,
+    media_divider_y: Option<f32>,
     panel_top: f32,
-    body_card_rect: D2D_RECT_F,
     grid_area: Option<D2D_RECT_F>,
     tiles: Vec<(CcHitTarget, Option<CcHitTarget>, D2D_RECT_F, D2D_RECT_F)>,
     pager_dots: Vec<(usize, D2D_RECT_F)>,
-    pager_arrow: Option<D2D_RECT_F>,
-    sliders_card_rect: D2D_RECT_F,
+    sliders_divider_y: Option<f32>,
+    sliders_visible: bool,
     bright_slider_rect: D2D_RECT_F,
+    bright_pct_rect: D2D_RECT_F,
+    display_drill_rect: D2D_RECT_F,
     mute_btn_rect: D2D_RECT_F,
     vol_slider_rect: D2D_RECT_F,
+    vol_pct_rect: D2D_RECT_F,
     vol_mixer_rect: D2D_RECT_F,
-    apps_card_rect: Option<D2D_RECT_F>,
+    apps_divider_y: Option<f32>,
     custom_app_rects: Vec<(usize, D2D_RECT_F, D2D_RECT_F)>,
     add_app_rect: Option<D2D_RECT_F>,
+    footer_divider_y: f32,
     battery_pill_rect: Option<D2D_RECT_F>,
     edit_controls_rect: D2D_RECT_F,
     power_btn_rect: D2D_RECT_F,
     settings_btn_rect: D2D_RECT_F,
-    a11y_back_rect: Option<D2D_RECT_F>,
-    a11y_rows: Vec<(CcHitTarget, D2D_RECT_F)>,
+    #[allow(dead_code)]
+    subpage_header_bottom: Option<f32>,
+    subpage_back_rect: Option<D2D_RECT_F>,
+    subpage_gear_rect: Option<(CcHitTarget, D2D_RECT_F)>,
+    subpage_rows: Vec<(CcHitTarget, D2D_RECT_F)>,
     customize_reset_rect: Option<D2D_RECT_F>,
     customize_rows: Vec<CcCustomizeRow>,
     customize_total_items: usize,
@@ -477,7 +692,7 @@ fn tile_def_from_id(id: &str) -> Option<(CcHitTarget, Option<CcHitTarget>)> {
         "night_light" => Some((CcHitTarget::NightLight, Some(CcHitTarget::NightLightOpen))),
         "focus_dnd" => Some((CcHitTarget::FocusDnd, None)),
         "hotspot" => Some((CcHitTarget::Hotspot, None)),
-        "projection" => Some((CcHitTarget::Projection, None)),
+        "projection" => Some((CcHitTarget::Projection, Some(CcHitTarget::ProjectionOpen))),
         "theme" => Some((CcHitTarget::ThemeToggle, None)),
         "awake" => Some((CcHitTarget::Awake, None)),
         _ => None,
@@ -486,8 +701,8 @@ fn tile_def_from_id(id: &str) -> Option<(CcHitTarget, Option<CcHitTarget>)> {
 
 fn tile_display_name(id: &str, lang: UiLang) -> String {
     match id {
-        "wifi" => "Wi-Fi".to_string(),
-        "bluetooth" => "Bluetooth".to_string(),
+        "wifi" => lang.t("mod.wifi").to_string(),
+        "bluetooth" => lang.t("mod.bluetooth").to_string(),
         "studio" => lang.t("cc.studio_effects").to_string(),
         "airplane" => lang.t("cc.airplane_mode").to_string(),
         "accessibility" => lang.t("cc.accessibility").to_string(),
@@ -502,16 +717,34 @@ fn tile_display_name(id: &str, lang: UiLang) -> String {
     }
 }
 
-fn page_count_for_cfg(cfg: &ControlCenterConfig) -> usize {
-    let n = cfg.visible_tiles().len().max(1);
+/// Filters visible tiles for the active hardware matrix without mutating user preferences.
+fn visible_tile_ids_for_hw(cfg: &ControlCenterConfig, hw: CcHardwareFlags) -> Vec<String> {
+    cfg.visible_tiles()
+        .into_iter()
+        .filter(|id| match id.as_str() {
+            "energy_saver" => hw.battery_present,
+            "bluetooth" => hw.bt_available,
+            _ => true,
+        })
+        .collect()
+}
+
+fn page_count_for_hw(cfg: &ControlCenterConfig, hw: CcHardwareFlags) -> usize {
+    let n = visible_tile_ids_for_hw(cfg, hw).len().max(1);
     n.div_ceil(6)
 }
 
-fn page_tile_defs_for_cfg(
+#[cfg(test)]
+fn page_count_for_cfg(cfg: &ControlCenterConfig) -> usize {
+    page_count_for_hw(cfg, CcHardwareFlags::default())
+}
+
+fn page_tile_defs_for_hw(
     cfg: &ControlCenterConfig,
+    hw: CcHardwareFlags,
     page: usize,
 ) -> Vec<(CcHitTarget, Option<CcHitTarget>)> {
-    let vis = cfg.visible_tiles();
+    let vis = visible_tile_ids_for_hw(cfg, hw);
     let start = page.saturating_mul(6);
     if start >= vis.len() {
         return Vec::new();
@@ -528,33 +761,38 @@ fn all_tile_defs(page: usize) -> Vec<(CcHitTarget, Option<CcHitTarget>)> {
         hidden_tiles: Vec::new(),
         ..ControlCenterConfig::default()
     };
-    page_tile_defs_for_cfg(&all_cfg, page)
+    page_tile_defs_for_hw(&all_cfg, CcHardwareFlags::default(), page)
 }
 
 #[cfg(test)]
 fn page_tile_defs(page: usize) -> Vec<(CcHitTarget, Option<CcHitTarget>)> {
-    page_tile_defs_for_cfg(&ControlCenterConfig::default(), page)
+    page_tile_defs_for_hw(
+        &ControlCenterConfig::default(),
+        CcHardwareFlags::default(),
+        page,
+    )
 }
 
 fn build_tiles_for_page(
     width: f32,
     gy: f32,
     cfg: &ControlCenterConfig,
+    hw: CcHardwareFlags,
     page: usize,
 ) -> (
     D2D_RECT_F,
     Vec<(CcHitTarget, Option<CcHitTarget>, D2D_RECT_F, D2D_RECT_F)>,
 ) {
-    let page_count = page_count_for_cfg(cfg);
-    let defs = page_tile_defs_for_cfg(cfg, page);
+    let page_count = page_count_for_hw(cfg, hw);
+    let defs = page_tile_defs_for_hw(cfg, hw, page);
     let cols = 3usize;
     let rows = if page_count == 1 && defs.len() <= 3 {
         1usize
     } else {
         2usize
     };
-    let right_reserve = if page_count > 1 { PAGER_W + 4.0 } else { 0.0 };
-    let grid_w = width - OUTER_PAD * 2.0 - right_reserve;
+    // Full-width centered 3x2 grid (vertical right-side pager rail removed per Sheet 03).
+    let grid_w = width - OUTER_PAD * 2.0;
     let col_w = (grid_w - TILE_GAP_X * (cols as f32 - 1.0)) / cols as f32;
     let grid_h = TILE_CELL_H * rows as f32 + if rows > 1 { TILE_GAP_Y } else { 0.0 };
     let grid_area = D2D_RECT_F {
@@ -577,9 +815,9 @@ fn build_tiles_for_page(
         };
         let label_rect = D2D_RECT_F {
             left: bx - 3.0,
-            top: by + TILE_BTN_H + 3.0,
+            top: by + TILE_BTN_H + 5.0,
             right: bx + col_w + 3.0,
-            bottom: by + TILE_CELL_H + 2.0,
+            bottom: by + TILE_CELL_H + 3.0,
         };
         tiles.push((primary, secondary, btn_rect, label_rect));
     }
@@ -590,11 +828,13 @@ fn customize_subview_layout(
     width: f32,
     panel_top: f32,
     cfg: &ControlCenterConfig,
+    hw: CcHardwareFlags,
     lang: UiLang,
     scroll: usize,
 ) -> (
     D2D_RECT_F,
     D2D_RECT_F,
+    f32,
     Vec<CcCustomizeRow>,
     usize,
     usize,
@@ -604,28 +844,33 @@ fn customize_subview_layout(
     let back_rect = D2D_RECT_F {
         left: OUTER_PAD,
         top: hy,
-        right: OUTER_PAD + 30.0,
+        right: OUTER_PAD + 28.0,
         bottom: hy + 28.0,
     };
     let reset_rect = D2D_RECT_F {
-        left: width - OUTER_PAD - 64.0,
-        top: hy + 2.0,
+        left: width - OUTER_PAD - 62.0,
+        top: hy + 1.0,
         right: width - OUTER_PAD,
-        bottom: hy + 26.0,
+        bottom: hy + 27.0,
     };
+    let header_bottom = panel_top + SUBPAGE_HEADER_H;
 
     let order = cfg.normalized_tile_order();
     let mut all_items: Vec<(String, CcCustomizeRowKind)> =
         Vec::with_capacity(order.len() + 1 + cfg.custom_apps.len());
     for (idx, id) in order.iter().enumerate() {
+        let display_label = if id == "wifi" && !hw.wifi_has_adapter {
+            lang.t("wifi.ethernet").to_string()
+        } else {
+            tile_display_name(id, lang)
+        };
         all_items.push((
-            tile_display_name(id, lang),
+            display_label,
             CcCustomizeRowKind::Tile {
                 idx,
                 visible: !cfg.is_tile_hidden(id),
+                grip_rect: D2D_RECT_F::default(),
                 toggle_rect: D2D_RECT_F::default(),
-                up_rect: D2D_RECT_F::default(),
-                down_rect: D2D_RECT_F::default(),
             },
         ));
     }
@@ -644,13 +889,14 @@ fn customize_subview_layout(
     }
 
     let total_items = all_items.len();
-    const MAX_VISIBLE_ROWS: usize = 7;
+    // Variant 1 hides Now Playing & Sliders so Edit Controls breathes cleanly with minimal scrolling.
+    const MAX_VISIBLE_ROWS: usize = 12;
     let max_scroll = total_items.saturating_sub(MAX_VISIBLE_ROWS);
     let start = scroll.min(max_scroll);
     let end = (start + MAX_VISIBLE_ROWS).min(total_items);
 
-    let mut ry = hy + 36.0;
-    let row_h = 30.0_f32;
+    let mut ry = header_bottom + 4.0;
+    let row_h = 33.0_f32;
     let mut rows = Vec::with_capacity(end.saturating_sub(start));
     for (label, kind) in all_items
         .into_iter()
@@ -665,30 +911,23 @@ fn customize_subview_layout(
         };
         let resolved_kind = match kind {
             CcCustomizeRowKind::Tile { idx, visible, .. } => {
-                let down_rect = D2D_RECT_F {
-                    left: rr.right - 24.0,
-                    top: rr.top + 3.0,
-                    right: rr.right - 2.0,
-                    bottom: rr.bottom - 3.0,
-                };
-                let up_rect = D2D_RECT_F {
-                    left: down_rect.left - 24.0,
-                    top: rr.top + 3.0,
-                    right: down_rect.left - 2.0,
-                    bottom: rr.bottom - 3.0,
+                let grip_rect = D2D_RECT_F {
+                    left: rr.left,
+                    top: rr.top,
+                    right: rr.left + 26.0,
+                    bottom: rr.bottom,
                 };
                 let toggle_rect = D2D_RECT_F {
-                    left: up_rect.left - 40.0,
-                    top: rr.top + 3.0,
-                    right: up_rect.left - 4.0,
-                    bottom: rr.bottom - 3.0,
+                    left: rr.right - 38.0,
+                    top: rr.top + 4.0,
+                    right: rr.right,
+                    bottom: rr.bottom - 4.0,
                 };
                 CcCustomizeRowKind::Tile {
                     idx,
                     visible,
+                    grip_rect,
                     toggle_rect,
-                    up_rect,
-                    down_rect,
                 }
             }
             CcCustomizeRowKind::AddApp => CcCustomizeRowKind::AddApp,
@@ -696,7 +935,7 @@ fn customize_subview_layout(
                 let remove_rect = D2D_RECT_F {
                     left: rr.right - 28.0,
                     top: rr.top + 3.0,
-                    right: rr.right - 4.0,
+                    right: rr.right - 2.0,
                     bottom: rr.bottom - 3.0,
                 };
                 CcCustomizeRowKind::CustomApp {
@@ -710,13 +949,14 @@ fn customize_subview_layout(
             label,
             kind: resolved_kind,
         });
-        ry += row_h + 4.0;
+        ry += row_h;
     }
 
     let visible_items = rows.len();
     (
         back_rect,
         reset_rect,
+        header_bottom,
         rows,
         total_items,
         visible_items,
@@ -728,18 +968,33 @@ fn subview_rows_for(
     width: f32,
     panel_top: f32,
     view: CcView,
-) -> (D2D_RECT_F, Vec<(CcHitTarget, D2D_RECT_F)>, f32) {
+) -> (
+    D2D_RECT_F,
+    Option<(CcHitTarget, D2D_RECT_F)>,
+    f32,
+    Vec<(CcHitTarget, D2D_RECT_F)>,
+    f32,
+) {
     let hy = panel_top + 10.0;
     let back_rect = D2D_RECT_F {
         left: OUTER_PAD,
         top: hy,
-        right: OUTER_PAD + 30.0,
+        right: OUTER_PAD + 28.0,
         bottom: hy + 28.0,
     };
-    let mut ry = hy + 36.0;
+    let header_gear_rect = D2D_RECT_F {
+        left: width - OUTER_PAD - 28.0,
+        top: hy,
+        right: width - OUTER_PAD,
+        bottom: hy + 28.0,
+    };
+    let header_bottom = panel_top + SUBPAGE_HEADER_H;
+    let mut ry = header_bottom + 6.0;
     let mut rows = Vec::new();
+    let mut gear_action = None;
     match view {
         CcView::Accessibility => {
+            gear_action = Some((CcHitTarget::A11yAllSettings, header_gear_rect));
             let row_targets = [
                 CcHitTarget::A11yMagnifier,
                 CcHitTarget::A11yColorFilters,
@@ -747,14 +1002,9 @@ fn subview_rows_for(
                 CcHitTarget::A11yHighContrast,
                 CcHitTarget::A11yNarrator,
                 CcHitTarget::A11yOsk,
-                CcHitTarget::A11yAllSettings,
             ];
-            for (idx, t) in row_targets.into_iter().enumerate() {
-                let h = if idx + 1 == row_targets.len() {
-                    30.0
-                } else {
-                    32.0
-                };
+            for t in row_targets {
+                let h = 38.0;
                 rows.push((
                     t,
                     D2D_RECT_F {
@@ -764,17 +1014,14 @@ fn subview_rows_for(
                         bottom: ry + h,
                     },
                 ));
-                ry += h + 4.0;
+                ry += h;
             }
         }
         CcView::StudioEffects => {
-            let row_targets = [
-                CcHitTarget::StudioMicMute,
-                CcHitTarget::StudioOpenCamera,
-                CcHitTarget::StudioCameraSettings,
-            ];
+            gear_action = Some((CcHitTarget::StudioCameraSettings, header_gear_rect));
+            let row_targets = [CcHitTarget::StudioMicMute, CcHitTarget::StudioOpenCamera];
             for t in row_targets {
-                let h = 34.0;
+                let h = 40.0;
                 rows.push((
                     t,
                     D2D_RECT_F {
@@ -784,32 +1031,33 @@ fn subview_rows_for(
                         bottom: ry + h,
                     },
                 ));
-                ry += h + 5.0;
+                ry += h;
             }
         }
         CcView::NightLight => {
-            // Header right: inline On/Off switch directly next to "< Night Light"
+            gear_action = Some((CcHitTarget::NlOpenWindowsSettings, header_gear_rect));
+            // Header inline On/Off switch sits neatly to the left of the hollow settings gear.
             rows.push((
                 CcHitTarget::NlToggle,
                 D2D_RECT_F {
-                    left: width - OUTER_PAD - 44.0,
+                    left: header_gear_rect.left - 44.0,
                     top: hy,
-                    right: width - OUTER_PAD,
+                    right: header_gear_rect.left - 8.0,
                     bottom: hy + 28.0,
                 },
             ));
             // Warmth slider (caption sits neatly above track)
-            ry += 22.0;
+            ry += 28.0;
             rows.push((
                 CcHitTarget::NlStrengthSlider,
                 D2D_RECT_F {
                     left: OUTER_PAD,
                     top: ry,
                     right: width - OUTER_PAD,
-                    bottom: ry + 28.0,
+                    bottom: ry + 32.0,
                 },
             ));
-            ry += 38.0;
+            ry += 44.0;
             // Three compact warmth presets
             let total_w = width - OUTER_PAD * 2.0;
             let gap = 8.0_f32;
@@ -829,28 +1077,18 @@ fn subview_rows_for(
                         left: px,
                         top: ry,
                         right: px + pill_w,
-                        bottom: ry + 30.0,
+                        bottom: ry + 32.0,
                     },
                 ));
             }
-            ry += 36.0;
-            // Minimal settings link
-            rows.push((
-                CcHitTarget::NlOpenWindowsSettings,
-                D2D_RECT_F {
-                    left: OUTER_PAD,
-                    top: ry,
-                    right: width - OUTER_PAD,
-                    bottom: ry + 28.0,
-                },
-            ));
-            ry += 30.0;
+            ry += 40.0;
         }
         CcView::Main | CcView::Customize => {}
     }
-    (back_rect, rows, ry + 6.0)
+    (back_rect, gear_action, header_bottom, rows, ry + 8.0)
 }
 
+#[cfg(test)]
 fn compute_layout_for(
     width: f32,
     has_media: bool,
@@ -861,7 +1099,33 @@ fn compute_layout_for(
     lang: UiLang,
     customize_scroll: usize,
 ) -> CcLayout {
-    let mut y = SECTION_INSET;
+    compute_layout_for_hw(
+        width,
+        has_media,
+        view,
+        page,
+        CcHardwareFlags {
+            battery_present,
+            bt_available: true,
+            wifi_has_adapter: true,
+        },
+        cc_cfg,
+        lang,
+        customize_scroll,
+    )
+}
+
+fn compute_layout_for_hw(
+    width: f32,
+    has_media: bool,
+    view: CcView,
+    page: usize,
+    hw: CcHardwareFlags,
+    cc_cfg: &ControlCenterConfig,
+    lang: UiLang,
+    customize_scroll: usize,
+) -> CcLayout {
+    let mut y = 0.0_f32;
     let mut media_rect = None;
     let mut media_pill_rect = None;
     let mut media_art_rect = None;
@@ -869,67 +1133,86 @@ fn compute_layout_for(
     let mut media_prev_rect = None;
     let mut media_play_rect = None;
     let mut media_next_rect = None;
+    let mut media_open_rect = None;
+    let mut media_divider_y = None;
 
-    if has_media && cc_cfg.show_media_card {
+    // Variant 1 Full Subpage Morph: hide Now Playing and Sliders inside focused subpages!
+    let is_main = view == CcView::Main;
+
+    if is_main && has_media && cc_cfg.show_media_card {
         let mr = D2D_RECT_F {
-            left: SECTION_INSET,
-            top: y,
-            right: width - SECTION_INSET,
-            bottom: y + MEDIA_CARD_H,
+            left: 0.0,
+            top: 0.0,
+            right: width,
+            bottom: MEDIA_ROW_H,
         };
         media_rect = Some(mr);
-        media_pill_rect = Some(D2D_RECT_F {
-            left: mr.right - 34.0,
-            top: mr.top + 8.0,
-            right: mr.right - 10.0,
-            bottom: mr.top + 26.0,
-        });
-        let art_sz = 46.0_f32;
-        let art_top = mr.top + 28.0;
+        let art_y = MEDIA_TOP_PAD;
         let art_r = D2D_RECT_F {
-            left: mr.right - CARD_PAD - art_sz,
-            top: art_top,
-            right: mr.right - CARD_PAD,
-            bottom: art_top + art_sz,
+            left: OUTER_PAD,
+            top: art_y,
+            right: OUTER_PAD + MEDIA_ART_SZ,
+            bottom: art_y + MEDIA_ART_SZ,
         };
         media_art_rect = Some(art_r);
+
+        // Right-aligned compact transport cluster: [|<] (>) [>|] [>]
+        let cy = art_y + MEDIA_ART_SZ * 0.5;
+        let chev_r = D2D_RECT_F {
+            left: width - OUTER_PAD - 14.0,
+            top: cy - 12.0,
+            right: width - OUTER_PAD + 2.0,
+            bottom: cy + 12.0,
+        };
+        let next_r = D2D_RECT_F {
+            left: chev_r.left - 22.0,
+            top: cy - 12.0,
+            right: chev_r.left - 2.0,
+            bottom: cy + 12.0,
+        };
+        let play_r = D2D_RECT_F {
+            left: next_r.left - 32.0,
+            top: cy - 14.0,
+            right: next_r.left - 4.0,
+            bottom: cy + 14.0,
+        };
+        let prev_r = D2D_RECT_F {
+            left: play_r.left - 24.0,
+            top: cy - 12.0,
+            right: play_r.left - 4.0,
+            bottom: cy + 12.0,
+        };
+        media_open_rect = Some(chev_r);
+        media_next_rect = Some(next_r);
+        media_play_rect = Some(play_r);
+        media_prev_rect = Some(prev_r);
+
+        let info_left = art_r.right + 12.0;
+        let info_right = (prev_r.left - 8.0).max(info_left + 40.0);
+        media_pill_rect = Some(D2D_RECT_F {
+            left: info_left,
+            top: art_y - 1.0,
+            right: info_right.min(info_left + 128.0),
+            bottom: art_y + 14.0,
+        });
         media_info_rect = Some(D2D_RECT_F {
-            left: mr.left + CARD_PAD,
-            top: art_top,
-            right: art_r.left - 10.0,
-            bottom: art_top + art_sz,
+            left: info_left,
+            top: art_y + 13.0,
+            right: info_right,
+            bottom: art_r.bottom + 1.0,
         });
-        let ctrl_y = mr.bottom - 18.0;
-        let cx = width * 0.5;
-        let step = 50.0_f32;
-        media_prev_rect = Some(D2D_RECT_F {
-            left: cx - step - 16.0,
-            top: ctrl_y - 14.0,
-            right: cx - step + 16.0,
-            bottom: ctrl_y + 14.0,
-        });
-        media_play_rect = Some(D2D_RECT_F {
-            left: cx - 19.0,
-            top: ctrl_y - 15.0,
-            right: cx + 19.0,
-            bottom: ctrl_y + 15.0,
-        });
-        media_next_rect = Some(D2D_RECT_F {
-            left: cx + step - 16.0,
-            top: ctrl_y - 14.0,
-            right: cx + step + 16.0,
-            bottom: ctrl_y + 14.0,
-        });
-        y += MEDIA_CARD_H + SECTION_GAP;
+        y = MEDIA_ROW_H;
+        media_divider_y = Some(y);
     }
 
     let panel_top = y;
     let mut tiles = Vec::new();
     let mut pager_dots = Vec::new();
-    let mut pager_arrow = None;
     let mut grid_area = None;
-    let mut a11y_back_rect = None;
-    let mut a11y_rows = Vec::new();
+    let mut subpage_header_bottom = None;
+    let mut subpage_back_rect = None;
+    let mut subpage_gear_rect = None;
+    let mut subpage_rows = Vec::new();
     let mut customize_reset_rect = None;
     let mut customize_rows = Vec::new();
     let mut customize_total_items = 0usize;
@@ -937,108 +1220,129 @@ fn compute_layout_for(
 
     match view {
         CcView::Main => {
-            let gy = panel_top + 11.0;
-            let p_count = page_count_for_cfg(cc_cfg);
+            let gy = panel_top + GRID_PAD_TOP;
+            let p_count = page_count_for_hw(cc_cfg, hw);
             let clamped_page = page.min(p_count.saturating_sub(1));
-            let (ga, t) = build_tiles_for_page(width, gy, cc_cfg, clamped_page);
+            let (ga, t) = build_tiles_for_page(width, gy, cc_cfg, hw, clamped_page);
             let grid_h = ga.bottom - ga.top;
             grid_area = Some(ga);
             tiles = t;
+            y = gy + grid_h;
 
             if p_count > 1 {
-                let rail_cx = width - SECTION_INSET - 9.5;
-                let rail_cy = gy + grid_h * 0.42;
+                let dots_cy = y + 10.0;
+                let dot_step = 11.0_f32;
+                let total_w = (p_count.saturating_sub(1)) as f32 * dot_step;
+                let start_cx = (width - total_w) * 0.5;
                 for p_idx in 0..p_count {
-                    let dy = rail_cy - 13.0 + p_idx as f32 * 14.0;
+                    let cx = start_cx + p_idx as f32 * dot_step;
                     pager_dots.push((
                         p_idx,
                         D2D_RECT_F {
-                            left: rail_cx - 7.5,
-                            top: dy - 6.0,
-                            right: rail_cx + 7.5,
-                            bottom: dy + 6.0,
+                            left: cx - 5.0,
+                            top: dots_cy - 6.0,
+                            right: cx + 5.0,
+                            bottom: dots_cy + 6.0,
                         },
                     ));
                 }
-                pager_arrow = Some(D2D_RECT_F {
-                    left: rail_cx - 8.5,
-                    top: rail_cy + 14.0,
-                    right: rail_cx + 8.5,
-                    bottom: rail_cy + 31.0,
-                });
+                y += PAGER_BAR_H;
             }
-            y = gy + grid_h + 9.0;
+            y += GRID_PAD_BOT;
         }
         CcView::Accessibility | CcView::StudioEffects | CcView::NightLight => {
-            let (back_r, rows, next_y) = subview_rows_for(width, panel_top, view);
-            a11y_back_rect = Some(back_r);
-            a11y_rows = rows;
-            y = next_y + 2.0;
+            let (back_r, gear_r, hdr_bot, rows, next_y) = subview_rows_for(width, panel_top, view);
+            subpage_back_rect = Some(back_r);
+            subpage_gear_rect = gear_r;
+            subpage_header_bottom = Some(hdr_bot);
+            subpage_rows = rows;
+            y = next_y;
         }
         CcView::Customize => {
-            let (back_r, reset_r, rows, tot, vis, next_y) =
-                customize_subview_layout(width, panel_top, cc_cfg, lang, customize_scroll);
-            a11y_back_rect = Some(back_r);
+            let (back_r, reset_r, hdr_bot, rows, tot, vis, next_y) =
+                customize_subview_layout(width, panel_top, cc_cfg, hw, lang, customize_scroll);
+            subpage_back_rect = Some(back_r);
             customize_reset_rect = Some(reset_r);
+            subpage_header_bottom = Some(hdr_bot);
             customize_rows = rows;
             customize_total_items = tot;
             customize_visible_items = vis;
-            y = next_y + 2.0;
+            y = next_y;
         }
     }
 
-    let body_card_rect = D2D_RECT_F {
-        left: SECTION_INSET,
-        top: panel_top,
-        right: width - SECTION_INSET,
-        bottom: y,
-    };
+    let mut sliders_divider_y = None;
+    let mut bright_slider_rect = D2D_RECT_F::default();
+    let mut bright_pct_rect = D2D_RECT_F::default();
+    let mut display_drill_rect = D2D_RECT_F::default();
+    let mut mute_btn_rect = D2D_RECT_F::default();
+    let mut vol_slider_rect = D2D_RECT_F::default();
+    let mut vol_pct_rect = D2D_RECT_F::default();
+    let mut vol_mixer_rect = D2D_RECT_F::default();
 
-    y += SECTION_GAP;
-    let sliders_top = y;
-    y += 9.0;
-    let bright_slider_rect = D2D_RECT_F {
-        left: OUTER_PAD + 32.0,
-        top: y,
-        right: width - OUTER_PAD,
-        bottom: y + SLIDER_ROW_H,
-    };
-    y += SLIDER_ROW_H + 7.0;
+    if is_main {
+        sliders_divider_y = Some(y);
+        y += SLIDERS_PAD_V;
+        let drill_w = 42.0_f32;
+        let drill_h = 32.0_f32;
+        let pct_w = 34.0_f32;
+        let row_gap = 8.0_f32;
 
-    let mute_btn_rect = D2D_RECT_F {
-        left: OUTER_PAD,
-        top: y + 2.0,
-        right: OUTER_PAD + 28.0,
-        bottom: y + SLIDER_ROW_H - 2.0,
-    };
-    let vol_mixer_rect = D2D_RECT_F {
-        left: width - OUTER_PAD - 34.0,
-        top: y + 2.0,
-        right: width - OUTER_PAD,
-        bottom: y + SLIDER_ROW_H - 2.0,
-    };
-    let vol_slider_rect = D2D_RECT_F {
-        left: mute_btn_rect.right + 4.0,
-        top: y,
-        right: vol_mixer_rect.left - 6.0,
-        bottom: y + SLIDER_ROW_H,
-    };
-    y += SLIDER_ROW_H + 9.0;
-    let sliders_card_rect = D2D_RECT_F {
-        left: SECTION_INSET,
-        top: sliders_top,
-        right: width - SECTION_INSET,
-        bottom: y,
-    };
+        // Brightness row: [Hero Spatial Slider] [65%] [[🖥 >]]
+        display_drill_rect = D2D_RECT_F {
+            left: width - OUTER_PAD - drill_w,
+            top: y + (SLIDER_ROW_H - drill_h) * 0.5,
+            right: width - OUTER_PAD,
+            bottom: y + (SLIDER_ROW_H + drill_h) * 0.5,
+        };
+        bright_pct_rect = D2D_RECT_F {
+            left: display_drill_rect.left - row_gap - pct_w,
+            top: y,
+            right: display_drill_rect.left - row_gap,
+            bottom: y + SLIDER_ROW_H,
+        };
+        bright_slider_rect = D2D_RECT_F {
+            left: OUTER_PAD,
+            top: y,
+            right: bright_pct_rect.left - row_gap,
+            bottom: y + SLIDER_ROW_H,
+        };
+        y += SLIDER_ROW_H + SLIDER_ROW_GAP;
 
-    // Quick-Launch Custom Apps Card — only shown on Main view once the user has added apps
-    // (new apps are added inside Customize / Edit Controls so Main stays clean and uncluttered).
-    let mut apps_card_rect = None;
+        // Volume row: [Hero Spatial Slider w/ left mute icon region] [40%] [[🎚 >]]
+        vol_mixer_rect = D2D_RECT_F {
+            left: width - OUTER_PAD - drill_w,
+            top: y + (SLIDER_ROW_H - drill_h) * 0.5,
+            right: width - OUTER_PAD,
+            bottom: y + (SLIDER_ROW_H + drill_h) * 0.5,
+        };
+        vol_pct_rect = D2D_RECT_F {
+            left: vol_mixer_rect.left - row_gap - pct_w,
+            top: y,
+            right: vol_mixer_rect.left - row_gap,
+            bottom: y + SLIDER_ROW_H,
+        };
+        vol_slider_rect = D2D_RECT_F {
+            left: OUTER_PAD,
+            top: y,
+            right: vol_pct_rect.left - row_gap,
+            bottom: y + SLIDER_ROW_H,
+        };
+        mute_btn_rect = D2D_RECT_F {
+            left: vol_slider_rect.left,
+            top: vol_slider_rect.top,
+            right: vol_slider_rect.left + 32.0,
+            bottom: vol_slider_rect.bottom,
+        };
+        y += SLIDER_ROW_H + SLIDERS_PAD_V;
+    }
+
+    // Quick-Launch Custom Apps row (directly on shell separated by hairline, Main only)
+    let mut apps_divider_y = None;
     let mut custom_app_rects = Vec::new();
     let mut add_app_rect = None;
-    if view == CcView::Main && !cc_cfg.custom_apps.is_empty() {
-        y += SECTION_GAP;
-        let apps_top = y;
+    if is_main && !cc_cfg.custom_apps.is_empty() {
+        apps_divider_y = Some(y);
         let app_count = cc_cfg.custom_apps.len();
         let cols = 5usize;
         let show_add = app_count < 16;
@@ -1050,7 +1354,7 @@ fn compute_layout_for(
         let icon_sz = 38.0_f32;
         let row_h = icon_sz + 18.0;
         let gap_y = 6.0_f32;
-        let start_y = apps_top + 10.0;
+        let start_y = y + 12.0;
         let max_slots = (rows * cols).min(total_slots);
         for slot in 0..max_slots {
             let r = slot / cols;
@@ -1075,49 +1379,51 @@ fn compute_layout_for(
                 add_app_rect = Some(btn_r);
             }
         }
-        let card_bottom =
-            start_y + rows as f32 * row_h + (rows.saturating_sub(1)) as f32 * gap_y + 8.0;
-        apps_card_rect = Some(D2D_RECT_F {
-            left: SECTION_INSET,
-            top: apps_top,
-            right: width - SECTION_INSET,
-            bottom: card_bottom,
-        });
-        y = card_bottom;
+        y = start_y + rows as f32 * row_h + (rows.saturating_sub(1)) as f32 * gap_y + 10.0;
     }
 
-    y += 4.0;
-    let footer_top = y + 4.0;
-    let footer_bot = y + FOOTER_H - 6.0;
-    let battery_pill_rect = battery_present.then_some(D2D_RECT_F {
-        left: SECTION_INSET + 2.0,
-        top: footer_top + 1.0,
-        right: SECTION_INSET + 76.0,
-        bottom: footer_bot - 1.0,
+    // Footer (1 DIP hairline on top; battery pill left [hidden on Desktop PCs!]; 3 circular 28x28 buttons right)
+    let footer_divider_y = y;
+    let btn_sz = 28.0_f32;
+    let btn_top = y + (FOOTER_H - btn_sz) * 0.5;
+    let btn_bot = btn_top + btn_sz;
+    let battery_pill_rect = hw.battery_present.then_some(D2D_RECT_F {
+        left: OUTER_PAD,
+        top: btn_top + 1.0,
+        right: OUTER_PAD + 74.0,
+        bottom: btn_bot - 1.0,
     });
     let settings_btn_rect = D2D_RECT_F {
-        left: width - SECTION_INSET - 30.0,
-        top: footer_top,
-        right: width - SECTION_INSET - 2.0,
-        bottom: footer_bot,
+        left: width - OUTER_PAD - btn_sz,
+        top: btn_top,
+        right: width - OUTER_PAD,
+        bottom: btn_bot,
     };
     let power_btn_rect = D2D_RECT_F {
-        left: settings_btn_rect.left - 34.0,
-        top: footer_top,
-        right: settings_btn_rect.left - 6.0,
-        bottom: footer_bot,
+        left: settings_btn_rect.left - 8.0 - btn_sz,
+        top: btn_top,
+        right: settings_btn_rect.left - 8.0,
+        bottom: btn_bot,
     };
-    // Refined compact right-aligned "Edit" / "Done" capsule beside Power & Settings
-    let edit_min_left = battery_pill_rect
-        .map(|b| b.right + 10.0)
-        .unwrap_or(SECTION_INSET + 2.0);
-    let edit_right = power_btn_rect.left - 8.0;
-    let edit_left = (edit_right - 108.0).max(edit_min_left);
-    let edit_controls_rect = D2D_RECT_F {
-        left: edit_left,
-        top: footer_top + 1.0,
-        right: edit_right.max(edit_left + 72.0),
-        bottom: footer_bot - 1.0,
+    // Circular 28x28 pencil button on Main/subviews; ONE solid Primary CTA `Done` pill inside Customize.
+    let edit_controls_rect = if view == CcView::Customize {
+        let right = power_btn_rect.left - 8.0;
+        let min_left = battery_pill_rect
+            .map(|b| b.right + 10.0)
+            .unwrap_or(OUTER_PAD);
+        D2D_RECT_F {
+            left: (right - 72.0).max(min_left),
+            top: btn_top,
+            right,
+            bottom: btn_bot,
+        }
+    } else {
+        D2D_RECT_F {
+            left: power_btn_rect.left - 8.0 - btn_sz,
+            top: btn_top,
+            right: power_btn_rect.left - 8.0,
+            bottom: btn_bot,
+        }
     };
     y += FOOTER_H;
 
@@ -1130,26 +1436,33 @@ fn compute_layout_for(
         media_prev_rect,
         media_play_rect,
         media_next_rect,
+        media_open_rect,
+        media_divider_y,
         panel_top,
-        body_card_rect,
         grid_area,
         tiles,
         pager_dots,
-        pager_arrow,
-        sliders_card_rect,
+        sliders_divider_y,
+        sliders_visible: is_main,
         bright_slider_rect,
+        bright_pct_rect,
+        display_drill_rect,
         mute_btn_rect,
         vol_slider_rect,
+        vol_pct_rect,
         vol_mixer_rect,
-        apps_card_rect,
+        apps_divider_y,
         custom_app_rects,
         add_app_rect,
+        footer_divider_y,
         battery_pill_rect,
         edit_controls_rect,
         power_btn_rect,
         settings_btn_rect,
-        a11y_back_rect,
-        a11y_rows,
+        subpage_header_bottom,
+        subpage_back_rect,
+        subpage_gear_rect,
+        subpage_rows,
         customize_reset_rect,
         customize_rows,
         customize_total_items,
@@ -1161,141 +1474,153 @@ fn rect_contains(r: D2D_RECT_F, x: f32, y: f32) -> bool {
     x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
 }
 
-fn draw_transport_glyph(
+unsafe fn draw_hairline_h(
     surface: &GfxSurface,
-    kind: u8,
-    cx: f32,
-    cy: f32,
-    sz: f32,
-    brush: &windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush,
+    x0: f32,
+    x1: f32,
+    y: f32,
+    t: &DesignTokens,
+    alpha: f32,
 ) {
-    const KEY_PREV_TRI: u64 = 0xCC_7201;
-    const KEY_PLAY_TRI: u64 = 0xCC_7202;
-    const KEY_NEXT_TRI: u64 = 0xCC_7203;
-    unsafe {
-        let ctx = &surface.d2d_ctx;
-        let r = sz * 0.44;
-        let fill_unit_geom = |key: u64, pts: [D2D_POINT_2F; 3]| {
-            if let Ok(g) = surface.get_or_create_path_geometry(key, |s| {
-                s.BeginFigure(pts[0], D2D1_FIGURE_BEGIN_FILLED);
-                s.AddLines(&pts[1..]);
-                s.EndFigure(D2D1_FIGURE_END_CLOSED);
-                Ok(())
-            }) {
-                let mut prev_xf = Matrix3x2::identity();
-                ctx.GetTransform(&mut prev_xf);
-                let local = Matrix3x2 {
-                    M11: r,
-                    M12: 0.0,
-                    M21: 0.0,
-                    M22: r,
-                    M31: cx,
-                    M32: cy,
-                };
-                ctx.SetTransform(&(local * prev_xf));
-                ctx.FillGeometry(&g, brush, None);
-                ctx.SetTransform(&prev_xf);
-            }
-        };
-        match kind {
-            // Previous: vertical bar + left triangle
-            0 => {
-                ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: cx - r,
-                            top: cy - r * 0.9,
-                            right: cx - r + 2.2,
-                            bottom: cy + r * 0.9,
-                        },
-                        radiusX: 1.0,
-                        radiusY: 1.0,
-                    },
-                    brush,
-                );
-                fill_unit_geom(
-                    KEY_PREV_TRI,
-                    [
-                        D2D_POINT_2F { x: 1.0, y: -0.85 },
-                        D2D_POINT_2F { x: -0.60, y: 0.0 },
-                        D2D_POINT_2F { x: 1.0, y: 0.85 },
-                    ],
-                );
-            }
-            // Pause: two crisp rounded bars
-            1 => {
-                let bw = 3.1;
-                let gap = 3.2;
-                ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: cx - gap * 0.5 - bw,
-                            top: cy - r * 0.88,
-                            right: cx - gap * 0.5,
-                            bottom: cy + r * 0.88,
-                        },
-                        radiusX: 1.2,
-                        radiusY: 1.2,
-                    },
-                    brush,
-                );
-                ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: cx + gap * 0.5,
-                            top: cy - r * 0.88,
-                            right: cx + gap * 0.5 + bw,
-                            bottom: cy + r * 0.88,
-                        },
-                        radiusX: 1.2,
-                        radiusY: 1.2,
-                    },
-                    brush,
-                );
-            }
-            // Play: right-pointing triangle
-            2 => {
-                fill_unit_geom(
-                    KEY_PLAY_TRI,
-                    [
-                        D2D_POINT_2F { x: -0.62, y: -0.92 },
-                        D2D_POINT_2F { x: 0.98, y: 0.0 },
-                        D2D_POINT_2F { x: -0.62, y: 0.92 },
-                    ],
-                );
-            }
-            // Next: right triangle + vertical bar
-            _ => {
-                ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: cx + r - 2.2,
-                            top: cy - r * 0.9,
-                            right: cx + r,
-                            bottom: cy + r * 0.9,
-                        },
-                        radiusX: 1.0,
-                        radiusY: 1.0,
-                    },
-                    brush,
-                );
-                fill_unit_geom(
-                    KEY_NEXT_TRI,
-                    [
-                        D2D_POINT_2F { x: -1.0, y: -0.85 },
-                        D2D_POINT_2F { x: 0.60, y: 0.0 },
-                        D2D_POINT_2F { x: -1.0, y: 0.85 },
-                    ],
-                );
-            }
+    let base = if t.dark {
+        HAIRLINE_DARK
+    } else {
+        HAIRLINE_LIGHT
+    };
+    if let Ok(b) = surface.get_or_create_brush(color_with_alpha(base, base.a * alpha)) {
+        let py = y.round() + 0.5;
+        surface.d2d_ctx.DrawLine(
+            D2D_POINT_2F { x: x0, y: py },
+            D2D_POINT_2F { x: x1, y: py },
+            &b,
+            1.0,
+            None,
+        );
+    }
+}
+
+/// Sheet 02/03 Hero Spatial Slider: flush-capsule white fill inside frosted track, icon inside left,
+/// NO black numbers inside fill (tabular `%` is rendered outside right!).
+unsafe fn draw_hero_spatial_slider(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    value: f32,
+    enabled: bool,
+    t: &DesignTokens,
+    alpha: f32,
+    is_volume: bool,
+    muted: bool,
+) {
+    let ctx = &surface.d2d_ctx;
+    let h = (rect.bottom - rect.top).max(20.0);
+    let rad = h * 0.5;
+    let rr = D2D1_ROUNDED_RECT {
+        rect,
+        radiusX: rad,
+        radiusY: rad,
+    };
+    let track_bg = if t.dark {
+        D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: (if enabled { 0.085 } else { 0.11 }) * alpha,
         }
+    } else {
+        D2D1_COLOR_F {
+            r: 12.0 / 255.0,
+            g: 14.0 / 255.0,
+            b: 18.0 / 255.0,
+            a: (if enabled { 0.08 } else { 0.09 }) * alpha,
+        }
+    };
+    let track_border = if t.dark {
+        D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: (if enabled { 0.10 } else { 0.20 }) * alpha,
+        }
+    } else {
+        D2D1_COLOR_F {
+            r: 12.0 / 255.0,
+            g: 14.0 / 255.0,
+            b: 18.0 / 255.0,
+            a: (if enabled { 0.08 } else { 0.16 }) * alpha,
+        }
+    };
+    if let Ok(tb) = surface.get_or_create_brush(track_bg) {
+        ctx.FillRoundedRectangle(&rr, &tb);
+    }
+    if let Ok(bb) = surface.get_or_create_brush(track_border) {
+        ctx.DrawRoundedRectangle(&rr, &bb, 0.85, None);
+    }
+
+    let v = if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let track_w = (rect.right - rect.left).max(1.0);
+    let fill_w = if enabled && v > 0.004 && !(is_volume && muted) {
+        (track_w * v).max(h.min(track_w))
+    } else {
+        0.0
+    };
+    if fill_w > 0.5 {
+        let fill_r = D2D_RECT_F {
+            left: rect.left,
+            top: rect.top,
+            right: (rect.left + fill_w).min(rect.right),
+            bottom: rect.bottom,
+        };
+        let fill_c = D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.94 * alpha,
+        };
+        if let Ok(fb) = surface.get_or_create_brush(fill_c) {
+            ctx.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: fill_r,
+                    radiusX: rad,
+                    radiusY: rad,
+                },
+                &fb,
+            );
+        }
+    }
+
+    let icx = rect.left + 17.5;
+    let icy = (rect.top + rect.bottom) * 0.5;
+    let icon_c = if fill_w >= 26.0 {
+        D2D1_COLOR_F {
+            r: 20.0 / 255.0,
+            g: 20.0 / 255.0,
+            b: 22.0 / 255.0,
+            a: 0.96 * alpha,
+        }
+    } else if !enabled {
+        color_with_alpha(t.text, 0.72 * alpha)
+    } else if is_volume && muted {
+        color_with_alpha(t.danger, 0.94 * alpha)
+    } else {
+        color_with_alpha(t.text, 0.72 * alpha)
+    };
+    if is_volume {
+        let _ = draw_vec_speaker(surface, icx, icy, 14.5, icon_c, muted);
+    } else {
+        let _ = draw_vec_sun(surface, icx, icy, 14.5, icon_c);
     }
 }
 
 struct ControlCenterState {
     hwnd: HWND,
+    comp_blur: Option<RoundedBlurBackdrop>,
     backdrop: Option<GlassBackdropWindow>,
     surface: GfxSurface,
+    switch_anims: RefCell<ControlAnims>,
     cached_fonts: RefCell<Option<CachedCcFonts>>,
     lang: UiLang,
     theme_cfg: ThemeConfig,
@@ -1305,6 +1630,7 @@ struct ControlCenterState {
     theme_icon_spin: f32,
     initial_dark_mode: bool,
     on_theme_live: Option<Box<dyn FnMut(bool)>>,
+    pending_theme_live: Option<bool>,
     dpi: f32,
     monitor_work_rect: RECT,
     anchor_right_px: i32,
@@ -1318,6 +1644,7 @@ struct ControlCenterState {
     w_px: i32,
     h_px: i32,
     tracking_mouse: bool,
+    cursor_dip: (f32, f32),
     view: CcView,
     last_subview: CcView,
     page: usize,
@@ -1331,6 +1658,7 @@ struct ControlCenterState {
     media_idx: usize,
     media_art_bitmaps: Vec<Option<IconBitmap>>,
     hovered_target: Option<CcHitTarget>,
+    hover_fade: RefCell<glass_gfx::HoverFade<CcHitTarget>>,
     pressed_target: Option<CcHitTarget>,
     kb_focus_idx: Option<usize>,
     kb_mode: bool,
@@ -1347,11 +1675,35 @@ struct ControlCenterState {
     initial_awake: bool,
     closing: bool,
     animating: bool,
+    content_dirty: Cell<bool>,
     last_frame: Instant,
     activated: bool,
     opened_at: Instant,
     action: ControlCenterAction,
     closed: bool,
+}
+
+fn drain_pending_theme_live() {
+    let payload = CC_STATE.with(|cell| {
+        cell.try_borrow_mut().ok().and_then(|mut g| {
+            let st = g.as_mut()?;
+            let next_dark = st.pending_theme_live.take()?;
+            let cb = st.on_theme_live.take()?;
+            Some((next_dark, cb))
+        })
+    });
+    if let Some((next_dark, mut cb)) = payload {
+        cb(next_dark);
+        CC_STATE.with(|cell| {
+            if let Ok(mut g) = cell.try_borrow_mut() {
+                if let Some(st) = g.as_mut() {
+                    if st.on_theme_live.is_none() {
+                        st.on_theme_live = Some(cb);
+                    }
+                }
+            }
+        });
+    }
 }
 
 thread_local! {
@@ -1361,13 +1713,98 @@ thread_local! {
 static CC_OPEN: AtomicBool = AtomicBool::new(false);
 
 impl ControlCenterState {
+    fn hw_flags(&self) -> CcHardwareFlags {
+        CcHardwareFlags {
+            battery_present: self.snap.battery_present,
+            bt_available: self.snap.bt_available,
+            wifi_has_adapter: self.snap.wifi_has_adapter,
+        }
+    }
+
+    fn shell_radius_dip(&self) -> f32 {
+        (R_HERO * self.tokens.radii.scale).clamp(12.0, R_HERO + 6.0)
+    }
+
+    fn sync_window_and_backdrop(
+        &mut self,
+        y_px: i32,
+        flags: windows::Win32::UI::WindowsAndMessaging::SET_WINDOW_POS_FLAGS,
+        show_backdrop: bool,
+    ) {
+        let rad_px = (self.shell_radius_dip() * self.dpi / 96.0).round();
+        if let Some(ref mut cb) = self.comp_blur {
+            unsafe {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    self.x_px,
+                    y_px,
+                    self.w_px,
+                    self.h_px,
+                    flags,
+                );
+            }
+            if show_backdrop {
+                cb.set_dark(self.tokens.dark);
+                cb.update_pill(
+                    0.0,
+                    0.0,
+                    self.w_px.max(1) as f32,
+                    self.h_px.max(1) as f32,
+                    rad_px,
+                );
+            } else {
+                cb.set_visible(false);
+            }
+        } else if let Some(ref bd) = self.backdrop {
+            if show_backdrop {
+                bd.sync_pair_rounded(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    self.x_px,
+                    y_px,
+                    self.w_px,
+                    self.h_px,
+                    rad_px as i32,
+                    flags,
+                    true,
+                );
+            } else {
+                bd.hide();
+                unsafe {
+                    let _ = SetWindowPos(
+                        self.hwnd,
+                        HWND_TOPMOST,
+                        self.x_px,
+                        y_px,
+                        self.w_px,
+                        self.h_px,
+                        flags,
+                    );
+                }
+            }
+        } else {
+            unsafe {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    self.x_px,
+                    y_px,
+                    self.w_px,
+                    self.h_px,
+                    flags,
+                );
+            }
+        }
+    }
+
     fn compute_layout(&self) -> CcLayout {
-        compute_layout_for(
+        compute_layout_for_hw(
             self.width,
             !self.snap.media_sessions.is_empty(),
             self.view,
             self.page,
-            self.snap.battery_present,
+            self.hw_flags(),
             &self.cc_cfg,
             self.lang,
             self.customize_scroll,
@@ -1399,7 +1836,7 @@ impl ControlCenterState {
             CcHitTarget::NightLight => self.snap.night_light_enabled,
             CcHitTarget::FocusDnd => self.snap.dnd_active,
             CcHitTarget::Hotspot => self.snap.hotspot_enabled,
-            CcHitTarget::ThemeToggle => !self.tokens.dark,
+            CcHitTarget::ThemeToggle => user_theme_is_dark(self.tokens.dark, self.tokens.flipped),
             CcHitTarget::Awake => self.snap.awake,
             _ => false,
         }
@@ -1452,6 +1889,46 @@ impl ControlCenterState {
         }
     }
 
+    fn ensure_surface_height_at_least(&mut self, needed_h_dip: f32) {
+        let desired_h_px = (needed_h_dip * self.dpi / 96.0).round() as i32;
+        if desired_h_px <= self.h_px {
+            return;
+        }
+        let margin_px = (8.0 * self.dpi / 96.0).round() as i32;
+        let (nx, ny, nw, nh) = clamp_popup_rect_in_work_area(
+            self.anchor_right_px,
+            self.anchor_bottom_px,
+            self.w_px,
+            desired_h_px.max(10),
+            self.monitor_work_rect,
+            margin_px,
+            PopupAlignX::AlignRightToAnchor,
+            PopupAlignY::BelowAnchor,
+        );
+        if nh > self.h_px {
+            self.x_px = nx;
+            self.target_y_px = ny;
+            self.w_px = nw;
+            self.h_px = nh;
+            self.last_pos_y_px = ny;
+            self.last_pos_h_px = nh;
+            let _ = self
+                .surface
+                .resize(self.w_px.max(1) as u32, self.h_px.max(1) as u32, self.dpi);
+            unsafe {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    self.x_px,
+                    self.target_y_px,
+                    self.w_px,
+                    self.h_px,
+                    SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+
     fn apply_height_dip(&mut self, next_h_dip: f32) {
         let desired_h_px = (next_h_dip * self.dpi / 96.0).round() as i32;
         self.height = next_h_dip;
@@ -1474,37 +1951,20 @@ impl ControlCenterState {
             let _ = self
                 .surface
                 .resize(self.w_px.max(1) as u32, self.h_px.max(1) as u32, self.dpi);
-            let t = self.open_spring.value.clamp(0.0, 1.0);
-            let slide_offset = ((1.0 - t) * -14.0 * self.dpi / 96.0).round() as i32;
+            let slide_offset = if self.comp_blur.is_some() {
+                0
+            } else {
+                let t = self.open_spring.value.clamp(0.0, 1.0);
+                ((1.0 - self.tokens.motion.travel(t))
+                    * -glass_gfx::POPOVER_ENTER_SLIDE_DIP
+                    * self.dpi
+                    / 96.0)
+                    .round() as i32
+            };
             let cur_y = self.target_y_px + slide_offset;
             self.last_pos_y_px = cur_y;
             self.last_pos_h_px = self.h_px;
-            let rad_px = (self.tokens.radius_window * self.dpi / 96.0).round() as i32;
-            if let Some(ref bd) = self.backdrop {
-                bd.sync_pair_rounded(
-                    self.hwnd,
-                    HWND_TOPMOST,
-                    self.x_px,
-                    cur_y,
-                    self.w_px,
-                    self.h_px,
-                    rad_px,
-                    SWP_NOACTIVATE,
-                    true,
-                );
-            } else {
-                unsafe {
-                    let _ = SetWindowPos(
-                        self.hwnd,
-                        HWND_TOPMOST,
-                        self.x_px,
-                        cur_y,
-                        self.w_px,
-                        self.h_px,
-                        SWP_NOACTIVATE,
-                    );
-                }
-            }
+            self.sync_window_and_backdrop(cur_y, SWP_NOACTIVATE, true);
         }
     }
 
@@ -1512,6 +1972,21 @@ impl ControlCenterState {
         let layout = self.compute_layout();
         let next_h_dip = layout.total_height;
         if (next_h_dip - self.height).abs() > 0.5 {
+            if self.comp_blur.is_some() && next_h_dip > self.height + 0.5 {
+                self.ensure_surface_height_at_least(next_h_dip);
+            }
+            self.height_spring.config = if self.view == CcView::Main {
+                glass_gfx::morph_spring(false)
+            } else {
+                glass_gfx::morph_spring(true)
+            };
+            let bottom = self.target_y_px + self.h_px;
+            let next_bottom = (self.target_y_px + (next_h_dip * self.dpi / 96.0).round() as i32)
+                .min(self.monitor_work_rect.bottom);
+            if next_bottom > bottom {
+                self.tokens
+                    .grow_over(self.x_px, bottom, self.w_px, next_bottom - bottom);
+            }
             self.height_spring.set_target(next_h_dip);
             self.mark_animating();
         }
@@ -1528,15 +2003,7 @@ impl ControlCenterState {
         if !self.closing {
             self.closing = true;
             self.drag_target = CcDragTarget::None;
-            if !self.tokens.motion.enabled {
-                self.closed = true;
-                self.animating = false;
-                if let Some(ref bd) = self.backdrop {
-                    bd.hide();
-                }
-                return;
-            }
-            self.open_spring.config = self.tokens.motion.close_spring;
+            self.open_spring.config = glass_gfx::popover_spring(false);
             self.open_spring.set_target(0.0);
             self.mark_animating();
         }
@@ -1569,6 +2036,11 @@ impl ControlCenterState {
                 return Some(CcHitTarget::MediaNext);
             }
         }
+        if let Some(r) = layout.media_open_rect {
+            if rect_contains(r, x, y) {
+                return Some(CcHitTarget::MediaOpen);
+            }
+        }
         if let Some(r) = layout.media_info_rect {
             if rect_contains(r, x, y) {
                 return Some(CcHitTarget::MediaFocus);
@@ -1583,7 +2055,7 @@ impl ControlCenterState {
         for &(primary, secondary, r, _) in &layout.tiles {
             if rect_contains(r, x, y) {
                 if let Some(sec) = secondary {
-                    if x >= r.left + (r.right - r.left) * 0.52 {
+                    if x >= r.left + (r.right - r.left) * 0.62 {
                         return Some(sec);
                     }
                 }
@@ -1595,12 +2067,7 @@ impl ControlCenterState {
                 return Some(CcHitTarget::PageDot(p_idx));
             }
         }
-        if let Some(r) = layout.pager_arrow {
-            if rect_contains(r, x, y) {
-                return Some(CcHitTarget::PageToggle);
-            }
-        }
-        if let Some(r) = layout.a11y_back_rect {
+        if let Some(r) = layout.subpage_back_rect {
             if rect_contains(r, x, y) {
                 return Some(match self.view {
                     CcView::StudioEffects => CcHitTarget::StudioBack,
@@ -1608,6 +2075,11 @@ impl ControlCenterState {
                     CcView::Customize => CcHitTarget::CustomizeBack,
                     _ => CcHitTarget::A11yBack,
                 });
+            }
+        }
+        if let Some((ht, r)) = layout.subpage_gear_rect {
+            if rect_contains(r, x, y) {
+                return Some(ht);
             }
         }
         if let Some(r) = layout.customize_reset_rect {
@@ -1619,16 +2091,12 @@ impl ControlCenterState {
             match row.kind {
                 CcCustomizeRowKind::Tile {
                     idx,
+                    grip_rect,
                     toggle_rect,
-                    up_rect,
-                    down_rect,
                     ..
                 } => {
-                    if rect_contains(down_rect, x, y) {
-                        return Some(CcHitTarget::CustomizeMoveTileDown(idx));
-                    }
-                    if rect_contains(up_rect, x, y) {
-                        return Some(CcHitTarget::CustomizeMoveTileUp(idx));
+                    if rect_contains(grip_rect, x, y) {
+                        return Some(CcHitTarget::CustomizeGrip(idx));
                     }
                     if rect_contains(toggle_rect, x, y) || rect_contains(row.row_rect, x, y) {
                         return Some(CcHitTarget::CustomizeToggleTile(idx));
@@ -1649,23 +2117,28 @@ impl ControlCenterState {
                 }
             }
         }
-        for &(t, r) in &layout.a11y_rows {
+        for &(t, r) in &layout.subpage_rows {
             if rect_contains(r, x, y) {
                 return Some(t);
             }
         }
 
-        if rect_contains(layout.bright_slider_rect, x, y) {
-            return Some(CcHitTarget::BrightSlider);
-        }
-        if rect_contains(layout.mute_btn_rect, x, y) {
-            return Some(CcHitTarget::MuteToggle);
-        }
-        if rect_contains(layout.vol_slider_rect, x, y) {
-            return Some(CcHitTarget::VolumeSlider);
-        }
-        if rect_contains(layout.vol_mixer_rect, x, y) {
-            return Some(CcHitTarget::VolumeMixer);
+        if layout.sliders_visible {
+            if rect_contains(layout.bright_slider_rect, x, y) {
+                return Some(CcHitTarget::BrightSlider);
+            }
+            if rect_contains(layout.display_drill_rect, x, y) {
+                return Some(CcHitTarget::DisplayOpen);
+            }
+            if rect_contains(layout.mute_btn_rect, x, y) {
+                return Some(CcHitTarget::MuteToggle);
+            }
+            if rect_contains(layout.vol_slider_rect, x, y) {
+                return Some(CcHitTarget::VolumeSlider);
+            }
+            if rect_contains(layout.vol_mixer_rect, x, y) {
+                return Some(CcHitTarget::VolumeMixer);
+            }
         }
         for &(idx, btn_r, lbl_r) in &layout.custom_app_rects {
             if rect_contains(btn_r, x, y) || rect_contains(lbl_r, x, y) {
@@ -1709,16 +2182,25 @@ impl ControlCenterState {
         if let Some(r) = layout.media_next_rect {
             v.push((CcHitTarget::MediaNext, r));
         }
+        if let Some(r) = layout.media_open_rect {
+            v.push((CcHitTarget::MediaOpen, r));
+        }
         for &(primary, secondary, r, _) in &layout.tiles {
             if let Some(sec) = secondary {
-                let mid = (r.left + r.right) * 0.5;
-                v.push((primary, D2D_RECT_F { right: mid, ..r }));
-                v.push((sec, D2D_RECT_F { left: mid, ..r }));
+                let split_x = r.left + (r.right - r.left) * 0.62;
+                v.push((
+                    primary,
+                    D2D_RECT_F {
+                        right: split_x,
+                        ..r
+                    },
+                ));
+                v.push((sec, D2D_RECT_F { left: split_x, ..r }));
             } else {
                 v.push((primary, r));
             }
         }
-        if let Some(r) = layout.a11y_back_rect {
+        if let Some(r) = layout.subpage_back_rect {
             v.push((
                 match self.view {
                     CcView::StudioEffects => CcHitTarget::StudioBack,
@@ -1728,6 +2210,9 @@ impl ControlCenterState {
                 },
                 r,
             ));
+        }
+        if let Some((ht, r)) = layout.subpage_gear_rect {
+            v.push((ht, r));
         }
         if let Some(r) = layout.customize_reset_rect {
             v.push((CcHitTarget::CustomizeReset, r));
@@ -1744,11 +2229,14 @@ impl ControlCenterState {
                 } => v.push((CcHitTarget::CustomizeRemoveApp(app_idx), remove_rect)),
             }
         }
-        for &(t, r) in &layout.a11y_rows {
+        for &(t, r) in &layout.subpage_rows {
             v.push((t, r));
         }
-        v.push((CcHitTarget::MuteToggle, layout.mute_btn_rect));
-        v.push((CcHitTarget::VolumeMixer, layout.vol_mixer_rect));
+        if layout.sliders_visible {
+            v.push((CcHitTarget::DisplayOpen, layout.display_drill_rect));
+            v.push((CcHitTarget::MuteToggle, layout.mute_btn_rect));
+            v.push((CcHitTarget::VolumeMixer, layout.vol_mixer_rect));
+        }
         for &(idx, btn_r, _) in &layout.custom_app_rects {
             v.push((CcHitTarget::CustomApp(idx), btn_r));
         }
@@ -1799,7 +2287,7 @@ impl ControlCenterState {
     fn set_night_light_strength_from_x(&mut self, x: f32, force_write: bool) {
         let layout = self.compute_layout();
         let Some(&(_, r)) = layout
-            .a11y_rows
+            .subpage_rows
             .iter()
             .find(|(t, _)| *t == CcHitTarget::NlStrengthSlider)
         else {
@@ -1826,6 +2314,8 @@ impl ControlCenterState {
 
     fn toggle_theme_inline(&mut self) {
         let next_dark = !self.theme_cfg.dark_mode;
+        // One picture over the whole screen dissolves; the panel must not fade a second time.
+        let covered = glass_gfx::theme_fade::cover_for_popup();
         self.prev_tokens = self.effective_tokens();
         self.theme_cfg.dark_mode = next_dark;
         self.theme_cfg.mode = Some(if next_dark {
@@ -1833,15 +2323,19 @@ impl ControlCenterState {
         } else {
             glass_core::ThemeMode::Light
         });
-        self.tokens = DesignTokens::from_theme(&self.theme_cfg);
-        self.theme_morph = if self.tokens.motion.enabled { 0.0 } else { 1.0 };
+        let backdrop = self.tokens.backdrop;
+        self.tokens = DesignTokens::over_backdrop(&self.theme_cfg, backdrop);
+        self.theme_morph = if self.tokens.motion.enabled && !covered {
+            0.0
+        } else {
+            1.0
+        };
         self.theme_icon_spin = if self.tokens.motion.enabled { 1.0 } else { 0.0 };
         if let Some(ref bd) = self.backdrop {
-            bd.set_dark_mode(next_dark);
+            bd.set_dark_mode(self.tokens.dark);
         }
-        if let Some(ref mut cb) = self.on_theme_live {
-            cb(next_dark);
-        }
+        // Defer external theme callback until after CC_STATE RefCell borrow is released.
+        self.pending_theme_live = Some(next_dark);
         self.mark_animating();
         self.render();
     }
@@ -1904,7 +2398,7 @@ impl ControlCenterState {
                     focus_media_source_window(&src, &title);
                 }
             }
-            CcHitTarget::MediaFocus => {
+            CcHitTarget::MediaFocus | CcHitTarget::MediaOpen => {
                 if let Some(s) = self.snap.media_sessions.get(self.media_idx) {
                     let src = s.info.source_app.clone();
                     let title = s.info.title.clone();
@@ -1915,6 +2409,14 @@ impl ControlCenterState {
                 let Some(s) = self.snap.media_sessions.get_mut(self.media_idx) else {
                     return;
                 };
+                let allowed = match target {
+                    CcHitTarget::MediaPrev => s.info.prev_enabled,
+                    CcHitTarget::MediaPlayPause => s.info.play_pause_enabled,
+                    _ => s.info.next_enabled,
+                };
+                if !allowed {
+                    return;
+                }
                 let src = s.info.source_app.clone();
                 let cmd = match target {
                     CcHitTarget::MediaPrev => MediaControlCmd::Previous,
@@ -1926,10 +2428,7 @@ impl ControlCenterState {
                 };
                 self.render();
                 control_media_session_async(&src, cmd);
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(200));
-                    spawn_async_refresh(hwnd_raw);
-                });
+                submit_cc_op(CcOpKey::MediaRefresh, CcOp::MediaRefresh(hwnd_raw));
             }
             CcHitTarget::WifiToggle => {
                 if right_click || !self.snap.wifi_has_adapter {
@@ -1946,10 +2445,7 @@ impl ControlCenterState {
                 }
                 self.mark_animating();
                 self.render();
-                std::thread::spawn(move || {
-                    let _ = set_wifi_radio_enabled(next);
-                    spawn_async_refresh(hwnd_raw);
-                });
+                submit_cc_op(CcOpKey::WifiRadio, CcOp::WifiRadio(hwnd_raw, next));
             }
             CcHitTarget::WifiOpen => self.close_with_action(ControlCenterAction::OpenWifi),
             CcHitTarget::BtToggle => {
@@ -1967,10 +2463,7 @@ impl ControlCenterState {
                 }
                 self.mark_animating();
                 self.render();
-                std::thread::spawn(move || {
-                    let _ = set_bluetooth_radio_enabled(next);
-                    spawn_async_refresh(hwnd_raw);
-                });
+                submit_cc_op(CcOpKey::BtRadio, CcOp::BtRadio(hwnd_raw, next));
             }
             CcHitTarget::BtOpen => self.close_with_action(ControlCenterAction::OpenBluetooth),
             CcHitTarget::StudioEffects => {
@@ -1981,6 +2474,7 @@ impl ControlCenterState {
                 self.view = CcView::StudioEffects;
                 self.last_subview = CcView::StudioEffects;
                 self.hovered_target = None;
+                self.view_spring.config = glass_gfx::morph_spring(true);
                 self.view_spring.set_target(1.0);
                 self.sync_layout_size();
                 self.mark_animating();
@@ -2004,10 +2498,7 @@ impl ControlCenterState {
                 }
                 self.mark_animating();
                 self.render();
-                std::thread::spawn(move || {
-                    let _ = set_airplane_mode_enabled(enable_airplane);
-                    spawn_async_refresh(hwnd_raw);
-                });
+                submit_cc_op(CcOpKey::Airplane, CcOp::Airplane(hwnd_raw, enable_airplane));
             }
             CcHitTarget::Accessibility => {
                 if right_click {
@@ -2017,6 +2508,7 @@ impl ControlCenterState {
                 self.view = CcView::Accessibility;
                 self.last_subview = CcView::Accessibility;
                 self.hovered_target = None;
+                self.view_spring.config = glass_gfx::morph_spring(true);
                 self.view_spring.set_target(1.0);
                 self.sync_layout_size();
                 self.mark_animating();
@@ -2032,16 +2524,14 @@ impl ControlCenterState {
                 trigger_haptic(HapticCue::Toggle);
                 self.mark_animating();
                 self.render();
-                std::thread::spawn(move || {
-                    let _ = toggle_energy_saver(next);
-                    spawn_async_refresh(hwnd_raw);
-                });
+                submit_cc_op(CcOpKey::EnergySaver, CcOp::EnergySaver(hwnd_raw, next));
             }
             CcHitTarget::NightLight => {
                 if right_click {
                     self.view = CcView::NightLight;
                     self.last_subview = CcView::NightLight;
                     self.hovered_target = None;
+                    self.view_spring.config = glass_gfx::morph_spring(true);
                     self.view_spring.set_target(1.0);
                     self.sync_layout_size();
                     self.mark_animating();
@@ -2054,15 +2544,13 @@ impl ControlCenterState {
                 self.snap.night_light_supported = true;
                 self.mark_animating();
                 self.render();
-                std::thread::spawn(move || {
-                    let _ = set_night_light_enabled(next);
-                    spawn_async_refresh(hwnd_raw);
-                });
+                submit_cc_op(CcOpKey::NightLight, CcOp::NightLight(hwnd_raw, next));
             }
             CcHitTarget::NightLightOpen => {
                 self.view = CcView::NightLight;
                 self.last_subview = CcView::NightLight;
                 self.hovered_target = None;
+                self.view_spring.config = glass_gfx::morph_spring(true);
                 self.view_spring.set_target(1.0);
                 self.sync_layout_size();
                 self.mark_animating();
@@ -2078,10 +2566,7 @@ impl ControlCenterState {
                 trigger_haptic(HapticCue::Toggle);
                 self.mark_animating();
                 self.render();
-                std::thread::spawn(move || {
-                    let _ = set_focus_dnd_active(next);
-                    spawn_async_refresh(hwnd_raw);
-                });
+                submit_cc_op(CcOpKey::FocusDnd, CcOp::FocusDnd(hwnd_raw, next));
             }
             CcHitTarget::Hotspot => {
                 if right_click || !self.snap.hotspot_supported {
@@ -2093,12 +2578,11 @@ impl ControlCenterState {
                 trigger_haptic(HapticCue::Toggle);
                 self.mark_animating();
                 self.render();
-                std::thread::spawn(move || {
-                    let _ = set_mobile_hotspot_enabled(next);
-                    spawn_async_refresh(hwnd_raw);
-                });
+                submit_cc_op(CcOpKey::Hotspot, CcOp::Hotspot(hwnd_raw, next));
             }
-            CcHitTarget::Projection => self.close_with_action(ControlCenterAction::OpenProjection),
+            CcHitTarget::Projection | CcHitTarget::ProjectionOpen => {
+                self.close_with_action(ControlCenterAction::OpenProjection)
+            }
             CcHitTarget::ThemeToggle => {
                 trigger_haptic(HapticCue::Toggle);
                 self.toggle_theme_inline();
@@ -2112,24 +2596,17 @@ impl ControlCenterState {
                 self.render();
             }
             CcHitTarget::PageDot(idx) => {
-                let p_count = page_count_for_cfg(&self.cc_cfg);
+                let p_count = page_count_for_hw(&self.cc_cfg, self.hw_flags());
                 if idx < p_count && self.page != idx {
                     self.page = idx;
+                    self.page_spring.config = glass_gfx::morph_spring(true);
                     self.page_spring.set_target(idx as f32);
                     self.mark_animating();
                     self.render();
                 }
             }
-            CcHitTarget::PageToggle => {
-                let p_count = page_count_for_cfg(&self.cc_cfg);
-                if p_count > 1 {
-                    self.page = (self.page + 1) % p_count;
-                    self.page_spring.set_target(self.page as f32);
-                    self.mark_animating();
-                    self.render();
-                }
-            }
             CcHitTarget::BrightSlider | CcHitTarget::VolumeSlider => {}
+            CcHitTarget::DisplayOpen => self.close_with_action(ControlCenterAction::OpenDisplay),
             CcHitTarget::MuteToggle => {
                 self.snap.muted = !self.snap.muted;
                 trigger_haptic(HapticCue::Toggle);
@@ -2142,11 +2619,13 @@ impl ControlCenterState {
             CcHitTarget::EditControlsBtn => {
                 if self.view == CcView::Customize {
                     self.view = CcView::Main;
+                    self.view_spring.config = glass_gfx::morph_spring(false);
                     self.view_spring.set_target(0.0);
                 } else {
                     self.view = CcView::Customize;
                     self.last_subview = CcView::Customize;
                     self.customize_scroll = 0;
+                    self.view_spring.config = glass_gfx::morph_spring(true);
                     self.view_spring.set_target(1.0);
                 }
                 self.hovered_target = None;
@@ -2154,6 +2633,7 @@ impl ControlCenterState {
                 self.mark_animating();
                 self.render();
             }
+            CcHitTarget::CustomizeGrip(_) => {}
             CcHitTarget::CustomApp(idx) => {
                 if right_click {
                     if idx < self.cc_cfg.custom_apps.len() {
@@ -2189,7 +2669,7 @@ impl ControlCenterState {
                 let order = self.cc_cfg.normalized_tile_order();
                 if let Some(id) = order.get(idx) {
                     self.cc_cfg.toggle_tile_visibility(id);
-                    let max_p = page_count_for_cfg(&self.cc_cfg).saturating_sub(1);
+                    let max_p = page_count_for_hw(&self.cc_cfg, self.hw_flags()).saturating_sub(1);
                     if self.page > max_p {
                         self.page = max_p;
                         self.page_spring.set_target(self.page as f32);
@@ -2230,6 +2710,7 @@ impl ControlCenterState {
             | CcHitTarget::CustomizeBack => {
                 self.view = CcView::Main;
                 self.hovered_target = None;
+                self.view_spring.config = glass_gfx::morph_spring(false);
                 self.view_spring.set_target(0.0);
                 self.sync_layout_size();
                 self.mark_animating();
@@ -2241,10 +2722,7 @@ impl ControlCenterState {
                 trigger_haptic(HapticCue::Toggle);
                 self.mark_animating();
                 self.render();
-                std::thread::spawn(move || {
-                    let _ = set_night_light_enabled(next);
-                    spawn_async_refresh(hwnd_raw);
-                });
+                submit_cc_op(CcOpKey::NightLight, CcOp::NightLight(hwnd_raw, next));
             }
             CcHitTarget::NlStrengthSlider => {}
             CcHitTarget::NlPresetSubtle => {
@@ -2262,10 +2740,10 @@ impl ControlCenterState {
             CcHitTarget::A11yMagnifier => {
                 self.snap.a11y_magnifier = !self.snap.a11y_magnifier;
                 self.render();
-                std::thread::spawn(move || {
-                    let _ = toggle_magnifier();
-                    spawn_async_refresh(hwnd_raw);
-                });
+                submit_cc_op(
+                    CcOpKey::A11yMagnifier,
+                    CcOp::Toggle(hwnd_raw, CcOpKey::A11yMagnifier),
+                );
             }
             CcHitTarget::A11yColorFilters => {
                 if right_click {
@@ -2274,10 +2752,10 @@ impl ControlCenterState {
                 }
                 self.snap.color_filters_enabled = !self.snap.color_filters_enabled;
                 self.render();
-                std::thread::spawn(move || {
-                    let _ = toggle_color_filters();
-                    spawn_async_refresh(hwnd_raw);
-                });
+                submit_cc_op(
+                    CcOpKey::A11yColorFilters,
+                    CcOp::Toggle(hwnd_raw, CcOpKey::A11yColorFilters),
+                );
             }
             CcHitTarget::A11yCaptions => {
                 if right_click {
@@ -2286,10 +2764,10 @@ impl ControlCenterState {
                 }
                 self.snap.a11y_captions = !self.snap.a11y_captions;
                 self.render();
-                std::thread::spawn(move || {
-                    let _ = toggle_live_captions();
-                    spawn_async_refresh(hwnd_raw);
-                });
+                submit_cc_op(
+                    CcOpKey::A11yCaptions,
+                    CcOp::Toggle(hwnd_raw, CcOpKey::A11yCaptions),
+                );
             }
             CcHitTarget::A11yHighContrast => {
                 if right_click {
@@ -2298,10 +2776,10 @@ impl ControlCenterState {
                 }
                 self.snap.a11y_high_contrast = !self.snap.a11y_high_contrast;
                 self.render();
-                std::thread::spawn(move || {
-                    let _ = toggle_high_contrast();
-                    spawn_async_refresh(hwnd_raw);
-                });
+                submit_cc_op(
+                    CcOpKey::A11yHighContrast,
+                    CcOp::Toggle(hwnd_raw, CcOpKey::A11yHighContrast),
+                );
             }
             CcHitTarget::A11yNarrator => {
                 if right_click {
@@ -2310,27 +2788,24 @@ impl ControlCenterState {
                 }
                 self.snap.a11y_narrator = !self.snap.a11y_narrator;
                 self.render();
-                std::thread::spawn(move || {
-                    let _ = toggle_narrator();
-                    spawn_async_refresh(hwnd_raw);
-                });
+                submit_cc_op(
+                    CcOpKey::A11yNarrator,
+                    CcOp::Toggle(hwnd_raw, CcOpKey::A11yNarrator),
+                );
             }
             CcHitTarget::A11yOsk => {
                 self.snap.a11y_osk = !self.snap.a11y_osk;
                 self.render();
-                std::thread::spawn(move || {
-                    let _ = toggle_osk();
-                    spawn_async_refresh(hwnd_raw);
-                });
+                submit_cc_op(CcOpKey::A11yOsk, CcOp::Toggle(hwnd_raw, CcOpKey::A11yOsk));
             }
             CcHitTarget::A11yAllSettings => open_accessibility_settings(),
             CcHitTarget::StudioMicMute => {
                 self.snap.mic_muted = !self.snap.mic_muted;
                 self.render();
-                std::thread::spawn(move || {
-                    toggle_master_mic_mute();
-                    spawn_async_refresh(hwnd_raw);
-                });
+                submit_cc_op(
+                    CcOpKey::StudioMicMute,
+                    CcOp::Toggle(hwnd_raw, CcOpKey::StudioMicMute),
+                );
             }
             CcHitTarget::StudioOpenCamera => open_camera_app(),
             CcHitTarget::StudioCameraSettings => open_camera_settings(),
@@ -2339,14 +2814,16 @@ impl ControlCenterState {
 
     fn step_frame(&mut self) {
         let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0002, 0.05);
+        let dt = glass_gfx::FrameClock::clamp_dt((now - self.last_frame).as_secs_f32());
         self.last_frame = now;
 
         let motion = self.tokens.motion;
-        let open_still = motion.step_spring(&mut self.open_spring, dt);
+        let open_still = motion.step_presence(&mut self.open_spring, dt);
         let page_still = motion.step_spring(&mut self.page_spring, dt);
         let view_still = motion.step_spring(&mut self.view_spring, dt);
         let height_still = motion.step_spring(&mut self.height_spring, dt);
+        // Redrawn below with everything else; the frame loop keeps running while they move.
+        self.switch_anims.borrow_mut().step(&motion);
 
         let t = self.open_spring.value.clamp(0.0, 1.0);
         if self.closing && t <= 0.05 {
@@ -2356,22 +2833,32 @@ impl ControlCenterState {
         }
 
         // Interpolate tile active animations and slider display values
+        const ALL_ANIM_TILES: [CcHitTarget; 12] = [
+            CcHitTarget::WifiToggle,
+            CcHitTarget::BtToggle,
+            CcHitTarget::StudioEffects,
+            CcHitTarget::Airplane,
+            CcHitTarget::Accessibility,
+            CcHitTarget::EnergySaver,
+            CcHitTarget::NightLight,
+            CcHitTarget::FocusDnd,
+            CcHitTarget::Hotspot,
+            CcHitTarget::Projection,
+            CcHitTarget::ThemeToggle,
+            CcHitTarget::Awake,
+        ];
         let mut tile_still = false;
-        for p in 0..2 {
-            for (primary, _) in all_tile_defs(p) {
-                if let Some(idx) = Self::tile_anim_index(primary) {
-                    let tgt = if self.tile_is_active(primary) {
-                        1.0
-                    } else {
-                        0.0
-                    };
-                    let cur = self.tile_active_anim[idx];
-                    let (next, mv) = motion.approach(cur, tgt, dt, motion.fast_ms);
-                    self.tile_active_anim[idx] = next;
-                    if mv {
-                        tile_still = true;
-                    }
-                }
+        for (idx, &primary) in ALL_ANIM_TILES.iter().enumerate() {
+            let tgt = if self.tile_is_active(primary) {
+                1.0
+            } else {
+                0.0
+            };
+            let cur = self.tile_active_anim[idx];
+            let (next, mv) = motion.approach(cur, tgt, dt, motion.fast_ms);
+            self.tile_active_anim[idx] = next;
+            if mv {
+                tile_still = true;
             }
         }
 
@@ -2425,69 +2912,91 @@ impl ControlCenterState {
             }
         }
 
-        let target_h_dip = self.compute_layout().total_height;
+        let layout = self.compute_layout();
+        let target_h_dip = layout.total_height;
         let cur_h_dip = self.height_spring.value.max(120.0);
-        if (cur_h_dip - self.height).abs() > 0.4
-            || (!height_still && (target_h_dip - self.height).abs() > 0.4)
-        {
-            self.apply_height_dip(if height_still {
-                cur_h_dip
+        let show_bd = !(self.closing && t <= 0.20);
+        if self.comp_blur.is_some() {
+            let mut height_changed = false;
+            if height_still {
+                self.height = cur_h_dip;
+                height_changed = true;
+                if (cur_h_dip * self.dpi / 96.0).round() as i32 > self.h_px {
+                    self.ensure_surface_height_at_least(cur_h_dip);
+                }
             } else {
-                target_h_dip
-            });
-        }
-
-        let slide_offset = ((1.0 - t) * -14.0 * self.dpi / 96.0).round() as i32;
-        let new_y_px = self.target_y_px + slide_offset;
-        let moved = new_y_px != self.last_pos_y_px || self.h_px != self.last_pos_h_px;
-        if moved {
-            self.last_pos_y_px = new_y_px;
-            self.last_pos_h_px = self.h_px;
-            if let Some(ref bd) = self.backdrop {
-                if self.closing && t <= 0.25 {
-                    bd.hide();
-                    unsafe {
-                        let _ = SetWindowPos(
-                            self.hwnd,
-                            HWND_TOPMOST,
-                            self.x_px,
-                            new_y_px,
-                            self.w_px,
-                            self.h_px,
-                            SWP_NOACTIVATE,
-                        );
-                    }
+                let target_h_px = (target_h_dip * self.dpi / 96.0).round() as i32;
+                if (target_h_dip - self.height).abs() > 0.4 || target_h_px != self.h_px {
+                    height_changed = true;
+                    self.apply_height_dip(target_h_dip);
+                }
+            }
+            let slide_y_px = (1.0 - self.tokens.motion.travel(t))
+                * -glass_gfx::POPOVER_ENTER_SLIDE_DIP
+                * self.dpi
+                / 96.0;
+            let rad_px = (self.shell_radius_dip() * self.dpi / 96.0).round();
+            let pill_h_px =
+                ((self.height * self.dpi / 96.0).round() + slide_y_px.min(0.0)).max(1.0);
+            let _ = self
+                .surface
+                .set_visual_transform_and_opacity(1.0, 1.0, 0.0, 0.0, 0.0, slide_y_px, t);
+            if let Some(ref mut cb) = self.comp_blur {
+                if show_bd {
+                    cb.set_dark(self.tokens.dark);
+                    cb.update_pill_opacity(
+                        0.0,
+                        slide_y_px.max(0.0),
+                        self.w_px.max(1) as f32,
+                        pill_h_px,
+                        rad_px,
+                        t,
+                    );
                 } else {
-                    bd.move_pair_behind(
-                        self.hwnd,
-                        HWND_TOPMOST,
-                        self.x_px,
-                        new_y_px,
-                        self.w_px,
-                        self.h_px,
-                        SWP_NOACTIVATE,
-                    );
-                }
-            } else {
-                unsafe {
-                    let _ = SetWindowPos(
-                        self.hwnd,
-                        HWND_TOPMOST,
-                        self.x_px,
-                        new_y_px,
-                        self.w_px,
-                        self.h_px,
-                        SWP_NOACTIVATE,
-                    );
+                    cb.set_visible(false);
                 }
             }
-        } else if let Some(ref bd) = self.backdrop {
-            if self.closing && t <= 0.25 {
-                bd.hide();
+            if self.content_dirty.get()
+                || self.hover_fade.borrow().is_moving()
+                || page_still
+                || view_still
+                || height_still
+                || height_changed
+                || tile_still
+                || slider_still
+                || theme_still
+            {
+                self.render_with_layout(&layout);
             }
-        }
+        } else {
+            if (cur_h_dip - self.height).abs() > 0.4
+                || (!height_still && (target_h_dip - self.height).abs() > 0.4)
+            {
+                self.apply_height_dip(if height_still {
+                    cur_h_dip
+                } else {
+                    target_h_dip
+                });
+            }
 
-        self.render();
+            let slide_offset = ((1.0 - self.tokens.motion.travel(t))
+                * -glass_gfx::POPOVER_ENTER_SLIDE_DIP
+                * self.dpi
+                / 96.0)
+                .round() as i32;
+            let new_y_px = self.target_y_px + slide_offset;
+            let moved = new_y_px != self.last_pos_y_px || self.h_px != self.last_pos_h_px;
+            if moved {
+                self.last_pos_y_px = new_y_px;
+                self.last_pos_h_px = self.h_px;
+                self.sync_window_and_backdrop(new_y_px, SWP_NOACTIVATE, show_bd);
+            } else if !show_bd {
+                if let Some(ref bd) = self.backdrop {
+                    bd.hide();
+                }
+            }
+            self.render_with_layout(&layout);
+        }
         self.animating = open_still
             || page_still
             || view_still
@@ -2499,17 +3008,46 @@ impl ControlCenterState {
     }
 
     fn render(&self) {
+        let layout = self.compute_layout();
+        self.render_with_layout(&layout);
+    }
+
+    fn render_with_layout(&self, layout: &CcLayout) {
+        self.content_dirty.set(false);
+        self.hover_fade
+            .borrow_mut()
+            .follow(self.hovered_target, &self.tokens.motion);
         let ctx = &self.surface.d2d_ctx;
         let eff_tokens = self.effective_tokens();
         let t = &eff_tokens;
-        let a = self.open_spring.value.clamp(0.0, 1.0);
-        let layout = self.compute_layout();
+        let a = if self.comp_blur.is_some() {
+            1.0
+        } else {
+            self.open_spring.value.clamp(0.0, 1.0)
+        };
 
         let frame = self.surface.begin_frame_guard();
         unsafe {
             let rtl = self.lang.is_rtl();
-            let top_c = color_with_alpha(t.surface_elevated, a);
-            let bot_c = color_with_alpha(t.surface_glass, a);
+            let subview_floor = if self.view != CcView::Main {
+                if t.dark {
+                    0.74
+                } else {
+                    0.86
+                }
+            } else {
+                0.0
+            };
+            let mut top_c = color_with_alpha(
+                t.surface_elevated,
+                t.surface_elevated.a.max(subview_floor) * a,
+            );
+            let mut bot_c =
+                color_with_alpha(t.surface_glass, t.surface_glass.a.max(subview_floor) * a);
+            if self.view != CcView::Main {
+                top_c.a = top_c.a.max(subview_floor * a);
+                bot_c.a = bot_c.a.max(subview_floor * a);
+            }
             let card_c = color_with_alpha(t.card, a);
             let tile_idle_c = color_with_alpha(t.surface_idle, a);
             let tile_hover_c =
@@ -2520,29 +3058,14 @@ impl ControlCenterState {
             let text_c = color_with_alpha(t.text, 0.98 * a);
             let muted_c = color_with_alpha(t.muted, a);
             let accent_c = color_with_alpha(t.accent, a);
-            let accent_luma = 0.299 * t.accent.r + 0.587 * t.accent.g + 0.114 * t.accent.b;
-            let on_accent_c = if accent_luma <= 0.68 {
-                D2D1_COLOR_F {
-                    r: 1.0,
-                    g: 1.0,
-                    b: 1.0,
-                    a: 0.98 * a,
-                }
-            } else {
-                D2D1_COLOR_F {
-                    r: 0.08,
-                    g: 0.08,
-                    b: 0.10,
-                    a: 0.96 * a,
-                }
-            };
+            let on_accent_c = color_with_alpha(t.accent_text, 0.98 * a);
             let lerp_c = |c0: D2D1_COLOR_F, c1: D2D1_COLOR_F, f: f32| D2D1_COLOR_F {
                 r: c0.r + (c1.r - c0.r) * f,
                 g: c0.g + (c1.g - c0.g) * f,
                 b: c0.b + (c1.b - c0.b) * f,
                 a: c0.a + (c1.a - c0.a) * f,
             };
-            let draw_pill_switch = |rr: D2D_RECT_F, on: bool, alpha_f: f32| {
+            let draw_pill_switch = |key: &str, rr: D2D_RECT_F, on: bool, alpha_f: f32| {
                 let sw_w = 34.0_f32;
                 let sw_h = 18.0_f32;
                 let sw_cy = (rr.top + rr.bottom) * 0.5;
@@ -2553,61 +3076,19 @@ impl ControlCenterState {
                     right: sw_left + sw_w,
                     bottom: sw_cy + sw_h * 0.5,
                 };
-                let track_c = if on {
-                    color_with_alpha(t.accent, alpha_f)
-                } else {
-                    color_with_alpha(t.surface_idle, alpha_f)
-                };
-                if let Ok(tb) = self.surface.get_or_create_brush(track_c) {
-                    ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: sw_r,
-                            radiusX: sw_h * 0.5,
-                            radiusY: sw_h * 0.5,
-                        },
-                        &tb,
-                    );
-                }
-                if !on {
-                    if let Ok(sw_bb) = self
-                        .surface
-                        .get_or_create_brush(color_with_alpha(t.border, alpha_f))
-                    {
-                        ctx.DrawRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: sw_r,
-                                radiusX: sw_h * 0.5,
-                                radiusY: sw_h * 0.5,
-                            },
-                            &sw_bb,
-                            0.8,
-                            None,
-                        );
-                    }
-                }
-                let knob_cx = if on {
-                    sw_r.right - 9.0
-                } else {
-                    sw_r.left + 9.0
-                };
-                let knob_c = if on {
-                    on_accent_c
-                } else {
-                    color_with_alpha(t.text, 0.85 * alpha_f)
-                };
-                if let Ok(kb) = self.surface.get_or_create_brush(knob_c) {
-                    ctx.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F {
-                                x: knob_cx,
-                                y: sw_cy,
-                            },
-                            radiusX: 6.2,
-                            radiusY: 6.2,
-                        },
-                        &kb,
-                    );
-                }
+                let progress = self.switch_anims.borrow_mut().value(
+                    ControlAnims::key_of(key),
+                    if on { 1.0 } else { 0.0 },
+                    t.motion.toggle_spring,
+                );
+                glass_gfx::draw_toggle(
+                    &self.surface,
+                    sw_r,
+                    progress,
+                    glass_gfx::ControlState::normal(),
+                    t,
+                    alpha_f,
+                );
             };
             let footer_c = if t.dark {
                 D2D1_COLOR_F {
@@ -2634,7 +3115,7 @@ impl ControlCenterState {
             let _ = card_c;
             let _ = rim_c;
             let text_sec_c = color_with_alpha(t.text_secondary, a);
-            let pill_bg_c = color_with_alpha(t.pill_glass_bg, a);
+            let pill_bg_c = t.frosted(color_with_alpha(t.pill_glass_bg, a), false, a);
             let pill_border_c = color_with_alpha(t.pill_glass_border, a);
             let pressed_c = color_with_alpha(t.control_pressed, a);
             let scale_rect = |r: D2D_RECT_F, pressed: bool| -> D2D_RECT_F {
@@ -2676,7 +3157,7 @@ impl ControlCenterState {
             let Ok(text_sec_b) = self.surface.get_or_create_brush(text_sec_c) else {
                 return;
             };
-            let Ok(accent_b) = self.surface.get_or_create_brush(accent_c) else {
+            let Ok(_accent_b) = self.surface.get_or_create_brush(accent_c) else {
                 return;
             };
             let _ = footer_c;
@@ -2684,7 +3165,7 @@ impl ControlCenterState {
             let txt_scale = t.typography.secondary / 12.5;
             let ts_q = (txt_scale * 100.0).round() as u16;
             let gfx_gen = self.surface.generation();
-            let (font_title, font_sub, font_sub_trailing, font_label, font_badge) = {
+            let (font_title, font_sub, _font_sub_trailing, font_label, font_badge) = {
                 let Ok(mut slot) = self.cached_fonts.try_borrow_mut() else {
                     return;
                 };
@@ -2695,31 +3176,31 @@ impl ControlCenterState {
                 if need {
                     let (Ok(title), Ok(sub), Ok(sub_trailing), Ok(label), Ok(badge)) = (
                         self.surface.create_font_ex(
-                            12.5 * txt_scale,
+                            glass_core::T_BODY * txt_scale,
                             FontWeight::SemiBold,
                             TextAlign::Leading,
                             rtl,
                         ),
                         self.surface.create_font_ex(
-                            11.0 * txt_scale,
+                            glass_core::T_CAPTION * txt_scale,
                             FontWeight::Regular,
                             TextAlign::Leading,
                             rtl,
                         ),
                         self.surface.create_font_ex(
-                            11.0 * txt_scale,
+                            glass_core::T_CAPTION * txt_scale,
                             FontWeight::Medium,
                             TextAlign::Trailing,
                             rtl,
                         ),
                         self.surface.create_font_ex(
-                            11.0 * txt_scale,
+                            glass_core::T_CAPTION * txt_scale,
                             FontWeight::Medium,
                             TextAlign::Center,
                             rtl,
                         ),
                         self.surface.create_font_ex(
-                            10.5 * txt_scale,
+                            glass_core::T_CAPTION * txt_scale,
                             FontWeight::SemiBold,
                             TextAlign::Center,
                             rtl,
@@ -2750,6 +3231,14 @@ impl ControlCenterState {
                 )
             };
 
+            let shell_rad = self.shell_radius_dip();
+            let shell_fill_c = if t.effects.high_contrast {
+                t.bg_primary
+            } else if !t.effects.blur_enabled {
+                color_with_alpha(t.popover_bg, 0.97)
+            } else {
+                t.panel_glass()
+            };
             let full_rr = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
                     left: 0.5,
@@ -2757,161 +3246,105 @@ impl ControlCenterState {
                     right: self.width - 0.5,
                     bottom: self.height - 0.5,
                 },
-                radiusX: t.radius_window,
-                radiusY: t.radius_window,
+                radiusX: shell_rad,
+                radiusY: shell_rad,
             };
-            ctx.FillRoundedRectangle(&full_rr, &bg_b);
+            if let Ok(sb) = self
+                .surface
+                .get_or_create_brush(color_with_alpha(shell_fill_c, a))
+            {
+                ctx.FillRoundedRectangle(&full_rr, &sb);
+            } else {
+                ctx.FillRoundedRectangle(&full_rr, &bg_b);
+            }
 
-            // 1. Optional Now Playing Media Liquid-Glass Card at top
-            if let (Some(mr), Some(session)) = (
+            let inactive_tile_fill = t.frosted(
+                if t.dark {
+                    D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 0.09 * a,
+                    }
+                } else {
+                    t.surface_idle
+                },
+                false,
+                a,
+            );
+            let inactive_tile_border = if t.dark {
+                D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.10 * a,
+                }
+            } else {
+                // Delicate dark-ink hairline (zero harsh chalk-white outline!).
+                D2D1_COLOR_F {
+                    r: 12.0 / 255.0,
+                    g: 14.0 / 255.0,
+                    b: 18.0 / 255.0,
+                    a: 0.08 * a,
+                }
+            };
+            let split_div_inactive = if t.dark {
+                color_with_alpha(SPLIT_DARK, SPLIT_DARK.a * a)
+            } else {
+                color_with_alpha(SPLIT_LIGHT, SPLIT_LIGHT.a * a)
+            };
+            let circle_btn_fill = t.frosted(
+                if t.dark {
+                    D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 0.09 * a,
+                    }
+                } else {
+                    t.surface_idle
+                },
+                false,
+                a,
+            );
+            let circle_btn_border = if t.dark {
+                D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.12 * a,
+                }
+            } else {
+                D2D1_COLOR_F {
+                    r: 12.0 / 255.0,
+                    g: 14.0 / 255.0,
+                    b: 18.0 / 255.0,
+                    a: 0.08 * a,
+                }
+            };
+            let _ = (&tile_idle_c, &sep_b, &border_b, &pill_bg_b, &pill_border_b);
+
+            // 1. TOP SECTION: Compact Borderless Now Playing (Main view only — zero nested box!)
+            if let (Some(_mr), Some(session)) = (
                 layout.media_rect,
                 self.snap.media_sessions.get(self.media_idx),
             ) {
-                draw_liquid_glass_card(&self.surface, mr, t.radius_card, t, false, false, a);
-
-                // Source app header + badge
-                let app_name = session.info.pretty_source_app();
-                let is_spotify = app_name.eq_ignore_ascii_case("Spotify");
-                let app_dot_c = if is_spotify {
-                    D2D1_COLOR_F {
-                        r: 0.12,
-                        g: 0.84,
-                        b: 0.38,
-                        a,
-                    }
-                } else {
-                    accent_c
-                };
-                if let Ok(dot_b) = self.surface.get_or_create_brush(app_dot_c) {
-                    ctx.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F {
-                                x: mr.left + 16.5,
-                                y: mr.top + 17.0,
-                            },
-                            radiusX: 5.8,
-                            radiusY: 5.8,
-                        },
-                        &dot_b,
-                    );
-                }
-                let _ = draw_vec_music_note(
-                    &self.surface,
-                    mr.left + 16.5,
-                    mr.top + 17.0,
-                    7.8,
-                    D2D1_COLOR_F {
-                        r: 0.04,
-                        g: 0.06,
-                        b: 0.08,
-                        a,
-                    },
-                );
-                let aw: Vec<u16> = app_name.encode_utf16().collect();
-                ctx.DrawText(
-                    &aw,
-                    &font_sub,
-                    &D2D_RECT_F {
-                        left: mr.left + 28.0,
-                        top: mr.top + 8.0,
-                        right: mr.right - 40.0,
-                        bottom: mr.top + 26.0,
-                    },
-                    &text_sec_b,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-
-                if let Some(raw_pr) = layout.media_pill_rect {
-                    let hovered = self.hovered_target == Some(CcHitTarget::MediaSourcePill);
-                    let pressed =
-                        self.pressed_target == Some(CcHitTarget::MediaSourcePill) && hovered;
-                    let pr = scale_rect(raw_pr, pressed);
-                    let pr_rr = D2D1_ROUNDED_RECT {
-                        rect: pr,
-                        radiusX: 6.0,
-                        radiusY: 6.0,
-                    };
-                    ctx.FillRoundedRectangle(
-                        &pr_rr,
-                        if pressed {
-                            &pressed_b
-                        } else if hovered {
-                            &tile_hover_b
-                        } else {
-                            &pill_bg_b
-                        },
-                    );
-                    ctx.DrawRoundedRectangle(&pr_rr, &pill_border_b, 0.8, None);
-                    let _ = draw_vec_chevron_right(
-                        &self.surface,
-                        (pr.left + pr.right) * 0.5,
-                        (pr.top + pr.bottom) * 0.5,
-                        9.5,
-                        text_c,
-                    );
-                }
-
-                // Track title + artist + right-side rounded artwork (tight optical grouping)
-                if let Some(info_r) = layout.media_info_rect {
-                    let text_b_base: ID2D1Brush = text_b.clone().into();
-                    let title_str = if session.info.title.trim().is_empty() {
-                        &app_name
-                    } else {
-                        session.info.title.as_str()
-                    };
-                    let has_artist = !session.info.artist.trim().is_empty();
-                    let title_bot = if has_artist {
-                        info_r.top + 21.0
-                    } else {
-                        info_r.top + 38.0
-                    };
-                    self.surface.draw_text_wrapped_ellipsis(
-                        title_str,
-                        &font_title,
-                        D2D_RECT_F {
-                            left: info_r.left,
-                            top: info_r.top + 1.0,
-                            right: info_r.right,
-                            bottom: title_bot,
-                        },
-                        &text_b_base,
-                    );
-                    if has_artist {
-                        let art_w: Vec<u16> = session.info.artist.encode_utf16().collect();
-                        ctx.DrawText(
-                            &art_w,
-                            &font_sub,
-                            &D2D_RECT_F {
-                                left: info_r.left,
-                                top: info_r.top + 22.0,
-                                right: info_r.right,
-                                bottom: info_r.bottom - 2.0,
-                            },
-                            &text_sec_b,
-                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                            DWRITE_MEASURING_MODE_NATURAL,
-                        );
-                    }
-                }
-
                 if let Some(art_r) = layout.media_art_rect {
+                    let art_rad = concentric_radius(shell_rad, 17.0); // 11 DIP at R_HERO=28
                     let art_rr = D2D1_ROUNDED_RECT {
                         rect: art_r,
-                        radiusX: 8.5,
-                        radiusY: 8.5,
+                        radiusX: art_rad,
+                        radiusY: art_rad,
                     };
                     if let Some(Some(bmp)) = self.media_art_bitmaps.get(self.media_idx) {
-                        if let Ok(clip_geom) = self
-                            .surface
-                            .d2d_factory
-                            .CreateRoundedRectangleGeometry(&art_rr)
+                        if let Ok(clip_geom) =
+                            self.surface.get_or_create_rounded_rect_geometry(art_rr)
                         {
                             let mut lp = D2D1_LAYER_PARAMETERS1 {
                                 contentBounds: art_r,
                                 geometricMask: std::mem::ManuallyDrop::new(Some(clip_geom.into())),
                                 maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                                maskTransform: windows::Foundation::Numerics::Matrix3x2::identity(),
+                                maskTransform: Matrix3x2::identity(),
                                 opacity: a,
                                 opacityBrush: std::mem::ManuallyDrop::new(None),
                                 layerOptions: D2D1_LAYER_OPTIONS1_NONE,
@@ -2938,36 +3371,177 @@ impl ControlCenterState {
                             ctx.PopLayer();
                             std::mem::ManuallyDrop::drop(&mut lp.geometricMask);
                         }
-                    } else {
-                        ctx.FillRoundedRectangle(&art_rr, &pill_bg_b);
+                    } else if let Ok(fb) = self.surface.get_or_create_vertical_gradient(
+                        D2D1_COLOR_F {
+                            r: 0.85,
+                            g: 0.37,
+                            b: 0.22,
+                            a: 0.92 * a,
+                        },
+                        D2D1_COLOR_F {
+                            r: 0.56,
+                            g: 0.14,
+                            b: 0.27,
+                            a: 0.92 * a,
+                        },
+                        art_r.top,
+                        art_r.bottom,
+                    ) {
+                        ctx.FillRoundedRectangle(&art_rr, &fb);
                         let _ = draw_vec_music_note(
                             &self.surface,
                             (art_r.left + art_r.right) * 0.5,
                             (art_r.top + art_r.bottom) * 0.5,
-                            20.0,
-                            muted_c,
+                            17.0,
+                            D2D1_COLOR_F {
+                                r: 1.0,
+                                g: 1.0,
+                                b: 1.0,
+                                a: 0.92 * a,
+                            },
                         );
                     }
-                    draw_specular_rim(&self.surface, art_r, 8.5, t, a);
+                    if let Ok(ab) = self.surface.get_or_create_brush(inactive_tile_border) {
+                        ctx.DrawRoundedRectangle(&art_rr, &ab, 0.75, None);
+                    }
                 }
 
-                // Centered tactile transport buttons (|<  ||  >|)
+                // Compact source switcher pill (`Source ‹ ›` when multiple SMTC sessions)
+                let app_name = session.info.pretty_source_app();
+                if let Some(raw_pr) = layout.media_pill_rect {
+                    let multi = self.snap.media_sessions.len() > 1;
+                    let pill_txt = if multi {
+                        format!("{app_name}  ‹ ›")
+                    } else {
+                        app_name.clone()
+                    };
+                    let pw = self
+                        .surface
+                        .measure_text_width(&pill_txt, &font_badge)
+                        .clamp(36.0, (raw_pr.right - raw_pr.left).max(40.0) - 12.0)
+                        + 12.0;
+                    let pr = D2D_RECT_F {
+                        left: raw_pr.left,
+                        top: raw_pr.top,
+                        right: (raw_pr.left + pw).min(raw_pr.right),
+                        bottom: raw_pr.bottom,
+                    };
+                    let hov = self.hovered_target == Some(CcHitTarget::MediaSourcePill);
+                    let p_bg = if hov {
+                        tile_hover_c
+                    } else if t.dark {
+                        D2D1_COLOR_F {
+                            r: 1.0,
+                            g: 1.0,
+                            b: 1.0,
+                            a: 0.08 * a,
+                        }
+                    } else {
+                        D2D1_COLOR_F {
+                            r: 12.0 / 255.0,
+                            g: 14.0 / 255.0,
+                            b: 18.0 / 255.0,
+                            a: 0.07 * a,
+                        }
+                    };
+                    if let Ok(pb) = self.surface.get_or_create_brush(p_bg) {
+                        ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: pr,
+                                radiusX: t.radii.control,
+                                radiusY: t.radii.control,
+                            },
+                            &pb,
+                        );
+                    }
+                    let pw_u: Vec<u16> = pill_txt.encode_utf16().collect();
+                    ctx.DrawText(
+                        &pw_u,
+                        &font_badge,
+                        &D2D_RECT_F {
+                            left: pr.left + 4.0,
+                            top: pr.top,
+                            right: pr.right - 4.0,
+                            bottom: pr.bottom,
+                        },
+                        &text_sec_b,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
+
+                // Tight title + artist
+                if let Some(info_r) = layout.media_info_rect {
+                    let text_b_base: ID2D1Brush = text_b.clone().into();
+                    let title_str = if session.info.title.trim().is_empty() {
+                        &app_name
+                    } else {
+                        session.info.title.as_str()
+                    };
+                    let has_artist = !session.info.artist.trim().is_empty();
+                    self.surface.draw_text_wrapped_ellipsis(
+                        title_str,
+                        &font_title,
+                        D2D_RECT_F {
+                            left: info_r.left,
+                            top: info_r.top + 1.0,
+                            right: info_r.right,
+                            bottom: if has_artist {
+                                info_r.top + 17.5
+                            } else {
+                                info_r.bottom
+                            },
+                        },
+                        &text_b_base,
+                    );
+                    if has_artist {
+                        let art_w: Vec<u16> = session.info.artist.encode_utf16().collect();
+                        ctx.DrawText(
+                            &art_w,
+                            &font_sub,
+                            &D2D_RECT_F {
+                                left: info_r.left,
+                                top: info_r.top + 16.5,
+                                right: info_r.right,
+                                bottom: info_r.bottom + 1.0,
+                            },
+                            &text_sec_b,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                    }
+                }
+
+                // Right-side compact transport buttons (`⏮ ▶ ⏭ >`)
                 let tr_btns = [
-                    (CcHitTarget::MediaPrev, layout.media_prev_rect, 0u8, false),
+                    (
+                        CcHitTarget::MediaPrev,
+                        layout.media_prev_rect,
+                        0u8,
+                        false,
+                        session.info.prev_enabled,
+                    ),
                     (
                         CcHitTarget::MediaPlayPause,
                         layout.media_play_rect,
                         if session.info.is_playing { 1u8 } else { 2u8 },
                         true,
+                        session.info.play_pause_enabled,
                     ),
-                    (CcHitTarget::MediaNext, layout.media_next_rect, 3u8, false),
+                    (
+                        CcHitTarget::MediaNext,
+                        layout.media_next_rect,
+                        3u8,
+                        false,
+                        session.info.next_enabled,
+                    ),
                 ];
-                for (ht, r_opt, glyph_kind, is_primary) in tr_btns {
+                for (ht, r_opt, glyph_kind, is_primary, enabled) in tr_btns {
                     if let Some(raw_br) = r_opt {
-                        let hov = self.hovered_target == Some(ht);
-                        let pressed = self.pressed_target == Some(ht) && hov;
+                        let hov = enabled && self.hovered_target == Some(ht);
+                        let pressed = enabled && self.pressed_target == Some(ht) && hov;
                         let br = scale_rect(raw_br, pressed);
-                        let rad = if is_primary { 10.0 } else { 8.0 };
+                        let rad = (br.bottom - br.top) * 0.5;
                         let br_rr = D2D1_ROUNDED_RECT {
                             rect: br,
                             radiusX: rad,
@@ -2978,609 +3552,492 @@ impl ControlCenterState {
                         } else if hov {
                             ctx.FillRoundedRectangle(&br_rr, &tile_hover_b);
                         } else if is_primary {
-                            ctx.FillRoundedRectangle(&br_rr, &pill_bg_b);
+                            if let Ok(pb) = self.surface.get_or_create_brush(circle_btn_fill) {
+                                let _op = GfxSurface::with_brush_opacity(
+                                    &pb,
+                                    if enabled { 1.0 } else { 0.45 },
+                                );
+                                ctx.FillRoundedRectangle(&br_rr, &pb);
+                            }
                         }
-                        if is_primary || hov || pressed {
-                            draw_specular_rim(
-                                &self.surface,
-                                br,
-                                rad,
-                                t,
-                                if is_primary { a } else { a * 0.75 },
-                            );
-                        }
-                        draw_transport_glyph(
+                        let _glyph_op = GfxSurface::with_brush_opacity(
+                            &text_b,
+                            if enabled { 1.0 } else { 0.34 },
+                        );
+                        let draw = match glyph_kind {
+                            0 => draw_vec_media_prev,
+                            1 => draw_vec_media_pause,
+                            2 => draw_vec_media_play,
+                            _ => draw_vec_media_next,
+                        };
+                        let _ = draw(
                             &self.surface,
-                            glyph_kind,
                             (br.left + br.right) * 0.5,
                             (br.top + br.bottom) * 0.5,
-                            if is_primary { 16.0 } else { 14.5 },
-                            &text_b,
+                            if is_primary { 13.5 } else { 12.0 },
+                            brush_ink(&text_b),
                         );
                     }
                 }
+                if let Some(open_r) = layout.media_open_rect {
+                    let hov = self.hovered_target == Some(CcHitTarget::MediaOpen);
+                    let _ = draw_vec_chevron_right(
+                        &self.surface,
+                        (open_r.left + open_r.right) * 0.5,
+                        (open_r.top + open_r.bottom) * 0.5,
+                        10.5,
+                        if hov { text_c } else { muted_c },
+                    );
+                }
+            }
+            if let Some(div_y) = layout.media_divider_y {
+                draw_hairline_h(&self.surface, 0.0, self.width, div_y, t, a);
             }
 
-            // 2. Quick Settings Liquid-Glass Card (animated page slide & Main <-> Subview slide)
-            draw_liquid_glass_card(
-                &self.surface,
-                layout.body_card_rect,
-                t.radius_card,
-                t,
-                false,
-                false,
-                a,
+            // 2. MIDDLE SECTION: Borderless 3x2 Tiles OR Variant 1 Focused Subpage directly on single shell!
+            let clip_top = layout.panel_top;
+            let clip_bot = layout.sliders_divider_y.unwrap_or(layout.footer_divider_y);
+            ctx.PushAxisAlignedClip(
+                &D2D_RECT_F {
+                    left: 0.0,
+                    top: clip_top,
+                    right: self.width,
+                    bottom: clip_bot.max(clip_top + 1.0),
+                },
+                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
             );
-            let body_clip = D2D_RECT_F {
-                left: layout.body_card_rect.left + 1.0,
-                top: layout.body_card_rect.top + 1.0,
-                right: layout.body_card_rect.right - 1.0,
-                bottom: layout.body_card_rect.bottom - 1.0,
-            };
-            ctx.PushAxisAlignedClip(&body_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
             let view_t = self.view_spring.value.clamp(0.0, 1.0);
             let page_t = self.page_spring.value.clamp(-0.15, 1.15);
             let main_alpha = (1.0 - view_t * 1.15).clamp(0.0, 1.0);
             let sub_alpha = ((view_t - 0.1) * 1.12).clamp(0.0, 1.0);
+            let hw = self.hw_flags();
 
-            if main_alpha > 0.01 {
-                let main_layout = if self.view == CcView::Main {
-                    None
-                } else {
-                    Some(compute_layout_for(
-                        self.width,
-                        !self.snap.media_sessions.is_empty(),
-                        CcView::Main,
-                        self.page,
-                        self.snap.battery_present,
-                        &self.cc_cfg,
-                        self.lang,
-                        self.customize_scroll,
-                    ))
+            if main_alpha > 0.01 && self.view == CcView::Main {
+                let p_count = page_count_for_hw(&self.cc_cfg, hw);
+                let gy = layout.panel_top + GRID_PAD_TOP;
+                let page_span = self.width;
+                let tile_rad = concentric_radius(shell_rad, 12.0); // 16 DIP at R_HERO=28
+                let accent_top_c = D2D1_COLOR_F {
+                    r: (accent_c.r + (1.0 - accent_c.r) * 0.14).min(1.0),
+                    g: (accent_c.g + (1.0 - accent_c.g) * 0.14).min(1.0),
+                    b: (accent_c.b + (1.0 - accent_c.b) * 0.14).min(1.0),
+                    a: accent_c.a,
                 };
-                let ml = main_layout.as_ref().unwrap_or(&layout);
-                let slide_x = -view_t * (self.width * 0.28);
-                let gy = layout.panel_top + 11.0;
-                let p_count = page_count_for_cfg(&self.cc_cfg);
-                let page_span = (TILE_CELL_H * 2.0 + TILE_GAP_Y) + 18.0;
+                for p_idx in 0..p_count {
+                    let dx = (p_idx as f32 - page_t) * page_span;
+                    if dx.abs() >= page_span * 1.05 {
+                        continue;
+                    }
+                    let page_fade =
+                        (1.0 - (p_idx as f32 - page_t).abs() * 0.65).clamp(0.0, 1.0) * main_alpha;
+                    ctx.SetTransform(&Matrix3x2::translation(dx, 0.0));
+                    let (_, page_tiles) =
+                        build_tiles_for_page(self.width, gy, &self.cc_cfg, hw, p_idx);
+                    for (primary, secondary, raw_btn_r, lbl_r) in page_tiles {
+                        let hov_left = self.hovered_target == Some(primary);
+                        let hov_right = secondary
+                            .map(|s| self.hovered_target == Some(s))
+                            .unwrap_or(false);
+                        let is_hovered = hov_left || hov_right;
+                        let pressed_this = is_hovered
+                            && (self.pressed_target == Some(primary)
+                                || secondary
+                                    .map(|s| self.pressed_target == Some(s))
+                                    .unwrap_or(false));
+                        let btn_r = scale_rect(raw_btn_r, pressed_this);
+                        let anim_f = Self::tile_anim_index(primary)
+                            .map(|idx| self.tile_active_anim[idx].clamp(0.0, 1.0))
+                            .unwrap_or(0.0);
+                        let tile_rr = D2D1_ROUNDED_RECT {
+                            rect: btn_r,
+                            radiusX: tile_rad,
+                            radiusY: tile_rad,
+                        };
 
-                if let Some(ga) = ml.grid_area {
-                    ctx.PushAxisAlignedClip(
-                        &D2D_RECT_F {
-                            left: layout.body_card_rect.left + 2.0,
-                            top: ga.top - 4.0,
-                            right: if p_count > 1 {
-                                layout.body_card_rect.right - 22.0
-                            } else {
-                                layout.body_card_rect.right - 2.0
-                            },
-                            bottom: ga.bottom + 4.0,
-                        },
-                        D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                    );
-                    let accent_top_c = D2D1_COLOR_F {
-                        r: (accent_c.r + (1.0 - accent_c.r) * 0.18).min(1.0),
-                        g: (accent_c.g + (1.0 - accent_c.g) * 0.18).min(1.0),
-                        b: (accent_c.b + (1.0 - accent_c.b) * 0.18).min(1.0),
-                        a: accent_c.a,
-                    };
-                    let idle_top_c =
-                        color_with_alpha(t.card_top, if t.dark { 0.72 * a } else { 0.88 * a });
-                    for p_idx in 0..p_count {
-                        let dy = (p_idx as f32 - page_t) * page_span;
-                        if dy.abs() >= page_span * 1.05 {
-                            continue;
+                        let top_fill = lerp_c(inactive_tile_fill, accent_top_c, anim_f);
+                        let bot_fill = lerp_c(inactive_tile_fill, accent_c, anim_f);
+                        let draw_top = D2D1_COLOR_F {
+                            a: top_fill.a * page_fade,
+                            ..top_fill
+                        };
+                        let draw_bot = D2D1_COLOR_F {
+                            a: bot_fill.a * page_fade,
+                            ..bot_fill
+                        };
+                        if let Ok(gb) = self.surface.get_or_create_vertical_gradient(
+                            draw_top,
+                            draw_bot,
+                            btn_r.top,
+                            btn_r.bottom,
+                        ) {
+                            ctx.FillRoundedRectangle(&tile_rr, &gb);
+                        } else if let Ok(fb) = self.surface.get_or_create_brush(draw_bot) {
+                            ctx.FillRoundedRectangle(&tile_rr, &fb);
                         }
-                        let page_fade = (1.0 - (p_idx as f32 - page_t).abs() * 0.65)
-                            .clamp(0.0, 1.0)
-                            * main_alpha;
-                        ctx.SetTransform(&Matrix3x2::translation(slide_x, dy));
-                        let (_, page_tiles) =
-                            build_tiles_for_page(self.width, gy, &self.cc_cfg, p_idx);
-                        for (primary, secondary, raw_btn_r, lbl_r) in page_tiles {
-                            let hov_left = self.hovered_target == Some(primary);
-                            let hov_right = secondary
-                                .map(|s| self.hovered_target == Some(s))
-                                .unwrap_or(false);
-                            let is_hovered = hov_left || hov_right;
-                            let pressed_this = is_hovered
-                                && (self.pressed_target == Some(primary)
-                                    || secondary
-                                        .map(|s| self.pressed_target == Some(s))
-                                        .unwrap_or(false));
-                            let btn_r = scale_rect(raw_btn_r, pressed_this);
 
-                            let anim_f = Self::tile_anim_index(primary)
-                                .map(|idx| self.tile_active_anim[idx].clamp(0.0, 1.0))
-                                .unwrap_or(0.0);
-                            let tile_rad = 10.0;
-                            let tile_rr = D2D1_ROUNDED_RECT {
-                                rect: btn_r,
-                                radiusX: tile_rad,
-                                radiusY: tile_rad,
-                            };
-
-                            let top_fill = lerp_c(idle_top_c, accent_top_c, anim_f);
-                            let bot_fill = lerp_c(tile_idle_c, accent_c, anim_f);
-                            let draw_top = D2D1_COLOR_F {
-                                a: top_fill.a * page_fade,
-                                ..top_fill
-                            };
-                            let draw_bot = D2D1_COLOR_F {
-                                a: bot_fill.a * page_fade,
-                                ..bot_fill
-                            };
-                            if let Ok(gb) = self.surface.get_or_create_vertical_gradient(
-                                draw_top,
-                                draw_bot,
-                                btn_r.top,
-                                btn_r.bottom,
-                            ) {
-                                ctx.FillRoundedRectangle(&tile_rr, &gb);
-                            } else if let Ok(fb) = self.surface.get_or_create_brush(draw_bot) {
-                                ctx.FillRoundedRectangle(&tile_rr, &fb);
+                        let glow_left = self.hover_fade.borrow().level(primary);
+                        let glow_right =
+                            secondary.map_or(0.0, |s| self.hover_fade.borrow().level(s));
+                        for (left_half, glow) in [(true, glow_left), (false, glow_right)] {
+                            let pressed_here = pressed_this && hov_left == left_half;
+                            if glow <= 0.0 && !pressed_here {
+                                continue;
                             }
-
-                            if is_hovered || pressed_this {
-                                let hi_c = if pressed_this {
-                                    D2D1_COLOR_F {
-                                        r: 0.0,
-                                        g: 0.0,
-                                        b: 0.0,
-                                        a: (if t.dark { 0.16 } else { 0.09 }) * a * page_fade,
-                                    }
-                                } else if anim_f > 0.5 {
-                                    D2D1_COLOR_F {
-                                        r: 1.0,
-                                        g: 1.0,
-                                        b: 1.0,
-                                        a: 0.14 * a * page_fade,
-                                    }
-                                } else {
-                                    D2D1_COLOR_F {
-                                        r: tile_hover_c.r,
-                                        g: tile_hover_c.g,
-                                        b: tile_hover_c.b,
-                                        a: (tile_hover_c.a - tile_idle_c.a).max(0.08) * page_fade,
-                                    }
-                                };
-                                if let Ok(hi_b) = self.surface.get_or_create_brush(hi_c) {
-                                    if secondary.is_some() {
-                                        let mid = btn_r.left + (btn_r.right - btn_r.left) * 0.54;
-                                        let sub_r = if hov_left {
-                                            D2D_RECT_F {
-                                                right: mid,
-                                                ..btn_r
-                                            }
-                                        } else {
-                                            D2D_RECT_F { left: mid, ..btn_r }
-                                        };
-                                        if let Ok(clip_geom) = self
-                                            .surface
-                                            .d2d_factory
-                                            .CreateRoundedRectangleGeometry(&tile_rr)
-                                        {
-                                            let mut lp = D2D1_LAYER_PARAMETERS1 {
-                                                contentBounds: btn_r,
-                                                geometricMask: std::mem::ManuallyDrop::new(Some(
-                                                    clip_geom.into(),
-                                                )),
-                                                maskAntialiasMode:
-                                                    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                                                maskTransform: Matrix3x2::identity(),
-                                                opacity: 1.0,
-                                                opacityBrush: std::mem::ManuallyDrop::new(None),
-                                                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-                                            };
-                                            ctx.PushLayer(&lp, None);
-                                            ctx.FillRectangle(&sub_r, &hi_b);
-                                            ctx.PopLayer();
-                                            std::mem::ManuallyDrop::drop(&mut lp.geometricMask);
+                            let hi_c = if pressed_here {
+                                D2D1_COLOR_F {
+                                    r: 0.0,
+                                    g: 0.0,
+                                    b: 0.0,
+                                    a: (if t.dark { 0.16 } else { 0.08 }) * a * page_fade,
+                                }
+                            } else {
+                                D2D1_COLOR_F {
+                                    r: 1.0,
+                                    g: 1.0,
+                                    b: 1.0,
+                                    a: (if anim_f > 0.5 {
+                                        0.14
+                                    } else if t.dark {
+                                        0.09
+                                    } else {
+                                        0.22
+                                    }) * a
+                                        * page_fade,
+                                }
+                            };
+                            if let Ok(hi_b) = self.surface.get_or_create_brush(hi_c) {
+                                let _glow = GfxSurface::with_brush_opacity(
+                                    &hi_b,
+                                    if pressed_here { 1.0 } else { glow },
+                                );
+                                if secondary.is_some() {
+                                    let mid = btn_r.left + (btn_r.right - btn_r.left) * 0.62;
+                                    let sub_r = if left_half {
+                                        D2D_RECT_F {
+                                            right: mid,
+                                            ..btn_r
                                         }
                                     } else {
-                                        ctx.FillRoundedRectangle(&tile_rr, &hi_b);
+                                        D2D_RECT_F { left: mid, ..btn_r }
+                                    };
+                                    if let Ok(clip_geom) =
+                                        self.surface.get_or_create_rounded_rect_geometry(tile_rr)
+                                    {
+                                        let mut lp = D2D1_LAYER_PARAMETERS1 {
+                                            contentBounds: btn_r,
+                                            geometricMask: std::mem::ManuallyDrop::new(Some(
+                                                clip_geom.into(),
+                                            )),
+                                            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                            maskTransform: Matrix3x2::identity(),
+                                            opacity: 1.0,
+                                            opacityBrush: std::mem::ManuallyDrop::new(None),
+                                            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                                        };
+                                        ctx.PushLayer(&lp, None);
+                                        ctx.FillRectangle(&sub_r, &hi_b);
+                                        ctx.PopLayer();
+                                        std::mem::ManuallyDrop::drop(&mut lp.geometricMask);
                                     }
+                                } else {
+                                    ctx.FillRoundedRectangle(&tile_rr, &hi_b);
                                 }
                             }
-                            draw_specular_rim(
+                        }
+
+                        // Inactive subtle border vs active catchlight, plus cursor-tracked prism rim on hover!
+                        if is_hovered && !pressed_this {
+                            draw_cursor_prism_rim(
                                 &self.surface,
                                 btn_r,
                                 tile_rad,
+                                D2D_POINT_2F {
+                                    x: self.cursor_dip.0 - dx,
+                                    y: self.cursor_dip.1,
+                                },
                                 t,
-                                (if anim_f > 0.5 { 1.1 } else { 0.85 }) * a * page_fade,
+                                0.88 * a * page_fade,
                             );
+                        } else if anim_f < 0.95 {
+                            if let Ok(bb) = self.surface.get_or_create_brush(D2D1_COLOR_F {
+                                a: inactive_tile_border.a * (1.0 - anim_f) * page_fade,
+                                ..inactive_tile_border
+                            }) {
+                                ctx.DrawRoundedRectangle(&tile_rr, &bb, 0.9, None);
+                            }
+                        }
 
-                            let fg_c = lerp_c(
+                        let fg_c = lerp_c(
+                            D2D1_COLOR_F {
+                                a: text_c.a * page_fade,
+                                ..text_c
+                            },
+                            D2D1_COLOR_F {
+                                a: on_accent_c.a * page_fade,
+                                ..on_accent_c
+                            },
+                            anim_f,
+                        );
+                        let has_split = secondary.is_some();
+                        let icon_cx = if has_split {
+                            btn_r.left + (btn_r.right - btn_r.left) * 0.31
+                        } else {
+                            (btn_r.left + btn_r.right) * 0.5
+                        };
+                        let icon_cy = (btn_r.top + btn_r.bottom) * 0.5;
+
+                        // Whisper-thin 1 DIP vertical split divider inside ALL inactive AND active split tiles!
+                        if has_split {
+                            let div_x =
+                                (btn_r.left + (btn_r.right - btn_r.left) * 0.62).round() + 0.5;
+                            let div_c = lerp_c(
                                 D2D1_COLOR_F {
-                                    a: text_c.a * page_fade,
-                                    ..text_c
+                                    a: split_div_inactive.a * page_fade,
+                                    ..split_div_inactive
                                 },
                                 D2D1_COLOR_F {
-                                    a: on_accent_c.a * page_fade,
-                                    ..on_accent_c
+                                    r: on_accent_c.r,
+                                    g: on_accent_c.g,
+                                    b: on_accent_c.b,
+                                    a: 0.25 * a * page_fade,
                                 },
                                 anim_f,
                             );
-                            let has_split = secondary.is_some();
-                            let icon_cx = if has_split {
-                                btn_r.left + (btn_r.right - btn_r.left) * 0.27
-                            } else {
-                                (btn_r.left + btn_r.right) * 0.5
-                            };
-                            let icon_cy = (btn_r.top + btn_r.bottom) * 0.5;
-
-                            if has_split {
-                                let div_x = btn_r.left + (btn_r.right - btn_r.left) * 0.54;
-                                let div_c = lerp_c(
-                                    D2D1_COLOR_F {
-                                        a: sep_c.a * page_fade,
-                                        ..sep_c
+                            if let Ok(db) = self.surface.get_or_create_brush(div_c) {
+                                ctx.DrawLine(
+                                    D2D_POINT_2F {
+                                        x: div_x,
+                                        y: icon_cy - 12.0,
                                     },
-                                    D2D1_COLOR_F {
-                                        r: on_accent_c.r,
-                                        g: on_accent_c.g,
-                                        b: on_accent_c.b,
-                                        a: 0.25 * a * page_fade,
+                                    D2D_POINT_2F {
+                                        x: div_x,
+                                        y: icon_cy + 12.0,
                                     },
-                                    anim_f,
-                                );
-                                if let Ok(db) = self.surface.get_or_create_brush(div_c) {
-                                    ctx.DrawLine(
-                                        D2D_POINT_2F {
-                                            x: div_x,
-                                            y: btn_r.top + 9.0,
-                                        },
-                                        D2D_POINT_2F {
-                                            x: div_x,
-                                            y: btn_r.bottom - 9.0,
-                                        },
-                                        &db,
-                                        1.0,
-                                        None,
-                                    );
-                                }
-                                let chev_cx = btn_r.left + (btn_r.right - btn_r.left) * 0.77;
-                                let _ = draw_vec_chevron_right(
-                                    &self.surface,
-                                    chev_cx,
-                                    icon_cy,
-                                    10.5,
-                                    fg_c,
-                                );
-                            } else if matches!(
-                                primary,
-                                CcHitTarget::StudioEffects
-                                    | CcHitTarget::Accessibility
-                                    | CcHitTarget::Projection
-                            ) {
-                                let chev_cx = btn_r.right - 13.0;
-                                let _ = draw_vec_chevron_right(
-                                    &self.surface,
-                                    chev_cx,
-                                    icon_cy,
-                                    9.5,
-                                    fg_c,
+                                    &db,
+                                    1.0,
+                                    None,
                                 );
                             }
-
-                            match primary {
-                                CcHitTarget::WifiToggle => {
-                                    if !self.snap.wifi_has_adapter && self.snap.ethernet_connected {
-                                        let _ = draw_vec_ethernet(
-                                            &self.surface,
-                                            icon_cx,
-                                            icon_cy,
-                                            15.0,
-                                            fg_c,
-                                        );
-                                    } else {
-                                        let _ = draw_vec_wifi(
-                                            &self.surface,
-                                            icon_cx,
-                                            icon_cy,
-                                            15.0,
-                                            fg_c,
-                                        );
-                                    }
-                                }
-                                CcHitTarget::BtToggle => {
-                                    let _ = draw_vec_bluetooth(
-                                        &self.surface,
-                                        icon_cx,
-                                        icon_cy,
-                                        15.0,
-                                        fg_c,
-                                    );
-                                }
-                                CcHitTarget::StudioEffects => {
-                                    let _ = draw_vec_camera_sparkles(
-                                        &self.surface,
-                                        icon_cx - 6.0,
-                                        icon_cy,
-                                        15.0,
-                                        fg_c,
-                                    );
-                                }
-                                CcHitTarget::Airplane => {
-                                    let _ = draw_vec_airplane(
-                                        &self.surface,
-                                        icon_cx,
-                                        icon_cy,
-                                        15.5,
-                                        fg_c,
-                                    );
-                                }
-                                CcHitTarget::Accessibility => {
-                                    let _ = draw_vec_accessibility(
-                                        &self.surface,
-                                        icon_cx - 6.0,
-                                        icon_cy,
-                                        15.5,
-                                        fg_c,
-                                    );
-                                }
-                                CcHitTarget::EnergySaver => {
-                                    let _ =
-                                        draw_vec_leaf(&self.surface, icon_cx, icon_cy, 15.0, fg_c);
-                                }
-                                CcHitTarget::NightLight => {
-                                    let _ =
-                                        draw_vec_sun(&self.surface, icon_cx, icon_cy, 15.0, fg_c);
-                                }
-                                CcHitTarget::FocusDnd => {
-                                    let _ =
-                                        draw_vec_moon(&self.surface, icon_cx, icon_cy, 14.5, fg_c);
-                                }
-                                CcHitTarget::Hotspot => {
-                                    let _ = draw_vec_hotspot(
-                                        &self.surface,
-                                        icon_cx,
-                                        icon_cy,
-                                        15.0,
-                                        fg_c,
-                                    );
-                                }
-                                CcHitTarget::Projection => {
-                                    let _ = draw_vec_projection_mode(
-                                        &self.surface,
-                                        icon_cx - 6.0,
-                                        icon_cy,
-                                        15.0,
-                                        fg_c,
-                                        1,
-                                    );
-                                }
-                                CcHitTarget::ThemeToggle => {
-                                    // Smooth spin + pulse animation when switching dark/light theme!
-                                    let spin = self.theme_icon_spin.clamp(0.0, 1.0);
-                                    if spin > 0.001 {
-                                        let ease = 1.0 - (1.0 - spin).powi(2);
-                                        let angle_deg = (1.0 - ease) * 180.0;
-                                        let pulse =
-                                            1.0 + (spin * std::f32::consts::PI).sin() * 0.16;
-                                        let mut cur_xf = Matrix3x2::identity();
-                                        ctx.GetTransform(&mut cur_xf);
-                                        let scale_xf = Matrix3x2 {
-                                            M11: pulse,
-                                            M12: 0.0,
-                                            M21: 0.0,
-                                            M22: pulse,
-                                            M31: 0.0,
-                                            M32: 0.0,
-                                        };
-                                        let local = Matrix3x2::translation(-icon_cx, -icon_cy)
-                                            * scale_xf
-                                            * Matrix3x2::rotation(angle_deg, 0.0, 0.0)
-                                            * Matrix3x2::translation(icon_cx, icon_cy);
-                                        ctx.SetTransform(&(local * cur_xf));
-                                        let _ = draw_vec_theme(
-                                            &self.surface,
-                                            icon_cx,
-                                            icon_cy,
-                                            15.0,
-                                            fg_c,
-                                        );
-                                        ctx.SetTransform(&cur_xf);
-                                    } else {
-                                        let _ = draw_vec_theme(
-                                            &self.surface,
-                                            icon_cx,
-                                            icon_cy,
-                                            15.0,
-                                            fg_c,
-                                        );
-                                    }
-                                }
-                                CcHitTarget::Awake => {
-                                    let _ = draw_vec_coffee(
-                                        &self.surface,
-                                        icon_cx,
-                                        icon_cy,
-                                        15.0,
-                                        fg_c,
-                                    );
-                                }
-                                _ => {}
-                            }
-
-                            // Centered caption below tile
-                            let caption: String = match primary {
-                                CcHitTarget::WifiToggle => {
-                                    if !self.snap.wifi_has_adapter {
-                                        if self.snap.ethernet_connected {
-                                            "Ethernet".into()
-                                        } else {
-                                            self.lang.t("cc.network").into()
-                                        }
-                                    } else if !self.snap.wifi_on {
-                                        self.lang.t("cc.wifi_off").into()
-                                    } else if !self.snap.wifi_ssid.is_empty() {
-                                        self.snap.wifi_ssid.clone()
-                                    } else {
-                                        "Wi-Fi".into()
-                                    }
-                                }
-                                CcHitTarget::BtToggle => {
-                                    if !self.snap.bt_available {
-                                        self.lang.t("cc.no_bt").into()
-                                    } else if !self.snap.bt_on {
-                                        self.lang.t("cc.bt_off").into()
-                                    } else if let Some(ref dev) = self.snap.bt_connected_name {
-                                        dev.clone()
-                                    } else {
-                                        "Bluetooth".into()
-                                    }
-                                }
-                                CcHitTarget::StudioEffects => {
-                                    self.lang.t("cc.studio_effects").into()
-                                }
-                                CcHitTarget::Airplane => self.lang.t("cc.airplane_mode").into(),
-                                CcHitTarget::Accessibility => {
-                                    self.lang.t("cc.accessibility").into()
-                                }
-                                CcHitTarget::EnergySaver => self.lang.t("cc.energy_saver").into(),
-                                CcHitTarget::NightLight => self.lang.t("cc.night_light").into(),
-                                CcHitTarget::FocusDnd => self.lang.t("cc.focus_dnd").into(),
-                                CcHitTarget::Hotspot => self.lang.t("cc.hotspot").into(),
-                                CcHitTarget::Projection => self.lang.t("cc.project").into(),
-                                CcHitTarget::ThemeToggle => {
-                                    if t.dark {
-                                        self.lang.t("cc.theme_dark").into()
-                                    } else {
-                                        self.lang.t("cc.theme_light").into()
-                                    }
-                                }
-                                CcHitTarget::Awake => self.lang.t("cc.keep_awake").into(),
-                                _ => String::new(),
-                            };
-                            let cw: Vec<u16> = caption.encode_utf16().collect();
-                            let cap_hi =
-                                (anim_f.max(if is_hovered { 0.85 } else { 0.0 })).clamp(0.0, 1.0);
-                            let base_cap = lerp_c(text_sec_c, text_c, cap_hi);
-                            let cap_c = D2D1_COLOR_F {
-                                a: base_cap.a * page_fade,
-                                ..base_cap
-                            };
-                            if let Ok(cb) = self.surface.get_or_create_brush(cap_c) {
-                                ctx.DrawText(
-                                    &cw,
-                                    &font_label,
-                                    &lbl_r,
-                                    &cb,
-                                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                                    DWRITE_MEASURING_MODE_NATURAL,
-                                );
-                            }
+                            let chev_cx = btn_r.left + (btn_r.right - btn_r.left) * 0.81;
+                            let _ = draw_vec_chevron_right(
+                                &self.surface,
+                                chev_cx,
+                                icon_cy,
+                                10.5,
+                                D2D1_COLOR_F {
+                                    a: fg_c.a * 0.82,
+                                    ..fg_c
+                                },
+                            );
+                        } else if matches!(
+                            primary,
+                            CcHitTarget::StudioEffects | CcHitTarget::Accessibility
+                        ) {
+                            let chev_cx = btn_r.right - 13.0;
+                            let _ = draw_vec_chevron_right(
+                                &self.surface,
+                                chev_cx,
+                                icon_cy,
+                                9.5,
+                                D2D1_COLOR_F {
+                                    a: fg_c.a * 0.72,
+                                    ..fg_c
+                                },
+                            );
                         }
-                    }
-                    ctx.SetTransform(&Matrix3x2::identity());
-                    ctx.PopAxisAlignedClip();
-                }
 
-                // Vertical pagination indicator on right edge (smooth pill morphing)
-                ctx.SetTransform(&Matrix3x2::translation(slide_x, 0.0));
-                for &(p_idx, dr) in &ml.pager_dots {
-                    let dcx = (dr.left + dr.right) * 0.5;
-                    let dcy = (dr.top + dr.bottom) * 0.5;
-                    let focus = (1.0 - (p_idx as f32 - page_t).abs()).clamp(0.0, 1.0);
-                    let half_w = 2.2;
-                    let half_h = 2.2 + focus * 2.6;
-                    let dot_c = lerp_c(
-                        D2D1_COLOR_F {
-                            a: muted_c.a * 0.75 * main_alpha,
-                            ..muted_c
-                        },
-                        D2D1_COLOR_F {
-                            a: accent_c.a * main_alpha,
-                            ..accent_c
-                        },
-                        focus,
-                    );
-                    if let Ok(db) = self.surface.get_or_create_brush(dot_c) {
-                        ctx.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F {
-                                    left: dcx - half_w,
-                                    top: dcy - half_h,
-                                    right: dcx + half_w,
-                                    bottom: dcy + half_h,
-                                },
-                                radiusX: half_w,
-                                radiusY: half_w,
-                            },
-                            &db,
-                        );
-                    }
-                }
-                if let Some(ar) = ml.pager_arrow {
-                    let acx = (ar.left + ar.right) * 0.5;
-                    let acy = (ar.top + ar.bottom) * 0.5;
-                    let mut dir_col = if self.hovered_target == Some(CcHitTarget::PageToggle) {
-                        text_c
-                    } else {
-                        muted_c
-                    };
-                    dir_col.a *= main_alpha;
-                    if let Ok(b) = self.surface.get_or_create_brush(dir_col) {
-                        if self.page == 0 {
-                            ctx.DrawLine(
-                                D2D_POINT_2F {
-                                    x: acx - 3.0,
-                                    y: acy - 1.5,
-                                },
-                                D2D_POINT_2F {
-                                    x: acx,
-                                    y: acy + 2.0,
-                                },
-                                &b,
-                                1.3,
-                                None,
-                            );
-                            ctx.DrawLine(
-                                D2D_POINT_2F {
-                                    x: acx,
-                                    y: acy + 2.0,
-                                },
-                                D2D_POINT_2F {
-                                    x: acx + 3.0,
-                                    y: acy - 1.5,
-                                },
-                                &b,
-                                1.3,
-                                None,
-                            );
-                        } else {
-                            ctx.DrawLine(
-                                D2D_POINT_2F {
-                                    x: acx - 3.0,
-                                    y: acy + 1.5,
-                                },
-                                D2D_POINT_2F {
-                                    x: acx,
-                                    y: acy - 2.0,
-                                },
-                                &b,
-                                1.3,
-                                None,
-                            );
-                            ctx.DrawLine(
-                                D2D_POINT_2F {
-                                    x: acx,
-                                    y: acy - 2.0,
-                                },
-                                D2D_POINT_2F {
-                                    x: acx + 3.0,
-                                    y: acy + 1.5,
-                                },
-                                &b,
-                                1.3,
-                                None,
+                        match primary {
+                            CcHitTarget::WifiToggle => {
+                                if !self.snap.wifi_has_adapter {
+                                    let _ = draw_vec_ethernet(
+                                        &self.surface,
+                                        icon_cx,
+                                        icon_cy,
+                                        15.5,
+                                        fg_c,
+                                    );
+                                } else {
+                                    let _ =
+                                        draw_vec_wifi(&self.surface, icon_cx, icon_cy, 15.5, fg_c);
+                                }
+                            }
+                            CcHitTarget::BtToggle => {
+                                let _ =
+                                    draw_vec_bluetooth(&self.surface, icon_cx, icon_cy, 15.0, fg_c);
+                            }
+                            CcHitTarget::StudioEffects => {
+                                let _ = draw_vec_camera_sparkles(
+                                    &self.surface,
+                                    icon_cx - 6.0,
+                                    icon_cy,
+                                    15.0,
+                                    fg_c,
+                                );
+                            }
+                            CcHitTarget::Airplane => {
+                                let _ =
+                                    draw_vec_airplane(&self.surface, icon_cx, icon_cy, 15.5, fg_c);
+                            }
+                            CcHitTarget::Accessibility => {
+                                let _ = draw_vec_accessibility(
+                                    &self.surface,
+                                    icon_cx - 6.0,
+                                    icon_cy,
+                                    15.5,
+                                    fg_c,
+                                );
+                            }
+                            CcHitTarget::EnergySaver => {
+                                let _ = draw_vec_leaf(&self.surface, icon_cx, icon_cy, 15.0, fg_c);
+                            }
+                            CcHitTarget::NightLight => {
+                                let _ = draw_vec_sun(&self.surface, icon_cx, icon_cy, 15.0, fg_c);
+                            }
+                            CcHitTarget::FocusDnd => {
+                                let _ = draw_vec_moon(&self.surface, icon_cx, icon_cy, 14.5, fg_c);
+                            }
+                            CcHitTarget::Hotspot => {
+                                let _ =
+                                    draw_vec_hotspot(&self.surface, icon_cx, icon_cy, 15.0, fg_c);
+                            }
+                            CcHitTarget::Projection => {
+                                let _ = draw_vec_projection_mode(
+                                    &self.surface,
+                                    icon_cx,
+                                    icon_cy,
+                                    15.0,
+                                    fg_c,
+                                    1,
+                                );
+                            }
+                            CcHitTarget::ThemeToggle => {
+                                let spin = self.theme_icon_spin.clamp(0.0, 1.0);
+                                if spin > 0.001 {
+                                    let ease = 1.0 - (1.0 - spin).powi(2);
+                                    let angle_deg = (1.0 - ease) * 180.0;
+                                    let pulse = 1.0 + (spin * std::f32::consts::PI).sin() * 0.16;
+                                    let mut cur_xf = Matrix3x2::identity();
+                                    ctx.GetTransform(&mut cur_xf);
+                                    let scale_xf = Matrix3x2 {
+                                        M11: pulse,
+                                        M12: 0.0,
+                                        M21: 0.0,
+                                        M22: pulse,
+                                        M31: 0.0,
+                                        M32: 0.0,
+                                    };
+                                    let local = Matrix3x2::translation(-icon_cx, -icon_cy)
+                                        * scale_xf
+                                        * Matrix3x2::rotation(angle_deg, 0.0, 0.0)
+                                        * Matrix3x2::translation(icon_cx, icon_cy);
+                                    ctx.SetTransform(&(local * cur_xf));
+                                    let _ =
+                                        draw_vec_theme(&self.surface, icon_cx, icon_cy, 15.0, fg_c);
+                                    ctx.SetTransform(&cur_xf);
+                                } else {
+                                    let _ =
+                                        draw_vec_theme(&self.surface, icon_cx, icon_cy, 15.0, fg_c);
+                                }
+                            }
+                            CcHitTarget::Awake => {
+                                let _ =
+                                    draw_vec_coffee(&self.surface, icon_cx, icon_cy, 15.5, fg_c);
+                            }
+                            _ => {}
+                        }
+
+                        // Centered caption below tile (100% i18n, zero hardcoded English strings!)
+                        let caption: String = match primary {
+                            CcHitTarget::WifiToggle => {
+                                if !self.snap.wifi_has_adapter {
+                                    if self.snap.ethernet_connected {
+                                        self.lang.t("wifi.ethernet").into()
+                                    } else {
+                                        self.lang.t("cc.network").into()
+                                    }
+                                } else if !self.snap.wifi_on {
+                                    self.lang.t("cc.wifi_off").into()
+                                } else if !self.snap.wifi_ssid.is_empty() {
+                                    self.snap.wifi_ssid.clone()
+                                } else {
+                                    self.lang.t("mod.wifi").into()
+                                }
+                            }
+                            CcHitTarget::BtToggle => {
+                                if !self.snap.bt_available {
+                                    self.lang.t("cc.no_bt").into()
+                                } else if !self.snap.bt_on {
+                                    self.lang.t("cc.bt_off").into()
+                                } else if let Some(ref dev) = self.snap.bt_connected_name {
+                                    dev.clone()
+                                } else {
+                                    self.lang.t("mod.bluetooth").into()
+                                }
+                            }
+                            CcHitTarget::StudioEffects => self.lang.t("cc.studio_effects").into(),
+                            CcHitTarget::Airplane => self.lang.t("cc.airplane_mode").into(),
+                            CcHitTarget::Accessibility => self.lang.t("cc.accessibility").into(),
+                            CcHitTarget::EnergySaver => self.lang.t("cc.energy_saver").into(),
+                            CcHitTarget::NightLight => self.lang.t("cc.night_light").into(),
+                            CcHitTarget::FocusDnd => self.lang.t("cc.focus_dnd").into(),
+                            CcHitTarget::Hotspot => self.lang.t("cc.hotspot").into(),
+                            CcHitTarget::Projection => self.lang.t("cc.project").into(),
+                            CcHitTarget::ThemeToggle => {
+                                if t.dark {
+                                    self.lang.t("cc.theme_dark").into()
+                                } else {
+                                    self.lang.t("cc.theme_light").into()
+                                }
+                            }
+                            CcHitTarget::Awake => self.lang.t("cc.keep_awake").into(),
+                            _ => String::new(),
+                        };
+                        let cw: Vec<u16> = caption.encode_utf16().collect();
+                        let cap_hi =
+                            (anim_f.max(if is_hovered { 0.85 } else { 0.0 })).clamp(0.0, 1.0);
+                        let base_cap = lerp_c(text_sec_c, text_c, cap_hi);
+                        let cap_c = D2D1_COLOR_F {
+                            a: base_cap.a * page_fade,
+                            ..base_cap
+                        };
+                        if let Ok(cb) = self.surface.get_or_create_brush(cap_c) {
+                            ctx.DrawText(
+                                &cw,
+                                &font_label,
+                                &lbl_r,
+                                &cb,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                DWRITE_MEASURING_MODE_NATURAL,
                             );
                         }
                     }
                 }
                 ctx.SetTransform(&Matrix3x2::identity());
+
+                // Centered horizontal pagination dots directly BELOW the 6 tiles (`• ·`)
+                for &(p_idx, dr) in &layout.pager_dots {
+                    let dcx = (dr.left + dr.right) * 0.5;
+                    let dcy = (dr.top + dr.bottom) * 0.5;
+                    let focus = (1.0 - (p_idx as f32 - page_t).abs()).clamp(0.0, 1.0);
+                    let dot_r = 2.6 + focus * 0.4;
+                    let dot_c = D2D1_COLOR_F {
+                        r: t.text.r,
+                        g: t.text.g,
+                        b: t.text.b,
+                        a: (0.28 + 0.62 * focus) * a * main_alpha,
+                    };
+                    if let Ok(db) = self.surface.get_or_create_brush(dot_c) {
+                        ctx.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F { x: dcx, y: dcy },
+                                radiusX: dot_r,
+                                radiusY: dot_r,
+                            },
+                            &db,
+                        );
+                    }
+                }
             }
 
             let active_subview = if self.view != CcView::Main {
@@ -3609,14 +4066,16 @@ impl ControlCenterState {
                 };
 
                 if active_subview == CcView::Customize {
-                    let (back_r, reset_r, c_rows, total_items, vis_items, _) =
+                    let (back_r, reset_r, hdr_bot, c_rows, total_items, vis_items, _) =
                         customize_subview_layout(
                             self.width,
                             layout.panel_top,
                             &self.cc_cfg,
+                            hw,
                             self.lang,
                             self.customize_scroll,
                         );
+                    // Circular 28x28 Back button (`‹`)
                     let back_hov = self.hovered_target == Some(CcHitTarget::CustomizeBack);
                     let back_col = if back_hov {
                         D2D1_COLOR_F {
@@ -3625,18 +4084,39 @@ impl ControlCenterState {
                         }
                     } else {
                         D2D1_COLOR_F {
-                            a: tile_idle_c.a * sub_alpha,
-                            ..tile_idle_c
+                            a: circle_btn_fill.a * sub_alpha,
+                            ..circle_btn_fill
                         }
                     };
                     if let Ok(bb) = self.surface.get_or_create_brush(back_col) {
-                        ctx.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: back_r,
-                                radiusX: t.radii.sm,
-                                radiusY: t.radii.sm,
+                        ctx.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F {
+                                    x: (back_r.left + back_r.right) * 0.5,
+                                    y: (back_r.top + back_r.bottom) * 0.5,
+                                },
+                                radiusX: 14.0,
+                                radiusY: 14.0,
                             },
                             &bb,
+                        );
+                    }
+                    if let Ok(brb) = self.surface.get_or_create_brush(D2D1_COLOR_F {
+                        a: circle_btn_border.a * sub_alpha,
+                        ..circle_btn_border
+                    }) {
+                        ctx.DrawEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F {
+                                    x: (back_r.left + back_r.right) * 0.5,
+                                    y: (back_r.top + back_r.bottom) * 0.5,
+                                },
+                                radiusX: 13.5,
+                                radiusY: 13.5,
+                            },
+                            &brb,
+                            0.85,
+                            None,
                         );
                     }
                     let _ = draw_vec_chevron_left(
@@ -3647,15 +4127,15 @@ impl ControlCenterState {
                         sub_text_c,
                     );
                     let hdr_txt = self.lang.t("cc.edit_controls");
-                    let hw: Vec<u16> = hdr_txt.encode_utf16().collect();
+                    let hw_u: Vec<u16> = hdr_txt.encode_utf16().collect();
                     if let Ok(tb) = self.surface.get_or_create_brush(sub_text_c) {
                         ctx.DrawText(
-                            &hw,
+                            &hw_u,
                             &font_title,
                             &D2D_RECT_F {
                                 left: back_r.right + 10.0,
                                 top: back_r.top,
-                                right: reset_r.left - 6.0,
+                                right: reset_r.left - 8.0,
                                 bottom: back_r.bottom,
                             },
                             &tb,
@@ -3663,7 +4143,7 @@ impl ControlCenterState {
                             DWRITE_MEASURING_MODE_NATURAL,
                         );
                     }
-                    // Reset pill button
+                    // Header secondary Reset pill
                     let rst_hov = self.hovered_target == Some(CcHitTarget::CustomizeReset);
                     let rst_col = if rst_hov {
                         D2D1_COLOR_F {
@@ -3672,21 +4152,24 @@ impl ControlCenterState {
                         }
                     } else {
                         D2D1_COLOR_F {
-                            a: pill_bg_c.a * sub_alpha,
-                            ..pill_bg_c
+                            a: circle_btn_fill.a * sub_alpha,
+                            ..circle_btn_fill
                         }
                     };
+                    let rst_rr = D2D1_ROUNDED_RECT {
+                        rect: reset_r,
+                        radiusX: (reset_r.bottom - reset_r.top) * 0.5,
+                        radiusY: (reset_r.bottom - reset_r.top) * 0.5,
+                    };
                     if let Ok(rb) = self.surface.get_or_create_brush(rst_col) {
-                        ctx.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: reset_r,
-                                radiusX: t.radii.control,
-                                radiusY: t.radii.control,
-                            },
-                            &rb,
-                        );
+                        ctx.FillRoundedRectangle(&rst_rr, &rb);
                     }
-                    draw_specular_rim(&self.surface, reset_r, 10.0, t, a * sub_alpha * 0.8);
+                    if let Ok(rbb) = self.surface.get_or_create_brush(D2D1_COLOR_F {
+                        a: circle_btn_border.a * sub_alpha,
+                        ..circle_btn_border
+                    }) {
+                        ctx.DrawRoundedRectangle(&rst_rr, &rbb, 0.85, None);
+                    }
                     let rst_w: Vec<u16> = self.lang.t("common.reset").encode_utf16().collect();
                     if let Ok(tb) = self.surface.get_or_create_brush(sub_text_c) {
                         ctx.DrawText(
@@ -3698,13 +4181,32 @@ impl ControlCenterState {
                             DWRITE_MEASURING_MODE_NATURAL,
                         );
                     }
+                    draw_hairline_h(&self.surface, 0.0, self.width, hdr_bot, t, a * sub_alpha);
 
-                    for row in &c_rows {
+                    for (row_i, row) in c_rows.iter().enumerate() {
                         let rr = row.row_rect;
+                        if row_i > 0 {
+                            draw_hairline_h(
+                                &self.surface,
+                                OUTER_PAD,
+                                self.width - OUTER_PAD,
+                                rr.top,
+                                t,
+                                a * sub_alpha,
+                            );
+                        }
                         let is_add = matches!(row.kind, CcCustomizeRowKind::AddApp);
+                        let dragging_this = match (row.kind, self.drag_target) {
+                            (
+                                CcCustomizeRowKind::Tile { idx, .. },
+                                CcDragTarget::CustomizeTile(di),
+                            ) => idx == di,
+                            _ => false,
+                        };
                         let row_hov = match row.kind {
                             CcCustomizeRowKind::Tile { idx, .. } => {
                                 self.hovered_target == Some(CcHitTarget::CustomizeToggleTile(idx))
+                                    || self.hovered_target == Some(CcHitTarget::CustomizeGrip(idx))
                             }
                             CcCustomizeRowKind::AddApp => {
                                 self.hovered_target == Some(CcHitTarget::AddCustomApp)
@@ -3714,40 +4216,54 @@ impl ControlCenterState {
                                     == Some(CcHitTarget::CustomizeRemoveApp(app_idx))
                             }
                         };
-                        let bg_col = if is_add {
-                            D2D1_COLOR_F {
-                                a: if row_hov { 0.34 } else { 0.22 } * a * sub_alpha,
-                                ..accent_c
+                        if dragging_this || row_hov || is_add {
+                            let bg_col = if is_add {
+                                D2D1_COLOR_F {
+                                    a: (if row_hov { 0.28 } else { 0.16 }) * a * sub_alpha,
+                                    ..accent_c
+                                }
+                            } else if dragging_this {
+                                D2D1_COLOR_F {
+                                    a: 0.22 * a * sub_alpha,
+                                    ..accent_c
+                                }
+                            } else {
+                                D2D1_COLOR_F {
+                                    a: tile_hover_c.a * 0.55 * sub_alpha,
+                                    ..tile_hover_c
+                                }
+                            };
+                            if let Ok(rb) = self.surface.get_or_create_brush(bg_col) {
+                                ctx.FillRoundedRectangle(
+                                    &D2D1_ROUNDED_RECT {
+                                        rect: D2D_RECT_F {
+                                            left: rr.left - 4.0,
+                                            top: rr.top + 2.0,
+                                            right: rr.right + 4.0,
+                                            bottom: rr.bottom - 2.0,
+                                        },
+                                        radiusX: t.radii.control,
+                                        radiusY: t.radii.control,
+                                    },
+                                    &rb,
+                                );
                             }
-                        } else if row_hov {
-                            D2D1_COLOR_F {
-                                a: tile_hover_c.a * sub_alpha,
-                                ..tile_hover_c
-                            }
-                        } else {
-                            D2D1_COLOR_F {
-                                a: tile_idle_c.a * sub_alpha,
-                                ..tile_idle_c
-                            }
-                        };
-                        if let Ok(rb) = self.surface.get_or_create_brush(bg_col) {
-                            ctx.FillRoundedRectangle(
-                                &D2D1_ROUNDED_RECT {
-                                    rect: rr,
-                                    radiusX: 7.0,
-                                    radiusY: 7.0,
-                                },
-                                &rb,
-                            );
                         }
                         match row.kind {
                             CcCustomizeRowKind::Tile {
-                                idx,
+                                idx: _,
                                 visible,
+                                grip_rect,
                                 toggle_rect,
-                                up_rect,
-                                down_rect,
                             } => {
+                                let grip_c = if dragging_this { accent_c } else { sub_muted_c };
+                                let _ = draw_vec_drag_grip(
+                                    &self.surface,
+                                    (grip_rect.left + grip_rect.right) * 0.5 - 2.0,
+                                    (rr.top + rr.bottom) * 0.5,
+                                    14.0,
+                                    grip_c,
+                                );
                                 let lw: Vec<u16> = row.label.encode_utf16().collect();
                                 if let Ok(tb) = self.surface.get_or_create_brush(if visible {
                                     sub_text_c
@@ -3758,9 +4274,9 @@ impl ControlCenterState {
                                         &lw,
                                         &font_sub,
                                         &D2D_RECT_F {
-                                            left: rr.left + 10.0,
+                                            left: grip_rect.right,
                                             top: rr.top,
-                                            right: toggle_rect.left - 4.0,
+                                            right: toggle_rect.left - 6.0,
                                             bottom: rr.bottom,
                                         },
                                         &tb,
@@ -3768,101 +4284,41 @@ impl ControlCenterState {
                                         DWRITE_MEASURING_MODE_NATURAL,
                                     );
                                 }
-                                // Inline pill switch aligned to toggle_rect
                                 draw_pill_switch(
+                                    &row.label,
                                     D2D_RECT_F {
                                         left: toggle_rect.left,
-                                        top: toggle_rect.top,
-                                        right: toggle_rect.right + 26.0,
-                                        bottom: toggle_rect.bottom,
+                                        top: rr.top,
+                                        right: rr.right + 26.0,
+                                        bottom: rr.bottom,
                                     },
                                     visible,
                                     a * sub_alpha,
                                 );
-                                // Up / Down micro arrows
-                                for (btn_r, target, is_up) in [
-                                    (up_rect, CcHitTarget::CustomizeMoveTileUp(idx), true),
-                                    (down_rect, CcHitTarget::CustomizeMoveTileDown(idx), false),
-                                ] {
-                                    let bhov = self.hovered_target == Some(target);
-                                    if bhov {
-                                        if let Ok(hb) =
-                                            self.surface.get_or_create_brush(D2D1_COLOR_F {
-                                                a: tile_hover_c.a * sub_alpha,
-                                                ..tile_hover_c
-                                            })
-                                        {
-                                            ctx.FillRoundedRectangle(
-                                                &D2D1_ROUNDED_RECT {
-                                                    rect: btn_r,
-                                                    radiusX: 5.0,
-                                                    radiusY: 5.0,
-                                                },
-                                                &hb,
-                                            );
-                                        }
-                                    }
-                                    let acx = (btn_r.left + btn_r.right) * 0.5;
-                                    let acy = (btn_r.top + btn_r.bottom) * 0.5;
-                                    if let Ok(ab) = self.surface.get_or_create_brush(if bhov {
-                                        sub_text_c
-                                    } else {
-                                        sub_muted_c
-                                    }) {
-                                        let dy = if is_up { -2.2 } else { 2.2 };
-                                        ctx.DrawLine(
-                                            D2D_POINT_2F {
-                                                x: acx - 3.5,
-                                                y: acy - dy * 0.5,
-                                            },
-                                            D2D_POINT_2F {
-                                                x: acx,
-                                                y: acy + dy * 0.8,
-                                            },
-                                            &ab,
-                                            1.3,
-                                            None,
-                                        );
-                                        ctx.DrawLine(
-                                            D2D_POINT_2F {
-                                                x: acx,
-                                                y: acy + dy * 0.8,
-                                            },
-                                            D2D_POINT_2F {
-                                                x: acx + 3.5,
-                                                y: acy - dy * 0.5,
-                                            },
-                                            &ab,
-                                            1.3,
-                                            None,
-                                        );
-                                    }
-                                }
                             }
                             CcCustomizeRowKind::AddApp => {
                                 let txt = format!("+ {}", row.label);
-                                let lw: Vec<u16> = txt.encode_utf16().collect();
-                                if let Ok(tb) = self.surface.get_or_create_brush(sub_text_c) {
-                                    ctx.DrawText(
-                                        &lw,
-                                        &font_label,
-                                        &rr,
-                                        &tb,
-                                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                                        DWRITE_MEASURING_MODE_NATURAL,
-                                    );
-                                }
+                                draw_symbol_text(
+                                    &self.surface,
+                                    &txt,
+                                    &font_label,
+                                    rr,
+                                    13.0,
+                                    sub_text_c,
+                                    true,
+                                    self.lang.is_rtl(),
+                                );
                             }
                             CcCustomizeRowKind::CustomApp {
                                 app_idx,
                                 remove_rect,
                             } => {
-                                let mut text_left = rr.left + 10.0;
+                                let mut text_left = rr.left + 6.0;
                                 if let Some(Some(bmp)) = self.custom_app_icons.get(app_idx) {
                                     let ir = D2D_RECT_F {
-                                        left: rr.left + 7.0,
+                                        left: rr.left + 4.0,
                                         top: (rr.top + rr.bottom) * 0.5 - 9.0,
-                                        right: rr.left + 25.0,
+                                        right: rr.left + 22.0,
                                         bottom: (rr.top + rr.bottom) * 0.5 + 9.0,
                                     };
                                     ctx.DrawBitmap(
@@ -3930,10 +4386,10 @@ impl ControlCenterState {
                         }
                     }
 
-                    // Minimal scrollbar indicator when list scrolls
+                    // Thin subtle scroll bar only when custom apps push past 12 rows
                     if total_items > vis_items && vis_items > 0 {
-                        let track_top = layout.panel_top + 46.0;
-                        let track_bot = layout.body_card_rect.bottom - 10.0;
+                        let track_top = hdr_bot + 8.0;
+                        let track_bot = layout.footer_divider_y - 8.0;
                         let track_h = (track_bot - track_top).max(20.0);
                         let frac = vis_items as f32 / total_items as f32;
                         let thumb_h = (track_h * frac).max(20.0);
@@ -3941,15 +4397,15 @@ impl ControlCenterState {
                         let prog = (self.customize_scroll as f32 / max_scroll).clamp(0.0, 1.0);
                         let ty = track_top + (track_h - thumb_h) * prog;
                         if let Ok(sb) = self.surface.get_or_create_brush(D2D1_COLOR_F {
-                            a: muted_c.a * 0.65 * sub_alpha,
+                            a: muted_c.a * 0.50 * sub_alpha,
                             ..muted_c
                         }) {
                             ctx.FillRoundedRectangle(
                                 &D2D1_ROUNDED_RECT {
                                     rect: D2D_RECT_F {
-                                        left: self.width - SECTION_INSET - 5.0,
+                                        left: self.width - 6.0,
                                         top: ty,
-                                        right: self.width - SECTION_INSET - 2.0,
+                                        right: self.width - 3.0,
                                         bottom: ty + thumb_h,
                                     },
                                     radiusX: 1.5,
@@ -3961,7 +4417,7 @@ impl ControlCenterState {
                     }
                     ctx.SetTransform(&Matrix3x2::identity());
                 } else {
-                    let (back_r, rows, _) =
+                    let (back_r, gear_opt, hdr_bot, rows, _) =
                         subview_rows_for(self.width, layout.panel_top, active_subview);
 
                     let back_ht = match active_subview {
@@ -3977,18 +4433,39 @@ impl ControlCenterState {
                         }
                     } else {
                         D2D1_COLOR_F {
-                            a: tile_idle_c.a * sub_alpha,
-                            ..tile_idle_c
+                            a: circle_btn_fill.a * sub_alpha,
+                            ..circle_btn_fill
                         }
                     };
                     if let Ok(bb) = self.surface.get_or_create_brush(back_col) {
-                        ctx.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: back_r,
-                                radiusX: t.radii.sm,
-                                radiusY: t.radii.sm,
+                        ctx.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F {
+                                    x: (back_r.left + back_r.right) * 0.5,
+                                    y: (back_r.top + back_r.bottom) * 0.5,
+                                },
+                                radiusX: 14.0,
+                                radiusY: 14.0,
                             },
                             &bb,
+                        );
+                    }
+                    if let Ok(brb) = self.surface.get_or_create_brush(D2D1_COLOR_F {
+                        a: circle_btn_border.a * sub_alpha,
+                        ..circle_btn_border
+                    }) {
+                        ctx.DrawEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F {
+                                    x: (back_r.left + back_r.right) * 0.5,
+                                    y: (back_r.top + back_r.bottom) * 0.5,
+                                },
+                                radiusX: 13.5,
+                                radiusY: 13.5,
+                            },
+                            &brb,
+                            0.85,
+                            None,
                         );
                     }
                     let _ = draw_vec_chevron_left(
@@ -4004,6 +4481,11 @@ impl ControlCenterState {
                         _ => self.lang.t("cc.night_light"),
                     };
                     let title_w: Vec<u16> = header_title.encode_utf16().collect();
+                    let title_right = if active_subview == CcView::NightLight {
+                        self.width - OUTER_PAD - 84.0
+                    } else {
+                        self.width - OUTER_PAD - 36.0
+                    };
                     if let Ok(tb) = self.surface.get_or_create_brush(sub_text_c) {
                         ctx.DrawText(
                             &title_w,
@@ -4011,11 +4493,7 @@ impl ControlCenterState {
                             &D2D_RECT_F {
                                 left: back_r.right + 10.0,
                                 top: back_r.top,
-                                right: if active_subview == CcView::NightLight {
-                                    self.width - OUTER_PAD - 48.0
-                                } else {
-                                    self.width - OUTER_PAD
-                                },
+                                right: title_right,
                                 bottom: back_r.bottom,
                             },
                             &tb,
@@ -4024,19 +4502,74 @@ impl ControlCenterState {
                         );
                     }
 
+                    // Header hollow Settings gear (`⚙`) moving legacy bottom links into unified chrome!
+                    if let Some((gear_ht, gr)) = gear_opt {
+                        let g_hov = self.hovered_target == Some(gear_ht);
+                        let g_col = if g_hov {
+                            D2D1_COLOR_F {
+                                a: tile_hover_c.a * sub_alpha,
+                                ..tile_hover_c
+                            }
+                        } else {
+                            D2D1_COLOR_F {
+                                a: circle_btn_fill.a * sub_alpha,
+                                ..circle_btn_fill
+                            }
+                        };
+                        if let Ok(gb) = self.surface.get_or_create_brush(g_col) {
+                            ctx.FillEllipse(
+                                &D2D1_ELLIPSE {
+                                    point: D2D_POINT_2F {
+                                        x: (gr.left + gr.right) * 0.5,
+                                        y: (gr.top + gr.bottom) * 0.5,
+                                    },
+                                    radiusX: 14.0,
+                                    radiusY: 14.0,
+                                },
+                                &gb,
+                            );
+                        }
+                        if let Ok(grb) = self.surface.get_or_create_brush(D2D1_COLOR_F {
+                            a: circle_btn_border.a * sub_alpha,
+                            ..circle_btn_border
+                        }) {
+                            ctx.DrawEllipse(
+                                &D2D1_ELLIPSE {
+                                    point: D2D_POINT_2F {
+                                        x: (gr.left + gr.right) * 0.5,
+                                        y: (gr.top + gr.bottom) * 0.5,
+                                    },
+                                    radiusX: 13.5,
+                                    radiusY: 13.5,
+                                },
+                                &grb,
+                                0.85,
+                                None,
+                            );
+                        }
+                        let _ = draw_vec_gear(
+                            &self.surface,
+                            (gr.left + gr.right) * 0.5,
+                            (gr.top + gr.bottom) * 0.5,
+                            13.5,
+                            if g_hov { sub_text_c } else { sub_muted_c },
+                        );
+                    }
+                    draw_hairline_h(&self.surface, 0.0, self.width, hdr_bot, t, a * sub_alpha);
+
                     if active_subview == CcView::NightLight {
                         for &(ht, rr) in &rows {
                             let hov = self.hovered_target == Some(ht);
                             match ht {
                                 CcHitTarget::NlToggle => {
-                                    let sw_rr = D2D_RECT_F {
-                                        left: rr.left,
-                                        top: rr.top,
-                                        right: rr.right + 26.0,
-                                        bottom: rr.bottom,
-                                    };
                                     draw_pill_switch(
-                                        sw_rr,
+                                        "night_light",
+                                        D2D_RECT_F {
+                                            left: rr.left,
+                                            top: rr.top,
+                                            right: rr.right + 26.0,
+                                            bottom: rr.bottom,
+                                        },
                                         self.snap.night_light_enabled,
                                         a * sub_alpha,
                                     );
@@ -4051,16 +4584,15 @@ impl ControlCenterState {
                                         self.lang.t("common.off").to_string()
                                     };
                                     let clw: Vec<u16> = cap_left.encode_utf16().collect();
-                                    let crw: Vec<u16> = cap_right.encode_utf16().collect();
                                     if let Ok(mb) = self.surface.get_or_create_brush(sub_muted_c) {
                                         ctx.DrawText(
                                             &clw,
                                             &font_sub,
                                             &D2D_RECT_F {
                                                 left: rr.left + 2.0,
-                                                top: rr.top - 19.0,
+                                                top: rr.top - 22.0,
                                                 right: rr.left + 150.0,
-                                                bottom: rr.top - 2.0,
+                                                bottom: rr.top - 4.0,
                                             },
                                             &mb,
                                             D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -4072,21 +4604,20 @@ impl ControlCenterState {
                                     } else {
                                         sub_muted_c
                                     };
-                                    if let Ok(tb) = self.surface.get_or_create_brush(val_col) {
-                                        ctx.DrawText(
-                                            &crw,
-                                            &font_sub_trailing,
-                                            &D2D_RECT_F {
-                                                left: rr.left + 140.0,
-                                                top: rr.top - 19.0,
-                                                right: rr.right - 2.0,
-                                                bottom: rr.top - 2.0,
-                                            },
-                                            &tb,
-                                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                                            DWRITE_MEASURING_MODE_NATURAL,
-                                        );
-                                    }
+                                    self.surface.draw_tabular_line(
+                                        &cap_right,
+                                        glass_core::T_CAPTION * txt_scale,
+                                        FontWeight::Medium,
+                                        TextAlign::Trailing,
+                                        rtl,
+                                        D2D_RECT_F {
+                                            left: rr.left + 140.0,
+                                            top: rr.top - 22.0,
+                                            right: rr.right - 2.0,
+                                            bottom: rr.top - 4.0,
+                                        },
+                                        val_col,
+                                    );
                                     draw_glass_warmth_slider(
                                         &self.surface,
                                         rr,
@@ -4113,7 +4644,7 @@ impl ControlCenterState {
                                             < 0.08;
                                     let pill_col = if selected {
                                         D2D1_COLOR_F {
-                                            a: accent_c.a * sub_alpha,
+                                            a: 0.22 * a * sub_alpha,
                                             ..accent_c
                                         }
                                     } else if hov {
@@ -4123,30 +4654,30 @@ impl ControlCenterState {
                                         }
                                     } else {
                                         D2D1_COLOR_F {
-                                            a: tile_idle_c.a * sub_alpha,
-                                            ..tile_idle_c
+                                            a: inactive_tile_fill.a * sub_alpha,
+                                            ..inactive_tile_fill
                                         }
+                                    };
+                                    let pill_rr = D2D1_ROUNDED_RECT {
+                                        rect: rr,
+                                        radiusX: 16.0,
+                                        radiusY: 16.0,
                                     };
                                     if let Ok(pb) = self.surface.get_or_create_brush(pill_col) {
-                                        ctx.FillRoundedRectangle(
-                                            &D2D1_ROUNDED_RECT {
-                                                rect: rr,
-                                                radiusX: 7.0,
-                                                radiusY: 7.0,
-                                            },
-                                            &pb,
-                                        );
+                                        ctx.FillRoundedRectangle(&pill_rr, &pb);
                                     }
-                                    let txt_col = if selected {
-                                        D2D1_COLOR_F {
-                                            a: on_accent_c.a * sub_alpha,
-                                            ..on_accent_c
+                                    if selected {
+                                        if let Ok(rb) =
+                                            self.surface.get_or_create_brush(D2D1_COLOR_F {
+                                                a: 0.50 * a * sub_alpha,
+                                                ..accent_c
+                                            })
+                                        {
+                                            ctx.DrawRoundedRectangle(&pill_rr, &rb, 1.2, None);
                                         }
-                                    } else {
-                                        sub_text_c
-                                    };
+                                    }
                                     let lw: Vec<u16> = lbl.encode_utf16().collect();
-                                    if let Ok(tb) = self.surface.get_or_create_brush(txt_col) {
+                                    if let Ok(tb) = self.surface.get_or_create_brush(sub_text_c) {
                                         ctx.DrawText(
                                             &lw,
                                             &font_label,
@@ -4157,74 +4688,41 @@ impl ControlCenterState {
                                         );
                                     }
                                 }
-                                CcHitTarget::NlOpenWindowsSettings => {
-                                    if hov {
-                                        let row_col = D2D1_COLOR_F {
-                                            a: tile_hover_c.a * sub_alpha,
-                                            ..tile_hover_c
-                                        };
-                                        if let Ok(rb) = self.surface.get_or_create_brush(row_col) {
-                                            ctx.FillRoundedRectangle(
-                                                &D2D1_ROUNDED_RECT {
-                                                    rect: rr,
-                                                    radiusX: 7.0,
-                                                    radiusY: 7.0,
-                                                },
-                                                &rb,
-                                            );
-                                        }
-                                    }
-                                    let lbl = self.lang.t("cc.win_settings");
-                                    let lw: Vec<u16> = lbl.encode_utf16().collect();
-                                    if let Ok(tb) = self.surface.get_or_create_brush(sub_muted_c) {
-                                        ctx.DrawText(
-                                            &lw,
-                                            &font_sub,
-                                            &D2D_RECT_F {
-                                                left: rr.left + 4.0,
-                                                top: rr.top,
-                                                right: rr.right - 22.0,
-                                                bottom: rr.bottom,
-                                            },
-                                            &tb,
-                                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                                            DWRITE_MEASURING_MODE_NATURAL,
-                                        );
-                                    }
-                                    let _ = draw_vec_chevron_right(
-                                        &self.surface,
-                                        rr.right - 10.0,
-                                        (rr.top + rr.bottom) * 0.5,
-                                        9.0,
-                                        sub_muted_c,
-                                    );
-                                }
                                 _ => {}
                             }
                         }
                     } else {
-                        for &(ht, rr) in &rows {
-                            let hov = self.hovered_target == Some(ht);
-                            let row_col = if hov {
-                                D2D1_COLOR_F {
-                                    a: tile_hover_c.a * sub_alpha,
-                                    ..tile_hover_c
-                                }
-                            } else {
-                                D2D1_COLOR_F {
-                                    a: tile_idle_c.a * sub_alpha,
-                                    ..tile_idle_c
-                                }
-                            };
-                            if let Ok(rb) = self.surface.get_or_create_brush(row_col) {
-                                ctx.FillRoundedRectangle(
-                                    &D2D1_ROUNDED_RECT {
-                                        rect: rr,
-                                        radiusX: 7.0,
-                                        radiusY: 7.0,
-                                    },
-                                    &rb,
+                        for (row_i, &(ht, rr)) in rows.iter().enumerate() {
+                            if row_i > 0 {
+                                draw_hairline_h(
+                                    &self.surface,
+                                    OUTER_PAD,
+                                    self.width - OUTER_PAD,
+                                    rr.top,
+                                    t,
+                                    a * sub_alpha,
                                 );
+                            }
+                            let hov = self.hovered_target == Some(ht);
+                            if hov {
+                                if let Ok(rb) = self.surface.get_or_create_brush(D2D1_COLOR_F {
+                                    a: tile_hover_c.a * 0.65 * sub_alpha,
+                                    ..tile_hover_c
+                                }) {
+                                    ctx.FillRoundedRectangle(
+                                        &D2D1_ROUNDED_RECT {
+                                            rect: D2D_RECT_F {
+                                                left: rr.left - 4.0,
+                                                top: rr.top + 2.0,
+                                                right: rr.right + 4.0,
+                                                bottom: rr.bottom - 2.0,
+                                            },
+                                            radiusX: t.radii.control,
+                                            radiusY: t.radii.control,
+                                        },
+                                        &rb,
+                                    );
+                                }
                             }
                             let label = match ht {
                                 CcHitTarget::A11yMagnifier => self.lang.t("cc.a11y_magnifier"),
@@ -4237,12 +4735,8 @@ impl ControlCenterState {
                                 }
                                 CcHitTarget::A11yNarrator => self.lang.t("cc.a11y_narrator"),
                                 CcHitTarget::A11yOsk => self.lang.t("cc.a11y_osk"),
-                                CcHitTarget::A11yAllSettings => self.lang.t("cc.a11y_all_settings"),
                                 CcHitTarget::StudioMicMute => self.lang.t("cc.studio_mic_active"),
-                                CcHitTarget::StudioOpenCamera => {
-                                    self.lang.t("cc.studio_open_camera")
-                                }
-                                _ => self.lang.t("cc.studio_settings"),
+                                _ => self.lang.t("cc.studio_open_camera"),
                             };
                             let toggle_state = match ht {
                                 CcHitTarget::A11yMagnifier => Some(self.snap.a11y_magnifier),
@@ -4262,10 +4756,10 @@ impl ControlCenterState {
                                     &lw,
                                     &font_sub,
                                     &D2D_RECT_F {
-                                        left: rr.left + 12.0,
+                                        left: rr.left + 4.0,
                                         top: rr.top,
                                         right: rr.right
-                                            - if toggle_state.is_some() { 68.0 } else { 28.0 },
+                                            - if toggle_state.is_some() { 54.0 } else { 22.0 },
                                         bottom: rr.bottom,
                                     },
                                     &tb,
@@ -4274,15 +4768,26 @@ impl ControlCenterState {
                                 );
                             }
                             if let Some(on) = toggle_state {
-                                draw_pill_switch(rr, on, a * sub_alpha);
+                                draw_pill_switch(
+                                    label,
+                                    D2D_RECT_F {
+                                        left: rr.left,
+                                        top: rr.top,
+                                        right: rr.right + 26.0,
+                                        bottom: rr.bottom,
+                                    },
+                                    on,
+                                    a * sub_alpha,
+                                );
+                            } else {
+                                let _ = draw_vec_chevron_right(
+                                    &self.surface,
+                                    rr.right - 8.0,
+                                    (rr.top + rr.bottom) * 0.5,
+                                    9.5,
+                                    sub_muted_c,
+                                );
                             }
-                            let _ = draw_vec_chevron_right(
-                                &self.surface,
-                                rr.right - 14.0,
-                                (rr.top + rr.bottom) * 0.5,
-                                9.5,
-                                sub_muted_c,
-                            );
                         }
                     }
                     ctx.SetTransform(&Matrix3x2::identity());
@@ -4291,246 +4796,265 @@ impl ControlCenterState {
 
             ctx.PopAxisAlignedClip();
 
-            // 3. Brightness & Volume Sliders Liquid-Glass Card
-            draw_liquid_glass_card(
-                &self.surface,
-                layout.sliders_card_rect,
-                t.radius_card,
-                t,
-                false,
-                false,
-                a,
-            );
+            // 3. SLIDERS SECTION: Symmetric Hero Spatial Sliders directly on shell (Main view only!)
+            if let Some(div_y) = layout.sliders_divider_y {
+                draw_hairline_h(&self.surface, 0.0, self.width, div_y, t, a);
+            }
+            if layout.sliders_visible {
+                let b_sr = layout.bright_slider_rect;
+                let b_supported =
+                    matches!(self.snap.brightness_state, BrightnessState::Supported(_));
+                let b_val = if b_supported { self.bright_disp } else { 0.0 };
+                draw_hero_spatial_slider(
+                    &self.surface,
+                    b_sr,
+                    b_val,
+                    b_supported,
+                    t,
+                    a,
+                    false,
+                    false,
+                );
+                let b_pct_txt = if b_supported {
+                    format!("{}%", (self.bright_disp * 100.0).round() as i32)
+                } else {
+                    "—".to_string()
+                };
+                self.surface.draw_tabular_line(
+                    &b_pct_txt,
+                    glass_core::T_SECONDARY * txt_scale,
+                    FontWeight::Medium,
+                    TextAlign::Trailing,
+                    rtl,
+                    layout.bright_pct_rect,
+                    text_c,
+                );
 
-            // Brightness row (high-contrast WCAG AA disabled state when DDC is unavailable)
-            let b_sr = layout.bright_slider_rect;
-            let b_supported = matches!(self.snap.brightness_state, BrightnessState::Supported(_));
-            let b_val = if b_supported { self.bright_disp } else { 0.5 };
-            let sun_alpha = if b_supported { 0.94 * a } else { 0.56 * a };
-            let _ = draw_vec_sun(
-                &self.surface,
-                OUTER_PAD + 14.0,
-                (b_sr.top + b_sr.bottom) * 0.5,
-                15.0,
-                color_with_alpha(t.text, sun_alpha),
-            );
-            draw_glass_pill_slider_state(&self.surface, b_sr, b_val, b_supported, t, a);
-
-            // Volume row
-            let v_sr = layout.vol_slider_rect;
-            let mute_hov = self.hovered_target == Some(CcHitTarget::MuteToggle);
-            let mute_press = self.pressed_target == Some(CcHitTarget::MuteToggle) && mute_hov;
-            let mute_r = scale_rect(layout.mute_btn_rect, mute_press);
-            if mute_press || mute_hov || self.snap.muted {
-                let mb_c = if self.snap.muted {
-                    color_with_alpha(t.danger, (if mute_hov { 0.28 } else { 0.20 }) * a)
-                } else if mute_press {
+                // Symmetric Display DDC/CI drill-down pill `[🖥 >]`
+                let disp_hov = self.hovered_target == Some(CcHitTarget::DisplayOpen);
+                let disp_press = self.pressed_target == Some(CcHitTarget::DisplayOpen) && disp_hov;
+                let dr = scale_rect(layout.display_drill_rect, disp_press);
+                let dr_rad = (dr.bottom - dr.top) * 0.5;
+                let dr_rr = D2D1_ROUNDED_RECT {
+                    rect: dr,
+                    radiusX: dr_rad,
+                    radiusY: dr_rad,
+                };
+                if let Ok(db) = self.surface.get_or_create_brush(if disp_press {
                     pressed_c
                 } else {
-                    tile_hover_c
-                };
-                if let Ok(mb_b) = self.surface.get_or_create_brush(mb_c) {
-                    ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: mute_r,
-                            radiusX: 7.5,
-                            radiusY: 7.5,
-                        },
-                        &mb_b,
-                    );
+                    lerp_c(
+                        circle_btn_fill,
+                        tile_hover_c,
+                        self.hover_fade.borrow().level(CcHitTarget::DisplayOpen),
+                    )
+                }) {
+                    ctx.FillRoundedRectangle(&dr_rr, &db);
                 }
+                if let Ok(dbb) = self.surface.get_or_create_brush(circle_btn_border) {
+                    ctx.DrawRoundedRectangle(&dr_rr, &dbb, 0.85, None);
+                }
+                let _ = draw_vec_display(
+                    &self.surface,
+                    dr.left + 15.0,
+                    (dr.top + dr.bottom) * 0.5,
+                    13.0,
+                    text_c,
+                );
+                let _ = draw_vec_chevron_right(
+                    &self.surface,
+                    dr.right - 9.5,
+                    (dr.top + dr.bottom) * 0.5,
+                    9.0,
+                    text_sec_c,
+                );
+
+                // Volume Hero Spatial Slider + tabular % + symmetric `[🎚 >]` drill-down
+                let v_sr = layout.vol_slider_rect;
+                draw_hero_spatial_slider(
+                    &self.surface,
+                    v_sr,
+                    self.vol_disp,
+                    true,
+                    t,
+                    a,
+                    true,
+                    self.snap.muted,
+                );
+                let v_pct_txt = if self.snap.muted {
+                    "0%".to_string()
+                } else {
+                    format!("{}%", (self.vol_disp * 100.0).round() as i32)
+                };
+                self.surface.draw_tabular_line(
+                    &v_pct_txt,
+                    glass_core::T_SECONDARY * txt_scale,
+                    FontWeight::Medium,
+                    TextAlign::Trailing,
+                    rtl,
+                    layout.vol_pct_rect,
+                    text_c,
+                );
+
+                let mix_hov = self.hovered_target == Some(CcHitTarget::VolumeMixer);
+                let mix_press = self.pressed_target == Some(CcHitTarget::VolumeMixer) && mix_hov;
+                let mix_r = scale_rect(layout.vol_mixer_rect, mix_press);
+                let mix_rad = (mix_r.bottom - mix_r.top) * 0.5;
+                let mix_rr = D2D1_ROUNDED_RECT {
+                    rect: mix_r,
+                    radiusX: mix_rad,
+                    radiusY: mix_rad,
+                };
+                if let Ok(mb) = self.surface.get_or_create_brush(if mix_press {
+                    pressed_c
+                } else {
+                    lerp_c(
+                        circle_btn_fill,
+                        tile_hover_c,
+                        self.hover_fade.borrow().level(CcHitTarget::VolumeMixer),
+                    )
+                }) {
+                    ctx.FillRoundedRectangle(&mix_rr, &mb);
+                }
+                if let Ok(mbb) = self.surface.get_or_create_brush(circle_btn_border) {
+                    ctx.DrawRoundedRectangle(&mix_rr, &mbb, 0.85, None);
+                }
+                let _ = draw_vec_mixer_sliders(
+                    &self.surface,
+                    mix_r.left + 15.0,
+                    (mix_r.top + mix_r.bottom) * 0.5,
+                    13.0,
+                    text_c,
+                );
+                let _ = draw_vec_chevron_right(
+                    &self.surface,
+                    mix_r.right - 9.5,
+                    (mix_r.top + mix_r.bottom) * 0.5,
+                    9.0,
+                    text_sec_c,
+                );
             }
-            let _ = draw_vec_speaker(
-                &self.surface,
-                (mute_r.left + mute_r.right) * 0.5,
-                (mute_r.top + mute_r.bottom) * 0.5,
-                15.0,
-                if self.snap.muted {
-                    color_with_alpha(t.danger, a)
-                } else {
-                    text_c
-                },
-                self.snap.muted,
-            );
-            let vol_disp = self.vol_disp;
-            draw_glass_pill_slider_state(&self.surface, v_sr, vol_disp, true, t, a);
 
-            let mix_hov = self.hovered_target == Some(CcHitTarget::VolumeMixer);
-            let mix_press = self.pressed_target == Some(CcHitTarget::VolumeMixer) && mix_hov;
-            let mix_r = scale_rect(layout.vol_mixer_rect, mix_press);
-            let mix_rr = D2D1_ROUNDED_RECT {
-                rect: mix_r,
-                radiusX: 8.0,
-                radiusY: 8.0,
-            };
-            ctx.FillRoundedRectangle(
-                &mix_rr,
-                if mix_press {
-                    &pressed_b
-                } else if mix_hov {
-                    &tile_hover_b
-                } else {
-                    &pill_bg_b
-                },
-            );
-            ctx.DrawRoundedRectangle(&mix_rr, &pill_border_b, 0.8, None);
-            let _ = draw_vec_mixer_sliders(
-                &self.surface,
-                mix_r.left + 12.0,
-                (mix_r.top + mix_r.bottom) * 0.5,
-                13.5,
-                text_c,
-            );
-            let _ = draw_vec_chevron_right(
-                &self.surface,
-                mix_r.right - 6.5,
-                (mix_r.top + mix_r.bottom) * 0.5,
-                9.0,
-                text_sec_c,
-            );
-
-            // 3b. Custom Quick-Launch Apps Liquid-Glass Card (macOS 27 circular/squircle launcher row)
-            if let Some(apps_r) = layout.apps_card_rect {
-                draw_liquid_glass_card(&self.surface, apps_r, t.radius_card, t, false, false, a);
-                if layout.custom_app_rects.is_empty() {
-                    if let Some(raw_ar) = layout.add_app_rect {
-                        let hov = self.hovered_target == Some(CcHitTarget::AddCustomApp);
-                        let press = self.pressed_target == Some(CcHitTarget::AddCustomApp) && hov;
-                        let ar = scale_rect(raw_ar, press);
-                        let ar_rr = D2D1_ROUNDED_RECT {
-                            rect: ar,
-                            radiusX: 10.0,
-                            radiusY: 10.0,
+            // 3b. Optional Quick-Launch Custom Apps row directly on shell (separated by hairline!)
+            if let Some(div_y) = layout.apps_divider_y {
+                draw_hairline_h(&self.surface, 0.0, self.width, div_y, t, a);
+                for &(app_idx, raw_br, lbl_r) in &layout.custom_app_rects {
+                    let ht = CcHitTarget::CustomApp(app_idx);
+                    let hov = self.hovered_target == Some(ht);
+                    let press = self.pressed_target == Some(ht) && hov;
+                    let br = scale_rect(raw_br, press);
+                    let br_rad = 12.0;
+                    let br_rr = D2D1_ROUNDED_RECT {
+                        rect: br,
+                        radiusX: br_rad,
+                        radiusY: br_rad,
+                    };
+                    if let Ok(ab) = self.surface.get_or_create_brush(if press {
+                        pressed_c
+                    } else if hov {
+                        tile_hover_c
+                    } else {
+                        inactive_tile_fill
+                    }) {
+                        ctx.FillRoundedRectangle(&br_rr, &ab);
+                    }
+                    if let Some(Some(bmp)) = self.custom_app_icons.get(app_idx) {
+                        let ir = D2D_RECT_F {
+                            left: br.left + 7.0,
+                            top: br.top + 7.0,
+                            right: br.right - 7.0,
+                            bottom: br.bottom - 7.0,
                         };
-                        if press || hov {
-                            ctx.FillRoundedRectangle(
-                                &ar_rr,
-                                if press { &pressed_b } else { &tile_hover_b },
-                            );
-                        }
-                        let txt = format!("+  {}", self.lang.t("cc.add_app_exe"));
-                        let tw: Vec<u16> = txt.encode_utf16().collect();
+                        ctx.DrawBitmap(
+                            &bmp.bitmap,
+                            Some(&ir),
+                            a,
+                            D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                            None,
+                            None,
+                        );
+                    } else if let Some(app) = self.cc_cfg.custom_apps.get(app_idx) {
+                        let ch = app
+                            .name
+                            .chars()
+                            .next()
+                            .unwrap_or('A')
+                            .to_uppercase()
+                            .to_string();
+                        let cw: Vec<u16> = ch.encode_utf16().collect();
                         ctx.DrawText(
-                            &tw,
-                            &font_label,
-                            &ar,
+                            &cw,
+                            &font_title,
+                            &br,
+                            &text_b,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            DWRITE_MEASURING_MODE_NATURAL,
+                        );
+                    }
+                    if let Some(app) = self.cc_cfg.custom_apps.get(app_idx) {
+                        let lw: Vec<u16> = app.name.encode_utf16().collect();
+                        ctx.DrawText(
+                            &lw,
+                            &font_badge,
+                            &lbl_r,
                             if hov { &text_b } else { &text_sec_b },
                             D2D1_DRAW_TEXT_OPTIONS_CLIP,
                             DWRITE_MEASURING_MODE_NATURAL,
                         );
                     }
-                } else {
-                    for &(app_idx, raw_br, lbl_r) in &layout.custom_app_rects {
-                        let ht = CcHitTarget::CustomApp(app_idx);
-                        let hov = self.hovered_target == Some(ht);
-                        let press = self.pressed_target == Some(ht) && hov;
-                        let br = scale_rect(raw_br, press);
-                        let br_rad = 12.0;
-                        let br_rr = D2D1_ROUNDED_RECT {
-                            rect: br,
-                            radiusX: br_rad,
-                            radiusY: br_rad,
-                        };
-                        ctx.FillRoundedRectangle(
-                            &br_rr,
-                            if press {
-                                &pressed_b
-                            } else if hov {
-                                &tile_hover_b
-                            } else {
-                                &pill_bg_b
-                            },
-                        );
-                        draw_specular_rim(&self.surface, br, br_rad, t, a * 0.85);
-                        if let Some(Some(bmp)) = self.custom_app_icons.get(app_idx) {
-                            let ir = D2D_RECT_F {
-                                left: br.left + 7.0,
-                                top: br.top + 7.0,
-                                right: br.right - 7.0,
-                                bottom: br.bottom - 7.0,
-                            };
-                            ctx.DrawBitmap(
-                                &bmp.bitmap,
-                                Some(&ir),
-                                a,
-                                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-                                None,
-                                None,
-                            );
-                        } else if let Some(app) = self.cc_cfg.custom_apps.get(app_idx) {
-                            let ch = app
-                                .name
-                                .chars()
-                                .next()
-                                .unwrap_or('A')
-                                .to_uppercase()
-                                .to_string();
-                            let cw: Vec<u16> = ch.encode_utf16().collect();
-                            ctx.DrawText(
-                                &cw,
-                                &font_title,
-                                &br,
-                                &text_b,
-                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                                DWRITE_MEASURING_MODE_NATURAL,
-                            );
-                        }
-                        if let Some(app) = self.cc_cfg.custom_apps.get(app_idx) {
-                            let lw: Vec<u16> = app.name.encode_utf16().collect();
-                            ctx.DrawText(
-                                &lw,
-                                &font_badge,
-                                &lbl_r,
-                                if hov { &text_b } else { &text_sec_b },
-                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                                DWRITE_MEASURING_MODE_NATURAL,
-                            );
-                        }
-                    }
-                    if let Some(raw_ar) = layout.add_app_rect {
-                        let hov = self.hovered_target == Some(CcHitTarget::AddCustomApp);
-                        let press = self.pressed_target == Some(CcHitTarget::AddCustomApp) && hov;
-                        let ar = scale_rect(raw_ar, press);
-                        let ar_rad = (ar.bottom - ar.top) * 0.5;
+                }
+                if let Some(raw_ar) = layout.add_app_rect {
+                    let hov = self.hovered_target == Some(CcHitTarget::AddCustomApp);
+                    let press = self.pressed_target == Some(CcHitTarget::AddCustomApp) && hov;
+                    let ar = scale_rect(raw_ar, press);
+                    let ar_rad = (ar.bottom - ar.top) * 0.5;
+                    if let Ok(ab) = self.surface.get_or_create_brush(if press {
+                        pressed_c
+                    } else {
+                        lerp_c(
+                            circle_btn_fill,
+                            tile_hover_c,
+                            self.hover_fade.borrow().level(CcHitTarget::AddCustomApp),
+                        )
+                    }) {
                         ctx.FillRoundedRectangle(
                             &D2D1_ROUNDED_RECT {
                                 rect: ar,
                                 radiusX: ar_rad,
                                 radiusY: ar_rad,
                             },
-                            if press {
-                                &pressed_b
-                            } else if hov {
-                                &tile_hover_b
-                            } else {
-                                &pill_bg_b
-                            },
-                        );
-                        draw_specular_rim(&self.surface, ar, ar_rad, t, a * 0.8);
-                        let cx = (ar.left + ar.right) * 0.5;
-                        let cy = (ar.top + ar.bottom) * 0.5;
-                        let pb = if hov { &text_b } else { &text_sec_b };
-                        ctx.DrawLine(
-                            D2D_POINT_2F { x: cx - 5.5, y: cy },
-                            D2D_POINT_2F { x: cx + 5.5, y: cy },
-                            pb,
-                            1.6,
-                            None,
-                        );
-                        ctx.DrawLine(
-                            D2D_POINT_2F { x: cx, y: cy - 5.5 },
-                            D2D_POINT_2F { x: cx, y: cy + 5.5 },
-                            pb,
-                            1.6,
-                            None,
+                            &ab,
                         );
                     }
+                    let cx = (ar.left + ar.right) * 0.5;
+                    let cy = (ar.top + ar.bottom) * 0.5;
+                    let pb = if hov { &text_b } else { &text_sec_b };
+                    ctx.DrawLine(
+                        D2D_POINT_2F { x: cx - 5.5, y: cy },
+                        D2D_POINT_2F { x: cx + 5.5, y: cy },
+                        pb,
+                        1.5,
+                        None,
+                    );
+                    ctx.DrawLine(
+                        D2D_POINT_2F { x: cx, y: cy - 5.5 },
+                        D2D_POINT_2F { x: cx, y: cy + 5.5 },
+                        pb,
+                        1.5,
+                        None,
+                    );
                 }
             }
 
-            // 4. Refined Status Footer Bar (battery capsule on left; compact "Edit Controls" pill + Power & Settings on right)
-            let _ = &sep_b;
-            let _ = &border_b;
+            // 4. FOOTER (`1 DIP` hairline; battery pill left [auto-hidden on Desktop PCs!]; 3 circular 28x28 buttons right)
+            draw_hairline_h(
+                &self.surface,
+                0.0,
+                self.width,
+                layout.footer_divider_y,
+                t,
+                a,
+            );
             if let Some(raw_br) = layout.battery_pill_rect {
                 let bat_hov = self.hovered_target == Some(CcHitTarget::BatteryPill);
                 let bat_press = self.pressed_target == Some(CcHitTarget::BatteryPill) && bat_hov;
@@ -4541,195 +5065,251 @@ impl ControlCenterState {
                     radiusX: br_rad,
                     radiusY: br_rad,
                 };
-                ctx.FillRoundedRectangle(
-                    &br_rr,
-                    if bat_press {
-                        &pressed_b
-                    } else if bat_hov {
-                        &tile_hover_b
-                    } else {
-                        &pill_bg_b
-                    },
-                );
-                draw_specular_rim(&self.surface, br, br_rad, t, a * 0.9);
+                if let Ok(bb) = self.surface.get_or_create_brush(if bat_press {
+                    pressed_c
+                } else {
+                    lerp_c(
+                        circle_btn_fill,
+                        tile_hover_c,
+                        self.hover_fade.borrow().level(CcHitTarget::BatteryPill),
+                    )
+                }) {
+                    ctx.FillRoundedRectangle(&br_rr, &bb);
+                }
+                if let Ok(bbb) = self.surface.get_or_create_brush(circle_btn_border) {
+                    ctx.DrawRoundedRectangle(&br_rr, &bbb, 0.85, None);
+                }
                 let cy = (br.top + br.bottom) * 0.5;
+                // Icon and text are one group, centered in the capsule.
+                const ICON_W: f32 = 23.8;
+                const ICON_GAP: f32 = 5.0;
+                let pct_txt = format!("{}%", self.snap.battery_pct);
+                let pct_size = glass_core::T_CAPTION * txt_scale;
+                let pct_w = self
+                    .surface
+                    .create_font_ex(pct_size, FontWeight::SemiBold, TextAlign::Leading, rtl)
+                    .map(|font| self.surface.measure_text_width(&pct_txt, &font).ceil())
+                    .unwrap_or(26.0);
+                let group_left = (br.left + br.right - ICON_W - ICON_GAP - pct_w) * 0.5;
                 let _ = draw_vec_battery_status(
                     &self.surface,
-                    br.left + 8.0,
+                    group_left,
                     cy,
                     self.snap.battery_pct,
                     self.snap.battery_charging,
                     self.snap.energy_saver,
                     text_c,
                 );
-                let pct_txt = format!("{}%", self.snap.battery_pct);
-                let pw: Vec<u16> = pct_txt.encode_utf16().collect();
-                ctx.DrawText(
-                    &pw,
-                    &font_badge,
-                    &D2D_RECT_F {
-                        left: br.left + 32.0,
+                let text_left = group_left + ICON_W + ICON_GAP;
+                self.surface.draw_tabular_line(
+                    &pct_txt,
+                    pct_size,
+                    FontWeight::SemiBold,
+                    TextAlign::Center,
+                    rtl,
+                    D2D_RECT_F {
+                        left: text_left - 2.0,
                         top: br.top,
-                        right: br.right - 4.0,
+                        right: text_left + pct_w + 2.0,
                         bottom: br.bottom,
                     },
-                    &text_b,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
+                    text_c,
                 );
             }
 
-            // Compact right-aligned frosted "Edit Controls" / "Done" capsule
+            // `✎` circular button (Main / subpages) OR ONE Primary Accent `Done` pill (Customize)
             let ed_hov = self.hovered_target == Some(CcHitTarget::EditControlsBtn);
             let ed_press = self.pressed_target == Some(CcHitTarget::EditControlsBtn) && ed_hov;
             let ed_active = self.view == CcView::Customize;
             let er = scale_rect(layout.edit_controls_rect, ed_press);
             let er_rad = (er.bottom - er.top) * 0.5;
-            ctx.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: er,
-                    radiusX: er_rad,
-                    radiusY: er_rad,
-                },
-                if ed_active {
-                    &accent_b
-                } else if ed_press {
-                    &pressed_b
-                } else if ed_hov {
-                    &tile_hover_b
-                } else {
-                    &pill_bg_b
-                },
-            );
-            draw_specular_rim(&self.surface, er, er_rad, t, a * 0.9);
-            let ed_lbl = if ed_active {
-                self.lang.t("common.done")
-            } else {
-                self.lang.t("cc.edit_controls")
+            let er_rr = D2D1_ROUNDED_RECT {
+                rect: er,
+                radiusX: er_rad,
+                radiusY: er_rad,
             };
-            let ed_w: Vec<u16> = ed_lbl.encode_utf16().collect();
-            let ed_txt_b = if ed_active {
-                self.surface.get_or_create_brush(on_accent_c).ok()
+            if let Ok(eb) = self.surface.get_or_create_brush(if ed_active {
+                accent_c
+            } else if ed_press {
+                pressed_c
             } else {
-                None
-            };
-            ctx.DrawText(
-                &ed_w,
-                &font_badge,
-                &D2D_RECT_F {
-                    left: er.left + 6.0,
-                    top: er.top,
-                    right: er.right - 6.0,
-                    bottom: er.bottom,
-                },
-                ed_txt_b
-                    .as_ref()
-                    .unwrap_or(if ed_hov { &text_b } else { &text_sec_b }),
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
+                lerp_c(
+                    circle_btn_fill,
+                    tile_hover_c,
+                    self.hover_fade.borrow().level(CcHitTarget::EditControlsBtn),
+                )
+            }) {
+                ctx.FillRoundedRectangle(&er_rr, &eb);
+            }
+            if !ed_active {
+                if let Ok(ebb) = self.surface.get_or_create_brush(circle_btn_border) {
+                    ctx.DrawRoundedRectangle(&er_rr, &ebb, 0.85, None);
+                }
+                let _ = draw_vec_pencil(
+                    &self.surface,
+                    (er.left + er.right) * 0.5,
+                    (er.top + er.bottom) * 0.5,
+                    13.0,
+                    if ed_hov { text_c } else { text_sec_c },
+                );
+            } else {
+                let done_w: Vec<u16> = self.lang.t("common.done").encode_utf16().collect();
+                if let Ok(db) = self.surface.get_or_create_brush(on_accent_c) {
+                    ctx.DrawText(
+                        &done_w,
+                        &font_badge,
+                        &er,
+                        &db,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
+            }
 
             let pwr_hov = self.hovered_target == Some(CcHitTarget::PowerBtn);
             let pwr_press = self.pressed_target == Some(CcHitTarget::PowerBtn) && pwr_hov;
             let pr = scale_rect(layout.power_btn_rect, pwr_press);
-            let pr_rad = (pr.bottom - pr.top) * 0.5;
-            ctx.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: pr,
-                    radiusX: pr_rad,
-                    radiusY: pr_rad,
-                },
-                if pwr_press {
-                    &pressed_b
-                } else if pwr_hov {
-                    &tile_hover_b
-                } else {
-                    &pill_bg_b
-                },
-            );
-            draw_specular_rim(&self.surface, pr, pr_rad, t, a * 0.9);
+            let pr_rr = D2D1_ROUNDED_RECT {
+                rect: pr,
+                radiusX: 14.0,
+                radiusY: 14.0,
+            };
+            if let Ok(pb) = self.surface.get_or_create_brush(if pwr_press {
+                pressed_c
+            } else {
+                lerp_c(
+                    circle_btn_fill,
+                    tile_hover_c,
+                    self.hover_fade.borrow().level(CcHitTarget::PowerBtn),
+                )
+            }) {
+                ctx.FillRoundedRectangle(&pr_rr, &pb);
+            }
+            if let Ok(pbb) = self.surface.get_or_create_brush(circle_btn_border) {
+                ctx.DrawRoundedRectangle(&pr_rr, &pbb, 0.85, None);
+            }
             let _ = draw_vec_power(
                 &self.surface,
                 (pr.left + pr.right) * 0.5,
                 (pr.top + pr.bottom) * 0.5,
-                14.0,
+                13.0,
                 if pwr_hov { text_c } else { text_sec_c },
             );
 
             let set_hov = self.hovered_target == Some(CcHitTarget::SettingsGear);
             let set_press = self.pressed_target == Some(CcHitTarget::SettingsGear) && set_hov;
             let sr = scale_rect(layout.settings_btn_rect, set_press);
-            let sr_rad = (sr.bottom - sr.top) * 0.5;
-            ctx.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: sr,
-                    radiusX: sr_rad,
-                    radiusY: sr_rad,
-                },
-                if set_press {
-                    &pressed_b
-                } else if set_hov {
-                    &tile_hover_b
-                } else {
-                    &pill_bg_b
-                },
-            );
-            draw_specular_rim(&self.surface, sr, sr_rad, t, a * 0.9);
+            let sr_rr = D2D1_ROUNDED_RECT {
+                rect: sr,
+                radiusX: 14.0,
+                radiusY: 14.0,
+            };
+            if let Ok(sb) = self.surface.get_or_create_brush(if set_press {
+                pressed_c
+            } else {
+                lerp_c(
+                    circle_btn_fill,
+                    tile_hover_c,
+                    self.hover_fade.borrow().level(CcHitTarget::SettingsGear),
+                )
+            }) {
+                ctx.FillRoundedRectangle(&sr_rr, &sb);
+            }
+            if let Ok(sbb) = self.surface.get_or_create_brush(circle_btn_border) {
+                ctx.DrawRoundedRectangle(&sr_rr, &sbb, 0.85, None);
+            }
             let _ = draw_vec_gear(
                 &self.surface,
                 (sr.left + sr.right) * 0.5,
                 (sr.top + sr.bottom) * 0.5,
-                14.5,
+                13.5,
                 if set_hov { text_c } else { text_sec_c },
             );
 
-            // Keyboard focus ring
+            // Keyboard focus ring (`:focus-visible` only: 2.0 DIP outer accent @ 75%, 2 DIP offset)
             if self.kb_mode {
                 if let Some(idx) = self.kb_focus_idx {
                     let rects = self.focusable_rects();
                     if let Some((_, kr)) = rects.get(idx) {
-                        ctx.DrawRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: *kr,
-                                radiusX: 8.5,
-                                radiusY: 8.5,
-                            },
-                            &accent_b,
-                            1.8,
-                            None,
-                        );
+                        let ring_r = D2D_RECT_F {
+                            left: kr.left - 2.0,
+                            top: kr.top - 2.0,
+                            right: kr.right + 2.0,
+                            bottom: kr.bottom + 2.0,
+                        };
+                        if let Ok(fb) = self
+                            .surface
+                            .get_or_create_brush(color_with_alpha(accent_c, 0.75 * a))
+                        {
+                            ctx.DrawRoundedRectangle(
+                                &D2D1_ROUNDED_RECT {
+                                    rect: ring_r,
+                                    radiusX: 12.0,
+                                    radiusY: 12.0,
+                                },
+                                &fb,
+                                2.0,
+                                None,
+                            );
+                        }
                     }
                 }
             }
 
-            // Crisp frosted hover tooltip above footer icon buttons
-            let footer_tip = match self.hovered_target {
+            // Crisp Liquid Glass tooltip above footer & header icon buttons
+            let tip_info = match self.hovered_target {
                 Some(CcHitTarget::BatteryPill) => layout
                     .battery_pill_rect
                     .map(|r| (self.lang.t("mod.battery"), r)),
+                Some(CcHitTarget::EditControlsBtn) if self.view != CcView::Customize => {
+                    Some((self.lang.t("cc.edit_controls"), layout.edit_controls_rect))
+                }
                 Some(CcHitTarget::PowerBtn) => {
                     Some((self.lang.t("power.title"), layout.power_btn_rect))
                 }
                 Some(CcHitTarget::SettingsGear) => {
                     Some((self.lang.t("settings.title"), layout.settings_btn_rect))
                 }
+                Some(CcHitTarget::DisplayOpen) => {
+                    Some((self.lang.t("cc.display"), layout.display_drill_rect))
+                }
+                Some(CcHitTarget::VolumeMixer) => {
+                    Some((self.lang.t("sound.title"), layout.vol_mixer_rect))
+                }
+                Some(CcHitTarget::A11yAllSettings) => layout
+                    .subpage_gear_rect
+                    .map(|(_, r)| (self.lang.t("cc.a11y_all_settings"), r)),
+                Some(CcHitTarget::StudioCameraSettings) => layout
+                    .subpage_gear_rect
+                    .map(|(_, r)| (self.lang.t("cc.studio_settings"), r)),
+                Some(CcHitTarget::NlOpenWindowsSettings) => layout
+                    .subpage_gear_rect
+                    .map(|(_, r)| (self.lang.t("cc.win_settings"), r)),
                 _ => None,
             };
-            if let Some((tip_txt, anchor_r)) = footer_tip {
+            if let Some((tip_txt, anchor_r)) = tip_info {
                 let tw = self
                     .surface
                     .measure_text_width(tip_txt, &font_badge)
-                    .clamp(38.0, 160.0)
-                    + 16.0;
+                    .clamp(40.0, 180.0)
+                    + 18.0;
                 let th = 22.0;
                 let acx = (anchor_r.left + anchor_r.right) * 0.5;
                 let t_left = (acx - tw * 0.5).clamp(8.0, (self.width - tw - 8.0).max(8.0));
-                let t_bot = anchor_r.top - 6.0;
-                let tr = D2D_RECT_F {
-                    left: t_left,
-                    top: (t_bot - th).max(4.0),
-                    right: t_left + tw,
-                    bottom: t_bot,
+                let tr = if anchor_r.top < 80.0 {
+                    D2D_RECT_F {
+                        left: t_left,
+                        top: anchor_r.bottom + 6.0,
+                        right: t_left + tw,
+                        bottom: anchor_r.bottom + 6.0 + th,
+                    }
+                } else {
+                    D2D_RECT_F {
+                        left: t_left,
+                        top: (anchor_r.top - 6.0 - th).max(4.0),
+                        right: t_left + tw,
+                        bottom: anchor_r.top - 6.0,
+                    }
                 };
                 if let Ok(tbg) = self
                     .surface
@@ -4738,13 +5318,13 @@ impl ControlCenterState {
                     ctx.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
                             rect: tr,
-                            radiusX: 7.0,
-                            radiusY: 7.0,
+                            radiusX: th * 0.5,
+                            radiusY: th * 0.5,
                         },
                         &tbg,
                     );
                 }
-                draw_specular_rim(&self.surface, tr, 7.0, t, 0.85 * a);
+                draw_specular_rim(&self.surface, tr, th * 0.5, t, 0.85 * a);
                 let tip_w: Vec<u16> = tip_txt.encode_utf16().collect();
                 ctx.DrawText(
                     &tip_w,
@@ -4756,42 +5336,7 @@ impl ControlCenterState {
                 );
             }
 
-            // Subtle VisionOS top luminous Fresnel sheen inside outer glass frame
-            if t.effects.blur_enabled && !t.effects.high_contrast {
-                let sheen_bot = (self.height * 0.28).clamp(18.0, 110.0);
-                if let Ok(sb) = self.surface.get_or_create_vertical_gradient(
-                    D2D1_COLOR_F {
-                        r: 1.0,
-                        g: 1.0,
-                        b: 1.0,
-                        a: (if t.dark { 0.06 } else { 0.15 }) * a,
-                    },
-                    D2D1_COLOR_F {
-                        r: 1.0,
-                        g: 1.0,
-                        b: 1.0,
-                        a: 0.0,
-                    },
-                    0.5,
-                    sheen_bot,
-                ) {
-                    ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left: 1.0,
-                                top: 0.8,
-                                right: (self.width - 1.0).max(1.0),
-                                bottom: sheen_bot,
-                            },
-                            radiusX: (t.radius_window - 1.0).max(0.0),
-                            radiusY: (t.radius_window - 1.0).max(0.0),
-                        },
-                        &sb,
-                    );
-                }
-            }
-
-            // Outer 1.0 DIP vertical-gradient specular glass rim
+            // Single outer specular rim (R_HERO = 28 DIP, zero inner nested wireframe boxes!)
             draw_specular_rim(
                 &self.surface,
                 D2D_RECT_F {
@@ -4800,9 +5345,9 @@ impl ControlCenterState {
                     right: self.width,
                     bottom: self.height,
                 },
-                t.radius_window,
+                shell_rad,
                 t,
-                0.80 * a,
+                0.85 * a,
             );
         }
         let _ = frame.finish_immediate(&self.surface);
@@ -4822,7 +5367,34 @@ unsafe extern "system" fn cc_wnd_proc(
 }
 
 unsafe fn cc_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if glass_gfx::is_user_input(msg)
+        && CC_STATE.with(|cell| {
+            cell.try_borrow()
+                .is_ok_and(|st| st.as_ref().is_some_and(|st| st.closing || st.closed))
+        })
+    {
+        return glass_gfx::ignore_input_while_closing(msg);
+    }
     match msg {
+        windows::Win32::UI::WindowsAndMessaging::WM_MOUSEACTIVATE
+            if glass_gfx::is_quiet_popup(hwnd) =>
+        {
+            LRESULT(windows::Win32::UI::WindowsAndMessaging::MA_NOACTIVATE as isize)
+        }
+        glass_gfx::WM_APP_GFX_DEVICE_LOST => {
+            CC_STATE.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        if st.surface.recover_from_device_loss(hwnd, "control_center") {
+                            st.rebuild_custom_app_icons();
+                            st.rebuild_media_bitmaps();
+                            st.render();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
         WM_APP_CC_ASYNC_READY => {
             let fresh = CC_PENDING_SNAP.lock().ok().and_then(|mut g| g.take());
             if let Some(snap) = fresh {
@@ -4833,10 +5405,70 @@ unsafe fn cc_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     }
                     *g = Some(cached);
                 }
+                let es_outcome = CC_PENDING_ES_OUTCOME.lock().ok().and_then(|mut g| g.take());
+                let mut toast_args: Option<(String, SemanticBadgeTone, ThemeConfig, bool)> = None;
                 CC_STATE.with(|cell| {
                     if let Ok(mut guard) = cell.try_borrow_mut() {
                         if let Some(st) = guard.as_mut() {
+                            if let Some(out) = es_outcome {
+                                let key_and_tone = match out {
+                                    EnergySaverToggleOutcome::Enabled => {
+                                        st.snap.energy_saver = true;
+                                        Some(("es.enabled", SemanticBadgeTone::Success))
+                                    }
+                                    EnergySaverToggleOutcome::Disabled => {
+                                        st.snap.energy_saver = false;
+                                        Some(("es.disabled", SemanticBadgeTone::Amber))
+                                    }
+                                    EnergySaverToggleOutcome::AcOnlyUnsupported => {
+                                        Some(("es.ac_unsupported", SemanticBadgeTone::Amber))
+                                    }
+                                    EnergySaverToggleOutcome::Failed => None,
+                                };
+                                if let Some((k, tone)) = key_and_tone {
+                                    toast_args = Some((
+                                        st.lang.t(k).to_string(),
+                                        tone,
+                                        st.theme_cfg.clone(),
+                                        st.lang.is_rtl(),
+                                    ));
+                                }
+                            }
+                            let keep_nl = st.last_nl_write.elapsed() < Duration::from_millis(1800);
+                            let prev_nl_en = st.snap.night_light_enabled;
+                            let prev_nl_s = st.snap.night_light_strength;
+                            let prev_nl_k = st.snap.night_light_kelvin;
+                            let prev_b_state = st.snap.brightness_state;
+                            let keep_b = st.drag_target == CcDragTarget::Brightness;
+                            let prev_media_src = st
+                                .snap
+                                .media_sessions
+                                .get(st.media_idx)
+                                .map(|s| s.info.source_app.clone());
                             st.snap = snap;
+                            if let Some(src) = prev_media_src {
+                                if let Some(idx) = st
+                                    .snap
+                                    .media_sessions
+                                    .iter()
+                                    .position(|s| s.info.source_app == src)
+                                {
+                                    st.media_idx = idx;
+                                }
+                            }
+                            if keep_nl {
+                                st.snap.night_light_enabled = prev_nl_en;
+                                st.snap.night_light_strength = prev_nl_s;
+                                st.snap.night_light_kelvin = prev_nl_k;
+                            }
+                            if keep_b {
+                                st.snap.brightness_state = prev_b_state;
+                            }
+                            if let Some(EnergySaverToggleOutcome::Enabled) = es_outcome {
+                                st.snap.energy_saver = true;
+                            } else if let Some(EnergySaverToggleOutcome::Disabled) = es_outcome {
+                                st.snap.energy_saver = false;
+                            }
                             st.rebuild_media_bitmaps();
                             st.sync_layout_size();
                             st.mark_animating();
@@ -4844,7 +5476,35 @@ unsafe fn cc_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         }
                     }
                 });
+                if let Some((msg, tone, theme, rtl)) = toast_args {
+                    let _ = emit_system_status_with_tone(
+                        StatusNoticePayload {
+                            kind: StatusEventKind::Power,
+                            title: &msg,
+                            subtitle: "",
+                            dwell_ms: 2_400,
+                            theme: &theme,
+                            rtl,
+                            suppressed: is_focus_dnd_active(),
+                        },
+                        Some(tone),
+                    );
+                }
             }
+            LRESULT(0)
+        }
+        WM_APP_CC_BRIGHTNESS_READY => {
+            CC_STATE.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        if st.drag_target != CcDragTarget::Brightness {
+                            st.snap.brightness_state = get_ddc_brightness_state();
+                            st.mark_animating();
+                            st.render();
+                        }
+                    }
+                }
+            });
             LRESULT(0)
         }
         WM_SETCURSOR => {
@@ -4872,15 +5532,63 @@ unsafe fn cc_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         }
                         let x = x_px as f32 * 96.0 / st.dpi;
                         let y = y_px as f32 * 96.0 / st.dpi;
+                        st.cursor_dip = (x, y);
                         match st.drag_target {
                             CcDragTarget::Brightness => st.set_brightness_from_x(x),
                             CcDragTarget::Volume => st.set_volume_from_x(x),
                             CcDragTarget::NightLightStrength => {
                                 st.set_night_light_strength_from_x(x, false)
                             }
+                            CcDragTarget::CustomizeTile(drag_idx) => {
+                                let layout = st.compute_layout();
+                                let mut target_idx = None;
+                                for row in &layout.customize_rows {
+                                    if let CcCustomizeRowKind::Tile { idx, .. } = row.kind {
+                                        if y >= row.row_rect.top && y <= row.row_rect.bottom {
+                                            target_idx = Some(idx);
+                                            break;
+                                        }
+                                    }
+                                }
+                                if let Some(t_idx) = target_idx {
+                                    if t_idx != drag_idx {
+                                        let order = st.cc_cfg.normalized_tile_order();
+                                        if let Some(id) = order.get(drag_idx).cloned() {
+                                            let delta = t_idx as isize - drag_idx as isize;
+                                            let step = if delta > 0 { 1 } else { -1 };
+                                            for _ in 0..delta.unsigned_abs() {
+                                                st.cc_cfg.move_tile(&id, step);
+                                            }
+                                            st.drag_target = CcDragTarget::CustomizeTile(t_idx);
+                                            st.render();
+                                        }
+                                    }
+                                }
+                            }
                             CcDragTarget::None => {
                                 let next = st.hit_test(x, y);
-                                if next != st.hovered_target || st.kb_mode {
+                                let on_tile = matches!(
+                                    next,
+                                    Some(
+                                        CcHitTarget::WifiToggle
+                                            | CcHitTarget::WifiOpen
+                                            | CcHitTarget::BtToggle
+                                            | CcHitTarget::BtOpen
+                                            | CcHitTarget::StudioEffects
+                                            | CcHitTarget::Airplane
+                                            | CcHitTarget::Accessibility
+                                            | CcHitTarget::EnergySaver
+                                            | CcHitTarget::NightLight
+                                            | CcHitTarget::NightLightOpen
+                                            | CcHitTarget::FocusDnd
+                                            | CcHitTarget::Hotspot
+                                            | CcHitTarget::Projection
+                                            | CcHitTarget::ProjectionOpen
+                                            | CcHitTarget::ThemeToggle
+                                            | CcHitTarget::Awake
+                                    )
+                                );
+                                if next != st.hovered_target || on_tile || st.kb_mode {
                                     st.hovered_target = next;
                                     st.kb_mode = false;
                                     st.render();
@@ -4919,30 +5627,11 @@ unsafe fn cc_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                             st.h_px = (st.height * new_dpi / 96.0).round().max(1.0) as i32;
                             st.last_pos_y_px = r.top;
                             st.last_pos_h_px = st.h_px;
-                            let rad_px = (st.tokens.radius_window * new_dpi / 96.0).round() as i32;
-                            if let Some(ref bd) = st.backdrop {
-                                bd.sync_pair_rounded(
-                                    hwnd,
-                                    HWND_TOPMOST,
-                                    st.x_px,
-                                    st.target_y_px,
-                                    st.w_px,
-                                    st.h_px,
-                                    rad_px,
-                                    SWP_NOZORDER | SWP_NOACTIVATE,
-                                    true,
-                                );
-                            } else {
-                                let _ = SetWindowPos(
-                                    hwnd,
-                                    HWND::default(),
-                                    st.x_px,
-                                    st.target_y_px,
-                                    st.w_px,
-                                    st.h_px,
-                                    SWP_NOZORDER | SWP_NOACTIVATE,
-                                );
-                            }
+                            st.sync_window_and_backdrop(
+                                st.target_y_px,
+                                SWP_NOZORDER | SWP_NOACTIVATE,
+                                true,
+                            );
                             let _ = st.surface.resize(st.w_px as u32, st.h_px as u32, new_dpi);
                             *st.cached_fonts.get_mut() = None;
                             st.render();
@@ -4980,6 +5669,11 @@ unsafe fn cc_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                                 st.drag_target = CcDragTarget::NightLightStrength;
                                 let _ = SetCapture(hwnd);
                                 st.set_night_light_strength_from_x(x, false);
+                            }
+                            Some(CcHitTarget::CustomizeGrip(idx)) => {
+                                st.drag_target = CcDragTarget::CustomizeTile(idx);
+                                let _ = SetCapture(hwnd);
+                                st.render();
                             }
                             other => {
                                 st.pressed_target = other;
@@ -5035,6 +5729,7 @@ unsafe fn cc_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             if need_pick_app {
                 run_pick_custom_app_dialog(hwnd);
             }
+            drain_pending_theme_live();
             LRESULT(0)
         }
         WM_RBUTTONUP => {
@@ -5049,10 +5744,16 @@ unsafe fn cc_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     }
                 }
             });
+            drain_pending_theme_live();
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
-            let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
+            let raw_delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
+            let items = glass_gfx::wheel_notches(hwnd.0 as isize, raw_delta);
+            let level = glass_gfx::wheel_slider_notches(hwnd.0 as isize, raw_delta);
+            if items == 0 && level == 0 {
+                return LRESULT(0);
+            }
             let pt_x = (lparam.0 & 0xFFFF) as i16 as i32;
             let pt_y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             let mut pt = windows::Win32::Foundation::POINT { x: pt_x, y: pt_y };
@@ -5063,14 +5764,18 @@ unsafe fn cc_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         let x = pt.x as f32 * 96.0 / st.dpi;
                         let y = pt.y as f32 * 96.0 / st.dpi;
                         let layout = st.compute_layout();
-                        let dir = if delta > 0 { 1.0 } else { -1.0 };
+                        let dir = level as f32;
                         if st.view == CcView::Customize
-                            && rect_contains(layout.body_card_rect, x, y)
+                            && y >= layout.panel_top
+                            && y <= layout.footer_divider_y
                         {
+                            if items == 0 {
+                                return;
+                            }
                             let max_scroll = layout
                                 .customize_total_items
                                 .saturating_sub(layout.customize_visible_items);
-                            let next = if delta > 0 {
+                            let next = if items > 0 {
                                 st.customize_scroll.saturating_sub(1)
                             } else {
                                 (st.customize_scroll + 1).min(max_scroll)
@@ -5083,11 +5788,14 @@ unsafe fn cc_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         }
                         if st.view == CcView::NightLight {
                             if let Some(&(_, nl_r)) = layout
-                                .a11y_rows
+                                .subpage_rows
                                 .iter()
                                 .find(|(t, _)| *t == CcHitTarget::NlStrengthSlider)
                             {
                                 if rect_contains(nl_r, x, y) {
+                                    if level == 0 {
+                                        return;
+                                    }
                                     let next =
                                         (st.snap.night_light_strength + dir * 0.05).clamp(0.0, 1.0);
                                     st.apply_night_light_strength(next, true);
@@ -5095,7 +5803,11 @@ unsafe fn cc_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                                 }
                             }
                         }
-                        if rect_contains(layout.bright_slider_rect, x, y) {
+                        if layout.sliders_visible && rect_contains(layout.bright_slider_rect, x, y)
+                        {
+                            if level == 0 {
+                                return;
+                            }
                             if let BrightnessState::Supported(v) = st.snap.brightness_state {
                                 let next = (v + dir * 0.05).clamp(0.0, 1.0);
                                 if crossed_slider_detent(v, next) {
@@ -5106,7 +5818,12 @@ unsafe fn cc_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                                 st.mark_animating();
                                 st.render();
                             }
-                        } else if rect_contains(layout.vol_slider_rect, x, y) {
+                        } else if layout.sliders_visible
+                            && rect_contains(layout.vol_slider_rect, x, y)
+                        {
+                            if level == 0 {
+                                return;
+                            }
                             let prev = st.snap.volume;
                             let next = (prev + dir * 0.04).clamp(0.0, 1.0);
                             if crossed_slider_detent(prev, next) {
@@ -5122,15 +5839,19 @@ unsafe fn cc_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                             st.render();
                         } else if let Some(ga) = layout.grid_area {
                             if rect_contains(ga, x, y) && st.view == CcView::Main {
-                                let p_count = page_count_for_cfg(&st.cc_cfg);
-                                if p_count > 1 {
-                                    let next_p = if delta > 0 {
+                                if items == 0 {
+                                    return;
+                                }
+                                let p_count = page_count_for_hw(&st.cc_cfg, st.hw_flags());
+                                if p_count > 1 && glass_gfx::wheel_page_ready() {
+                                    let next_p = if items > 0 {
                                         st.page.saturating_sub(1)
                                     } else {
                                         (st.page + 1).min(p_count - 1)
                                     };
                                     if st.page != next_p {
                                         st.page = next_p;
+                                        st.page_spring.config = glass_gfx::morph_spring(true);
                                         st.page_spring.set_target(next_p as f32);
                                         st.mark_animating();
                                         st.render();
@@ -5156,26 +5877,22 @@ unsafe fn cc_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
         }
         WM_KEYDOWN => {
             let vk = wparam.0 as u16;
-            let shift_held = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
+            let shift_held = glass_gfx::is_key_down(VK_SHIFT.0);
             let mut need_pick_app = false;
             CC_STATE.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         if vk == VK_ESCAPE.0 || (vk == VK_BACK.0 && st.view != CcView::Main) {
-                            if matches!(
-                                st.view,
-                                CcView::Accessibility
-                                    | CcView::StudioEffects
-                                    | CcView::NightLight
-                                    | CcView::Customize
-                            ) {
-                                st.view = CcView::Main;
+                            let (next_view, should_close) = handle_escape_step(st.view);
+                            if next_view != st.view {
+                                st.view = next_view;
                                 st.hovered_target = None;
+                                st.view_spring.config = glass_gfx::morph_spring(false);
                                 st.view_spring.set_target(0.0);
                                 st.sync_layout_size();
                                 st.mark_animating();
                                 st.render();
-                            } else if vk == VK_ESCAPE.0 {
+                            } else if should_close && vk == VK_ESCAPE.0 {
                                 st.request_close();
                             }
                         } else if vk == VK_DOWN.0
@@ -5227,6 +5944,7 @@ unsafe fn cc_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             if need_pick_app {
                 run_pick_custom_app_dialog(hwnd);
             }
+            drain_pending_theme_live();
             LRESULT(0)
         }
         WM_ACTIVATE => {
@@ -5294,7 +6012,16 @@ pub fn show_control_center_ex(
 }
 
 fn run_pick_custom_app_dialog(hwnd: HWND) {
-    let picked = pick_executable_path(hwnd);
+    let title = CC_STATE.with(|cell| {
+        cell.try_borrow()
+            .ok()
+            .and_then(|g| g.as_ref().map(|st| st.lang))
+            .unwrap_or(UiLang::En)
+            .t("cc.add_app_exe")
+            .trim_end_matches(['.', '…'])
+            .to_string()
+    });
+    let picked = pick_executable_path(hwnd, &title);
     CC_STATE.with(|cell| {
         if let Ok(mut guard) = cell.try_borrow_mut() {
             if let Some(st) = guard.as_mut() {
@@ -5410,17 +6137,13 @@ pub fn show_control_center_with_config(
         let dpi = mon.dpi;
         let width_dip = CC_WIDTH_DIP;
 
-        let mut open_spring = Spring::new(0.0, tokens.motion.open_spring);
-        if tokens.motion.enabled {
-            open_spring.set_target(1.0);
-        } else {
-            open_spring.snap(1.0);
-        }
+        let mut open_spring = Spring::new(0.0, glass_gfx::popover_spring(true));
+        open_spring.set_target(1.0);
         let motion_enabled = tokens.motion.enabled;
-        let open_spring_cfg = tokens.motion.open_spring;
 
         let w_px = (width_dip * dpi / 96.0).round() as i32;
-        let margin_px = (8.0 * dpi / 96.0).round() as i32;
+        let margin_px = (crate::bar::TOPBAR_POPOVER_GAP_DIP * dpi / 96.0).round() as i32;
+        // `bar_bottom_px` already includes `TOPBAR_POPOVER_GAP_DIP` when launched from TopBar.
         let (x_px, clamped_y_px, w_px, _) = clamp_popup_rect_in_work_area(
             anchor_right_px,
             bar_bottom_px,
@@ -5432,8 +6155,19 @@ pub fn show_control_center_with_config(
             PopupAlignY::BelowAnchor,
         );
 
-        let backdrop = GlassBackdropWindow::new_with_blur(tokens.dark, tokens.effects.blur_enabled);
+        let want_blur = tokens.effects.blur_enabled && !tokens.effects.high_contrast;
+        let comp_blur = if want_blur && os_backdrop_tier() == OsBackdropTier::Win11RoundedBlur {
+            RoundedBlurBackdrop::new(hwnd, SurfaceRole::FloatingPopover.blur_dip()).ok()
+        } else {
+            None
+        };
+        let backdrop = if comp_blur.is_none() {
+            GlassBackdropWindow::new_with_blur(tokens.dark, tokens.effects.blur_enabled)
+        } else {
+            None
+        };
         let Ok(surface) = GfxSurface::new(hwnd, w_px.max(1) as u32, 320, dpi) else {
+            drop(comp_blur);
             if let Some(ref bd) = backdrop {
                 bd.hide();
             }
@@ -5444,7 +6178,13 @@ pub fn show_control_center_with_config(
         let mut normalized_cc_cfg = cc_cfg.clone();
         normalized_cc_cfg.validate_and_clamp();
         let initial_cc_cfg = normalized_cc_cfg.clone();
-        let init_page = initial_page.min(page_count_for_cfg(&normalized_cc_cfg).saturating_sub(1));
+        let init_hw = CcHardwareFlags {
+            battery_present: cached.battery_present,
+            bt_available: cached.bt_available,
+            wifi_has_adapter: cached.wifi_has_adapter,
+        };
+        let init_page =
+            initial_page.min(page_count_for_hw(&normalized_cc_cfg, init_hw).saturating_sub(1));
         let initial_awake = cached.awake;
         let init_bright = match cached.brightness_state {
             BrightnessState::Supported(v) => v,
@@ -5456,8 +6196,10 @@ pub fn show_control_center_with_config(
         let initial_dark_mode = theme.dark_mode;
         let mut st = ControlCenterState {
             hwnd,
+            comp_blur,
             backdrop,
             surface,
+            switch_anims: RefCell::default(),
             cached_fonts: RefCell::new(None),
             lang,
             theme_cfg: theme.clone(),
@@ -5467,6 +6209,7 @@ pub fn show_control_center_with_config(
             theme_icon_spin: 0.0,
             initial_dark_mode,
             on_theme_live,
+            pending_theme_live: None,
             dpi,
             monitor_work_rect: mon.work_rect,
             anchor_right_px,
@@ -5480,6 +6223,7 @@ pub fn show_control_center_with_config(
             w_px,
             h_px: 320,
             tracking_mouse: false,
+            cursor_dip: (0.0, 0.0),
             view: CcView::Main,
             last_subview: CcView::Main,
             page: init_page,
@@ -5493,14 +6237,15 @@ pub fn show_control_center_with_config(
             media_idx: 0,
             media_art_bitmaps: Vec::new(),
             hovered_target: None,
+            hover_fade: RefCell::default(),
             pressed_target: None,
             kb_focus_idx: None,
             kb_mode: false,
             drag_target: CcDragTarget::None,
             open_spring,
-            page_spring: Spring::new(init_page as f32, open_spring_cfg),
-            view_spring: Spring::new(0.0, open_spring_cfg),
-            height_spring: Spring::new(320.0, open_spring_cfg),
+            page_spring: Spring::new(init_page as f32, glass_gfx::morph_spring(true)),
+            view_spring: Spring::new(0.0, glass_gfx::morph_spring(true)),
+            height_spring: Spring::new(320.0, glass_gfx::morph_spring(true)),
             tile_active_anim: [0.0; 12],
             bright_disp: init_bright,
             vol_disp: init_vol,
@@ -5508,7 +6253,8 @@ pub fn show_control_center_with_config(
             last_nl_write: Instant::now() - Duration::from_secs(1),
             initial_awake,
             closing: false,
-            animating: motion_enabled,
+            animating: true,
+            content_dirty: Cell::new(true),
             last_frame: Instant::now(),
             activated: false,
             opened_at: Instant::now(),
@@ -5539,7 +6285,14 @@ pub fn show_control_center_with_config(
         let _ = st
             .surface
             .resize(st.w_px.max(1) as u32, st.h_px.max(1) as u32, dpi);
-        let slide_y0 = if motion_enabled {
+        // Read once, while the window is still hidden.
+        st.tokens = DesignTokens::sampled(theme, init_x, init_y, st.w_px, st.h_px);
+        st.prev_tokens = st.tokens;
+        if let Some(ref bd) = st.backdrop {
+            bd.set_dark_mode(st.tokens.dark);
+        }
+        let use_gpu_slide = st.comp_blur.is_some();
+        let slide_y0 = if motion_enabled && !use_gpu_slide {
             (-14.0 * dpi / 96.0).round() as i32
         } else {
             0
@@ -5555,123 +6308,93 @@ pub fn show_control_center_with_config(
             st.h_px,
             SWP_NOACTIVATE,
         );
+        if use_gpu_slide {
+            let t0 = st.open_spring.value.clamp(0.0, 1.0);
+            let slide_y_px = (1.0 - t0) * -8.0 * dpi / 96.0;
+            let _ = st
+                .surface
+                .set_visual_transform_and_opacity(1.0, 1.0, 0.0, 0.0, 0.0, slide_y_px, t0);
+        }
         st.render();
-        let rad_px = (st.tokens.radius_window * dpi / 96.0).round() as i32;
         CC_STATE.with(|c| *c.borrow_mut() = Some(st));
         let _modal_guard = ActiveModalGuard::register_transient(hwnd);
 
         spawn_async_refresh(hwnd.0 as isize);
+        register_brightness_probe_listener(hwnd.0 as isize, WM_APP_CC_BRIGHTNESS_READY);
 
         let _ = SetWindowTextW(hwnd, w!("GlassShell Control Center"));
         CC_STATE.with(|c| {
-            if let Some(ref st_ref) = *c.borrow() {
-                if let Some(ref bd) = st_ref.backdrop {
-                    bd.sync_pair_rounded(
-                        hwnd,
-                        HWND_TOPMOST,
-                        init_x,
+            if let Ok(mut g) = c.try_borrow_mut() {
+                if let Some(st_ref) = g.as_mut() {
+                    st_ref.sync_window_and_backdrop(
                         init_y + slide_y0,
-                        init_w,
-                        init_h,
-                        rad_px,
                         SWP_NOACTIVATE | SWP_SHOWWINDOW,
                         true,
                     );
-                } else {
-                    let _ = SetWindowPos(
-                        hwnd,
-                        HWND_TOPMOST,
-                        init_x,
-                        init_y + slide_y0,
-                        init_w,
-                        init_h,
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                    );
+                    if st_ref.comp_blur.is_some() {
+                        let t0 = st_ref.open_spring.value.clamp(0.0, 1.0);
+                        let slide_y_px = (1.0 - t0) * -8.0 * st_ref.dpi / 96.0;
+                        let rad_px = (st_ref.shell_radius_dip() * st_ref.dpi / 96.0).round();
+                        let pill_h_px = ((st_ref.height * st_ref.dpi / 96.0).round()
+                            + slide_y_px.min(0.0))
+                        .max(1.0);
+                        if let Some(ref mut cb) = st_ref.comp_blur {
+                            cb.set_dark(tokens.dark);
+                            cb.update_pill_opacity(
+                                0.0,
+                                slide_y_px.max(0.0),
+                                st_ref.w_px.max(1) as f32,
+                                pill_h_px,
+                                rad_px,
+                                t0,
+                            );
+                        }
+                    }
                 }
             }
         });
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        force_foreground_window(hwnd);
+        let _quiet = glass_gfx::present_popup(hwnd);
         CC_STATE.with(|c| {
             if let Some(st) = c.borrow_mut().as_mut() {
                 st.last_frame = Instant::now();
             }
         });
 
-        let mut msg = MSG::default();
-        let mut quit_received = false;
-        loop {
-            let (closed, animating) = CC_STATE.with(|c| {
-                c.borrow()
-                    .as_ref()
-                    .map(|s| (s.closed, s.animating))
-                    .unwrap_or((true, false))
-            });
-            if closed {
-                break;
-            }
-            if animating {
-                while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
-                    if msg.message == WM_QUIT {
-                        PostQuitMessage(msg.wParam.0 as i32);
-                        quit_received = true;
-                        break;
-                    }
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                    let closed_now = CC_STATE.with(|c| {
-                        c.try_borrow()
-                            .ok()
-                            .and_then(|g| g.as_ref().map(|s| s.closed))
-                            .unwrap_or(true)
-                    });
-                    if closed_now {
-                        break;
-                    }
-                }
-                if quit_received {
-                    break;
-                }
-                let still_anim = CC_STATE.with(|c| {
+        glass_gfx::run_modal_frame_loop(
+            || {
+                CC_STATE.with(|c| {
+                    c.try_borrow()
+                        .ok()
+                        .and_then(|g| {
+                            g.as_ref().map(|s| {
+                                (
+                                    s.closed,
+                                    s.animating
+                                        || s.switch_anims.borrow().is_moving()
+                                        || s.hover_fade.borrow().is_moving(),
+                                )
+                            })
+                        })
+                        .unwrap_or((true, false))
+                })
+            },
+            || {
+                CC_STATE.with(|c| {
                     if let Ok(mut guard) = c.try_borrow_mut() {
                         if let Some(st) = guard.as_mut() {
                             if !st.closed {
                                 st.step_frame();
                             }
-                            return st.animating && !st.closed;
+                            return (st.animating || st.switch_anims.borrow().is_moving())
+                                && !st.closed;
                         }
                     }
                     false
-                });
-                if still_anim {
-                    glass_gfx::wait_for_vblank_or_fallback();
-                }
-            } else {
-                let _ = WaitMessage();
-                while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
-                    if msg.message == WM_QUIT {
-                        PostQuitMessage(msg.wParam.0 as i32);
-                        quit_received = true;
-                        break;
-                    }
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                    let closed_now = CC_STATE.with(|c| {
-                        c.try_borrow()
-                            .ok()
-                            .and_then(|g| g.as_ref().map(|s| s.closed))
-                            .unwrap_or(true)
-                    });
-                    if closed_now {
-                        break;
-                    }
-                }
-                if quit_received {
-                    break;
-                }
-            }
-        }
+                })
+            },
+        );
 
+        register_brightness_probe_listener(0, 0);
         let outcome = CC_STATE.with(|c| {
             if let Some(mut s) = c.borrow_mut().take() {
                 s.media_art_bitmaps.clear();
@@ -5710,9 +6433,22 @@ pub fn show_control_center_with_config(
     }
 }
 
+/// The theme the user picked. `flipped` means the backdrop turned the look of the panel around.
+fn user_theme_is_dark(panel_dark: bool, flipped: bool) -> bool {
+    panel_dark ^ flipped
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dark_mode_tile_is_on_only_in_the_dark_theme() {
+        assert!(user_theme_is_dark(true, false));
+        assert!(user_theme_is_dark(false, true));
+        assert!(!user_theme_is_dark(false, false));
+        assert!(!user_theme_is_dark(true, true));
+    }
 
     #[test]
     fn control_center_layout_adapts_cleanly_to_media_pages_and_accessibility() {
@@ -5772,22 +6508,94 @@ mod tests {
         assert_eq!(no_media.tiles.len(), 6);
         assert_eq!(no_media.pager_dots.len(), 2);
         assert_eq!(page_count_for_cfg(&all_cfg), 2);
-        assert_eq!(page1.tiles.len(), 6);
+        // `page1` uses `battery_present = false`, so Energy Saver is cleanly auto-hidden (11 tiles -> 6 + 5).
+        assert_eq!(page1.tiles.len(), 5);
         assert!(no_media.battery_pill_rect.is_some());
         assert!(page1.battery_pill_rect.is_none());
-        assert!(no_media.apps_card_rect.is_none());
+        assert!(no_media.apps_divider_y.is_none());
         assert!(no_media.add_app_rect.is_none());
-        assert!(a11y.a11y_back_rect.is_some());
-        assert_eq!(a11y.a11y_rows.len(), 7);
-        assert!(studio.a11y_back_rect.is_some());
-        assert_eq!(studio.a11y_rows.len(), 3);
-        assert!(custom.a11y_back_rect.is_some());
+        // Variant 1 Full Subpage Morph hides Now Playing & Sliders and moves Settings links into header gear!
+        assert!(a11y.subpage_back_rect.is_some());
+        assert!(a11y.subpage_gear_rect.is_some());
+        assert!(!a11y.sliders_visible);
+        assert_eq!(a11y.subpage_rows.len(), 6);
+        assert!(studio.subpage_back_rect.is_some());
+        assert!(studio.subpage_gear_rect.is_some());
+        assert!(!studio.sliders_visible);
+        assert_eq!(studio.subpage_rows.len(), 2);
+        assert!(custom.subpage_back_rect.is_some());
         assert!(custom.customize_reset_rect.is_some());
+        assert!(!custom.sliders_visible);
         assert!(!custom.customize_rows.is_empty());
         assert_eq!(page_tile_defs(0).len(), 6);
         assert_eq!(all_tile_defs(0).len(), 6);
         assert_eq!(all_tile_defs(1).len(), 6);
-        assert!(no_media.vol_slider_rect.right < no_media.vol_mixer_rect.left);
+        assert!(no_media.vol_slider_rect.right < no_media.vol_pct_rect.left);
+        assert!(no_media.vol_pct_rect.right < no_media.vol_mixer_rect.left);
+        assert!(no_media.bright_slider_rect.right < no_media.bright_pct_rect.left);
+        assert!(no_media.bright_pct_rect.right < no_media.display_drill_rect.left);
+    }
+
+    #[test]
+    fn control_center_escape_stack_and_desktop_hardware_matrix() {
+        // 2-step Esc stack: first Esc returns from any subpage to Main; second Esc closes CC.
+        for sub in [
+            CcView::Accessibility,
+            CcView::StudioEffects,
+            CcView::NightLight,
+            CcView::Customize,
+        ] {
+            assert_eq!(handle_escape_step(sub), (CcView::Main, false));
+        }
+        assert_eq!(handle_escape_step(CcView::Main), (CcView::Main, true));
+
+        // Hardware matrix: Desktop PC without battery or Bluetooth hides Energy Saver, BT tile, and battery pill.
+        let cfg = ControlCenterConfig::default();
+        let desktop_hw = CcHardwareFlags {
+            battery_present: false,
+            bt_available: false,
+            wifi_has_adapter: false,
+        };
+        let ids = visible_tile_ids_for_hw(&cfg, desktop_hw);
+        assert!(!ids.iter().any(|id| id == "energy_saver"));
+        assert!(!ids.iter().any(|id| id == "bluetooth"));
+        assert!(ids.iter().any(|id| id == "wifi")); // Swapped dynamically to Ethernet!
+
+        let layout = compute_layout_for_hw(
+            CC_WIDTH_DIP,
+            false,
+            CcView::Main,
+            0,
+            desktop_hw,
+            &cfg,
+            UiLang::En,
+            0,
+        );
+        assert!(layout.battery_pill_rect.is_none());
+    }
+
+    #[test]
+    fn desktop_pc_promotes_tile_7_to_fill_all_6_page_1_slots() {
+        let cfg = ControlCenterConfig::default();
+        let desktop_only_no_bat = CcHardwareFlags {
+            battery_present: false,
+            bt_available: true,
+            wifi_has_adapter: true,
+        };
+        let p0 = page_tile_defs_for_hw(&cfg, desktop_only_no_bat, 0);
+        let p1 = page_tile_defs_for_hw(&cfg, desktop_only_no_bat, 1);
+        assert_eq!(
+            p0.len(),
+            6,
+            "Page 1 must stay full 3x2 without Energy Saver"
+        );
+        assert!(
+            !p0.iter().any(|(t, _)| *t == CcHitTarget::EnergySaver),
+            "Energy Saver must be hidden on battery-less Desktop PC"
+        );
+        // Tile #7 from default order ("awake") is auto-promoted to slot 6 of page 1.
+        assert_eq!(p0[5].0, CcHitTarget::Awake);
+        assert_eq!(p1.len(), 5);
     }
 
     #[test]
@@ -5810,7 +6618,7 @@ mod tests {
             0,
         );
         assert_eq!(layout.pager_dots.len(), 2);
-        assert!(layout.apps_card_rect.is_some());
+        assert!(layout.apps_divider_y.is_some());
         assert_eq!(layout.custom_app_rects.len(), 1);
         assert!(layout.add_app_rect.is_some());
 

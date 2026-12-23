@@ -242,6 +242,57 @@ fn select_portable_asset(assets: &[ReleaseAsset], arch: &str) -> Option<ReleaseA
         .cloned()
 }
 
+/// Formats the `Updates & About` top banner text for [`UpdateCheckResult::UpToDate`].
+///
+/// Avoids confusing strings like `You are up to date (v1.1.0 • v1.0.2)` by showing only
+/// `(v{current})` when equal/no latest exists, and `newer_template` (`{cur}`, `{latest}`)
+/// when the installed build is strictly newer than the latest published release.
+pub fn format_up_to_date_status(
+    up_to_date_label: &str,
+    newer_template: &str,
+    current: &str,
+    latest: Option<&str>,
+) -> String {
+    let cur_clean = current.trim().trim_start_matches('v');
+    if let Some(raw_latest) = latest {
+        let lat_clean = raw_latest.trim().trim_start_matches('v');
+        if let (Some(cur_v), Some(lat_v)) = (SemVer::parse(cur_clean), SemVer::parse(lat_clean)) {
+            if cur_v > lat_v {
+                return newer_template
+                    .replace("{cur}", cur_clean)
+                    .replace("{latest}", lat_clean);
+            }
+        }
+    }
+    format!("{up_to_date_label} (v{cur_clean})")
+}
+
+/// Returns `Some(release)` only when an automatic startup check finds a newer non-skipped
+/// release that has not already been dismissed during the current session.
+/// Up-to-date, skipped, disabled, and offline/error results stay completely silent.
+pub fn should_prompt_startup_update<'a>(
+    result: &'a UpdateCheckResult,
+    dismissed_version: Option<&str>,
+) -> Option<&'a ReleaseInfo> {
+    match result {
+        UpdateCheckResult::UpdateAvailable(rel) => {
+            let rel_ver = rel.version.to_string();
+            let dismissed = dismissed_version
+                .map(|v| v.trim().trim_start_matches('v'))
+                .filter(|v| !v.is_empty());
+            if dismissed == Some(rel_ver.as_str()) {
+                None
+            } else {
+                Some(rel)
+            }
+        }
+        UpdateCheckResult::UpToDate { .. }
+        | UpdateCheckResult::Skipped(_)
+        | UpdateCheckResult::Disabled
+        | UpdateCheckResult::OfflineOrError(_) => None,
+    }
+}
+
 pub fn select_best_release(
     releases: &[ReleaseInfo],
     current_version_str: &str,
@@ -649,5 +700,63 @@ sha256 = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF"
         let parsed = parse_github_releases_json(json).unwrap();
         assert_eq!(parsed.len(), 1);
         assert!(parsed[0].portable_asset.is_none());
+    }
+
+    #[test]
+    fn up_to_date_banner_handles_equal_none_and_newer_installed_versions() {
+        let tpl = "Newer than latest release (installed v{cur} • latest v{latest})";
+        assert_eq!(
+            format_up_to_date_status("You are up to date", tpl, "1.1.0", None),
+            "You are up to date (v1.1.0)"
+        );
+        assert_eq!(
+            format_up_to_date_status("You are up to date", tpl, "1.1.0", Some("1.1.0")),
+            "You are up to date (v1.1.0)"
+        );
+        assert_eq!(
+            format_up_to_date_status("You are up to date", tpl, "1.1.0", Some("1.0.2")),
+            "Newer than latest release (installed v1.1.0 • latest v1.0.2)"
+        );
+        assert_eq!(
+            format_up_to_date_status("You are up to date", tpl, "v1.1.0", Some("v1.0.9")),
+            "Newer than latest release (installed v1.1.0 • latest v1.0.9)"
+        );
+    }
+
+    #[test]
+    fn startup_update_prompt_is_silent_unless_new_and_undismissed() {
+        let json = r#"[
+          {
+            "tag_name": "v1.1.0",
+            "prerelease": false,
+            "draft": false,
+            "assets": [
+              {"name": "GlassShell-v1.1.0-Windows-x64-Portable.zip", "size": 100, "browser_download_url": "https://github.com/leqsiii/GlassShell/releases/download/v1.1.0/a.zip"}
+            ]
+          }
+        ]"#;
+        let rel = parse_github_releases_json(json).unwrap().remove(0);
+        let avail = UpdateCheckResult::UpdateAvailable(rel.clone());
+
+        assert!(should_prompt_startup_update(&avail, None).is_some());
+        assert!(should_prompt_startup_update(&avail, Some("1.0.9")).is_some());
+        assert!(should_prompt_startup_update(&avail, Some("1.1.0")).is_none());
+        assert!(should_prompt_startup_update(&avail, Some("v1.1.0")).is_none());
+
+        assert!(should_prompt_startup_update(
+            &UpdateCheckResult::UpToDate {
+                current: "1.1.0".into(),
+                latest: Some("1.1.0".into()),
+            },
+            None
+        )
+        .is_none());
+        assert!(should_prompt_startup_update(&UpdateCheckResult::Skipped(rel), None).is_none());
+        assert!(should_prompt_startup_update(&UpdateCheckResult::Disabled, None).is_none());
+        assert!(should_prompt_startup_update(
+            &UpdateCheckResult::OfflineOrError("offline".into()),
+            None
+        )
+        .is_none());
     }
 }

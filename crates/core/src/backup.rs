@@ -1,8 +1,11 @@
 //! Portable ZIP backup, inspection, category-selective restore, and retention management.
 
-use crate::config::{AppConfig, CONFIG_SCHEMA_VERSION};
+use crate::config::{AppConfig, LogLevel, CONFIG_SCHEMA_VERSION};
+use crate::logging::log_msg;
 use crate::meta::APP_VERSION;
-use crate::paths;
+use crate::paths::{self, ResolvedPaths};
+use crate::spaces::SpacesStore;
+use crate::topbar_modules::TopBarModulesConfig;
 use crate::zip_store::{crc32, read_zip_archive, write_zip_archive};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -61,8 +64,20 @@ pub fn active_backups_dir(cfg: &AppConfig) -> PathBuf {
     }
 }
 
+const MODULES_ENTRY: &str = "topbar_modules.json";
+const SPACES_ENTRY: &str = "spaces.toml";
+
 pub fn create_backup_zip(cfg: &AppConfig, dest: &Path, label: &str) -> Result<(), String> {
-    let exe_dir = paths::current_paths().exe_dir;
+    create_backup_zip_for(cfg, dest, label, &paths::current_paths())
+}
+
+fn create_backup_zip_for(
+    cfg: &AppConfig,
+    dest: &Path,
+    label: &str,
+    p: &ResolvedPaths,
+) -> Result<(), String> {
+    let exe_dir = p.exe_dir.clone();
     let portable_cfg = cfg.normalize_paths_for_export(Some(&exe_dir));
     let settings_toml = toml::to_string_pretty(&portable_cfg).map_err(|e| e.to_string())?;
     let crc = crc32(settings_toml.as_bytes());
@@ -70,18 +85,96 @@ pub fn create_backup_zip(cfg: &AppConfig, dest: &Path, label: &str) -> Result<()
         app_version: APP_VERSION.to_string(),
         schema_version: CONFIG_SCHEMA_VERSION,
         created_unix_secs: now_unix_secs(),
-        portable_mode: paths::current_paths().is_portable(),
+        portable_mode: p.is_portable(),
         label: label.to_string(),
         settings_crc32: crc,
     };
     let manifest_toml = toml::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
-    write_zip_archive(
-        dest,
-        &[
-            ("manifest.toml", manifest_toml.as_bytes()),
-            ("settings.toml", settings_toml.as_bytes()),
-        ],
-    )
+    let modules = read_optional(&p.topbar_modules_path())?;
+    let spaces = match read_optional(&p.spaces_path())? {
+        Some(raw) => Some(raw),
+        None => read_optional(&p.misplaced_spaces_path())?,
+    };
+    let mut entries: Vec<(&str, &[u8])> = vec![
+        ("manifest.toml", manifest_toml.as_bytes()),
+        ("settings.toml", settings_toml.as_bytes()),
+    ];
+    if let Some(raw) = &modules {
+        entries.push((MODULES_ENTRY, raw));
+    }
+    if let Some(raw) = &spaces {
+        entries.push((SPACES_ENTRY, raw));
+    }
+    write_zip_archive(dest, &entries)
+}
+
+fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match fs::read(path) {
+        Ok(raw) => Ok(Some(raw)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Failed to read {}: {e}", path.display())),
+    }
+}
+
+/// Files kept outside `config.toml` that a restore of the chosen category replaces.
+#[derive(Default)]
+struct RestoredStores {
+    modules: Option<TopBarModulesConfig>,
+    spaces: Option<SpacesStore>,
+}
+
+impl RestoredStores {
+    /// Backups made before these files were included simply leave them unchanged.
+    fn read(src: &Path, category: BackupCategory) -> Result<Self, String> {
+        let is_toml = src
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("toml"));
+        if is_toml {
+            return Ok(Self::default());
+        }
+        let entries = read_zip_archive(src)?;
+        let text = |name: &str| {
+            entries
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, raw)| {
+                    std::str::from_utf8(raw).map_err(|_| format!("Invalid UTF-8 in {name}"))
+                })
+                .transpose()
+        };
+        let mut out = Self::default();
+        if matches!(
+            category,
+            BackupCategory::All | BackupCategory::DockAndTopBar
+        ) {
+            if let Some(raw) = text(MODULES_ENTRY)? {
+                out.modules = Some(TopBarModulesConfig::parse_and_migrate(raw)?.0);
+            }
+        }
+        if matches!(
+            category,
+            BackupCategory::All | BackupCategory::PerformanceAndPowerTools
+        ) {
+            if let Some(raw) = text(SPACES_ENTRY)? {
+                out.spaces = Some(SpacesStore::parse(raw)?);
+            }
+        }
+        Ok(out)
+    }
+
+    fn save(&self, p: &ResolvedPaths) -> Result<(), String> {
+        if let Some(modules) = &self.modules {
+            modules.save_to_path_atomic(
+                &p.topbar_modules_path(),
+                Some(&p.topbar_modules_backup_path()),
+            )?;
+        }
+        if let Some(spaces) = &self.spaces {
+            spaces.save_to_path(&p.spaces_path())?;
+        }
+        Ok(())
+    }
 }
 
 pub fn inspect_backup(
@@ -204,10 +297,22 @@ fn sanitize_restored_paths(cfg: &mut AppConfig) {
                     p.icon_path = None;
                 }
             }
+            if let Some(ref aumid) = p.aumid {
+                let trimmed = aumid.trim();
+                if trimmed.is_empty()
+                    || trimmed.len() > 260
+                    || trimmed.chars().any(|c| c.is_control())
+                {
+                    p.aumid = None;
+                }
+            }
         }
     }
     cfg.general
         .launchpad_pinned_apps
+        .retain(|p| is_safe_restored_path(p));
+    cfg.general
+        .start_pinned_apps
         .retain(|p| is_safe_restored_path(p));
     cfg.control_center.custom_apps.retain(|a| {
         is_safe_restored_path(&a.path)
@@ -219,6 +324,23 @@ fn sanitize_restored_paths(cfg: &mut AppConfig) {
             w.photo_path.clear();
         }
     }
+    for s in [
+        &mut cfg.wallpaper.active_wallpaper,
+        &mut cfg.wallpaper.day_wallpaper,
+        &mut cfg.wallpaper.night_wallpaper,
+        &mut cfg.wallpaper.slideshow_folder,
+        &mut cfg.wallpaper.previous_windows_wallpaper,
+    ] {
+        if !s.is_empty() && !is_safe_restored_path(s) {
+            s.clear();
+        }
+    }
+    cfg.wallpaper
+        .slideshow_extra_folders
+        .retain(|p| is_safe_restored_path(p));
+    cfg.wallpaper
+        .per_monitor_wallpapers
+        .retain(|_, v| is_safe_restored_path(v));
 }
 
 pub fn merge_restored_config(
@@ -235,11 +357,14 @@ pub fn merge_restored_config(
         BackupCategory::Appearance => {
             merged.theme = imported.theme.clone();
             merged.animations = imported.animations.clone();
+            merged.wallpaper = imported.wallpaper.clone();
+            sanitize_restored_paths(&mut merged);
         }
         BackupCategory::DockAndTopBar => {
             merged.dock = imported.dock.clone();
             merged.topbar = imported.topbar.clone();
             merged.media = imported.media.clone();
+            merged.control_center = imported.control_center.clone();
             sanitize_restored_paths(&mut merged);
         }
         BackupCategory::PerformanceAndPowerTools => {
@@ -268,11 +393,20 @@ pub fn restore_backup(
     category: BackupCategory,
 ) -> Result<(AppConfig, BackupPreview), String> {
     let preview = inspect_backup(src, Some(current))?;
+    // Parse everything first, so a damaged archive changes nothing.
+    let stores = RestoredStores::read(src, category)?;
     // Always preserve current configuration as an automatic safety backup before restoring
-    let _ = create_auto_backup(current, "pre-restore");
+    if let Err(e) = create_auto_backup(current, "pre-restore") {
+        log_msg(
+            LogLevel::Warn,
+            "backup",
+            &format!("Safety backup before restore failed: {e}"),
+        );
+    }
 
     let merged = merge_restored_config(current, &preview.config, category);
     merged.save()?;
+    stores.save(&paths::current_paths())?;
     Ok((merged, preview))
 }
 
@@ -350,7 +484,8 @@ pub fn list_local_backups(cfg: &AppConfig) -> Vec<LocalBackupEntry> {
     items
 }
 
-fn parse_glass_backup_ts(name: &str) -> Option<u64> {
+/// Creation time in the name of a backup archive written by GlassShell, else `None`.
+pub fn parse_glass_backup_ts(name: &str) -> Option<u64> {
     const PREFIX: &str = "GlassShell-v";
     if !name.starts_with(PREFIX) || name.len() <= PREFIX.len() + 4 {
         return None;
@@ -443,7 +578,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
 
         let mut orig = AppConfig::default();
-        orig.theme.dark_mode = false;
+        orig.theme.set_mode(crate::config::ThemeMode::Light, false);
         orig.dock.icon_size = 66.0;
         orig.general.language = "uk".to_string();
 
@@ -462,6 +597,43 @@ mod tests {
         assert_eq!(merged.dock.icon_size, AppConfig::default().dock.icon_size);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_carries_module_order_and_spaces() {
+        let root = std::env::temp_dir().join(format!("glass_backup_extra_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let at = |name: &str| ResolvedPaths {
+            data_dir: root.join(name),
+            ..paths::current_paths()
+        };
+        let (from, to) = (at("from"), at("to"));
+
+        let mut modules = TopBarModulesConfig::default_minimal();
+        modules.move_module(0, 3);
+        modules
+            .save_to_path_atomic(&from.topbar_modules_path(), None)
+            .unwrap();
+        let mut spaces = SpacesStore::default();
+        spaces.add_space("Work".into(), Vec::new());
+        spaces.save_to_path(&from.spaces_path()).unwrap();
+
+        let zip = root.join("full.zip");
+        create_backup_zip_for(&AppConfig::default(), &zip, "test", &from).unwrap();
+
+        let appearance = RestoredStores::read(&zip, BackupCategory::Appearance).unwrap();
+        assert!(appearance.modules.is_none() && appearance.spaces.is_none());
+
+        RestoredStores::read(&zip, BackupCategory::All)
+            .unwrap()
+            .save(&to)
+            .unwrap();
+        let (back, _) = TopBarModulesConfig::load_from_path(&to.topbar_modules_path()).unwrap();
+        assert_eq!(back.to_json_pretty(), modules.to_json_pretty());
+        let raw = fs::read_to_string(to.spaces_path()).unwrap();
+        assert_eq!(SpacesStore::parse(&raw).unwrap().spaces[0].name, "Work");
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -525,6 +697,7 @@ mod tests {
                 path: r"C:\Windows\explorer.exe".to_string(),
                 args: String::new(),
                 icon_path: Some(r"\\evil\share\icon.ico".to_string()),
+                aumid: None,
             },
             crate::config::PinnedApp::separator(),
             crate::config::PinnedApp {
@@ -532,12 +705,14 @@ mod tests {
                 path: r"\\evil\share\app.exe".to_string(),
                 args: String::new(),
                 icon_path: None,
+                aumid: None,
             },
             crate::config::PinnedApp {
                 name: "TraversalEvil".to_string(),
                 path: r"C:\a\..\..\evil.exe".to_string(),
                 args: String::new(),
                 icon_path: None,
+                aumid: None,
             },
         ];
         imported.general.launchpad_pinned_apps = vec![

@@ -35,6 +35,28 @@ fn level_rank(l: LogLevel) -> u8 {
     }
 }
 
+/// Logs a given `(module, msg)` once per process: for conditions hit on every popup open or frame.
+/// A line filtered out by the current level is not remembered. Returns `true` if it was new.
+pub fn log_once(level: LogLevel, module: &str, msg: &str) -> bool {
+    static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let active = get_log_level();
+    if active == LogLevel::Off || level_rank(level) > level_rank(active) {
+        return false;
+    }
+    let key = format!("{module}: {msg}");
+    {
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        if seen.contains(&key) || seen.len() >= MAX_ONCE_KEYS {
+            return false;
+        }
+        seen.push(key);
+    }
+    log_msg(level, module, msg);
+    true
+}
+
+const MAX_ONCE_KEYS: usize = 256;
+
 pub fn log_msg(level: LogLevel, module: &str, msg: &str) {
     let active = get_log_level();
     if active == LogLevel::Off || level_rank(level) > level_rank(active) {
@@ -84,5 +106,19 @@ pub fn read_recent_logs(max_bytes: usize) -> String {
             .map(|(idx, _)| idx)
             .unwrap_or(start);
         redacted[aligned..].to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_once_skips_repeats_and_does_not_remember_filtered_lines() {
+        // Debug is above the default `Warn` level: filtered, so not remembered.
+        assert!(!log_once(LogLevel::Debug, "test", "log-once filtered"));
+        assert!(log_once(LogLevel::Error, "test", "log-once filtered"));
+        assert!(!log_once(LogLevel::Error, "test", "log-once filtered"));
+        assert!(log_once(LogLevel::Error, "test", "log-once other"));
     }
 }

@@ -1,16 +1,25 @@
 //! Unified native Direct2D UI component primitives driven exclusively by [`DesignTokens`].
 
-use crate::icons_vec::{draw_vec_chevron_right, draw_vec_search, draw_vec_spinner_ring};
+use crate::icons_vec::{
+    draw_symbol_text, draw_vec_chevron_vertical, draw_vec_close_x, draw_vec_search,
+    draw_vec_spinner_ring,
+};
 use crate::surface::{FontWeight, GfxSurface, TextAlign};
-use crate::theme::{color_with_alpha, contrasting_text_on, draw_specular_rim, DesignTokens};
+use crate::theme::{
+    color_from_rgba, color_with_alpha, contrasting_text_on, draw_cursor_prism_rim, draw_frost_edge,
+    draw_glass_sheen, draw_specular_rim, fill_glass_cutout, DesignTokens, HAIRLINE_DARK,
+    HAIRLINE_LIGHT,
+};
+use glass_core::design::LIGHT_PILL_ALPHA;
+use glass_core::{SemanticBadgeTone, SurfaceRole, VisualizerPalette, R_CAPSULE, R_KEYCAP};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D_POINT_2F, D2D_RECT_F,
+    D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D_POINT_2F, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Brush, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
     D2D1_ROUNDED_RECT,
 };
-use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
+use windows::Win32::Graphics::DirectWrite::{DWRITE_MEASURING_MODE_NATURAL, DWRITE_TEXT_METRICS};
 
 /// Shared interaction state for native controls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -92,6 +101,18 @@ pub struct ApplyBarRects {
     pub apply: D2D_RECT_F,
 }
 
+/// `rect` with room for a whole line of text of `size`. Text is centered vertically, so it stays in
+/// place, and a row that is too low for larger text does not cut the letters.
+pub fn whole_line_rect(rect: D2D_RECT_F, size: f32) -> D2D_RECT_F {
+    const LINE: f32 = 1.42;
+    let missing = (size * LINE - (rect.bottom - rect.top)).max(0.0) * 0.5;
+    D2D_RECT_F {
+        top: rect.top - missing,
+        bottom: rect.bottom + missing,
+        ..rect
+    }
+}
+
 fn draw_single_line(
     surface: &GfxSurface,
     text: &str,
@@ -112,6 +133,7 @@ fn draw_single_line(
         return;
     };
     let wide: Vec<u16> = text.encode_utf16().collect();
+    let rect = whole_line_rect(rect, size);
     unsafe {
         surface.d2d_ctx.DrawText(
             &wide,
@@ -133,7 +155,7 @@ fn inset_rect(r: D2D_RECT_F, d: f32) -> D2D_RECT_F {
     }
 }
 
-/// Draws a crisp keyboard focus ring around `rect`.
+/// Draws a crisp keyboard-only focus ring around `rect` (`2.0 DIP` outer `accent @ 75%`, `2 DIP` offset).
 pub fn draw_focus_ring(
     surface: &GfxSurface,
     rect: D2D_RECT_F,
@@ -142,7 +164,15 @@ pub fn draw_focus_ring(
     alpha: f32,
 ) {
     let a = alpha.clamp(0.0, 1.0);
-    let Ok(brush) = surface.get_or_create_brush(color_with_alpha(tokens.focus_ring, a)) else {
+    if a <= 0.004 {
+        return;
+    }
+    let ring_color = if tokens.effects.high_contrast {
+        color_with_alpha(tokens.focus_ring, a)
+    } else {
+        color_with_alpha(tokens.accent, 0.75 * a)
+    };
+    let Ok(brush) = surface.get_or_create_brush(ring_color) else {
         return;
     };
     let outer = inset_rect(rect, -2.0);
@@ -178,7 +208,14 @@ pub fn draw_section_header(
         TextAlign::Leading,
         rtl,
         rect,
-        color_with_alpha(tokens.text_secondary, alpha),
+        color_with_alpha(
+            if tokens.solid {
+                tokens.text
+            } else {
+                tokens.text_secondary
+            },
+            alpha,
+        ),
     );
 }
 
@@ -198,7 +235,11 @@ pub fn draw_inset_group(surface: &GfxSurface, rect: D2D_RECT_F, tokens: &DesignT
     let ctx = &surface.d2d_ctx;
     unsafe {
         // 1. Soft offset ambient elevation shadow (never zero-offset halo)
-        let sh_alpha = tokens.effects.shadow_opacity * (if tokens.dark { 0.48 } else { 0.32 }) * a;
+        let sh_alpha = if tokens.solid {
+            0.0
+        } else {
+            tokens.effects.shadow_opacity * (if tokens.dark { 0.48 } else { 0.32 }) * a
+        };
         if sh_alpha > 0.004 {
             if let Ok(sh_b) = surface.get_or_create_brush(D2D1_COLOR_F {
                 r: 0.0,
@@ -234,8 +275,56 @@ pub fn draw_inset_group(surface: &GfxSurface, rect: D2D_RECT_F, tokens: &DesignT
         }
     }
 
-    // 3. 1.0 DIP top-lit vertical specular rim
-    draw_specular_rim(surface, rect, radius, tokens, a);
+    // 3. Calm whisper hairline border (0.06 alpha) so inset groups read as silky elevation, not wireframes.
+    let grp_border = if tokens.effects.high_contrast {
+        color_with_alpha(tokens.border, a)
+    } else if tokens.dark {
+        D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.06 * a,
+        }
+    } else {
+        D2D1_COLOR_F {
+            r: 12.0 / 255.0,
+            g: 14.0 / 255.0,
+            b: 18.0 / 255.0,
+            a: 0.06 * a,
+        }
+    };
+    unsafe {
+        if let Ok(bb) = surface.get_or_create_brush(grp_border) {
+            let snapped = D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: rect.left.round() + 0.5,
+                    top: rect.top.round() + 0.5,
+                    right: (rect.right.round() - 0.5).max(rect.left.round() + 0.5),
+                    bottom: (rect.bottom.round() - 0.5).max(rect.top.round() + 0.5),
+                },
+                radiusX: radius,
+                radiusY: radius,
+            };
+            ctx.DrawRoundedRectangle(&snapped, &bb, 0.85, None);
+        }
+    }
+    draw_glass_sheen(surface, rect, radius, tokens, false, 0.55 * a);
+    if tokens.effects.blur_enabled && !tokens.effects.high_contrast {
+        draw_specular_rim(surface, rect, radius, tokens, 0.42 * a);
+    }
+}
+
+/// The glint that follows the pointer along the edge of a hovered control.
+pub fn draw_hover_glint(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    radius: f32,
+    tokens: &DesignTokens,
+    alpha: f32,
+) {
+    if let Some(pt) = surface.pointer().filter(|_| !tokens.solid) {
+        draw_cursor_prism_rim(surface, rect, radius, pt, tokens, 0.88 * alpha);
+    }
 }
 
 /// Elevation & material tier for unified GlassShell surfaces across every crate.
@@ -251,9 +340,8 @@ pub enum GlassSurfaceLevel {
     Control,
 }
 
-/// Renders a unified ecosystem glass surface using `DesignTokens` (respecting dark/light theme,
-/// `glass_opacity`, Energy Saver / `blur_enabled` frost fallback, soft offset ambient shadow,
-/// top specular sheen, and 1.0 DIP vertical specular rim).
+/// Renders a unified ecosystem neutral Liquid Glass surface using `SurfaceRole` fill and a
+/// single crisp outer `draw_specular_rim` (zero gloss sheen band, zero double borders).
 pub fn draw_glass_surface(
     surface: &GfxSurface,
     rect: D2D_RECT_F,
@@ -274,142 +362,67 @@ pub fn draw_glass_surface(
         radiusY: r,
     };
     let blur_on = tokens.effects.blur_enabled;
-    let (sh_mult, sh_dy, top_c, bot_c, sheen_a) = match level {
+    let density = ((tokens.effects.glass_opacity - 0.15) / 0.80).clamp(0.0, 1.0);
+    let (sh_mult, sh_dy, fill_c) = match level {
         GlassSurfaceLevel::Chrome => (
             0.0,
             0.0,
-            color_with_alpha(tokens.card_top, if blur_on { 0.85 } else { 0.98 }),
-            color_with_alpha(
-                tokens.surface_glass,
-                if blur_on {
-                    if tokens.dark {
-                        0.34
-                    } else {
-                        0.44
-                    }
-                } else {
-                    0.96
-                },
-            ),
-            if tokens.dark { 0.065 } else { 0.14 },
+            if tokens.effects.high_contrast || !blur_on {
+                tokens.surface_glass
+            } else {
+                color_from_rgba(
+                    SurfaceRole::DesktopChrome.base_rgba(tokens.dark, tokens.glass_preset, density),
+                    None,
+                )
+            },
         ),
         GlassSurfaceLevel::Floating => (
             if tokens.dark { 0.72 } else { 0.46 },
             3.0,
-            color_with_alpha(
-                tokens.surface_elevated,
-                if blur_on {
-                    if tokens.dark {
-                        0.90
-                    } else {
-                        0.92
-                    }
-                } else {
-                    0.97
-                },
-            ),
-            color_with_alpha(
-                tokens.popover_bg,
-                if blur_on {
-                    if tokens.dark {
-                        0.86
-                    } else {
-                        0.88
-                    }
-                } else {
-                    0.97
-                },
-            ),
-            if tokens.dark { 0.08 } else { 0.16 },
+            if tokens.effects.high_contrast || !blur_on {
+                tokens.popover_bg
+            } else {
+                tokens.popover_glass()
+            },
         ),
         GlassSurfaceLevel::Card => (
             if tokens.dark { 0.48 } else { 0.30 },
             1.8,
-            color_with_alpha(tokens.inset_group_top, 1.0),
-            color_with_alpha(tokens.inset_group_bg, 1.0),
-            if tokens.dark { 0.05 } else { 0.10 },
+            if tokens.effects.high_contrast || !blur_on {
+                tokens.inset_group_bg
+            } else {
+                color_from_rgba(
+                    SurfaceRole::DesktopWidget.base_rgba(tokens.dark, tokens.glass_preset, density),
+                    None,
+                )
+            },
         ),
         GlassSurfaceLevel::Control => (
             if tokens.dark { 0.28 } else { 0.18 },
             1.0,
-            color_with_alpha(tokens.seg_pill_top, 1.0),
-            color_with_alpha(tokens.pill_glass_bg, 1.0),
-            if tokens.dark { 0.04 } else { 0.08 },
+            tokens.pill_glass_bg,
         ),
     };
 
     let ctx = &surface.d2d_ctx;
     unsafe {
-        if sh_mult > 0.0 {
+        if sh_mult > 0.0 && !tokens.effects.high_contrast {
             let sh_a = (tokens.effects.shadow_opacity * sh_mult * a).clamp(0.0, 0.42);
-            if sh_a > 0.004 {
-                if let Ok(sh_b) = surface.get_or_create_brush(D2D1_COLOR_F {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: sh_a,
-                }) {
-                    ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left: rect.left - 0.5,
-                                top: rect.top + sh_dy * 0.5,
-                                right: rect.right + 0.5,
-                                bottom: rect.bottom + sh_dy,
-                            },
-                            radiusX: (r + 0.5).max(1.0),
-                            radiusY: (r + 0.5).max(1.0),
-                        },
-                        &sh_b,
-                    );
-                }
-            }
+            let reach = crate::theme::ShadowReach {
+                side: 0.5,
+                top: sh_dy * 0.5,
+                bottom: sh_dy,
+            };
+            crate::theme::draw_ambient_shadow(surface, rect, r, reach, sh_a, tokens);
         }
-        let tc = color_with_alpha(top_c, a);
-        let bc = color_with_alpha(bot_c, a);
-        if let Ok(grad) = surface.get_or_create_vertical_gradient(tc, bc, rect.top, rect.bottom) {
-            ctx.FillRoundedRectangle(&rr, &grad);
-        } else if let Ok(fb) = surface.get_or_create_brush(bc) {
+        if let Ok(fb) = surface.get_or_create_brush(color_with_alpha(fill_c, a)) {
             ctx.FillRoundedRectangle(&rr, &fb);
-        }
-        if sheen_a > 0.0 && h >= 18.0 && !tokens.effects.high_contrast {
-            let sheen_bot = rect.top + (h * 0.36).clamp(6.0, 44.0);
-            if let Ok(sb) = surface.get_or_create_vertical_gradient(
-                D2D1_COLOR_F {
-                    r: 1.0,
-                    g: 1.0,
-                    b: 1.0,
-                    a: sheen_a * a,
-                },
-                D2D1_COLOR_F {
-                    r: 1.0,
-                    g: 1.0,
-                    b: 1.0,
-                    a: 0.0,
-                },
-                rect.top + 0.8,
-                sheen_bot,
-            ) {
-                ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: rect.left + 1.2,
-                            top: rect.top + 0.8,
-                            right: (rect.right - 1.2).max(rect.left + 1.2),
-                            bottom: sheen_bot,
-                        },
-                        radiusX: tokens.radii.inner(r, 1.0),
-                        radiusY: tokens.radii.inner(r, 1.0),
-                    },
-                    &sb,
-                );
-            }
         }
     }
     draw_specular_rim(surface, rect, r, tokens, a);
 }
 
-/// Draws an indented translucent hairline divider inside an Inset Grouped List container.
+/// Draws a pixel-snapped translucent `1.0 DIP` hairline divider inside an Inset Grouped List.
 pub fn draw_inset_row_divider(
     surface: &GfxSurface,
     left: f32,
@@ -422,15 +435,331 @@ pub fn draw_inset_row_divider(
     if a <= 0.004 || right <= left {
         return;
     }
-    if let Ok(div_b) = surface.get_or_create_brush(color_with_alpha(tokens.hairline_divider, a)) {
+    let line_c = if tokens.effects.high_contrast {
+        tokens.hairline_divider
+    } else if tokens.dark {
+        HAIRLINE_DARK
+    } else {
+        HAIRLINE_LIGHT
+    };
+    let y_snap = y.round() + 0.5;
+    if let Ok(div_b) = surface.get_or_create_brush(color_with_alpha(line_c, a)) {
         unsafe {
             surface.d2d_ctx.DrawLine(
-                D2D_POINT_2F { x: left, y },
-                D2D_POINT_2F { x: right, y },
+                D2D_POINT_2F { x: left, y: y_snap },
+                D2D_POINT_2F {
+                    x: right,
+                    y: y_snap,
+                },
                 &div_b,
-                0.85,
+                1.0,
                 None,
             );
+        }
+    }
+}
+
+/// Window traffic-light configuration (`DESIGN.md` §7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrafficLightKind {
+    /// Resizable windows (`Settings`, `Quick Look`): all 3 active dots.
+    Resizable,
+    /// Fixed-utility windows (`About This PC`, `Widget Gallery`, `Widget Inspector`): 1 red + 2 dimmed glass dots.
+    FixedUtility,
+}
+
+/// Close, minimise and zoom dot colours (`#FF5F57 / #FEBC2E / #28C840`), the only copy of them.
+pub fn traffic_light_colors() -> [D2D1_COLOR_F; 3] {
+    [
+        D2D1_COLOR_F {
+            r: 1.0,
+            g: 95.0 / 255.0,
+            b: 87.0 / 255.0,
+            a: 1.0,
+        },
+        D2D1_COLOR_F {
+            r: 254.0 / 255.0,
+            g: 188.0 / 255.0,
+            b: 46.0 / 255.0,
+            a: 1.0,
+        },
+        D2D1_COLOR_F {
+            r: 40.0 / 255.0,
+            g: 200.0 / 255.0,
+            b: 64.0 / 255.0,
+            a: 1.0,
+        },
+    ]
+}
+
+/// Draws macOS-style `12 DIP` window traffic-light dots (`8 DIP` gap, `#FF5F57 / #FEBC2E / #28C840`)
+/// with crisp dark hover glyphs (`× − ⤢`) on group hover and a neutral dot when unfocused.
+pub fn draw_traffic_lights(
+    surface: &GfxSurface,
+    origin: D2D_POINT_2F,
+    kind: TrafficLightKind,
+    window_focused: bool,
+    group_hovered: bool,
+    dark: bool,
+) {
+    let r = 6.0_f32;
+    let pitch = 20.0_f32; // 12 DIP diameter + 8 DIP gap
+                          // White would vanish on light glass, so there an inactive dot is a touch of ink.
+    let dimmed = if dark {
+        D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.16,
+        }
+    } else {
+        crate::theme::SPLIT_LIGHT
+    };
+    let colors = traffic_light_colors();
+    let glyph_c = D2D1_COLOR_F {
+        r: 0.12,
+        g: 0.08,
+        b: 0.06,
+        a: 0.85,
+    };
+    let st = surface.round_stroke_style();
+    unsafe {
+        for (i, &color) in colors.iter().enumerate() {
+            let cx = origin.x + r + (i as f32) * pitch;
+            let cy = origin.y + r;
+            let active = window_focused && (i == 0 || kind == TrafficLightKind::Resizable);
+            let fill = if active { color } else { dimmed };
+            if let Ok(b) = surface.get_or_create_brush(fill) {
+                surface.d2d_ctx.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: cx, y: cy },
+                        radiusX: r,
+                        radiusY: r,
+                    },
+                    &b,
+                );
+            }
+            if group_hovered && active {
+                if let Ok(gb) = surface.get_or_create_brush(glyph_c) {
+                    match i {
+                        // × Close
+                        0 => {
+                            let d = 2.6_f32;
+                            surface.d2d_ctx.DrawLine(
+                                D2D_POINT_2F {
+                                    x: cx - d,
+                                    y: cy - d,
+                                },
+                                D2D_POINT_2F {
+                                    x: cx + d,
+                                    y: cy + d,
+                                },
+                                &gb,
+                                1.25,
+                                Some(st),
+                            );
+                            surface.d2d_ctx.DrawLine(
+                                D2D_POINT_2F {
+                                    x: cx + d,
+                                    y: cy - d,
+                                },
+                                D2D_POINT_2F {
+                                    x: cx - d,
+                                    y: cy + d,
+                                },
+                                &gb,
+                                1.25,
+                                Some(st),
+                            );
+                        }
+                        // − Minimize
+                        1 => {
+                            surface.d2d_ctx.DrawLine(
+                                D2D_POINT_2F { x: cx - 3.0, y: cy },
+                                D2D_POINT_2F { x: cx + 3.0, y: cy },
+                                &gb,
+                                1.25,
+                                Some(st),
+                            );
+                        }
+                        // ⤢ Zoom/Maximize diagonals
+                        _ => {
+                            let d = 2.5_f32;
+                            surface.d2d_ctx.DrawLine(
+                                D2D_POINT_2F {
+                                    x: cx - d,
+                                    y: cy + d,
+                                },
+                                D2D_POINT_2F {
+                                    x: cx + d,
+                                    y: cy - d,
+                                },
+                                &gb,
+                                1.15,
+                                Some(st),
+                            );
+                            surface.d2d_ctx.DrawLine(
+                                D2D_POINT_2F {
+                                    x: cx + 0.4,
+                                    y: cy - d,
+                                },
+                                D2D_POINT_2F {
+                                    x: cx + d,
+                                    y: cy - d,
+                                },
+                                &gb,
+                                1.15,
+                                Some(st),
+                            );
+                            surface.d2d_ctx.DrawLine(
+                                D2D_POINT_2F {
+                                    x: cx + d,
+                                    y: cy - d,
+                                },
+                                D2D_POINT_2F {
+                                    x: cx + d,
+                                    y: cy - 0.4,
+                                },
+                                &gb,
+                                1.15,
+                                Some(st),
+                            );
+                            surface.d2d_ctx.DrawLine(
+                                D2D_POINT_2F {
+                                    x: cx - 0.4,
+                                    y: cy + d,
+                                },
+                                D2D_POINT_2F {
+                                    x: cx - d,
+                                    y: cy + d,
+                                },
+                                &gb,
+                                1.15,
+                                Some(st),
+                            );
+                            surface.d2d_ctx.DrawLine(
+                                D2D_POINT_2F {
+                                    x: cx - d,
+                                    y: cy + d,
+                                },
+                                D2D_POINT_2F {
+                                    x: cx - d,
+                                    y: cy + 0.4,
+                                },
+                                &gb,
+                                1.15,
+                                Some(st),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Draws a frosted-glass monospace keyboard shortcut badge (`R_KEYCAP = 6 DIP`).
+pub fn draw_keycap_badge(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    label: &str,
+    tokens: &DesignTokens,
+) {
+    if label.is_empty() || rect.right <= rect.left || rect.bottom <= rect.top {
+        return;
+    }
+    let rr = D2D1_ROUNDED_RECT {
+        rect,
+        radiusX: R_KEYCAP,
+        radiusY: R_KEYCAP,
+    };
+    let bg = if tokens.dark {
+        D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.08,
+        }
+    } else {
+        D2D1_COLOR_F {
+            r: 12.0 / 255.0,
+            g: 14.0 / 255.0,
+            b: 18.0 / 255.0,
+            a: 0.06,
+        }
+    };
+    let bg = tokens.frosted(bg, false, 1.0);
+    let bd = if tokens.dark {
+        HAIRLINE_DARK
+    } else {
+        HAIRLINE_LIGHT
+    };
+    unsafe {
+        if let Ok(bb) = surface.get_or_create_brush(bg) {
+            surface.d2d_ctx.FillRoundedRectangle(&rr, &bb);
+        }
+        if let Ok(bdb) = surface.get_or_create_brush(bd) {
+            surface.d2d_ctx.DrawRoundedRectangle(&rr, &bdb, 1.0, None);
+        }
+        if let Ok(font) = surface.create_mono_font(
+            tokens.typography.badge,
+            FontWeight::Medium,
+            TextAlign::Center,
+            false,
+        ) {
+            if let Ok(fg) = surface.get_or_create_brush(tokens.text_secondary) {
+                let wide: Vec<u16> = label.encode_utf16().collect();
+                surface.d2d_ctx.DrawText(
+                    &wide,
+                    &font,
+                    &rect,
+                    &fg,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+        }
+    }
+}
+
+/// Draws a canonical semantic micro-badge (Blue / Amber / Green / Neutral / Destructive).
+pub fn draw_semantic_badge(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    label: &str,
+    tone: SemanticBadgeTone,
+    tokens: &DesignTokens,
+) {
+    let status_tone = match tone {
+        SemanticBadgeTone::Accent => StatusTone::Accent,
+        SemanticBadgeTone::Amber => StatusTone::Warning,
+        SemanticBadgeTone::Success => StatusTone::Success,
+        SemanticBadgeTone::Neutral => StatusTone::Neutral,
+        SemanticBadgeTone::Destructive => StatusTone::Danger,
+    };
+    draw_mini_badge(surface, rect, label, status_tone, tokens, 1.0, false);
+}
+
+/// Standard active segmented-control pills remain calm neutral elevated glass (zero loud accent border/fill).
+pub(crate) const SEGMENTED_ACTIVE_ACCENT_TINT: bool = false;
+
+/// Resolves the calm neutral elevated glass fill for `draw_floating_glass_pill`.
+#[inline]
+pub(crate) fn floating_glass_pill_base_fill(dark: bool, alpha: f32) -> D2D1_COLOR_F {
+    let a = alpha.clamp(0.0, 1.0);
+    if dark {
+        D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.16 * a,
+        }
+    } else {
+        D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: LIGHT_PILL_ALPHA * a,
         }
     }
 }
@@ -455,13 +784,27 @@ pub fn draw_floating_glass_pill(
         radiusX: radius,
         radiusY: radius,
     };
+    if tokens.solid {
+        let fill = if accent_tint {
+            tokens.accent
+        } else {
+            tokens.seg_pill_bg
+        };
+        if let Ok(fb) = surface.get_or_create_brush(color_with_alpha(fill, a)) {
+            // SAFETY: called inside the surface's active draw session.
+            unsafe {
+                ctx.FillRoundedRectangle(&rr, &fb);
+            }
+        }
+        return;
+    }
     unsafe {
         // Subtle offset elevation shadow
-        let sh_alpha = (if tokens.dark { 0.24 } else { 0.11 }) * a;
+        let sh_alpha = (if tokens.dark { 0.22 } else { 0.08 }) * a;
         if let Ok(sh_b) = surface.get_or_create_brush(D2D1_COLOR_F {
-            r: 0.0,
-            g: 0.0,
-            b: 0.0,
+            r: if tokens.dark { 0.0 } else { 12.0 / 255.0 },
+            g: if tokens.dark { 0.0 } else { 14.0 / 255.0 },
+            b: if tokens.dark { 0.0 } else { 18.0 / 255.0 },
             a: sh_alpha,
         }) {
             ctx.FillRoundedRectangle(
@@ -479,25 +822,86 @@ pub fn draw_floating_glass_pill(
             );
         }
 
-        // Layered glass fill
-        let top_c = color_with_alpha(tokens.seg_pill_top, a);
-        let bot_c = color_with_alpha(tokens.seg_pill_bg, a);
-        if let Ok(grad) =
-            surface.get_or_create_vertical_gradient(top_c, bot_c, rect.top, rect.bottom)
-        {
-            ctx.FillRoundedRectangle(&rr, &grad);
-        } else if let Ok(fb) = surface.get_or_create_brush(bot_c) {
+        // Calm neutral elevated glass fill (standard segments stay neutral; sidebar uses whisper accent).
+        let base_fill = if tokens.effects.high_contrast {
+            tokens.control_pressed
+        } else {
+            floating_glass_pill_base_fill(tokens.dark, a)
+        };
+        if let Ok(fb) = surface.get_or_create_brush(base_fill) {
             ctx.FillRoundedRectangle(&rr, &fb);
         }
 
-        if accent_tint {
-            let tint = color_with_alpha(tokens.accent, (if tokens.dark { 0.16 } else { 0.11 }) * a);
+        if accent_tint && !tokens.effects.high_contrast {
+            let tint = color_with_alpha(tokens.accent, (if tokens.dark { 0.18 } else { 0.12 }) * a);
             if let Ok(tb) = surface.get_or_create_brush(tint) {
                 ctx.FillRoundedRectangle(&rr, &tb);
             }
         }
+
+        let snapped = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: rect.left.round() + 0.5,
+                top: rect.top.round() + 0.5,
+                right: (rect.right.round() - 0.5).max(rect.left.round() + 0.5),
+                bottom: (rect.bottom.round() - 0.5).max(rect.top.round() + 0.5),
+            },
+            radiusX: radius,
+            radiusY: radius,
+        };
+        if tokens.effects.high_contrast {
+            if let Ok(rb) = surface.get_or_create_brush(color_with_alpha(tokens.border, a)) {
+                ctx.DrawRoundedRectangle(&snapped, &rb, 1.0, None);
+            }
+        } else if accent_tint {
+            // Whisper accent outline on sidebar active row (never a loud saturated pink line).
+            if let Ok(rb) = surface.get_or_create_brush(color_with_alpha(tokens.accent, 0.24 * a)) {
+                ctx.DrawRoundedRectangle(&snapped, &rb, 0.8, None);
+            }
+        } else if tokens.dark {
+            let stops = [
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 0.18 * a,
+                    },
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 0.04 * a,
+                    },
+                },
+            ];
+            if let Ok(gb) = surface.get_or_create_multi_stop_gradient(
+                D2D_POINT_2F {
+                    x: snapped.rect.left,
+                    y: snapped.rect.top,
+                },
+                D2D_POINT_2F {
+                    x: snapped.rect.left,
+                    y: snapped.rect.bottom,
+                },
+                &stops,
+            ) {
+                ctx.DrawRoundedRectangle(&snapped, &gb, 0.85, None);
+            }
+        } else if let Ok(rb) = surface.get_or_create_brush(D2D1_COLOR_F {
+            r: 12.0 / 255.0,
+            g: 14.0 / 255.0,
+            b: 18.0 / 255.0,
+            a: 0.07 * a,
+        }) {
+            ctx.DrawRoundedRectangle(&snapped, &rb, 0.8, None);
+        }
     }
-    draw_specular_rim(surface, rect, radius, tokens, a);
+    draw_glass_sheen(surface, rect, radius, tokens, false, a);
 }
 
 /// Draws a compact semantic mini-tag pill (used for System Footprint ownership/status badges).
@@ -523,49 +927,18 @@ pub fn draw_mini_badge(
         StatusTone::Accent => (
             color_with_alpha(tokens.accent, if tokens.dark { 0.18 } else { 0.12 }),
             color_with_alpha(tokens.accent, if tokens.dark { 0.34 } else { 0.26 }),
-            if tokens.dark {
-                tokens.text
-            } else {
-                tokens.accent
-            },
+            // Accent ink on an accent tint misses AA on light glass.
+            tokens.text,
         ),
         StatusTone::Success => (
             color_with_alpha(tokens.success, if tokens.dark { 0.18 } else { 0.12 }),
             color_with_alpha(tokens.success, if tokens.dark { 0.36 } else { 0.28 }),
-            if tokens.dark {
-                D2D1_COLOR_F {
-                    r: 0.45,
-                    g: 0.92,
-                    b: 0.64,
-                    a: 1.0,
-                }
-            } else {
-                D2D1_COLOR_F {
-                    r: 0.06,
-                    g: 0.48,
-                    b: 0.25,
-                    a: 1.0,
-                }
-            },
+            tokens.success,
         ),
         StatusTone::Warning => (
             color_with_alpha(tokens.warning, if tokens.dark { 0.18 } else { 0.14 }),
             color_with_alpha(tokens.warning, if tokens.dark { 0.36 } else { 0.30 }),
-            if tokens.dark {
-                D2D1_COLOR_F {
-                    r: 0.99,
-                    g: 0.78,
-                    b: 0.34,
-                    a: 1.0,
-                }
-            } else {
-                D2D1_COLOR_F {
-                    r: 0.62,
-                    g: 0.36,
-                    b: 0.02,
-                    a: 1.0,
-                }
-            },
+            tokens.warning,
         ),
         StatusTone::Danger => (
             tokens.danger_glass_bg,
@@ -588,16 +961,15 @@ pub fn draw_mini_badge(
             surface.d2d_ctx.DrawRoundedRectangle(&rr, &bd, 0.75, None);
         }
     }
-    draw_single_line(
-        surface,
-        label,
+    let ink = color_with_alpha(fg_c, a);
+    if let Ok(font) = surface.create_font_ex(
         tokens.typography.badge,
         FontWeight::SemiBold,
         TextAlign::Center,
         rtl,
-        rect,
-        color_with_alpha(fg_c, a),
-    );
+    ) {
+        draw_symbol_text(surface, label, &font, rect, 10.0, ink, true, rtl);
+    }
 }
 
 /// Draws a rounded settings card surface (`SettingsCard`).
@@ -672,6 +1044,26 @@ pub fn draw_settings_section(
             }
         }
     }
+}
+
+/// Places a title and its description as one block centered in `rect`.
+pub fn text_pair_rects(rect: D2D_RECT_F, tokens: &DesignTokens) -> (D2D_RECT_F, D2D_RECT_F) {
+    const LINE: f32 = 1.42;
+    let title_h = tokens.typography.body * LINE;
+    let desc_h = tokens.typography.secondary * LINE;
+    let top = (rect.top + rect.bottom - title_h - desc_h) * 0.5;
+    (
+        D2D_RECT_F {
+            top,
+            bottom: top + title_h,
+            ..rect
+        },
+        D2D_RECT_F {
+            top: top + title_h,
+            bottom: top + title_h + desc_h,
+            ..rect
+        },
+    )
 }
 
 /// Draws a standard settings row with title, optional description, and returns the control slot rect (`SettingsRow`).
@@ -754,7 +1146,7 @@ pub fn draw_settings_row(
 
     match description.filter(|d| !d.is_empty()) {
         Some(desc) => {
-            let mid_y = (text_rect.top + text_rect.bottom) * 0.5;
+            let (title_r, desc_r) = text_pair_rects(text_rect, tokens);
             draw_single_line(
                 surface,
                 title,
@@ -762,10 +1154,7 @@ pub fn draw_settings_row(
                 FontWeight::Medium,
                 TextAlign::Leading,
                 rtl,
-                D2D_RECT_F {
-                    bottom: mid_y + 1.0,
-                    ..text_rect
-                },
+                title_r,
                 title_col,
             );
             draw_single_line(
@@ -775,10 +1164,7 @@ pub fn draw_settings_row(
                 FontWeight::Regular,
                 TextAlign::Leading,
                 rtl,
-                D2D_RECT_F {
-                    top: mid_y,
-                    ..text_rect
-                },
+                desc_r,
                 desc_col,
             );
         }
@@ -834,12 +1220,7 @@ pub fn draw_toggle(
         b: off_bg.b + (on_bg.b - off_bg.b) * p,
         a: (off_bg.a + (on_bg.a - off_bg.a) * p) * a,
     };
-    let knob_c = D2D1_COLOR_F {
-        r: 0.99,
-        g: 0.99,
-        b: 1.0,
-        a: 0.98 * a,
-    };
+    let knob_c = toggle_knob_color(a);
     let rr = D2D1_ROUNDED_RECT {
         rect: pill,
         radiusX: r,
@@ -856,6 +1237,7 @@ pub fn draw_toggle(
                 surface.d2d_ctx.DrawRoundedRectangle(&rr, &bb, 0.85, None);
             }
         }
+        draw_glass_sheen(surface, pill, r, tokens, true, a * (0.35 + 0.65 * p));
         let knob_r = (r - 2.4).max(4.0);
         let travel = (pill_w - pill_h).max(0.0);
         let knob_x = pill.left + r + travel * p;
@@ -1244,12 +1626,13 @@ pub fn draw_dropdown(
         text_r,
         color_with_alpha(fg, a),
     );
-    let _ = draw_vec_chevron_right(
+    let _ = draw_vec_chevron_vertical(
         surface,
         chev_x,
         chev_y,
         9.0,
         color_with_alpha(tokens.text_secondary, a),
+        open,
     );
     if state.focused && !state.disabled {
         draw_focus_ring(surface, rect, tokens.radii.control, tokens, a);
@@ -1286,8 +1669,69 @@ pub fn draw_segmented_control(
     )
 }
 
-/// Draws a macOS-style segmented control with a recessed inner track (`3.0` DIP inset)
-/// and a spring-animated floating translucent glass pill at `pill_pos` (`0.0..(n-1) as f32`).
+/// Inner padding of the segmented control track.
+const SEGMENT_PAD: f32 = 3.0;
+
+/// Left edges of equal segments, and the right edge of the last one.
+fn equal_segment_edges(rect: D2D_RECT_F, n: usize) -> Vec<f32> {
+    let total_w = (rect.right - rect.left).max(n as f32 * 24.0);
+    let seg_w = (total_w - SEGMENT_PAD * 2.0).max(1.0) / n.max(1) as f32;
+    (0..=n)
+        .map(|i| rect.left + SEGMENT_PAD + i as f32 * seg_w)
+        .collect()
+}
+
+/// Widths of segments that need `needs`: equal while every label fits, otherwise by the text.
+fn fit_segments(needs: &[f32], inner_w: f32) -> Vec<f32> {
+    let n = needs.len().max(1) as f32;
+    let equal = inner_w / n;
+    if needs.iter().all(|w| *w <= equal) {
+        return vec![equal; needs.len()];
+    }
+    let sum = needs.iter().sum::<f32>().max(1.0);
+    if sum <= inner_w {
+        needs.iter().map(|w| w + (inner_w - sum) / n).collect()
+    } else {
+        needs.iter().map(|w| inner_w * w / sum).collect()
+    }
+}
+
+/// Edges from left to right for `draw_segmented_control_edges`, with room for the longer labels.
+pub fn fitted_segment_edges(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    labels: &[&str],
+    tokens: &DesignTokens,
+    rtl: bool,
+) -> Vec<f32> {
+    let Ok(font) = surface.create_font_ex(
+        tokens.typography.secondary,
+        FontWeight::SemiBold,
+        TextAlign::Center,
+        rtl,
+    ) else {
+        return equal_segment_edges(rect, labels.len());
+    };
+    let mut needs: Vec<f32> = labels
+        .iter()
+        .map(|label| surface.measure_text_width(label, &font) + 12.0)
+        .collect();
+    if rtl {
+        needs.reverse();
+    }
+    let mut x = rect.left + SEGMENT_PAD;
+    let mut edges = vec![x];
+    for w in fit_segments(
+        &needs,
+        (rect.right - rect.left - SEGMENT_PAD * 2.0).max(1.0),
+    ) {
+        x += w;
+        edges.push(x);
+    }
+    edges
+}
+
+/// `draw_segmented_control_edges` with equal segments.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_segmented_control_animated(
     surface: &GfxSurface,
@@ -1301,15 +1745,44 @@ pub fn draw_segmented_control_animated(
     alpha: f32,
     rtl: bool,
 ) -> Vec<D2D_RECT_F> {
-    if labels.is_empty() {
+    draw_segmented_control_edges(
+        surface,
+        rect,
+        &equal_segment_edges(rect, labels.len()),
+        labels,
+        selected_idx,
+        pill_pos,
+        hovered_idx,
+        disabled,
+        tokens,
+        alpha,
+        rtl,
+    )
+}
+
+/// Draws a macOS-style segmented control with a recessed inner track (`3.0` DIP inset)
+/// and a spring-animated floating translucent glass pill at `pill_pos` (`0.0..(n-1) as f32`).
+/// `edges` are the borders of the segments from left to right (`labels.len() + 1` values).
+#[allow(clippy::too_many_arguments)]
+pub fn draw_segmented_control_edges(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    edges: &[f32],
+    labels: &[&str],
+    selected_idx: usize,
+    pill_pos: Option<f32>,
+    hovered_idx: Option<usize>,
+    disabled: bool,
+    tokens: &DesignTokens,
+    alpha: f32,
+    rtl: bool,
+) -> Vec<D2D_RECT_F> {
+    if labels.is_empty() || edges.len() != labels.len() + 1 {
         return Vec::new();
     }
     let a = alpha.clamp(0.0, 1.0) * if disabled { 0.55 } else { 1.0 };
     let n = labels.len();
-    let total_w = (rect.right - rect.left).max(n as f32 * 24.0);
-    let pad = 3.0_f32;
-    let inner_w = (total_w - pad * 2.0).max(1.0);
-    let seg_w = inner_w / n as f32;
+    let pad = SEGMENT_PAD;
     let track_r = tokens.radii.control + 1.0;
     let pill_r = (track_r - 2.5).max(5.0);
 
@@ -1342,12 +1815,11 @@ pub fn draw_segmented_control_animated(
         if let Ok(div_b) =
             surface.get_or_create_brush(color_with_alpha(tokens.hairline_divider, 0.9 * a))
         {
-            for sep in 1..n {
+            for (sep, &sx) in edges.iter().enumerate().take(n).skip(1) {
                 let near_pill = active_vis
                     .map(|av| (sep as f32 - (av + 0.5)).abs() < 0.78)
                     .unwrap_or(false);
                 if !near_pill {
-                    let sx = rect.left + pad + sep as f32 * seg_w;
                     unsafe {
                         surface.d2d_ctx.DrawLine(
                             D2D_POINT_2F {
@@ -1372,9 +1844,9 @@ pub fn draw_segmented_control_animated(
     if let Some(h_idx) = hovered_idx.filter(|&i| i < n && i != selected_idx && !disabled) {
         let vis_h = if rtl { n - 1 - h_idx } else { h_idx };
         let hr = D2D_RECT_F {
-            left: rect.left + pad + vis_h as f32 * seg_w,
+            left: edges[vis_h],
             top: rect.top + pad,
-            right: rect.left + pad + (vis_h + 1) as f32 * seg_w,
+            right: edges[vis_h + 1],
             bottom: rect.bottom - pad,
         };
         if let Ok(hb) =
@@ -1391,6 +1863,7 @@ pub fn draw_segmented_control_animated(
                 );
             }
         }
+        draw_hover_glint(surface, hr, pill_r, tokens, a);
     }
 
     // Floating spring-animated glass pill
@@ -1401,22 +1874,33 @@ pub fn draw_segmented_control_animated(
         } else {
             clamped
         };
+        // Between two segments the pill takes a position and width between theirs.
+        let from = (visual_pos.floor() as usize).min(n - 1);
+        let to = (from + 1).min(n - 1);
+        let t = visual_pos - from as f32;
         let pill_rect = D2D_RECT_F {
-            left: rect.left + pad + visual_pos * seg_w,
+            left: edges[from] + (edges[to] - edges[from]) * t,
             top: rect.top + pad,
-            right: rect.left + pad + (visual_pos + 1.0) * seg_w,
+            right: edges[from + 1] + (edges[to + 1] - edges[from + 1]) * t,
             bottom: rect.bottom - pad,
         };
-        draw_floating_glass_pill(surface, pill_rect, pill_r, tokens, true, a);
+        draw_floating_glass_pill(
+            surface,
+            pill_rect,
+            pill_r,
+            tokens,
+            SEGMENTED_ACTIVE_ACCENT_TINT,
+            a,
+        );
     }
 
     let mut out = Vec::with_capacity(n);
     for (idx, &label) in labels.iter().enumerate() {
         let visual_idx = if rtl { n - 1 - idx } else { idx };
         let seg_r = D2D_RECT_F {
-            left: rect.left + pad + visual_idx as f32 * seg_w,
+            left: edges[visual_idx],
             top: rect.top + pad,
-            right: rect.left + pad + (visual_idx + 1) as f32 * seg_w,
+            right: edges[visual_idx + 1],
             bottom: rect.bottom - pad,
         };
         out.push(seg_r);
@@ -1447,6 +1931,50 @@ pub fn draw_segmented_control_animated(
     out
 }
 
+/// The plate under a tile, chip or hovered item: the Power menu tile, shared so that Start and
+/// Launchpad match it. `hover` runs from 0 (resting) to 1.
+pub fn draw_tile_plate(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    radius: f32,
+    tokens: &DesignTokens,
+    hover: f32,
+    fade: f32,
+) {
+    let h = hover.clamp(0.0, 1.0);
+    let fade = fade.clamp(0.0, 1.0);
+    let (rgb, alpha) = if tokens.dark {
+        (1.0, 0.08 + 0.07 * h)
+    } else if tokens.solid || tokens.effects.high_contrast {
+        (0.05, 0.055 + 0.05 * h)
+    } else {
+        // Light glass takes frosted white, never an ink wash.
+        let (rest, lit) = (
+            glass_core::FROST_LIGHT_ALPHA,
+            glass_core::FROST_LIGHT_HOVER_ALPHA,
+        );
+        (1.0, rest + (lit - rest) * h)
+    };
+    let color = D2D1_COLOR_F {
+        r: rgb,
+        g: rgb,
+        b: rgb,
+        a: alpha * fade,
+    };
+    if let Ok(brush) = surface.get_or_create_brush(color) {
+        let rounded = D2D1_ROUNDED_RECT {
+            rect,
+            radiusX: radius,
+            radiusY: radius,
+        };
+        // SAFETY: thread-confined device context; the shape is a valid stack value.
+        unsafe {
+            surface.d2d_ctx.FillRoundedRectangle(&rounded, &brush);
+        }
+    }
+    crate::theme::draw_frost_edge(surface, rect, radius, tokens, fade);
+}
+
 /// Draws a search input with magnifying glass icon, query/placeholder, optional caret, and optional clear button (`SearchField`).
 /// Returns the clear (`×`) button rect when `show_clear` is true and query is non-empty.
 pub fn draw_search_field(
@@ -1462,11 +1990,8 @@ pub fn draw_search_field(
     rtl: bool,
 ) -> Option<D2D_RECT_F> {
     let a = alpha.clamp(0.0, 1.0);
-    let bg = if state.hovered || focused {
-        tokens.card_hover
-    } else {
-        tokens.card
-    };
+    let lit = state.hovered || focused;
+    let bg = tokens.frosted(if lit { tokens.card_hover } else { tokens.card }, lit, 1.0);
     let border = if focused {
         tokens.accent
     } else {
@@ -1486,6 +2011,10 @@ pub fn draw_search_field(
                 .d2d_ctx
                 .DrawRoundedRectangle(&rr, &bd, if focused { 1.3 } else { 0.9 }, None);
         }
+    }
+    draw_glass_sheen(surface, rect, tokens.radii.control, tokens, false, 0.7 * a);
+    if state.hovered && !focused {
+        draw_hover_glint(surface, rect, tokens.radii.control, tokens, a);
     }
 
     let cy = (rect.top + rect.bottom) * 0.5;
@@ -1596,14 +2125,11 @@ pub fn draw_search_field(
     }
 
     if let Some(cr) = clear_rect {
-        draw_single_line(
+        let _ = draw_vec_close_x(
             surface,
-            "×",
-            tokens.typography.body,
-            FontWeight::SemiBold,
-            TextAlign::Center,
-            false,
-            cr,
+            (cr.left + cr.right) * 0.5,
+            (cr.top + cr.bottom) * 0.5,
+            12.0,
             color_with_alpha(tokens.text_secondary, a),
         );
     }
@@ -1612,6 +2138,136 @@ pub fn draw_search_field(
         draw_focus_ring(surface, rect, tokens.radii.control, tokens, a);
     }
     clear_rect
+}
+
+/// Height of the title row shared by every dialog.
+pub const DIALOG_HEADER_H: f32 = 48.0;
+/// Side and bottom padding shared by every dialog.
+pub const DIALOG_PAD: f32 = 20.0;
+
+/// Corner radius of a dialog window; its blur backdrop must use the same one.
+pub fn dialog_radius(tokens: &DesignTokens) -> f32 {
+    tokens.radii.window.clamp(6.0, glass_core::R_WINDOW + 8.0)
+}
+
+/// The surface every dialog sits on (the one of the About window): one quiet pane and its rim.
+pub fn draw_dialog_frame(surface: &GfxSurface, w: f32, h: f32, tokens: &DesignTokens, alpha: f32) {
+    let density = ((tokens.effects.glass_opacity - 0.15) / 0.80).clamp(0.0, 1.0);
+    let rgba =
+        glass_core::SurfaceRole::ReadingPane.base_rgba(tokens.dark, tokens.glass_preset, density);
+    let a = alpha.clamp(0.0, 1.0);
+    let rect = D2D_RECT_F {
+        left: 0.5,
+        top: 0.5,
+        right: w - 0.5,
+        bottom: h - 0.5,
+    };
+    let radius = dialog_radius(tokens);
+    // Opaque tokens (no blur behind the window) and High Contrast take the plain window colour.
+    let mut fill = if tokens.solid || tokens.effects.high_contrast {
+        tokens.bg
+    } else {
+        crate::color_from_rgba(rgba, Some(rgba[3]))
+    };
+    fill.a *= a;
+    let rounded = D2D1_ROUNDED_RECT {
+        rect,
+        radiusX: radius,
+        radiusY: radius,
+    };
+    if let Ok(b) = surface.get_or_create_brush(fill) {
+        // SAFETY: drawing inside the caller's frame on the UI thread.
+        unsafe { surface.d2d_ctx.FillRoundedRectangle(&rounded, &b) };
+    }
+    if tokens.solid {
+        let mut edge = tokens.hairline_divider;
+        edge.a *= a;
+        if let Ok(b) = surface.get_or_create_brush(edge) {
+            // SAFETY: as above.
+            unsafe {
+                surface
+                    .d2d_ctx
+                    .DrawRoundedRectangle(&rounded, &b, 1.0, None)
+            };
+        }
+    } else {
+        crate::draw_specular_rim(surface, rect, radius, tokens, 0.92 * a);
+    }
+}
+
+/// Width of a text button in a sheet's navigation bar; wide enough for every language.
+pub const DIALOG_NAV_W: f32 = 96.0;
+
+/// Hit rects of the leading (cancel) and trailing (confirm) text buttons, mirrored in RTL.
+pub fn dialog_nav_rects(w: f32, rtl: bool) -> (D2D_RECT_F, D2D_RECT_F) {
+    let at = |left: f32| D2D_RECT_F {
+        left,
+        top: 10.0,
+        right: left + DIALOG_NAV_W,
+        bottom: DIALOG_HEADER_H - 10.0,
+    };
+    let (start, end) = (at(8.0), at(w - 8.0 - DIALOG_NAV_W));
+    if rtl {
+        (end, start)
+    } else {
+        (start, end)
+    }
+}
+
+/// An iOS sheet's navigation bar: `Cancel — Title — Done`. A sheet that edits something is left
+/// through these two words; it has no close dot and no footer buttons.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_dialog_nav(
+    surface: &GfxSurface,
+    w: f32,
+    title: &str,
+    leading: Option<(&str, bool)>,
+    trailing: Option<(&str, bool)>,
+    rtl: bool,
+    tokens: &DesignTokens,
+    alpha: f32,
+) {
+    let a = alpha.clamp(0.0, 1.0);
+    let tint = |mut c: D2D1_COLOR_F, k: f32| {
+        c.a *= a * k;
+        c
+    };
+    let (lead_r, trail_r) = dialog_nav_rects(w, rtl);
+    let button = |item: Option<(&str, bool)>, r: D2D_RECT_F, weight: FontWeight| {
+        let Some((label, hot)) = item else {
+            return;
+        };
+        if let (Ok(font), Ok(brush)) = (
+            surface.create_font_ex(glass_core::T_BODY, weight, TextAlign::Center, rtl),
+            surface.get_or_create_brush(tint(tokens.accent, if hot { 0.7 } else { 1.0 })),
+        ) {
+            surface.draw_text_single_line_centered_ellipsis(label, &font, r, &brush);
+        }
+    };
+    button(leading, lead_r, FontWeight::Regular);
+    button(trailing, trail_r, FontWeight::SemiBold);
+    if let (Ok(font), Ok(brush)) = (
+        surface.create_font_ex(
+            glass_core::T_TITLE,
+            FontWeight::SemiBold,
+            TextAlign::Center,
+            rtl,
+        ),
+        surface.get_or_create_brush(tint(tokens.text, 1.0)),
+    ) {
+        let side = DIALOG_NAV_W + 12.0;
+        surface.draw_text_single_line_centered_ellipsis(
+            title,
+            &font,
+            D2D_RECT_F {
+                left: side,
+                top: 0.0,
+                right: (w - side).max(side + 1.0),
+                bottom: DIALOG_HEADER_H,
+            },
+            &brush,
+        );
+    }
 }
 
 /// Draws a standard action button with WCAG-checked foreground contrast (`Button`).
@@ -1659,11 +2315,26 @@ pub fn draw_button(
             let base = if state.disabled {
                 tokens.disabled_bg
             } else if state.pressed {
-                tokens.control_pressed
+                if tokens.solid {
+                    tokens.surface_idle
+                } else {
+                    tokens.control_pressed
+                }
+            } else if tokens.solid {
+                if state.hovered {
+                    tokens.control_pressed
+                } else {
+                    tokens.pill_glass_bg
+                }
             } else if state.hovered {
                 tokens.card_hover
             } else {
                 tokens.surface_idle
+            };
+            let base = if state.disabled || state.pressed {
+                base
+            } else {
+                tokens.frosted(base, state.hovered, 1.0)
             };
             let text_c = if state.disabled {
                 tokens.disabled_text
@@ -1731,27 +2402,35 @@ pub fn draw_button(
                 surface.d2d_ctx.FillRoundedRectangle(&rr, &bb);
             }
         }
+        // Light on the glass; a pressed button sinks and loses it.
+        if !state.disabled && !state.pressed && !matches!(variant, ButtonVariant::Ghost) {
+            let on_accent = !matches!(variant, ButtonVariant::Secondary);
+            draw_glass_sheen(surface, draw_r, tokens.radii.control, tokens, on_accent, a);
+        }
         if let Some(bd_c) = border_opt {
             if matches!(variant, ButtonVariant::Secondary) && !state.disabled {
+                draw_frost_edge(surface, draw_r, tokens.radii.control, tokens, a);
                 draw_specular_rim(surface, draw_r, tokens.radii.control, tokens, a * 0.72);
             } else if let Ok(bd) = surface.get_or_create_brush(color_with_alpha(bd_c, a)) {
                 surface.d2d_ctx.DrawRoundedRectangle(&rr, &bd, 0.9, None);
             }
         } else if matches!(variant, ButtonVariant::Primary) && !state.disabled {
-            draw_specular_rim(surface, draw_r, tokens.radii.control, tokens, a * 0.45);
+            draw_specular_rim(surface, draw_r, tokens.radii.control, tokens, a * 0.70);
         }
     }
+    if state.hovered && !state.pressed && !state.disabled {
+        draw_hover_glint(surface, draw_r, tokens.radii.control, tokens, a);
+    }
 
-    draw_single_line(
-        surface,
-        label,
+    let ink = color_with_alpha(fg, a);
+    if let Ok(font) = surface.create_font_ex(
         tokens.typography.body,
         FontWeight::SemiBold,
         TextAlign::Center,
         rtl,
-        draw_r,
-        color_with_alpha(fg, a),
-    );
+    ) {
+        draw_symbol_text(surface, label, &font, draw_r, 14.0, ink, true, rtl);
+    }
 
     if state.focused && !state.disabled {
         draw_focus_ring(surface, draw_r, tokens.radii.control, tokens, a);
@@ -1930,13 +2609,14 @@ pub fn draw_icon_button(
     }
 }
 
-/// Draws a frosted tooltip bubble with optional downward or upward pointer arrow (`Tooltip`).
+/// Draws a Sheet 02 neutral Liquid Glass capsule tooltip (`R_CAPSULE`, single outer specular rim,
+/// no pointer arrow), above or below the point it names.
 pub fn draw_tooltip_bubble(
     surface: &GfxSurface,
     center_x: f32,
     tip_y: f32,
     text: &str,
-    arrow_down: bool,
+    above: bool,
     tokens: &DesignTokens,
     alpha: f32,
     rtl: bool,
@@ -1945,111 +2625,129 @@ pub fn draw_tooltip_bubble(
     if a <= 0.005 || text.is_empty() {
         return;
     }
-    let font_size = tokens.typography.secondary.clamp(11.0, 15.0);
+    let font_size = tokens.typography.secondary.clamp(11.0, 14.5);
     let Ok(font) = surface.create_font_ex(font_size, FontWeight::Medium, TextAlign::Center, rtl)
     else {
         return;
     };
-    let measured_w = surface.measure_text_width(text, &font);
-    let label_w = (measured_w + 22.0).clamp(52.0, 268.0);
-    let label_h = (font_size * 2.15).clamp(25.0, 34.0);
-    let arrow_h = 6.0;
-    let arrow_half_w = 6.5;
+    let label_h = (font_size * 2.15).clamp(26.0, 32.0);
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    let text_layout = unsafe {
+        surface
+            .dwrite_factory
+            .CreateTextLayout(&wide, &font, 2400.0, label_h)
+            .ok()
+    };
+    let measured_w = text_layout
+        .as_ref()
+        .and_then(|layout| {
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            unsafe { layout.GetMetrics(&mut metrics).ok() }
+                .map(|()| metrics.widthIncludingTrailingWhitespace.max(metrics.width))
+        })
+        .unwrap_or_else(|| surface.measure_text_width(text, &font));
+    let label_w = (measured_w + 24.0).clamp(54.0, 280.0);
+    if let Some(ref layout) = text_layout {
+        unsafe {
+            let _ = layout.SetMaxWidth(label_w);
+        }
+    }
+    let gap = 5.5_f32;
 
     let canvas_w = (surface.width_px() as f32 * 96.0 / surface.dpi().max(96.0)).max(label_w + 8.0);
-    let (box_top, box_bottom, base_y) = if arrow_down {
-        let bb = tip_y - arrow_h;
-        ((bb - label_h).max(2.0), bb, bb)
+    let (box_top, box_bottom) = if above {
+        let bb = tip_y - gap;
+        ((bb - label_h).max(2.0), bb)
     } else {
-        let bt = tip_y + arrow_h;
-        (bt, bt + label_h, bt)
+        let bt = tip_y + gap;
+        (bt, bt + label_h)
     };
     let box_left = (center_x - label_w * 0.5).clamp(4.0, (canvas_w - label_w - 4.0).max(4.0));
     let box_right = box_left + label_w;
-    let tip_x = center_x.clamp(box_left + 12.0, box_right - 12.0);
     let tip_rect = D2D_RECT_F {
         left: box_left,
         top: box_top,
         right: box_right,
         bottom: box_bottom,
     };
+    let radius = (label_h * 0.5).min(R_CAPSULE);
+    let base_fill = if tokens.effects.high_contrast || !tokens.effects.blur_enabled {
+        tokens.popover_bg
+    } else {
+        // Sheet 02 neutral `#1A1A1C` / `#F5F6F8` FloatingPopover boosted for crisp tooltip legibility.
+        let mut c = tokens.popover_glass();
+        c.a = c.a.max(if tokens.dark { 0.78 } else { 0.86 });
+        c
+    };
 
-    let Ok(bg_b) = surface.get_or_create_brush(color_with_alpha(tokens.surface_elevated, a)) else {
+    let Ok(bg_b) = surface.get_or_create_brush(base_fill) else {
         return;
     };
-    let Ok(border_b) = surface.get_or_create_brush(color_with_alpha(tokens.border, a)) else {
+    let Ok(text_b) = surface.get_or_create_brush(tokens.text) else {
         return;
     };
-    let Ok(text_b) = surface.get_or_create_brush(color_with_alpha(tokens.text, a)) else {
-        return;
-    };
+    let sh_alpha = if tokens.dark { 0.36 } else { 0.14 } * a;
 
     unsafe {
-        let rr = D2D1_ROUNDED_RECT {
-            rect: tip_rect,
-            radiusX: tokens.radii.md,
-            radiusY: tokens.radii.md,
-        };
-        surface.d2d_ctx.FillRoundedRectangle(&rr, &bg_b);
-        surface
-            .d2d_ctx
-            .DrawRoundedRectangle(&rr, &border_b, 1.0, None);
-
-        if let Ok(geom) = surface.d2d_factory.CreatePathGeometry() {
-            if let Ok(sink) = geom.Open() {
-                let overlap_y = if arrow_down {
-                    base_y - 1.5
-                } else {
-                    base_y + 1.5
-                };
-                sink.BeginFigure(
-                    D2D_POINT_2F {
-                        x: tip_x - arrow_half_w,
-                        y: overlap_y,
+        if !tokens.effects.high_contrast {
+            if let Ok(sh_b) = surface.get_or_create_brush(D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 1.0,
+            }) {
+                let _sh_op = GfxSurface::with_brush_opacity(&sh_b, sh_alpha);
+                surface.d2d_ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: tip_rect.left,
+                            top: tip_rect.top + 3.0,
+                            right: tip_rect.right,
+                            bottom: tip_rect.bottom + 3.0,
+                        },
+                        radiusX: radius,
+                        radiusY: radius,
                     },
-                    D2D1_FIGURE_BEGIN_FILLED,
+                    &sh_b,
                 );
-                sink.AddLine(D2D_POINT_2F { x: tip_x, y: tip_y });
-                sink.AddLine(D2D_POINT_2F {
-                    x: tip_x + arrow_half_w,
-                    y: overlap_y,
-                });
-                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                if sink.Close().is_ok() {
-                    surface.d2d_ctx.FillGeometry(&geom, &bg_b, None);
-                    surface.d2d_ctx.DrawLine(
-                        D2D_POINT_2F {
-                            x: tip_x - arrow_half_w,
-                            y: base_y,
-                        },
-                        D2D_POINT_2F { x: tip_x, y: tip_y },
-                        &border_b,
-                        1.0,
-                        None,
-                    );
-                    surface.d2d_ctx.DrawLine(
-                        D2D_POINT_2F { x: tip_x, y: tip_y },
-                        D2D_POINT_2F {
-                            x: tip_x + arrow_half_w,
-                            y: base_y,
-                        },
-                        &border_b,
-                        1.0,
-                        None,
-                    );
-                }
             }
         }
+        {
+            let _bg_op = GfxSurface::with_brush_opacity(&bg_b, a);
+            let rr = D2D1_ROUNDED_RECT {
+                rect: tip_rect,
+                radiusX: radius,
+                radiusY: radius,
+            };
+            surface.d2d_ctx.FillRoundedRectangle(&rr, &bg_b);
+        }
 
-        let wide: Vec<u16> = text.encode_utf16().collect();
-        surface.d2d_ctx.DrawText(
-            &wide,
-            &font,
-            &tip_rect,
-            &text_b,
-            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-            DWRITE_MEASURING_MODE_NATURAL,
-        );
+        // Single crisp outer specular rim (no double border, no gloss streak).
+        draw_specular_rim(surface, tip_rect, radius, tokens, 0.85 * a);
+
+        {
+            let _txt_op = GfxSurface::with_brush_opacity(&text_b, a);
+            if let Some(ref layout) = text_layout {
+                surface.d2d_ctx.DrawTextLayout(
+                    D2D_POINT_2F {
+                        x: box_left,
+                        y: box_top,
+                    },
+                    layout,
+                    &text_b,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                );
+            } else {
+                surface.d2d_ctx.DrawText(
+                    &wide,
+                    &font,
+                    &tip_rect,
+                    &text_b,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+        }
     }
 }
 
@@ -2636,10 +3334,15 @@ pub fn draw_apply_changes_bar_animated(
                 &sh_b,
             );
         }
-        if let Ok(bg) = surface.get_or_create_brush(color_with_alpha(tokens.surface_elevated, a)) {
-            surface.d2d_ctx.FillRoundedRectangle(&rr, &bg);
-        }
     }
+    // One step clearer than the dark pane, one step brighter than the light one.
+    let glass = tokens.window_glass(if tokens.dark {
+        SurfaceRole::WindowSidebar
+    } else {
+        SurfaceRole::ModalSheet
+    });
+    fill_glass_cutout(surface, &rr, color_with_alpha(glass, a));
+    draw_glass_sheen(surface, rect, tokens.radii.card, tokens, false, a);
     draw_specular_rim(surface, rect, tokens.radii.card, tokens, a);
 
     let pad = tokens.space.md;
@@ -2790,6 +3493,690 @@ pub fn draw_apply_changes_bar_animated(
     }
 }
 
+/// Canonical default violet-cyan visualizer fallback (`#A855F7 -> #38BDF8`, `sheets_fixed/06.html`).
+pub const VIZ_FALLBACK_START: D2D1_COLOR_F = D2D1_COLOR_F {
+    r: 168.0 / 255.0,
+    g: 85.0 / 255.0,
+    b: 247.0 / 255.0,
+    a: 1.0,
+};
+pub const VIZ_FALLBACK_END: D2D1_COLOR_F = D2D1_COLOR_F {
+    r: 56.0 / 255.0,
+    g: 189.0 / 255.0,
+    b: 248.0 / 255.0,
+    a: 1.0,
+};
+
+/// Resolves `(start_color, end_color)` for dual-scale visualizers and beat rims from `config.media`.
+/// Falls back to `#A855F7 -> #38BDF8` when `AlbumArt` or `CustomDuo` colors are absent.
+pub fn resolve_visualizer_duo_colors(
+    palette: VisualizerPalette,
+    art_primary: Option<D2D1_COLOR_F>,
+    art_secondary: Option<D2D1_COLOR_F>,
+    accent: D2D1_COLOR_F,
+    custom_duo: Option<[[u8; 3]; 2]>,
+) -> (D2D1_COLOR_F, D2D1_COLOR_F) {
+    match palette {
+        VisualizerPalette::AlbumArt => match (art_primary, art_secondary) {
+            (Some(p), Some(s)) => (color_with_alpha(p, 1.0), color_with_alpha(s, 1.0)),
+            (Some(p), None) => {
+                let end = D2D1_COLOR_F {
+                    r: (p.r * 0.48 + VIZ_FALLBACK_END.r * 0.52).clamp(0.0, 1.0),
+                    g: (p.g * 0.48 + VIZ_FALLBACK_END.g * 0.52).clamp(0.0, 1.0),
+                    b: (p.b * 0.48 + VIZ_FALL_END_B).clamp(0.0, 1.0),
+                    a: 1.0,
+                };
+                (color_with_alpha(p, 1.0), end)
+            }
+            (None, _) => (VIZ_FALLBACK_START, VIZ_FALLBACK_END),
+        },
+        VisualizerPalette::Accent => {
+            let start = color_with_alpha(accent, 1.0);
+            let end = D2D1_COLOR_F {
+                r: (accent.r * 0.65 + 0.35).clamp(0.0, 1.0),
+                g: (accent.g * 0.72 + 0.28).clamp(0.0, 1.0),
+                b: (accent.b * 0.80 + 0.20).clamp(0.0, 1.0),
+                a: 1.0,
+            };
+            (start, end)
+        }
+        VisualizerPalette::CustomDuo => match custom_duo {
+            Some([c0, c1]) => (
+                D2D1_COLOR_F {
+                    r: c0[0] as f32 / 255.0,
+                    g: c0[1] as f32 / 255.0,
+                    b: c0[2] as f32 / 255.0,
+                    a: 1.0,
+                },
+                D2D1_COLOR_F {
+                    r: c1[0] as f32 / 255.0,
+                    g: c1[1] as f32 / 255.0,
+                    b: c1[2] as f32 / 255.0,
+                    a: 1.0,
+                },
+            ),
+            None => (VIZ_FALLBACK_START, VIZ_FALLBACK_END),
+        },
+    }
+}
+
+const VIZ_FALL_END_B: f32 = (248.0 / 255.0) * 0.52;
+
+/// Pure horizontal layout geometry for [`draw_synchronized_soundwave`].
+/// - Micro (`count <= 5`): `2.5 DIP` wide bars, `2.5..=3.0 DIP` gap, centered.
+/// - Full (`count > 5`, e.g. 28): spans **100%** of `stage_r` inner content width flush edge-to-edge.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SoundwaveLayout {
+    pub start_x: f32,
+    pub bar_w: f32,
+    pub gap: f32,
+    pub total_w: f32,
+}
+
+pub fn compute_soundwave_layout(stage_r: D2D_RECT_F, count: usize) -> SoundwaveLayout {
+    let stage_w = (stage_r.right - stage_r.left).max(0.0);
+    if count == 0 {
+        return SoundwaveLayout {
+            start_x: stage_r.left,
+            bar_w: 0.0,
+            gap: 0.0,
+            total_w: 0.0,
+        };
+    }
+    let gaps = count.saturating_sub(1) as f32;
+    if count <= 5 {
+        let mut bar_w = 2.5_f32;
+        let gap = if count > 1 {
+            ((stage_w - count as f32 * bar_w) / gaps).clamp(2.5, 3.0)
+        } else {
+            0.0
+        };
+        if count as f32 * bar_w + gaps * gap > stage_w {
+            bar_w = ((stage_w - gaps * 2.0) / count as f32).max(1.5);
+        }
+        let total_w = count as f32 * bar_w + gaps * gap;
+        return SoundwaveLayout {
+            start_x: stage_r.left + (stage_w - total_w) * 0.5,
+            bar_w,
+            gap,
+            total_w,
+        };
+    }
+
+    // Full-scale (e.g. 28 bars): flush edge-to-edge across 100% of `stage_r` inner width.
+    let mut bar_w = 3.0_f32;
+    let gap = if count > 1 {
+        let raw_gap = (stage_w - count as f32 * bar_w) / gaps;
+        if raw_gap < 1.5 {
+            bar_w = ((stage_w - gaps * 1.5) / count as f32).max(1.4);
+            ((stage_w - count as f32 * bar_w) / gaps).max(0.5)
+        } else {
+            raw_gap
+        }
+    } else {
+        0.0
+    };
+    let total_w = if count > 1 {
+        count as f32 * bar_w + gaps * gap
+    } else {
+        bar_w
+    };
+    SoundwaveLayout {
+        start_x: stage_r.left,
+        bar_w,
+        gap,
+        total_w,
+    }
+}
+
+/// Pure Hanning bell-curve bar height & opacity evaluator for [`draw_synchronized_soundwave`].
+/// Smoothly tapers outer bars down to calm tiny `3.0..=3.5 DIP` dots and collapses all micro
+/// bars to crisp `3.0 DIP` static dots when paused (`!is_playing`).
+pub fn compute_soundwave_bar_height_alpha(
+    idx: usize,
+    count: usize,
+    raw_lvl: f32,
+    grow: f32,
+    is_playing: bool,
+    min_dot_h: f32,
+    max_h: f32,
+    alpha: f32,
+) -> (f32, f32) {
+    let a = alpha.clamp(0.0, 1.0);
+    if !is_playing {
+        let dot_h = min_dot_h.min(max_h);
+        return (dot_h, (0.48 * a).clamp(0.0, 1.0));
+    }
+    let lvl = if raw_lvl.is_finite() {
+        raw_lvl.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let g = grow.clamp(0.0, 1.0);
+    let env = if count <= 1 {
+        1.0
+    } else if count <= 5 {
+        let u = idx as f32 / (count - 1) as f32;
+        0.44 + 0.56 * (0.5 * (1.0 - (std::f32::consts::TAU * u).cos()))
+    } else {
+        // Calm Hanning bell curve: `0.04` at exact outer edges tapering softly to `1.0` at center.
+        let u = idx as f32 / (count - 1) as f32;
+        let hann = 0.5 * (1.0 - (std::f32::consts::TAU * u).cos());
+        0.04 + 0.96 * hann.powf(0.88)
+    };
+    let eff_lvl = (lvl * env * (0.28 + 0.72 * g)).clamp(0.0, 1.0);
+    let bar_h = (min_dot_h + (max_h - min_dot_h) * eff_lvl).clamp(min_dot_h.min(max_h), max_h);
+    let bar_alpha = ((0.52 + 0.48 * eff_lvl) * a).clamp(0.0, 1.0);
+    (bar_h, bar_alpha)
+}
+
+/// Renders vertically centered symmetric rounded-capsule audio visualizer bars inside `stage_r`.
+///
+/// - Micro (`<= 5` bars): `2.5 DIP` wide, `2.5–3.0 DIP` gap; collapses to calm `3.0 DIP` static dots when paused.
+/// - Full (`> 5` bars, e.g. 28): spans **100%** of `stage_r` width with a calm Hanning bell curve.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_synchronized_soundwave(
+    surface: &GfxSurface,
+    stage_r: D2D_RECT_F,
+    bars: &[f32],
+    grow: f32,
+    is_playing: bool,
+    start_color: D2D1_COLOR_F,
+    end_color: D2D1_COLOR_F,
+    // Ink of the surface under the visualizer, used for the paused dots.
+    paused_ink: D2D1_COLOR_F,
+    alpha: f32,
+) {
+    let count = bars.len();
+    let a = alpha.clamp(0.0, 1.0);
+    if count == 0 || a <= 0.01 {
+        return;
+    }
+    let stage_w = stage_r.right - stage_r.left;
+    let stage_h = stage_r.bottom - stage_r.top;
+    if stage_w < 8.0 || stage_h < 4.0 {
+        return;
+    }
+
+    let layout = compute_soundwave_layout(stage_r, count);
+    let cy = (stage_r.top + stage_r.bottom) * 0.5;
+    let max_h = (stage_h - 2.0).max(4.0);
+    let min_dot_h = 3.0_f32.min(max_h);
+
+    let sc = color_with_alpha(start_color, 1.0);
+    let ec = color_with_alpha(end_color, 1.0);
+    let use_neutral_dots = !is_playing;
+    let grad = if use_neutral_dots {
+        None
+    } else {
+        surface
+            .get_or_create_horizontal_gradient(
+                sc,
+                ec,
+                layout.start_x,
+                (layout.start_x + layout.total_w).max(layout.start_x + 1.0),
+            )
+            .ok()
+    };
+    let fallback_brush = if grad.is_none() {
+        let fb_col = if use_neutral_dots {
+            // Subtle neutral paused dots: theme ink, 0.48 alpha modulated below.
+            color_with_alpha(paused_ink, 1.0)
+        } else {
+            sc
+        };
+        surface.get_or_create_brush(fb_col).ok()
+    } else {
+        None
+    };
+
+    let ctx = &surface.d2d_ctx;
+    for (i, &raw_lvl) in bars.iter().enumerate() {
+        let (bar_h, bar_alpha) = compute_soundwave_bar_height_alpha(
+            i, count, raw_lvl, grow, is_playing, min_dot_h, max_h, a,
+        );
+        let draw_w = if !is_playing {
+            // Keep paused dots cleanly circular (`3.0 × 3.0 DIP`, centered in bar slot).
+            min_dot_h.min(layout.bar_w.max(min_dot_h))
+        } else {
+            layout.bar_w
+        };
+        let slot_cx = layout.start_x + i as f32 * (layout.bar_w + layout.gap) + layout.bar_w * 0.5;
+        let x = slot_cx - draw_w * 0.5;
+        let r = (draw_w.min(bar_h) * 0.5).max(0.8);
+        let rr = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: x,
+                top: cy - bar_h * 0.5,
+                right: x + draw_w,
+                bottom: cy + bar_h * 0.5,
+            },
+            radiusX: r,
+            radiusY: r,
+        };
+        if let Some(ref b) = grad {
+            let _op = GfxSurface::with_brush_opacity(b, bar_alpha);
+            // SAFETY: Thread-confined UI device context inside active frame.
+            unsafe {
+                ctx.FillRoundedRectangle(&rr, b);
+            }
+        } else if let Some(ref b) = fallback_brush {
+            let _op = GfxSurface::with_brush_opacity(b, bar_alpha);
+            // SAFETY: Thread-confined UI device context inside active frame.
+            unsafe {
+                ctx.FillRoundedRectangle(&rr, b);
+            }
+        }
+    }
+}
+
+/// Pure white (`#FFFFFF`) toggle switch knob enforced OS-wide in both Dark and Light modes.
+pub const TOGGLE_KNOB_WHITE: D2D1_COLOR_F = D2D1_COLOR_F {
+    r: 1.0,
+    g: 1.0,
+    b: 1.0,
+    a: 1.0,
+};
+
+/// Returns the canonical pure white `#FFFFFF` toggle knob color scaled by `alpha`.
+#[inline]
+pub fn toggle_knob_color(alpha: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: TOGGLE_KNOB_WHITE.r,
+        g: TOGGLE_KNOB_WHITE.g,
+        b: TOGGLE_KNOB_WHITE.b,
+        a: alpha.clamp(0.0, 1.0),
+    }
+}
+
+/// Computes dynamic kick-driven beat-rim opacity: stays calm at `base_alpha` between beats
+/// and punches cleanly up to `base_alpha + punch_alpha * beat_env.powf(0.85)` on real kicks.
+#[inline]
+pub fn compute_beat_rim_alpha(base_alpha: f32, beat_pulse: f32) -> f32 {
+    let beat_env = if beat_pulse.is_finite() {
+        beat_pulse.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let b = base_alpha.clamp(0.0, 1.0);
+    (b * (1.0 + 1.8 * beat_env.powf(0.85))).clamp(0.0, 1.0)
+}
+
+/// Pure computed geometry for a kick-reactive optical rim kept strictly *inside* `rect`
+/// (zero negative expansion outside `rect`, eliminating 1-bit `HRGN` clipping and double-shell bleed).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BeatRimGeometry {
+    pub inner_rect: D2D_RECT_F,
+    pub inner_radius: f32,
+    pub inner_stroke_w: f32,
+    pub inner_alpha: f32,
+    pub glow_rect: D2D_RECT_F,
+    pub glow_radius: f32,
+    pub glow_stroke_w: f32,
+    pub glow_alpha: f32,
+}
+
+/// Computes strictly-contained beat rim strokes. Returns `None` at rest (`beat_pulse <= 0.01`)
+/// so no flat double rim lingers between kicks.
+pub fn compute_beat_rim_geometry(
+    rect: D2D_RECT_F,
+    radius: f32,
+    beat_pulse: f32,
+    intensity_mult: f32,
+) -> Option<BeatRimGeometry> {
+    if !beat_pulse.is_finite()
+        || !intensity_mult.is_finite()
+        || intensity_mult <= 0.01
+        || beat_pulse <= 0.01
+        || rect.right <= rect.left
+        || rect.bottom <= rect.top
+    {
+        return None;
+    }
+    let m = intensity_mult.clamp(0.20, 2.0);
+    let beat_env = beat_pulse.clamp(0.0, 1.0);
+    let kick = beat_env.powf(0.85);
+    let max_half = ((rect.right - rect.left).min(rect.bottom - rect.top) * 0.25).max(0.5);
+
+    // Crisp leading optical edge inset by exactly half its stroke width so outer edge == `rect`.
+    let inner_stroke_w = (1.2 + 1.0 * kick * m.min(1.35)).min(max_half * 2.0);
+    let inner_half = inner_stroke_w * 0.5;
+    let inner_rect = inset_rect(rect, inner_half);
+    let inner_radius = (radius - inner_half).max(1.5);
+    let inner_alpha = (0.76 * m * kick).clamp(0.0, 1.0);
+
+    // Soft diffused inner bloom inset strictly inside `rect` (never overflows `RoundedBlurBackdrop`).
+    let glow_stroke_w = (2.6 + 2.4 * beat_env * m.min(1.35)).min(max_half * 2.0);
+    let glow_half = glow_stroke_w * 0.5;
+    let glow_rect = inset_rect(rect, glow_half);
+    let glow_radius = (radius - glow_half).max(1.5);
+    let glow_alpha = (0.34 * m * beat_env.powf(0.80)).clamp(0.0, 0.72);
+
+    Some(BeatRimGeometry {
+        inner_rect,
+        inner_radius,
+        inner_stroke_w,
+        inner_alpha,
+        glow_rect,
+        glow_radius,
+        glow_stroke_w,
+        glow_alpha,
+    })
+}
+
+/// Renders a punchy, kick-reactive luminous optical rim unified across ALL media surfaces:
+/// `Dock`, `Media Popover`, `Glass Island` (`Home` + `Compact Media`), `Now Playing Widget`,
+/// and subtle `Top Bar` Media Pill. Strictly contained inside `rect` with zero resting double rim.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_beat_reactive_rim_duo_intensity(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    radius: f32,
+    start_color: D2D1_COLOR_F,
+    end_color: D2D1_COLOR_F,
+    beat_pulse: f32,
+    enabled: bool,
+    tokens: &DesignTokens,
+    intensity_mult: f32,
+) {
+    if !enabled || !tokens.motion.enabled || tokens.effects.high_contrast {
+        return;
+    }
+    let Some(geom) = compute_beat_rim_geometry(rect, radius, beat_pulse, intensity_mult) else {
+        return;
+    };
+    let sc = color_with_alpha(start_color, 1.0);
+    let ec = color_with_alpha(end_color, 1.0);
+
+    let ctx = &surface.d2d_ctx;
+    let brush = surface
+        .get_or_create_horizontal_gradient(sc, ec, 0.0, 1.0)
+        .ok();
+    let fallback = if brush.is_none() {
+        surface.get_or_create_brush(sc).ok()
+    } else {
+        None
+    };
+
+    let draw_with = |b: &windows::Win32::Graphics::Direct2D::ID2D1Brush| {
+        if geom.glow_alpha > 0.015 {
+            let _op = GfxSurface::with_brush_opacity(b, geom.glow_alpha);
+            // SAFETY: Thread-confined UI device context inside active frame.
+            unsafe {
+                ctx.DrawRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: geom.glow_rect,
+                        radiusX: geom.glow_radius,
+                        radiusY: geom.glow_radius,
+                    },
+                    b,
+                    geom.glow_stroke_w,
+                    None,
+                );
+            }
+        }
+        {
+            let _op = GfxSurface::with_brush_opacity(b, geom.inner_alpha);
+            // SAFETY: Thread-confined UI device context inside active frame.
+            unsafe {
+                ctx.DrawRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: geom.inner_rect,
+                        radiusX: geom.inner_radius,
+                        radiusY: geom.inner_radius,
+                    },
+                    b,
+                    geom.inner_stroke_w,
+                    None,
+                );
+            }
+        }
+    };
+
+    if let Some(b) = brush {
+        use windows::core::Interface;
+        if let Ok(base) = b.cast::<windows::Win32::Graphics::Direct2D::ID2D1Brush>() {
+            // SAFETY: Thread-confined UI gradient brush; restores endpoints right after drawing.
+            unsafe {
+                let prev_start = b.GetStartPoint();
+                let prev_end = b.GetEndPoint();
+                b.SetStartPoint(D2D_POINT_2F {
+                    x: rect.left,
+                    y: 0.0,
+                });
+                b.SetEndPoint(D2D_POINT_2F {
+                    x: rect.right.max(rect.left + 1.0),
+                    y: 0.0,
+                });
+                draw_with(&base);
+                b.SetStartPoint(prev_start);
+                b.SetEndPoint(prev_end);
+            }
+        }
+    } else if let Some(b) = fallback {
+        use windows::core::Interface;
+        if let Ok(base) = b.cast::<windows::Win32::Graphics::Direct2D::ID2D1Brush>() {
+            draw_with(&base);
+        }
+    }
+}
+
+/// Renders a punchy violet-cyan / palette-synced beat-reactive optical edge using `Medium` (`0.85×`) strength.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_beat_reactive_rim_duo(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    radius: f32,
+    start_color: D2D1_COLOR_F,
+    end_color: D2D1_COLOR_F,
+    beat_pulse: f32,
+    enabled: bool,
+    tokens: &DesignTokens,
+) {
+    draw_beat_reactive_rim_duo_intensity(
+        surface,
+        rect,
+        radius,
+        start_color,
+        end_color,
+        beat_pulse,
+        enabled,
+        tokens,
+        glass_core::BeatRimIntensity::Medium.multiplier(),
+    );
+}
+
+/// Renders a subtle beat-reactive accent rim glow around an active media glass surface.
+///
+/// Honors `enabled`, `tokens.motion.enabled`, and `tokens.effects.high_contrast`, and uses
+/// [`GfxSurface::with_brush_opacity`] to avoid per-frame brush-cache allocations.
+pub fn draw_beat_reactive_rim(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    radius: f32,
+    accent_color: D2D1_COLOR_F,
+    beat_pulse: f32,
+    enabled: bool,
+    tokens: &DesignTokens,
+) {
+    let end = D2D1_COLOR_F {
+        r: (accent_color.r * 0.65 + 0.35).clamp(0.0, 1.0),
+        g: (accent_color.g * 0.72 + 0.28).clamp(0.0, 1.0),
+        b: (accent_color.b * 0.80 + 0.20).clamp(0.0, 1.0),
+        a: 1.0,
+    };
+    draw_beat_reactive_rim_duo(
+        surface,
+        rect,
+        radius,
+        accent_color,
+        end,
+        beat_pulse,
+        enabled,
+        tokens,
+    );
+}
+
+/// Renders the unified **Compact Precision Slider** (`sheets_fixed/02.html` Variant B):
+/// `6 DIP` frosted pill track + bright fill + `14 DIP` circular white thumb (`r = 7 DIP`).
+pub fn draw_compact_precision_slider(
+    surface: &GfxSurface,
+    track_bounds: D2D_RECT_F,
+    value: f32,
+    muted: bool,
+    tokens: &DesignTokens,
+    alpha: f32,
+) {
+    let a = alpha.clamp(0.0, 1.0);
+    let v = if muted {
+        0.0
+    } else if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let cy = (track_bounds.top + track_bounds.bottom) * 0.5;
+    let track_h = 6.0_f32;
+    let track_r = 3.0_f32;
+    let thumb_r = 7.0_f32;
+    let inner_l = track_bounds.left;
+    let inner_r = track_bounds.right.max(inner_l + thumb_r * 2.0);
+    let track_rect = D2D_RECT_F {
+        left: inner_l,
+        top: cy - track_h * 0.5,
+        right: inner_r,
+        bottom: cy + track_h * 0.5,
+    };
+    let track_span = (inner_r - inner_l - thumb_r * 2.0).max(0.0);
+    let thumb_cx = inner_l + thumb_r + track_span * v;
+
+    let track_c = if tokens.dark {
+        D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.12 * a,
+        }
+    } else {
+        D2D1_COLOR_F {
+            r: 12.0 / 255.0,
+            g: 14.0 / 255.0,
+            b: 18.0 / 255.0,
+            a: 0.12 * a,
+        }
+    };
+    // Light glass: accent fill on a pale, hairlined track.
+    let soft = !tokens.dark && !tokens.effects.high_contrast;
+    let fill_c = if muted {
+        color_with_alpha(tokens.muted, 0.42 * a)
+    } else if soft {
+        color_with_alpha(tokens.accent, a)
+    } else if tokens.dark {
+        D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.94 * a,
+        }
+    } else {
+        D2D1_COLOR_F {
+            r: 12.0 / 255.0,
+            g: 14.0 / 255.0,
+            b: 18.0 / 255.0,
+            a: 0.88 * a,
+        }
+    };
+    let sh_c = D2D1_COLOR_F {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+        a: if tokens.dark { 0.42 * a } else { 0.24 * a },
+    };
+    let thumb_c = D2D1_COLOR_F {
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+        a: if muted { 0.72 * a } else { a },
+    };
+
+    // The soft track is paler than the default and takes a hairline instead.
+    let track_c = if soft {
+        color_with_alpha(HAIRLINE_LIGHT, HAIRLINE_LIGHT.a * a)
+    } else {
+        track_c
+    };
+    let ctx = &surface.d2d_ctx;
+    unsafe {
+        if let Ok(tb) = surface.get_or_create_brush(track_c) {
+            ctx.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: track_rect,
+                    radiusX: track_r,
+                    radiusY: track_r,
+                },
+                &tb,
+            );
+        }
+        if soft {
+            if let Ok(line) =
+                surface.get_or_create_brush(color_with_alpha(HAIRLINE_LIGHT, HAIRLINE_LIGHT.a * a))
+            {
+                ctx.DrawRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: track_rect,
+                        radiusX: track_r,
+                        radiusY: track_r,
+                    },
+                    &line,
+                    0.9,
+                    None,
+                );
+            }
+        }
+        if v > 0.002 {
+            let fill_right = (thumb_cx + 1.0).min(inner_r);
+            if let Ok(fb) = surface.get_or_create_brush(fill_c) {
+                ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: inner_l,
+                            top: track_rect.top,
+                            right: fill_right.max(inner_l + track_h),
+                            bottom: track_rect.bottom,
+                        },
+                        radiusX: track_r,
+                        radiusY: track_r,
+                    },
+                    &fb,
+                );
+            }
+        }
+        if let Ok(sb) = surface.get_or_create_brush(sh_c) {
+            ctx.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F {
+                        x: thumb_cx,
+                        y: cy + 1.0,
+                    },
+                    radiusX: thumb_r + 0.5,
+                    radiusY: thumb_r + 0.5,
+                },
+                &sb,
+            );
+        }
+        if let Ok(kb) = surface.get_or_create_brush(thumb_c) {
+            ctx.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: thumb_cx, y: cy },
+                    radiusX: thumb_r,
+                    radiusY: thumb_r,
+                },
+                &kb,
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2797,6 +4184,31 @@ mod tests {
     use crate::surface::tests::{create_headless_test_hwnd, TEST_GFX_LOCK};
     use glass_core::ThemeConfig;
     use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
+
+    #[test]
+    fn a_low_row_does_not_cut_the_letters() {
+        let row = |top, bottom| D2D_RECT_F {
+            left: 0.0,
+            top,
+            right: 50.0,
+            bottom,
+        };
+        assert_eq!(whole_line_rect(row(6.0, 24.0), 12.0), row(6.0, 24.0));
+        let grown = whole_line_rect(row(6.0, 24.0), 16.25);
+        assert!(grown.bottom - grown.top >= 16.25 * 1.4);
+        assert_eq!(grown.top + grown.bottom, 30.0);
+    }
+
+    #[test]
+    fn segments_are_equal_until_a_label_needs_more() {
+        assert_eq!(fit_segments(&[40.0, 90.0, 60.0], 300.0), [100.0; 3]);
+        let wide = fit_segments(&[40.0, 150.0, 80.0], 300.0);
+        assert_eq!(wide, [50.0, 160.0, 90.0]);
+        // Too much text: the track is still filled exactly.
+        let over = fit_segments(&[200.0, 400.0], 300.0);
+        assert_eq!(over, [100.0, 200.0]);
+        assert_eq!(fit_segments(&[], 300.0), [0.0; 0]);
+    }
 
     #[test]
     fn all_unified_components_render_cleanly_in_dark_light_and_rtl() {
@@ -3138,6 +4550,186 @@ mod tests {
         shutdown_shared_gfx();
         unsafe {
             let _ = DestroyWindow(hwnd);
+        }
+    }
+
+    #[test]
+    fn full_28bar_soundwave_spans_100pct_width_with_symmetric_hanning_envelope() {
+        let stage = D2D_RECT_F {
+            left: 16.0,
+            top: 0.0,
+            right: 328.0,
+            bottom: 42.0,
+        };
+        let layout = compute_soundwave_layout(stage, 28);
+        assert!((layout.start_x - stage.left).abs() < 1e-4);
+        let right_edge = layout.start_x + 28.0 * layout.bar_w + 27.0 * layout.gap;
+        assert!(
+            (right_edge - stage.right).abs() < 1e-3,
+            "28-bar wave must span 100% of stage width: right_edge={right_edge}, stage.right={}",
+            stage.right
+        );
+
+        let (h_edge_l, _) =
+            compute_soundwave_bar_height_alpha(0, 28, 1.0, 1.0, true, 3.0, 40.0, 1.0);
+        let (h_edge_r, _) =
+            compute_soundwave_bar_height_alpha(27, 28, 1.0, 1.0, true, 3.0, 40.0, 1.0);
+        let (h_mid, _) = compute_soundwave_bar_height_alpha(13, 28, 1.0, 1.0, true, 3.0, 40.0, 1.0);
+        assert!(
+            (h_edge_l - h_edge_r).abs() < 1e-4,
+            "outer bars must match symmetrically"
+        );
+        assert!(
+            (3.0..=4.8).contains(&h_edge_l),
+            "outer bars taper softly to tiny dots: {h_edge_l}"
+        );
+        assert!(h_mid > 35.0, "center bar should peak calmly: {h_mid}");
+        for i in 0..14 {
+            let (hl, _) =
+                compute_soundwave_bar_height_alpha(i, 28, 0.85, 1.0, true, 3.0, 40.0, 1.0);
+            let (hr, _) =
+                compute_soundwave_bar_height_alpha(27 - i, 28, 0.85, 1.0, true, 3.0, 40.0, 1.0);
+            assert!(
+                (hl - hr).abs() < 1e-4,
+                "symmetry mismatch at {i} vs {}",
+                27 - i
+            );
+        }
+    }
+
+    #[test]
+    fn micro_5bar_soundwave_collapses_to_calm_3dip_dots_when_paused() {
+        let stage = D2D_RECT_F {
+            left: 0.0,
+            top: 0.0,
+            right: 40.0,
+            bottom: 16.0,
+        };
+        let layout = compute_soundwave_layout(stage, 5);
+        assert!((layout.bar_w - 2.5).abs() < 1e-4);
+        assert!((2.5..=3.0).contains(&layout.gap));
+        for i in 0..5 {
+            let (h, a) = compute_soundwave_bar_height_alpha(i, 5, 0.9, 1.0, false, 3.0, 14.0, 1.0);
+            assert!(
+                (h - 3.0).abs() < 1e-4,
+                "paused micro bar {i} must be 3 DIP dot, got {h}"
+            );
+            assert!((a - 0.48).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn visualizer_palette_and_beat_rim_envelope_behave_calmly() {
+        let accent = D2D1_COLOR_F {
+            r: 0.04,
+            g: 0.52,
+            b: 1.0,
+            a: 1.0,
+        };
+        let (s_fb, e_fb) =
+            resolve_visualizer_duo_colors(VisualizerPalette::AlbumArt, None, None, accent, None);
+        assert!((s_fb.r - VIZ_FALLBACK_START.r).abs() < 1e-4);
+        assert!((e_fb.b - VIZ_FALLBACK_END.b).abs() < 1e-4);
+
+        let (s_ac, _) =
+            resolve_visualizer_duo_colors(VisualizerPalette::Accent, None, None, accent, None);
+        assert!((s_ac.b - accent.b).abs() < 1e-4);
+
+        let (s_cu, e_cu) = resolve_visualizer_duo_colors(
+            VisualizerPalette::CustomDuo,
+            None,
+            None,
+            accent,
+            Some([[255, 0, 128], [0, 200, 255]]),
+        );
+        assert!((s_cu.r - 1.0).abs() < 1e-4 && (e_cu.b - 1.0).abs() < 1e-4);
+
+        assert!((compute_beat_rim_alpha(0.3, 0.0) - 0.3).abs() < 1e-4);
+        assert!(compute_beat_rim_alpha(0.3, 1.0) > 0.80);
+        assert!((compute_beat_rim_alpha(0.3, f32::NAN) - 0.3).abs() < 1e-4);
+        let subtle = glass_core::BeatRimIntensity::Subtle.multiplier();
+        let medium = glass_core::BeatRimIntensity::Medium.multiplier();
+        let strong = glass_core::BeatRimIntensity::Strong.multiplier();
+        assert!(subtle < medium && medium < strong);
+    }
+
+    #[test]
+    fn segmented_control_active_pill_is_calm_neutral_elevated_glass() {
+        const { assert!(!SEGMENTED_ACTIVE_ACCENT_TINT) };
+        let dark_pill = floating_glass_pill_base_fill(true, 1.0);
+        assert_eq!(dark_pill.r, 1.0);
+        assert_eq!(dark_pill.g, 1.0);
+        assert_eq!(dark_pill.b, 1.0);
+        assert!((dark_pill.a - 0.16).abs() < 1e-4);
+
+        let light_pill = floating_glass_pill_base_fill(false, 1.0);
+        assert_eq!(light_pill.r, 1.0);
+        assert_eq!(light_pill.g, 1.0);
+        assert_eq!(light_pill.b, 1.0);
+        assert!((light_pill.a - LIGHT_PILL_ALPHA).abs() < 1e-4);
+    }
+
+    #[test]
+    fn toggle_knob_is_pure_white_in_dark_light_and_rose_accent() {
+        for alpha in [0.0_f32, 0.5, 1.0] {
+            let c = toggle_knob_color(alpha);
+            assert_eq!((c.r, c.g, c.b), (1.0, 1.0, 1.0));
+            assert!((c.a - alpha).abs() < 1e-5);
+        }
+        assert_eq!(
+            (
+                TOGGLE_KNOB_WHITE.r,
+                TOGGLE_KNOB_WHITE.g,
+                TOGGLE_KNOB_WHITE.b
+            ),
+            (1.0, 1.0, 1.0)
+        );
+    }
+
+    #[test]
+    fn beat_rim_fades_cleanly_to_zero_and_stays_inside_outer_rect() {
+        let rect = D2D_RECT_F {
+            left: 10.0,
+            top: 8.0,
+            right: 260.0,
+            bottom: 44.0,
+        };
+        assert!(compute_beat_rim_geometry(rect, 18.0, 0.0, 0.85).is_none());
+        assert!(compute_beat_rim_geometry(rect, 18.0, 0.005, 1.35).is_none());
+        assert!(compute_beat_rim_geometry(rect, 18.0, f32::NAN, 1.0).is_none());
+
+        for m in [0.40_f32, 0.85, 1.35] {
+            let g = compute_beat_rim_geometry(rect, 18.0, 1.0, m).unwrap();
+            let inner_half = g.inner_stroke_w * 0.5;
+            let glow_half = g.glow_stroke_w * 0.5;
+            assert!(g.inner_rect.left - inner_half >= rect.left - 1e-4);
+            assert!(g.inner_rect.top - inner_half >= rect.top - 1e-4);
+            assert!(g.inner_rect.right + inner_half <= rect.right + 1e-4);
+            assert!(g.inner_rect.bottom + inner_half <= rect.bottom + 1e-4);
+            assert!(g.glow_rect.left - glow_half >= rect.left - 1e-4);
+            assert!(g.glow_rect.top - glow_half >= rect.top - 1e-4);
+            assert!(g.glow_rect.right + glow_half <= rect.right + 1e-4);
+            assert!(g.glow_rect.bottom + glow_half <= rect.bottom + 1e-4);
+        }
+    }
+
+    #[test]
+    fn paused_soundwave_ink_is_visible_on_light_and_dark_glass() {
+        let lum = |c: D2D1_COLOR_F| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+        for dark in [true, false] {
+            let theme = glass_core::ThemeConfig {
+                dark_mode: dark,
+                mode: Some(if dark {
+                    glass_core::config::ThemeMode::Dark
+                } else {
+                    glass_core::config::ThemeMode::Light
+                }),
+                ..Default::default()
+            };
+            let t = crate::theme::DesignTokens::from_theme(&theme);
+            // A 0.48 dot over the opaque surface color differs from it by this much.
+            let delta = 0.48 * (lum(t.text) - lum(t.popover_bg)).abs();
+            assert!(delta > 0.2, "dark={dark} delta={delta}");
         }
     }
 }

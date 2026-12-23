@@ -4,6 +4,7 @@
 use crate::net_guard::validate_host_public_dns;
 use glass_core::json::parse_json;
 use glass_core::meta::user_agent;
+pub use glass_core::weather::WeatherIconKind;
 use glass_core::UiLang;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -45,18 +46,6 @@ impl WeatherLocation {
             format!("{}, {}", self.name, sub)
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WeatherIconKind {
-    ClearDay,
-    ClearNight,
-    PartlyCloudy,
-    Cloudy,
-    Fog,
-    Rain,
-    Snow,
-    Storm,
 }
 
 #[derive(Debug, Clone, PartialEq)]

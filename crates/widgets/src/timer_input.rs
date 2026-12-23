@@ -1,11 +1,10 @@
 use crate::state::{format_timer_hms, parse_timer_duration_secs};
-use glass_core::{Spring, ThemeConfig, UiLang};
+use glass_core::{Spring, SpringConfig, ThemeConfig, UiLang};
 use glass_gfx::{
     clamp_popup_rect_in_work_area, color_with_alpha, contrasting_text_on, dpi_from_wm_dpichanged,
-    draw_liquid_glass_card, draw_specular_rim, force_foreground_window, is_windows_11_or_newer,
-    monitor_from_cursor, monitor_from_point, wait_for_vblank_or_fallback, ActiveModalGuard,
-    DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, PopupAlignX, PopupAlignY,
-    RoundedBlurBackdrop, TextAlign,
+    force_foreground_window, is_windows_11_or_newer, monitor_from_cursor, monitor_from_point,
+    ActiveModalGuard, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, PopupAlignX,
+    PopupAlignY, RoundedBlurBackdrop, SwipeVelocityTracker, TextAlign,
 };
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,8 +12,10 @@ use std::time::Instant;
 use windows::core::w;
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
-use windows::Win32::Graphics::Direct2D::{D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ROUNDED_RECT};
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ROUNDED_RECT,
+};
 use windows::Win32::Graphics::DirectWrite::{IDWriteTextFormat, DWRITE_MEASURING_MODE_NATURAL};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -23,18 +24,28 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_ESCAPE, VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetWindowRect,
-    IsWindow, LoadCursorW, PeekMessageW, PostQuitMessage, RegisterClassExW, SetCursor,
-    SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, WaitMessage, HMENU, HTCLIENT,
-    HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, MSG, PM_REMOVE, SWP_NOACTIVATE,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOW, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
-    WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_QUIT, WM_SETCURSOR, WM_WINDOWPOSCHANGED, WNDCLASSEXW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowRect, IsWindow,
+    LoadCursorW, RegisterClassExW, SetCursor, SetWindowPos, SetWindowTextW, ShowWindow, HMENU,
+    HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_SIZEALL, SWP_NOACTIVATE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOW, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_EXITSIZEMOVE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SETCURSOR, WM_WINDOWPOSCHANGED, WNDCLASSEXW,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-const DIALOG_W: f32 = 344.0;
-const DIALOG_H: f32 = 272.0;
+const DIALOG_W: f32 = 320.0;
+/// The picker wheel: five rows on a drum, one column per unit; the middle row is selected.
+const WHEEL_TOP: f32 = 52.0;
+const ROW_H: f32 = 32.0;
+const WHEEL_H: f32 = ROW_H * 5.0;
+const WHEEL_MID: f32 = WHEEL_TOP + WHEEL_H * 0.5;
+/// Angle between neighbouring rows of the drum, in radians.
+const ROW_ANGLE: f32 = 0.38;
+/// Largest value of each column: hours, minutes, seconds.
+const WHEEL_MAX: [f32; 3] = [24.0, 59.0, 59.0];
+/// How far a release coasts, in seconds of its speed.
+const FLING_SECS: f32 = 0.18;
+const DIALOG_H: f32 = 296.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimerInputOutcome {
@@ -44,11 +55,8 @@ pub struct TimerInputOutcome {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TiHit {
-    CloseBtn,
-    InputField,
-    StepMinus(u8), // 0 = H, 1 = M, 2 = S
-    StepPlus(u8),  // 0 = H, 1 = M, 2 = S
-    AddDelta(u32),
+    Wheel(u8),
+    CloseBtn, // 0 = H, 1 = M, 2 = S  // 0 = H, 1 = M, 2 = S
     SetBtn,
     StartBtn,
 }
@@ -62,15 +70,24 @@ enum TiBackdrop {
 struct TimerInputFonts {
     gfx_gen: u64,
     rtl: bool,
-    h1: IDWriteTextFormat,
     input: IDWriteTextFormat,
     val: IDWriteTextFormat,
     btn: IDWriteTextFormat,
     sub: IDWriteTextFormat,
-    micro: IDWriteTextFormat,
+}
+
+/// A column being dragged by the pointer.
+struct WheelDrag {
+    column: usize,
+    start_y: f32,
+    start_value: f32,
+    moved: bool,
+    velocity: SwipeVelocityTracker,
 }
 
 struct TimerInputState {
+    wheel: [Spring; 3],
+    wheel_drag: Option<WheelDrag>,
     hwnd: HWND,
     surface: GfxSurface,
     backdrop: TiBackdrop,
@@ -137,29 +154,41 @@ impl TimerInputState {
             let f = TimerInputFonts {
                 gfx_gen: gen,
                 rtl,
-                h1: self
-                    .surface
-                    .create_font_ex(15.0, FontWeight::Bold, TextAlign::Leading, rtl)
-                    .ok()?,
                 input: self
                     .surface
-                    .create_font_ex(18.0, FontWeight::SemiBold, TextAlign::Leading, rtl)
+                    .create_font_ex(
+                        glass_core::T_DISPLAY,
+                        FontWeight::SemiBold,
+                        TextAlign::Center,
+                        rtl,
+                    )
                     .ok()?,
                 val: self
                     .surface
-                    .create_font_ex(15.0, FontWeight::Bold, TextAlign::Center, rtl)
+                    .create_font_ex(
+                        glass_core::T_TITLE,
+                        FontWeight::Regular,
+                        TextAlign::Center,
+                        rtl,
+                    )
                     .ok()?,
                 btn: self
                     .surface
-                    .create_font_ex(12.2, FontWeight::SemiBold, TextAlign::Center, rtl)
+                    .create_font_ex(
+                        glass_core::T_SECONDARY,
+                        FontWeight::SemiBold,
+                        TextAlign::Center,
+                        rtl,
+                    )
                     .ok()?,
                 sub: self
                     .surface
-                    .create_font_ex(10.8, FontWeight::Medium, TextAlign::Leading, rtl)
-                    .ok()?,
-                micro: self
-                    .surface
-                    .create_font_ex(10.8, FontWeight::SemiBold, TextAlign::Center, rtl)
+                    .create_font_ex(
+                        glass_core::T_CAPTION,
+                        FontWeight::Medium,
+                        TextAlign::Center,
+                        rtl,
+                    )
                     .ok()?,
             };
             self.fonts = Some(f);
@@ -167,12 +196,10 @@ impl TimerInputState {
         self.fonts.as_ref().map(|f| TimerInputFonts {
             gfx_gen: f.gfx_gen,
             rtl: f.rtl,
-            h1: f.h1.clone(),
             input: f.input.clone(),
             val: f.val.clone(),
             btn: f.btn.clone(),
             sub: f.sub.clone(),
-            micro: f.micro.clone(),
         })
     }
 
@@ -180,26 +207,93 @@ impl TimerInputState {
         parse_timer_duration_secs(&self.input_text)
     }
 
-    fn current_hms(&self) -> (u32, u32, u32) {
-        let s = self.parsed_secs().unwrap_or(0);
-        (s / 3600, (s % 3600) / 60, s % 60)
-    }
-
-    fn set_secs(&mut self, secs: u32) {
-        let clamped = secs.clamp(1, 86_400);
-        self.input_text = format_timer_hms(clamped);
-        self.select_all = false;
-    }
-
+    /// Moves one column by whole rows; no carry into its neighbours, as on a real wheel.
     fn adjust_unit(&mut self, unit: u8, delta: i32) {
-        let cur = self.parsed_secs().unwrap_or(0) as i64;
-        let step: i64 = match unit {
-            0 => 3600,
-            1 => 60,
-            _ => 1,
+        let column = usize::from(unit.min(2));
+        let next = (self.wheel[column].target.round() + delta as f32).clamp(0.0, WHEEL_MAX[column]);
+        self.wheel[column].set_target(next);
+        self.commit_wheel();
+    }
+
+    /// Writes the time the wheels are heading to into the input.
+    fn commit_wheel(&mut self) {
+        let at = |i: usize| self.wheel[i].target.round().clamp(0.0, WHEEL_MAX[i]) as u32;
+        let total = (at(0) * 3600 + at(1) * 60 + at(2)).min(86_400);
+        self.input_text = if total == 0 {
+            "0".to_string()
+        } else {
+            format_timer_hms(total)
         };
-        let next = (cur + delta as i64 * step).clamp(1, 86_400) as u32;
-        self.set_secs(next);
+        // The next typed character starts a new value.
+        self.select_all = true;
+        self.kick_anim();
+    }
+
+    /// Turns the wheels toward a time that was typed or picked with a chip.
+    fn sync_wheels(&mut self) {
+        let Some(secs) = self.parsed_secs() else {
+            return;
+        };
+        let held = self.wheel_drag.as_ref().map(|d| d.column);
+        let targets = [secs / 3600, (secs % 3600) / 60, secs % 60];
+        let mut moved = false;
+        for (i, value) in targets.into_iter().enumerate() {
+            let value = value as f32;
+            if held == Some(i) || (self.wheel[i].target - value).abs() < 0.01 {
+                continue;
+            }
+            if self.tokens.motion.enabled {
+                self.wheel[i].set_target(value);
+            } else {
+                self.wheel[i].snap(value);
+            }
+            moved = true;
+        }
+        if moved {
+            self.kick_anim();
+        }
+    }
+
+    fn drag_wheel(&mut self, y: f32) {
+        let Some(drag) = self.wheel_drag.as_mut() else {
+            return;
+        };
+        drag.velocity.push(y, Instant::now());
+        drag.moved |= (y - drag.start_y).abs() > 3.0;
+        let max = WHEEL_MAX[drag.column];
+        let raw = drag.start_value - (y - drag.start_y) / ROW_H;
+        // Past either end the drum resists instead of stopping dead.
+        let value = if raw < 0.0 {
+            raw * 0.35
+        } else if raw > max {
+            max + (raw - max) * 0.35
+        } else {
+            raw
+        };
+        self.wheel[drag.column].snap(value);
+    }
+
+    /// Lets go of a dragged column: a fling coasts, a tap picks the row under the pointer.
+    fn release_wheel(&mut self, y: f32) {
+        let Some(drag) = self.wheel_drag.take() else {
+            return;
+        };
+        let speed = -drag.velocity.velocity_dip_per_sec(Instant::now()) / ROW_H;
+        let spring = &mut self.wheel[drag.column];
+        let aim = if drag.moved {
+            spring.value + speed * FLING_SECS
+        } else {
+            spring.value + (y - WHEEL_MID) / ROW_H
+        };
+        spring.set_target(aim.round().clamp(0.0, WHEEL_MAX[drag.column]));
+        if drag.moved {
+            spring.velocity = speed;
+        }
+        if !self.tokens.motion.enabled {
+            let target = spring.target;
+            spring.snap(target);
+        }
+        self.commit_wheel();
     }
 
     fn sync_backdrop(&mut self, visible: bool) {
@@ -207,6 +301,7 @@ impl TimerInputState {
         match &mut self.backdrop {
             TiBackdrop::Win11(rb) => {
                 if visible {
+                    rb.set_dark(self.tokens.dark);
                     rb.update_pill(0.0, 0.0, self.w_px as f32, self.h_px as f32, rad_px);
                 } else {
                     rb.set_visible(false);
@@ -235,98 +330,35 @@ impl TimerInputState {
 
     fn hit_rects(&self) -> Vec<(TiHit, D2D_RECT_F)> {
         let mut out = Vec::with_capacity(14);
-        let pad = 18.0_f32;
+        let pad = glass_gfx::DIALOG_PAD;
         let inner_w = DIALOG_W - pad * 2.0;
+        let (cancel_r, set_r) = glass_gfx::dialog_nav_rects(DIALOG_W, self.lang.is_rtl());
+        out.push((TiHit::CloseBtn, cancel_r));
+        out.push((TiHit::SetBtn, set_r));
 
-        // Close button top-right
-        out.push((
-            TiHit::CloseBtn,
-            D2D_RECT_F {
-                left: DIALOG_W - pad - 24.0,
-                top: 14.0,
-                right: DIALOG_W - pad,
-                bottom: 38.0,
-            },
-        ));
-
-        // Direct text input field
-        out.push((
-            TiHit::InputField,
-            D2D_RECT_F {
-                left: pad,
-                top: 52.0,
-                right: DIALOG_W - pad,
-                bottom: 92.0,
-            },
-        ));
-
-        // 3 H / M / S stepper cards (y = 116..160)
-        let gap = 8.0_f32;
-        let card_w = (inner_w - gap * 2.0) / 3.0;
-        let sy = 116.0_f32;
-        let sh = 42.0_f32;
+        let col_w = inner_w / 3.0;
         for u in 0..3u8 {
-            let x0 = pad + u as f32 * (card_w + gap);
-            let btn_w = 26.0_f32;
+            let x0 = pad + f32::from(u) * col_w;
             out.push((
-                TiHit::StepMinus(u),
-                D2D_RECT_F {
-                    left: x0 + 3.0,
-                    top: sy + 4.0,
-                    right: x0 + 3.0 + btn_w,
-                    bottom: sy + sh - 4.0,
-                },
-            ));
-            out.push((
-                TiHit::StepPlus(u),
-                D2D_RECT_F {
-                    left: x0 + card_w - 3.0 - btn_w,
-                    top: sy + 4.0,
-                    right: x0 + card_w - 3.0,
-                    bottom: sy + sh - 4.0,
-                },
-            ));
-        }
-
-        // Quick +delta chips (y = 170..196)
-        let deltas = [30u32, 60, 300, 900];
-        let chip_g = 6.0_f32;
-        let chip_w = (inner_w - chip_g * 3.0) / 4.0;
-        for (i, &d) in deltas.iter().enumerate() {
-            let x0 = pad + i as f32 * (chip_w + chip_g);
-            out.push((
-                TiHit::AddDelta(d),
+                TiHit::Wheel(u),
                 D2D_RECT_F {
                     left: x0,
-                    top: 170.0,
-                    right: x0 + chip_w,
-                    bottom: 196.0,
+                    top: WHEEL_TOP,
+                    right: x0 + col_w,
+                    bottom: WHEEL_TOP + WHEEL_H,
                 },
             ));
         }
 
-        // Footer buttons (y = 220..254)
-        let fy = DIALOG_H - 52.0;
-        let half = (inner_w - 10.0) * 0.5;
-        out.push((
-            TiHit::SetBtn,
-            D2D_RECT_F {
-                left: pad,
-                top: fy,
-                right: pad + half,
-                bottom: fy + 34.0,
-            },
-        ));
         out.push((
             TiHit::StartBtn,
             D2D_RECT_F {
-                left: pad + half + 10.0,
-                top: fy,
+                left: pad,
+                top: DIALOG_H - pad - 36.0,
                 right: DIALOG_W - pad,
-                bottom: fy + 34.0,
+                bottom: DIALOG_H - pad,
             },
         ));
-
         out
     }
 
@@ -339,21 +371,12 @@ impl TimerInputState {
         None
     }
 
-    fn stepper_index_at(&self, x: f32, y: f32) -> Option<u8> {
-        if !(116.0..=158.0).contains(&y) {
+    fn wheel_column_at(&self, x: f32, y: f32) -> Option<u8> {
+        let pad = glass_gfx::DIALOG_PAD;
+        if !(WHEEL_TOP..=WHEEL_TOP + WHEEL_H).contains(&y) || x < pad || x >= DIALOG_W - pad {
             return None;
         }
-        let pad = 18.0_f32;
-        let inner_w = DIALOG_W - pad * 2.0;
-        let gap = 8.0_f32;
-        let card_w = (inner_w - gap * 2.0) / 3.0;
-        for u in 0..3u8 {
-            let x0 = pad + u as f32 * (card_w + gap);
-            if x >= x0 && x <= x0 + card_w {
-                return Some(u);
-            }
-        }
-        None
+        Some(((x - pad) / ((DIALOG_W - pad * 2.0) / 3.0)).min(2.0) as u8)
     }
 
     fn request_close(&mut self, outcome: Option<TimerInputOutcome>) {
@@ -362,19 +385,8 @@ impl TimerInputState {
         }
         self.outcome = outcome;
         self.closing = true;
-        self.pressed = None;
-        if !self.tokens.motion.enabled {
-            self.closed = true;
-            self.animating = false;
-            self.sync_backdrop(false);
-            return;
-        }
-        self.open_spring.config = self.tokens.motion.close_spring;
-        self.open_spring.set_target(0.0);
-        if !self.animating {
-            self.last_frame = Instant::now();
-        }
-        self.animating = true;
+        self.closed = true;
+        self.animating = false;
     }
 
     fn kick_anim(&mut self) {
@@ -386,7 +398,7 @@ impl TimerInputState {
 
     fn step_frame(&mut self) {
         let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0002, 0.025);
+        let dt = glass_gfx::FrameClock::clamp_dt((now - self.last_frame).as_secs_f32());
         self.last_frame = now;
 
         let open_still = self.tokens.motion.step_spring(&mut self.open_spring, dt);
@@ -398,11 +410,16 @@ impl TimerInputState {
             self.sync_backdrop(false);
             return;
         }
-        self.animating = open_still || press_still;
+        let mut wheel_still = false;
+        for spring in &mut self.wheel {
+            wheel_still |= self.tokens.motion.step_spring(spring, dt);
+        }
+        self.animating = open_still || press_still || wheel_still;
         self.render();
     }
 
     fn render(&mut self) {
+        self.sync_wheels();
         let Some(fonts) = self.ensure_fonts() else {
             return;
         };
@@ -410,9 +427,7 @@ impl TimerInputState {
         let open_t = self.open_spring.value.clamp(0.0, 1.0);
         let press_scale = self.press_spring.value.clamp(0.94, 1.0);
         let pad = 18.0_f32;
-        let inner_w = DIALOG_W - pad * 2.0;
         let parsed = self.parsed_secs();
-        let (hh, mm, ss) = self.current_hms();
         let hits = self.hit_rects();
 
         let frame = self.surface.begin_frame_guard();
@@ -432,68 +447,7 @@ impl TimerInputState {
             };
             ctx.SetTransform(&mat);
 
-            let full = D2D_RECT_F {
-                left: 0.5,
-                top: 0.5,
-                right: DIALOG_W - 0.5,
-                bottom: DIALOG_H - 0.5,
-            };
-            draw_liquid_glass_card(
-                &self.surface,
-                full,
-                t.radius_window,
-                &t,
-                self.dragging,
-                false,
-                open_t,
-            );
-            // Extra readable frost scrim so text stays crystal clear over bright wallpapers
-            let scrim = if t.dark {
-                D2D1_COLOR_F {
-                    r: 0.07,
-                    g: 0.08,
-                    b: 0.11,
-                    a: 0.42 * open_t,
-                }
-            } else {
-                D2D1_COLOR_F {
-                    r: 0.98,
-                    g: 0.99,
-                    b: 1.0,
-                    a: 0.46 * open_t,
-                }
-            };
-            if let Ok(sb) = self.surface.get_or_create_brush(scrim) {
-                ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: full,
-                        radiusX: t.radius_window,
-                        radiusY: t.radius_window,
-                    },
-                    &sb,
-                );
-            }
-            draw_specular_rim(&self.surface, full, t.radius_window, &t, 0.92 * open_t);
-
-            // Top-center subtle drag grabber pill
-            if let Ok(gb) = self
-                .surface
-                .get_or_create_brush(color_with_alpha(t.text_secondary, 0.38 * open_t))
-            {
-                ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: DIALOG_W * 0.5 - 18.0,
-                            top: 7.0,
-                            right: DIALOG_W * 0.5 + 18.0,
-                            bottom: 10.5,
-                        },
-                        radiusX: 1.75,
-                        radiusY: 1.75,
-                    },
-                    &gb,
-                );
-            }
+            glass_gfx::draw_dialog_frame(&self.surface, DIALOG_W, DIALOG_H, &t, open_t);
 
             let draw_txt = |s: &str, f: &IDWriteTextFormat, r: D2D_RECT_F, col: D2D1_COLOR_F| {
                 if let Ok(b) = self.surface.get_or_create_brush(col) {
@@ -509,416 +463,182 @@ impl TimerInputState {
                 }
             };
 
-            // Title
-            draw_txt(
+            glass_gfx::draw_dialog_nav(
+                &self.surface,
+                DIALOG_W,
                 self.lang.t("widgets.timer_set_title"),
-                &fonts.h1,
-                D2D_RECT_F {
-                    left: pad,
-                    top: 16.0,
-                    right: DIALOG_W - pad - 30.0,
-                    bottom: 40.0,
-                },
-                color_with_alpha(t.text, open_t),
+                Some((
+                    self.lang.t("common.cancel"),
+                    self.hovered == Some(TiHit::CloseBtn),
+                )),
+                Some((
+                    self.lang.t("widgets.timer_set_btn"),
+                    self.hovered == Some(TiHit::SetBtn),
+                )),
+                self.lang.is_rtl(),
+                &t,
+                open_t,
             );
 
-            // Close button (×)
-            if let Some((_, cr)) = hits.iter().find(|(h, _)| *h == TiHit::CloseBtn) {
-                let hov = self.hovered == Some(TiHit::CloseBtn);
-                let pr = self.pressed == Some(TiHit::CloseBtn);
-                let rr = if pr {
-                    scale_rect(*cr, press_scale)
+            if let Ok(band) = self
+                .surface
+                .get_or_create_brush(color_with_alpha(t.seg_track_bg, open_t))
+            {
+                ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: pad,
+                            top: WHEEL_MID - ROW_H * 0.6,
+                            right: DIALOG_W - pad,
+                            bottom: WHEEL_MID + ROW_H * 0.6,
+                        },
+                        radiusX: t.radii.lg,
+                        radiusY: t.radii.lg,
+                    },
+                    &band,
+                );
+            }
+            let (hu, mu, su) = match self.lang {
+                UiLang::Uk => ("г", "хв", "с"),
+                UiLang::Ru => ("ч", "мин", "с"),
+                _ => ("h", "min", "s"),
+            };
+            let col_w = (DIALOG_W - pad * 2.0) / 3.0;
+            let mut base = Matrix3x2::identity();
+            ctx.GetTransform(&mut base);
+            ctx.PushAxisAlignedClip(
+                &D2D_RECT_F {
+                    left: 0.0,
+                    top: WHEEL_TOP,
+                    right: DIALOG_W,
+                    bottom: WHEEL_TOP + WHEEL_H,
+                },
+                D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            );
+            // Digits always read left to right, hours first.
+            for (column, unit) in [hu, mu, su].into_iter().enumerate() {
+                let x0 = pad + column as f32 * col_w;
+                // Digits sit left of the column's centre, the fixed unit label to their right.
+                let digits_x = x0 + col_w * 0.38;
+                let position = self.wheel[column].value;
+                let nearest = position.round() as i32;
+                for value in nearest - 3..=nearest + 3 {
+                    if value < 0 || value > WHEEL_MAX[column] as i32 {
+                        continue;
+                    }
+                    let angle = (value as f32 - position) * ROW_ANGLE;
+                    if angle.abs() >= std::f32::consts::FRAC_PI_2 * 0.95 {
+                        continue;
+                    }
+                    // A point on the drum: lower rows foreshorten and fade.
+                    let y = WHEEL_MID + angle.sin() * ROW_H / ROW_ANGLE;
+                    let squash = angle.cos();
+                    let near = (1.0 - (value as f32 - position).abs()).clamp(0.0, 1.0);
+                    let mut ink = color_with_alpha(t.text, open_t);
+                    ink.a *= (squash * squash * squash) * (0.35 + 0.65 * near);
+                    ctx.SetTransform(
+                        &(Matrix3x2 {
+                            M11: 1.0,
+                            M12: 0.0,
+                            M21: 0.0,
+                            M22: squash,
+                            M31: 0.0,
+                            M32: y * (1.0 - squash),
+                        } * base),
+                    );
+                    draw_txt(
+                        &format!("{value:02}"),
+                        &fonts.input,
+                        D2D_RECT_F {
+                            left: digits_x - 24.0,
+                            top: y - 14.0,
+                            right: digits_x + 24.0,
+                            bottom: y + 14.0,
+                        },
+                        ink,
+                    );
+                    ctx.SetTransform(&base);
+                }
+                draw_txt(
+                    unit,
+                    &fonts.val,
+                    D2D_RECT_F {
+                        left: digits_x + 14.0,
+                        top: WHEEL_MID - 10.0,
+                        right: x0 + col_w,
+                        bottom: WHEEL_MID + 12.0,
+                    },
+                    color_with_alpha(t.text_secondary, open_t),
+                );
+            }
+            ctx.PopAxisAlignedClip();
+
+            // One caption line: the hint, or what is being typed and whether it reads as a time.
+            let typing = !self.select_all && !self.input_text.is_empty();
+            let typed;
+            let (caption, caption_c) = if typing {
+                typed = format!("{}|", self.input_text);
+                (
+                    typed.as_str(),
+                    if parsed.is_some() { t.accent } else { t.danger },
+                )
+            } else {
+                ("", t.text_secondary)
+            };
+            draw_txt(
+                caption,
+                &fonts.sub,
+                D2D_RECT_F {
+                    left: pad,
+                    top: WHEEL_TOP + WHEEL_H + 6.0,
+                    right: DIALOG_W - pad,
+                    bottom: WHEEL_TOP + WHEEL_H + 22.0,
+                },
+                color_with_alpha(caption_c, open_t),
+            );
+
+            for (hit, r) in &hits {
+                let hov = self.hovered == Some(*hit);
+                if *hit != TiHit::StartBtn {
+                    continue;
+                }
+                let label = self.lang.t("widgets.clock_start");
+                let r = if self.pressed == Some(*hit) {
+                    scale_rect(*r, press_scale)
                 } else {
-                    *cr
+                    *r
                 };
-                let bg = if hov {
-                    color_with_alpha(t.surface_hover, 0.95 * open_t)
+                let valid = parsed.is_some();
+                let bg = if valid {
+                    if hov {
+                        t.accent_hover
+                    } else {
+                        t.accent
+                    }
+                } else if hov {
+                    t.surface_hover
                 } else {
-                    color_with_alpha(t.pill_glass_bg, 0.72 * open_t)
+                    t.surface_idle
                 };
-                if let Ok(b) = self.surface.get_or_create_brush(bg) {
+                if let Ok(b) = self
+                    .surface
+                    .get_or_create_brush(color_with_alpha(bg, open_t))
+                {
                     ctx.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
-                            rect: rr,
-                            radiusX: 12.0,
-                            radiusY: 12.0,
+                            rect: r,
+                            radiusX: t.radii.control,
+                            radiusY: t.radii.control,
                         },
                         &b,
                     );
                 }
-                let x_cx = (rr.left + rr.right) * 0.5;
-                let x_cy = (rr.top + rr.bottom) * 0.5;
-                if let Ok(xb) = self.surface.get_or_create_brush(color_with_alpha(
-                    if hov { t.text } else { t.text_secondary },
-                    open_t,
-                )) {
-                    ctx.DrawLine(
-                        D2D_POINT_2F {
-                            x: x_cx - 4.0,
-                            y: x_cy - 4.0,
-                        },
-                        D2D_POINT_2F {
-                            x: x_cx + 4.0,
-                            y: x_cy + 4.0,
-                        },
-                        &xb,
-                        1.5,
-                        None,
-                    );
-                    ctx.DrawLine(
-                        D2D_POINT_2F {
-                            x: x_cx + 4.0,
-                            y: x_cy - 4.0,
-                        },
-                        D2D_POINT_2F {
-                            x: x_cx - 4.0,
-                            y: x_cy + 4.0,
-                        },
-                        &xb,
-                        1.5,
-                        None,
-                    );
-                }
-            }
-
-            // Input field box
-            let ir = D2D_RECT_F {
-                left: pad,
-                top: 52.0,
-                right: DIALOG_W - pad,
-                bottom: 92.0,
-            };
-            let input_bg = if t.dark {
-                D2D1_COLOR_F {
-                    r: 0.04,
-                    g: 0.05,
-                    b: 0.07,
-                    a: 0.52 * open_t,
-                }
-            } else {
-                D2D1_COLOR_F {
-                    r: 1.0,
-                    g: 1.0,
-                    b: 1.0,
-                    a: 0.72 * open_t,
-                }
-            };
-            if let Ok(ib) = self.surface.get_or_create_brush(input_bg) {
-                ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: ir,
-                        radiusX: t.radii.lg,
-                        radiusY: t.radii.lg,
-                    },
-                    &ib,
-                );
-            }
-            let border_col = if parsed.is_some() {
-                color_with_alpha(t.accent, 0.88 * open_t)
-            } else if self.input_text.trim().is_empty() {
-                color_with_alpha(t.border, 0.80 * open_t)
-            } else {
-                color_with_alpha(t.danger, 0.88 * open_t)
-            };
-            if let Ok(bb) = self.surface.get_or_create_brush(border_col) {
-                ctx.DrawRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: ir,
-                        radiusX: t.radii.lg,
-                        radiusY: t.radii.lg,
-                    },
-                    &bb,
-                    1.5,
-                    None,
-                );
-            }
-
-            // Selection highlight if initial prefilled value is still selected
-            if self.select_all && !self.input_text.is_empty() {
-                let sel_w = (self.input_text.chars().count() as f32 * 10.5 + 8.0)
-                    .min(ir.right - ir.left - 96.0);
-                if let Ok(sb) = self
-                    .surface
-                    .get_or_create_brush(color_with_alpha(t.accent, 0.28 * open_t))
-                {
-                    ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left: ir.left + 10.0,
-                                top: ir.top + 7.0,
-                                right: ir.left + 10.0 + sel_w,
-                                bottom: ir.bottom - 7.0,
-                            },
-                            radiusX: 5.0,
-                            radiusY: 5.0,
-                        },
-                        &sb,
-                    );
-                }
-            }
-            let disp = if self.input_text.is_empty() {
-                "05:00".to_string()
-            } else if self.select_all {
-                self.input_text.clone()
-            } else {
-                format!("{}|", self.input_text)
-            };
-            draw_txt(
-                &disp,
-                &fonts.input,
-                D2D_RECT_F {
-                    left: ir.left + 12.0,
-                    top: ir.top + 8.0,
-                    right: ir.right - 88.0,
-                    bottom: ir.bottom - 6.0,
-                },
-                if self.input_text.is_empty() {
-                    color_with_alpha(t.text_secondary, 0.55 * open_t)
+                let ink = if valid {
+                    contrasting_text_on(t.accent)
                 } else {
-                    color_with_alpha(t.text, open_t)
-                },
-            );
-
-            // Live parsed badge inside right side of input field
-            if let Some(secs) = parsed {
-                let badge_r = D2D_RECT_F {
-                    left: ir.right - 82.0,
-                    top: ir.top + 8.0,
-                    right: ir.right - 8.0,
-                    bottom: ir.bottom - 8.0,
+                    t.text
                 };
-                if let Ok(bg) = self
-                    .surface
-                    .get_or_create_brush(color_with_alpha(t.accent, 0.22 * open_t))
-                {
-                    ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: badge_r,
-                            radiusX: 7.0,
-                            radiusY: 7.0,
-                        },
-                        &bg,
-                    );
-                }
-                draw_txt(
-                    &format_timer_hms(secs),
-                    &fonts.micro,
-                    badge_r,
-                    color_with_alpha(t.text, 0.96 * open_t),
-                );
-            }
-
-            // Hint text under input
-            draw_txt(
-                self.lang.t("widgets.timer_input_hint"),
-                &fonts.sub,
-                D2D_RECT_F {
-                    left: pad + 2.0,
-                    top: 96.0,
-                    right: DIALOG_W - pad,
-                    bottom: 112.0,
-                },
-                color_with_alpha(t.text_secondary, 0.85 * open_t),
-            );
-
-            // 3 H / M / S stepper cards
-            let gap = 8.0_f32;
-            let card_w = (inner_w - gap * 2.0) / 3.0;
-            let sy = 116.0_f32;
-            let sh = 42.0_f32;
-            let (hu, mu, su) = match self.lang {
-                UiLang::Uk => ("г", "хв", "с"),
-                UiLang::Ru => ("ч", "м", "с"),
-                _ => ("h", "m", "s"),
-            };
-            let vals = [
-                format!("{hh:02}{hu}"),
-                format!("{mm:02}{mu}"),
-                format!("{ss:02}{su}"),
-            ];
-            for (u, val_str) in vals.iter().enumerate() {
-                let x0 = pad + u as f32 * (card_w + gap);
-                let cr = D2D_RECT_F {
-                    left: x0,
-                    top: sy,
-                    right: x0 + card_w,
-                    bottom: sy + sh,
-                };
-                if let Ok(cb) = self
-                    .surface
-                    .get_or_create_brush(color_with_alpha(t.pill_glass_bg, 0.86 * open_t))
-                {
-                    ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: cr,
-                            radiusX: 10.0,
-                            radiusY: 10.0,
-                        },
-                        &cb,
-                    );
-                }
-                draw_specular_rim(&self.surface, cr, 10.0, &t, 0.55 * open_t);
-                draw_txt(
-                    val_str,
-                    &fonts.val,
-                    D2D_RECT_F {
-                        left: x0 + 28.0,
-                        top: sy + 9.0,
-                        right: x0 + card_w - 28.0,
-                        bottom: sy + sh - 6.0,
-                    },
-                    color_with_alpha(t.text, open_t),
-                );
-            }
-
-            // Stepper -/+ buttons, quick delta chips, and footer buttons
-            let delta_labels = |d: u32| -> String {
-                match self.lang {
-                    UiLang::Uk => {
-                        if d < 60 {
-                            format!("+{d}с")
-                        } else {
-                            format!("+{}хв", d / 60)
-                        }
-                    }
-                    UiLang::Ru => {
-                        if d < 60 {
-                            format!("+{d}с")
-                        } else {
-                            format!("+{}м", d / 60)
-                        }
-                    }
-                    _ => {
-                        if d < 60 {
-                            format!("+{d}s")
-                        } else {
-                            format!("+{}m", d / 60)
-                        }
-                    }
-                }
-            };
-
-            for (hit, raw_r) in &hits {
-                let hov = self.hovered == Some(*hit);
-                let pr = self.pressed == Some(*hit);
-                let r = if pr {
-                    scale_rect(*raw_r, press_scale)
-                } else {
-                    *raw_r
-                };
-                match *hit {
-                    TiHit::StepMinus(_) | TiHit::StepPlus(_) => {
-                        let lbl = if matches!(hit, TiHit::StepMinus(_)) {
-                            "−"
-                        } else {
-                            "+"
-                        };
-                        let bg = if hov {
-                            color_with_alpha(t.surface_hover, 0.95 * open_t)
-                        } else {
-                            color_with_alpha(t.surface_idle, 0.55 * open_t)
-                        };
-                        if let Ok(b) = self.surface.get_or_create_brush(bg) {
-                            ctx.FillRoundedRectangle(
-                                &D2D1_ROUNDED_RECT {
-                                    rect: r,
-                                    radiusX: 7.0,
-                                    radiusY: 7.0,
-                                },
-                                &b,
-                            );
-                        }
-                        draw_txt(lbl, &fonts.btn, r, color_with_alpha(t.text, open_t));
-                    }
-                    TiHit::AddDelta(d) => {
-                        let bg = if hov {
-                            color_with_alpha(t.surface_hover, 0.95 * open_t)
-                        } else {
-                            color_with_alpha(t.pill_glass_bg, 0.85 * open_t)
-                        };
-                        if let Ok(b) = self.surface.get_or_create_brush(bg) {
-                            ctx.FillRoundedRectangle(
-                                &D2D1_ROUNDED_RECT {
-                                    rect: r,
-                                    radiusX: 8.0,
-                                    radiusY: 8.0,
-                                },
-                                &b,
-                            );
-                        }
-                        draw_specular_rim(&self.surface, r, 8.0, &t, 0.50 * open_t);
-                        draw_txt(
-                            &delta_labels(d),
-                            &fonts.micro,
-                            r,
-                            color_with_alpha(t.text, 0.94 * open_t),
-                        );
-                    }
-                    TiHit::SetBtn | TiHit::StartBtn => {
-                        let is_primary = *hit == TiHit::StartBtn;
-                        let valid = parsed.is_some();
-                        let bg = if is_primary {
-                            if !valid {
-                                color_with_alpha(t.surface_idle, 0.45 * open_t)
-                            } else if hov {
-                                color_with_alpha(t.accent_hover, 0.96 * open_t)
-                            } else {
-                                color_with_alpha(t.accent, 0.94 * open_t)
-                            }
-                        } else if !valid {
-                            color_with_alpha(t.surface_idle, 0.35 * open_t)
-                        } else if hov {
-                            color_with_alpha(t.surface_hover, 0.96 * open_t)
-                        } else {
-                            color_with_alpha(t.pill_glass_bg, 0.90 * open_t)
-                        };
-                        if let Ok(b) = self.surface.get_or_create_brush(bg) {
-                            ctx.FillRoundedRectangle(
-                                &D2D1_ROUNDED_RECT {
-                                    rect: r,
-                                    radiusX: 10.0,
-                                    radiusY: 10.0,
-                                },
-                                &b,
-                            );
-                        }
-                        draw_specular_rim(&self.surface, r, 10.0, &t, 0.65 * open_t);
-                        let txt_c = if is_primary && valid {
-                            color_with_alpha(contrasting_text_on(t.accent), open_t)
-                        } else if !valid {
-                            color_with_alpha(t.text_secondary, 0.50 * open_t)
-                        } else {
-                            color_with_alpha(t.text, open_t)
-                        };
-                        let lbl = if is_primary {
-                            self.lang.t("widgets.clock_start")
-                        } else {
-                            self.lang.t("widgets.timer_set_btn")
-                        };
-                        draw_txt(lbl, &fonts.btn, r, txt_c);
-                    }
-                    _ => {}
-                }
-            }
-
-            // Hairline divider above footer
-            if let Ok(db) = self
-                .surface
-                .get_or_create_brush(color_with_alpha(t.hairline_divider, 0.9 * open_t))
-            {
-                ctx.DrawLine(
-                    D2D_POINT_2F {
-                        x: pad,
-                        y: DIALOG_H - 64.0,
-                    },
-                    D2D_POINT_2F {
-                        x: DIALOG_W - pad,
-                        y: DIALOG_H - 64.0,
-                    },
-                    &db,
-                    1.0,
-                    None,
-                );
+                draw_txt(label, &fonts.btn, r, color_with_alpha(ink, open_t));
             }
 
             ctx.SetTransform(&Matrix3x2::identity());
@@ -927,6 +647,43 @@ impl TimerInputState {
             self.fonts = None;
             let _ = self.surface.recover_after_error(self.hwnd, e.code().0);
         }
+    }
+}
+
+/// Brings the dialog in, or takes it away, blur and content together.
+fn fade(hwnd: HWND, opening: bool) {
+    glass_gfx::fade_dialog(hwnd, opening, |frame| {
+        TI_STATE.with(|c| {
+            // Let go before the next message is pumped.
+            if let Some(s) = c.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
+                let (blur, win10) = match &mut s.backdrop {
+                    TiBackdrop::Win11(b) => (Some(b), None),
+                    TiBackdrop::Win10(b) => (None, Some(&*b)),
+                    TiBackdrop::None => (None, None),
+                };
+                frame(glass_gfx::DialogLayers {
+                    surface: Some(&mut s.surface),
+                    blur,
+                    win10,
+                    animate: s.tokens.motion.enabled,
+                });
+            }
+        });
+    });
+}
+
+/// Fits the dialog again for the monitor it is on now.
+///
+/// # Safety
+/// `hwnd` is this dialog's window and its state must not be borrowed.
+unsafe fn refit(hwnd: HWND) {
+    let size = TI_STATE.with(|c| {
+        c.try_borrow()
+            .ok()
+            .and_then(|g| g.as_ref().map(|s| (DIALOG_W, DIALOG_H, s.dpi)))
+    });
+    if let Some((w, h, dpi)) = size {
+        glass_gfx::refit_dialog(hwnd, w, h, dpi);
     }
 }
 
@@ -943,6 +700,14 @@ unsafe extern "system" fn ti_wnd_proc(
 }
 
 unsafe fn ti_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if glass_gfx::is_user_input(msg)
+        && TI_STATE.with(|cell| {
+            cell.try_borrow()
+                .is_ok_and(|st| st.as_ref().is_some_and(|st| st.closing || st.closed))
+        })
+    {
+        return glass_gfx::ignore_input_while_closing(msg);
+    }
     match msg {
         WM_SETCURSOR => {
             if (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
@@ -955,7 +720,6 @@ unsafe fn ti_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                                 Some(IDC_SIZEALL)
                             } else {
                                 match st.hovered {
-                                    Some(TiHit::InputField) => Some(IDC_IBEAM),
                                     Some(_) => Some(IDC_HAND),
                                     None => Some(IDC_ARROW),
                                 }
@@ -968,11 +732,17 @@ unsafe fn ti_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
+        WM_DISPLAYCHANGE | WM_EXITSIZEMOVE => {
+            refit(hwnd);
+            LRESULT(0)
+        }
         WM_DPICHANGED => {
             if let Some((new_dpi, r)) = dpi_from_wm_dpichanged(wparam, lparam) {
                 TI_STATE.with(|c| {
                     if let Ok(mut g) = c.try_borrow_mut() {
                         if let Some(st) = g.as_mut() {
+                            let (new_dpi, r) =
+                                glass_gfx::fit_dpi_change(new_dpi, r, DIALOG_W, DIALOG_H);
                             st.dpi = new_dpi;
                             st.x_px = r.left;
                             st.y_px = r.top;
@@ -1053,6 +823,11 @@ unsafe fn ti_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         }
                         let x = x_px as f32 * 96.0 / st.dpi;
                         let y = y_px as f32 * 96.0 / st.dpi;
+                        if st.wheel_drag.is_some() {
+                            st.drag_wheel(y);
+                            st.render();
+                            return;
+                        }
                         let next = st.hit_test(x, y);
                         if next != st.hovered {
                             st.hovered = next;
@@ -1079,8 +854,16 @@ unsafe fn ti_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 if let Ok(mut g) = c.try_borrow_mut() {
                     if let Some(st) = g.as_mut() {
                         st.tracking_mouse = false;
-                        if !st.dragging && st.hovered.take().is_some() {
-                            st.render();
+                        if !st.dragging {
+                            let had_hover = st.hovered.take().is_some();
+                            let had_press = st.pressed.take().is_some();
+                            if had_press {
+                                st.press_spring.set_target(1.0);
+                                st.kick_anim();
+                            }
+                            if had_hover || had_press {
+                                st.render();
+                            }
                         }
                     }
                 }
@@ -1088,8 +871,11 @@ unsafe fn ti_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
-            let delta = ((wparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            let step = if delta > 0 { 1 } else { -1 };
+            let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
+            let step = glass_gfx::wheel_notches(hwnd.0 as isize, delta);
+            if step == 0 {
+                return LRESULT(0);
+            }
             let mut pt = POINT {
                 x: (lparam.0 & 0xFFFF) as i16 as i32,
                 y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
@@ -1103,8 +889,8 @@ unsafe fn ti_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                             pt.y -= rc.top;
                             let x = pt.x as f32 * 96.0 / st.dpi;
                             let y = pt.y as f32 * 96.0 / st.dpi;
-                            if let Some(u) = st.stepper_index_at(x, y) {
-                                st.adjust_unit(u, step);
+                            if let Some(u) = st.wheel_column_at(x, y) {
+                                st.adjust_unit(u, -step);
                                 st.render();
                             }
                         }
@@ -1124,8 +910,21 @@ unsafe fn ti_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         let y = y_px as f32 * 96.0 / st.dpi;
                         let hit = st.hit_test(x, y);
                         if let Some(h) = hit {
-                            if h == TiHit::InputField {
-                                st.select_all = false;
+                            if let TiHit::Wheel(u) = h {
+                                let column = usize::from(u);
+                                let value = st.wheel[column].value;
+                                // Catch a coasting wheel where it is.
+                                st.wheel[column].snap(value);
+                                let mut velocity = SwipeVelocityTracker::new();
+                                velocity.push(y, Instant::now());
+                                st.wheel_drag = Some(WheelDrag {
+                                    column,
+                                    start_y: y,
+                                    start_value: value,
+                                    moved: false,
+                                    velocity,
+                                });
+                                start_capture = true;
                             } else {
                                 st.pressed = Some(h);
                                 st.press_spring.set_target(st.tokens.motion.press_scale);
@@ -1192,6 +991,12 @@ unsafe fn ti_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                             st.render();
                             return;
                         }
+                        if st.wheel_drag.is_some() {
+                            release_cap = true;
+                            st.release_wheel(y_px as f32 * 96.0 / st.dpi);
+                            st.render();
+                            return;
+                        }
                         let pressed = st.pressed.take();
                         st.press_spring.set_target(1.0);
                         st.kick_anim();
@@ -1201,15 +1006,7 @@ unsafe fn ti_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         if let Some(h) = hit.filter(|&h| pressed == Some(h)) {
                             match h {
                                 TiHit::CloseBtn => st.request_close(None),
-                                TiHit::InputField => {
-                                    st.select_all = false;
-                                }
-                                TiHit::StepMinus(u) => st.adjust_unit(u, -1),
-                                TiHit::StepPlus(u) => st.adjust_unit(u, 1),
-                                TiHit::AddDelta(delta) => {
-                                    let base = st.parsed_secs().unwrap_or(0);
-                                    st.set_secs(base.saturating_add(delta));
-                                }
+                                TiHit::Wheel(_) => {}
                                 TiHit::SetBtn => {
                                     if let Some(secs) = st.parsed_secs() {
                                         st.request_close(Some(TimerInputOutcome {
@@ -1236,6 +1033,7 @@ unsafe fn ti_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             });
             if release_cap {
                 let _ = ReleaseCapture();
+                refit(hwnd);
             }
             LRESULT(0)
         }
@@ -1245,6 +1043,14 @@ unsafe fn ti_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     if let Some(st) = g.as_mut() {
                         if st.dragging {
                             st.dragging = false;
+                            st.render();
+                        }
+                        // Capture taken away mid-drag: settle on the nearest row.
+                        if let Some(drag) = st.wheel_drag.take() {
+                            let value = st.wheel[drag.column].value.round();
+                            st.wheel[drag.column]
+                                .set_target(value.clamp(0.0, WHEEL_MAX[drag.column]));
+                            st.commit_wheel();
                             st.render();
                         }
                     }
@@ -1358,22 +1164,25 @@ pub fn show_custom_timer_dialog(
             return None;
         };
         TI_REG.with(|reg| {
-            if !*reg.borrow() {
-                let wc = WNDCLASSEXW {
-                    cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                    lpfnWndProc: Some(ti_wnd_proc),
-                    hInstance: hinst.into(),
-                    hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-                    lpszClassName: w!("GlassShellTimerInput"),
-                    ..Default::default()
-                };
-                RegisterClassExW(&wc);
-                *reg.borrow_mut() = true;
+            if let Ok(mut r) = reg.try_borrow_mut() {
+                if !*r {
+                    let wc = WNDCLASSEXW {
+                        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                        lpfnWndProc: Some(ti_wnd_proc),
+                        hInstance: hinst.into(),
+                        hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                        lpszClassName: w!("GlassShellTimerInput"),
+                        ..Default::default()
+                    };
+                    if RegisterClassExW(&wc) != 0 {
+                        *r = true;
+                    }
+                }
             }
         });
 
         let mon = monitor_from_cursor();
-        let dpi = mon.dpi;
+        let dpi = glass_gfx::fit_dpi(mon.dpi, DIALOG_W, DIALOG_H, mon.work_rect);
         let w_px = (DIALOG_W * dpi / 96.0).round() as i32;
         let h_px = (DIALOG_H * dpi / 96.0).round() as i32;
         let mut cur = POINT::default();
@@ -1424,6 +1233,7 @@ pub fn show_custom_timer_dialog(
             TiBackdrop::None
         };
 
+        glass_gfx::cloak_dialog(hwnd, true);
         let Ok(surface) = GfxSurface::new(hwnd, w_px.max(1) as u32, h_px.max(1) as u32, dpi) else {
             drop(backdrop);
             let _ = DestroyWindow(hwnd);
@@ -1431,11 +1241,7 @@ pub fn show_custom_timer_dialog(
         };
 
         let mut open_spring = Spring::new(0.0, tokens.motion.open_spring);
-        if tokens.motion.enabled {
-            open_spring.set_target(1.0);
-        } else {
-            open_spring.snap(1.0);
-        }
+        open_spring.snap(1.0);
         let press_spring = Spring::new(1.0, tokens.motion.snappy_spring);
 
         let mut st = TimerInputState {
@@ -1452,6 +1258,17 @@ pub fn show_custom_timer_dialog(
             h_px,
             input_text: format_timer_hms(initial_secs.clamp(1, 86_400)),
             select_all: true,
+            wheel: {
+                let secs = initial_secs.clamp(1, 86_400);
+                [secs / 3600, (secs % 3600) / 60, secs % 60].map(|v| {
+                    let mut spring = Spring::new(v as f32, SpringConfig::WHEEL);
+                    if tokens.motion.enabled {
+                        spring.value = v as f32 - 2.0;
+                    }
+                    spring
+                })
+            },
+            wheel_drag: None,
             hovered: None,
             pressed: None,
             tracking_mouse: false,
@@ -1469,38 +1286,28 @@ pub fn show_custom_timer_dialog(
         };
         st.sync_backdrop(true);
         st.render();
-        TI_STATE.with(|c| *c.borrow_mut() = Some(st));
+        TI_STATE.with(|c| {
+            if let Ok(mut g) = c.try_borrow_mut() {
+                *g = Some(st);
+            }
+        });
         let _ = SetWindowTextW(hwnd, w!("Custom Timer"));
         let _modal_guard = ActiveModalGuard::register_transient(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOW);
         force_foreground_window(hwnd);
+        fade(hwnd, true);
 
-        let mut msg = MSG::default();
-        let mut quit_received = false;
-        loop {
-            let (closed, animating) = TI_STATE.with(|c| {
-                c.try_borrow()
-                    .ok()
-                    .and_then(|g| g.as_ref().map(|s| (s.closed, s.animating)))
-                    .unwrap_or((true, false))
-            });
-            if closed {
-                break;
-            }
-            if animating {
-                while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
-                    if msg.message == WM_QUIT {
-                        PostQuitMessage(msg.wParam.0 as i32);
-                        quit_received = true;
-                        break;
-                    }
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-                if quit_received {
-                    break;
-                }
-                let still_anim = TI_STATE.with(|c| {
+        glass_gfx::run_modal_frame_loop(
+            || {
+                TI_STATE.with(|c| {
+                    c.try_borrow()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|s| (s.closed, s.animating)))
+                        .unwrap_or((true, false))
+                })
+            },
+            || {
+                TI_STATE.with(|c| {
                     if let Ok(mut g) = c.try_borrow_mut() {
                         if let Some(st) = g.as_mut() {
                             if !st.closed {
@@ -1510,30 +1317,15 @@ pub fn show_custom_timer_dialog(
                         }
                     }
                     false
-                });
-                if still_anim {
-                    wait_for_vblank_or_fallback();
-                }
-            } else {
-                let _ = WaitMessage();
-                while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
-                    if msg.message == WM_QUIT {
-                        PostQuitMessage(msg.wParam.0 as i32);
-                        quit_received = true;
-                        break;
-                    }
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-                if quit_received {
-                    break;
-                }
-            }
-        }
+                })
+            },
+        );
 
+        fade(hwnd, false);
         let (outcome, already_destroyed) = TI_STATE.with(|c| {
-            c.borrow_mut()
-                .take()
+            c.try_borrow_mut()
+                .ok()
+                .and_then(|mut g| g.take())
                 .map(|s| (s.outcome, s.destroyed))
                 .unwrap_or((None, false))
         });

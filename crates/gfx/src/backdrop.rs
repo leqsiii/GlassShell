@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use windows::core::{s, w};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -58,7 +58,30 @@ type SetWindowCompositionAttributeFn =
 static SET_WCA_FN: std::sync::OnceLock<Option<SetWindowCompositionAttributeFn>> =
     std::sync::OnceLock::new();
 
-static IS_WIN11_OR_NEWER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+static OS_BUILD_NUMBER: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+
+/// Canonical Windows backdrop capability tier (`ARCHITECTURE.md` §1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OsBackdropTier {
+    /// Windows 11 23H2/24H2/25H2/26H2+ (`build >= 22631`): native `RoundedBlurBackdrop`.
+    Win11RoundedBlur,
+    /// Windows 10 1809+ through Windows 11 22H2 (`17763 <= build < 22631`): clipped glass fallback.
+    Win10ClippedGlass,
+    /// Unsupported / pre-1809 or unknown build (`< 17763`): solid/basic fallback.
+    BasicFallback,
+}
+
+/// Pure classifier mapping a real Windows build number onto [`OsBackdropTier`].
+#[inline]
+pub fn classify_os_backdrop_tier(build: u32) -> OsBackdropTier {
+    if build >= 22631 {
+        OsBackdropTier::Win11RoundedBlur
+    } else if build >= 17763 {
+        OsBackdropTier::Win10ClippedGlass
+    } else {
+        OsBackdropTier::BasicFallback
+    }
+}
 
 #[repr(C)]
 struct RtlOsVersionInfoW {
@@ -72,15 +95,15 @@ struct RtlOsVersionInfoW {
 
 type RtlGetVersionFn = unsafe extern "system" fn(*mut RtlOsVersionInfoW) -> i32;
 
-/// Returns `true` on Windows 11 (build >= 22000) where `DWMWCP_ROUND` and Mica are supported,
-/// and `false` on Windows 10 where rounded backdrop windows require `SetWindowRgn` clipping.
-pub fn is_windows_11_or_newer() -> bool {
-    *IS_WIN11_OR_NEWER.get_or_init(|| unsafe {
+/// Returns the true Windows OS build number via `ntdll!RtlGetVersion` (cached, unaffected by
+/// manifest compatibility shims). Returns `0` only if `RtlGetVersion` cannot be queried.
+pub fn windows_build_number() -> u32 {
+    *OS_BUILD_NUMBER.get_or_init(|| unsafe {
         let Some(ntdll) = GetModuleHandleW(w!("ntdll.dll")).ok() else {
-            return true;
+            return 0;
         };
         let Some(proc) = GetProcAddress(ntdll, s!("RtlGetVersion")) else {
-            return true;
+            return 0;
         };
         let rtl_get_version: RtlGetVersionFn = std::mem::transmute(proc);
         let mut info = RtlOsVersionInfoW {
@@ -92,11 +115,23 @@ pub fn is_windows_11_or_newer() -> bool {
             sz_csd_version: [0u16; 128],
         };
         if rtl_get_version(&mut info) == 0 {
-            info.dw_build_number >= 22000
+            info.dw_build_number
         } else {
-            true
+            0
         }
     })
+}
+
+/// Returns the active [`OsBackdropTier`] for this Windows host.
+pub fn os_backdrop_tier() -> OsBackdropTier {
+    classify_os_backdrop_tier(windows_build_number())
+}
+
+/// Returns `true` on Windows 11 (build >= 22000) where `DWMWCP_ROUND` and Mica are supported,
+/// and `false` on Windows 10 where rounded backdrop windows require `SetWindowRgn` clipping.
+pub fn is_windows_11_or_newer() -> bool {
+    let build = windows_build_number();
+    build == 0 || build >= 22000
 }
 
 /// Returns `true` when `style` should request Windows 11 `DWMWA_SYSTEMBACKDROP_TYPE` (Mica)
@@ -199,7 +234,9 @@ pub fn apply_backdrop_ex(hwnd: HWND, style: BackdropStyle, dark_mode: bool, roun
             cyTopHeight: -1,
             cyBottomHeight: -1,
         };
-        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+        if let Err(e) = DwmExtendFrameIntoClientArea(hwnd, &margins) {
+            log_blur_warning(&format!("DwmExtendFrameIntoClientArea failed: {e}"));
+        }
 
         let dark_val: i32 = if dark_mode { 1 } else { 0 };
         let _ = DwmSetWindowAttribute(
@@ -244,8 +281,8 @@ pub fn apply_backdrop_ex(hwnd: HWND, style: BackdropStyle, dark_mode: bool, roun
                 std::mem::size_of_val(&backdrop) as u32,
             )
             .is_ok();
-            if !mica_ok {
-                let _ = try_set_composition_accent(hwnd, ACCENT_ENABLE_BLURBEHIND, 0, 0);
+            if !mica_ok && !try_set_composition_accent(hwnd, ACCENT_ENABLE_BLURBEHIND, 0, 0) {
+                log_blur_warning("Mica and blur-behind accent both rejected: no backdrop");
             }
             return;
         }
@@ -264,20 +301,31 @@ pub fn apply_backdrop_ex(hwnd: HWND, style: BackdropStyle, dark_mode: bool, roun
         };
 
         let applied = try_set_composition_accent(hwnd, accent_state, accent_flags, gradient_color);
+        if !applied && style != BackdropStyle::None {
+            log_blur_warning("accent policy rejected, trying DWM system backdrop");
+        }
         if !applied || style == BackdropStyle::None {
             let backdrop: DWM_SYSTEMBACKDROP_TYPE = match style {
                 BackdropStyle::None => DWMSBT_NONE,
                 BackdropStyle::Acrylic | BackdropStyle::BlurBehind => DWMSBT_TRANSIENTWINDOW,
                 BackdropStyle::Mica => DWMSBT_MAINWINDOW,
             };
-            let _ = DwmSetWindowAttribute(
+            if let Err(e) = DwmSetWindowAttribute(
                 hwnd,
                 DWMWA_SYSTEMBACKDROP_TYPE,
                 &backdrop as *const _ as *const _,
                 std::mem::size_of_val(&backdrop) as u32,
-            );
+            ) {
+                if style != BackdropStyle::None {
+                    log_blur_warning(&format!("DWM system backdrop failed, no blur: {e}"));
+                }
+            }
         }
     }
+}
+
+fn log_blur_warning(msg: &str) {
+    glass_core::logging::log_once(glass_core::config::LogLevel::Warn, "blur", msg);
 }
 
 /// Computes `(inset_x_px, inset_y_px)` so a Windows 11 `DWMWCP_ROUND` backdrop window
@@ -299,6 +347,60 @@ pub fn compute_pill_backdrop_inset(radius_px: i32, dpi: f32) -> (i32, i32) {
     let inset_x = ((delta - max_dx_rem).ceil() as i32 + 1).max(1);
     let inset_y = (inset_y_f as i32).max(1);
     (inset_x, inset_y)
+}
+
+/// Expands a GDI `CreateRoundRectRgn` rectangle outward by `margin_px` (clamped `2..=4`) so a
+/// 1-bit integer window region never slices through an anti-aliased Direct2D rounded border.
+/// Returns `(left, top, right_excl, bottom_excl, ellipse_diam)`.
+pub fn compute_aa_window_rgn_rect(
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    radius_px: i32,
+    margin_px: i32,
+) -> (i32, i32, i32, i32, i32) {
+    let m = margin_px.clamp(2, 4);
+    let l = left.saturating_sub(m);
+    let t = top.saturating_sub(m);
+    let r_excl = right.saturating_add(m + 1);
+    let b_excl = bottom.saturating_add(m + 1);
+    let eff_r = radius_px.saturating_add(m).max(0);
+    let min_dim = (r_excl - l).min(b_excl - t).max(2);
+    let diam = if eff_r == 0 {
+        0
+    } else {
+        (eff_r * 2 + 1).clamp(2, min_dim)
+    };
+    (l, t, r_excl, b_excl, diam)
+}
+
+/// Computes a safe GDI `CreateRoundRectRgn` ellipse diameter for a window whose Direct2D card
+/// fills `(0, 0, width_px, height_px)` flush with the HWND bounds. Shrinking the GDI corner radius
+/// slightly ensures the 1-bit corner arc stays `>= 2.5 px` *outside* the anti-aliased D2D curve
+/// at 45° corners across 100%–200% DPI (preventing stair-stepped clipped bevels).
+pub fn compute_flush_window_aa_rgn_diam(
+    width_px: i32,
+    height_px: i32,
+    radius_px: i32,
+    dpi: f32,
+) -> i32 {
+    if radius_px <= 0 || width_px <= 2 || height_px <= 2 {
+        return 0;
+    }
+    let scale = if dpi.is_finite() {
+        (dpi / 96.0).clamp(1.0, 3.0)
+    } else {
+        1.0
+    };
+    // At 45°, reducing corner radius by `Δr` pushes the arc outward by `Δr * (√2 - 1) ≈ 0.414 * Δr`.
+    // Using `ceil(6.0 * scale)` guarantees `>= 2.5 px` diagonal clearance at 96..192 DPI.
+    let shrink = (6.0 * scale).ceil() as i32;
+    let safe_r = (radius_px - shrink).max(0);
+    if safe_r == 0 {
+        return 0;
+    }
+    (safe_r * 2 + 1).clamp(2, width_px.min(height_px))
 }
 
 /// Clips a backdrop window to an exact rounded pill region (inset by 1px inside the
@@ -350,7 +452,7 @@ pub fn paint_transparent_backdrop(hwnd: HWND) {
 }
 
 thread_local! {
-    static BACKDROP_CLASS_REG: RefCell<bool> = const { RefCell::new(false) };
+    static BACKDROP_CLASS_REG: Cell<bool> = const { Cell::new(false) };
 }
 
 unsafe extern "system" fn floating_backdrop_wnd_proc(
@@ -394,7 +496,7 @@ impl GlassBackdropWindow {
         unsafe {
             let hinstance = GetModuleHandleW(None).ok()?;
             BACKDROP_CLASS_REG.with(|reg| {
-                if !*reg.borrow() {
+                if !reg.get() {
                     let wc = WNDCLASSEXW {
                         cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                         lpfnWndProc: Some(floating_backdrop_wnd_proc),
@@ -404,7 +506,7 @@ impl GlassBackdropWindow {
                         ..Default::default()
                     };
                     RegisterClassExW(&wc);
-                    *reg.borrow_mut() = true;
+                    reg.set(true);
                 }
             });
             let hwnd = CreateWindowExW(
@@ -421,7 +523,13 @@ impl GlassBackdropWindow {
                 hinstance,
                 None,
             )
+            .map_err(|e| log_blur_warning(&format!("companion backdrop window failed: {e}")))
             .ok()?;
+            glass_core::logging::log_once(
+                glass_core::config::LogLevel::Info,
+                "blur",
+                &format!("companion window backdrop (no WinRT blur): blur_enabled={blur_enabled}"),
+            );
             apply_backdrop_ex(
                 hwnd,
                 if blur_enabled {
@@ -692,8 +800,9 @@ impl Drop for GlassBackdropWindow {
 #[cfg(test)]
 mod tests {
     use super::{
-        backdrop_uses_dwm_mica_first, compute_backdrop_inset_for_os, compute_pill_backdrop_inset,
-        BackdropStyle,
+        backdrop_uses_dwm_mica_first, classify_os_backdrop_tier, compute_aa_window_rgn_rect,
+        compute_backdrop_inset_for_os, compute_flush_window_aa_rgn_diam,
+        compute_pill_backdrop_inset, BackdropStyle, OsBackdropTier,
     };
 
     #[test]
@@ -739,6 +848,65 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn os_backdrop_tier_classifies_win11_win10_and_fallback_builds() {
+        assert_eq!(classify_os_backdrop_tier(0), OsBackdropTier::BasicFallback);
+        assert_eq!(
+            classify_os_backdrop_tier(17762),
+            OsBackdropTier::BasicFallback
+        );
+        assert_eq!(
+            classify_os_backdrop_tier(17763),
+            OsBackdropTier::Win10ClippedGlass
+        );
+        assert_eq!(
+            classify_os_backdrop_tier(19045),
+            OsBackdropTier::Win10ClippedGlass
+        );
+        assert_eq!(
+            classify_os_backdrop_tier(22621),
+            OsBackdropTier::Win10ClippedGlass
+        );
+        assert_eq!(
+            classify_os_backdrop_tier(22631),
+            OsBackdropTier::Win11RoundedBlur
+        );
+        assert_eq!(
+            classify_os_backdrop_tier(26100),
+            OsBackdropTier::Win11RoundedBlur
+        );
+    }
+
+    #[test]
+    fn aa_window_rgn_margin_keeps_gdi_clip_outside_aa_curve() {
+        for margin in [1, 2, 3, 4, 8] {
+            let (l, t, r_excl, b_excl, diam) =
+                compute_aa_window_rgn_rect(10, 20, 210, 120, 24, margin);
+            let m = margin.clamp(2, 4);
+            assert!(10 - l >= 2 && t <= 18);
+            assert_eq!(l, 10 - m);
+            assert_eq!(t, 20 - m);
+            assert_eq!(r_excl, 210 + m + 1);
+            assert_eq!(b_excl, 120 + m + 1);
+            assert_eq!(diam, (24 + m) * 2 + 1);
+        }
+
+        // Verify 45° diagonal clearance for flush-bounded rounded windows across 100%-200% DPI.
+        for dpi in [96.0_f32, 120.0, 144.0, 192.0] {
+            let scale = dpi / 96.0;
+            let radius_px = (22.0 * scale).round() as i32;
+            let w_px = (240.0 * scale).round() as i32;
+            let h_px = (140.0 * scale).round() as i32;
+            let diam = compute_flush_window_aa_rgn_diam(w_px, h_px, radius_px, dpi);
+            let safe_r = (diam / 2) as f32;
+            let clearance_diag = (radius_px as f32 - safe_r) * (std::f32::consts::SQRT_2 - 1.0);
+            assert!(
+                clearance_diag >= 2.0,
+                "diagonal clearance too small at dpi={dpi}: safe_r={safe_r}, radius={radius_px}, diag={clearance_diag}"
+            );
         }
     }
 }

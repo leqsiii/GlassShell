@@ -3,14 +3,17 @@
 //! user can split, add, delete, move, and drag-resize window-snap zones in real time, then save
 //! them as a new template or replace an existing preset.
 
-use glass_core::{SpaceZoneRect, ThemeConfig, UiLang, MAX_ZONES_PER_TEMPLATE, MIN_ZONE_SPAN};
+use glass_core::{
+    SpaceZoneRect, Spring, ThemeConfig, UiLang, MAX_ZONES_PER_TEMPLATE, MIN_ZONE_SPAN, R_COMPACT,
+};
 use glass_gfx::{
     color_with_alpha, draw_button, draw_glass_surface, force_foreground_window,
     monitor_from_cursor, ActiveModalGuard, ButtonVariant, ControlState, DesignTokens, FontWeight,
-    GfxSurface, GlassSurfaceLevel, TextAlign,
+    GfxSurface, GlassSurfaceLevel, TextAlign, HAIRLINE_DARK, HAIRLINE_LIGHT,
 };
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
@@ -22,11 +25,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RETURN, VK_SHIFT, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
-    LoadCursorW, PostQuitMessage, RegisterClassExW, SetCursor, SetWindowPos, ShowWindow,
-    TranslateMessage, HMENU, HWND_TOPMOST, IDC_ARROW, IDC_SIZEALL, IDC_SIZENS, IDC_SIZEWE, MSG,
-    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOW, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETCURSOR, WNDCLASSEXW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, LoadCursorW, RegisterClassExW,
+    SetCursor, SetWindowPos, ShowWindow, HMENU, HWND_TOPMOST, IDC_ARROW, IDC_SIZEALL, IDC_SIZENS,
+    IDC_SIZEWE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOW, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETCURSOR, WNDCLASSEXW,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -34,7 +36,10 @@ const EDGE_HIT_DIP: f32 = 10.0;
 const COUPLE_EPS: f32 = 0.015;
 const ZONE_INSET_DIP: f32 = 5.0;
 const TOOLBAR_TOP_DIP: f32 = 16.0;
-const TOOLBAR_H_DIP: f32 = 44.0;
+const TOOLBAR_H_DIP: f32 = 48.0;
+const TOOL_BTN_DIP: f32 = 34.0;
+/// Gap between the drawing tools and the save/cancel buttons.
+const TOOLBAR_GROUP_GAP_DIP: f32 = 18.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SpacesEditorOutcome {
@@ -71,6 +76,23 @@ enum ToolbarBtn {
     Cancel,
 }
 
+impl ToolbarBtn {
+    /// Tools are icons; their name and key appear in the bottom pill on hover.
+    fn is_tool(self) -> bool {
+        self.shortcut().is_some()
+    }
+
+    fn shortcut(self) -> Option<&'static str> {
+        match self {
+            Self::SplitVertical => Some("V"),
+            Self::SplitHorizontal => Some("H"),
+            Self::DeleteZone => Some("Del"),
+            Self::AddZone | Self::Reset5050 => Some(""),
+            Self::SaveNew | Self::SavePrimary | Self::Cancel => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct DragSession {
     zone_idx: usize,
@@ -81,8 +103,6 @@ struct DragSession {
 
 struct EditorState {
     surface: GfxSurface,
-    f_num: IDWriteTextFormat,
-    f_dim: IDWriteTextFormat,
     f_hint: IDWriteTextFormat,
     tokens: DesignTokens,
     lang: UiLang,
@@ -95,6 +115,13 @@ struct EditorState {
     editing_id: Option<u64>,
     editing_name: String,
     zones: Vec<SpaceZoneRect>,
+    /// Zones as drawn: they spring to `zones` after a split, delete or reset.
+    shown: Vec<[Spring; 4]>,
+    /// Entrance of the whole overlay, `0.0..=1.0`; runs back to zero before the window closes.
+    enter: Spring,
+    closing: bool,
+    animating: bool,
+    last_frame: Instant,
     selected: usize,
     hovered_zone: Option<(usize, DragHandle)>,
     hovered_btn: Option<ToolbarBtn>,
@@ -456,6 +483,24 @@ fn pt_in_rect(r: D2D_RECT_F, x: f32, y: f32) -> bool {
     x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
 }
 
+/// Computes the bottom floating hint pill bounds `(left, top, right, bottom)` in DIPs,
+/// strictly clamping it **`>= 16 DIP` above `Dock.top`** (never colliding with Dock!).
+pub fn compute_editor_hint_rect(
+    sw_dip: f32,
+    sh_dip: f32,
+    hint_w: f32,
+    hint_h: f32,
+    dock_clearance_dip: f32,
+) -> (f32, f32, f32, f32) {
+    let bottom_pad = 16.0_f32.max(dock_clearance_dip.max(0.0) + 16.0);
+    let max_bottom = (sh_dip - bottom_pad).max(TOOLBAR_TOP_DIP + TOOLBAR_H_DIP + hint_h + 8.0);
+    let bottom = max_bottom.min(sh_dip - 16.0);
+    let top = (bottom - hint_h).max(TOOLBAR_TOP_DIP + TOOLBAR_H_DIP + 8.0);
+    let w = hint_w.clamp(96.0, (sw_dip - 32.0).max(96.0));
+    let left = (sw_dip - w) * 0.5;
+    (left, top, left + w, top + hint_h)
+}
+
 impl EditorState {
     fn toolbar_spec(&self) -> Vec<(ToolbarBtn, &str, ButtonVariant, bool)> {
         let can_split_v = self.zones.len() < MAX_ZONES_PER_TEMPLATE
@@ -495,7 +540,7 @@ impl EditorState {
             (
                 ToolbarBtn::DeleteZone,
                 self.lang.t("common.delete"),
-                ButtonVariant::Danger,
+                ButtonVariant::Secondary,
                 !can_del,
             ),
             (
@@ -537,19 +582,24 @@ impl EditorState {
 
     fn compute_toolbar_layout(&mut self) {
         let specs = self.toolbar_spec();
-        let pad_x = 10.0;
+        let pad_x = 8.0;
         let gap = 6.0;
-        let btn_h = 30.0;
+        let btn_h = 32.0;
         let max_total_w = (self.sw_dip - 40.0).max(320.0);
         let widths: Vec<f32> = specs
             .iter()
-            .map(|(_, lbl, _, _)| {
-                (self.surface.measure_text_width(lbl, &self.f_hint) + 22.0).clamp(58.0, 160.0)
+            .map(|(btn, lbl, _, _)| {
+                if btn.is_tool() {
+                    TOOL_BTN_DIP
+                } else {
+                    (self.surface.measure_text_width(lbl, &self.f_hint) + 28.0).clamp(72.0, 200.0)
+                }
             })
             .collect();
         let btns: Vec<ToolbarBtn> = specs.iter().map(|(b, _, _, _)| *b).collect();
         let raw_w: f32 = widths.iter().sum::<f32>()
             + gap * (widths.len().saturating_sub(1)) as f32
+            + TOOLBAR_GROUP_GAP_DIP
             + pad_x * 2.0;
         let scale = if raw_w > max_total_w {
             (max_total_w - pad_x * 2.0) / (raw_w - pad_x * 2.0).max(1.0)
@@ -572,8 +622,17 @@ impl EditorState {
         } else {
             self.toolbar_rect.left + pad_x
         };
+        let mut prev_tool = true;
         for (btn, w_raw) in btns.into_iter().zip(widths) {
-            let bw = (w_raw * scale).max(40.0);
+            let bw = (w_raw * scale).max(28.0);
+            if prev_tool && !btn.is_tool() {
+                x += if self.rtl {
+                    -TOOLBAR_GROUP_GAP_DIP
+                } else {
+                    TOOLBAR_GROUP_GAP_DIP
+                };
+            }
+            prev_tool = btn.is_tool();
             let r = if self.rtl {
                 let rect = D2D_RECT_F {
                     left: x - bw,
@@ -597,7 +656,114 @@ impl EditorState {
         }
     }
 
+    fn zone_target(z: SpaceZoneRect) -> [f32; 4] {
+        [z.x, z.y, z.x + z.w, z.y + z.h]
+    }
+
+    /// Matches the drawn zones to `zones`. `from` is where a newly added zone grows out of.
+    fn sync_shown(&mut self, animate: bool, from: Option<[f32; 4]>) {
+        let animate = animate && self.tokens.motion.enabled;
+        self.shown.truncate(self.zones.len());
+        for (i, z) in self.zones.iter().enumerate() {
+            let target = Self::zone_target(*z);
+            if i >= self.shown.len() {
+                let start = from.filter(|_| animate).unwrap_or(target);
+                self.shown.push(start.map(|v| {
+                    let mut s = Spring::new(v, glass_gfx::morph_spring(true));
+                    s.snap(v);
+                    s
+                }));
+            }
+            for (s, v) in self.shown[i].iter_mut().zip(target) {
+                if animate {
+                    s.set_target(v);
+                } else {
+                    s.snap(v);
+                }
+            }
+        }
+        if animate {
+            self.start_animating();
+        }
+    }
+
+    fn shown_rect(&self, idx: usize) -> SpaceZoneRect {
+        match self.shown.get(idx) {
+            Some([l, t, r, b]) => SpaceZoneRect {
+                x: l.value,
+                y: t.value,
+                w: (r.value - l.value).max(0.0),
+                h: (b.value - t.value).max(0.0),
+            },
+            None => self.zones[idx],
+        }
+    }
+
+    fn start_animating(&mut self) {
+        if !self.animating {
+            self.last_frame = Instant::now();
+        }
+        self.animating = true;
+    }
+
+    /// Leaves with the overlay fading out; closes at once when motion is off.
+    fn finish(&mut self) {
+        if !self.tokens.motion.enabled {
+            self.closed = true;
+            return;
+        }
+        self.closing = true;
+        self.enter.config = glass_gfx::popover_spring(false);
+        self.enter.set_target(0.0);
+        self.start_animating();
+    }
+
+    fn step_frame(&mut self) {
+        let now = Instant::now();
+        let dt = glass_gfx::FrameClock::clamp_dt((now - self.last_frame).as_secs_f32());
+        self.last_frame = now;
+        let motion = self.tokens.motion;
+        let mut moving = motion.step_spring(&mut self.enter, dt);
+        for s in self.shown.iter_mut().flatten() {
+            moving |= motion.step_spring(s, dt);
+        }
+        if self.closing && self.enter.value <= 0.02 {
+            self.closed = true;
+            return;
+        }
+        self.animating = moving;
+        self.render();
+    }
+
     fn execute_button(&mut self, btn: ToolbarBtn) {
+        if self.closing {
+            return;
+        }
+        let origin = self.zones.get(self.selected).copied();
+        let victim = self.selected;
+        let before = self.zones.len();
+        self.apply_button(btn);
+        if btn == ToolbarBtn::DeleteZone && self.zones.len() < before && victim < self.shown.len() {
+            self.shown.remove(victim);
+        }
+        if btn.is_tool() {
+            let from = match btn {
+                ToolbarBtn::AddZone => self.zones.last().map(|z| {
+                    let (cx, cy) = (z.x + z.w * 0.5, z.y + z.h * 0.5);
+                    [
+                        cx - z.w * 0.46,
+                        cy - z.h * 0.46,
+                        cx + z.w * 0.46,
+                        cy + z.h * 0.46,
+                    ]
+                }),
+                _ => origin.map(Self::zone_target),
+            };
+            self.sync_shown(true, from);
+        }
+    }
+
+    fn apply_button(&mut self, btn: ToolbarBtn) {
         match btn {
             ToolbarBtn::SplitVertical => {
                 if let Some(new_idx) = split_zone_vertical(&mut self.zones, self.selected) {
@@ -641,7 +807,7 @@ impl EditorState {
                     name: format_auto_template_name(&self.zones),
                     zones: self.zones.clone(),
                 };
-                self.closed = true;
+                self.finish();
             }
             ToolbarBtn::SavePrimary => {
                 if let Some(id) = self.editing_id {
@@ -660,11 +826,11 @@ impl EditorState {
                         zones: self.zones.clone(),
                     };
                 }
-                self.closed = true;
+                self.finish();
             }
             ToolbarBtn::Cancel => {
                 self.outcome = SpacesEditorOutcome::Cancelled;
-                self.closed = true;
+                self.finish();
             }
         }
     }
@@ -675,8 +841,20 @@ impl EditorState {
         let t = &self.tokens;
         let ctx = &self.surface.d2d_ctx;
         let frame = self.surface.begin_frame_guard();
+        let enter = self.enter.value.clamp(0.0, 1.0);
         // SAFETY: Valid D2D1 device context between begin_frame_guard and finish_immediate.
         unsafe {
+            let _fade = (enter < 0.999).then(|| {
+                self.surface.push_opacity_layer(
+                    enter,
+                    D2D_RECT_F {
+                        left: 0.0,
+                        top: 0.0,
+                        right: self.sw_dip,
+                        bottom: self.sh_dip,
+                    },
+                )
+            });
             let veil_color = if t.effects.high_contrast {
                 color_with_alpha(t.bg, 0.80)
             } else if t.dark {
@@ -761,10 +939,10 @@ impl EditorState {
                 .chain(std::iter::once(self.selected).filter(|&i| i < self.zones.len()))
                 .collect();
 
-            let rad = t.radii.window.max(10.0);
+            let rad = t.radii.window;
             for idx in order {
                 let z = self.zones[idx];
-                let rect = zone_dip_rect(z, self.sw_dip, self.sh_dip);
+                let rect = zone_dip_rect(self.shown_rect(idx), self.sw_dip, self.sh_dip);
                 let is_sel = idx == self.selected;
                 let is_hov = self.hovered_zone.map(|(hi, _)| hi == idx).unwrap_or(false);
                 let fill_col = if t.effects.high_contrast {
@@ -774,18 +952,20 @@ impl EditorState {
                         color_with_alpha(t.bg, 0.86)
                     }
                 } else if is_sel {
-                    color_with_alpha(t.accent_soft, if t.dark { 0.56 } else { 0.62 })
+                    color_with_alpha(t.accent, 0.22)
                 } else if is_hov {
                     color_with_alpha(t.surface_glass, if t.dark { 0.52 } else { 0.60 })
                 } else {
                     color_with_alpha(t.surface_glass, if t.dark { 0.36 } else { 0.44 })
                 };
                 let border_col = if is_sel || (t.effects.high_contrast && is_hov) {
-                    color_with_alpha(t.accent, 0.96)
+                    color_with_alpha(t.accent, 0.86)
                 } else if is_hov {
-                    color_with_alpha(t.rim, 0.82)
+                    color_with_alpha(t.rim, 0.72)
+                } else if t.dark {
+                    HAIRLINE_DARK
                 } else {
-                    color_with_alpha(t.border, 0.68)
+                    HAIRLINE_LIGHT
                 };
                 let rr = D2D1_ROUNDED_RECT {
                     rect,
@@ -796,35 +976,10 @@ impl EditorState {
                     ctx.FillRoundedRectangle(&rr, &fb);
                 }
                 if let Ok(sb) = self.surface.get_or_create_brush(border_col) {
-                    ctx.DrawRoundedRectangle(&rr, &sb, if is_sel { 2.2 } else { 1.2 }, None);
+                    ctx.DrawRoundedRectangle(&rr, &sb, if is_sel { 1.5 } else { 1.0 }, None);
                 }
-                // Crisp specular top highlight inside each zone card
-                let spec_col = color_with_alpha(
-                    t.specular_top,
-                    if t.effects.high_contrast {
-                        0.0
-                    } else if is_sel {
-                        0.55
-                    } else {
-                        0.30
-                    },
-                );
-                if spec_col.a > 0.01 {
-                    if let Ok(hl) = self.surface.get_or_create_brush(spec_col) {
-                        ctx.DrawLine(
-                            D2D_POINT_2F {
-                                x: rect.left + rad,
-                                y: rect.top + 1.0,
-                            },
-                            D2D_POINT_2F {
-                                x: rect.right - rad,
-                                y: rect.top + 1.0,
-                            },
-                            &hl,
-                            1.0,
-                            None,
-                        );
-                    }
+                if !t.effects.high_contrast {
+                    glass_gfx::draw_glass_sheen(&self.surface, rect, rad, t, false, 0.6);
                 }
 
                 // Visible edge drag pills on the selected zone
@@ -897,54 +1052,35 @@ impl EditorState {
                     }
                 }
 
-                // Zone index and live percentage dimensions
+                // Zone index & live percentage readout using OpenType tabular numerals (Card 4E)
                 let cy = (rect.top + rect.bottom) * 0.5;
-                let num_s = format!("{}", idx + 1);
-                let nw: Vec<u16> = num_s.encode_utf16().collect();
-                let fg = if is_sel { t.text } else { t.text_secondary };
-                if let Ok(nb) = self.surface.get_or_create_brush(fg) {
-                    ctx.DrawText(
-                        &nw,
-                        &self.f_num,
-                        &D2D_RECT_F {
-                            left: rect.left + 8.0,
-                            top: cy - 34.0,
-                            right: rect.right - 8.0,
-                            bottom: cy + 6.0,
-                        },
-                        &nb,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-                }
-                let dim_s = format!(
+                let summary = format!(
                     "{}% × {}%",
                     (z.w * 100.0).round() as i32,
                     (z.h * 100.0).round() as i32
                 );
-                let dw: Vec<u16> = dim_s.encode_utf16().collect();
-                if let Ok(db) = self.surface.get_or_create_brush(t.text_secondary) {
-                    ctx.DrawText(
-                        &dw,
-                        &self.f_dim,
-                        &D2D_RECT_F {
-                            left: rect.left + 8.0,
-                            top: cy + 8.0,
-                            right: rect.right - 8.0,
-                            bottom: cy + 32.0,
-                        },
-                        &db,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-                }
+                let fg = if is_sel { t.text } else { t.text_secondary };
+                self.surface.draw_tabular_line(
+                    &summary,
+                    glass_core::T_TITLE * t.text_scale.clamp(0.85, 1.3),
+                    FontWeight::SemiBold,
+                    TextAlign::Center,
+                    false,
+                    D2D_RECT_F {
+                        left: rect.left + 8.0,
+                        top: cy - 12.0,
+                        right: rect.right - 8.0,
+                        bottom: cy + 12.0,
+                    },
+                    fg,
+                );
             }
 
-            // Floating Liquid Glass toolbar
+            // Floating Liquid Glass toolbar (R_COMPACT = 18 DIP)
             draw_glass_surface(
                 &self.surface,
                 self.toolbar_rect,
-                t.radii.pill.min(TOOLBAR_H_DIP * 0.5),
+                (R_COMPACT * t.radii.scale).clamp(10.0, R_COMPACT + 4.0),
                 GlassSurfaceLevel::Floating,
                 t,
                 1.0,
@@ -953,7 +1089,7 @@ impl EditorState {
                 draw_button(
                     &self.surface,
                     br,
-                    lbl,
+                    if btn.is_tool() { "" } else { lbl },
                     *var,
                     ControlState {
                         hovered: self.hovered_btn == Some(btn),
@@ -965,18 +1101,55 @@ impl EditorState {
                     1.0,
                     self.rtl,
                 );
+                if btn.is_tool() {
+                    draw_tool_icon(
+                        &self.surface,
+                        btn,
+                        D2D_POINT_2F {
+                            x: (br.left + br.right) * 0.5,
+                            y: (br.top + br.bottom) * 0.5,
+                        },
+                        color_with_alpha(t.text, if *disabled { 0.36 } else { 0.92 }),
+                    );
+                }
             }
 
-            // Bottom floating hint pill
-            let hint = self.lang.t("spaces.editor_hint");
-            let hw = (self.surface.measure_text_width(hint, &self.f_hint) + 28.0)
-                .clamp(220.0, (self.sw_dip - 40.0).max(220.0));
+            // Bottom floating hint pill clamped >= 16 DIP above Dock.top (ARCHITECTURE.md §4)
+            // The pill explains the tool under the cursor, else how dragging works.
+            let hint = match self
+                .hovered_btn
+                .and_then(|b| Some((b, b.shortcut()?)))
+                .and_then(|(b, key)| {
+                    let (_, label, _, _) = specs.iter().find(|(s, _, _, _)| *s == b)?;
+                    Some((*label, key))
+                }) {
+                Some((label, key)) => {
+                    let name = label.trim_matches(['|', '—', '+', ' ']);
+                    if key.is_empty() {
+                        name.to_string()
+                    } else {
+                        format!("{name} · {key}")
+                    }
+                }
+                None => self
+                    .lang
+                    .t("spaces.editor_hint")
+                    .split(" · ")
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+            };
+            let hw = (self.surface.measure_text_width(&hint, &self.f_hint) + 28.0)
+                .clamp(96.0, (self.sw_dip - 40.0).max(96.0));
             let hh = 30.0;
+            let dock_clr = crate::glass_island::glass_island_dock_clearance();
+            let (hl, ht, hri, hb_y) =
+                compute_editor_hint_rect(self.sw_dip, self.sh_dip, hw, hh, dock_clr);
             let hr = D2D_RECT_F {
-                left: (self.sw_dip - hw) * 0.5,
-                top: self.sh_dip - hh - 18.0,
-                right: (self.sw_dip + hw) * 0.5,
-                bottom: self.sh_dip - 18.0,
+                left: hl,
+                top: ht,
+                right: hri,
+                bottom: hb_y,
             };
             draw_glass_surface(
                 &self.surface,
@@ -1022,6 +1195,77 @@ impl EditorState {
     }
 }
 
+/// Zone tools drawn as small window layouts, in the project's 1.5 DIP round stroke.
+fn draw_tool_icon(surface: &GfxSurface, btn: ToolbarBtn, c: D2D_POINT_2F, color: D2D1_COLOR_F) {
+    let Ok(brush) = surface.get_or_create_brush(color) else {
+        return;
+    };
+    let ctx = &surface.d2d_ctx;
+    let line = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        // SAFETY: called inside the surface's active draw session.
+        unsafe {
+            ctx.DrawLine(
+                D2D_POINT_2F {
+                    x: c.x + x0,
+                    y: c.y + y0,
+                },
+                D2D_POINT_2F {
+                    x: c.x + x1,
+                    y: c.y + y1,
+                },
+                &brush,
+                1.5,
+                None,
+            );
+        }
+    };
+    let frame = |half_w: f32, half_h: f32| {
+        // SAFETY: called inside the surface's active draw session.
+        unsafe {
+            ctx.DrawRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: c.x - half_w,
+                        top: c.y - half_h,
+                        right: c.x + half_w,
+                        bottom: c.y + half_h,
+                    },
+                    radiusX: 2.5,
+                    radiusY: 2.5,
+                },
+                &brush,
+                1.5,
+                None,
+            );
+        }
+    };
+    match btn {
+        ToolbarBtn::SplitVertical => {
+            frame(8.0, 6.5);
+            line(0.0, -6.5, 0.0, 6.5);
+        }
+        ToolbarBtn::SplitHorizontal => {
+            frame(8.0, 6.5);
+            line(-8.0, 0.0, 8.0, 0.0);
+        }
+        ToolbarBtn::AddZone => {
+            line(-6.0, 0.0, 6.0, 0.0);
+            line(0.0, -6.0, 0.0, 6.0);
+        }
+        ToolbarBtn::DeleteZone => {
+            line(-6.5, -4.5, 6.5, -4.5);
+            line(-2.0, -6.8, 2.0, -6.8);
+            line(-4.8, -4.5, -4.0, 6.5);
+            line(4.8, -4.5, 4.0, 6.5);
+            line(-4.0, 6.5, 4.0, 6.5);
+        }
+        ToolbarBtn::Reset5050 => {
+            let _ = glass_gfx::draw_vec_refresh(surface, c.x, c.y, 14.0, color, 0.0);
+        }
+        ToolbarBtn::SaveNew | ToolbarBtn::SavePrimary | ToolbarBtn::Cancel => {}
+    }
+}
+
 unsafe fn set_cursor_for_handle(handle: Option<DragHandle>) {
     let id = match handle {
         Some(DragHandle::Left | DragHandle::Right) => IDC_SIZEWE,
@@ -1047,7 +1291,27 @@ unsafe extern "system" fn editor_wnd_proc(
 }
 
 unsafe fn editor_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if glass_gfx::is_user_input(msg)
+        && EDITOR.with(|cell| {
+            cell.try_borrow()
+                .is_ok_and(|st| st.as_ref().is_some_and(|st| st.closing || st.closed))
+        })
+    {
+        return glass_gfx::ignore_input_while_closing(msg);
+    }
     match msg {
+        glass_gfx::WM_APP_GFX_DEVICE_LOST => {
+            EDITOR.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        if st.surface.recover_from_device_loss(hwnd, "spaces") {
+                            st.render();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
         WM_SETCURSOR => {
             let active_handle = EDITOR.with(|c| {
                 c.try_borrow().ok().and_then(|g| {
@@ -1070,6 +1334,9 @@ unsafe fn editor_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 if let Ok(mut g) = c.try_borrow_mut() {
                     if let Some(st) = g.as_mut() {
                         let mut pt = POINT::default();
+                        if st.closing {
+                            return;
+                        }
                         let _ = GetCursorPos(&mut pt);
                         let (xd, yd) = st.px_to_dip(pt);
                         if pt_in_rect(st.toolbar_rect, xd, yd) {
@@ -1131,6 +1398,7 @@ unsafe fn editor_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                 !shift_down,
                                 !ctrl_down,
                             );
+                            st.sync_shown(false, None);
                             st.render();
                             return;
                         }
@@ -1220,8 +1488,7 @@ unsafe fn editor_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 if let Ok(mut g) = c.try_borrow_mut() {
                     if let Some(st) = g.as_mut() {
                         if vk == VK_ESCAPE.0 {
-                            st.outcome = SpacesEditorOutcome::Cancelled;
-                            st.closed = true;
+                            st.execute_button(ToolbarBtn::Cancel);
                         } else if vk == VK_RETURN.0 {
                             st.execute_button(ToolbarBtn::SavePrimary);
                         } else if vk == VK_V.0 {
@@ -1307,7 +1574,8 @@ pub fn show_spaces_grid_editor(
         let sw = (wa.right - wa.left).max(200);
         let sh = (wa.bottom - wa.top).max(200);
         let dpi = mon.dpi.max(96.0);
-        let tokens = DesignTokens::from_theme(theme);
+        // Opaque panels, like Settings; only the veil over the desktop stays see-through.
+        let tokens = DesignTokens::solid_window(theme);
 
         let Ok(hwnd) = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
@@ -1341,15 +1609,11 @@ pub fn show_spaces_grid_editor(
             return SpacesEditorOutcome::Cancelled;
         };
         let ts = tokens.text_scale.clamp(0.85, 1.3);
-        let (Ok(f_num), Ok(f_dim), Ok(f_hint)) = (
-            surface.create_font_ex(34.0 * ts, FontWeight::Bold, TextAlign::Center, false),
-            surface.create_font_ex(13.0 * ts, FontWeight::SemiBold, TextAlign::Center, false),
-            surface.create_font_ex(
-                12.0 * ts,
-                FontWeight::Medium,
-                TextAlign::Center,
-                lang.is_rtl(),
-            ),
+        let Ok(f_hint) = surface.create_font_ex(
+            glass_core::T_SECONDARY * ts,
+            FontWeight::Medium,
+            TextAlign::Center,
+            lang.is_rtl(),
         ) else {
             drop(surface);
             let _ = DestroyWindow(hwnd);
@@ -1385,8 +1649,6 @@ pub fn show_spaces_grid_editor(
 
         let mut st = EditorState {
             surface,
-            f_num,
-            f_dim,
             f_hint,
             tokens,
             lang,
@@ -1399,6 +1661,11 @@ pub fn show_spaces_grid_editor(
             editing_id,
             editing_name,
             zones,
+            shown: Vec::new(),
+            enter: Spring::new(0.0, glass_gfx::space_spring(true)),
+            closing: false,
+            animating: false,
+            last_frame: Instant::now(),
             selected: 0,
             hovered_zone: None,
             hovered_btn: None,
@@ -1410,6 +1677,13 @@ pub fn show_spaces_grid_editor(
             closed: false,
             destroyed: false,
         };
+        st.sync_shown(false, None);
+        if st.tokens.motion.enabled {
+            st.enter.set_target(1.0);
+            st.start_animating();
+        } else {
+            st.enter.snap(1.0);
+        }
         st.render();
         EDITOR.with(|c| *c.borrow_mut() = Some(st));
         let _modal_guard = ActiveModalGuard::register(hwnd);
@@ -1417,30 +1691,29 @@ pub fn show_spaces_grid_editor(
         let _ = ShowWindow(hwnd, SW_SHOW);
         force_foreground_window(hwnd);
 
-        let mut msg = MSG::default();
-        loop {
-            let closed = EDITOR.with(|c| {
-                c.try_borrow()
-                    .ok()
-                    .and_then(|g| g.as_ref().map(|s| s.closed))
-                    .unwrap_or(true)
-            });
-            if closed {
-                break;
-            }
-            let ret = GetMessageW(&mut msg, HWND::default(), 0, 0);
-            if ret.0 == 0 {
-                PostQuitMessage(msg.wParam.0 as i32);
-                break;
-            }
-            if ret.0 < 0 {
-                break;
-            }
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+        glass_gfx::run_modal_frame_loop(
+            || {
+                EDITOR.with(|c| {
+                    c.try_borrow()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|s| (s.closed, s.animating)))
+                        .unwrap_or((true, false))
+                })
+            },
+            || {
+                EDITOR.with(|c| {
+                    let Ok(mut g) = c.try_borrow_mut() else {
+                        return false;
+                    };
+                    let Some(st) = g.as_mut() else {
+                        return false;
+                    };
+                    st.step_frame();
+                    st.animating && !st.closed
+                })
+            },
+        );
 
-        drop(_modal_guard);
         let (outcome, already_destroyed) = EDITOR.with(|c| {
             c.try_borrow_mut()
                 .ok()
@@ -1448,6 +1721,7 @@ pub fn show_spaces_grid_editor(
                 .map(|s| (s.outcome, s.destroyed))
                 .unwrap_or((SpacesEditorOutcome::Cancelled, false))
         });
+        drop(_modal_guard);
         if !already_destroyed {
             let _ = DestroyWindow(hwnd);
         }
@@ -1571,5 +1845,24 @@ mod tests {
             false,
         );
         assert!((moved[0].x - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn editor_hint_pill_stays_at_least_16dip_above_dock() {
+        // Dock hidden (0 DIP clearance): sits 16 DIP above screen bottom.
+        let (_, top0, _, bot0) = compute_editor_hint_rect(1280.0, 720.0, 320.0, 30.0, 0.0);
+        assert!((720.0 - bot0 - 16.0).abs() < 0.01);
+        assert!((bot0 - top0 - 30.0).abs() < 0.01);
+
+        // Dock visible (72 DIP clearance): bottom <= dock_top - 16 DIP = 720 - 72 - 16 = 632.
+        let (_, top1, _, bot1) = compute_editor_hint_rect(1280.0, 720.0, 320.0, 30.0, 72.0);
+        let dock_top = 720.0 - 72.0;
+        assert!(dock_top - bot1 >= 16.0 - 0.01);
+        assert!((bot1 - top1 - 30.0).abs() < 0.01);
+
+        // Compact screen height still keeps hint below top toolbar.
+        let (_, top2, _, bot2) = compute_editor_hint_rect(800.0, 180.0, 320.0, 30.0, 96.0);
+        assert!(top2 >= TOOLBAR_TOP_DIP + TOOLBAR_H_DIP + 8.0 - 0.01);
+        assert!(bot2 <= 180.0 - 16.0 + 0.01);
     }
 }

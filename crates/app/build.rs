@@ -49,127 +49,92 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Signed distance to a rounded box centered at `(cx, cy)` with half-extents `(hx, hy)` and corner radius `r`.
-fn sd_rounded_box(px: f32, py: f32, cx: f32, cy: f32, hx: f32, hy: f32, r: f32) -> f32 {
-    let dx = (px - cx).abs() - (hx - r);
-    let dy = (py - cy).abs() - (hy - r);
-    let out_d = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt();
-    let in_d = dx.max(dy).min(0.0);
-    out_d + in_d - r
+fn rgb(hex: u32) -> [f32; 3] {
+    let [_, r, g, b] = hex.to_be_bytes();
+    [r, g, b].map(|c| f32::from(c) / 255.0)
 }
 
-/// Alpha-composites straight RGBA `src` over straight RGBA `dst`.
-fn over(dst: [f32; 4], src: [f32; 4]) -> [f32; 4] {
-    let sa = clamp01(src[3]);
-    let da = clamp01(dst[3]);
-    let out_a = sa + da * (1.0 - sa);
-    if out_a <= 1e-6 {
-        return [0.0; 4];
-    }
-    let inv = 1.0 / out_a;
-    [
-        (src[0] * sa + dst[0] * da * (1.0 - sa)) * inv,
-        (src[1] * sa + dst[1] * da * (1.0 - sa)) * inv,
-        (src[2] * sa + dst[2] * da * (1.0 - sa)) * inv,
-        out_a,
-    ]
+fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    std::array::from_fn(|i| a[i] * (1.0 - t) + b[i] * t)
 }
 
-/// Samples the minimalist GlassShell emblem at normalized coordinates `(u, v)` in `[-1, 1]`.
-/// Motif: deep obsidian-sapphire liquid-glass squircle with subtle cyan-blue Fresnel bloom and
-/// two clean overlapping frosted glass panes (crisp and unmistakable from 16px tray to 256px desktop).
+/// Coverage of a shape from its signed distance, with a `soft` wide edge.
+fn fill(d: f32, soft: f32) -> f32 {
+    1.0 - smoothstep(-soft, soft, d)
+}
+
+/// Signed distance to a rounded square centred at `(c, c)`; `n > 2` gives continuous corners.
+fn sd_squircle(u: f32, v: f32, c: f32, half: f32, r: f32, n: f32) -> f32 {
+    let dx = (u - c).abs() - (half - r);
+    let dy = (v - c).abs() - (half - r);
+    let out = (dx.max(0.0).powf(n) + dy.max(0.0).powf(n)).powf(1.0 / n);
+    out + dx.max(dy).min(0.0) - r
+}
+
+fn front_pane(u: f32, v: f32) -> f32 {
+    sd_squircle(u, v, 0.15, 0.44, 0.21, 2.6)
+}
+
+/// What lies behind the front pane: the soft-rose plate and the cream-to-lime back pane.
+/// A wide `soft` edge stands in for the backdrop blur.
+fn icon_backdrop(u: f32, v: f32, soft: f32) -> [f32; 3] {
+    let t = clamp01((u * 0.35 + v * 0.94 + 1.0) * 0.5);
+    let base = mix(rgb(0xFF_9D_B8), rgb(0xB0_2A_6E), t);
+    let glow = 1.0 - smoothstep(0.0, 1.5, (u + 0.45).hypot(v + 0.85));
+    let base = mix(base, rgb(0xFF_E1_D6), glow * 0.60);
+    let pane = mix(
+        rgb(0xFF_F0_E8),
+        rgb(0xC8_F5_6A),
+        clamp01((u + v + 1.0) * 0.75),
+    );
+    mix(
+        base,
+        pane,
+        fill(sd_squircle(u, v, -0.17, 0.43, 0.21, 2.6), soft),
+    )
+}
+
+/// Samples the GlassShell emblem at normalized coordinates `(u, v)` in `[-1, 1]`:
+/// two panes on a soft-rose squircle, the front one frosted glass that bends what is behind it.
 fn sample_glassshell_icon(u: f32, v: f32, aa: f32) -> [f32; 4] {
-    let mut col = [0.0_f32; 4];
+    let d = front_pane(u, v);
+    let mut col = icon_backdrop(u, v, aa);
 
-    // 1. Outer squircle base (deep sapphire-midnight liquid glass)
-    let d_outer = sd_rounded_box(u, v, 0.0, 0.0, 0.88, 0.88, 0.30);
-    let outer_cov = 1.0 - smoothstep(-aa, aa, d_outer);
-    if outer_cov > 0.001 {
-        let t_diag = clamp01((u * 0.48 + v * 0.72 + 0.88) * 0.54);
-        let r = 0.05 + 0.06 * (1.0 - t_diag) + 0.02 * t_diag;
-        let g = 0.12 + 0.21 * (1.0 - t_diag) + 0.04 * t_diag;
-        let b = 0.25 + 0.34 * (1.0 - t_diag) + 0.13 * t_diag;
+    // Contact shadow of the front pane
+    let shadow = 1.0 - smoothstep(-0.10, 0.20, front_pane(u - 0.015, v - 0.07));
+    col = mix(col, rgb(0x4A_0A_2C), shadow * 0.38);
 
-        // Soft upper-left luminous refraction glow
-        let glow_d = ((u + 0.34).powi(2) + (v + 0.40).powi(2)).sqrt();
-        let glow = (1.0 - smoothstep(0.0, 1.08, glow_d)) * 0.36;
-        let base = [
-            clamp01(r + glow * 0.28),
-            clamp01(g + glow * 0.76),
-            clamp01(b + glow * 1.00),
-            outer_cov,
-        ];
-        col = over(col, base);
+    // Edge lens: the backdrop is pushed along the outward normal near the border
+    let e = 0.004;
+    let nx = (front_pane(u + e, v) - front_pane(u - e, v)) / (2.0 * e);
+    let ny = (front_pane(u, v + e) - front_pane(u, v - e)) / (2.0 * e);
+    let bend = (1.0 - smoothstep(0.0, 0.14, -d)).powi(2) * 0.11;
+    let frosted = icon_backdrop(u - nx * bend, v - ny * bend, aa.max(0.085));
+    let tint = 0.52 + (0.22 - 0.52) * clamp01((u + v + 1.0) * 0.5);
+    let mut pane = mix(frosted, [1.0; 3], tint);
 
-        // Crisp translucent outer glass specular rim
-        let rim = (1.0 - smoothstep(0.0, 0.058 + aa, d_outer.abs())) * outer_cov;
-        if rim > 0.001 {
-            let top_bias = clamp01((-v * 0.70 - u * 0.25) * 0.68 + 0.52);
-            let rim_a = rim * (0.22 + 0.48 * top_bias);
-            col = over(col, [0.84, 0.95, 1.0, rim_a]);
-        }
-    }
+    // Specular rim: bright towards the light (top-left), softer bounce bottom-right
+    let facing = -(nx * 0.55 + ny * 0.83);
+    let spec = clamp01(facing).powf(1.6) * 0.95 + clamp01(-facing).powi(3) * 0.55 + 0.16;
+    let rim = 1.0 - smoothstep(0.0, 0.026 + aa, -d);
+    pane = mix(pane, [1.0; 3], clamp01(rim * spec));
+    col = mix(col, pane, fill(d, aa));
 
-    // 2. Back translucent sky-ice glass pane (upper-left shifted, bold for 16px clarity)
-    let d_back = sd_rounded_box(u, v, -0.12, -0.10, 0.40, 0.40, 0.15);
-    let back_cov = 1.0 - smoothstep(-aa, aa, d_back);
-    if back_cov > 0.001 {
-        let back_t = clamp01((u + v + 0.9) * 0.5);
-        let back_col = [
-            0.34 + 0.18 * (1.0 - back_t),
-            0.76 + 0.15 * (1.0 - back_t),
-            1.00,
-            0.46 * back_cov,
-        ];
-        col = over(col, back_col);
-        let b_rim = (1.0 - smoothstep(0.0, 0.044 + aa, d_back.abs())) * back_cov;
-        if b_rim > 0.001 {
-            col = over(col, [0.94, 0.99, 1.0, b_rim * 0.64]);
-        }
-    }
+    // Outer squircle plate with its own thin highlight
+    let plate = sd_squircle(u, v, 0.0, 0.90, 0.46, 2.7);
+    let edge = 1.0 - smoothstep(0.0, 0.016 + aa, -plate);
+    let light = clamp01((-v * 0.8 - u * 0.5) * 0.7 + 0.45);
+    col = mix(col, [1.0; 3], edge * (0.08 + 0.55 * light));
 
-    // 3. Soft contact shadow from front pane onto back pane
-    let d_shadow = sd_rounded_box(u, v, 0.11, 0.14, 0.40, 0.40, 0.15);
-    let shadow_cov = (1.0 - smoothstep(-0.02, 0.11, d_shadow)) * outer_cov;
-    if shadow_cov > 0.001 {
-        col = over(col, [0.02, 0.05, 0.12, shadow_cov * 0.34]);
-    }
-
-    // 4. Front elevated frosted white-pearl glass pane (lower-right shifted)
-    let d_front = sd_rounded_box(u, v, 0.13, 0.11, 0.40, 0.40, 0.15);
-    let front_cov = 1.0 - smoothstep(-aa, aa, d_front);
-    if front_cov > 0.001 {
-        let ft = clamp01(((u - 0.13) + (v - 0.11) + 0.72) * 0.68);
-        let front_col = [
-            0.96 - 0.12 * ft,
-            0.99 - 0.07 * ft,
-            1.00 - 0.01 * ft,
-            0.94 * front_cov,
-        ];
-        col = over(col, front_col);
-
-        // Specular diagonal glass sheen across front pane
-        let sheen = 1.0 - smoothstep(0.0, 0.25, ((u - 0.02) + (v - 0.02)).abs());
-        if sheen > 0.001 {
-            col = over(col, [1.0, 1.0, 1.0, sheen * 0.26 * front_cov]);
-        }
-
-        // Crisp luminous inner edge around front pane
-        let f_rim = (1.0 - smoothstep(0.0, 0.038 + aa, d_front.abs())) * front_cov;
-        if f_rim > 0.001 {
-            col = over(col, [1.0, 1.0, 1.0, f_rim * 0.80]);
-        }
-    }
-
-    col
+    [col[0], col[1], col[2], fill(plate, aa * 0.7)]
 }
 
 /// Renders a 32-bit BGRA Win32 DIB (40-byte BITMAPINFOHEADER + bottom-up BGRA + 1bpp AND mask).
 fn render_icon_dib(size: u32) -> Vec<u8> {
     let w = size as usize;
     let h = size as usize;
-    let ss = if size <= 32 { 4 } else { 2 };
-    let aa = (1.4 / size as f32).max(0.008);
+    let ss = if size <= 64 { 4 } else { 2 };
+    let aa = (1.4 / size as f32).max(0.006);
 
     let mut rgba = vec![[0u8; 4]; w * h];
     for y in 0..h {

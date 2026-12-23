@@ -3,12 +3,14 @@ pub mod draft;
 pub mod first_run;
 pub mod model;
 pub mod search;
+pub mod sheets;
 pub mod tabs;
 pub mod whats_new_modal;
 
 pub use about::{show_about_window, show_about_window_themed};
 pub use first_run::show_first_run_setup;
 pub use model::{SettingsOutcome, SettingsTab};
+pub use sheets::show_legacy_migration_sheet;
 pub use whats_new_modal::{show_whats_new_modal, tab_from_id};
 
 use crate::draft::{
@@ -16,15 +18,15 @@ use crate::draft::{
     SettingsSnapshot, SystemDraft,
 };
 use crate::model::{
-    ControlAction, FocusTarget, HitControl, HoverTarget, PreviewModuleDrag, SettingsState,
+    reset_section_to_defaults, ControlAction, FocusTarget, HitControl, HoverTarget, SettingsState,
     SidebarGroup, SliderKind, SliderTrack, UpdateUiStatus,
 };
 use crate::tabs::{
-    render_tab_content, CONTENT_BOTTOM_PAD, CONTENT_TOP, FOOTER_H, HEADER_H, SIDE_W,
+    render_tab_content, side_w, view_top, CONTENT_BOTTOM_PAD, CONTENT_TOP, HEADER_H,
 };
 use glass_core::backup::{
-    active_backups_dir, create_auto_backup, create_backup_zip, list_local_backups, restore_backup,
-    BackupCategory,
+    active_backups_dir, create_auto_backup, create_backup_zip, inspect_backup, list_local_backups,
+    restore_backup, BackupCategory,
 };
 use glass_core::diagnostics::export_diagnostics_zip;
 use glass_core::footprint::{
@@ -32,43 +34,53 @@ use glass_core::footprint::{
 };
 use glass_core::logging::set_log_level;
 use glass_core::meta::{
-    build_bug_report_url, APP_NAME, APP_VERSION, GITHUB_CHANGELOG_URL, GITHUB_DISCUSSIONS_URL,
+    build_bug_report_url, APP_VERSION, GITHUB_CHANGELOG_URL, GITHUB_DISCUSSIONS_URL,
     GITHUB_FEATURE_REQUEST_URL, GITHUB_RELEASES_URL,
 };
 use glass_core::paths;
 use glass_core::updater::{load_update_history, ReleaseInfo, UpdateCheckResult};
+use glass_core::ChromaticEdgeMode;
 use glass_core::{
-    AppConfig, ConfigChangeSet, LogLevel, ModuleVisibility, NotificationBannerPosition, Spring,
-    SpringConfig, TopBarModuleId, TopBarModulesConfig, TopBarZone, UiLang,
+    AppConfig, ConfigChangeSet, LogLevel, ModuleVisibility, Spring, SpringConfig, SurfaceRole,
+    ThemeMode, TopBarModuleId, TopBarModulesConfig, R_POPOVER, R_WINDOW,
 };
 use glass_gfx::{
     color_with_alpha, dpi_from_wm_dpichanged, draw_apply_changes_bar_animated, draw_button,
     draw_floating_glass_pill, draw_focus_ring, draw_inset_row_divider, draw_mini_badge,
-    draw_search_field, draw_specular_rim, draw_vec_balance, draw_vec_battery_glyph, draw_vec_bolt,
-    draw_vec_control_center, draw_vec_display, draw_vec_dock_glyph, draw_vec_gear, draw_vec_lock,
-    draw_vec_mirror, draw_vec_mixer_sliders, draw_vec_refresh, draw_vec_sun, draw_vec_theme,
-    force_foreground_window, measure_apply_bar_rects, monitor_from_cursor,
-    show_glass_popover_themed_rtl, wait_for_vblank_or_fallback, ActiveModalGuard, ApplyBarLabels,
-    ApplyBarState, ButtonVariant, ControlState, DesignTokens, FontWeight, GfxSurface,
-    GlassBackdropWindow, MotionTokens, PopoverAnchor, PopoverEntry, StatusTone, TextAlign,
+    draw_modal_scrim, draw_search_field, draw_specular_rim, draw_tooltip_bubble,
+    draw_traffic_lights, draw_vec_battery_glyph, draw_vec_dock_glyph, draw_vec_file_image,
+    draw_vec_gear, draw_vec_lock, draw_vec_refresh, draw_vec_reset_ccw, draw_vec_theme,
+    force_foreground_window, measure_apply_bar_rects, monitor_from_cursor, perf_trace_enabled,
+    perf_trace_record_frame, show_color_editor_popover, show_glass_popover_themed_rtl,
+    ActiveModalGuard, ApplyBarLabels, ApplyBarState, ButtonVariant, ColorEditorOptions,
+    ControlState, DesignTokens, FontWeight, GfxSurface, MotionTokens, PopoverAnchor, PopoverEntry,
+    StatusTone, TextAlign, TrafficLightKind,
 };
+use glass_gfx::{draw_glass_sheen, draw_hover_glint, fill_glass_cutout};
 use glass_win_shell::{
-    apply_windows_taskbar_settings, check_for_updates_sync, clear_clipboard_history,
-    detect_hardware_capabilities, detect_os_lang, generate_and_open_battery_report,
-    get_battery_details, get_system_specs, is_autostart_enabled, is_desktop_context_menu_enabled,
-    is_windows_dark_theme_enabled, open_battery_settings, open_folder_in_explorer,
-    open_url_in_browser, open_windows_taskbar_settings, perform_safe_cleanup, pick_export_zip_path,
-    pick_import_backup_path, read_windows_taskbar_settings, remove_all_registry_entries,
-    reveal_file_in_explorer, set_autostart, set_battery_saver_threshold,
-    set_desktop_context_menu_enabled, set_power_mode, set_screen_timeout_dc_minutes,
-    set_sleep_timeout_dc_minutes, stage_portable_update, CleanupOptions, StagedUpdate,
-    WindowsTaskbarSettings,
+    apply_wallpaper_picture, apply_wallpaper_solid_color, apply_windows_taskbar_settings,
+    check_for_updates_sync, clear_clipboard_history, clear_wallpaper_caches,
+    decode_wallpaper_hero_preview_bgra, decode_wallpaper_thumbnail_bgra,
+    detect_hardware_capabilities, detect_os_lang, enumerate_wallpaper_monitors,
+    extract_accent_from_wallpaper_file, generate_and_open_battery_report, get_battery_details,
+    get_current_windows_wallpaper, get_system_specs, import_custom_wallpaper, is_autostart_enabled,
+    is_desktop_context_menu_enabled, is_desktop_context_menu_ours, is_windows_dark_theme_enabled,
+    list_slideshow_candidates, list_wallpaper_catalog, open_battery_settings,
+    open_folder_in_explorer, open_url_in_browser, open_windows_taskbar_settings,
+    perform_safe_cleanup, pick_export_zip_path, pick_import_backup_path, pick_wallpaper_folder,
+    pick_wallpaper_images, prepare_wallpaper_for_apply, read_windows_taskbar_settings,
+    reclaim_topmost, remove_all_registry_entries, remove_custom_wallpaper,
+    restore_and_focus_window, restore_previous_wallpaper, reveal_file_in_explorer, set_autostart,
+    set_battery_saver_threshold, set_desktop_context_menu_enabled, set_power_mode,
+    set_screen_timeout_dc_minutes, set_sleep_timeout_dc_minutes, stage_portable_update,
+    wallpaper_fx_cache_bytes, yield_topmost_to_foreground, CleanupOptions, SlideshowScheduler,
+    StagedUpdate, WallpaperColorAnalysis, WallpaperSource, WindowsTaskbarSettings,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use windows::core::w;
 use windows::Foundation::Numerics::Matrix3x2;
@@ -86,15 +98,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_F, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR,
     VK_RETURN, VK_RIGHT, VK_S, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, VK_Z,
 };
+use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetWindowRect,
-    LoadCursorW, MessageBoxW, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SendMessageW, SetWindowPos, ShowWindow, TranslateMessage, HMENU, HTCAPTION, HWND_TOPMOST,
-    IDC_ARROW, IDYES, MB_ICONWARNING, MB_YESNO, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_SHOW, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
-    WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCLBUTTONDOWN, WM_QUIT, WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowRect, LoadCursorW, PostMessageW,
+    RegisterClassExW, SendMessageW, SetWindowPos, ShowWindow, HMENU, HTCAPTION, HWND_TOPMOST,
+    IDC_ARROW, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_MINIMIZE, SW_SHOW, WM_ACTIVATE,
+    WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_DROPFILES,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCLBUTTONDOWN,
+    WM_RBUTTONDOWN, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WM_APP_UPD_CHECK_DONE: u32 = WM_APP + 210;
@@ -102,20 +113,113 @@ const WM_APP_UPD_PROGRESS: u32 = WM_APP + 211;
 const WM_APP_UPD_STAGE_DONE: u32 = WM_APP + 212;
 const WM_APP_APPLY_DONE: u32 = WM_APP + 213;
 const WM_APP_BATTERY_REPORT_DONE: u32 = WM_APP + 214;
+const WM_APP_WP_THUMB_READY: u32 = WM_APP + 215;
+const WM_APP_WP_HERO_READY: u32 = WM_APP + 216;
+const WM_APP_WP_APPLY_DONE: u32 = WM_APP + 217;
+const WM_APP_WP_IMPORT_DONE: u32 = WM_APP + 218;
+/// Another window was activated: let it cover Settings.
+const WM_APP_YIELD_TOPMOST: u32 = WM_APP + 219;
 
-static UPD_CHECK_MAILBOX: Mutex<Option<UpdateCheckResult>> = Mutex::new(None);
-static UPD_PROGRESS_MAILBOX: Mutex<Option<(u64, u64)>> = Mutex::new(None);
-static UPD_STAGE_MAILBOX: Mutex<Option<Result<StagedUpdate, String>>> = Mutex::new(None);
-static APPLY_RESULT_MAILBOX: Mutex<Option<ApplyWorkerResult>> = Mutex::new(None);
-static BATTERY_REPORT_MAILBOX: Mutex<Option<Option<std::path::PathBuf>>> = Mutex::new(None);
+struct WpThumbDecoded {
+    tab_gen: u64,
+    path: String,
+    width: u32,
+    height: u32,
+    bgra: Vec<u8>,
+    analysis: WallpaperColorAnalysis,
+}
+
+struct WpHeroDecoded {
+    tab_gen: u64,
+    path: String,
+    dim_pct: u8,
+    blur_pct: u8,
+    width: u32,
+    height: u32,
+    bgra: Vec<u8>,
+    analysis: WallpaperColorAnalysis,
+}
+
+struct WpApplyDone {
+    session_gen: u64,
+    result: Result<(String, Option<[u8; 3]>), String>,
+}
+
+struct WpImportDone {
+    session_gen: u64,
+    imported: usize,
+    last_path: Option<std::path::PathBuf>,
+    error: Option<String>,
+}
+
+static SETTINGS_SESSION_GEN: AtomicU64 = AtomicU64::new(1);
+static UPD_CHECK_MAILBOX: Mutex<Option<(u64, UpdateCheckResult)>> = Mutex::new(None);
+static UPD_PROGRESS_MAILBOX: Mutex<Option<(u64, (u64, u64))>> = Mutex::new(None);
+static UPD_STAGE_MAILBOX: Mutex<Option<(u64, Result<StagedUpdate, String>)>> = Mutex::new(None);
+static APPLY_RESULT_MAILBOX: Mutex<Option<(u64, ApplyWorkerResult)>> = Mutex::new(None);
+static BATTERY_REPORT_MAILBOX: Mutex<Option<(u64, Option<std::path::PathBuf>)>> = Mutex::new(None);
+static WP_THUMB_MAILBOX: Mutex<Vec<WpThumbDecoded>> = Mutex::new(Vec::new());
+static WP_HERO_MAILBOX: Mutex<Option<WpHeroDecoded>> = Mutex::new(None);
+static WP_APPLY_MAILBOX: Mutex<Option<WpApplyDone>> = Mutex::new(None);
+static WP_IMPORT_MAILBOX: Mutex<Option<WpImportDone>> = Mutex::new(None);
 static DISCOVERED_UPDATE: Mutex<Option<ReleaseInfo>> = Mutex::new(None);
+static CACHED_UPDATE_CHECK: Mutex<Option<UpdateCheckResult>> = Mutex::new(None);
+static AUTO_START_UPD_DOWNLOAD: AtomicBool = AtomicBool::new(false);
+static TEST_NOTIF_HANDLER: Mutex<
+    Option<fn(&glass_win_shell::CapturedNotification, &AppConfig, glass_core::UiLang)>,
+> = Mutex::new(None);
+
+/// Registers the live UI handler invoked when the user clicks `Test Notification` inside
+/// Settings Center so the Liquid Glass banner renders immediately in portable single-exe mode.
+pub fn set_test_notification_handler(
+    handler: fn(&glass_win_shell::CapturedNotification, &AppConfig, glass_core::UiLang),
+) {
+    if let Ok(mut g) = TEST_NOTIF_HANDLER.lock() {
+        *g = Some(handler);
+    }
+}
 
 /// Stores a newly discovered release (e.g. from the background startup update check) so opening
 /// Settings Center immediately displays it instead of resetting to `Idle`.
 pub fn set_discovered_update(release: Option<ReleaseInfo>) {
     if let Ok(mut g) = DISCOVERED_UPDATE.lock() {
-        *g = release;
+        *g = release.clone();
     }
+    if let Some(rel) = release {
+        if let Ok(mut g) = CACHED_UPDATE_CHECK.lock() {
+            *g = Some(UpdateCheckResult::UpdateAvailable(rel));
+        }
+    }
+}
+
+/// Caches the latest background/manual update check result so `Updates & About` displays
+/// up-to-date, skipped, or offline status silently without needing a popup or extra request.
+pub fn set_cached_update_check(result: Option<UpdateCheckResult>) {
+    let discovered = match &result {
+        Some(UpdateCheckResult::UpdateAvailable(rel)) => Some(rel.clone()),
+        _ => None,
+    };
+    if let Ok(mut g) = DISCOVERED_UPDATE.lock() {
+        *g = discovered;
+    }
+    if let Ok(mut g) = CACHED_UPDATE_CHECK.lock() {
+        *g = result;
+    }
+}
+
+/// Returns the cached update check result, if any.
+pub fn get_cached_update_check() -> Option<UpdateCheckResult> {
+    CACHED_UPDATE_CHECK.lock().ok().and_then(|g| g.clone())
+}
+
+/// Requests that the next Settings open on `Updates & About` immediately start the existing
+/// signed `HTTPS + SHA-256 + ECDSA P-256` download/verify/stage flow (used by `[Update Now]`).
+pub fn set_auto_start_update_download(enabled: bool) {
+    AUTO_START_UPD_DOWNLOAD.store(enabled, Ordering::Release);
+}
+
+fn take_auto_start_update_download() -> bool {
+    AUTO_START_UPD_DOWNLOAD.swap(false, Ordering::AcqRel)
 }
 
 /// Returns the cached release discovered by the background update check, if any.
@@ -190,17 +294,112 @@ fn notify_apply_cb(cfg: &AppConfig, diff: &ConfigChangeSet) {
 
 enum DeferredAction {
     ExportBackupZip(AppConfig),
-    ImportBackupFile(AppConfig, BackupCategory),
+    ImportBackupFile(AppConfig),
+    RestoreLocalBackupModal(std::path::PathBuf),
     ExportDiagnostics(AppConfig),
     ExportManifest(glass_core::footprint::InstallationManifest),
     ResetDefaults,
+    ResetSectionConfirm(SettingsTab),
+    OpenColorEditor,
+    OpenWallpaperSolidColorEditor,
+    WallpaperContextMenu {
+        path: std::path::PathBuf,
+        source: WallpaperSource,
+        screen_x: i32,
+        screen_y: i32,
+    },
+    ImportWallpaperImages,
+    ChooseSlideshowFolder,
+    AddSlideshowFolder,
+    ExtractWallpaperAccentNow(std::path::PathBuf),
+    SendTestNotification,
     RunFirstRunSetup,
     ShowWhatsNewPopup,
     DeleteSpaceConfirmed(u64),
     ClearClipboardHistoryConfirmed,
-    OpenNotifBannerPosPicker,
+    OpenChoices {
+        anchor: D2D_RECT_F,
+        items: Vec<(String, bool, ControlAction)>,
+    },
     CleanUninstall,
     NotifyLive(AppConfig, ConfigChangeSet),
+}
+
+/// Edge of a sheet lying over other content: a hairline, or the High Contrast border.
+pub(crate) fn draw_sheet_edge(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    radius: f32,
+    tokens: &DesignTokens,
+) {
+    if !tokens.solid {
+        draw_specular_rim(surface, rect, radius, tokens, 1.0);
+        return;
+    }
+    if let Ok(line) = surface.get_or_create_brush(tokens.border) {
+        // SAFETY: called inside the surface's active draw session.
+        unsafe {
+            surface.d2d_ctx.DrawRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect,
+                    radiusX: radius,
+                    radiusY: radius,
+                },
+                &line,
+                1.0,
+                None,
+            );
+        }
+    }
+}
+
+/// Space between groups of the sidebar; the groups carry no headings.
+const SIDEBAR_GROUP_GAP: f32 = 13.0;
+
+/// A white glyph on a small coloured tile, one colour per page.
+fn draw_sidebar_tab_tile(surface: &GfxSurface, tab: SettingsTab, cx: f32, cy: f32) {
+    use glass_core::icon_tile as c;
+    const HALF: f32 = 10.0;
+    let [r, g, b] = match tab {
+        SettingsTab::General | SettingsTab::PowerTools => c::GRAY,
+        SettingsTab::Appearance
+        | SettingsTab::Dock
+        | SettingsTab::Displays
+        | SettingsTab::FootprintCleanup => c::BLUE,
+        SettingsTab::Wallpaper | SettingsTab::TopBar | SettingsTab::BackupRestore => c::TEAL,
+        SettingsTab::Animations | SettingsTab::Performance => c::ORANGE,
+        SettingsTab::Previews => c::PURPLE,
+        SettingsTab::Island => c::INDIGO,
+        SettingsTab::Spaces => c::PINK,
+        SettingsTab::NotificationsPrivacy => c::RED,
+        SettingsTab::Battery | SettingsTab::UpdatesAbout => c::GREEN,
+    }
+    .map(|v| v as f32 / 255.0);
+    if let Ok(fill) = surface.get_or_create_brush(D2D1_COLOR_F { r, g, b, a: 1.0 }) {
+        // SAFETY: called inside the surface's active draw session.
+        unsafe {
+            surface.d2d_ctx.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: cx - HALF,
+                        top: cy - HALF,
+                        right: cx + HALF,
+                        bottom: cy + HALF,
+                    },
+                    radiusX: 5.5,
+                    radiusY: 5.5,
+                },
+                &fill,
+            );
+        }
+    }
+    let white = D2D1_COLOR_F {
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+        a: 1.0,
+    };
+    draw_sidebar_tab_icon(surface, tab, cx, cy, 13.0, white);
 }
 
 fn draw_sidebar_tab_icon(
@@ -219,40 +418,49 @@ fn draw_sidebar_tab_icon(
             let _ = draw_vec_dock_glyph(surface, cx, cy, size, color);
         }
         SettingsTab::Previews => {
-            let _ = draw_vec_mirror(surface, cx, cy, size, color);
+            let _ = glass_gfx::draw_vec_windows(surface, cx, cy, size, color);
         }
         SettingsTab::TopBar => {
-            let _ = draw_vec_control_center(surface, cx, cy, size, color);
+            let _ = glass_gfx::draw_vec_top_bar(surface, cx, cy, size, color);
+        }
+        SettingsTab::Island => {
+            let _ = glass_gfx::draw_vec_island(surface, cx, cy, size, color);
+        }
+        SettingsTab::Displays => {
+            let _ = glass_gfx::draw_vec_display(surface, cx, cy, size, color);
         }
         SettingsTab::Spaces => {
-            let _ = draw_vec_mirror(surface, cx, cy, size, color);
+            let _ = glass_gfx::draw_vec_widgets_grid(surface, cx, cy, size, color);
         }
         SettingsTab::Appearance => {
             let _ = draw_vec_theme(surface, cx, cy, size, color);
         }
+        SettingsTab::Wallpaper => {
+            let _ = draw_vec_file_image(surface, cx, cy, size, color);
+        }
         SettingsTab::Animations => {
-            let _ = draw_vec_bolt(surface, cx, cy, size, color);
+            let _ = glass_gfx::draw_vec_motion(surface, cx, cy, size, color);
         }
         SettingsTab::Performance => {
-            let _ = draw_vec_balance(surface, cx, cy, size, color);
+            let _ = glass_gfx::draw_vec_gauge(surface, cx, cy, size, color);
         }
         SettingsTab::Battery => {
             let _ = draw_vec_battery_glyph(surface, cx, cy, size, color);
         }
         SettingsTab::PowerTools => {
-            let _ = draw_vec_mixer_sliders(surface, cx, cy, size, color);
+            let _ = glass_gfx::draw_vec_wand(surface, cx, cy, size, color);
         }
         SettingsTab::NotificationsPrivacy => {
-            let _ = draw_vec_sun(surface, cx, cy, size, color);
+            let _ = glass_gfx::draw_vec_bell(surface, cx, cy, size, color);
         }
         SettingsTab::BackupRestore => {
-            let _ = draw_vec_refresh(surface, cx, cy, size, color, 0.0);
+            let _ = glass_gfx::draw_vec_history(surface, cx, cy, size, color);
         }
         SettingsTab::FootprintCleanup => {
             let _ = draw_vec_lock(surface, cx, cy, size, color);
         }
         SettingsTab::UpdatesAbout => {
-            let _ = draw_vec_display(surface, cx, cy, size, color);
+            let _ = draw_vec_refresh(surface, cx, cy, size, color, 0.0);
         }
     }
 }
@@ -277,6 +485,7 @@ fn draw_line(
         return;
     };
     let wide: Vec<u16> = text.encode_utf16().collect();
+    let rect = glass_gfx::whole_line_rect(rect, size);
     unsafe {
         surface.d2d_ctx.DrawText(
             &wide,
@@ -310,7 +519,13 @@ impl SettingsState {
         self.desktop_context_menu_enabled = snap.system.desktop_context_menu_enabled;
         self.win_taskbar = snap.system.win_taskbar;
         snap.system.apply_to_battery(&mut self.battery);
-        self.sync_backdrop_preview();
+    }
+
+    /// Re-reads the files kept outside `config.toml` after a restore or migration replaced them.
+    fn reload_external_stores(&mut self) {
+        self.topbar_modules = TopBarModulesConfig::load_or_create();
+        self.spaces_store = glass_core::SpacesStore::load();
+        self.spaces_reloaded = true;
     }
 
     fn sync_committed_from_current(&mut self) -> (AppConfig, ConfigChangeSet) {
@@ -318,11 +533,12 @@ impl SettingsState {
         let prev_mods = self.draft_mgr.committed.topbar_modules.clone();
         let snap = self.current_snapshot();
         let mut diff = prev_cfg.diff(&snap.config);
+        // Spaces live in their own file, which the shell re-reads with PowerTools.
+        diff.powertools |= std::mem::take(&mut self.spaces_reloaded);
         if prev_mods != snap.topbar_modules {
             diff.topbar_modules = true;
         }
         self.draft_mgr.commit_external(snap.clone());
-        self.sync_backdrop_preview();
         (snap.config, diff)
     }
 
@@ -330,32 +546,13 @@ impl SettingsState {
         let lang = detect_os_lang(&self.config.general.language);
         let snap = self.current_snapshot();
         self.draft_mgr.sync_dirty_state(&snap, lang);
-        self.sync_backdrop_preview();
     }
 
-    fn sync_backdrop_preview(&self) {
-        if let Some(ref bd) = self.backdrop {
-            bd.set_blur_enabled(self.config.theme.blur_enabled, self.config.theme.dark_mode);
-            if self.config.theme.blur_enabled {
-                let mut rc = RECT::default();
-                if unsafe { GetWindowRect(self.hwnd, &mut rc).is_ok() } {
-                    let rad_px = (DesignTokens::from_theme(&self.config.theme).radii.window
-                        * self.dpi
-                        / 96.0)
-                        .round() as i32;
-                    bd.sync_rounded(
-                        self.hwnd,
-                        rc.left,
-                        rc.top,
-                        rc.right - rc.left,
-                        rc.bottom - rc.top,
-                        rad_px,
-                    );
-                }
-            } else {
-                bd.hide();
-            }
-        }
+    fn settings_window_radius_dip(&self) -> f32 {
+        DesignTokens::solid_window(&self.config.theme)
+            .radii
+            .window
+            .clamp(6.0, R_WINDOW + 8.0)
     }
 
     fn request_close(&mut self) {
@@ -455,30 +652,37 @@ impl SettingsState {
         self.status_msg.clear();
         self.render();
         let hwnd_raw = self.hwnd.0 as isize;
+        let alive = Arc::clone(&self.alive);
+        let gen = self.session_gen;
         std::thread::spawn(move || {
             let mut backend = WinApplyBackend;
             let res = execute_apply_transaction(&payload, &mut backend);
-            if let Ok(mut g) = APPLY_RESULT_MAILBOX.lock() {
-                *g = Some(res);
+            if !alive.load(Ordering::Acquire) {
+                return;
             }
-            unsafe {
-                let _ = PostMessageW(
-                    HWND(hwnd_raw as *mut _),
-                    WM_APP_APPLY_DONE,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
+            if let Ok(mut g) = APPLY_RESULT_MAILBOX.lock() {
+                *g = Some((gen, res));
+            }
+            if alive.load(Ordering::Acquire) {
+                unsafe {
+                    let _ = PostMessageW(
+                        HWND(hwnd_raw as *mut _),
+                        WM_APP_APPLY_DONE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                }
             }
         });
     }
 
     fn refresh_footprint(&mut self) {
         self.autostart_enabled = is_autostart_enabled();
-        self.desktop_context_menu_enabled = is_desktop_context_menu_enabled();
+        self.desktop_context_menu_enabled = is_desktop_context_menu_ours();
         self.manifest = collect_system_footprint_full(
             self.autostart_enabled,
             glass_win_shell::has_app_registry_key(),
-            self.desktop_context_menu_enabled,
+            is_desktop_context_menu_enabled(),
             None,
         );
         let _ = save_manifest(&self.manifest);
@@ -536,7 +740,7 @@ impl SettingsState {
     fn update_slider_from_x(&mut self, kind: SliderKind, left: f32, right: f32, x: f32, rtl: bool) {
         let raw_t = ((x - left) / (right - left).max(1.0)).clamp(0.0, 1.0);
         let t = if rtl { 1.0 - raw_t } else { raw_t };
-        let (min, max) = kind.range();
+        let (min, max) = kind.range(&self.config);
         let val = min + (max - min) * t;
         let old_val = kind.read(&self.config, &self.battery);
         kind.write(&mut self.config, &mut self.battery, val);
@@ -547,12 +751,319 @@ impl SettingsState {
         }
     }
 
-    fn hit_test_hover(&self, x: f32, y: f32) -> HoverTarget {
-        for &(id, _, r) in self.preview_chip_rects.iter().rev() {
-            if x >= r.left && x <= r.right && y >= r.top && y <= r.bottom {
-                return HoverTarget::PreviewChip(id);
+    fn refresh_wallpaper_tab(&mut self) {
+        self.wp.catalog = list_wallpaper_catalog();
+        self.wp.monitors = enumerate_wallpaper_monitors();
+        self.wp.current_os = get_current_windows_wallpaper();
+        self.wp.fx_cache_bytes = wallpaper_fx_cache_bytes();
+
+        if self
+            .config
+            .wallpaper
+            .previous_windows_wallpaper
+            .trim()
+            .is_empty()
+            && self.config.wallpaper.previous_windows_solid_color.is_none()
+        {
+            if !self.wp.current_os.wallpaper_path.trim().is_empty() {
+                let prev = self.wp.current_os.wallpaper_path.clone();
+                self.config.wallpaper.previous_windows_wallpaper = prev.clone();
+                self.draft_mgr
+                    .committed
+                    .config
+                    .wallpaper
+                    .previous_windows_wallpaper = prev;
+            } else {
+                let prev_col = Some(self.wp.current_os.solid_color);
+                self.config.wallpaper.previous_windows_solid_color = prev_col;
+                self.draft_mgr
+                    .committed
+                    .config
+                    .wallpaper
+                    .previous_windows_solid_color = prev_col;
             }
         }
+        if self.wp.selected_path.is_empty() {
+            if !self.config.wallpaper.active_wallpaper.is_empty()
+                && std::path::Path::new(&self.config.wallpaper.active_wallpaper).is_file()
+            {
+                self.wp.selected_path = self.config.wallpaper.active_wallpaper.clone();
+            } else if !self.wp.current_os.wallpaper_path.is_empty()
+                && std::path::Path::new(&self.wp.current_os.wallpaper_path).is_file()
+            {
+                self.wp.selected_path = self.wp.current_os.wallpaper_path.clone();
+            } else if let Some(first) = self.wp.catalog.first() {
+                self.wp.selected_path = first.path.to_string_lossy().to_string();
+            }
+        }
+        if self.wp.selected_monitor_idx > self.wp.monitors.len() {
+            self.wp.selected_monitor_idx = 0;
+        }
+        self.spawn_wallpaper_decode_worker();
+    }
+
+    fn spawn_wallpaper_decode_worker(&mut self) {
+        let tab_gen = self.wp.tab_gen;
+        let hwnd_raw = self.hwnd.0 as isize;
+        let alive = Arc::clone(&self.alive);
+        let hero_path = self.wp.selected_path.clone();
+        let dim = self.config.wallpaper.dim_pct;
+        let blur = self.config.wallpaper.blur_pct;
+        let mut to_decode: Vec<std::path::PathBuf> = Vec::new();
+        for item in &self.wp.catalog {
+            let k = item.path.to_string_lossy().to_string();
+            if !self.wp.thumbs.contains_key(&k) && !self.wp.pending_thumbs.contains(&k) {
+                self.wp.pending_thumbs.insert(k);
+                to_decode.push(item.path.clone());
+            }
+        }
+        let need_hero = !hero_path.is_empty()
+            && !self.wp.hero_bitmap.as_ref().is_some_and(|(p, d, b, _)| {
+                p.eq_ignore_ascii_case(&hero_path) && *d == dim && *b == blur
+            });
+        if to_decode.is_empty() && !need_hero {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("glass-wp-thumbs".into())
+            .spawn(move || {
+                if need_hero && alive.load(Ordering::Acquire) {
+                    if let Some((w, h, bgra, analysis)) = decode_wallpaper_hero_preview_bgra(
+                        std::path::Path::new(&hero_path),
+                        dim,
+                        blur,
+                    ) {
+                        if let Ok(mut g) = WP_HERO_MAILBOX.lock() {
+                            *g = Some(WpHeroDecoded {
+                                tab_gen,
+                                path: hero_path,
+                                dim_pct: dim,
+                                blur_pct: blur,
+                                width: w,
+                                height: h,
+                                bgra,
+                                analysis,
+                            });
+                        }
+                        if hwnd_raw != 0 {
+                            unsafe {
+                                let _ = PostMessageW(
+                                    HWND(hwnd_raw as *mut _),
+                                    WM_APP_WP_HERO_READY,
+                                    WPARAM(0),
+                                    LPARAM(0),
+                                );
+                            }
+                        }
+                    }
+                }
+                for path in to_decode {
+                    if !alive.load(Ordering::Acquire) {
+                        break;
+                    }
+                    if let Some((w, h, bgra)) = decode_wallpaper_thumbnail_bgra(&path) {
+                        let analysis = glass_win_shell::analyze_wallpaper_pixels(&bgra, w, h);
+                        let path_str = path.to_string_lossy().to_string();
+                        if let Ok(mut q) = WP_THUMB_MAILBOX.lock() {
+                            let was_empty = q.is_empty();
+                            q.push(WpThumbDecoded {
+                                tab_gen,
+                                path: path_str,
+                                width: w,
+                                height: h,
+                                bgra,
+                                analysis,
+                            });
+                            if was_empty && hwnd_raw != 0 {
+                                unsafe {
+                                    let _ = PostMessageW(
+                                        HWND(hwnd_raw as *mut _),
+                                        WM_APP_WP_THUMB_READY,
+                                        WPARAM(0),
+                                        LPARAM(0),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+    }
+
+    fn spawn_wallpaper_hero_decode(&mut self) {
+        let hero_path = self.wp.selected_path.clone();
+        if hero_path.is_empty() {
+            return;
+        }
+        let dim = self.config.wallpaper.dim_pct;
+        let blur = self.config.wallpaper.blur_pct;
+        if self.wp.hero_bitmap.as_ref().is_some_and(|(p, d, b, _)| {
+            p.eq_ignore_ascii_case(&hero_path) && *d == dim && *b == blur
+        }) {
+            return;
+        }
+        let tab_gen = self.wp.tab_gen;
+        let hwnd_raw = self.hwnd.0 as isize;
+        let alive = Arc::clone(&self.alive);
+        let _ = std::thread::Builder::new()
+            .name("glass-wp-hero".into())
+            .spawn(move || {
+                if !alive.load(Ordering::Acquire) {
+                    return;
+                }
+                if let Some((w, h, bgra, analysis)) =
+                    decode_wallpaper_hero_preview_bgra(std::path::Path::new(&hero_path), dim, blur)
+                {
+                    if let Ok(mut g) = WP_HERO_MAILBOX.lock() {
+                        *g = Some(WpHeroDecoded {
+                            tab_gen,
+                            path: hero_path,
+                            dim_pct: dim,
+                            blur_pct: blur,
+                            width: w,
+                            height: h,
+                            bgra,
+                            analysis,
+                        });
+                    }
+                    if hwnd_raw != 0 {
+                        unsafe {
+                            let _ = PostMessageW(
+                                HWND(hwnd_raw as *mut _),
+                                WM_APP_WP_HERO_READY,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                        }
+                    }
+                }
+            });
+    }
+
+    fn spawn_wallpaper_apply(
+        &mut self,
+        path_override: Option<std::path::PathBuf>,
+        monitor_id: Option<String>,
+    ) {
+        if self.wp.busy {
+            return;
+        }
+        let session_gen = self.session_gen;
+        let hwnd_raw = self.hwnd.0 as isize;
+        let wp_cfg = self.config.wallpaper.clone();
+        let mode = if path_override.is_some() {
+            glass_core::WallpaperMode::Picture
+        } else {
+            wp_cfg.mode
+        };
+        let target_path = path_override.or_else(|| {
+            if !self.wp.selected_path.is_empty() {
+                Some(std::path::PathBuf::from(&self.wp.selected_path))
+            } else {
+                None
+            }
+        });
+        let fit = wp_cfg.fit;
+        let dim = wp_cfg.dim_pct;
+        let blur = wp_cfg.blur_pct;
+        let solid_rgb = wp_cfg.solid_color;
+        let auto_accent = wp_cfg.auto_accent_from_wallpaper;
+        self.wp.busy = true;
+        let _ = std::thread::Builder::new()
+            .name("glass-wp-apply".into())
+            .spawn(move || {
+                let res = match mode {
+                    glass_core::WallpaperMode::SolidColor => {
+                        apply_wallpaper_solid_color(solid_rgb).map(|_| (String::new(), None))
+                    }
+                    glass_core::WallpaperMode::Picture | glass_core::WallpaperMode::Slideshow => {
+                        match target_path {
+                            Some(src) => {
+                                prepare_wallpaper_for_apply(&src, dim, blur).and_then(|p| {
+                                    apply_wallpaper_picture(&p, monitor_id.as_deref(), fit).map(
+                                        |_| {
+                                            let accent = if auto_accent {
+                                                extract_accent_from_wallpaper_file(&src)
+                                                    .map(|(rgb, _)| rgb)
+                                            } else {
+                                                None
+                                            };
+                                            (src.to_string_lossy().to_string(), accent)
+                                        },
+                                    )
+                                })
+                            }
+                            None => Err("No wallpaper selected".into()),
+                        }
+                    }
+                };
+                if let Ok(mut g) = WP_APPLY_MAILBOX.lock() {
+                    *g = Some(WpApplyDone {
+                        session_gen,
+                        result: res,
+                    });
+                }
+                if hwnd_raw != 0 {
+                    unsafe {
+                        let _ = PostMessageW(
+                            HWND(hwnd_raw as *mut _),
+                            WM_APP_WP_APPLY_DONE,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                }
+            });
+    }
+
+    fn spawn_wallpaper_import(&mut self, files: Vec<std::path::PathBuf>) {
+        if files.is_empty() || self.wp.busy {
+            return;
+        }
+        let session_gen = self.session_gen;
+        let hwnd_raw = self.hwnd.0 as isize;
+        self.wp.busy = true;
+        let _ = std::thread::Builder::new()
+            .name("glass-wp-import".into())
+            .spawn(move || {
+                let mut imported = 0usize;
+                let mut last_path = None;
+                let mut first_err = None;
+                for f in files {
+                    match import_custom_wallpaper(&f) {
+                        Ok(dest) => {
+                            imported += 1;
+                            last_path = Some(dest);
+                        }
+                        Err(e) => {
+                            if first_err.is_none() {
+                                first_err = Some(e);
+                            }
+                        }
+                    }
+                }
+                if let Ok(mut g) = WP_IMPORT_MAILBOX.lock() {
+                    *g = Some(WpImportDone {
+                        session_gen,
+                        imported,
+                        last_path,
+                        error: first_err,
+                    });
+                }
+                if hwnd_raw != 0 {
+                    unsafe {
+                        let _ = PostMessageW(
+                            HWND(hwnd_raw as *mut _),
+                            WM_APP_WP_IMPORT_DONE,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    }
+                }
+            });
+    }
+
+    fn hit_test_hover(&self, x: f32, y: f32) -> HoverTarget {
         hit_test_hover_rects(
             x,
             y,
@@ -606,31 +1117,27 @@ impl SettingsState {
         self.sliders.clear();
         self.scrollbar_rect = None;
 
-        let tokens = DesignTokens::from_theme(&self.config.theme);
+        let tokens = DesignTokens::solid_window(&self.config.theme);
         let lang = detect_os_lang(&self.config.general.language);
         let rtl = lang.is_rtl();
         let focused_target = self.focused_target();
 
+        let side_width = side_w(self.config.theme.text_scale);
         let (side_x0, side_x1, cx0, cx1) = if rtl {
-            let sx0 = self.w - SIDE_W;
+            let sx0 = self.w - side_width;
             let sx1 = self.w - 2.0;
             (sx0, sx1, 22.0, sx0 - 22.0)
         } else {
             let sx0 = 2.0;
-            let sx1 = SIDE_W;
-            (sx0, sx1, SIDE_W + 22.0, self.w - 22.0)
+            let sx1 = side_width;
+            (sx0, sx1, side_width + 22.0, self.w - 22.0)
         };
         let sep_x = if rtl { side_x0 } else { side_x1 };
 
+        self.surface
+            .set_pointer(self.hover_pos.filter(|_| tokens.motion.enabled));
         let frame = self.surface.begin_frame_guard();
-        let full_bounds = D2D_RECT_F {
-            left: 0.0,
-            top: 0.0,
-            right: self.w,
-            bottom: self.h,
-        };
         let open_t = self.open_spring.value.clamp(0.0, 1.0);
-        let _open_layer = self.surface.push_opacity_layer(open_t, full_bounds);
         let jump_target_y = unsafe {
             let ctx = &self.surface.d2d_ctx;
             let mut root_prev_xform = Matrix3x2::identity();
@@ -640,19 +1147,19 @@ impl SettingsState {
                 let dy = 8.0 * (1.0 - open_t);
                 ctx.SetTransform(&(Matrix3x2::translation(0.0, dy) * root_prev_xform));
             }
-            let Ok(bg_b) = self.surface.get_or_create_brush(tokens.bg_primary) else {
+            let Ok(bg_b) = self
+                .surface
+                .get_or_create_brush(tokens.window_glass(SurfaceRole::ReadingPane))
+            else {
                 if has_open_offset {
                     ctx.SetTransform(&root_prev_xform);
                 }
                 return None;
             };
-            let Ok(side_b) = self.surface.get_or_create_brush(tokens.sidebar_backdrop) else {
-                if has_open_offset {
-                    ctx.SetTransform(&root_prev_xform);
-                }
-                return None;
-            };
-            let Ok(border_b) = self.surface.get_or_create_brush(tokens.border) else {
+            let Ok(side_b) = self
+                .surface
+                .get_or_create_brush(tokens.window_glass(SurfaceRole::WindowSidebar))
+            else {
                 if has_open_offset {
                     ctx.SetTransform(&root_prev_xform);
                 }
@@ -671,15 +1178,16 @@ impl SettingsState {
                 return None;
             };
 
+            let win_r = self.settings_window_radius_dip();
             let outer = D2D1_ROUNDED_RECT {
                 rect: D2D_RECT_F {
-                    left: 2.0,
-                    top: 2.0,
-                    right: self.w - 2.0,
-                    bottom: self.h - 2.0,
+                    left: 1.0,
+                    top: 1.0,
+                    right: self.w - 1.0,
+                    bottom: self.h - 1.0,
                 },
-                radiusX: tokens.radii.window,
-                radiusY: tokens.radii.window,
+                radiusX: win_r,
+                radiusY: win_r,
             };
             // Single-layer non-overlapping backdrop fills (zero alpha stacking between sidebar & content).
             let (side_clip, main_clip) = if rtl {
@@ -729,167 +1237,79 @@ impl SettingsState {
                 1.0,
                 None,
             );
-            ctx.DrawRoundedRectangle(&outer, &border_b, 1.0, None);
-            draw_specular_rim(
-                &self.surface,
-                outer.rect,
-                tokens.radii.window,
-                &tokens,
-                0.72,
-            );
+            ctx.DrawRoundedRectangle(&outer, &div_b, 1.0, None);
 
-            // Sidebar header: macOS close dot (soft × on hover only) + brand + aligned version badge
-            let close_cx = if rtl { side_x1 - 20.0 } else { side_x0 + 20.0 };
-            let close_cy = 23.0;
-            let close_r = D2D_RECT_F {
-                left: close_cx - 8.5,
-                top: close_cy - 8.5,
-                right: close_cx + 8.5,
-                bottom: close_cy + 8.5,
-            };
-            let close_hov = self
-                .hover_pos
-                .map(|(hx, hy)| {
-                    hx >= close_r.left
-                        && hx <= close_r.right
-                        && hy >= close_r.top
-                        && hy <= close_r.bottom
-                })
-                .unwrap_or(false);
-            let dot_fill = if close_hov {
-                D2D1_COLOR_F {
-                    r: 0.99,
-                    g: 0.39,
-                    b: 0.36,
-                    a: 1.0,
+            // Authentic 3-dot macOS traffic lights (Resizable: × − ⤢ on group hover, dimmed unfocused)
+            let tl_y = 16.0_f32;
+            let tl_origin = if rtl {
+                D2D_POINT_2F {
+                    x: side_x1 - 16.0 - 52.0,
+                    y: tl_y,
                 }
             } else {
-                D2D1_COLOR_F {
-                    r: 0.95,
-                    g: 0.35,
-                    b: 0.32,
-                    a: 0.96,
+                D2D_POINT_2F {
+                    x: side_x0 + 16.0,
+                    y: tl_y,
                 }
             };
-            let dot_ellipse = D2D1_ELLIPSE {
-                point: D2D_POINT_2F {
-                    x: close_cx,
-                    y: close_cy,
-                },
-                radiusX: 6.2,
-                radiusY: 6.2,
+            self.tl_group_rect = D2D_RECT_F {
+                left: tl_origin.x - 4.0,
+                top: tl_origin.y - 4.0,
+                right: tl_origin.x + 56.0,
+                bottom: tl_origin.y + 16.0,
             };
-            if let Ok(dot_b) = self.surface.get_or_create_brush(dot_fill) {
-                ctx.FillEllipse(&dot_ellipse, &dot_b);
-            }
-            if let Ok(rim_b) = self.surface.get_or_create_brush(D2D1_COLOR_F {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: if tokens.dark { 0.24 } else { 0.14 },
-            }) {
-                ctx.DrawEllipse(&dot_ellipse, &rim_b, 0.65, None);
-            }
-            if close_hov {
-                draw_line(
-                    &self.surface,
-                    "×",
-                    10.5,
-                    FontWeight::SemiBold,
-                    TextAlign::Center,
-                    false,
-                    D2D_RECT_F {
-                        left: close_r.left,
-                        top: close_r.top - 0.5,
-                        right: close_r.right,
-                        bottom: close_r.bottom - 0.5,
-                    },
-                    D2D1_COLOR_F {
-                        r: 0.24,
-                        g: 0.03,
-                        b: 0.03,
-                        a: 0.88,
-                    },
-                );
-            }
+            let mk_dot_r = |i: f32| {
+                let cx = tl_origin.x + 6.0 + i * 20.0;
+                let cy = tl_origin.y + 6.0;
+                D2D_RECT_F {
+                    left: cx - 8.0,
+                    top: cy - 8.0,
+                    right: cx + 8.0,
+                    bottom: cy + 8.0,
+                }
+            };
+            self.tl_close_rect = mk_dot_r(0.0);
+            self.tl_min_rect = mk_dot_r(1.0);
+            self.tl_max_rect = mk_dot_r(2.0);
+            let tl_hovered = self
+                .hover_pos
+                .map(|(hx, hy)| {
+                    hx >= self.tl_group_rect.left
+                        && hx <= self.tl_group_rect.right
+                        && hy >= self.tl_group_rect.top
+                        && hy <= self.tl_group_rect.bottom
+                })
+                .unwrap_or(false);
+            draw_traffic_lights(
+                &self.surface,
+                tl_origin,
+                TrafficLightKind::Resizable,
+                self.window_focused,
+                tl_hovered,
+                tokens.dark,
+            );
             self.controls.push(HitControl {
-                rect: close_r,
+                rect: self.tl_close_rect,
                 action: ControlAction::Close,
                 focusable: false,
             });
+            self.controls.push(HitControl {
+                rect: self.tl_min_rect,
+                action: ControlAction::Minimize,
+                focusable: false,
+            });
+            self.controls.push(HitControl {
+                rect: self.tl_max_rect,
+                action: ControlAction::ToggleMaximize,
+                focusable: false,
+            });
 
-            let ver_text = format!("v{APP_VERSION}");
-            let ver_w = 48.0_f32;
-            let ver_h = 19.0_f32;
-            let ver_r = if rtl {
-                D2D_RECT_F {
-                    left: side_x0 + 12.0,
-                    top: close_cy - ver_h * 0.5,
-                    right: side_x0 + 12.0 + ver_w,
-                    bottom: close_cy + ver_h * 0.5,
-                }
-            } else {
-                D2D_RECT_F {
-                    left: side_x1 - 12.0 - ver_w,
-                    top: close_cy - ver_h * 0.5,
-                    right: side_x1 - 12.0,
-                    bottom: close_cy + ver_h * 0.5,
-                }
-            };
-            let ver_rr = D2D1_ROUNDED_RECT {
-                rect: ver_r,
-                radiusX: ver_h * 0.5,
-                radiusY: ver_h * 0.5,
-            };
-            if let Ok(vb) = self.surface.get_or_create_brush(tokens.pill_glass_bg) {
-                ctx.FillRoundedRectangle(&ver_rr, &vb);
-            }
-            if let Ok(vbb) = self.surface.get_or_create_brush(tokens.pill_glass_border) {
-                ctx.DrawRoundedRectangle(&ver_rr, &vbb, 0.8, None);
-            }
-            draw_line(
-                &self.surface,
-                &ver_text,
-                tokens.typography.badge,
-                FontWeight::SemiBold,
-                TextAlign::Center,
-                false,
-                ver_r,
-                tokens.text_secondary,
-            );
-
-            let title_r = if rtl {
-                D2D_RECT_F {
-                    left: ver_r.right + 6.0,
-                    top: close_cy - 11.0,
-                    right: close_r.left - 8.0,
-                    bottom: close_cy + 11.0,
-                }
-            } else {
-                D2D_RECT_F {
-                    left: close_r.right + 9.0,
-                    top: close_cy - 11.0,
-                    right: ver_r.left - 6.0,
-                    bottom: close_cy + 11.0,
-                }
-            };
-            draw_line(
-                &self.surface,
-                APP_NAME,
-                tokens.typography.section_heading,
-                FontWeight::Bold,
-                TextAlign::Leading,
-                rtl,
-                title_r,
-                tokens.text,
-            );
-
-            // Sidebar search field
+            // Sidebar search field (`Ctrl+F`)
             let search_r = D2D_RECT_F {
                 left: side_x0 + 12.0,
-                top: 44.0,
+                top: 42.0,
                 right: side_x1 - 12.0,
-                bottom: 44.0 + tokens.metrics.input_height.clamp(28.0, 34.0),
+                bottom: 42.0 + tokens.metrics.input_height.clamp(28.0, 32.0),
             };
             let search_hov = self
                 .hover_pos
@@ -934,21 +1354,7 @@ impl SettingsState {
             });
 
             let side_list_top = search_r.bottom + 10.0;
-            let side_list_bottom = self.h - 12.0;
-            ctx.DrawLine(
-                D2D_POINT_2F {
-                    x: side_x0 + 12.0,
-                    y: side_list_top - 4.0,
-                },
-                D2D_POINT_2F {
-                    x: side_x1 - 12.0,
-                    y: side_list_top - 4.0,
-                },
-                &div_b,
-                0.8,
-                None,
-            );
-
+            let side_list_bottom = self.h - 36.0;
             // Scrollable grouped sidebar categories with spring-animated floating glass active pill
             let side_clip = D2D_RECT_F {
                 left: side_x0 + 2.0,
@@ -958,7 +1364,7 @@ impl SettingsState {
             };
             ctx.PushAxisAlignedClip(&side_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
-            let row_h = (31.0 * tokens.density_scale).clamp(28.0, 36.0);
+            let row_h = (29.0 * tokens.density_scale).clamp(27.0, 34.0);
             let searching = !self.search_query.trim().is_empty();
             let motion = self.motion_tokens();
 
@@ -969,9 +1375,8 @@ impl SettingsState {
                 let mut rel_y = 0.0_f32;
                 for (g_idx, &group) in SidebarGroup::ALL.iter().enumerate() {
                     if g_idx > 0 {
-                        rel_y += 7.0;
+                        rel_y += SIDEBAR_GROUP_GAP;
                     }
-                    rel_y += 20.0;
                     for &tab in group.tabs() {
                         if tab == self.tab {
                             active_rel_y = rel_y;
@@ -988,8 +1393,9 @@ impl SettingsState {
             }
 
             let side_origin_y = side_list_top - self.sidebar_scroll_y + 2.0;
+            let pill_top = side_origin_y + self.sidebar_pill_y.value;
+            let pill_mid = pill_top + row_h * 0.5;
             if !searching {
-                let pill_top = side_origin_y + self.sidebar_pill_y.value;
                 let stretch = if motion.enabled {
                     (self.sidebar_pill_y.velocity.abs() * 0.0035).clamp(0.0, 2.4)
                 } else {
@@ -1017,28 +1423,8 @@ impl SettingsState {
             let side_start_y = sy;
             for (g_idx, &group) in SidebarGroup::ALL.iter().enumerate() {
                 if g_idx > 0 {
-                    sy += 7.0;
+                    sy += SIDEBAR_GROUP_GAP;
                 }
-                let hdr_r = D2D_RECT_F {
-                    left: side_x0 + 16.0,
-                    top: sy,
-                    right: side_x1 - 14.0,
-                    bottom: sy + 18.0,
-                };
-                if hdr_r.bottom >= side_list_top && hdr_r.top <= side_list_bottom {
-                    draw_line(
-                        &self.surface,
-                        group.label(lang),
-                        tokens.typography.caption,
-                        FontWeight::SemiBold,
-                        TextAlign::Leading,
-                        rtl,
-                        hdr_r,
-                        tokens.text_secondary,
-                    );
-                }
-                sy += 20.0;
-
                 for &tab in group.tabs() {
                     let r = D2D_RECT_F {
                         left: side_x0 + 10.0,
@@ -1088,23 +1474,33 @@ impl SettingsState {
                                 radiusY: tokens.radii.control,
                             };
                             ctx.FillRoundedRectangle(&rr, &hover_b);
+                            draw_hover_glint(&self.surface, r, tokens.radii.control, &tokens, 1.0);
                         }
 
                         // Strict 20x20 DIP optical icon slot centered horizontally at +20 DIP
-                        let icon_col = if active {
-                            tokens.accent
-                        } else {
-                            tokens.text_secondary
-                        };
                         let icon_cx = if rtl { r.right - 20.0 } else { r.left + 20.0 };
                         let icon_cy = (r.top + r.bottom) * 0.5;
-                        draw_sidebar_tab_icon(&self.surface, tab, icon_cx, icon_cy, 13.5, icon_col);
+                        draw_sidebar_tab_tile(&self.surface, tab, icon_cx, icon_cy);
 
-                        let badge_pad = if tab == SettingsTab::Spaces {
-                            44.0
+                        // "New" is shown only next to a name that stays whole.
+                        let badge_w = if tab == SettingsTab::Spaces && !active {
+                            let measure = |text: &str, size: f32, weight: FontWeight| {
+                                self.cached_font(size, weight, TextAlign::Leading, rtl)
+                                    .map_or(0.0, |f| self.surface.measure_text_width(text, &f))
+                            };
+                            let badge = lang.t("common.new");
+                            let size = tokens.typography.badge;
+                            let w = (measure(badge, size, FontWeight::Bold) + 12.0).max(36.0);
+                            let name = measure(
+                                tab.label(lang),
+                                tokens.typography.body,
+                                FontWeight::Medium,
+                            );
+                            (46.0 + name + 8.0 + w + 8.0 <= r.right - r.left).then_some(w)
                         } else {
-                            0.0
+                            None
                         };
+                        let badge_pad = badge_w.map_or(0.0, |w| w + 8.0);
                         let lbl_r = if rtl {
                             D2D_RECT_F {
                                 left: r.left + 8.0 + badge_pad,
@@ -1123,30 +1519,31 @@ impl SettingsState {
                         draw_line(
                             &self.surface,
                             tab.label(lang),
-                            tokens.typography.secondary,
-                            if active {
-                                FontWeight::SemiBold
-                            } else {
-                                FontWeight::Medium
-                            },
+                            tokens.typography.body,
+                            FontWeight::Medium,
                             TextAlign::Leading,
                             rtl,
                             lbl_r,
-                            tokens.text,
+                            // The label turns white as the selection slides under it.
+                            if !searching && (pill_mid - icon_cy).abs() < row_h * 0.5 {
+                                tokens.accent_text
+                            } else {
+                                tokens.text
+                            },
                         );
-                        if tab == SettingsTab::Spaces {
+                        if let Some(badge_w) = badge_w {
                             let badge_h = 16.0;
                             let badge_y = (r.top + r.bottom - badge_h) * 0.5;
                             let br = if rtl {
                                 D2D_RECT_F {
                                     left: r.left + 8.0,
                                     top: badge_y,
-                                    right: r.left + 44.0,
+                                    right: r.left + 8.0 + badge_w,
                                     bottom: badge_y + badge_h,
                                 }
                             } else {
                                 D2D_RECT_F {
-                                    left: r.right - 44.0,
+                                    left: r.right - 8.0 - badge_w,
                                     top: badge_y,
                                     right: r.right - 8.0,
                                     bottom: badge_y + badge_h,
@@ -1161,6 +1558,26 @@ impl SettingsState {
                                 1.0,
                                 rtl,
                             );
+                        } else if tab == SettingsTab::UpdatesAbout
+                            && (self.latest_release.is_some() || self.staged_install.is_some())
+                        {
+                            // Subtle indicator dot when an update is available/ready even if dismissed.
+                            let dot_x = if rtl { r.left + 14.0 } else { r.right - 14.0 };
+                            let dot_y = (r.top + r.bottom) * 0.5;
+                            if let Ok(acc_b) = self.surface.get_or_create_brush(tokens.accent) {
+                                self.surface.d2d_ctx.FillEllipse(
+                                    &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
+                                        point:
+                                            windows::Win32::Graphics::Direct2D::Common::D2D_POINT_2F {
+                                                x: dot_x,
+                                                y: dot_y,
+                                            },
+                                        radiusX: 3.5,
+                                        radiusY: 3.5,
+                                    },
+                                    &acc_b,
+                                );
+                            }
                         }
 
                         let ctrl_idx = self.controls.len();
@@ -1190,11 +1607,107 @@ impl SettingsState {
             self.sidebar_max_scroll = (side_total_h - side_vis_h).max(0.0);
             self.sidebar_scroll_y = self.sidebar_scroll_y.clamp(0.0, self.sidebar_max_scroll);
 
-            // Right content header: minimalist macOS Sequoia page title (no redundant subtitle)
+            // Borderless status line at very bottom of LEFT sidebar (Card 5A: ● All settings active)
+            let snap_footer = self.current_snapshot();
+            let draft_diff = self.draft_mgr.compute_change_set(&snap_footer);
+            let can_act = matches!(
+                self.draft_mgr.apply_state,
+                ApplyBarState::Dirty { .. } | ApplyBarState::Failed
+            );
+            let show_actions = can_act || self.draft_mgr.apply_state == ApplyBarState::Applying;
+            let status_dot_col = match self.draft_mgr.apply_state {
+                ApplyBarState::Dirty { .. } => tokens.warning,
+                ApplyBarState::Failed => tokens.danger,
+                ApplyBarState::Applying => tokens.accent,
+                _ => tokens.success,
+            };
+            let sidebar_status_txt = match self.draft_mgr.apply_state {
+                ApplyBarState::Dirty { count } => {
+                    lang.t("set.unsaved_n").replace("{n}", &count.to_string())
+                }
+                ApplyBarState::Applying => lang.t("set.applying_changes").to_string(),
+                ApplyBarState::Failed => lang.t("set.apply_failed").to_string(),
+                _ => {
+                    if self.status_msg.is_empty() {
+                        lang.t("set.all_active").to_string()
+                    } else {
+                        self.status_msg.clone()
+                    }
+                }
+            };
+            let st_cy = self.h - 19.0;
+            let dot_cx = if rtl { side_x1 - 18.0 } else { side_x0 + 18.0 };
+            if let Ok(db) = self.surface.get_or_create_brush(status_dot_col) {
+                ctx.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F {
+                            x: dot_cx,
+                            y: st_cy,
+                        },
+                        radiusX: 3.2,
+                        radiusY: 3.2,
+                    },
+                    &db,
+                );
+            }
+            let st_r = if rtl {
+                D2D_RECT_F {
+                    left: side_x0 + 12.0,
+                    top: st_cy - 10.0,
+                    right: dot_cx - 8.0,
+                    bottom: st_cy + 10.0,
+                }
+            } else {
+                D2D_RECT_F {
+                    left: dot_cx + 8.0,
+                    top: st_cy - 10.0,
+                    right: side_x1 - 12.0,
+                    bottom: st_cy + 10.0,
+                }
+            };
+            draw_line(
+                &self.surface,
+                &sidebar_status_txt,
+                tokens.typography.caption,
+                FontWeight::Regular,
+                TextAlign::Leading,
+                rtl,
+                st_r,
+                tokens.text_secondary,
+            );
+
+            // Right content header: page title + circular 28×28 DIP Reset Section (↺) button
             let page_title = if searching {
                 lang.t("settings.search_results")
             } else {
                 self.tab.label(lang)
+            };
+            let show_reset_btn = !searching && !matches!(self.tab, SettingsTab::Spaces);
+            let rst_sz = 28.0_f32;
+            let rst_r = if rtl {
+                D2D_RECT_F {
+                    left: cx0,
+                    top: 11.0,
+                    right: cx0 + rst_sz,
+                    bottom: 11.0 + rst_sz,
+                }
+            } else {
+                D2D_RECT_F {
+                    left: cx1 - rst_sz,
+                    top: 11.0,
+                    right: cx1,
+                    bottom: 11.0 + rst_sz,
+                }
+            };
+            let title_right_edge = if show_reset_btn && !rtl {
+                rst_r.left - 10.0
+            } else {
+                cx1
+            };
+            let title_left_edge = if show_reset_btn && rtl {
+                rst_r.right + 10.0
+            } else {
+                cx0
             };
             draw_line(
                 &self.surface,
@@ -1204,31 +1717,101 @@ impl SettingsState {
                 TextAlign::Leading,
                 rtl,
                 D2D_RECT_F {
-                    left: cx0,
+                    left: title_left_edge,
                     top: 12.0,
-                    right: cx1,
+                    right: title_right_edge,
                     bottom: HEADER_H - 10.0,
                 },
                 tokens.text,
             );
-            ctx.DrawLine(
-                D2D_POINT_2F {
-                    x: cx0,
-                    y: HEADER_H,
-                },
-                D2D_POINT_2F {
-                    x: cx1,
-                    y: HEADER_H,
-                },
-                &div_b,
-                0.8,
-                None,
-            );
+            if show_reset_btn {
+                let rst_hov = self
+                    .hover_pos
+                    .map(|(hx, hy)| {
+                        hx >= rst_r.left
+                            && hx <= rst_r.right
+                            && hy >= rst_r.top
+                            && hy <= rst_r.bottom
+                    })
+                    .unwrap_or(false);
+                let rcx = (rst_r.left + rst_r.right) * 0.5;
+                let rcy = (rst_r.top + rst_r.bottom) * 0.5;
+                let el = D2D1_ELLIPSE {
+                    point: D2D_POINT_2F { x: rcx, y: rcy },
+                    radiusX: rst_sz * 0.5,
+                    radiusY: rst_sz * 0.5,
+                };
+                let fill = tokens.frosted(
+                    if rst_hov {
+                        tokens.surface_hover
+                    } else {
+                        tokens.pill_glass_bg
+                    },
+                    rst_hov,
+                    1.0,
+                );
+                if let Ok(fb) = self.surface.get_or_create_brush(fill) {
+                    ctx.FillEllipse(&el, &fb);
+                }
+                if let Ok(bb) = self.surface.get_or_create_brush(tokens.pill_glass_border) {
+                    ctx.DrawEllipse(&el, &bb, 0.9, None);
+                }
+                draw_glass_sheen(&self.surface, rst_r, rst_sz * 0.5, &tokens, false, 1.0);
+                draw_specular_rim(&self.surface, rst_r, rst_sz * 0.5, &tokens, 0.72);
+                if rst_hov {
+                    draw_hover_glint(&self.surface, rst_r, rst_sz * 0.5, &tokens, 1.0);
+                }
+                let _ = draw_vec_reset_ccw(
+                    &self.surface,
+                    rcx,
+                    rcy,
+                    13.0,
+                    if rst_hov {
+                        tokens.text
+                    } else {
+                        tokens.text_secondary
+                    },
+                );
+                if rst_hov {
+                    draw_tooltip_bubble(
+                        &self.surface,
+                        (rst_r.left + rst_r.right) * 0.5,
+                        rst_r.bottom + 6.0,
+                        lang.t("settings.reset_section"),
+                        false,
+                        &tokens,
+                        1.0,
+                        rtl,
+                    );
+                }
+                self.controls.push(HitControl {
+                    rect: rst_r,
+                    action: ControlAction::ResetSection(self.tab),
+                    focusable: true,
+                });
+            }
+            // The header line shows only while content is scrolled under it.
+            if self.scroll_y > 0.5 {
+                ctx.DrawLine(
+                    D2D_POINT_2F {
+                        x: cx0,
+                        y: HEADER_H,
+                    },
+                    D2D_POINT_2F {
+                        x: cx1,
+                        y: HEADER_H,
+                    },
+                    &div_b,
+                    0.8,
+                    None,
+                );
+            }
 
-            // Scrollable right content viewport (extends softly under sticky footer fade)
-            let clip_left = if rtl { 4.0 } else { SIDE_W + 4.0 };
+            // Scrollable right content viewport (+64 DIP extra space when clean — zero overlapping footer!)
+            let active_footer_h = if show_actions { 58.0_f32 } else { 0.0_f32 };
+            let clip_left = if rtl { 4.0 } else { side_width + 4.0 };
             let clip_right = if rtl { side_x0 - 4.0 } else { self.w - 4.0 };
-            let footer_top = self.h - FOOTER_H;
+            let footer_top = self.h - active_footer_h - 10.0;
             let clip_rect = D2D_RECT_F {
                 left: clip_left,
                 top: CONTENT_TOP,
@@ -1294,13 +1877,14 @@ impl SettingsState {
 
             ctx.PopAxisAlignedClip();
 
+            let page_top = view_top(self);
             // Soft top scroll dissolve when scrolled down
             if self.scroll_y > 1.0 {
                 let top_fade = D2D_RECT_F {
                     left: clip_left,
-                    top: CONTENT_TOP,
+                    top: page_top,
                     right: clip_right,
-                    bottom: CONTENT_TOP + 16.0,
+                    bottom: page_top + 16.0,
                 };
                 if let Ok(fg) = self.surface.get_or_create_vertical_gradient(
                     color_with_alpha(tokens.bg_primary, 0.92),
@@ -1314,7 +1898,7 @@ impl SettingsState {
 
             // Light bottom scroll dissolve only when more content lies below the viewport.
             if self.scroll_y < self.max_scroll - 1.0 {
-                let bot_fade_top = (footer_top - 22.0).max(CONTENT_TOP);
+                let bot_fade_top = (footer_top - 22.0).max(page_top);
                 let bot_fade = D2D_RECT_F {
                     left: clip_left,
                     top: bot_fade_top,
@@ -1334,15 +1918,13 @@ impl SettingsState {
             self.controls.extend(controls);
             self.sliders.extend(sliders);
             self.module_row_rects = module_row_rects;
-            self.preview_zone_rects = res.preview_zone_rects;
-            self.preview_chip_rects = res.preview_chip_rects;
 
             // Interactive vertical scrollbar thumb
             if self.max_scroll > 1.0 {
                 let bar_h = (res.visible_h * (res.visible_h / res.content_h))
                     .clamp(28.0_f32.min(res.visible_h.max(1.0)), res.visible_h.max(1.0));
                 let frac = self.scroll_y / self.max_scroll;
-                let bar_top = CONTENT_TOP + (res.visible_h - bar_h) * frac;
+                let bar_top = page_top + (res.visible_h - bar_h) * frac;
                 let bar_r = if rtl {
                     D2D_RECT_F {
                         left: 5.0,
@@ -1382,154 +1964,144 @@ impl SettingsState {
                 }
             }
 
-            // Sticky bottom ApplyChangesBar + Review drawer + Unsaved Close modal
-            let snap_footer = self.current_snapshot();
-            let draft_diff = self.draft_mgr.compute_change_set(&snap_footer);
+            // Dirty/Apply action bar visible ONLY when there are unapplied changes!
             let bar_r = D2D_RECT_F {
                 left: cx0,
                 top: footer_top + 6.0,
                 right: cx1,
                 bottom: self.h - 8.0,
             };
-
-            let status_text = match self.draft_mgr.apply_state {
-                ApplyBarState::UpToDate => {
-                    if self.status_msg.is_empty() {
-                        lang.t("set.up_to_date").to_string()
-                    } else {
-                        self.status_msg.clone()
-                    }
-                }
-                ApplyBarState::Dirty { count } => {
-                    let count_str = if count == 1 {
-                        lang.t("set.unsaved_one").to_string()
-                    } else {
-                        format!("{count} {}", lang.t("set.unsaved_many"))
-                    };
-                    if draft_diff.restart_required {
-                        format!(
-                            "{count_str}  •  {}  •  {}",
-                            lang.t("set.review_changes"),
-                            lang.t("set.restart_required")
-                        )
-                    } else {
-                        format!("{count_str}  •  {}", lang.t("set.review_changes"))
-                    }
-                }
-                ApplyBarState::Applying => lang.t("set.applying_changes").to_string(),
-                ApplyBarState::Applied => lang.t("set.changes_applied").to_string(),
-                ApplyBarState::Failed => self
-                    .draft_mgr
-                    .last_error
-                    .clone()
-                    .unwrap_or_else(|| lang.t("set.apply_failed").to_string()),
-            };
-
-            let can_act = matches!(
-                self.draft_mgr.apply_state,
-                ApplyBarState::Dirty { .. } | ApplyBarState::Failed
-            );
-            let show_actions = can_act || self.draft_mgr.apply_state == ApplyBarState::Applying;
             let action_target = if show_actions { 1.0 } else { 0.0 };
             if !motion.enabled {
                 self.footer_actions_spring.snap(action_target);
             } else {
                 self.footer_actions_spring.set_target(action_target);
             }
-
-            // Compute exact DirectWrite-measured Discard / Apply rects for pixel-accurate hover states
-            let discard_lbl = lang.t("set.discard_changes");
-            let apply_lbl = lang.t("set.apply_changes");
-            let est_rects =
-                measure_apply_bar_rects(&self.surface, bar_r, discard_lbl, apply_lbl, &tokens, rtl);
-            let (est_discard, est_apply) = (est_rects.discard, est_rects.apply);
-            let pt_in = |r: D2D_RECT_F| {
-                self.hover_pos
-                    .map(|(hx, hy)| hx >= r.left && hx <= r.right && hy >= r.top && hy <= r.bottom)
-                    .unwrap_or(false)
-            };
-            let pt_pressed = |r: D2D_RECT_F| {
-                self.pressed_pos
-                    .map(|(px, py)| px >= r.left && px <= r.right && py >= r.top && py <= r.bottom)
-                    .unwrap_or(false)
-            };
-
-            let discard_ctrl_idx = self.controls.len();
-            let apply_ctrl_idx = discard_ctrl_idx + 1;
-            let bar_rects = draw_apply_changes_bar_animated(
-                &self.surface,
-                bar_r,
-                self.draft_mgr.apply_state,
-                ApplyBarLabels {
-                    status: &status_text,
-                    discard: discard_lbl,
-                    apply: apply_lbl,
-                },
-                ControlState {
-                    hovered: can_act && pt_in(est_discard),
-                    pressed: can_act && pt_pressed(est_discard),
-                    focused: can_act
-                        && matches!(focused_target, Some(FocusTarget::Control(fi)) if fi == discard_ctrl_idx),
-                    disabled: !can_act,
-                },
-                ControlState {
-                    hovered: can_act && pt_in(est_apply),
-                    pressed: can_act && pt_pressed(est_apply),
-                    focused: can_act
-                        && matches!(focused_target, Some(FocusTarget::Control(fi)) if fi == apply_ctrl_idx),
-                    disabled: !can_act,
-                },
-                self.footer_actions_spring.value,
-                &tokens,
-                1.0,
-                rtl,
-            );
-            if can_act {
-                self.controls.push(HitControl {
-                    rect: bar_rects.discard,
-                    action: ControlAction::DiscardChanges,
-                    focusable: true,
-                });
-                self.controls.push(HitControl {
-                    rect: bar_rects.apply,
-                    action: ControlAction::ApplyChanges,
-                    focusable: true,
-                });
-            }
-
-            if can_act {
-                let review_hit = if rtl {
-                    D2D_RECT_F {
-                        left: (bar_rects.discard.right + 10.0).min(bar_r.right - 8.0),
-                        top: bar_r.top,
-                        right: bar_r.right - 8.0,
-                        bottom: bar_r.bottom,
+            if show_actions {
+                let status_text = match self.draft_mgr.apply_state {
+                    ApplyBarState::Dirty { count } => {
+                        let count_str = if count == 1 {
+                            lang.t("set.unsaved_one").to_string()
+                        } else {
+                            format!("{count} {}", lang.t("set.unsaved_many"))
+                        };
+                        if draft_diff.restart_required {
+                            format!(
+                                "{count_str} · {} · {}",
+                                lang.t("set.review_changes"),
+                                lang.t("set.restart_required")
+                            )
+                        } else {
+                            format!("{count_str} · {}", lang.t("set.review_changes"))
+                        }
                     }
-                } else {
-                    D2D_RECT_F {
-                        left: bar_r.left + 8.0,
-                        top: bar_r.top,
-                        right: (bar_rects.discard.left - 10.0).max(bar_r.left + 8.0),
-                        bottom: bar_r.bottom,
-                    }
+                    ApplyBarState::Applying => lang.t("set.applying_changes").to_string(),
+                    ApplyBarState::Failed => self
+                        .draft_mgr
+                        .last_error
+                        .clone()
+                        .unwrap_or_else(|| lang.t("set.apply_failed").to_string()),
+                    _ => String::new(),
                 };
-                if matches!(
-                    focused_target,
-                    Some(FocusTarget::Control(fi)) if fi == self.controls.len()
-                ) {
-                    draw_focus_ring(
-                        &self.surface,
-                        review_hit,
-                        tokens.radii.control,
-                        &tokens,
-                        1.0,
-                    );
+                let discard_lbl = lang.t("set.discard_changes");
+                let apply_lbl = lang.t("set.apply_changes");
+                let est_rects = measure_apply_bar_rects(
+                    &self.surface,
+                    bar_r,
+                    discard_lbl,
+                    apply_lbl,
+                    &tokens,
+                    rtl,
+                );
+                let (est_discard, est_apply) = (est_rects.discard, est_rects.apply);
+                let pt_in = |r: D2D_RECT_F| {
+                    self.hover_pos
+                        .map(|(hx, hy)| {
+                            hx >= r.left && hx <= r.right && hy >= r.top && hy <= r.bottom
+                        })
+                        .unwrap_or(false)
+                };
+                let pt_pressed = |r: D2D_RECT_F| {
+                    self.pressed_pos
+                        .map(|(px, py)| {
+                            px >= r.left && px <= r.right && py >= r.top && py <= r.bottom
+                        })
+                        .unwrap_or(false)
+                };
+                let discard_ctrl_idx = self.controls.len();
+                let apply_ctrl_idx = discard_ctrl_idx + 1;
+                let bar_rects = draw_apply_changes_bar_animated(
+                    &self.surface,
+                    bar_r,
+                    self.draft_mgr.apply_state,
+                    ApplyBarLabels {
+                        status: &status_text,
+                        discard: discard_lbl,
+                        apply: apply_lbl,
+                    },
+                    ControlState {
+                        hovered: can_act && pt_in(est_discard),
+                        pressed: can_act && pt_pressed(est_discard),
+                        focused: can_act
+                            && matches!(focused_target, Some(FocusTarget::Control(fi)) if fi == discard_ctrl_idx),
+                        disabled: !can_act,
+                    },
+                    ControlState {
+                        hovered: can_act && pt_in(est_apply),
+                        pressed: can_act && pt_pressed(est_apply),
+                        focused: can_act
+                            && matches!(focused_target, Some(FocusTarget::Control(fi)) if fi == apply_ctrl_idx),
+                        disabled: !can_act,
+                    },
+                    self.footer_actions_spring.value,
+                    &tokens,
+                    1.0,
+                    rtl,
+                );
+                if can_act {
+                    self.controls.push(HitControl {
+                        rect: bar_rects.discard,
+                        action: ControlAction::DiscardChanges,
+                        focusable: true,
+                    });
+                    self.controls.push(HitControl {
+                        rect: bar_rects.apply,
+                        action: ControlAction::ApplyChanges,
+                        focusable: true,
+                    });
+                    let review_hit = if rtl {
+                        D2D_RECT_F {
+                            left: (bar_rects.discard.right + 10.0).min(bar_r.right - 8.0),
+                            top: bar_r.top,
+                            right: bar_r.right - 8.0,
+                            bottom: bar_r.bottom,
+                        }
+                    } else {
+                        D2D_RECT_F {
+                            left: bar_r.left + 8.0,
+                            top: bar_r.top,
+                            right: (bar_rects.discard.left - 10.0).max(bar_r.left + 8.0),
+                            bottom: bar_r.bottom,
+                        }
+                    };
+                    if matches!(
+                        focused_target,
+                        Some(FocusTarget::Control(fi)) if fi == self.controls.len()
+                    ) {
+                        draw_focus_ring(
+                            &self.surface,
+                            review_hit,
+                            tokens.radii.control,
+                            &tokens,
+                            1.0,
+                        );
+                    }
+                    self.controls.push(HitControl {
+                        rect: review_hit,
+                        action: ControlAction::ToggleReviewChanges,
+                        focusable: true,
+                    });
                 }
-                self.controls.push(HitControl {
-                    rect: review_hit,
-                    action: ControlAction::ToggleReviewChanges,
-                    focusable: true,
-                });
             }
 
             // Review Changes drawer anchored above ApplyChangesBar
@@ -1550,10 +2122,12 @@ impl SettingsState {
                     radiusX: tokens.radii.card,
                     radiusY: tokens.radii.card,
                 };
-                if let Ok(pop_b) = self.surface.get_or_create_brush(tokens.popover_bg) {
-                    ctx.FillRoundedRectangle(&dr_rr, &pop_b);
-                }
-                draw_specular_rim(&self.surface, drawer_r, tokens.radii.card, &tokens, 1.0);
+                fill_glass_cutout(
+                    &self.surface,
+                    &dr_rr,
+                    tokens.window_glass(SurfaceRole::ModalSheet),
+                );
+                draw_sheet_edge(&self.surface, drawer_r, tokens.radii.card, &tokens);
 
                 let close_dr_r = if rtl {
                     D2D_RECT_F {
@@ -1677,8 +2251,7 @@ impl SettingsState {
                             &hover_b,
                         );
                     }
-                    let left_txt =
-                        format!("{}  •  {}", item.tab.label(lang), lang.t(item.label_key));
+                    let left_txt = format!("{} · {}", item.tab.label(lang), lang.t(item.label_key));
                     let right_txt = if item.requires_restart {
                         format!(
                             "{} → {}  ({})",
@@ -1758,114 +2331,158 @@ impl SettingsState {
                 self.controls.splice(0..0, overlay_controls);
             }
 
-            // Modal Unsaved Changes Close Confirmation Overlay
+            // Modal Unsaved Changes Close Confirmation Overlay (Card 5C: 45% black scrim + R_POPOVER=24 + ModalSheet 84%)
             if self.draft_mgr.close_confirm_open {
-                let dim_col = color_with_alpha(tokens.bg_primary, 0.70);
-                if let Ok(dim_b) = self.surface.get_or_create_brush(dim_col) {
-                    ctx.FillRoundedRectangle(&outer, &dim_b);
-                }
-                let card_w = 436.0_f32.min(self.w - 48.0);
-                let card_h = 176.0_f32;
+                draw_modal_scrim(&self.surface, outer.rect, tokens.dark);
+                // Buttons take the width of their label: translations are much longer than English.
+                let btn_font = self.surface.create_font_ex(
+                    tokens.typography.body,
+                    FontWeight::SemiBold,
+                    TextAlign::Center,
+                    rtl,
+                );
+                let btn_width = |label: &str, min: f32| {
+                    btn_font.as_ref().map_or(min, |f| {
+                        (self.surface.measure_text_width(label, f) + 32.0)
+                            .ceil()
+                            .max(min)
+                    })
+                };
+                let (discard_w, cancel_w, apply_w) = (
+                    btn_width(lang.t("set.discard_and_close"), 112.0),
+                    btn_width(lang.t("common.cancel"), 88.0),
+                    btn_width(lang.t("set.apply_and_close"), 124.0),
+                );
+                let card_w = (discard_w + cancel_w + apply_w + 40.0 + 8.0 + 24.0)
+                    .max(408.0)
+                    .min(self.w - 48.0);
+                let card_h = 168.0_f32;
                 let card_r = D2D_RECT_F {
                     left: (self.w - card_w) * 0.5,
                     top: (self.h - card_h) * 0.5,
                     right: (self.w + card_w) * 0.5,
                     bottom: (self.h + card_h) * 0.5,
                 };
+                let pop_r = (R_POPOVER * tokens.radii.scale).clamp(6.0, R_POPOVER + 8.0);
                 let card_rr = D2D1_ROUNDED_RECT {
                     rect: card_r,
-                    radiusX: tokens.radii.card,
-                    radiusY: tokens.radii.card,
+                    radiusX: pop_r,
+                    radiusY: pop_r,
                 };
-                if let Ok(pop_b) = self.surface.get_or_create_brush(tokens.popover_bg) {
-                    ctx.FillRoundedRectangle(&card_rr, &pop_b);
-                }
-                draw_specular_rim(&self.surface, card_r, tokens.radii.card, &tokens, 1.0);
+                fill_glass_cutout(
+                    &self.surface,
+                    &card_rr,
+                    tokens.window_glass(SurfaceRole::ModalSheet),
+                );
+                draw_sheet_edge(&self.surface, card_r, pop_r, &tokens);
 
                 draw_line(
                     &self.surface,
                     lang.t("set.unsaved_close_title"),
                     tokens.typography.section_heading,
-                    FontWeight::Bold,
+                    FontWeight::SemiBold,
                     TextAlign::Leading,
                     rtl,
                     D2D_RECT_F {
                         left: card_r.left + 20.0,
-                        top: card_r.top + 16.0,
+                        top: card_r.top + 18.0,
                         right: card_r.right - 20.0,
                         bottom: card_r.top + 44.0,
                     },
                     tokens.text,
                 );
-                let pending_n = self.draft_mgr.diff_items(&snap_footer, lang).len();
-                let msg_line = format!("{} ({pending_n})", lang.t("set.unsaved_close_msg"));
-                draw_line(
-                    &self.surface,
-                    &msg_line,
-                    tokens.typography.secondary,
-                    FontWeight::Regular,
-                    TextAlign::Leading,
-                    rtl,
-                    D2D_RECT_F {
-                        left: card_r.left + 20.0,
-                        top: card_r.top + 48.0,
-                        right: card_r.right - 20.0,
-                        bottom: card_r.top + 98.0,
-                    },
-                    tokens.text_secondary,
-                );
+                if let (Ok(font), Ok(ink)) = (
+                    self.surface.create_font_ex(
+                        tokens.typography.secondary,
+                        FontWeight::Regular,
+                        TextAlign::Leading,
+                        rtl,
+                    ),
+                    self.surface.get_or_create_brush(tokens.text_secondary),
+                ) {
+                    self.surface.draw_text_wrapped_ellipsis(
+                        lang.t("set.unsaved_close_msg"),
+                        &font,
+                        D2D_RECT_F {
+                            left: card_r.left + 20.0,
+                            top: card_r.top + 52.0,
+                            right: card_r.right - 20.0,
+                            bottom: card_r.top + 92.0,
+                        },
+                        &ink,
+                    );
+                }
 
+                // Card 5C layout: Discard (left, crimson) · Cancel · Apply & Close (right, Primary)
                 let btn_y = card_r.bottom - 50.0;
                 let btn_h = 32.0;
-                let btn_w = ((card_w - 56.0) / 3.0).max(96.0);
-                let mut modal_ctrls = Vec::with_capacity(4);
-                let btns = if rtl {
-                    [
-                        (
-                            lang.t("set.apply_and_close"),
-                            ControlAction::ApplyAndClose,
-                            ButtonVariant::Primary,
-                        ),
-                        (
-                            lang.t("set.discard_and_close"),
-                            ControlAction::DiscardAndClose,
-                            ButtonVariant::Danger,
-                        ),
-                        (
-                            lang.t("common.cancel"),
-                            ControlAction::CancelClose,
-                            ButtonVariant::Secondary,
-                        ),
-                    ]
+                let (r_discard, r_cancel, r_apply) = if rtl {
+                    (
+                        D2D_RECT_F {
+                            left: card_r.right - 20.0 - discard_w,
+                            top: btn_y,
+                            right: card_r.right - 20.0,
+                            bottom: btn_y + btn_h,
+                        },
+                        D2D_RECT_F {
+                            left: card_r.left + 20.0 + apply_w + 8.0,
+                            top: btn_y,
+                            right: card_r.left + 20.0 + apply_w + 8.0 + cancel_w,
+                            bottom: btn_y + btn_h,
+                        },
+                        D2D_RECT_F {
+                            left: card_r.left + 20.0,
+                            top: btn_y,
+                            right: card_r.left + 20.0 + apply_w,
+                            bottom: btn_y + btn_h,
+                        },
+                    )
                 } else {
-                    [
-                        (
-                            lang.t("common.cancel"),
-                            ControlAction::CancelClose,
-                            ButtonVariant::Secondary,
-                        ),
-                        (
-                            lang.t("set.discard_and_close"),
-                            ControlAction::DiscardAndClose,
-                            ButtonVariant::Danger,
-                        ),
-                        (
-                            lang.t("set.apply_and_close"),
-                            ControlAction::ApplyAndClose,
-                            ButtonVariant::Primary,
-                        ),
-                    ]
+                    (
+                        D2D_RECT_F {
+                            left: card_r.left + 20.0,
+                            top: btn_y,
+                            right: card_r.left + 20.0 + discard_w,
+                            bottom: btn_y + btn_h,
+                        },
+                        D2D_RECT_F {
+                            left: card_r.right - 20.0 - apply_w - 8.0 - cancel_w,
+                            top: btn_y,
+                            right: card_r.right - 20.0 - apply_w - 8.0,
+                            bottom: btn_y + btn_h,
+                        },
+                        D2D_RECT_F {
+                            left: card_r.right - 20.0 - apply_w,
+                            top: btn_y,
+                            right: card_r.right - 20.0,
+                            bottom: btn_y + btn_h,
+                        },
+                    )
                 };
+                let btns = [
+                    (
+                        r_discard,
+                        lang.t("set.discard_and_close"),
+                        ControlAction::DiscardAndClose,
+                        ButtonVariant::Danger,
+                    ),
+                    (
+                        r_cancel,
+                        lang.t("common.cancel"),
+                        ControlAction::CancelClose,
+                        ButtonVariant::Secondary,
+                    ),
+                    (
+                        r_apply,
+                        lang.t("set.apply_and_close"),
+                        ControlAction::ApplyAndClose,
+                        ButtonVariant::Primary,
+                    ),
+                ];
+                let mut modal_ctrls = Vec::with_capacity(4);
                 self.controls.clear();
                 self.sliders.clear();
-                for (i, (lbl, act, var)) in btns.into_iter().enumerate() {
-                    let bx0 = card_r.left + 20.0 + i as f32 * (btn_w + 8.0);
-                    let br = D2D_RECT_F {
-                        left: bx0,
-                        top: btn_y,
-                        right: bx0 + btn_w,
-                        bottom: btn_y + btn_h,
-                    };
+                for (i, (br, lbl, act, var)) in btns.into_iter().enumerate() {
                     let bhov = self
                         .hover_pos
                         .map(|(hx, hy)| {
@@ -1893,7 +2510,6 @@ impl SettingsState {
                         focusable: true,
                     });
                 }
-                // Swallow clicks outside the modal card safely (closes modal, not window)
                 modal_ctrls.push(HitControl {
                     rect: D2D_RECT_F {
                         left: 0.0,
@@ -1912,7 +2528,6 @@ impl SettingsState {
             }
             res.scroll_target_y
         };
-        drop(_open_layer);
 
         self.rebuild_focus_targets();
         let _ = frame.finish_immediate(&self.surface);
@@ -1960,8 +2575,16 @@ impl SettingsState {
                 self.focus_idx = None;
                 self.reset_tab_control_springs();
                 self.start_tab_transition(prev_tab, t);
+                if prev_tab == SettingsTab::Wallpaper && t != SettingsTab::Wallpaper {
+                    self.evict_wallpaper_bitmaps();
+                }
                 if t == SettingsTab::Battery {
                     self.refresh_battery_preserve_draft();
+                } else if t == SettingsTab::Performance {
+                    self.hardware = detect_hardware_capabilities();
+                    self.last_perf_poll = Some(Instant::now());
+                } else if t == SettingsTab::Wallpaper {
+                    self.refresh_wallpaper_tab();
                 } else if t == SettingsTab::FootprintCleanup {
                     self.refresh_footprint();
                 } else if t == SettingsTab::BackupRestore {
@@ -1980,12 +2603,23 @@ impl SettingsState {
                 self.draft_mgr.review_open = false;
                 self.highlighted_setting = Some(setting_id);
                 self.pending_scroll_to_setting = Some(setting_id);
+                if tabs::is_advanced_appearance(setting_id) {
+                    self.advanced_geometry_open = true;
+                }
                 self.lang_dropdown_open = false;
                 self.focus_idx = None;
                 self.reset_tab_control_springs();
                 self.start_tab_transition(prev_tab, t);
+                if prev_tab == SettingsTab::Wallpaper && t != SettingsTab::Wallpaper {
+                    self.evict_wallpaper_bitmaps();
+                }
                 if t == SettingsTab::Battery {
                     self.refresh_battery_preserve_draft();
+                } else if t == SettingsTab::Performance {
+                    self.hardware = detect_hardware_capabilities();
+                    self.last_perf_poll = Some(Instant::now());
+                } else if t == SettingsTab::Wallpaper {
+                    self.refresh_wallpaper_tab();
                 } else if t == SettingsTab::FootprintCleanup {
                     self.refresh_footprint();
                 } else if t == SettingsTab::BackupRestore {
@@ -1994,7 +2628,70 @@ impl SettingsState {
                     self.update_history = load_update_history();
                 }
             }
+            ControlAction::Nothing => {}
+            ControlAction::ToggleFootprintList => {
+                self.footprint_open = !self.footprint_open;
+            }
             ControlAction::Close => self.request_close(),
+            ControlAction::Minimize => {
+                unsafe {
+                    let _ = ShowWindow(self.hwnd, SW_MINIMIZE);
+                }
+                return None;
+            }
+            ControlAction::ToggleMaximize => {
+                let mon = monitor_from_cursor();
+                if self.maximized {
+                    if let Some((x, y, w_px, h_px)) = self.restore_rect_px.take() {
+                        unsafe {
+                            let _ = SetWindowPos(
+                                self.hwnd,
+                                HWND_TOPMOST,
+                                x,
+                                y,
+                                w_px,
+                                h_px,
+                                SWP_NOZORDER,
+                            );
+                        }
+                        self.w = (w_px as f32 * 96.0 / self.dpi).max(640.0);
+                        self.h = (h_px as f32 * 96.0 / self.dpi).max(480.0);
+                        let _ =
+                            self.surface
+                                .resize(w_px.max(1) as u32, h_px.max(1) as u32, self.dpi);
+                    }
+                    self.maximized = false;
+                } else {
+                    let mut rc = RECT::default();
+                    if unsafe { GetWindowRect(self.hwnd, &mut rc).is_ok() } {
+                        self.restore_rect_px =
+                            Some((rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top));
+                    }
+                    let wx = mon.work_rect.left;
+                    let wy = mon.work_rect.top;
+                    let ww = (mon.work_rect.right - mon.work_rect.left).max(800);
+                    let wh = (mon.work_rect.bottom - mon.work_rect.top).max(600);
+                    unsafe {
+                        let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, wx, wy, ww, wh, SWP_NOZORDER);
+                    }
+                    self.w = (ww as f32 * 96.0 / self.dpi).max(640.0);
+                    self.h = (wh as f32 * 96.0 / self.dpi).max(480.0);
+                    let _ = self
+                        .surface
+                        .resize(ww.max(1) as u32, wh.max(1) as u32, self.dpi);
+                    self.maximized = true;
+                }
+            }
+            ControlAction::ResetSection(tab) => {
+                if self.config.general.confirm_destructive_actions {
+                    return Some(DeferredAction::ResetSectionConfirm(tab));
+                }
+                reset_section_to_defaults(&mut self.config, &mut self.topbar_modules, tab);
+                self.on_draft_mutated();
+                self.status_msg = detect_os_lang(&self.config.general.language)
+                    .t("settings.section_reset")
+                    .into();
+            }
             ControlAction::ApplyChanges => {
                 self.start_async_apply();
                 return None;
@@ -2052,6 +2749,21 @@ impl SettingsState {
                 self.config.general.autostart = next;
                 self.on_draft_mutated();
             }
+            ControlAction::SetSplitLeft(screen) => {
+                self.config.topbar.split_left = screen;
+                self.on_draft_mutated();
+            }
+            ControlAction::SetSplitRight(screen) => {
+                self.config.topbar.split_right = screen;
+                self.on_draft_mutated();
+            }
+            ControlAction::SetSplitCenter(place) => {
+                self.config.topbar.split_center = place;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleSystemTransparency => tabs::toggle_system_setting(true),
+            ControlAction::ToggleSystemAnimations => tabs::toggle_system_setting(false),
+            ControlAction::OpenSystemPage(target) => glass_win_shell::launch_app(target, ""),
             ControlAction::ToggleDesktopContextMenu => {
                 self.desktop_context_menu_enabled = !self.desktop_context_menu_enabled;
                 self.on_draft_mutated();
@@ -2066,6 +2778,13 @@ impl SettingsState {
             }
             ControlAction::ToggleLaunchpad => {
                 self.config.general.launchpad_enabled = !self.config.general.launchpad_enabled;
+                self.on_draft_mutated();
+            }
+            ControlAction::SetWinKeyTarget(target) => {
+                self.config.general.win_key_opens_menu = target.is_some();
+                if let Some(target) = target {
+                    self.config.general.win_key_target = target;
+                }
                 self.on_draft_mutated();
             }
             ControlAction::ToggleConfirmDestructive => {
@@ -2143,6 +2862,14 @@ impl SettingsState {
                     self.config.general.spotlight_enabled = true;
                     self.status_msg = lang.t("set.last_bar_warning").into();
                 }
+                self.on_draft_mutated();
+            }
+            ControlAction::SetDockVisibility(vis) => {
+                vis.apply_to_config(&mut self.config.dock);
+                self.on_draft_mutated();
+            }
+            ControlAction::SetTopBarStyle(style) => {
+                style.apply_to_config(&mut self.config.topbar);
                 self.on_draft_mutated();
             }
             ControlAction::ToggleAutoHide => {
@@ -2231,6 +2958,11 @@ impl SettingsState {
                 self.config.topbar.show_desktop_strip = !self.config.topbar.show_desktop_strip;
                 self.on_draft_mutated();
             }
+            ControlAction::ToggleAdaptivePreserveBrightDark => {
+                self.config.topbar.adaptive_preserve_bright_dark =
+                    !self.config.topbar.adaptive_preserve_bright_dark;
+                self.on_draft_mutated();
+            }
             ControlAction::ToggleMediaInTopBar => {
                 self.config.media.show_in_topbar = !self.config.media.show_in_topbar;
                 self.on_draft_mutated();
@@ -2241,12 +2973,120 @@ impl SettingsState {
                 self.config.media.show_track_toast = next;
                 self.on_draft_mutated();
             }
+            ControlAction::TogglePlayerVisualizer => {
+                self.config.media.visualizer_in_player = !self.config.media.visualizer_in_player;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleVisualizerBeatBorder => {
+                self.config.media.visualizer_beat_border =
+                    !self.config.media.visualizer_beat_border;
+                self.on_draft_mutated();
+            }
+            ControlAction::SetBeatRimIntensity(level) => {
+                self.config.media.beat_rim_intensity = level;
+                self.beat_preview_remaining_s = 4.5;
+                self.on_draft_mutated();
+            }
+            ControlAction::ReplayAnimationPreview => {
+                let target = if self.anim_preview_dir >= 0.0 {
+                    0.0
+                } else {
+                    1.0
+                };
+                self.anim_preview_dir = if target > 0.5 { 1.0 } else { -1.0 };
+                let speed = self.config.animations.intensity.clamp(0.4, 2.5);
+                let cfgs = [
+                    SpringConfig::SPRING_SNAPPY,
+                    SpringConfig::SPRING_DOCK_HIDE,
+                    SpringConfig::SPRING_POPOVER,
+                    SpringConfig::SPRING_MORPH,
+                ];
+                for (i, mut c) in cfgs.into_iter().enumerate() {
+                    c.stiffness *= speed * speed;
+                    c.damping *= speed;
+                    self.anim_preview_springs[i].config = c;
+                    if self.motion_tokens().enabled {
+                        self.anim_preview_springs[i].snap(1.0 - target);
+                        self.anim_preview_springs[i].set_target(target);
+                    } else {
+                        self.anim_preview_springs[i].snap(target);
+                    }
+                }
+            }
+            ControlAction::ToggleDockBeatBorder => {
+                self.config.dock.visualizer_beat_border = !self.config.dock.visualizer_beat_border;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleStandaloneVisualizer => {
+                let cur = self.topbar_modules.mode_of(TopBarModuleId::AudioEqualizer);
+                let next = if cur == ModuleVisibility::Hidden {
+                    ModuleVisibility::Contextual
+                } else {
+                    ModuleVisibility::Hidden
+                };
+                self.topbar_modules
+                    .set_mode(TopBarModuleId::AudioEqualizer.as_str(), next);
+                self.sync_legacy_topbar_flags_from_modules();
+            }
             ControlAction::ToggleGlobalMenu => {
                 self.config.topbar.show_global_menu = !self.config.topbar.show_global_menu;
                 self.on_draft_mutated();
             }
             ControlAction::ToggleGlassIsland => {
                 self.config.topbar.glass_island_enabled = !self.config.topbar.glass_island_enabled;
+                self.on_draft_mutated();
+            }
+            ControlAction::SetGlassIslandMode(mode) => {
+                self.config.topbar.glass_island.mode = mode;
+                self.on_draft_mutated();
+            }
+            ControlAction::SetIslandScreen(screen) => {
+                self.config.topbar.glass_island.screen = screen;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleIslandClickOnlyExpand => {
+                self.config.topbar.glass_island.click_only_expand =
+                    !self.config.topbar.glass_island.click_only_expand;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleIslandShowMedia => {
+                self.config.topbar.glass_island.show_media =
+                    !self.config.topbar.glass_island.show_media;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleIslandShowNotifications => {
+                self.config.topbar.glass_island.show_notifications =
+                    !self.config.topbar.glass_island.show_notifications;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleIslandShowLayoutFlash => {
+                self.config.topbar.glass_island.show_layout_flash =
+                    !self.config.topbar.glass_island.show_layout_flash;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleIslandShowTimers => {
+                self.config.topbar.glass_island.show_timers =
+                    !self.config.topbar.glass_island.show_timers;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleIslandShowCameraMic => {
+                self.config.topbar.glass_island.show_camera_mic =
+                    !self.config.topbar.glass_island.show_camera_mic;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleIslandShowTransfers => {
+                self.config.topbar.glass_island.show_transfers =
+                    !self.config.topbar.glass_island.show_transfers;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleIslandShowDevices => {
+                self.config.topbar.glass_island.show_devices =
+                    !self.config.topbar.glass_island.show_devices;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleIslandShowShelf => {
+                self.config.topbar.glass_island.show_shelf =
+                    !self.config.topbar.glass_island.show_shelf;
                 self.on_draft_mutated();
             }
             ControlAction::ToggleSystemTray => {
@@ -2366,11 +3206,40 @@ impl SettingsState {
             ControlAction::SetThemeMode(mode) => {
                 let os_dark = is_windows_dark_theme_enabled();
                 self.config.theme.set_mode(mode, os_dark);
+                self.config.powertools.light_switch = mode == ThemeMode::Schedule;
+                self.on_draft_mutated();
+            }
+            ControlAction::AdjustScheduleDayHour(delta) => {
+                let cur = self.config.powertools.light_switch_day_hour as i8;
+                self.config.powertools.light_switch_day_hour = (cur + delta).rem_euclid(24) as u8;
+                self.on_draft_mutated();
+            }
+            ControlAction::AdjustScheduleNightHour(delta) => {
+                let cur = self.config.powertools.light_switch_night_hour as i8;
+                self.config.powertools.light_switch_night_hour = (cur + delta).rem_euclid(24) as u8;
                 self.on_draft_mutated();
             }
             ControlAction::SetAccentColor(rgba) => {
                 self.config.theme.accent_color = rgba;
                 self.on_draft_mutated();
+            }
+            ControlAction::OpenColorEditor => {
+                return Some(DeferredAction::OpenColorEditor);
+            }
+            ControlAction::SetGlassPreset(preset) => {
+                self.config.theme.set_glass_preset(preset);
+                self.on_draft_mutated();
+            }
+            ControlAction::SetChromaticEdge(edge) => {
+                self.config.theme.chromatic_edge = edge;
+                self.on_draft_mutated();
+            }
+            ControlAction::SetVisualizerPalette(pal) => {
+                self.config.media.visualizer_palette = pal;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleAdvancedGeometry => {
+                self.advanced_geometry_open = !self.advanced_geometry_open;
             }
             ControlAction::SetUiDensity(d) => {
                 self.config.theme.ui_density = d;
@@ -2387,6 +3256,144 @@ impl SettingsState {
             ControlAction::ToggleBlur => {
                 self.config.theme.blur_enabled = !self.config.theme.blur_enabled;
                 self.on_draft_mutated();
+            }
+            // Wallpaper Studio
+            ControlAction::SetWallpaperMode(mode) => {
+                self.config.wallpaper.mode = mode;
+                self.on_draft_mutated();
+            }
+            ControlAction::SetWallpaperFit(fit) => {
+                self.config.wallpaper.fit = fit;
+                self.on_draft_mutated();
+            }
+            ControlAction::SetWallpaperMonitor(idx) => {
+                self.wp.selected_monitor_idx = idx.min(self.wp.monitors.len());
+            }
+            ControlAction::SetWallpaperFilter(filter) => {
+                self.wp.filter = filter;
+            }
+            ControlAction::SelectWallpaperThumb(path) => {
+                let is_double = self
+                    .wp
+                    .last_click_thumb
+                    .as_ref()
+                    .is_some_and(|(prev, ts)| prev == &path && ts.elapsed().as_millis() <= 450);
+                self.wp.selected_path = path.to_string_lossy().to_string();
+                self.wp.last_click_thumb = Some((path.clone(), Instant::now()));
+                self.spawn_wallpaper_hero_decode();
+                if is_double {
+                    let mon_id = self
+                        .wp
+                        .selected_monitor_idx
+                        .checked_sub(1)
+                        .and_then(|i| self.wp.monitors.get(i))
+                        .map(|m| m.device_id.clone());
+                    self.spawn_wallpaper_apply(Some(path), mon_id);
+                }
+            }
+            ControlAction::ApplySelectedWallpaper => {
+                let mon_id = self
+                    .wp
+                    .selected_monitor_idx
+                    .checked_sub(1)
+                    .and_then(|i| self.wp.monitors.get(i))
+                    .map(|m| m.device_id.clone());
+                self.spawn_wallpaper_apply(None, mon_id);
+            }
+            ControlAction::ExtractWallpaperAccent => {
+                if !self.wp.selected_path.is_empty() {
+                    return Some(DeferredAction::ExtractWallpaperAccentNow(
+                        std::path::PathBuf::from(&self.wp.selected_path),
+                    ));
+                }
+            }
+            ControlAction::RestorePreviousWallpaper => {
+                match restore_previous_wallpaper(&self.config.wallpaper) {
+                    Ok(()) => {
+                        self.wp.current_os = get_current_windows_wallpaper();
+                        if !self.config.wallpaper.previous_windows_wallpaper.is_empty() {
+                            self.config.wallpaper.active_wallpaper =
+                                self.config.wallpaper.previous_windows_wallpaper.clone();
+                            self.wp.selected_path =
+                                self.config.wallpaper.previous_windows_wallpaper.clone();
+                            self.spawn_wallpaper_hero_decode();
+                        }
+                        self.on_draft_mutated();
+                        self.status_msg = lang.t("wp.restored_prev").into();
+                    }
+                    Err(e) => self.status_msg = e,
+                }
+            }
+            ControlAction::OpenWallpaperSolidColorEditor => {
+                return Some(DeferredAction::OpenWallpaperSolidColorEditor);
+            }
+            ControlAction::ImportWallpaperImages => {
+                return Some(DeferredAction::ImportWallpaperImages);
+            }
+            ControlAction::ChooseSlideshowFolder => {
+                return Some(DeferredAction::ChooseSlideshowFolder);
+            }
+            ControlAction::AddSlideshowFolder => {
+                return Some(DeferredAction::AddSlideshowFolder);
+            }
+            ControlAction::SetSlideshowInterval(mins) => {
+                self.config.wallpaper.slideshow_interval_mins = mins.clamp(1, 1440);
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleSlideshowShuffle => {
+                self.config.wallpaper.slideshow_shuffle = !self.config.wallpaper.slideshow_shuffle;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleSlideshowPauseBattery => {
+                self.config.wallpaper.slideshow_pause_on_battery =
+                    !self.config.wallpaper.slideshow_pause_on_battery;
+                self.on_draft_mutated();
+            }
+            ControlAction::SlideshowPrevWallpaper => {
+                let cands = list_slideshow_candidates(&self.config.wallpaper);
+                if let Some(prev) = SlideshowScheduler::pick_prev(&cands, &self.wp.selected_path) {
+                    self.wp.selected_path = prev.to_string_lossy().to_string();
+                    self.spawn_wallpaper_hero_decode();
+                    self.spawn_wallpaper_apply(Some(prev), None);
+                }
+            }
+            ControlAction::SlideshowNextWallpaper => {
+                let cands = list_slideshow_candidates(&self.config.wallpaper);
+                self.wp.shuffle_seed = self.wp.shuffle_seed.wrapping_add(1);
+                if let Some(next) = SlideshowScheduler::pick_next(
+                    &cands,
+                    &self.wp.selected_path,
+                    self.config.wallpaper.slideshow_shuffle,
+                    self.wp.shuffle_seed,
+                ) {
+                    self.wp.selected_path = next.to_string_lossy().to_string();
+                    self.spawn_wallpaper_hero_decode();
+                    self.spawn_wallpaper_apply(Some(next), None);
+                }
+            }
+            ControlAction::ToggleWallpaperAutoAccent => {
+                self.config.wallpaper.auto_accent_from_wallpaper =
+                    !self.config.wallpaper.auto_accent_from_wallpaper;
+                self.on_draft_mutated();
+            }
+            ControlAction::ClearDayWallpaper => {
+                self.config.wallpaper.day_wallpaper.clear();
+                self.on_draft_mutated();
+            }
+            ControlAction::ClearNightWallpaper => {
+                self.config.wallpaper.night_wallpaper.clear();
+                self.on_draft_mutated();
+            }
+            ControlAction::ClearWallpaperFxCache => {
+                let freed = clear_wallpaper_caches();
+                self.wp.fx_cache_bytes = wallpaper_fx_cache_bytes();
+                self.wp.evict_bitmaps();
+                self.spawn_wallpaper_decode_worker();
+                self.status_msg = format!(
+                    "{}: {:.1} KB",
+                    lang.t("wp.clear_fx_cache"),
+                    freed as f64 / 1024.0
+                );
             }
             // Animations
             ControlAction::ToggleAnimations => {
@@ -2417,11 +3424,6 @@ impl SettingsState {
                 self.on_draft_mutated();
                 self.status_msg = lang.t("set.gpu_saved").into();
             }
-            ControlAction::TogglePauseHidden => {
-                self.config.performance.pause_hidden_rendering =
-                    !self.config.performance.pause_hidden_rendering;
-                self.on_draft_mutated();
-            }
             // Battery
             ControlAction::SetBatDisplayMode(mode) => {
                 self.config.battery.set_display_mode(mode);
@@ -2445,18 +3447,25 @@ impl SettingsState {
                     self.battery_report_busy = true;
                     self.status_msg = lang.t("set.generating_report").into();
                     let hwnd_raw = self.hwnd.0 as isize;
+                    let alive = Arc::clone(&self.alive);
+                    let gen = self.session_gen;
                     std::thread::spawn(move || {
                         let res = generate_and_open_battery_report();
-                        if let Ok(mut g) = BATTERY_REPORT_MAILBOX.lock() {
-                            *g = Some(res);
+                        if !alive.load(Ordering::Acquire) {
+                            return;
                         }
-                        unsafe {
-                            let _ = PostMessageW(
-                                HWND(hwnd_raw as *mut _),
-                                WM_APP_BATTERY_REPORT_DONE,
-                                WPARAM(0),
-                                LPARAM(0),
-                            );
+                        if let Ok(mut g) = BATTERY_REPORT_MAILBOX.lock() {
+                            *g = Some((gen, res));
+                        }
+                        if alive.load(Ordering::Acquire) {
+                            unsafe {
+                                let _ = PostMessageW(
+                                    HWND(hwnd_raw as *mut _),
+                                    WM_APP_BATTERY_REPORT_DONE,
+                                    WPARAM(0),
+                                    LPARAM(0),
+                                );
+                            }
                         }
                     });
                 }
@@ -2486,7 +3495,17 @@ impl SettingsState {
                 self.on_draft_mutated();
             }
             ControlAction::TogglePtLightSwitch => {
-                self.config.powertools.light_switch = !self.config.powertools.light_switch;
+                let next = !self.config.powertools.light_switch;
+                self.config.powertools.light_switch = next;
+                if next {
+                    self.config.theme.mode = Some(ThemeMode::Schedule);
+                } else if self.config.theme.resolved_mode() == ThemeMode::Schedule {
+                    self.config.theme.mode = Some(if self.config.theme.dark_mode {
+                        ThemeMode::Dark
+                    } else {
+                        ThemeMode::Light
+                    });
+                }
                 self.on_draft_mutated();
             }
             ControlAction::TogglePtScreenRuler => {
@@ -2517,6 +3536,44 @@ impl SettingsState {
             ControlAction::TogglePtCenterWindow => {
                 self.config.powertools.center_window = !self.config.powertools.center_window;
                 self.on_draft_mutated();
+            }
+            ControlAction::TogglePtAltTab => {
+                self.config.powertools.alt_tab_switcher = !self.config.powertools.alt_tab_switcher;
+                self.on_draft_mutated();
+            }
+            ControlAction::TogglePauseClipboard5m => {
+                let now_unix = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                if glass_win_shell::is_clipboard_paused() {
+                    glass_win_shell::set_clipboard_paused_until_unix(None);
+                    self.status_msg = detect_os_lang(&self.config.general.language)
+                        .t("set.clip_resumed")
+                        .into();
+                } else {
+                    glass_win_shell::set_clipboard_paused_until_unix(Some(
+                        now_unix.saturating_add(300),
+                    ));
+                    self.status_msg = detect_os_lang(&self.config.general.language)
+                        .t("set.clip_paused")
+                        .into();
+                }
+            }
+            ControlAction::OpenThemeScheduleLink => {
+                let prev = self.tab;
+                self.tab = SettingsTab::Appearance;
+                self.config.theme.set_mode(
+                    glass_core::ThemeMode::Schedule,
+                    is_windows_dark_theme_enabled(),
+                );
+                self.config.powertools.light_switch = true;
+                self.snap_scroll(0.0);
+                self.start_tab_transition(prev, SettingsTab::Appearance);
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleDevDiagnostics => {
+                self.dev_diag_open = !self.dev_diag_open;
             }
             ControlAction::ClearClipboardHistory => {
                 if self.config.general.confirm_destructive_actions {
@@ -2556,8 +3613,8 @@ impl SettingsState {
                     !self.config.notifications.show_windows_banners;
                 self.on_draft_mutated();
             }
-            ControlAction::OpenNotifBannerPosPicker => {
-                return Some(DeferredAction::OpenNotifBannerPosPicker);
+            ControlAction::OpenChoices { anchor, items } => {
+                return Some(DeferredAction::OpenChoices { anchor, items });
             }
             ControlAction::SetNotifBannerPosition(pos) => {
                 self.config.notifications.banner_position = pos;
@@ -2723,20 +3780,11 @@ impl SettingsState {
                     let _ = self.spaces_store.save_atomic();
                 }
             }
-            ControlAction::RegisterNotifIdentity => {
-                match glass_win_shell::register_sparse_package_identity() {
-                    Ok(msg) | Err(msg) => self.status_msg = msg,
-                }
-                self.refresh_footprint();
-            }
-            ControlAction::UnregisterNotifIdentity => {
-                match glass_win_shell::unregister_sparse_package_identity() {
-                    Ok(msg) | Err(msg) => self.status_msg = msg,
-                }
-                self.refresh_footprint();
-            }
             ControlAction::OpenWinNotifSettings => {
                 glass_win_shell::open_notifications_settings();
+            }
+            ControlAction::SendTestNotification => {
+                return Some(DeferredAction::SendTestNotification);
             }
             ControlAction::SetLogLevel(lvl) => {
                 self.config.privacy.log_level = lvl;
@@ -2774,10 +3822,7 @@ impl SettingsState {
                 return Some(DeferredAction::ExportBackupZip(self.config.clone()));
             }
             ControlAction::ImportBackupFile => {
-                return Some(DeferredAction::ImportBackupFile(
-                    self.config.clone(),
-                    self.restore_category,
-                ));
+                return Some(DeferredAction::ImportBackupFile(self.config.clone()));
             }
             ControlAction::OpenBackupsDir => {
                 let d = active_backups_dir(&self.config);
@@ -2785,16 +3830,7 @@ impl SettingsState {
                 open_folder_in_explorer(&d);
             }
             ControlAction::RestoreLocalBackup(p) => {
-                match restore_backup(&self.config, &p, self.restore_category) {
-                    Ok((merged, _)) => {
-                        self.config = merged;
-                        self.refresh_backups();
-                        let (cfg, diff) = self.sync_committed_from_current();
-                        self.status_msg = lang.t("set.backup_restored").into();
-                        live_notify = Some((cfg, diff));
-                    }
-                    Err(e) => self.status_msg = e.to_string(),
-                }
+                return Some(DeferredAction::RestoreLocalBackupModal(p));
             }
             ControlAction::DeleteLocalBackup(p) => {
                 if fs::remove_file(&p).is_ok() {
@@ -2818,6 +3854,40 @@ impl SettingsState {
                 let (cfg, diff) = self.sync_committed_from_current();
                 self.status_msg = lang.t("set.registry_removed").into();
                 live_notify = Some((cfg, diff));
+            }
+            ControlAction::MigrateLegacyAppData => {
+                let p = paths::current_paths();
+                if let Some((legacy_dir, legacy_bytes)) =
+                    paths::has_migratable_legacy_appdata(&p.data_dir)
+                {
+                    if sheets::show_legacy_migration_sheet(legacy_bytes, lang, &self.config.theme) {
+                        match paths::migrate_and_cleanup_legacy_appdata(&legacy_dir, &p.data_dir) {
+                            Ok(rep) => {
+                                if rep.imported_config {
+                                    self.config = AppConfig::load_or_create();
+                                }
+                                self.config.rebase_paths(&legacy_dir, &p.data_dir);
+                                self.config.general.legacy_appdata_prompt_dismissed = true;
+                                let saved = self.config.save();
+                                self.reload_external_stores();
+                                self.refresh_footprint();
+                                let (cfg, diff) = self.sync_committed_from_current();
+                                self.status_msg = match saved {
+                                    Ok(()) => format!(
+                                        "{} ({} files)",
+                                        lang.t("sheet.legacy_migrate_btn"),
+                                        rep.copied_files
+                                    ),
+                                    Err(e) => e,
+                                };
+                                live_notify = Some((cfg, diff));
+                            }
+                            Err(e) => {
+                                self.status_msg = e;
+                            }
+                        }
+                    }
+                }
             }
             ControlAction::ClearCache => {
                 let rep = perform_safe_cleanup(
@@ -2886,18 +3956,25 @@ impl SettingsState {
                     self.last_anim_tick = Some(Instant::now());
                     let upd_cfg = self.config.updates.clone();
                     let hwnd_raw = self.hwnd.0 as isize;
+                    let alive = Arc::clone(&self.alive);
+                    let gen = self.session_gen;
                     std::thread::spawn(move || {
                         let res = check_for_updates_sync(&upd_cfg);
-                        if let Ok(mut g) = UPD_CHECK_MAILBOX.lock() {
-                            *g = Some(res);
+                        if !alive.load(Ordering::Acquire) {
+                            return;
                         }
-                        unsafe {
-                            let _ = PostMessageW(
-                                HWND(hwnd_raw as *mut _),
-                                WM_APP_UPD_CHECK_DONE,
-                                WPARAM(0),
-                                LPARAM(0),
-                            );
+                        if let Ok(mut g) = UPD_CHECK_MAILBOX.lock() {
+                            *g = Some((gen, res));
+                        }
+                        if alive.load(Ordering::Acquire) {
+                            unsafe {
+                                let _ = PostMessageW(
+                                    HWND(hwnd_raw as *mut _),
+                                    WM_APP_UPD_CHECK_DONE,
+                                    WPARAM(0),
+                                    LPARAM(0),
+                                );
+                            }
                         }
                     });
                 }
@@ -2918,30 +3995,42 @@ impl SettingsState {
                         self.last_anim_tick = Some(Instant::now());
                         let cfg_clone = self.config.clone();
                         let hwnd_raw = self.hwnd.0 as isize;
+                        let alive = Arc::clone(&self.alive);
+                        let gen = self.session_gen;
                         std::thread::spawn(move || {
                             let res = stage_portable_update(&rel, &cfg_clone, |dl, tot| {
-                                if let Ok(mut g) = UPD_PROGRESS_MAILBOX.lock() {
-                                    *g = Some((dl, tot));
+                                if !alive.load(Ordering::Acquire) {
+                                    return;
                                 }
+                                if let Ok(mut g) = UPD_PROGRESS_MAILBOX.lock() {
+                                    *g = Some((gen, (dl, tot)));
+                                }
+                                if alive.load(Ordering::Acquire) {
+                                    unsafe {
+                                        let _ = PostMessageW(
+                                            HWND(hwnd_raw as *mut _),
+                                            WM_APP_UPD_PROGRESS,
+                                            WPARAM(0),
+                                            LPARAM(0),
+                                        );
+                                    }
+                                }
+                            });
+                            if !alive.load(Ordering::Acquire) {
+                                return;
+                            }
+                            if let Ok(mut g) = UPD_STAGE_MAILBOX.lock() {
+                                *g = Some((gen, res));
+                            }
+                            if alive.load(Ordering::Acquire) {
                                 unsafe {
                                     let _ = PostMessageW(
                                         HWND(hwnd_raw as *mut _),
-                                        WM_APP_UPD_PROGRESS,
+                                        WM_APP_UPD_STAGE_DONE,
                                         WPARAM(0),
                                         LPARAM(0),
                                     );
                                 }
-                            });
-                            if let Ok(mut g) = UPD_STAGE_MAILBOX.lock() {
-                                *g = Some(res);
-                            }
-                            unsafe {
-                                let _ = PostMessageW(
-                                    HWND(hwnd_raw as *mut _),
-                                    WM_APP_UPD_STAGE_DONE,
-                                    WPARAM(0),
-                                    LPARAM(0),
-                                );
                             }
                         });
                     }
@@ -2992,15 +4081,36 @@ impl SettingsState {
     }
 }
 
-fn commit_slider_side_effects(st: &mut SettingsState, _kind: SliderKind) {
+fn commit_slider_side_effects(st: &mut SettingsState, kind: SliderKind) {
+    if matches!(kind, SliderKind::WallpaperDim | SliderKind::WallpaperBlur) {
+        st.spawn_wallpaper_hero_decode();
+    }
     st.on_draft_mutated();
+}
+
+/// Title for a system file dialog: menu wording without the trailing dots.
+fn dialog_title(key: &'static str) -> String {
+    let lang = SET_ST.with(|c| {
+        c.try_borrow()
+            .ok()
+            .and_then(|g| {
+                g.as_ref()
+                    .map(|s| detect_os_lang(&s.config.general.language))
+            })
+            .unwrap_or_else(|| detect_os_lang(""))
+    });
+    lang.t(key).trim_end_matches(['.', '…']).to_string()
 }
 
 fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
     match def {
         DeferredAction::ExportBackupZip(cfg) => {
             let default_name = format!("GlassShell-v{APP_VERSION}-backup.zip");
-            if let Some(dest) = pick_export_zip_path(owner_hwnd, &default_name) {
+            if let Some(dest) = pick_export_zip_path(
+                owner_hwnd,
+                &default_name,
+                &dialog_title("backup.export_zip"),
+            ) {
                 let msg = match create_backup_zip(&cfg, &dest, "user-export") {
                     Ok(()) => format!("{}", dest.display()),
                     Err(e) => e.to_string(),
@@ -3016,23 +4126,68 @@ fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
                 });
             }
         }
-        DeferredAction::ImportBackupFile(cfg, category) => {
-            if let Some(src) = pick_import_backup_path(owner_hwnd) {
-                let res = restore_backup(&cfg, &src, category);
+        DeferredAction::ImportBackupFile(cfg) => {
+            if let Some(src) =
+                pick_import_backup_path(owner_hwnd, &dialog_title("backup.import_zip"))
+            {
+                let snap = SET_ST.with(|c| {
+                    c.try_borrow().ok().and_then(|g| {
+                        let s = g.as_ref()?;
+                        Some((
+                            s.config.theme.clone(),
+                            detect_os_lang(&s.config.general.language),
+                            s.restore_category,
+                        ))
+                    })
+                });
+                let Some((theme, lang, default_scope)) = snap else {
+                    return;
+                };
+                let (ver, size_b) = inspect_backup(&src, Some(&cfg))
+                    .map(|p| {
+                        (
+                            p.manifest.app_version,
+                            std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0),
+                        )
+                    })
+                    .unwrap_or_else(|_| {
+                        (
+                            "?".into(),
+                            std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0),
+                        )
+                    });
+                let fname = src
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
+                let Some(chosen_scope) = sheets::show_restore_backup_sheet(
+                    &theme,
+                    lang,
+                    &fname,
+                    &ver,
+                    size_b,
+                    default_scope,
+                ) else {
+                    return;
+                };
+                let res = restore_backup(&cfg, &src, chosen_scope);
                 let mut live: Option<(AppConfig, ConfigChangeSet)> = None;
                 SET_ST.with(|c| {
                     if let Ok(mut guard) = c.try_borrow_mut() {
                         if let Some(st) = guard.as_mut() {
+                            st.restore_category = chosen_scope;
                             let lang = detect_os_lang(&st.config.general.language);
                             match res {
                                 Ok((merged, prev)) => {
                                     st.config = merged;
+                                    st.reload_external_stores();
                                     st.refresh_backups();
                                     live = Some(st.sync_committed_from_current());
                                     st.status_msg = format!(
                                         "{} ({} v{})",
                                         lang.t("set.backup_restored"),
-                                        src.file_name().unwrap_or_default().to_string_lossy(),
+                                        fname,
                                         prev.manifest.app_version
                                     );
                                 }
@@ -3047,6 +4202,515 @@ fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
                 }
             }
         }
+        DeferredAction::RestoreLocalBackupModal(src) => {
+            let snap = SET_ST.with(|c| {
+                c.try_borrow().ok().and_then(|g| {
+                    let s = g.as_ref()?;
+                    Some((
+                        s.config.clone(),
+                        s.config.theme.clone(),
+                        detect_os_lang(&s.config.general.language),
+                        s.restore_category,
+                    ))
+                })
+            });
+            let Some((cfg, theme, lang, default_scope)) = snap else {
+                return;
+            };
+            let (ver, size_b) = inspect_backup(&src, Some(&cfg))
+                .map(|p| {
+                    (
+                        p.manifest.app_version,
+                        std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0),
+                    )
+                })
+                .unwrap_or_else(|_| {
+                    (
+                        "?".into(),
+                        std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0),
+                    )
+                });
+            let fname = src
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            let Some(chosen_scope) = sheets::show_restore_backup_sheet(
+                &theme,
+                lang,
+                &fname,
+                &ver,
+                size_b,
+                default_scope,
+            ) else {
+                return;
+            };
+            let res = restore_backup(&cfg, &src, chosen_scope);
+            let mut live: Option<(AppConfig, ConfigChangeSet)> = None;
+            SET_ST.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        st.restore_category = chosen_scope;
+                        let lang = detect_os_lang(&st.config.general.language);
+                        match res {
+                            Ok((merged, _)) => {
+                                st.config = merged;
+                                st.reload_external_stores();
+                                st.refresh_backups();
+                                live = Some(st.sync_committed_from_current());
+                                st.status_msg = lang.t("set.backup_restored").into();
+                            }
+                            Err(e) => st.status_msg = e.to_string(),
+                        }
+                        st.render();
+                    }
+                }
+            });
+            if let Some((applied_cfg, diff)) = live {
+                notify_apply_cb(&applied_cfg, &diff);
+            }
+        }
+        DeferredAction::OpenColorEditor => {
+            let snap = SET_ST.with(|c| {
+                c.try_borrow().ok().and_then(|g| {
+                    let s = g.as_ref()?;
+                    let ac = s.config.theme.accent_color;
+                    Some((
+                        [
+                            (ac[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                            (ac[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                            (ac[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                        ],
+                        s.config.theme.custom_recent_accents.clone(),
+                        s.config.theme.clone(),
+                        detect_os_lang(&s.config.general.language),
+                    ))
+                })
+            });
+            if let Some((initial_rgb, recent, theme, lang)) = snap {
+                let res = show_color_editor_popover(ColorEditorOptions {
+                    initial_rgb,
+                    recent: &recent,
+                    theme: &theme,
+                    lang,
+                    anchor_screen_px: None,
+                    title: lang.t("wp.open_color_editor"),
+                    cancel_label: lang.t("common.cancel"),
+                    apply_label: lang.t("common.apply"),
+                });
+                if let Some(picked) = res {
+                    SET_ST.with(|c| {
+                        if let Ok(mut guard) = c.try_borrow_mut() {
+                            if let Some(st) = guard.as_mut() {
+                                st.config.theme.accent_color = [
+                                    picked.rgb[0] as f32 / 255.0,
+                                    picked.rgb[1] as f32 / 255.0,
+                                    picked.rgb[2] as f32 / 255.0,
+                                    1.0,
+                                ];
+                                st.config.theme.custom_recent_accents = picked.recent;
+                                st.on_draft_mutated();
+                                st.status_msg =
+                                    format!("{}: {}", lang.t("app_cfg.accent_color"), picked.hex);
+                                st.render();
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        DeferredAction::OpenWallpaperSolidColorEditor => {
+            let snap = SET_ST.with(|c| {
+                c.try_borrow().ok().and_then(|g| {
+                    let s = g.as_ref()?;
+                    Some((
+                        s.config.wallpaper.solid_color,
+                        s.config.theme.custom_recent_accents.clone(),
+                        s.config.theme.clone(),
+                        detect_os_lang(&s.config.general.language),
+                    ))
+                })
+            });
+            if let Some((initial_rgb, recent, theme, lang)) = snap {
+                let res = show_color_editor_popover(ColorEditorOptions {
+                    initial_rgb,
+                    recent: &recent,
+                    theme: &theme,
+                    lang,
+                    anchor_screen_px: None,
+                    title: lang.t("wp.solid_color"),
+                    cancel_label: lang.t("common.cancel"),
+                    apply_label: lang.t("wp.apply"),
+                });
+                if let Some(picked) = res {
+                    SET_ST.with(|c| {
+                        if let Ok(mut guard) = c.try_borrow_mut() {
+                            if let Some(st) = guard.as_mut() {
+                                st.config.wallpaper.solid_color = picked.rgb;
+                                st.config.wallpaper.mode = glass_core::WallpaperMode::SolidColor;
+                                st.config.theme.custom_recent_accents = picked.recent;
+                                st.on_draft_mutated();
+                                st.status_msg =
+                                    format!("{} {}", lang.t("wp.solid_color"), picked.hex);
+                                st.render();
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        DeferredAction::ExtractWallpaperAccentNow(path) => {
+            if let Some((rgb, analysis)) = extract_accent_from_wallpaper_file(&path) {
+                SET_ST.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            st.config.theme.accent_color = [
+                                rgb[0] as f32 / 255.0,
+                                rgb[1] as f32 / 255.0,
+                                rgb[2] as f32 / 255.0,
+                                1.0,
+                            ];
+                            st.config.theme.push_recent_accent(rgb);
+                            st.wp
+                                .thumb_analysis
+                                .insert(path.to_string_lossy().to_string(), analysis);
+                            st.on_draft_mutated();
+                            st.status_msg =
+                                format!("Accent #{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
+                            st.render();
+                        }
+                    }
+                });
+            }
+        }
+        DeferredAction::ImportWallpaperImages => {
+            let picked = pick_wallpaper_images(owner_hwnd, &dialog_title("wp.import_images"));
+            if !picked.is_empty() {
+                SET_ST.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            st.spawn_wallpaper_import(picked);
+                            st.render();
+                        }
+                    }
+                });
+            }
+        }
+        DeferredAction::ChooseSlideshowFolder => {
+            if let Some(folder) =
+                pick_wallpaper_folder(owner_hwnd, &dialog_title("wp.choose_folder"))
+            {
+                SET_ST.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            st.config.wallpaper.slideshow_folder =
+                                folder.to_string_lossy().to_string();
+                            st.on_draft_mutated();
+                            st.render();
+                        }
+                    }
+                });
+            }
+        }
+        DeferredAction::AddSlideshowFolder => {
+            if let Some(folder) =
+                pick_wallpaper_folder(owner_hwnd, &dialog_title("wp.choose_folder"))
+            {
+                SET_ST.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            let s = folder.to_string_lossy().to_string();
+                            if !st
+                                .config
+                                .wallpaper
+                                .slideshow_extra_folders
+                                .iter()
+                                .any(|f| f.eq_ignore_ascii_case(&s))
+                            {
+                                st.config.wallpaper.slideshow_extra_folders.push(s);
+                                st.config.wallpaper.validate_and_clamp();
+                                st.on_draft_mutated();
+                            }
+                            st.render();
+                        }
+                    }
+                });
+            }
+        }
+        DeferredAction::WallpaperContextMenu {
+            path,
+            source,
+            screen_x,
+            screen_y,
+        } => {
+            let snap = SET_ST.with(|c| {
+                c.try_borrow().ok().and_then(|g| {
+                    let s = g.as_ref()?;
+                    Some((
+                        s.config.theme.clone(),
+                        detect_os_lang(&s.config.general.language),
+                        s.wp.monitors.clone(),
+                        s.config.general.confirm_destructive_actions,
+                    ))
+                })
+            });
+            let Some((theme, lang, monitors, confirm_rm)) = snap else {
+                return;
+            };
+            enum MenuAct {
+                SetAll,
+                SetMon(String),
+                SetDay,
+                SetNight,
+                ExtractAccent,
+                ShowFolder,
+                Remove,
+            }
+            let mut entries: Vec<PopoverEntry> = Vec::new();
+            let mut actions: Vec<MenuAct> = Vec::new();
+            let push_act = |entries: &mut Vec<PopoverEntry>,
+                            actions: &mut Vec<MenuAct>,
+                            label: String,
+                            danger: bool,
+                            act: MenuAct| {
+                let id = actions.len();
+                entries.push(PopoverEntry::action(id, label, None, false, danger));
+                actions.push(act);
+            };
+            push_act(
+                &mut entries,
+                &mut actions,
+                lang.t("wp.ctx_set_all").to_string(),
+                false,
+                MenuAct::SetAll,
+            );
+            if monitors.len() > 1 {
+                for m in &monitors {
+                    push_act(
+                        &mut entries,
+                        &mut actions,
+                        format!(
+                            "{} {}",
+                            lang.t("wp.ctx_set_monitor"),
+                            tabs::wallpaper_monitor_name(m, lang)
+                        ),
+                        false,
+                        MenuAct::SetMon(m.device_id.clone()),
+                    );
+                }
+            }
+            entries.push(PopoverEntry::Separator);
+            push_act(
+                &mut entries,
+                &mut actions,
+                lang.t("wp.ctx_set_day").to_string(),
+                false,
+                MenuAct::SetDay,
+            );
+            push_act(
+                &mut entries,
+                &mut actions,
+                lang.t("wp.ctx_set_night").to_string(),
+                false,
+                MenuAct::SetNight,
+            );
+            entries.push(PopoverEntry::Separator);
+            push_act(
+                &mut entries,
+                &mut actions,
+                lang.t("wp.ctx_extract_accent").to_string(),
+                false,
+                MenuAct::ExtractAccent,
+            );
+            push_act(
+                &mut entries,
+                &mut actions,
+                lang.t("wp.ctx_show_folder").to_string(),
+                false,
+                MenuAct::ShowFolder,
+            );
+            if source == WallpaperSource::CustomImport {
+                entries.push(PopoverEntry::Separator);
+                push_act(
+                    &mut entries,
+                    &mut actions,
+                    lang.t("wp.ctx_remove").to_string(),
+                    true,
+                    MenuAct::Remove,
+                );
+            }
+            if let Some(chosen) = show_glass_popover_themed_rtl(
+                screen_x,
+                screen_y,
+                PopoverAnchor::AboveDock,
+                &theme,
+                lang.is_rtl(),
+                entries,
+            ) {
+                if let Some(act) = actions.into_iter().nth(chosen) {
+                    match act {
+                        MenuAct::SetAll => {
+                            SET_ST.with(|c| {
+                                if let Ok(mut g) = c.try_borrow_mut() {
+                                    if let Some(st) = g.as_mut() {
+                                        st.wp.selected_path = path.to_string_lossy().to_string();
+                                        st.spawn_wallpaper_apply(Some(path), None);
+                                        st.render();
+                                    }
+                                }
+                            });
+                        }
+                        MenuAct::SetMon(mon_id) => {
+                            SET_ST.with(|c| {
+                                if let Ok(mut g) = c.try_borrow_mut() {
+                                    if let Some(st) = g.as_mut() {
+                                        let ps = path.to_string_lossy().to_string();
+                                        st.wp.selected_path = ps.clone();
+                                        st.config
+                                            .wallpaper
+                                            .per_monitor_wallpapers
+                                            .insert(mon_id.clone(), ps);
+                                        st.on_draft_mutated();
+                                        st.spawn_wallpaper_apply(Some(path), Some(mon_id));
+                                        st.render();
+                                    }
+                                }
+                            });
+                        }
+                        MenuAct::SetDay => {
+                            SET_ST.with(|c| {
+                                if let Ok(mut g) = c.try_borrow_mut() {
+                                    if let Some(st) = g.as_mut() {
+                                        st.config.wallpaper.day_wallpaper =
+                                            path.to_string_lossy().to_string();
+                                        st.on_draft_mutated();
+                                        st.render();
+                                    }
+                                }
+                            });
+                        }
+                        MenuAct::SetNight => {
+                            SET_ST.with(|c| {
+                                if let Ok(mut g) = c.try_borrow_mut() {
+                                    if let Some(st) = g.as_mut() {
+                                        st.config.wallpaper.night_wallpaper =
+                                            path.to_string_lossy().to_string();
+                                        st.on_draft_mutated();
+                                        st.render();
+                                    }
+                                }
+                            });
+                        }
+                        MenuAct::ExtractAccent => {
+                            execute_deferred_action(
+                                DeferredAction::ExtractWallpaperAccentNow(path),
+                                owner_hwnd,
+                            );
+                        }
+                        MenuAct::ShowFolder => {
+                            reveal_file_in_explorer(&path);
+                        }
+                        MenuAct::Remove => {
+                            let proceed = if confirm_rm {
+                                glass_gfx::show_macos_confirm_dialog(
+                                    &glass_gfx::ConfirmDialogOptions {
+                                        title: lang.t("wp.ctx_remove"),
+                                        message: &path.display().to_string(),
+                                        confirm_label: lang.t("wp.ctx_remove"),
+                                        cancel_label: lang.t("common.cancel"),
+                                        danger: true,
+                                        icon: glass_gfx::ConfirmDialogIcon::AppRestart,
+                                        rtl: lang.is_rtl(),
+                                        theme: &theme,
+                                    },
+                                )
+                            } else {
+                                true
+                            };
+                            if proceed {
+                                let res = remove_custom_wallpaper(&path);
+                                SET_ST.with(|c| {
+                                    if let Ok(mut g) = c.try_borrow_mut() {
+                                        if let Some(st) = g.as_mut() {
+                                            match res {
+                                                Ok(()) => st.refresh_wallpaper_tab(),
+                                                Err(e) => st.status_msg = e,
+                                            }
+                                            st.render();
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        DeferredAction::ResetSectionConfirm(tab) => {
+            let snap = SET_ST.with(|c| {
+                c.try_borrow().ok().and_then(|g| {
+                    let s = g.as_ref()?;
+                    Some((
+                        s.config.theme.clone(),
+                        detect_os_lang(&s.config.general.language),
+                    ))
+                })
+            });
+            if let Some((theme, lang)) = snap {
+                let opts = glass_gfx::ConfirmDialogOptions {
+                    title: lang.t("settings.reset_section_confirm"),
+                    message: tab.label(lang),
+                    confirm_label: lang.t("common.reset_defaults"),
+                    cancel_label: lang.t("common.cancel"),
+                    danger: true,
+                    icon: glass_gfx::ConfirmDialogIcon::AppRestart,
+                    rtl: lang.is_rtl(),
+                    theme: &theme,
+                };
+                if glass_gfx::show_macos_confirm_dialog(&opts) {
+                    SET_ST.with(|c| {
+                        if let Ok(mut guard) = c.try_borrow_mut() {
+                            if let Some(st) = guard.as_mut() {
+                                reset_section_to_defaults(
+                                    &mut st.config,
+                                    &mut st.topbar_modules,
+                                    tab,
+                                );
+                                st.on_draft_mutated();
+                                st.status_msg = lang.t("settings.section_reset").into();
+                                st.render();
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        DeferredAction::SendTestNotification => {
+            let snap = SET_ST.with(|c| {
+                c.try_borrow().ok().and_then(|g| {
+                    let s = g.as_ref()?;
+                    Some((s.config.clone(), detect_os_lang(&s.config.general.language)))
+                })
+            });
+            if let Some((cfg, lang)) = snap {
+                let item = glass_win_shell::trigger_portable_test_notification(
+                    lang.t("notif.test_title"),
+                    lang.t("notif.test_body"),
+                );
+                let handler = TEST_NOTIF_HANDLER.lock().ok().and_then(|g| *g);
+                if let Some(cb) = handler {
+                    cb(&item, &cfg, lang);
+                }
+                SET_ST.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            st.status_msg = lang.t("notif.test_btn").to_string();
+                            st.render();
+                        }
+                    }
+                });
+            }
+        }
         DeferredAction::RunFirstRunSetup => {
             let snap = SET_ST.with(|c| {
                 c.try_borrow().ok().and_then(|g| {
@@ -3056,7 +4720,10 @@ fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
             });
             if let Some((theme, lang_code)) = snap {
                 let input = glass_win_shell::detect_device_preset_input();
-                let def = glass_core::FirstRunPresetSelection::from_device(&input);
+                let def = glass_core::FirstRunPresetSelection {
+                    autostart: is_autostart_enabled(),
+                    ..glass_core::FirstRunPresetSelection::from_device(&input)
+                };
                 let lang = detect_os_lang(&lang_code);
                 if let Some(chosen) = show_first_run_setup(&theme, lang, &input, &def) {
                     SET_ST.with(|c| {
@@ -3068,6 +4735,7 @@ fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
                                     &chosen,
                                     &input,
                                 );
+                                st.autostart_enabled = chosen.autostart;
                                 st.on_draft_mutated();
                                 st.render();
                             }
@@ -3120,73 +4788,60 @@ fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
                 }
             }
         }
-        DeferredAction::OpenNotifBannerPosPicker => {
+        DeferredAction::OpenChoices { anchor, items } => {
             let snap = SET_ST.with(|c| {
                 c.try_borrow().ok().and_then(|g| {
                     let s = g.as_ref()?;
-                    let rect = s
-                        .controls
-                        .iter()
-                        .find(|hc| matches!(hc.action, ControlAction::OpenNotifBannerPosPicker))
-                        .map(|hc| hc.rect)?;
-                    Some((
-                        rect,
-                        s.dpi,
-                        s.config.theme.clone(),
-                        detect_os_lang(&s.config.general.language),
-                        s.config.notifications.banner_position,
-                    ))
+                    let lang = detect_os_lang(&s.config.general.language);
+                    Some((s.dpi, s.config.theme.clone(), lang.is_rtl()))
                 })
             });
-            if let Some((rect, dpi, theme, lang, cur_pos)) = snap {
-                let rtl = lang.is_rtl();
-                let scale = (dpi / 96.0).max(1.0);
-                let ax_dip = if rtl {
-                    rect.left + 120.0
-                } else {
-                    rect.right - 120.0
-                };
-                let mut pt = POINT {
-                    x: (ax_dip * scale).round() as i32,
-                    y: (rect.bottom * scale).round() as i32,
-                };
-                // SAFETY: Converts valid client-space anchor coordinates of `owner_hwnd` to screen px.
-                unsafe {
-                    let _ = ClientToScreen(owner_hwnd, &mut pt);
-                }
-                let entries: Vec<PopoverEntry> = NotificationBannerPosition::ALL
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &pos)| PopoverEntry::Item {
-                        id: i,
-                        label: if pos == cur_pos {
-                            format!("✓  {}", lang.t(pos.i18n_key()))
-                        } else {
-                            format!("     {}", lang.t(pos.i18n_key()))
-                        },
-                        danger: false,
-                    })
-                    .collect();
-                if let Some(chosen_idx) = show_glass_popover_themed_rtl(
-                    pt.x,
-                    pt.y,
-                    PopoverAnchor::BelowTopBar,
-                    &theme,
-                    rtl,
-                    entries,
-                ) {
-                    if let Some(&pos) = NotificationBannerPosition::ALL.get(chosen_idx) {
-                        SET_ST.with(|c| {
-                            if let Ok(mut guard) = c.try_borrow_mut() {
-                                if let Some(st) = guard.as_mut() {
-                                    st.config.notifications.banner_position = pos;
-                                    st.on_draft_mutated();
-                                    st.render();
-                                }
-                            }
-                        });
-                    }
-                }
+            let Some((dpi, theme, rtl)) = snap else {
+                return;
+            };
+            let scale = (dpi / 96.0).max(1.0);
+            let mut pt = POINT {
+                x: ((anchor.left + anchor.right) * 0.5 * scale).round() as i32,
+                y: (anchor.bottom * scale).round() as i32,
+            };
+            // SAFETY: `pt` is a valid point in the client area of the live settings window.
+            if !unsafe { ClientToScreen(owner_hwnd, &mut pt) }.as_bool() {
+                glass_core::logging::log_msg(
+                    LogLevel::Warn,
+                    "settings",
+                    "The list has no place on screen",
+                );
+                return;
+            }
+            let entries = items
+                .iter()
+                .enumerate()
+                .map(|(id, (label, on, _))| PopoverEntry::Item {
+                    id,
+                    label: format!("{}  {label}", if *on { "\u{2713}" } else { "   " }),
+                    danger: false,
+                })
+                .collect();
+            let picked = show_glass_popover_themed_rtl(
+                pt.x,
+                pt.y,
+                PopoverAnchor::BelowTopBar,
+                &theme,
+                rtl,
+                entries,
+            );
+            let Some((_, _, action)) = picked.and_then(|i| items.into_iter().nth(i)) else {
+                return;
+            };
+            let next = SET_ST.with(|c| {
+                let mut guard = c.try_borrow_mut().ok()?;
+                let st = guard.as_mut()?;
+                let next = st.dispatch_action(action);
+                st.render();
+                next
+            });
+            if let Some(next) = next {
+                execute_deferred_action(next, owner_hwnd);
             }
         }
         DeferredAction::ClearClipboardHistoryConfirmed => {
@@ -3256,7 +4911,11 @@ fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
             }
         }
         DeferredAction::ExportDiagnostics(cfg) => {
-            if let Some(dest) = pick_export_zip_path(owner_hwnd, "GlassShell-diagnostics.zip") {
+            if let Some(dest) = pick_export_zip_path(
+                owner_hwnd,
+                "GlassShell-diagnostics.zip",
+                &dialog_title("priv.export_diag"),
+            ) {
                 let specs = get_system_specs();
                 let specs_txt = format!(
                     "OS: {} {}\nCPU: {}\nRAM: {}\nGPU: {}\n",
@@ -3267,8 +4926,24 @@ fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
                     specs.graphics.join("; ")
                 );
                 let res = export_diagnostics_zip(&cfg, &specs_txt, is_autostart_enabled(), &dest);
+                let theme_lang = SET_ST.with(|c| {
+                    c.try_borrow().ok().and_then(|g| {
+                        let s = g.as_ref()?;
+                        Some((
+                            s.config.theme.clone(),
+                            detect_os_lang(&s.config.general.language),
+                        ))
+                    })
+                });
                 if res.is_ok() {
-                    reveal_file_in_explorer(&dest);
+                    let path_str = dest.display().to_string();
+                    if let Some((theme, lang)) = theme_lang {
+                        if sheets::show_diagnostics_summary_sheet(&theme, lang, &path_str) {
+                            reveal_file_in_explorer(&dest);
+                        }
+                    } else {
+                        reveal_file_in_explorer(&dest);
+                    }
                 }
                 SET_ST.with(|c| {
                     if let Ok(mut guard) = c.try_borrow_mut() {
@@ -3284,7 +4959,11 @@ fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
             }
         }
         DeferredAction::ExportManifest(manifest) => {
-            if let Some(dest) = pick_export_zip_path(owner_hwnd, "GlassShell-manifest.toml") {
+            if let Some(dest) = pick_export_zip_path(
+                owner_hwnd,
+                "GlassShell-manifest.toml",
+                &dialog_title("fp.export_manifest"),
+            ) {
                 let toml_dest = dest.with_extension("toml");
                 let res = export_manifest_to_path(&manifest, &toml_dest);
                 SET_ST.with(|c| {
@@ -3301,39 +4980,27 @@ fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
             }
         }
         DeferredAction::ResetDefaults => {
-            let confirm = unsafe {
-                let lang = SET_ST
-                    .with(|c| {
-                        c.try_borrow().ok().and_then(|g| {
-                            g.as_ref()
-                                .map(|s| detect_os_lang(&s.config.general.language))
-                        })
-                    })
-                    .unwrap_or(UiLang::En);
-                let msg_w: Vec<u16> = lang
-                    .t("set.reset_confirm_msg")
-                    .encode_utf16()
-                    .chain(Some(0))
-                    .collect();
-                let title_w: Vec<u16> = lang
-                    .t("set.reset_confirm_title")
-                    .encode_utf16()
-                    .chain(Some(0))
-                    .collect();
-                MessageBoxW(
-                    owner_hwnd,
-                    windows::core::PCWSTR(msg_w.as_ptr()),
-                    windows::core::PCWSTR(title_w.as_ptr()),
-                    MB_YESNO | MB_ICONWARNING,
-                )
+            let snap = SET_ST.with(|c| {
+                c.try_borrow().ok().and_then(|g| {
+                    let s = g.as_ref()?;
+                    Some((
+                        s.config.theme.clone(),
+                        detect_os_lang(&s.config.general.language),
+                    ))
+                })
+            });
+            let Some((theme, lang)) = snap else {
+                return;
             };
-            if confirm == IDYES {
+            if let Some(create_bak) = sheets::show_reset_all_sheet(&theme, lang) {
                 let mut live: Option<(AppConfig, ConfigChangeSet)> = None;
                 SET_ST.with(|c| {
                     if let Ok(mut guard) = c.try_borrow_mut() {
                         if let Some(st) = guard.as_mut() {
                             let lang = detect_os_lang(&st.config.general.language);
-                            let _ = create_auto_backup(&st.config, "pre-reset");
+                            if create_bak {
+                                let _ = create_auto_backup(&st.config, "pre-reset");
+                            }
                             st.config = AppConfig::reset_defaults();
                             let _ = st.config.save();
                             st.refresh_backups();
@@ -3349,33 +5016,19 @@ fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
             }
         }
         DeferredAction::CleanUninstall => {
-            let confirm = unsafe {
-                let lang = SET_ST
-                    .with(|c| {
-                        c.try_borrow().ok().and_then(|g| {
-                            g.as_ref()
-                                .map(|s| detect_os_lang(&s.config.general.language))
-                        })
-                    })
-                    .unwrap_or(UiLang::En);
-                let msg_w: Vec<u16> = lang
-                    .t("set.uninstall_prompt")
-                    .encode_utf16()
-                    .chain(Some(0))
-                    .collect();
-                let title_w: Vec<u16> = lang
-                    .t("app.clean_uninstall_title")
-                    .encode_utf16()
-                    .chain(Some(0))
-                    .collect();
-                MessageBoxW(
-                    owner_hwnd,
-                    windows::core::PCWSTR(msg_w.as_ptr()),
-                    windows::core::PCWSTR(title_w.as_ptr()),
-                    MB_YESNO | MB_ICONWARNING,
-                )
+            let snap = SET_ST.with(|c| {
+                c.try_borrow().ok().and_then(|g| {
+                    let s = g.as_ref()?;
+                    Some((
+                        s.config.theme.clone(),
+                        detect_os_lang(&s.config.general.language),
+                    ))
+                })
+            });
+            let Some((theme, lang)) = snap else {
+                return;
             };
-            if confirm == IDYES {
+            if sheets::show_clean_uninstall_sheet(&theme, lang).is_some() {
                 SET_ST.with(|c| {
                     if let Ok(mut guard) = c.try_borrow_mut() {
                         if let Some(st) = guard.as_mut() {
@@ -3405,34 +5058,6 @@ fn handle_settings_lbuttonup_safe(x: i32, y: i32) {
                 }
                 if let Some((kind, _, _)) = st.dragging_slider.take() {
                     commit_slider_side_effects(st, kind);
-                    st.render();
-                    return;
-                }
-                if let Some(drag) = st.dragging_preview_module.take() {
-                    if drag.active {
-                        st.topbar_modules.move_module_before_or_end(
-                            drag.id.as_str(),
-                            drag.target_zone,
-                            drag.insert_before.map(|m| m.as_str()),
-                        );
-                        if let Some(idx) = st
-                            .topbar_modules
-                            .modules
-                            .iter()
-                            .position(|m| m.id == drag.id.as_str())
-                        {
-                            self_select_module(st, idx);
-                        } else {
-                            st.sync_legacy_topbar_flags_from_modules();
-                        }
-                    } else if let Some(idx) = st
-                        .topbar_modules
-                        .modules
-                        .iter()
-                        .position(|m| m.id == drag.id.as_str())
-                    {
-                        st.selected_module_idx = Some(idx);
-                    }
                     st.render();
                     return;
                 }
@@ -3500,6 +5125,22 @@ unsafe extern "system" fn settings_wnd_proc(
 
 unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        glass_gfx::WM_APP_GFX_DEVICE_LOST => {
+            SET_ST.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        if st.surface.recover_from_device_loss(hwnd, "settings") {
+                            st.wp.evict_bitmaps();
+                            if st.tab == SettingsTab::Wallpaper {
+                                st.spawn_wallpaper_decode_worker();
+                            }
+                            st.render();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
@@ -3511,19 +5152,6 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         let xd = x as f32 * 96.0 / st.dpi;
                         let yd = y as f32 * 96.0 / st.dpi;
                         let rtl = detect_os_lang(&st.config.general.language).is_rtl();
-                        let preview_hit = if st.tab == SettingsTab::TopBar
-                            && st.search_query.trim().is_empty()
-                        {
-                            st.preview_chip_rects
-                                .iter()
-                                .rev()
-                                .find(|(_, _, r)| {
-                                    xd >= r.left && xd <= r.right && yd >= r.top && yd <= r.bottom
-                                })
-                                .copied()
-                        } else {
-                            None
-                        };
                         let drag_mod =
                             if st.tab == SettingsTab::TopBar && st.search_query.trim().is_empty() {
                                 st.module_row_rects
@@ -3553,24 +5181,7 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             }
                         }
 
-                        if let Some((mod_id, zone, chip_r)) = preview_hit {
-                            st.dragging_preview_module = Some(PreviewModuleDrag {
-                                id: mod_id,
-                                start_x: xd,
-                                start_y: yd,
-                                cur_x: xd,
-                                cur_y: yd,
-                                grab_offset_x: (xd - chip_r.left)
-                                    .clamp(6.0, (chip_r.right - chip_r.left).max(16.0)),
-                                chip_w: (chip_r.right - chip_r.left).max(24.0),
-                                active: false,
-                                target_zone: zone,
-                                insert_before: None,
-                                insert_x: chip_r.left,
-                            });
-                            capture_pointer = true;
-                            st.render();
-                        } else if let Some(sl) = st.sliders.iter().find(|s| {
+                        if let Some(sl) = st.sliders.iter().find(|s| {
                             xd >= s.hit_rect.left
                                 && xd <= s.hit_rect.right
                                 && yd >= s.hit_rect.top
@@ -3586,8 +5197,17 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             capture_pointer = true;
                             st.render();
                         } else if yd < 42.0 {
-                            let on_close = if rtl { xd >= st.w - 38.0 } else { xd <= 38.0 };
-                            if !on_close {
+                            let on_tl = xd >= st.tl_group_rect.left
+                                && xd <= st.tl_group_rect.right
+                                && yd >= st.tl_group_rect.top
+                                && yd <= st.tl_group_rect.bottom;
+                            let hit_hdr_ctrl = st.controls.iter().any(|c| {
+                                xd >= c.rect.left
+                                    && xd <= c.rect.right
+                                    && yd >= c.rect.top
+                                    && yd <= c.rect.bottom
+                            });
+                            if !on_tl && !hit_hdr_ctrl {
                                 drag_window = true;
                             } else {
                                 st.pressed_pos = Some((xd, yd));
@@ -3641,7 +5261,7 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         let yd = y as f32 * 96.0 / st.dpi;
                         let rtl = detect_os_lang(&st.config.general.language).is_rtl();
                         if let Some((start_y, start_scroll)) = st.dragging_scrollbar {
-                            let visible_h = (st.h - CONTENT_BOTTOM_PAD - CONTENT_TOP).max(1.0);
+                            let visible_h = (st.h - 12.0 - view_top(st)).max(1.0);
                             let thumb_h =
                                 st.scrollbar_rect.map(|r| r.bottom - r.top).unwrap_or(36.0);
                             let track_span = (visible_h - thumb_h).max(1.0);
@@ -3654,32 +5274,6 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             }
                         } else if let Some((kind, left, right)) = st.dragging_slider {
                             st.update_slider_from_x(kind, left, right, xd, rtl);
-                        } else if st.dragging_preview_module.is_some() {
-                            st.hover_pos = Some((xd, yd));
-                            let mut should_render = false;
-                            let zones = st.preview_zone_rects;
-                            let chips = st.preview_chip_rects.clone();
-                            if let Some(ref mut drag) = st.dragging_preview_module {
-                                drag.cur_x = xd;
-                                drag.cur_y = yd;
-                                if !drag.active {
-                                    let dist = (xd - drag.start_x).hypot(yd - drag.start_y);
-                                    if dist >= 4.0 {
-                                        drag.active = true;
-                                    }
-                                }
-                                if drag.active {
-                                    let (tz, before_id, ix) =
-                                        resolve_preview_drop(xd, &zones, &chips, drag.id);
-                                    drag.target_zone = tz;
-                                    drag.insert_before = before_id;
-                                    drag.insert_x = ix;
-                                    should_render = true;
-                                }
-                            }
-                            if should_render {
-                                st.render();
-                            }
                         } else if let Some((from_idx, prev_yd)) = st.dragging_module {
                             st.hover_pos = Some((xd, yd));
                             if (yd - prev_yd).abs() >= 1.0 {
@@ -3689,7 +5283,28 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         } else {
                             st.hover_pos = Some((xd, yd));
                             let next_hover = st.hit_test_hover(xd, yd);
-                            if next_hover != st.hovered_target {
+                            // Over a control the glint follows the pointer, so its moves redraw too.
+                            let glint_moved = matches!(next_hover, HoverTarget::Control(_))
+                                && st.config.theme.chromatic_edge != ChromaticEdgeMode::Off
+                                && st.motion_tokens().enabled
+                                && st
+                                    .surface
+                                    .pointer()
+                                    .is_none_or(|p| (p.x - xd).abs().max((p.y - yd).abs()) >= 2.0);
+                            // The Dock preview magnifies under the pointer; leaving it settles once.
+                            let over_dock_preview = |x: f32, y: f32| {
+                                st.tab == SettingsTab::Dock
+                                    && st.search_query.is_empty()
+                                    && x > side_w(st.config.theme.text_scale)
+                                    && y > tabs::CONTENT_TOP
+                                    && y < view_top(st)
+                            };
+                            let preview_moved = over_dock_preview(xd, yd)
+                                || st
+                                    .surface
+                                    .pointer()
+                                    .is_some_and(|p| over_dock_preview(p.x, p.y));
+                            if next_hover != st.hovered_target || glint_moved || preview_moved {
                                 st.hovered_target = next_hover;
                                 st.render();
                             }
@@ -3704,9 +5319,12 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         st.tracking_mouse = false;
-                        st.hover_pos = None;
+                        let had_pointer = st.hover_pos.take().is_some();
                         let had_pressed = st.pressed_pos.take().is_some();
-                        if st.hovered_target != HoverTarget::None || had_pressed {
+                        if had_pointer && st.tab == SettingsTab::Dock
+                            || st.hovered_target != HoverTarget::None
+                            || had_pressed
+                        {
                             st.hovered_target = HoverTarget::None;
                             st.render();
                         }
@@ -3730,15 +5348,74 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         if let Some((kind, _, _)) = st.dragging_slider.take() {
                             commit_slider_side_effects(st, kind);
                         }
-                        if st.dragging_preview_module.take().is_some()
-                            || st.dragging_module.take().is_some()
-                            || had_pressed
-                        {
+                        if st.dragging_module.take().is_some() || had_pressed {
                             st.render();
                         }
                     }
                 }
             });
+            LRESULT(0)
+        }
+        WM_RBUTTONDOWN => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let ctx_def = SET_ST.with(|c| {
+                c.try_borrow().ok().and_then(|g| {
+                    let st = g.as_ref()?;
+                    if st.tab != SettingsTab::Wallpaper || !st.search_query.trim().is_empty() {
+                        return None;
+                    }
+                    let xd = x as f32 * 96.0 / st.dpi;
+                    let yd = y as f32 * 96.0 / st.dpi;
+                    let hits = st.wp.thumb_hit_rects.try_borrow().ok()?;
+                    let (_, path, source) = hits.iter().find(|(r, _, _)| {
+                        xd >= r.left && xd <= r.right && yd >= r.top && yd <= r.bottom
+                    })?;
+                    let mut pt = POINT { x, y };
+                    let _ = ClientToScreen(hwnd, &mut pt);
+                    Some(DeferredAction::WallpaperContextMenu {
+                        path: path.clone(),
+                        source: *source,
+                        screen_x: pt.x,
+                        screen_y: pt.y,
+                    })
+                })
+            });
+            if let Some(def) = ctx_def {
+                execute_deferred_action(def, hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_DROPFILES => {
+            let hdrop = HDROP(wparam.0 as *mut _);
+            let mut files: Vec<std::path::PathBuf> = Vec::new();
+            let count = DragQueryFileW(hdrop, u32::MAX, None);
+            for i in 0..count {
+                let len = DragQueryFileW(hdrop, i, None);
+                if len == 0 {
+                    continue;
+                }
+                let mut buf = vec![0u16; (len + 1) as usize];
+                let copied = DragQueryFileW(hdrop, i, Some(&mut buf));
+                if copied > 0 {
+                    files.push(std::path::PathBuf::from(String::from_utf16_lossy(
+                        &buf[..copied as usize],
+                    )));
+                }
+            }
+            DragFinish(hdrop);
+            if !files.is_empty() {
+                SET_ST.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            if st.tab == SettingsTab::Wallpaper {
+                                st.spawn_wallpaper_import(files);
+                                st.render();
+                            }
+                        }
+                    }
+                });
+            }
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
@@ -3750,10 +5427,11 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         let in_sidebar = st
                             .hover_pos
                             .map(|(hx, _)| {
+                                let side = side_w(st.config.theme.text_scale);
                                 if rtl {
-                                    hx >= st.w - SIDE_W
+                                    hx >= st.w - side
                                 } else {
-                                    hx <= SIDE_W
+                                    hx <= side
                                 }
                             })
                             .unwrap_or(false);
@@ -3936,20 +5614,29 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                     }
                                 };
                                 if let Some(r) = rect_opt {
-                                    let view_bottom = st.h - CONTENT_BOTTOM_PAD;
-                                    let in_content = if lang.is_rtl() {
-                                        r.right < st.w - SIDE_W
+                                    let snap = st.current_snapshot();
+                                    let bottom_pad = if st.draft_mgr.is_dirty(&snap)
+                                        || st.draft_mgr.apply_state != ApplyBarState::UpToDate
+                                    {
+                                        CONTENT_BOTTOM_PAD
                                     } else {
-                                        r.left > SIDE_W
+                                        18.0
+                                    };
+                                    let view_bottom = st.h - bottom_pad;
+                                    let side = side_w(st.config.theme.text_scale);
+                                    let in_content = if lang.is_rtl() {
+                                        r.right < st.w - side
+                                    } else {
+                                        r.left > side
                                     };
                                     if in_content && st.max_scroll > 0.0 {
                                         if r.bottom > view_bottom - 12.0 {
                                             st.scroll_y = (st.scroll_y
                                                 + (r.bottom - (view_bottom - 24.0)))
                                                 .clamp(0.0, st.max_scroll);
-                                        } else if r.top < CONTENT_TOP + 12.0 {
+                                        } else if r.top < view_top(st) + 12.0 {
                                             st.scroll_y = (st.scroll_y
-                                                - ((CONTENT_TOP + 24.0) - r.top))
+                                                - ((view_top(st) + 24.0) - r.top))
                                                 .clamp(0.0, st.max_scroll);
                                         }
                                     }
@@ -3990,7 +5677,7 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     if (vk == VK_LEFT.0 || vk == VK_RIGHT.0) && st.kb_nav {
                         if let Some(FocusTarget::Slider(si)) = st.focused_target() {
                             if let Some(sl) = st.sliders.get(si).copied() {
-                                let (min, max) = sl.kind.range();
+                                let (min, max) = sl.kind.range(&st.config);
                                 let cur = sl.kind.read(&st.config, &st.battery);
                                 let step = ((max - min) * 0.05).max(0.05);
                                 let rtl = lang.is_rtl();
@@ -4006,7 +5693,15 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 
                     if vk == VK_PRIOR.0 || vk == VK_NEXT.0 || vk == VK_HOME.0 || vk == VK_END.0 {
                         if st.max_scroll > 0.0 {
-                            let page = (st.h - CONTENT_BOTTOM_PAD - CONTENT_TOP - 40.0).max(80.0);
+                            let snap = st.current_snapshot();
+                            let bottom_pad = if st.draft_mgr.is_dirty(&snap)
+                                || st.draft_mgr.apply_state != ApplyBarState::UpToDate
+                            {
+                                CONTENT_BOTTOM_PAD
+                            } else {
+                                18.0
+                            };
+                            let page = (st.h - bottom_pad - view_top(st) - 40.0).max(80.0);
                             let base = if st.scroll_spring.is_settled() {
                                 st.scroll_y
                             } else {
@@ -4117,14 +5812,17 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_APP_UPD_CHECK_DONE => {
-            let res = UPD_CHECK_MAILBOX.lock().ok().and_then(|mut g| g.take());
-            if let Some(res) = res {
+            let entry = UPD_CHECK_MAILBOX.lock().ok().and_then(|mut g| g.take());
+            if let Some((msg_gen, res)) = entry {
                 SET_ST.with(|c| {
                     if let Ok(mut guard) = c.try_borrow_mut() {
                         if let Some(st) = guard.as_mut() {
+                            if msg_gen != st.session_gen {
+                                return;
+                            }
+                            set_cached_update_check(Some(res.clone()));
                             match &res {
                                 UpdateCheckResult::UpdateAvailable(rel) => {
-                                    set_discovered_update(Some(rel.clone()));
                                     st.latest_release = Some(rel.clone());
                                     if st.motion_tokens().enabled {
                                         st.upd_card_enter_spring.snap(0.0);
@@ -4134,12 +5832,10 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                     }
                                 }
                                 UpdateCheckResult::Skipped(rel) => {
-                                    set_discovered_update(None);
                                     st.latest_release = Some(rel.clone());
                                 }
                                 UpdateCheckResult::UpToDate { .. }
                                 | UpdateCheckResult::Disabled => {
-                                    set_discovered_update(None);
                                     st.latest_release = None;
                                 }
                                 UpdateCheckResult::OfflineOrError(_) => {}
@@ -4153,11 +5849,14 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_APP_UPD_PROGRESS => {
-            let prog = UPD_PROGRESS_MAILBOX.lock().ok().and_then(|mut g| g.take());
-            if let Some((downloaded, total)) = prog {
+            let entry = UPD_PROGRESS_MAILBOX.lock().ok().and_then(|mut g| g.take());
+            if let Some((msg_gen, (downloaded, total))) = entry {
                 SET_ST.with(|c| {
                     if let Ok(mut guard) = c.try_borrow_mut() {
                         if let Some(st) = guard.as_mut() {
+                            if msg_gen != st.session_gen {
+                                return;
+                            }
                             if total > 0 {
                                 let frac = (downloaded as f32 / total as f32).clamp(0.0, 1.0);
                                 if st.motion_tokens().enabled {
@@ -4175,11 +5874,14 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_APP_UPD_STAGE_DONE => {
-            let res = UPD_STAGE_MAILBOX.lock().ok().and_then(|mut g| g.take());
-            if let Some(res) = res {
+            let entry = UPD_STAGE_MAILBOX.lock().ok().and_then(|mut g| g.take());
+            if let Some((msg_gen, res)) = entry {
                 SET_ST.with(|c| {
                     if let Ok(mut guard) = c.try_borrow_mut() {
                         if let Some(st) = guard.as_mut() {
+                            if msg_gen != st.session_gen {
+                                return;
+                            }
                             let lang = detect_os_lang(&st.config.general.language);
                             match res {
                                 Ok(staged) => {
@@ -4207,12 +5909,15 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_APP_APPLY_DONE => {
-            let res = APPLY_RESULT_MAILBOX.lock().ok().and_then(|mut g| g.take());
-            if let Some(res) = res {
+            let entry = APPLY_RESULT_MAILBOX.lock().ok().and_then(|mut g| g.take());
+            if let Some((msg_gen, res)) = entry {
                 let mut live_notify: Option<(AppConfig, ConfigChangeSet)> = None;
                 SET_ST.with(|c| {
                     if let Ok(mut guard) = c.try_borrow_mut() {
                         if let Some(st) = guard.as_mut() {
+                            if msg_gen != st.session_gen {
+                                return;
+                            }
                             let lang = detect_os_lang(&st.config.general.language);
                             let snap = st.current_snapshot();
                             let applied_cfg = res.applied_snapshot.config.clone();
@@ -4253,20 +5958,166 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_APP_BATTERY_REPORT_DONE => {
-            let res = BATTERY_REPORT_MAILBOX
+            let entry = BATTERY_REPORT_MAILBOX
                 .lock()
                 .ok()
                 .and_then(|mut g| g.take());
-            if let Some(report) = res {
+            if let Some((msg_gen, report)) = entry {
                 SET_ST.with(|c| {
                     if let Ok(mut guard) = c.try_borrow_mut() {
                         if let Some(st) = guard.as_mut() {
+                            if msg_gen != st.session_gen {
+                                return;
+                            }
                             st.battery_report_busy = false;
                             let lang = detect_os_lang(&st.config.general.language);
                             st.status_msg = match report {
                                 Some(p) => format!("{}", p.display()),
                                 None => lang.t("set.power_failed").into(),
                             };
+                            st.render();
+                        }
+                    }
+                });
+            }
+            LRESULT(0)
+        }
+        WM_APP_WP_THUMB_READY => {
+            let batch: Vec<WpThumbDecoded> = WP_THUMB_MAILBOX
+                .lock()
+                .ok()
+                .map(|mut q| std::mem::take(&mut *q))
+                .unwrap_or_default();
+            if !batch.is_empty() {
+                SET_ST.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            if st.tab != SettingsTab::Wallpaper {
+                                return;
+                            }
+                            let mut dirty = false;
+                            for item in batch {
+                                st.wp.pending_thumbs.remove(&item.path);
+                                if item.tab_gen != st.wp.tab_gen {
+                                    continue;
+                                }
+                                if let Ok(bmp) = st.surface.create_icon_bitmap(
+                                    item.width,
+                                    item.height,
+                                    &item.bgra,
+                                ) {
+                                    st.wp
+                                        .thumb_analysis
+                                        .insert(item.path.clone(), item.analysis);
+                                    st.wp.thumbs.insert(item.path, bmp);
+                                    dirty = true;
+                                }
+                            }
+                            if dirty {
+                                st.render();
+                            }
+                        }
+                    }
+                });
+            }
+            LRESULT(0)
+        }
+        WM_APP_WP_HERO_READY => {
+            let entry = WP_HERO_MAILBOX.lock().ok().and_then(|mut g| g.take());
+            if let Some(item) = entry {
+                SET_ST.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            if st.tab != SettingsTab::Wallpaper || item.tab_gen != st.wp.tab_gen {
+                                return;
+                            }
+                            if let Ok(bmp) =
+                                st.surface
+                                    .create_icon_bitmap(item.width, item.height, &item.bgra)
+                            {
+                                st.wp
+                                    .thumb_analysis
+                                    .insert(item.path.clone(), item.analysis);
+                                st.wp.hero_bitmap =
+                                    Some((item.path, item.dim_pct, item.blur_pct, bmp));
+                                st.render();
+                            }
+                        }
+                    }
+                });
+            }
+            LRESULT(0)
+        }
+        WM_APP_WP_APPLY_DONE => {
+            let entry = WP_APPLY_MAILBOX.lock().ok().and_then(|mut g| g.take());
+            if let Some(done) = entry {
+                let mut live_notify = None;
+                SET_ST.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            if done.session_gen != st.session_gen {
+                                return;
+                            }
+                            st.wp.busy = false;
+                            let lang = detect_os_lang(&st.config.general.language);
+                            match done.result {
+                                Ok((applied_path, extracted_accent)) => {
+                                    if !applied_path.is_empty() {
+                                        st.config.wallpaper.active_wallpaper = applied_path;
+                                    }
+                                    if let Some(rgb) = extracted_accent {
+                                        st.config.theme.accent_color = [
+                                            rgb[0] as f32 / 255.0,
+                                            rgb[1] as f32 / 255.0,
+                                            rgb[2] as f32 / 255.0,
+                                            1.0,
+                                        ];
+                                        st.config.theme.push_recent_accent(rgb);
+                                    }
+                                    st.wp.fx_cache_bytes = wallpaper_fx_cache_bytes();
+                                    st.wp.current_os = get_current_windows_wallpaper();
+                                    let _ = st.config.save();
+                                    let mut diff = st.draft_mgr.committed.config.diff(&st.config);
+                                    diff.wallpaper = true;
+                                    st.draft_mgr.committed.config = st.config.clone();
+                                    st.status_msg = lang.t("wp.applied").into();
+                                    live_notify = Some((st.config.clone(), diff));
+                                }
+                                Err(e) => {
+                                    st.status_msg = e;
+                                }
+                            }
+                            st.render();
+                        }
+                    }
+                });
+                if let Some((cfg, diff)) = live_notify {
+                    notify_apply_cb(&cfg, &diff);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_APP_WP_IMPORT_DONE => {
+            let entry = WP_IMPORT_MAILBOX.lock().ok().and_then(|mut g| g.take());
+            if let Some(done) = entry {
+                SET_ST.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            if done.session_gen != st.session_gen {
+                                return;
+                            }
+                            st.wp.busy = false;
+                            if let Some(last) = done.last_path {
+                                st.wp.selected_path = last.to_string_lossy().to_string();
+                            }
+                            if done.imported > 0 {
+                                st.refresh_wallpaper_tab();
+                                st.status_msg = detect_os_lang(&st.config.general.language)
+                                    .t("set.imported_n")
+                                    .replace("{n}", &done.imported.to_string());
+                            } else if let Some(err) = done.error {
+                                st.status_msg = err;
+                            }
                             st.render();
                         }
                     }
@@ -4284,33 +6135,15 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             let h_px = (r.bottom - r.top).max(1);
                             st.w = w_px as f32 * 96.0 / new_dpi;
                             st.h = h_px as f32 * 96.0 / new_dpi;
-                            let rad_px = (DesignTokens::from_theme(&st.config.theme).radii.window
-                                * new_dpi
-                                / 96.0)
-                                .round() as i32;
-                            if let Some(ref bd) = st.backdrop {
-                                bd.sync_pair_rounded(
-                                    hwnd,
-                                    HWND_TOPMOST,
-                                    r.left,
-                                    r.top,
-                                    w_px,
-                                    h_px,
-                                    rad_px,
-                                    SWP_NOZORDER | SWP_NOACTIVATE,
-                                    st.config.theme.blur_enabled,
-                                );
-                            } else {
-                                let _ = SetWindowPos(
-                                    hwnd,
-                                    HWND::default(),
-                                    r.left,
-                                    r.top,
-                                    w_px,
-                                    h_px,
-                                    SWP_NOZORDER | SWP_NOACTIVATE,
-                                );
-                            }
+                            let _ = SetWindowPos(
+                                hwnd,
+                                HWND::default(),
+                                r.left,
+                                r.top,
+                                w_px,
+                                h_px,
+                                SWP_NOZORDER | SWP_NOACTIVATE,
+                            );
                             let _ = st.surface.resize(w_px as u32, h_px as u32, new_dpi);
                             st.font_cache.get_mut().1.clear();
                             st.render();
@@ -4320,28 +6153,35 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(0)
         }
-        WM_WINDOWPOSCHANGED => {
+        WM_ACTIVATE => {
+            let active = (wparam.0 & 0xFFFF) != 0;
             SET_ST.with(|c| {
-                if let Ok(guard) = c.try_borrow() {
-                    if let Some(st) = guard.as_ref() {
-                        if st.config.theme.blur_enabled {
-                            if let Some(ref bd) = st.backdrop {
-                                let mut rc = RECT::default();
-                                if GetWindowRect(hwnd, &mut rc).is_ok() {
-                                    bd.move_behind(
-                                        hwnd,
-                                        rc.left,
-                                        rc.top,
-                                        rc.right - rc.left,
-                                        rc.bottom - rc.top,
-                                    );
-                                }
-                            }
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        if st.window_focused != active {
+                            st.window_focused = active;
+                            st.render();
                         }
                     }
                 }
             });
+            if !active {
+                // Posted: the new foreground window is known only after this message.
+                if let Err(e) = PostMessageW(hwnd, WM_APP_YIELD_TOPMOST, WPARAM(0), LPARAM(0)) {
+                    glass_core::logging::log_msg(
+                        glass_core::config::LogLevel::Warn,
+                        "settings",
+                        &format!("Failed to queue the z-order change: {e}"),
+                    );
+                }
+            } else if glass_gfx::active_modal_hwnd() == hwnd.0 as isize {
+                reclaim_topmost(hwnd.0 as isize);
+            }
             DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_APP_YIELD_TOPMOST => {
+            yield_topmost_to_foreground(hwnd.0 as isize);
+            LRESULT(0)
         }
         WM_CLOSE => {
             SET_ST.with(|c| {
@@ -4368,6 +6208,98 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+/// The modal loop paints outside the WndProc's `catch_unwind`, so a panicking frame
+/// would otherwise unwind out of `main`. The panic hook logs the panic itself.
+fn render_guarded(st: &mut SettingsState) {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| st.render())).is_err() {
+        glass_core::logging::log_once(
+            glass_core::config::LogLevel::Error,
+            "settings",
+            "frame dropped: render panicked in the modal loop",
+        );
+    }
+}
+
+/// Brings the open Settings window (or the sheet above it) to the front.
+/// Returns `false` when Settings is not open.
+pub fn focus_open_settings() -> bool {
+    let hwnd = SET_ST.with(|c| {
+        c.try_borrow()
+            .ok()
+            .and_then(|g| g.as_ref().filter(|st| !st.closed).map(|st| st.hwnd))
+    });
+    let Some(hwnd) = hwnd else {
+        return false;
+    };
+    let settings = hwnd.0 as isize;
+    restore_and_focus_window(settings);
+    let top = glass_gfx::active_modal_hwnd();
+    if top != 0 && top != settings {
+        reclaim_topmost(top);
+        restore_and_focus_window(top);
+    }
+    true
+}
+
+/// The applied (not the edited) config of the open Settings window.
+pub fn open_settings_config() -> Option<AppConfig> {
+    SET_ST.with(|c| {
+        let g = c.try_borrow().ok()?;
+        let st = g.as_ref().filter(|st| !st.closed)?;
+        Some(st.draft_mgr.committed.config.clone())
+    })
+}
+
+/// Changes and applies one thing while Settings is open, when the shell has no other way to do it.
+/// `change` must set fixed values: it also runs on the draft, whose unsaved edits stay.
+pub fn change_open_settings_config(change: impl Fn(&mut AppConfig)) -> bool {
+    let Some(prev) = open_settings_config() else {
+        return false;
+    };
+    let mut next = prev.clone();
+    change(&mut next);
+    if let Err(e) = next.save() {
+        glass_core::logging::log_msg(
+            glass_core::LogLevel::Error,
+            "settings",
+            &format!("Cannot save: {e}"),
+        );
+        return false;
+    }
+    // The shell first: it puts the picture of the old theme over the screen.
+    notify_apply_cb(&next, &prev.diff(&next));
+    SET_ST.with(|c| {
+        let Ok(mut g) = c.try_borrow_mut() else {
+            return;
+        };
+        if let Some(st) = g.as_mut() {
+            st.draft_mgr.committed.config = next;
+            change(&mut st.config);
+            st.on_draft_mutated();
+            render_guarded(st);
+        }
+    });
+    true
+}
+
+/// Shows `tab` in the Settings window that is already open and brings it to the front.
+pub fn show_tab_in_open_settings(tab: SettingsTab) -> bool {
+    let shown = SET_ST.with(|c| {
+        let Ok(mut g) = c.try_borrow_mut() else {
+            return false;
+        };
+        let Some(st) = g.as_mut().filter(|st| !st.closed) else {
+            return false;
+        };
+        if st.tab != tab {
+            let _ = st.dispatch_action(ControlAction::SelectTab(tab));
+            render_guarded(st);
+        }
+        true
+    });
+    shown && focus_open_settings()
 }
 
 pub fn show_settings_window(initial: AppConfig) -> SettingsOutcome {
@@ -4439,10 +6371,13 @@ where
             }
         });
 
+        let title = windows::core::HSTRING::from(
+            detect_os_lang(&initial.general.language).t("settings.title"),
+        );
         let Ok(hwnd) = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST,
             w!("GlassShellSettings"),
-            w!("GlassShell Settings"),
+            &title,
             WS_POPUP,
             0,
             0,
@@ -4456,8 +6391,8 @@ where
             return SettingsOutcome::Closed(initial);
         };
 
-        let backdrop =
-            GlassBackdropWindow::new_with_blur(initial.theme.dark_mode, initial.theme.blur_enabled);
+        let session_gen = SETTINGS_SESSION_GEN.fetch_add(1, Ordering::Relaxed);
+        let alive = Arc::new(AtomicBool::new(true));
         let mon = monitor_from_cursor();
         let dpi = mon.dpi;
         let wa_x = mon.work_rect.left;
@@ -4466,8 +6401,10 @@ where
         let wa_h_px = (mon.work_rect.bottom - mon.work_rect.top).max(600);
         let work_w_dip = wa_w_px as f32 * 96.0 / dpi;
         let work_h_dip = wa_h_px as f32 * 96.0 / dpi;
-        let w_dip = 920.0_f32.min((work_w_dip - 48.0).max(740.0));
-        let h_dip = 650.0_f32.min((work_h_dip - 48.0).max(520.0));
+        // The wider sidebar of larger text does not take room from the pages.
+        let w_full = 680.0 + side_w(initial.theme.text_scale);
+        let w_dip = w_full.min((work_w_dip - 48.0).max(740.0));
+        let h_dip = 700.0_f32.min((work_h_dip - 48.0).max(520.0));
         let w_px = (w_dip * dpi / 96.0).round() as i32;
         let h_px = (h_dip * dpi / 96.0).round() as i32;
         let x_px = wa_x + (wa_w_px - w_px) / 2;
@@ -4484,31 +6421,15 @@ where
             return SettingsOutcome::Closed(initial);
         };
 
-        if let Some(ref bd) = backdrop {
-            let rad_px =
-                (DesignTokens::from_theme(&initial.theme).radii.window * dpi / 96.0).round() as i32;
-            bd.sync_pair_rounded(
-                hwnd,
-                HWND_TOPMOST,
-                x_px,
-                y_px,
-                w_px,
-                h_px,
-                rad_px,
-                SWP_SHOWWINDOW,
-                initial.theme.blur_enabled,
-            );
-        } else {
-            let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
-        }
+        let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
 
         let autostart_enabled = is_autostart_enabled();
-        let desktop_context_menu_enabled = is_desktop_context_menu_enabled();
+        let desktop_context_menu_enabled = is_desktop_context_menu_ours();
         let win_taskbar = read_windows_taskbar_settings();
         let manifest = collect_system_footprint_full(
             autostart_enabled,
             glass_win_shell::has_app_registry_key(),
-            desktop_context_menu_enabled,
+            is_desktop_context_menu_enabled(),
             None,
         );
         let local_backups = list_local_backups(&initial);
@@ -4544,9 +6465,9 @@ where
         );
         open_spring.set_target(1.0);
 
-        let cached_release = get_discovered_update();
-        let (init_upd_status, init_latest_rel, mut upd_card_enter_spring) =
-            if let Some(rel) = cached_release {
+        let cached_check = get_cached_update_check();
+        let (init_upd_status, init_latest_rel, mut upd_card_enter_spring) = match cached_check {
+            Some(UpdateCheckResult::UpdateAvailable(rel)) => {
                 let mut sp = Spring::new(
                     if initial_motion.enabled && initial_tab == SettingsTab::UpdatesAbout {
                         0.0
@@ -4561,21 +6482,41 @@ where
                     Some(rel),
                     sp,
                 )
-            } else {
-                (
-                    UpdateUiStatus::Idle,
-                    None,
-                    Spring::new(1.0, initial_motion.snappy_spring),
-                )
-            };
+            }
+            Some(UpdateCheckResult::Skipped(rel)) => (
+                UpdateUiStatus::Result(UpdateCheckResult::Skipped(rel.clone())),
+                Some(rel),
+                Spring::new(1.0, initial_motion.snappy_spring),
+            ),
+            Some(other) => (
+                UpdateUiStatus::Result(other),
+                None,
+                Spring::new(1.0, initial_motion.snappy_spring),
+            ),
+            None => (
+                UpdateUiStatus::Idle,
+                None,
+                Spring::new(1.0, initial_motion.snappy_spring),
+            ),
+        };
         if !initial_motion.enabled {
             upd_card_enter_spring.snap(1.0);
         }
 
         let mut st = SettingsState {
             hwnd,
-            backdrop,
             surface,
+            window_focused: true,
+            maximized: false,
+            restore_rect_px: None,
+            advanced_geometry_open: false,
+            dev_diag_open: false,
+            footprint_open: false,
+            last_perf_poll: (initial_tab == SettingsTab::Performance).then(Instant::now),
+            tl_group_rect: D2D_RECT_F::default(),
+            tl_close_rect: D2D_RECT_F::default(),
+            tl_min_rect: D2D_RECT_F::default(),
+            tl_max_rect: D2D_RECT_F::default(),
             font_cache: RefCell::new((0, HashMap::new())),
             sidebar_pill_y: Spring::new(0.0, SpringConfig::MACOS_PILL_GLIDE),
             sidebar_pill_initialized: false,
@@ -4590,6 +6531,19 @@ where
             upd_card_enter_spring,
             seg_springs: RefCell::new(HashMap::new()),
             toggle_springs: RefCell::new(HashMap::new()),
+            beat_preview_remaining_s: if initial_tab == SettingsTab::Appearance {
+                4.5
+            } else {
+                0.0
+            },
+            beat_preview_phase: 0.0,
+            anim_preview_springs: [
+                Spring::new(1.0, SpringConfig::SPRING_SNAPPY),
+                Spring::new(1.0, SpringConfig::SPRING_DOCK_HIDE),
+                Spring::new(1.0, SpringConfig::SPRING_POPOVER),
+                Spring::new(1.0, SpringConfig::SPRING_MORPH),
+            ],
+            anim_preview_dir: 1.0,
             last_anim_tick: None,
             config: initial.clone(),
             autostart_enabled,
@@ -4635,98 +6589,96 @@ where
             dragging_slider: None,
             topbar_modules,
             spaces_store: glass_core::SpacesStore::load(),
+            spaces_reloaded: false,
             selected_module_idx: None,
             dragging_module: None,
             module_row_rects: Vec::new(),
-            preview_zone_rects: [
-                (TopBarZone::Left, D2D_RECT_F::default()),
-                (TopBarZone::Center, D2D_RECT_F::default()),
-                (TopBarZone::Right, D2D_RECT_F::default()),
-            ],
-            preview_chip_rects: Vec::new(),
-            dragging_preview_module: None,
             status_msg: String::new(),
             enter_topbar_edit_requested: false,
             open_widget_gallery_requested: false,
             open_spaces_editor_requested: None,
             uninstall_requested: false,
             staged_install: None,
+            wp: crate::model::WallpaperUiState::default(),
+            alive: Arc::clone(&alive),
+            session_gen,
             closed: false,
         };
-        st.render();
+        DragAcceptFiles(hwnd, true);
+        if initial_tab == SettingsTab::Wallpaper {
+            st.refresh_wallpaper_tab();
+        }
+        if initial_tab == SettingsTab::UpdatesAbout
+            && take_auto_start_update_download()
+            && st.latest_release.is_some()
+            && st.staged_install.is_none()
+        {
+            let _ = st.dispatch_action(ControlAction::DownloadAndStageUpdate);
+        } else {
+            // Consume any stale flag if Settings opened on another tab.
+            let _ = take_auto_start_update_download();
+        }
+        render_guarded(&mut st);
         SET_ST.with(|c| *c.borrow_mut() = Some(st));
         let _modal_guard = ActiveModalGuard::register(hwnd);
 
         let _ = ShowWindow(hwnd, SW_SHOW);
         force_foreground_window(hwnd);
 
-        let mut msg = MSG::default();
-        'modal: loop {
-            let (closed, animating) = SET_ST.with(|c| {
-                c.try_borrow()
-                    .ok()
-                    .and_then(|g| g.as_ref().map(|s| (s.closed, s.has_active_animations())))
-                    .unwrap_or((true, false))
-            });
-            if closed {
-                break;
-            }
-            if animating {
-                while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
-                    if msg.message == WM_QUIT {
-                        PostQuitMessage(msg.wParam.0 as i32);
-                        break 'modal;
-                    }
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-                let still_open = SET_ST.with(|c| {
-                    if let Ok(mut guard) = c.try_borrow_mut() {
-                        if let Some(st) = guard.as_mut() {
-                            if st.closed {
-                                return false;
-                            }
-                            let now = Instant::now();
-                            let dt = st
-                                .last_anim_tick
-                                .map(|prev| now.duration_since(prev).as_secs_f32())
-                                .unwrap_or(1.0 / 60.0)
-                                .clamp(0.0002, 0.05);
-                            st.last_anim_tick = Some(now);
-                            st.step_animations(dt);
-                            st.render();
-                            return true;
-                        }
-                    }
-                    false
-                });
-                if !still_open {
-                    break;
-                }
-                wait_for_vblank_or_fallback();
-            } else {
+        // The shared modal loop also steps the Dock, Top Bar, Island and toasts behind Settings.
+        let mut last_trace_at: Option<Instant> = None;
+        glass_gfx::run_modal_frame_loop(
+            || {
                 SET_ST.with(|c| {
-                    if let Ok(mut guard) = c.try_borrow_mut() {
-                        if let Some(st) = guard.as_mut() {
-                            st.last_anim_tick = None;
-                        }
+                    let Ok(mut guard) = c.try_borrow_mut() else {
+                        return (true, false);
+                    };
+                    let Some(st) = guard.as_mut() else {
+                        return (true, false);
+                    };
+                    let animating = st.has_active_animations();
+                    if !animating {
+                        st.last_anim_tick = None;
                     }
+                    (st.closed, animating)
+                })
+            },
+            || {
+                let frame_start = Instant::now();
+                let stepped = SET_ST.with(|c| {
+                    let Ok(mut guard) = c.try_borrow_mut() else {
+                        return false;
+                    };
+                    let Some(st) = guard.as_mut().filter(|st| !st.closed) else {
+                        return false;
+                    };
+                    let now = Instant::now();
+                    let dt = st
+                        .last_anim_tick
+                        .map(|prev| now.duration_since(prev).as_secs_f32())
+                        .unwrap_or(1.0 / 60.0)
+                        .clamp(0.0002, 0.05);
+                    st.last_anim_tick = Some(now);
+                    st.step_animations(dt);
+                    render_guarded(st);
+                    true
                 });
-                let ret = GetMessageW(&mut msg, HWND::default(), 0, 0);
-                if ret.0 == 0 {
-                    PostQuitMessage(msg.wParam.0 as i32);
-                    break;
+                if stepped && perf_trace_enabled() {
+                    let work_us = frame_start.elapsed().as_micros() as u64;
+                    let interval_us = last_trace_at
+                        .map(|prev| frame_start.duration_since(prev).as_micros() as u64)
+                        .unwrap_or(0);
+                    last_trace_at = Some(frame_start);
+                    perf_trace_record_frame("settings_ui", work_us, interval_us);
                 }
-                if ret.0 < 0 {
-                    break;
-                }
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        }
+                stepped
+            },
+        );
 
+        alive.store(false, Ordering::Release);
         let outcome = SET_ST.with(|c| {
-            if let Some(st) = c.borrow_mut().take() {
+            if let Some(mut st) = c.try_borrow_mut().ok().and_then(|mut g| g.take()) {
+                st.evict_wallpaper_bitmaps();
                 if let Some(staged) = st.staged_install {
                     SettingsOutcome::InstallStagedUpdate(staged)
                 } else if st.uninstall_requested {
@@ -4747,6 +6699,7 @@ where
                 SettingsOutcome::Closed(initial)
             }
         });
+        DragAcceptFiles(hwnd, false);
         let _ = DestroyWindow(hwnd);
         if let Ok(mut g) = UPD_CHECK_MAILBOX.lock() {
             *g = None;
@@ -4763,75 +6716,22 @@ where
         if let Ok(mut g) = BATTERY_REPORT_MAILBOX.lock() {
             *g = None;
         }
+        if let Ok(mut g) = WP_THUMB_MAILBOX.lock() {
+            g.clear();
+        }
+        if let Ok(mut g) = WP_HERO_MAILBOX.lock() {
+            *g = None;
+        }
+        if let Ok(mut g) = WP_APPLY_MAILBOX.lock() {
+            *g = None;
+        }
+        if let Ok(mut g) = WP_IMPORT_MAILBOX.lock() {
+            *g = None;
+        }
         glass_gfx::trim_gpu_memory();
+        glass_gfx::trim_process_working_set();
         outcome
     }
-}
-
-pub(crate) fn resolve_preview_drop(
-    x_dip: f32,
-    zones: &[(TopBarZone, D2D_RECT_F); 3],
-    chips: &[(TopBarModuleId, TopBarZone, D2D_RECT_F)],
-    dragged_id: TopBarModuleId,
-) -> (TopBarZone, Option<TopBarModuleId>, f32) {
-    let mut best_zone = zones[0].0;
-    let mut best_rect = zones[0].1;
-    let mut best_dist = f32::INFINITY;
-    for &(z, r) in zones {
-        if x_dip >= r.left && x_dip <= r.right {
-            best_zone = z;
-            best_rect = r;
-            break;
-        }
-        let d = if x_dip < r.left {
-            r.left - x_dip
-        } else {
-            x_dip - r.right
-        };
-        if d < best_dist {
-            best_dist = d;
-            best_zone = z;
-            best_rect = r;
-        }
-    }
-
-    let mut zone_chips: Vec<(TopBarModuleId, D2D_RECT_F)> = chips
-        .iter()
-        .copied()
-        .filter(|&(id, z, _)| z == best_zone && id != dragged_id)
-        .map(|(id, _, r)| (id, r))
-        .collect();
-    zone_chips.sort_by(|a, b| {
-        a.1.left
-            .partial_cmp(&b.1.left)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-
-    if zone_chips.is_empty() {
-        let ix = match best_zone {
-            TopBarZone::Left => best_rect.left + 6.0,
-            TopBarZone::Center => (best_rect.left + best_rect.right) * 0.5,
-            TopBarZone::Right => best_rect.right - 6.0,
-        };
-        return (best_zone, None, ix);
-    }
-
-    for &(id, r) in &zone_chips {
-        let mid = (r.left + r.right) * 0.5;
-        if x_dip < mid {
-            return (
-                best_zone,
-                Some(id),
-                (r.left - 2.0).max(best_rect.left + 3.0),
-            );
-        }
-    }
-    let last_r = zone_chips.last().map(|(_, r)| *r).unwrap_or(best_rect);
-    (
-        best_zone,
-        None,
-        (last_r.right + 2.0).min(best_rect.right - 3.0),
-    )
 }
 
 pub(crate) fn hit_test_hover_rects(
@@ -4945,8 +6845,18 @@ mod tests {
         };
         let mut st = SettingsState {
             hwnd,
-            backdrop: None,
             surface: surf,
+            window_focused: true,
+            maximized: false,
+            restore_rect_px: None,
+            advanced_geometry_open: false,
+            dev_diag_open: false,
+            footprint_open: false,
+            last_perf_poll: None,
+            tl_group_rect: D2D_RECT_F::default(),
+            tl_close_rect: D2D_RECT_F::default(),
+            tl_min_rect: D2D_RECT_F::default(),
+            tl_max_rect: D2D_RECT_F::default(),
             font_cache: RefCell::new((0, HashMap::new())),
             sidebar_pill_y: Spring::new(0.0, SpringConfig::MACOS_PILL_GLIDE),
             sidebar_pill_initialized: false,
@@ -4961,6 +6871,15 @@ mod tests {
             upd_card_enter_spring: Spring::new(1.0, SpringConfig::NORMALIZED_SNAPPY),
             seg_springs: RefCell::new(HashMap::new()),
             toggle_springs: RefCell::new(HashMap::new()),
+            beat_preview_remaining_s: 0.0,
+            beat_preview_phase: 0.0,
+            anim_preview_springs: [
+                Spring::new(1.0, SpringConfig::SPRING_SNAPPY),
+                Spring::new(1.0, SpringConfig::SPRING_DOCK_HIDE),
+                Spring::new(1.0, SpringConfig::SPRING_POPOVER),
+                Spring::new(1.0, SpringConfig::SPRING_MORPH),
+            ],
+            anim_preview_dir: 1.0,
             last_anim_tick: None,
             config: AppConfig::default(),
             autostart_enabled: false,
@@ -4980,7 +6899,7 @@ mod tests {
                 os_dark_theme: true,
             },
             manifest: InstallationManifest {
-                app_name: APP_NAME.into(),
+                app_name: glass_core::meta::APP_NAME.into(),
                 app_version: APP_VERSION.into(),
                 storage_mode: "Portable".into(),
                 updated_unix_secs: 0,
@@ -5050,25 +6969,21 @@ mod tests {
             dragging_slider: None,
             topbar_modules: TopBarModulesConfig::default_minimal(),
             spaces_store: glass_core::SpacesStore::default(),
+            spaces_reloaded: false,
             selected_module_idx: None,
             dragging_module: None,
             module_row_rects: Vec::new(),
-            preview_zone_rects: [
-                (TopBarZone::Left, D2D_RECT_F::default()),
-                (TopBarZone::Center, D2D_RECT_F::default()),
-                (TopBarZone::Right, D2D_RECT_F::default()),
-            ],
-            preview_chip_rects: Vec::new(),
-            dragging_preview_module: None,
             status_msg: String::new(),
             enter_topbar_edit_requested: false,
             open_widget_gallery_requested: false,
             open_spaces_editor_requested: None,
             uninstall_requested: false,
             staged_install: None,
+            wp: crate::model::WallpaperUiState::default(),
+            alive: Arc::new(AtomicBool::new(true)),
+            session_gen: 1,
             closed: false,
         };
-
         for (dark, lang_code) in [(true, "en"), (false, "uk"), (true, "ar")] {
             st.config.theme.dark_mode = dark;
             st.config.general.language = lang_code.into();
@@ -5085,6 +7000,20 @@ mod tests {
                 assert!(!st.controls.is_empty());
             }
 
+            // A search result must have a row to jump to on its page.
+            let mut lost = Vec::new();
+            for entry in crate::search::SEARCH_INDEX {
+                st.tab = entry.tab;
+                st.scroll_y = 0.0;
+                st.pending_scroll_to_setting = Some(entry.id);
+                st.advanced_geometry_open = tabs::is_advanced_appearance(entry.id);
+                if st.render_pass().is_none() {
+                    lost.push((entry.tab, entry.id));
+                }
+                st.pending_scroll_to_setting = None;
+            }
+            assert!(lost.is_empty(), "no row for {lost:?}");
+
             // Active search results
             st.search_query = "dock".into();
             st.render();
@@ -5094,6 +7023,18 @@ mod tests {
             st.search_query = "zzzz_missing_setting".into();
             st.render();
         }
+
+        // Exercise conditional InsetGroup branches (Glass Island standalone)
+        st.search_query.clear();
+        st.config.topbar.glass_island_enabled = true;
+        st.config.topbar.glass_island.mode = glass_core::GlassIslandMode::StandaloneBottom;
+        st.tab = SettingsTab::TopBar;
+        st.scroll_y = 0.0;
+        st.render();
+        st.config.topbar.glass_island.mode = glass_core::GlassIslandMode::TopBarNotch;
+        st.tab = SettingsTab::TopBar;
+        st.render();
+        st.config = AppConfig::default();
 
         // Verify ApplyChangesBar states, Review Drawer, and Unsaved Close Modal across Dark/Light/RTL
         st.search_query.clear();
@@ -5299,97 +7240,5 @@ mod tests {
             hit_test_hover_rects(50.0, 115.0, scrollbar, &controls, &sliders, &module_rows),
             HoverTarget::ModuleRow(0)
         );
-    }
-
-    #[test]
-    fn preview_drop_resolves_cross_zone_and_slot_order() {
-        let zones = [
-            (
-                TopBarZone::Left,
-                D2D_RECT_F {
-                    left: 0.0,
-                    top: 0.0,
-                    right: 160.0,
-                    bottom: 36.0,
-                },
-            ),
-            (
-                TopBarZone::Center,
-                D2D_RECT_F {
-                    left: 166.0,
-                    top: 0.0,
-                    right: 300.0,
-                    bottom: 36.0,
-                },
-            ),
-            (
-                TopBarZone::Right,
-                D2D_RECT_F {
-                    left: 306.0,
-                    top: 0.0,
-                    right: 560.0,
-                    bottom: 36.0,
-                },
-            ),
-        ];
-        let chips = vec![
-            (
-                TopBarModuleId::Logo,
-                TopBarZone::Left,
-                D2D_RECT_F {
-                    left: 8.0,
-                    top: 6.0,
-                    right: 32.0,
-                    bottom: 30.0,
-                },
-            ),
-            (
-                TopBarModuleId::Clock,
-                TopBarZone::Center,
-                D2D_RECT_F {
-                    left: 210.0,
-                    top: 6.0,
-                    right: 252.0,
-                    bottom: 30.0,
-                },
-            ),
-            (
-                TopBarModuleId::Wifi,
-                TopBarZone::Right,
-                D2D_RECT_F {
-                    left: 420.0,
-                    top: 6.0,
-                    right: 448.0,
-                    bottom: 30.0,
-                },
-            ),
-            (
-                TopBarModuleId::Volume,
-                TopBarZone::Right,
-                D2D_RECT_F {
-                    left: 454.0,
-                    top: 6.0,
-                    right: 482.0,
-                    bottom: 30.0,
-                },
-            ),
-        ];
-
-        // Drop Clock before Wifi in Right zone
-        let (tz, before, _ix) = resolve_preview_drop(425.0, &zones, &chips, TopBarModuleId::Clock);
-        assert_eq!(tz, TopBarZone::Right);
-        assert_eq!(before, Some(TopBarModuleId::Wifi));
-
-        // Drop Wifi into Center zone after Clock
-        let (tz2, before2, _ix2) =
-            resolve_preview_drop(270.0, &zones, &chips, TopBarModuleId::Wifi);
-        assert_eq!(tz2, TopBarZone::Center);
-        assert_eq!(before2, None);
-
-        // Drop Volume before Logo in Left zone
-        let (tz3, before3, _ix3) =
-            resolve_preview_drop(10.0, &zones, &chips, TopBarModuleId::Volume);
-        assert_eq!(tz3, TopBarZone::Left);
-        assert_eq!(before3, Some(TopBarModuleId::Logo));
     }
 }

@@ -40,6 +40,39 @@ pub struct FootprintEntry {
     pub exists: bool,
 }
 
+/// Keys with the user's translation of every `FootprintEntry::purpose`. The entries keep English,
+/// because it also goes to the exported manifest.
+const PURPOSE_KEYS: &[&str] = &[
+    "fp.p_exe",
+    "fp.p_marker",
+    "fp.p_config",
+    "fp.p_backups",
+    "fp.p_cache",
+    "fp.p_logs",
+    "fp.p_themes",
+    "fp.p_profiles",
+    "fp.p_updates",
+    "fp.p_spaces",
+    "fp.p_clip",
+    "fp.p_clips",
+    "fp.p_wp_pack",
+    "fp.p_wp_user",
+    "fp.p_wp_fx",
+    "fp.p_wp_thumbs",
+    "fp.p_autostart",
+    "fp.p_reg",
+    "fp.p_menu",
+    "fp.p_legacy",
+];
+
+/// Translation key for the purpose of an entry.
+pub fn purpose_key(purpose: &str) -> Option<&'static str> {
+    PURPOSE_KEYS
+        .iter()
+        .copied()
+        .find(|key| crate::UiLang::En.t(key) == purpose)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstallationManifest {
     pub app_name: String,
@@ -247,23 +280,6 @@ pub fn collect_system_footprint_full(
         });
     }
 
-    // Optional sparse package identity manifest (only created when user enables Windows Notification Bridge)
-    let id_dir = p.data_dir.join("identity");
-    entries.push(FootprintEntry {
-        name: "Data/identity (Notification Bridge)".to_string(),
-        location: id_dir.display().to_string(),
-        kind: FootprintKind::Directory,
-        purpose: "Optional sparse package manifest for Windows UserNotificationListener bridge"
-            .to_string(),
-        required: false,
-        optional: true,
-        user_enabled: id_dir.exists(),
-        removable: true,
-        ownership: OwnershipStatus::ConfirmedOwned,
-        size_bytes: dir_size_bytes(&id_dir),
-        exists: id_dir.exists(),
-    });
-
     // Optional Spaces app-grid layouts file (created only when user saves a Space)
     let spaces_file = p.data_dir.join("spaces.toml");
     entries.push(FootprintEntry {
@@ -322,6 +338,70 @@ pub fn collect_system_footprint_full(
         exists: clips_dir.exists(),
     });
 
+    let bundled_wp_dir = p.bundled_wallpapers_dir();
+    if bundled_wp_dir.exists() {
+        entries.push(FootprintEntry {
+            name: "Wallpapers (Bundled Pack)".to_string(),
+            location: bundled_wp_dir.display().to_string(),
+            kind: FootprintKind::Directory,
+            purpose: "Curated bundled GlassShell wallpapers packaged beside glass_shell.exe"
+                .to_string(),
+            required: false,
+            optional: true,
+            user_enabled: true,
+            removable: false,
+            ownership: OwnershipStatus::ConfirmedOwned,
+            size_bytes: dir_size_bytes(&bundled_wp_dir),
+            exists: true,
+        });
+    }
+
+    let wp_data_dir = p.wallpapers_data_dir();
+    entries.push(FootprintEntry {
+        name: "Data/Wallpapers".to_string(),
+        location: wp_data_dir.display().to_string(),
+        kind: FootprintKind::Directory,
+        purpose: "User-imported custom wallpapers (preserved during cache cleanup)".to_string(),
+        required: false,
+        optional: true,
+        user_enabled: wp_data_dir.exists(),
+        removable: true,
+        ownership: OwnershipStatus::ConfirmedOwned,
+        size_bytes: dir_size_bytes(&wp_data_dir),
+        exists: wp_data_dir.exists(),
+    });
+
+    let wp_fx_dir = p.wallpaper_fx_cache_dir();
+    entries.push(FootprintEntry {
+        name: "Data/Cache/wallpaper_fx".to_string(),
+        location: wp_fx_dir.display().to_string(),
+        kind: FootprintKind::Directory,
+        purpose: "Pre-rendered wallpaper Dim/Vignette & Focus Blur cache (zero idle CPU/GPU)"
+            .to_string(),
+        required: false,
+        optional: true,
+        user_enabled: wp_fx_dir.exists(),
+        removable: true,
+        ownership: OwnershipStatus::ConfirmedOwned,
+        size_bytes: dir_size_bytes(&wp_fx_dir),
+        exists: wp_fx_dir.exists(),
+    });
+
+    let wp_thumbs_dir = p.wallpaper_thumbs_cache_dir();
+    entries.push(FootprintEntry {
+        name: "Data/Cache/wallpaper_thumbs".to_string(),
+        location: wp_thumbs_dir.display().to_string(),
+        kind: FootprintKind::Directory,
+        purpose: "Cached 280x158 wallpaper gallery thumbnails".to_string(),
+        required: false,
+        optional: true,
+        user_enabled: wp_thumbs_dir.exists(),
+        removable: true,
+        ownership: OwnershipStatus::ConfirmedOwned,
+        size_bytes: dir_size_bytes(&wp_thumbs_dir),
+        exists: wp_thumbs_dir.exists(),
+    });
+
     // Verified Windows Registry integration (opt-in only)
     entries.push(FootprintEntry {
         name: "Windows Autostart (Run\\GlassShell)".to_string(),
@@ -355,7 +435,8 @@ pub fn collect_system_footprint_full(
         name: "Desktop Context Menu (GlassShell Settings)".to_string(),
         location: r"HKCU\Software\Classes\DesktopBackground\Shell\GlassShellSettings".to_string(),
         kind: FootprintKind::RegistryKey,
-        purpose: "Optional right-click Desktop menu shortcut to open GlassShell Settings (per-user HKCU, zero admin)".to_string(),
+        purpose: "Desktop menu shortcut to open GlassShell Settings (per-user HKCU, zero admin)"
+            .to_string(),
         required: false,
         optional: true,
         user_enabled: desktop_menu_enabled,
@@ -433,6 +514,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_footprint_purpose_has_a_translation() {
+        let manifest = collect_system_footprint_full(true, true, true, None);
+        for entry in &manifest.entries {
+            let key = purpose_key(&entry.purpose);
+            assert!(key.is_some(), "no translation key for {:?}", entry.purpose);
+        }
+        for key in PURPOSE_KEYS {
+            assert_ne!(crate::UiLang::De.t(key), crate::UiLang::En.t(key), "{key}");
+        }
+    }
+
+    #[test]
     fn footprint_manifest_tracks_portable_entries() {
         let manifest = collect_system_footprint(false, None);
         assert_eq!(manifest.app_name, "GlassShell");
@@ -448,6 +541,19 @@ mod tests {
             .find(|e| e.name == "Desktop Context Menu (GlassShell Settings)")
             .expect("desktop context menu footprint entry must exist");
         assert!(ctx_entry.optional && ctx_entry.removable && ctx_entry.exists);
+
+        for required_name in [
+            "Data/Wallpapers",
+            "Data/Cache/wallpaper_fx",
+            "Data/Cache/wallpaper_thumbs",
+        ] {
+            let entry = full
+                .entries
+                .iter()
+                .find(|e| e.name == required_name)
+                .unwrap_or_else(|| panic!("missing footprint entry {required_name}"));
+            assert!(entry.optional && entry.removable);
+        }
     }
 
     #[cfg(windows)]

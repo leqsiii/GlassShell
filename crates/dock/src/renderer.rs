@@ -1,11 +1,13 @@
 use crate::model::{DockItemKind, DockLayoutMetrics, DockModel};
-use glass_core::{BoundedLruCache, MemoryBudget, PerformanceConfig};
+use glass_core::{BoundedLruCache, MemoryBudget, PerformanceConfig, SurfaceRole};
+use glass_gfx::contrasting_text_on;
 use glass_gfx::{
-    color_with_alpha, draw_calendar_squircle_r, draw_launchpad_squircle_r, draw_search_squircle_r,
-    draw_specular_rim, draw_speech_tooltip_themed, draw_start_squircle_r, DesignTokens, GfxSurface,
-    IconBitmap,
+    color_from_rgba, color_with_alpha, draw_beat_reactive_rim_duo_intensity,
+    draw_calendar_squircle_r, draw_dock_cursor_glint_rim, draw_launchpad_squircle_r,
+    draw_search_squircle_r, draw_specular_rim, draw_speech_tooltip_themed, draw_start_squircle_r,
+    resolve_visualizer_duo_colors, DesignTokens, GfxSurface, IconBitmap,
 };
-use glass_win_shell::{ComApartmentGuard, LocalDateTime, WindowSnapshot};
+use glass_win_shell::{audio_viz_frame, ComApartmentGuard, LocalDateTime, WindowSnapshot};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -16,7 +18,8 @@ use windows::core::Result;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ELLIPSE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_ROUNDED_RECT,
+    D2D1_ELLIPSE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_INTERPOLATION_MODE_LINEAR,
+    D2D1_ROUNDED_RECT,
 };
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -24,6 +27,10 @@ enum DockIconJobKind {
     RecycleBin,
     Hwnd(isize, String),
     Path(String),
+    PathWithFallback {
+        path: String,
+        fallback_hwnd: Option<(isize, String)>,
+    },
 }
 
 struct DockIconJob {
@@ -73,6 +80,23 @@ impl DockIconWorker {
                             false,
                             glass_win_shell::extract_icon_from_path(&path, job.px),
                         ),
+                        DockIconJobKind::PathWithFallback {
+                            path,
+                            fallback_hwnd,
+                        } => {
+                            if let Some(icon) =
+                                glass_win_shell::extract_icon_from_path(&path, job.px)
+                            {
+                                (false, Some(icon))
+                            } else if let Some((hwnd, exe)) = fallback_hwnd {
+                                (
+                                    true,
+                                    glass_win_shell::extract_icon_from_hwnd(hwnd, &exe, job.px),
+                                )
+                            } else {
+                                (false, None)
+                            }
+                        }
                     };
                     if !alive_bg.load(Ordering::Acquire) {
                         break;
@@ -108,6 +132,18 @@ impl DockIconWorker {
 impl Drop for DockIconWorker {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::Release);
+    }
+}
+
+struct D2dTransformGuard<'a>(&'a windows::Win32::Graphics::Direct2D::ID2D1DeviceContext);
+
+impl Drop for D2dTransformGuard<'_> {
+    fn drop(&mut self) {
+        // SAFETY: Thread-confined UI device context still active inside frame before `EndDraw`.
+        unsafe {
+            self.0
+                .SetTransform(&windows::Foundation::Numerics::Matrix3x2::identity());
+        }
     }
 }
 
@@ -195,6 +231,14 @@ impl DockRenderer {
     pub fn prune_minimized_thumbs(&mut self, active_min_hwnds: &[isize]) {
         self.minimized_thumbs
             .retain(|k, _| active_min_hwnds.contains(k));
+    }
+
+    /// Returns `true` when the background icon worker has decoded icons ready to upload.
+    pub fn has_ready_icons(&self) -> bool {
+        self.icon_worker
+            .as_ref()
+            .and_then(|w| w.ready.lock().ok().map(|q| !q.is_empty()))
+            .unwrap_or(false)
     }
 
     /// Uploads any background-decoded icons to GPU memory. Returns `true` if at least one icon changed.
@@ -286,10 +330,29 @@ impl DockRenderer {
 
             let kind = if item.icon_key == "sys:recycle_bin" {
                 DockIconJobKind::RecycleBin
+            } else if matches!(item.kind, DockItemKind::Pinned { .. }) {
+                // Always extract a pinned item's own icon source first so a matched helper
+                // or child window can never poison `icon_cache[item.icon_key]`.
+                let fallback_hwnd = item.primary_hwnd().map(|hwnd| {
+                    let exe = item
+                        .windows
+                        .iter()
+                        .find(|w| w.hwnd == hwnd)
+                        .or_else(|| item.windows.first())
+                        .map(|w| w.exe_path.clone())
+                        .unwrap_or_else(|| item.icon_key.clone());
+                    (hwnd, exe)
+                });
+                DockIconJobKind::PathWithFallback {
+                    path: item.icon_key.clone(),
+                    fallback_hwnd,
+                }
             } else if let Some(hwnd) = item.primary_hwnd() {
                 let exe = item
                     .windows
-                    .first()
+                    .iter()
+                    .find(|w| w.hwnd == hwnd)
+                    .or_else(|| item.windows.first())
                     .map(|w| w.exe_path.clone())
                     .unwrap_or_else(|| item.icon_key.clone());
                 DockIconJobKind::Hwnd(hwnd, exe)
@@ -327,11 +390,12 @@ impl DockRenderer {
 
         let ctx = &surface.d2d_ctx;
         let theme = &model.config.theme;
+        let motion_glob = glass_gfx::global_motion();
         let tokens = DesignTokens::from_theme_with_system(
             theme,
             &model.config.animations,
             theme.dark_mode,
-            false,
+            motion_glob.reduced_motion,
             !effective_blur,
         );
         let radius = tokens.radii.for_dock(
@@ -339,6 +403,23 @@ impl DockRenderer {
             model.config.dock.corner_radius,
             metrics.pill_height,
         );
+        let beat_active = model.config.dock.visualizer_beat_border
+            && model.media_playing
+            && !model.is_fullscreen_hidden
+            && tokens.motion.enabled;
+        let viz_pulse = if beat_active {
+            audio_viz_frame().beat_pulse
+        } else {
+            0.0
+        };
+        let icon_interp = if model.mouse_x.is_some()
+            || model.visible_slide.velocity.abs() > 0.5
+            || (beat_active && viz_pulse > 0.01)
+        {
+            D2D1_INTERPOLATION_MODE_LINEAR
+        } else {
+            D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC
+        };
         let now = model
             .items
             .iter()
@@ -346,6 +427,17 @@ impl DockRenderer {
             .then(LocalDateTime::now);
 
         let frame = surface.begin_frame_guard();
+        let slide_dip = model.visible_slide.value;
+        let slide_tf = (slide_dip.is_finite() && slide_dip.abs() > 0.001).then(|| {
+            // SAFETY: Thread-confined UI device context inside active frame; guard resets identity
+            // strictly before `frame.finish_immediate(surface)`.
+            unsafe {
+                ctx.SetTransform(&windows::Foundation::Numerics::Matrix3x2::translation(
+                    0.0, -slide_dip,
+                ));
+            }
+            D2dTransformGuard(ctx)
+        });
 
         unsafe {
             // 1. Liquid Glass Capsule Pill + soft floating ambient shadow
@@ -361,128 +453,100 @@ impl DockRenderer {
                 radiusY: radius,
             };
 
-            // Clean translucent pill without heavy multi-layer outer drop shadows
-            let fill_alpha = if effective_blur {
-                (theme.glass_opacity * 0.20).clamp(0.06, 0.30)
+            // Neutral achromatic crystal Liquid Glass (`#1A1A1C` Dark / `#F5F6F8` Light, `DESIGN.md` §2).
+            let density = ((theme.glass_opacity - 0.15) / 0.80).clamp(0.0, 1.0);
+            let pill_fill = if tokens.effects.high_contrast || !effective_blur {
+                let mut c = tokens.surface_glass;
+                c.a = if tokens.dark {
+                    (theme.glass_opacity * 0.85).clamp(0.76, 0.94)
+                } else {
+                    0.92
+                };
+                c
             } else {
-                (theme.glass_opacity * 0.68).clamp(0.16, 0.74)
-            };
-
-            let (top_color, mid_color, bottom_color) = if theme.dark_mode {
-                (
-                    D2D1_COLOR_F {
-                        r: 0.22,
-                        g: 0.24,
-                        b: 0.31,
-                        a: (fill_alpha * 1.04).min(0.46),
-                    },
-                    D2D1_COLOR_F {
-                        r: 0.11,
-                        g: 0.13,
-                        b: 0.18,
-                        a: (fill_alpha * 0.84).clamp(0.05, 0.40),
-                    },
-                    D2D1_COLOR_F {
-                        r: 0.05,
-                        g: 0.06,
-                        b: 0.10,
-                        a: (fill_alpha * 0.76).clamp(0.04, 0.38),
-                    },
+                color_from_rgba(
+                    SurfaceRole::DesktopChrome.base_rgba(tokens.dark, tokens.glass_preset, density),
+                    None,
                 )
-            } else {
-                (
+            };
+            let fill_brush = surface.get_or_create_brush(pill_fill)?;
+            ctx.FillRoundedRectangle(&rounded_pill, &fill_brush);
+
+            // Crisp soft white upper inner wash in Light Mode so frosted Dock reads as luminous
+            // Apple alabaster instead of dull cement grey over dark windows.
+            if !tokens.dark && effective_blur && !tokens.effects.high_contrast {
+                if let Ok(wash) = surface.get_or_create_vertical_gradient(
                     D2D1_COLOR_F {
                         r: 1.0,
                         g: 1.0,
                         b: 1.0,
-                        a: (fill_alpha * 1.04).min(0.54),
+                        a: glass_core::design::DOCK_LIGHT_WASH_ALPHA,
                     },
                     D2D1_COLOR_F {
-                        r: 0.94,
-                        g: 0.95,
-                        b: 0.98,
-                        a: (fill_alpha * 0.84).clamp(0.08, 0.46),
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: 0.0,
                     },
-                    D2D1_COLOR_F {
-                        r: 0.88,
-                        g: 0.91,
-                        b: 0.96,
-                        a: (fill_alpha * 0.76).clamp(0.06, 0.42),
-                    },
-                )
-            };
-
-            if let Ok(grad_brush) = surface.get_or_create_vertical_gradient3(
-                top_color,
-                0.38,
-                mid_color,
-                bottom_color,
-                pill_rect.top,
-                pill_rect.bottom,
-            ) {
-                ctx.FillRoundedRectangle(&rounded_pill, &grad_brush);
-            } else {
-                let fill_brush = surface.get_or_create_brush(bottom_color)?;
-                ctx.FillRoundedRectangle(&rounded_pill, &fill_brush);
+                    pill_rect.top,
+                    pill_rect.bottom,
+                ) {
+                    ctx.FillRoundedRectangle(&rounded_pill, &wash);
+                }
             }
 
-            // Inner top liquid-glass convex sheen + 1.0 DIP vertical-gradient specular rim
-            let sheen_bot = pill_rect.top + metrics.pill_height * 0.42;
-            if let Ok(sheen_b) = surface.get_or_create_vertical_gradient(
-                D2D1_COLOR_F {
-                    r: 1.0,
-                    g: 1.0,
-                    b: 1.0,
-                    a: if theme.dark_mode { 0.065 } else { 0.14 },
-                },
-                D2D1_COLOR_F {
-                    r: 1.0,
-                    g: 1.0,
-                    b: 1.0,
-                    a: 0.0,
-                },
-                pill_rect.top + 1.0,
-                sheen_bot,
-            ) {
-                ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: pill_rect.left + 1.5,
-                            top: pill_rect.top + 1.0,
-                            right: pill_rect.right - 1.5,
-                            bottom: sheen_bot,
-                        },
-                        radiusX: (radius - 1.0).max(2.0),
-                        radiusY: (radius - 1.0).max(2.0),
-                    },
-                    &sheen_b,
+            // Harmonized outer bevel rim: attenuate base specular cleanly when beat pulse is active
+            // and glide cursor catchlight directly above the magnified peak.
+            let base_rim_alpha =
+                (((1.0 - (viz_pulse * 0.55)).clamp(0.42, 1.0)) * 16.0).round() / 16.0;
+            let rim_brush = surface.get_or_create_brush(tokens.border)?;
+            draw_specular_rim(surface, pill_rect, radius, &tokens, base_rim_alpha);
+            if beat_active && viz_pulse > 0.01 {
+                let (duo_start, duo_end) = resolve_visualizer_duo_colors(
+                    model.config.media.visualizer_palette,
+                    None,
+                    None,
+                    tokens.accent,
+                    model.config.media.visualizer_duo,
+                );
+                draw_beat_reactive_rim_duo_intensity(
+                    surface,
+                    pill_rect,
+                    radius,
+                    duo_start,
+                    duo_end,
+                    viz_pulse,
+                    true,
+                    &tokens,
+                    model.config.media.beat_rim_intensity.multiplier(),
                 );
             }
-            let rim_brush = surface.get_or_create_brush(tokens.border)?;
-            draw_specular_rim(surface, pill_rect, radius, &tokens, 1.0);
+            let prism_k = model.cursor_prism.value.clamp(0.0, 1.0);
+            if prism_k > 0.005 && model.last_prism_x.is_some() {
+                let mx = model.cursor_prism_x.value.clamp(
+                    pill_rect.left + 8.0,
+                    (pill_rect.right - 8.0).max(pill_rect.left + 8.0),
+                );
+                draw_dock_cursor_glint_rim(surface, pill_rect, radius, mx, &tokens, prism_k);
+            }
 
             // 2. Separators, Icons & Running Dots
             let sep_brush = surface.get_or_create_brush(tokens.divider)?;
 
-            let dot_brush_running = surface.get_or_create_brush(color_with_alpha(
-                tokens.text,
-                if theme.dark_mode { 0.54 } else { 0.48 },
+            let mark_brush = surface
+                .get_or_create_brush(color_with_alpha(tokens.text, glass_core::DOCK_MARK_ALPHA))?;
+            let keyline_brush = surface.get_or_create_brush(color_with_alpha(
+                contrasting_text_on(tokens.text),
+                glass_core::DOCK_MARK_KEYLINE_ALPHA,
             ))?;
-
-            let dot_brush_active =
-                surface.get_or_create_brush(color_with_alpha(tokens.accent, 0.98))?;
-            let dot_brush_active_halo =
-                surface.get_or_create_brush(color_with_alpha(tokens.accent, 0.24))?;
+            let active_brush = surface.get_or_create_brush(color_with_alpha(tokens.accent, 1.0))?;
 
             let fallback_bg_brush =
                 surface.get_or_create_brush(color_with_alpha(tokens.surface_elevated, 0.92))?;
 
-            let edge_padding = (metrics.pill_height - model.config.dock.icon_size) * 0.5;
-            let base_inner_r = crate::model::concentric_inner_radius(
-                radius,
-                edge_padding,
-                model.config.dock.icon_size,
-            );
+            let edge_padding = (metrics.pill_height - model.fit().icon_size) * 0.5;
+            let base_inner_r =
+                crate::model::concentric_inner_radius(radius, edge_padding, model.fit().icon_size);
 
             let drag_item_idx = model
                 .dragging_pinned_idx
@@ -518,45 +582,31 @@ impl DockRenderer {
                             ctx.FillRoundedRectangle(&sep_rr, &sep_brush);
                         }
                     } else {
-                        let (sep_edge, sep_mid) = if tokens.dark {
-                            (
-                                D2D1_COLOR_F {
-                                    r: 1.0,
-                                    g: 1.0,
-                                    b: 1.0,
-                                    a: 0.12,
-                                },
-                                D2D1_COLOR_F {
-                                    r: 1.0,
-                                    g: 1.0,
-                                    b: 1.0,
-                                    a: 0.42,
-                                },
-                            )
-                        } else {
-                            (
-                                D2D1_COLOR_F {
-                                    r: 0.08,
-                                    g: 0.10,
-                                    b: 0.14,
-                                    a: 0.10,
-                                },
-                                D2D1_COLOR_F {
-                                    r: 0.08,
-                                    g: 0.10,
-                                    b: 0.14,
-                                    a: 0.34,
-                                },
-                            )
-                        };
-                        if let Ok(sep_gb) = surface.get_or_create_vertical_gradient3(
-                            sep_edge, 0.5, sep_mid, sep_edge, top, bottom,
-                        ) {
-                            ctx.FillRoundedRectangle(&sep_rr, &sep_gb);
-                        } else if let Ok(fb) = surface.get_or_create_brush(sep_mid) {
-                            ctx.FillRoundedRectangle(&sep_rr, &fb);
-                        } else {
-                            ctx.FillRoundedRectangle(&sep_rr, &sep_brush);
+                        // Etched: fades out at both ends, dark line then light line.
+                        let x = item.layout_cx.floor();
+                        for (left, rgb, alpha) in [
+                            (x - 1.0, 0.0, glass_core::DOCK_SEPARATOR_SHADE_ALPHA),
+                            (x, 1.0, glass_core::DOCK_SEPARATOR_LIGHT_ALPHA),
+                        ] {
+                            let mid = D2D1_COLOR_F {
+                                r: rgb,
+                                g: rgb,
+                                b: rgb,
+                                a: alpha,
+                            };
+                            let edge = D2D1_COLOR_F { a: 0.0, ..mid };
+                            let line = D2D_RECT_F {
+                                left,
+                                right: left + 1.0,
+                                ..sep_rect
+                            };
+                            if let Ok(gb) = surface
+                                .get_or_create_vertical_gradient3(edge, 0.5, mid, edge, top, bottom)
+                            {
+                                ctx.FillRectangle(&line, &gb);
+                            } else {
+                                ctx.FillRectangle(&line, &sep_brush);
+                            }
                         }
                     }
                     continue;
@@ -564,7 +614,7 @@ impl DockRenderer {
 
                 let is_pressed = model.pressed_index == Some(i) && tokens.motion.enabled;
                 let sz = item.layout_size * if is_pressed { 0.93 } else { 1.0 };
-                let icon_r = (base_inner_r * (sz / model.config.dock.icon_size.max(1.0)))
+                let icon_r = (base_inner_r * (sz / model.fit().icon_size.max(1.0)))
                     .clamp(4.0, (sz * 0.36).max(4.0));
                 let center_y = item.layout_bottom - item.layout_size * 0.5;
                 let left = item.layout_cx - sz * 0.5;
@@ -656,28 +706,11 @@ impl DockRenderer {
                             ctx.FillRoundedRectangle(&card_rr, &min_bg);
                             ctx.DrawRoundedRectangle(&card_rr, &rim_brush, 1.0, None);
                             // Mini window dots in top-left of card
-                            let dot_colors = [
-                                D2D1_COLOR_F {
-                                    r: 1.0,
-                                    g: 0.37,
-                                    b: 0.34,
-                                    a: 0.9,
-                                },
-                                D2D1_COLOR_F {
-                                    r: 1.0,
-                                    g: 0.74,
-                                    b: 0.18,
-                                    a: 0.9,
-                                },
-                                D2D1_COLOR_F {
-                                    r: 0.16,
-                                    g: 0.79,
-                                    b: 0.25,
-                                    a: 0.9,
-                                },
-                            ];
+                            let dot_colors = glass_gfx::components::traffic_light_colors();
                             for (di, dc) in dot_colors.iter().enumerate() {
-                                if let Ok(db) = surface.get_or_create_brush(*dc) {
+                                if let Ok(db) =
+                                    surface.get_or_create_brush(color_with_alpha(*dc, 0.9))
+                                {
                                     ctx.FillEllipse(
                                         &D2D1_ELLIPSE {
                                             point: D2D_POINT_2F {
@@ -732,7 +765,7 @@ impl DockRenderer {
                                 &icon_bmp.bitmap,
                                 Some(&dest),
                                 1.0,
-                                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                                icon_interp,
                                 Some(&src),
                                 None,
                             );
@@ -749,52 +782,56 @@ impl DockRenderer {
                     }
                 }
 
-                // Refined macOS running/active indicators: delicate frosted dot for background apps,
-                // luminous accent capsule with soft ambient halo for the active foreground app.
+                // Open = dot, minimized = ring, in front = glowing capsule, closed = nothing.
                 if model.config.dock.show_running_indicators
                     && item.is_running()
                     && !matches!(item.kind, DockItemKind::MinimizedWindow { .. })
                 {
-                    let dot_y = metrics.pill_top + metrics.pill_height - 4.2;
+                    let at = D2D_POINT_2F {
+                        x: item.layout_cx,
+                        y: metrics.pill_top + metrics.pill_height - 5.2,
+                    };
+                    let line = glass_core::DOCK_MARK_KEYLINE;
+                    let circle = |r: f32| D2D1_ELLIPSE {
+                        point: at,
+                        radiusX: r,
+                        radiusY: r,
+                    };
+                    let capsule = |spread: f32| {
+                        let half_h = glass_core::DOCK_CAPSULE_HALF_H + spread;
+                        let half_w = glass_core::DOCK_CAPSULE_HALF_W + spread;
+                        D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: at.x - half_w,
+                                top: at.y - half_h,
+                                right: at.x + half_w,
+                                bottom: at.y + half_h,
+                            },
+                            radiusX: half_h,
+                            radiusY: half_h,
+                        }
+                    };
                     if item.is_active() {
-                        ctx.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F {
-                                    left: item.layout_cx - 5.2,
-                                    top: dot_y - 3.0,
-                                    right: item.layout_cx + 5.2,
-                                    bottom: dot_y + 3.0,
-                                },
-                                radiusX: 3.0,
-                                radiusY: 3.0,
-                            },
-                            &dot_brush_active_halo,
-                        );
-                        ctx.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: D2D_RECT_F {
-                                    left: item.layout_cx - 3.8,
-                                    top: dot_y - 1.8,
-                                    right: item.layout_cx + 3.8,
-                                    bottom: dot_y + 1.8,
-                                },
-                                radiusX: 1.8,
-                                radiusY: 1.8,
-                            },
-                            &dot_brush_active,
-                        );
+                        let glow = if tokens.dark {
+                            glass_core::DOCK_GLOW_DARK
+                        } else {
+                            glass_core::DOCK_GLOW_LIGHT
+                        };
+                        for (spread, alpha) in glow {
+                            let brush = surface
+                                .get_or_create_brush(color_with_alpha(tokens.accent, alpha))?;
+                            ctx.FillRoundedRectangle(&capsule(spread), &brush);
+                        }
+                        ctx.FillRoundedRectangle(&capsule(0.0), &active_brush);
+                    } else if item.is_minimized() {
+                        let r = glass_core::DOCK_DOT_R;
+                        let stroke = glass_core::DOCK_RING_STROKE;
+                        ctx.DrawEllipse(&circle(r), &keyline_brush, stroke + line * 2.0, None);
+                        ctx.DrawEllipse(&circle(r), &mark_brush, stroke, None);
                     } else {
-                        ctx.FillEllipse(
-                            &D2D1_ELLIPSE {
-                                point: D2D_POINT_2F {
-                                    x: item.layout_cx,
-                                    y: dot_y,
-                                },
-                                radiusX: 1.85,
-                                radiusY: 1.85,
-                            },
-                            &dot_brush_running,
-                        );
+                        let r = glass_core::DOCK_DOT_R;
+                        ctx.FillEllipse(&circle(r + line), &keyline_brush);
+                        ctx.FillEllipse(&circle(r), &mark_brush);
                     }
                 }
             }
@@ -825,8 +862,8 @@ impl DockRenderer {
                             );
                         }
                     } else {
-                        let sz = (drag_item.layout_size * 1.06).max(model.config.dock.icon_size);
-                        let icon_r = (base_inner_r * (sz / model.config.dock.icon_size.max(1.0)))
+                        let sz = (drag_item.layout_size * 1.06).max(model.fit().icon_size);
+                        let icon_r = (base_inner_r * (sz / model.fit().icon_size.max(1.0)))
                             .clamp(4.0, (sz * 0.36).max(4.0));
                         let bottom = drag_item.layout_bottom - 6.0;
                         let left = cx - sz * 0.5;
@@ -865,29 +902,60 @@ impl DockRenderer {
                 }
             }
 
-            // Drag-and-drop glowing accent border + insertion line when dropping an app from Desktop
+            // Highlight target app icon ring when dragging a file directly onto an app icon.
+            if let Some(target_idx) = model.drop_target_item_idx {
+                if let Some(ti) = model.items.get(target_idx) {
+                    if !ti.is_separator() {
+                        let pad = 4.0;
+                        let sz = ti.layout_size + pad * 2.0;
+                        let hr = D2D_RECT_F {
+                            left: ti.layout_cx - sz * 0.5,
+                            top: ti.layout_bottom - ti.layout_size - pad,
+                            right: ti.layout_cx + sz * 0.5,
+                            bottom: ti.layout_bottom + pad,
+                        };
+                        let hrr = D2D1_ROUNDED_RECT {
+                            rect: hr,
+                            radiusX: (base_inner_r + pad).min(sz * 0.36),
+                            radiusY: (base_inner_r + pad).min(sz * 0.36),
+                        };
+                        if let Ok(hb) =
+                            surface.get_or_create_brush(color_with_alpha(tokens.accent, 0.18))
+                        {
+                            ctx.FillRoundedRectangle(&hrr, &hb);
+                        }
+                        if let Ok(rb) =
+                            surface.get_or_create_brush(color_with_alpha(tokens.accent, 0.78))
+                        {
+                            ctx.DrawRoundedRectangle(&hrr, &rb, 1.5, None);
+                        }
+                    }
+                }
+            }
+
+            // Drag-and-drop inset accent border + single crisp insertion bar when pinning an app
             if let Some(drop_x) = model.drop_indicator_x() {
                 if let Ok(drop_rim) =
                     surface.get_or_create_brush(color_with_alpha(tokens.accent, 0.85))
                 {
-                    ctx.DrawRoundedRectangle(&rounded_pill, &drop_rim, 2.0, None);
-                    let line_top = metrics.pill_top + 10.0;
-                    let line_bot = metrics.pill_top + metrics.pill_height - 10.0;
+                    let inset_r = D2D_RECT_F {
+                        left: pill_rect.left + 0.75,
+                        top: pill_rect.top + 0.75,
+                        right: (pill_rect.right - 0.75).max(pill_rect.left + 0.75),
+                        bottom: (pill_rect.bottom - 0.75).max(pill_rect.top + 0.75),
+                    };
                     ctx.DrawRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left: drop_x - 1.5,
-                                top: line_top,
-                                right: drop_x + 1.5,
-                                bottom: line_bot,
-                            },
-                            radiusX: 1.5,
-                            radiusY: 1.5,
+                            rect: inset_r,
+                            radiusX: (radius - 0.75).max(0.0),
+                            radiusY: (radius - 0.75).max(0.0),
                         },
                         &drop_rim,
-                        1.0,
+                        1.5,
                         None,
                     );
+                    let line_top = metrics.pill_top + 10.0;
+                    let line_bot = metrics.pill_top + metrics.pill_height - 10.0;
                     ctx.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
                             rect: D2D_RECT_F {
@@ -904,11 +972,12 @@ impl DockRenderer {
                 }
             }
 
-            // 3. Speech-bubble Tooltip with downward pointer (`▼`) matching Screenshot 1
-            //    Shown while waiting for the DWM preview delay; suppressed once the DWM strip is actually visible!
+            // 3. Sheet 02 Liquid Glass Tooltip with downward caret anchored >= 8 DIP above
+            //    the current magnified icon top (animated via `SPRING_POPOVER`).
             let alpha = model.tooltip_alpha.value.clamp(0.0, 1.0);
             if model.config.dock.show_tooltips
                 && !model.preview_visible
+                && !model.menu_locked
                 && model.drop_hover_x.is_none()
                 && model.dragging_pinned_idx.is_none()
                 && alpha > 0.01
@@ -917,7 +986,7 @@ impl DockRenderer {
                     if let Some(item) = model.items.get(idx) {
                         if !item.label.is_empty() && !item.is_separator() {
                             let arrow_tip_y =
-                                (item.layout_bottom - item.layout_size - 6.0).max(36.0);
+                                (item.layout_bottom - item.layout_size - 8.0).max(38.0);
                             let _ = draw_speech_tooltip_themed(
                                 surface,
                                 item.layout_cx,
@@ -932,6 +1001,7 @@ impl DockRenderer {
             }
         }
 
+        drop(slide_tf);
         frame.finish_immediate(surface)
     }
 }

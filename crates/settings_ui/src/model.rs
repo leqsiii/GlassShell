@@ -1,19 +1,26 @@
 use glass_core::backup::{BackupCategory, LocalBackupEntry};
+use glass_core::cache::BoundedLruCache;
 use glass_core::footprint::InstallationManifest;
 use glass_core::updater::{ReleaseInfo, UpdateCheckResult, UpdateHistoryEntry};
+use glass_core::WinKeyTarget;
 use glass_core::{
-    AppConfig, BatteryDisplayMode, CornerPreset, DockMonitorMode, LogLevel, ModuleVisibility,
-    NotificationBannerPosition, PerformanceProfile, SpaceGridPreset, SpacesStore, Spring,
-    ThemeMode, TopBarModuleId, TopBarModulesConfig, TopBarMonitorMode, TopBarZone, UiDensity,
-    UiLang, UpdateChannel,
+    AppConfig, BatteryDisplayMode, BeatRimIntensity, ChromaticEdgeMode, CornerPreset, DockConfig,
+    DockMonitorMode, GlassIslandMode, GlassPreset, LogLevel, ModuleVisibility,
+    NotificationBannerPosition, PerformanceProfile, SpaceGridPreset, SpacesStore, SplitCenter,
+    Spring, ThemeMode, TopBarConfig, TopBarModulesConfig, TopBarMonitorMode, UiDensity, UiLang,
+    UpdateChannel, VisualizerPalette, WallpaperFit, WallpaperMode,
 };
-use glass_gfx::{FontWeight, GfxSurface, GlassBackdropWindow, MotionTokens, TextAlign};
+use glass_gfx::{FontWeight, GfxSurface, IconBitmap, MotionTokens, TextAlign};
 use glass_win_shell::{
-    BatteryDetails, HardwareProfile, PowerMode, StagedUpdate, WindowsTaskbarSettings,
+    BatteryDetails, CurrentWallpaperState, HardwareProfile, PowerMode, StagedUpdate,
+    WallpaperCatalogItem, WallpaperColorAnalysis, WallpaperMonitorInfo, WallpaperSource,
+    WindowsTaskbarSettings,
 };
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use std::time::Instant;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
@@ -25,8 +32,11 @@ pub enum SettingsTab {
     Dock,
     Previews,
     TopBar,
+    Island,
+    Displays,
     Spaces,
     Appearance,
+    Wallpaper,
     Animations,
     Performance,
     Battery,
@@ -39,44 +49,37 @@ pub enum SettingsTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarGroup {
-    Workspace,
-    Appearance,
+    Look,
+    Shell,
     System,
     Maintenance,
 }
 
 impl SidebarGroup {
-    pub const ALL: &'static [SidebarGroup] = &[
-        Self::Workspace,
-        Self::Appearance,
-        Self::System,
-        Self::Maintenance,
-    ];
-
-    pub fn label(self, lang: UiLang) -> &'static str {
-        match self {
-            Self::Workspace => lang.t("set.group_workspace"),
-            Self::Appearance => lang.t("set.group_appearance"),
-            Self::System => lang.t("set.group_system"),
-            Self::Maintenance => lang.t("set.group_maintenance"),
-        }
-    }
+    pub const ALL: &'static [SidebarGroup] =
+        &[Self::Look, Self::Shell, Self::System, Self::Maintenance];
 
     pub fn tabs(self) -> &'static [SettingsTab] {
         match self {
-            Self::Workspace => &[
+            Self::Look => &[
                 SettingsTab::General,
+                SettingsTab::Appearance,
+                SettingsTab::Wallpaper,
+                SettingsTab::Animations,
+            ],
+            Self::Shell => &[
                 SettingsTab::Dock,
                 SettingsTab::Previews,
                 SettingsTab::TopBar,
+                SettingsTab::Island,
                 SettingsTab::Spaces,
-            ],
-            Self::Appearance => &[SettingsTab::Appearance, SettingsTab::Animations],
-            Self::System => &[
-                SettingsTab::Performance,
-                SettingsTab::Battery,
                 SettingsTab::PowerTools,
+            ],
+            Self::System => &[
+                SettingsTab::Displays,
                 SettingsTab::NotificationsPrivacy,
+                SettingsTab::Battery,
+                SettingsTab::Performance,
             ],
             Self::Maintenance => &[
                 SettingsTab::BackupRestore,
@@ -90,16 +93,19 @@ impl SidebarGroup {
 impl SettingsTab {
     pub const ALL: &'static [SettingsTab] = &[
         Self::General,
+        Self::Appearance,
+        Self::Wallpaper,
+        Self::Animations,
         Self::Dock,
         Self::Previews,
         Self::TopBar,
+        Self::Island,
         Self::Spaces,
-        Self::Appearance,
-        Self::Animations,
-        Self::Performance,
-        Self::Battery,
         Self::PowerTools,
+        Self::Displays,
         Self::NotificationsPrivacy,
+        Self::Battery,
+        Self::Performance,
         Self::BackupRestore,
         Self::FootprintCleanup,
         Self::UpdatesAbout,
@@ -111,8 +117,11 @@ impl SettingsTab {
             Self::Dock => lang.t("tab.dock"),
             Self::Previews => lang.t("tab.previews"),
             Self::TopBar => lang.t("tab.topbar"),
+            Self::Island => lang.t("island.sec_title"),
+            Self::Displays => lang.t("disp.title"),
             Self::Spaces => lang.t("tab.spaces"),
             Self::Appearance => lang.t("tab.appearance"),
+            Self::Wallpaper => lang.t("tab.wallpaper"),
             Self::Animations => lang.t("tab.animations"),
             Self::Performance => lang.t("tab.performance"),
             Self::Battery => lang.t("tab.battery"),
@@ -130,8 +139,11 @@ impl SettingsTab {
             Self::Dock => lang.t("tab.dock_desc"),
             Self::Previews => lang.t("tab.previews_desc"),
             Self::TopBar => lang.t("tab.topbar_desc"),
+            Self::Island => lang.t("island.sec_title"),
+            Self::Displays => lang.t("disp.title"),
             Self::Spaces => lang.t("spaces.title"),
             Self::Appearance => lang.t("tab.appearance_desc"),
+            Self::Wallpaper => lang.t("tab.wallpaper_desc"),
             Self::Animations => lang.t("tab.animations_desc"),
             Self::Performance => lang.t("tab.performance_desc"),
             Self::Battery => lang.t("tab.battery_desc"),
@@ -159,6 +171,231 @@ pub enum SettingsOutcome {
     InstallStagedUpdate(StagedUpdate),
 }
 
+/// Lossless 3-state Dock visibility mapped onto legacy `auto_hide` & `auto_hide_maximized`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DockVisibility {
+    AlwaysShow,
+    HideOverMaximized,
+    AutoHide,
+}
+
+impl DockVisibility {
+    pub fn from_config(dock: &DockConfig) -> Self {
+        if dock.auto_hide {
+            Self::AutoHide
+        } else if dock.auto_hide_maximized {
+            Self::HideOverMaximized
+        } else {
+            Self::AlwaysShow
+        }
+    }
+
+    pub fn apply_to_config(self, dock: &mut DockConfig) {
+        match self {
+            Self::AlwaysShow => {
+                dock.auto_hide = false;
+                dock.auto_hide_maximized = false;
+            }
+            Self::HideOverMaximized => {
+                dock.auto_hide = false;
+                dock.auto_hide_maximized = true;
+            }
+            Self::AutoHide => {
+                dock.auto_hide = true;
+                dock.auto_hide_maximized = true;
+            }
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::AlwaysShow => 0,
+            Self::HideOverMaximized => 1,
+            Self::AutoHide => 2,
+        }
+    }
+
+    pub fn from_index(idx: usize) -> Self {
+        match idx {
+            1 => Self::HideOverMaximized,
+            2 => Self::AutoHide,
+            _ => Self::AlwaysShow,
+        }
+    }
+
+    /// `Reserve bottom screen space` is only meaningful when the Dock stays permanently visible.
+    pub fn reserve_work_area_enabled(self) -> bool {
+        self == Self::AlwaysShow
+    }
+}
+
+/// Lossless 3-state Top Bar style mapped onto legacy `adaptive_color` & `adaptive_disable_glass`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TopBarStyle {
+    Glass,
+    AdaptiveGlass,
+    SolidSeamless,
+}
+
+impl TopBarStyle {
+    pub fn from_config(tb: &TopBarConfig) -> Self {
+        if !tb.adaptive_color {
+            Self::Glass
+        } else if tb.adaptive_disable_glass {
+            Self::SolidSeamless
+        } else {
+            Self::AdaptiveGlass
+        }
+    }
+
+    pub fn apply_to_config(self, tb: &mut TopBarConfig) {
+        match self {
+            Self::Glass => {
+                tb.adaptive_color = false;
+                tb.adaptive_disable_glass = false;
+            }
+            Self::AdaptiveGlass => {
+                tb.adaptive_color = true;
+                tb.adaptive_disable_glass = false;
+            }
+            Self::SolidSeamless => {
+                tb.adaptive_color = true;
+                tb.adaptive_disable_glass = true;
+            }
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Glass => 0,
+            Self::AdaptiveGlass => 1,
+            Self::SolidSeamless => 2,
+        }
+    }
+
+    pub fn from_index(idx: usize) -> Self {
+        match idx {
+            1 => Self::AdaptiveGlass,
+            2 => Self::SolidSeamless,
+            _ => Self::Glass,
+        }
+    }
+}
+
+/// Resets strictly the fields owned by `tab` back to their default values.
+pub fn reset_section_to_defaults(
+    cfg: &mut AppConfig,
+    mods: &mut TopBarModulesConfig,
+    tab: SettingsTab,
+) {
+    let def = AppConfig::default();
+    match tab {
+        SettingsTab::General => {
+            cfg.general.spotlight_enabled = def.general.spotlight_enabled;
+            cfg.general.launchpad_enabled = def.general.launchpad_enabled;
+            cfg.general.win_key_opens_menu = def.general.win_key_opens_menu;
+            cfg.general.win_key_target = def.general.win_key_target;
+            cfg.general.confirm_destructive_actions = def.general.confirm_destructive_actions;
+            cfg.widgets.enabled = def.widgets.enabled;
+            cfg.widgets.locked = def.widgets.locked;
+            cfg.widgets.hide_in_fullscreen = def.widgets.hide_in_fullscreen;
+        }
+        SettingsTab::Dock => {
+            let old = std::mem::replace(&mut cfg.dock, def.dock);
+            cfg.dock.pinned_apps = old.pinned_apps;
+            // Which screen it sits on belongs to Displays.
+            cfg.dock.monitor_mode = old.monitor_mode;
+            cfg.dock.monitor_index = old.monitor_index;
+        }
+        SettingsTab::Previews => {
+            cfg.dock.show_window_previews = def.dock.show_window_previews;
+            cfg.dock.preview_card_size = def.dock.preview_card_size;
+            cfg.dock.preview_compact_mode = def.dock.preview_compact_mode;
+            cfg.dock.preview_max_visible = def.dock.preview_max_visible;
+            cfg.dock.preview_show_delay_ms = def.dock.preview_show_delay_ms;
+            cfg.dock.preview_hide_delay_ms = def.dock.preview_hide_delay_ms;
+            cfg.dock.preview_media_controls = def.dock.preview_media_controls;
+        }
+        SettingsTab::TopBar => {
+            let old = std::mem::replace(&mut cfg.topbar, def.topbar);
+            // These have pages of their own.
+            cfg.topbar.glass_island_enabled = old.glass_island_enabled;
+            cfg.topbar.glass_island = old.glass_island;
+            cfg.topbar.monitor_mode = old.monitor_mode;
+            cfg.topbar.monitor_index = old.monitor_index;
+            cfg.topbar.split_left = old.split_left;
+            cfg.topbar.split_right = old.split_right;
+            cfg.topbar.split_center = old.split_center;
+            // Only the battery icon is on this page, not the battery rules.
+            cfg.battery.show_percentage = def.battery.show_percentage;
+            cfg.battery.display_mode = def.battery.display_mode;
+            cfg.battery.colorize_icon = def.battery.colorize_icon;
+            cfg.media.show_in_topbar = def.media.show_in_topbar;
+            *mods = TopBarModulesConfig::default_minimal();
+        }
+        SettingsTab::Island => {
+            let screen = cfg.topbar.glass_island.screen;
+            cfg.topbar.glass_island_enabled = def.topbar.glass_island_enabled;
+            cfg.topbar.glass_island = def.topbar.glass_island;
+            cfg.topbar.glass_island.screen = screen;
+        }
+        SettingsTab::Displays => {
+            cfg.dock.monitor_mode = def.dock.monitor_mode;
+            cfg.dock.monitor_index = def.dock.monitor_index;
+            cfg.topbar.monitor_mode = def.topbar.monitor_mode;
+            cfg.topbar.monitor_index = def.topbar.monitor_index;
+            cfg.topbar.split_left = def.topbar.split_left;
+            cfg.topbar.split_right = def.topbar.split_right;
+            cfg.topbar.split_center = def.topbar.split_center;
+            cfg.topbar.glass_island.screen = def.topbar.glass_island.screen;
+        }
+        SettingsTab::Spaces => {}
+        SettingsTab::Appearance => {
+            cfg.theme = def.theme;
+            cfg.media.visualizer_beat_border = def.media.visualizer_beat_border;
+            cfg.media.beat_rim_intensity = def.media.beat_rim_intensity;
+            cfg.media.visualizer_palette = def.media.visualizer_palette;
+            cfg.media.visualizer_duo = def.media.visualizer_duo;
+            cfg.media.visualizer_in_player = def.media.visualizer_in_player;
+        }
+        SettingsTab::Wallpaper => {
+            let prev_wp = cfg.wallpaper.previous_windows_wallpaper.clone();
+            let prev_col = cfg.wallpaper.previous_windows_solid_color;
+            cfg.wallpaper = def.wallpaper;
+            cfg.wallpaper.previous_windows_wallpaper = prev_wp;
+            cfg.wallpaper.previous_windows_solid_color = prev_col;
+        }
+        SettingsTab::Animations => {
+            cfg.animations = def.animations;
+            cfg.general.haptics_enabled = def.general.haptics_enabled;
+        }
+        SettingsTab::Performance => {
+            cfg.performance = def.performance;
+        }
+        SettingsTab::Battery => {
+            cfg.battery.low_battery_alert_pct = def.battery.low_battery_alert_pct;
+            cfg.battery.reduce_effects_on_battery_saver =
+                def.battery.reduce_effects_on_battery_saver;
+        }
+        SettingsTab::PowerTools => {
+            cfg.powertools = def.powertools;
+        }
+        SettingsTab::NotificationsPrivacy => {
+            cfg.notifications = def.notifications;
+        }
+        SettingsTab::BackupRestore => {
+            cfg.backup = def.backup;
+        }
+        SettingsTab::FootprintCleanup => {
+            cfg.privacy = def.privacy;
+        }
+        SettingsTab::UpdatesAbout => {
+            cfg.updates.channel = def.updates.channel;
+            cfg.updates.auto_check = def.updates.auto_check;
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SliderKind {
     DockIconSize,
@@ -173,7 +410,10 @@ pub enum SliderKind {
     PreviewShowDelay,
     PreviewHideDelay,
     TopBarHeight,
+    IslandStandaloneOffsetY,
+    IslandStandaloneScale,
     GlassOpacity,
+    GlassTintStrength,
     RadiusScale,
     DockCornerRadius,
     TextScale,
@@ -184,10 +424,12 @@ pub enum SliderKind {
     BatterySleepTimeout,
     BatterySaverThreshold,
     LowBatteryAlertPct,
+    WallpaperDim,
+    WallpaperBlur,
 }
 
 impl SliderKind {
-    pub fn range(self) -> (f32, f32) {
+    pub fn range(self, cfg: &AppConfig) -> (f32, f32) {
         match self {
             Self::DockIconSize => (36.0, 76.0),
             Self::DockMaxIconSize => (44.0, 128.0),
@@ -195,13 +437,16 @@ impl SliderKind {
             Self::DockIconSpacing => (2.0, 20.0),
             Self::DockSlideSpeed => (0.4, 2.5),
             Self::DockAutoHideDelay => (50.0, 1000.0),
-            Self::DockRevealDelay => (0.0, 400.0),
+            Self::DockRevealDelay => (cfg.dock.reveal_delay_min_ms() as f32, 400.0),
             Self::PreviewCardSize => (140.0, 320.0),
             Self::PreviewMaxVisible => (2.0, 8.0),
             Self::PreviewShowDelay => (0.0, 1500.0),
             Self::PreviewHideDelay => (60.0, 800.0),
             Self::TopBarHeight => (22.0, 44.0),
+            Self::IslandStandaloneOffsetY => (0.0, 64.0),
+            Self::IslandStandaloneScale => (0.80, 1.35),
             Self::GlassOpacity => (0.15, 0.95),
+            Self::GlassTintStrength => (0.0, 0.15),
             Self::RadiusScale => (0.40, 1.50),
             Self::DockCornerRadius => (8.0, 32.0),
             Self::TextScale => (0.85, 1.25),
@@ -212,6 +457,8 @@ impl SliderKind {
             Self::BatterySleepTimeout => (0.0, 120.0),
             Self::BatterySaverThreshold => (0.0, 50.0),
             Self::LowBatteryAlertPct => (0.0, 40.0),
+            Self::WallpaperDim => (0.0, 40.0),
+            Self::WallpaperBlur => (0.0, 100.0),
         }
     }
 
@@ -223,13 +470,16 @@ impl SliderKind {
             Self::DockIconSpacing => cfg.dock.icon_spacing,
             Self::DockSlideSpeed => cfg.dock.slide_speed,
             Self::DockAutoHideDelay => cfg.dock.auto_hide_delay_ms as f32,
-            Self::DockRevealDelay => cfg.dock.reveal_delay_ms as f32,
+            Self::DockRevealDelay => cfg.dock.effective_reveal_delay_ms() as f32,
             Self::PreviewCardSize => cfg.dock.preview_card_size,
             Self::PreviewMaxVisible => cfg.dock.preview_max_visible as f32,
             Self::PreviewShowDelay => cfg.dock.preview_show_delay_ms as f32,
             Self::PreviewHideDelay => cfg.dock.preview_hide_delay_ms as f32,
             Self::TopBarHeight => cfg.topbar.height,
+            Self::IslandStandaloneOffsetY => cfg.topbar.glass_island.standalone_offset_y,
+            Self::IslandStandaloneScale => cfg.topbar.glass_island.standalone_scale,
             Self::GlassOpacity => cfg.theme.glass_opacity,
+            Self::GlassTintStrength => cfg.theme.effective_glass_tint_strength(),
             Self::RadiusScale => cfg.theme.effective_radius_scale(),
             Self::DockCornerRadius => cfg.dock.corner_radius,
             Self::TextScale => cfg.theme.text_scale,
@@ -240,11 +490,13 @@ impl SliderKind {
             Self::BatterySleepTimeout => bat.sleep_timeout_dc_min as f32,
             Self::BatterySaverThreshold => bat.battery_saver_threshold as f32,
             Self::LowBatteryAlertPct => cfg.battery.low_battery_alert_pct as f32,
+            Self::WallpaperDim => cfg.wallpaper.dim_pct as f32,
+            Self::WallpaperBlur => cfg.wallpaper.blur_pct as f32,
         }
     }
 
     pub fn write(self, cfg: &mut AppConfig, bat: &mut BatteryDetails, raw: f32) {
-        let (min, max) = self.range();
+        let (min, max) = self.range(cfg);
         let v = raw.clamp(min, max);
         match self {
             Self::DockIconSize => {
@@ -272,7 +524,19 @@ impl SliderKind {
                 cfg.dock.preview_hide_delay_ms = ((v / 10.0).round() * 10.0) as u32
             }
             Self::TopBarHeight => cfg.topbar.height = v.round(),
-            Self::GlassOpacity => cfg.theme.glass_opacity = (v * 20.0).round() / 20.0,
+            Self::IslandStandaloneOffsetY => {
+                cfg.topbar.glass_island.standalone_offset_y = v.round()
+            }
+            Self::IslandStandaloneScale => {
+                cfg.topbar.glass_island.standalone_scale = (v * 20.0).round() / 20.0
+            }
+            Self::GlassOpacity => {
+                cfg.theme.glass_opacity = (v * 20.0).round() / 20.0;
+                cfg.theme.glass_preset = GlassPreset::Custom;
+            }
+            Self::GlassTintStrength => {
+                cfg.theme.glass_tint_strength = ((v * 100.0).round() / 100.0).clamp(0.0, 0.15);
+            }
             Self::RadiusScale => {
                 let s = (v * 20.0).round() / 20.0;
                 cfg.theme.radius_scale = s;
@@ -295,6 +559,8 @@ impl SliderKind {
             Self::LowBatteryAlertPct => {
                 cfg.battery.low_battery_alert_pct = ((v / 5.0).round() * 5.0) as u8
             }
+            Self::WallpaperDim => cfg.wallpaper.dim_pct = v.round().clamp(0.0, 40.0) as u8,
+            Self::WallpaperBlur => cfg.wallpaper.blur_pct = v.round().clamp(0.0, 100.0) as u8,
         }
     }
 
@@ -309,13 +575,22 @@ impl SliderKind {
             Self::DockIconSpacing => format!("{:.0} px", cfg.dock.icon_spacing),
             Self::DockSlideSpeed => format!("{:.1}x", cfg.dock.slide_speed),
             Self::DockAutoHideDelay => format!("{} ms", cfg.dock.auto_hide_delay_ms),
-            Self::DockRevealDelay => format!("{} ms", cfg.dock.reveal_delay_ms),
+            Self::DockRevealDelay => format!("{} ms", cfg.dock.effective_reveal_delay_ms()),
             Self::PreviewCardSize => format!("{:.0} px", cfg.dock.preview_card_size),
             Self::PreviewMaxVisible => format!("{}", cfg.dock.preview_max_visible),
             Self::PreviewShowDelay => format!("{} ms", cfg.dock.preview_show_delay_ms),
             Self::PreviewHideDelay => format!("{} ms", cfg.dock.preview_hide_delay_ms),
             Self::TopBarHeight => format!("{:.0} px", cfg.topbar.height),
+            Self::IslandStandaloneOffsetY => {
+                format!("{:.0} px", cfg.topbar.glass_island.standalone_offset_y)
+            }
+            Self::IslandStandaloneScale => {
+                format!("{:.0}%", cfg.topbar.glass_island.standalone_scale * 100.0)
+            }
             Self::GlassOpacity => format!("{:.0}%", cfg.theme.glass_opacity * 100.0),
+            Self::GlassTintStrength => {
+                format!("{:.0}%", cfg.theme.effective_glass_tint_strength() * 100.0)
+            }
             Self::RadiusScale => format!("{:.0}%", cfg.theme.effective_radius_scale() * 100.0),
             Self::DockCornerRadius => format!("{:.0} px", cfg.dock.corner_radius),
             Self::TextScale => format!("{:.0}%", cfg.theme.text_scale * 100.0),
@@ -350,16 +625,36 @@ impl SliderKind {
                     format!("{}%", cfg.battery.low_battery_alert_pct)
                 }
             }
+            Self::WallpaperDim => {
+                if cfg.wallpaper.dim_pct == 0 {
+                    off.into()
+                } else {
+                    format!("{}%", cfg.wallpaper.dim_pct)
+                }
+            }
+            Self::WallpaperBlur => {
+                if cfg.wallpaper.blur_pct == 0 {
+                    off.into()
+                } else {
+                    format!("{}%", cfg.wallpaper.blur_pct)
+                }
+            }
         }
     }
 }
 
 #[derive(Debug, Clone)]
 pub enum ControlAction {
+    /// A choice that is already in force.
+    Nothing,
+    ToggleFootprintList,
     SelectTab(SettingsTab),
     JumpToSetting(SettingsTab, &'static str),
     FocusSearch,
     Close,
+    Minimize,
+    ToggleMaximize,
+    ResetSection(SettingsTab),
     ClearSearch,
     ApplyChanges,
     DiscardChanges,
@@ -372,6 +667,13 @@ pub enum ControlAction {
     SetLanguage(String),
     ToggleLangDropdown,
     ToggleAutostart,
+    SetSplitLeft(Option<usize>),
+    SetSplitRight(Option<usize>),
+    SetSplitCenter(SplitCenter),
+    ToggleSystemTransparency,
+    ToggleSystemAnimations,
+    /// A Windows settings page or tool where a requirement is switched on.
+    OpenSystemPage(&'static str),
     ToggleDesktopContextMenu,
     ToggleWatchdog,
     // Monitor targets
@@ -379,6 +681,8 @@ pub enum ControlAction {
     SetTopBarMonitor(TopBarMonitorMode, usize),
     ToggleSpotlight,
     ToggleLaunchpad,
+    /// `None` leaves the key to Windows.
+    SetWinKeyTarget(Option<WinKeyTarget>),
     ToggleConfirmDestructive,
     ToggleWidgetsEnabled,
     ToggleWidgetsLocked,
@@ -400,6 +704,7 @@ pub enum ControlAction {
     OpenWindowsTaskbarSettings,
     ToggleAutoHide,
     ToggleAutoHideMax,
+    SetDockVisibility(DockVisibility),
     ToggleAlwaysOnDesktop,
     ToggleAutoHideFs,
     ToggleDockReserveWorkArea,
@@ -415,14 +720,33 @@ pub enum ControlAction {
     ToggleReserveWorkArea,
     ToggleAdaptiveBar,
     ToggleAdaptiveSolid,
+    SetTopBarStyle(TopBarStyle),
     ToggleDisplayIcon,
     ToggleBluetoothIcon,
     ToggleMicrophoneIcon,
     ToggleDesktopStrip,
+    ToggleAdaptivePreserveBrightDark,
+    ReplayAnimationPreview,
     ToggleMediaInTopBar,
     ToggleMediaToast,
+    TogglePlayerVisualizer,
+    ToggleVisualizerBeatBorder,
+    SetBeatRimIntensity(BeatRimIntensity),
+    ToggleDockBeatBorder,
+    ToggleStandaloneVisualizer,
     ToggleGlobalMenu,
     ToggleGlassIsland,
+    SetGlassIslandMode(GlassIslandMode),
+    SetIslandScreen(glass_core::IslandScreen),
+    ToggleIslandClickOnlyExpand,
+    ToggleIslandShowMedia,
+    ToggleIslandShowNotifications,
+    ToggleIslandShowLayoutFlash,
+    ToggleIslandShowTimers,
+    ToggleIslandShowCameraMic,
+    ToggleIslandShowTransfers,
+    ToggleIslandShowDevices,
+    ToggleIslandShowShelf,
     ToggleSystemTray,
     ToggleClock,
     ToggleClockCentered,
@@ -443,11 +767,40 @@ pub enum ControlAction {
     EnterTopBarEditMode,
     // Appearance
     SetThemeMode(ThemeMode),
+    AdjustScheduleDayHour(i8),
+    AdjustScheduleNightHour(i8),
     SetAccentColor([f32; 4]),
+    OpenColorEditor,
+    SetGlassPreset(GlassPreset),
+    SetChromaticEdge(ChromaticEdgeMode),
+    SetVisualizerPalette(VisualizerPalette),
+    ToggleAdvancedGeometry,
     SetUiDensity(UiDensity),
     SetCornerPreset(CornerPreset),
     ToggleDockSyncRadius,
     ToggleBlur,
+    // Wallpaper Studio
+    SetWallpaperMode(WallpaperMode),
+    SetWallpaperFit(WallpaperFit),
+    SetWallpaperMonitor(usize),
+    SetWallpaperFilter(WallpaperFilter),
+    SelectWallpaperThumb(PathBuf),
+    ApplySelectedWallpaper,
+    ExtractWallpaperAccent,
+    RestorePreviousWallpaper,
+    OpenWallpaperSolidColorEditor,
+    ImportWallpaperImages,
+    ChooseSlideshowFolder,
+    AddSlideshowFolder,
+    SetSlideshowInterval(u32),
+    ToggleSlideshowShuffle,
+    ToggleSlideshowPauseBattery,
+    SlideshowPrevWallpaper,
+    SlideshowNextWallpaper,
+    ToggleWallpaperAutoAccent,
+    ClearDayWallpaper,
+    ClearNightWallpaper,
+    ClearWallpaperFxCache,
     // Animations
     ToggleAnimations,
     ToggleReducedMotion,
@@ -456,7 +809,6 @@ pub enum ControlAction {
     // Performance
     SetPerfProfile(PerformanceProfile),
     ToggleHardwareAccel,
-    TogglePauseHidden,
     // Battery
     SetBatDisplayMode(BatteryDisplayMode),
     ToggleBatColorize,
@@ -478,21 +830,28 @@ pub enum ControlAction {
     TogglePtClipboardHistory,
     TogglePtQuickLook,
     TogglePtCenterWindow,
+    TogglePtAltTab,
+    TogglePauseClipboard5m,
+    OpenThemeScheduleLink,
     ClearClipboardHistory,
     // Notifications & Privacy
+    ToggleDevDiagnostics,
     ToggleNotifications,
     ToggleUpdateNotifs,
     ToggleBatteryAlerts,
     ToggleSounds,
     ToggleWinNotifBridge,
     ToggleWinNotifBanners,
-    OpenNotifBannerPosPicker,
+    /// Opens the choices of a row as a list under `anchor` and runs the picked one.
+    OpenChoices {
+        anchor: D2D_RECT_F,
+        items: Vec<(String, bool, ControlAction)>,
+    },
     SetNotifBannerPosition(NotificationBannerPosition),
     ToggleLayoutFlash,
     ToggleLayoutAlwaysOnTop,
-    RegisterNotifIdentity,
-    UnregisterNotifIdentity,
     OpenWinNotifSettings,
+    SendTestNotification,
     // Spaces Grid
     ToggleSpacesInfo,
     OpenWhatsNewPopup,
@@ -524,6 +883,7 @@ pub enum ControlAction {
     OpenFootprintPath(PathBuf),
     ExportManifest,
     RemoveAutostartIntegration,
+    MigrateLegacyAppData,
     ClearCache,
     ClearLogs,
     ClearUpdates,
@@ -580,28 +940,131 @@ pub enum HoverTarget {
     Slider(usize),
     Scrollbar,
     ModuleRow(usize),
-    PreviewChip(TopBarModuleId),
 }
 
-#[derive(Debug, Clone)]
-pub struct PreviewModuleDrag {
-    pub id: TopBarModuleId,
-    pub start_x: f32,
-    pub start_y: f32,
-    pub cur_x: f32,
-    pub cur_y: f32,
-    pub grab_offset_x: f32,
-    pub chip_w: f32,
-    pub active: bool,
-    pub target_zone: TopBarZone,
-    pub insert_before: Option<TopBarModuleId>,
-    pub insert_x: f32,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WallpaperFilter {
+    #[default]
+    All,
+    BundledPack,
+    Custom,
+    DayNight,
+}
+
+pub const MAX_WALLPAPER_THUMB_BITMAPS: usize = 32;
+
+/// Bounded LRU cache holding decoded `280x158` wallpaper thumbnail bitmaps strictly while the
+/// `Wallpaper` tab is open. Evicts completely when leaving the tab or closing Settings.
+pub struct WallpaperThumbCache<T> {
+    inner: BoundedLruCache<String, T>,
+}
+
+impl<T> WallpaperThumbCache<T> {
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            // Cap both entry count (32) and total decoded bytes (~8 MiB max for 32 x 280x158x4).
+            inner: BoundedLruCache::new(capacity.max(1), 8 * 1024 * 1024, None),
+        }
+    }
+
+    pub fn insert(&mut self, key: String, val: T) {
+        self.inner.insert(key, val, 176_960);
+    }
+
+    pub fn get(&mut self, key: &str) -> Option<&T> {
+        self.inner.get(&key.to_string())
+    }
+
+    pub fn peek(&self, key: &str) -> Option<&T> {
+        self.inner.peek(&key.to_string())
+    }
+
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.inner.peek(&key.to_string()).is_some()
+    }
+
+    pub fn len(&self) -> usize {
+        self.inner.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+
+    pub fn evict_all(&mut self) {
+        self.inner.clear();
+    }
+}
+
+pub struct WallpaperUiState {
+    pub catalog: Vec<WallpaperCatalogItem>,
+    pub monitors: Vec<WallpaperMonitorInfo>,
+    pub current_os: CurrentWallpaperState,
+    /// `0` = All Monitors, `1..` = index `i - 1` into `monitors`.
+    pub selected_monitor_idx: usize,
+    pub selected_path: String,
+    pub filter: WallpaperFilter,
+    pub thumbs: WallpaperThumbCache<IconBitmap>,
+    pub thumb_analysis: HashMap<String, WallpaperColorAnalysis>,
+    pub hero_bitmap: Option<(String, u8, u8, IconBitmap)>,
+    pub pending_thumbs: HashSet<String>,
+    pub tab_gen: u64,
+    pub thumb_hit_rects: RefCell<Vec<(D2D_RECT_F, PathBuf, WallpaperSource)>>,
+    pub last_click_thumb: Option<(PathBuf, Instant)>,
+    pub fx_cache_bytes: u64,
+    pub busy: bool,
+    pub shuffle_seed: u64,
+}
+
+impl Default for WallpaperUiState {
+    fn default() -> Self {
+        Self {
+            catalog: Vec::new(),
+            monitors: Vec::new(),
+            current_os: CurrentWallpaperState::default(),
+            selected_monitor_idx: 0,
+            selected_path: String::new(),
+            filter: WallpaperFilter::All,
+            thumbs: WallpaperThumbCache::new(MAX_WALLPAPER_THUMB_BITMAPS),
+            thumb_analysis: HashMap::new(),
+            hero_bitmap: None,
+            pending_thumbs: HashSet::new(),
+            tab_gen: 1,
+            thumb_hit_rects: RefCell::new(Vec::new()),
+            last_click_thumb: None,
+            fx_cache_bytes: 0,
+            busy: false,
+            shuffle_seed: 0x51A7_BEEF,
+        }
+    }
+}
+
+impl WallpaperUiState {
+    pub fn evict_bitmaps(&mut self) {
+        self.thumbs.evict_all();
+        self.hero_bitmap = None;
+        self.pending_thumbs.clear();
+        self.tab_gen = self.tab_gen.wrapping_add(1).max(1);
+        if let Ok(mut g) = self.thumb_hit_rects.try_borrow_mut() {
+            g.clear();
+        }
+    }
 }
 
 pub struct SettingsState {
     pub hwnd: HWND,
-    pub backdrop: Option<GlassBackdropWindow>,
     pub surface: GfxSurface,
+    pub window_focused: bool,
+    pub maximized: bool,
+    pub restore_rect_px: Option<(i32, i32, i32, i32)>,
+    pub advanced_geometry_open: bool,
+    pub dev_diag_open: bool,
+    pub footprint_open: bool,
+    pub last_perf_poll: Option<Instant>,
+    pub tl_group_rect: D2D_RECT_F,
+    pub tl_close_rect: D2D_RECT_F,
+    pub tl_min_rect: D2D_RECT_F,
+    pub tl_max_rect: D2D_RECT_F,
     pub font_cache: RefCell<(u64, HashMap<(u16, u8, u8, bool, bool), IDWriteTextFormat>)>,
     pub sidebar_pill_y: Spring,
     pub sidebar_pill_initialized: bool,
@@ -616,6 +1079,10 @@ pub struct SettingsState {
     pub upd_card_enter_spring: Spring,
     pub seg_springs: RefCell<HashMap<&'static str, Spring>>,
     pub toggle_springs: RefCell<HashMap<&'static str, Spring>>,
+    pub beat_preview_remaining_s: f32,
+    pub beat_preview_phase: f32,
+    pub anim_preview_springs: [Spring; 4],
+    pub anim_preview_dir: f32,
     pub last_anim_tick: Option<Instant>,
     pub config: AppConfig,
     pub autostart_enabled: bool,
@@ -661,18 +1128,20 @@ pub struct SettingsState {
     pub dragging_slider: Option<(SliderKind, f32, f32)>,
     pub topbar_modules: TopBarModulesConfig,
     pub spaces_store: SpacesStore,
+    /// `spaces.toml` was replaced and the running shell has not been told yet.
+    pub spaces_reloaded: bool,
     pub selected_module_idx: Option<usize>,
     pub dragging_module: Option<(usize, f32)>,
     pub module_row_rects: Vec<(usize, D2D_RECT_F)>,
-    pub preview_zone_rects: [(TopBarZone, D2D_RECT_F); 3],
-    pub preview_chip_rects: Vec<(TopBarModuleId, TopBarZone, D2D_RECT_F)>,
-    pub dragging_preview_module: Option<PreviewModuleDrag>,
     pub status_msg: String,
     pub enter_topbar_edit_requested: bool,
     pub open_widget_gallery_requested: bool,
     pub open_spaces_editor_requested: Option<Option<u64>>,
     pub uninstall_requested: bool,
     pub staged_install: Option<StagedUpdate>,
+    pub wp: WallpaperUiState,
+    pub alive: Arc<AtomicBool>,
+    pub session_gen: u64,
     pub closed: bool,
 }
 
@@ -911,6 +1380,18 @@ impl SettingsState {
                 return true;
             }
         }
+        if self.tab == SettingsTab::Appearance
+            && self.search_query.is_empty()
+            && self.beat_preview_remaining_s > 0.0
+        {
+            return true;
+        }
+        if self.tab == SettingsTab::Animations
+            && self.search_query.is_empty()
+            && self.anim_preview_springs.iter().any(|s| !s.is_settled())
+        {
+            return true;
+        }
         false
     }
 
@@ -981,6 +1462,29 @@ impl SettingsState {
         if motion.step_spring(&mut self.upd_card_enter_spring, dt) {
             active = true;
         }
+        if self.tab == SettingsTab::Appearance
+            && self.search_query.is_empty()
+            && self.beat_preview_remaining_s > 0.0
+        {
+            if motion.enabled {
+                self.beat_preview_remaining_s = (self.beat_preview_remaining_s - dt).max(0.0);
+                self.beat_preview_phase = (self.beat_preview_phase
+                    + dt * std::f32::consts::TAU * 1.9)
+                    .rem_euclid(std::f32::consts::TAU);
+                if self.beat_preview_remaining_s > 0.0 {
+                    active = true;
+                }
+            } else {
+                self.beat_preview_remaining_s = 0.0;
+            }
+        }
+        if self.tab == SettingsTab::Animations && self.search_query.is_empty() {
+            for sp in &mut self.anim_preview_springs {
+                if !sp.is_settled() && motion.step_spring(sp, dt) {
+                    active = true;
+                }
+            }
+        }
         if let Ok(mut map) = self.seg_springs.try_borrow_mut() {
             for sp in map.values_mut() {
                 sp.config = motion.toggle_spring;
@@ -1009,11 +1513,56 @@ impl SettingsState {
             map.clear();
         }
     }
+
+    /// Drops all decoded wallpaper thumbnails and the hero preview bitmap immediately and trims GPU memory.
+    pub fn evict_wallpaper_bitmaps(&mut self) {
+        let had_any = !self.wp.thumbs.is_empty() || self.wp.hero_bitmap.is_some();
+        self.wp.evict_bitmaps();
+        if had_any {
+            glass_gfx::trim_gpu_memory();
+            glass_gfx::trim_process_working_set();
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_battery() -> BatteryDetails {
+        BatteryDetails {
+            present: true,
+            percent: 80,
+            is_charging: false,
+            ac_online: false,
+            battery_saver: false,
+            remaining_secs: None,
+            time_to_full_secs: None,
+            power_rate_mw: None,
+            remaining_capacity_mwh: None,
+            max_capacity_mwh: None,
+            power_mode: PowerMode::Balanced,
+            screen_timeout_dc_min: 10,
+            sleep_timeout_dc_min: 30,
+            battery_saver_threshold: 20,
+        }
+    }
+
+    #[test]
+    fn reveal_delay_starts_where_it_has_an_effect() {
+        let mut cfg = AppConfig::default();
+        let mut bat = test_battery();
+        cfg.dock.reveal_delay_ms = 40;
+        cfg.dock.monitor_mode = glass_core::DockMonitorMode::Follow;
+        let slider = SliderKind::DockRevealDelay;
+        assert_eq!(slider.range(&cfg).0, 120.0);
+        assert_eq!(slider.read(&cfg, &bat), 120.0);
+        cfg.dock.monitor_mode = glass_core::DockMonitorMode::Primary;
+        assert_eq!(slider.range(&cfg).0, 0.0);
+        assert_eq!(slider.read(&cfg, &bat), 40.0, "the saved value is back");
+        slider.write(&mut cfg, &mut bat, 0.0);
+        assert_eq!(cfg.dock.reveal_delay_ms, 0);
+    }
 
     #[test]
     fn sidebar_groups_partition_all_13_tabs_without_duplicates() {
@@ -1031,15 +1580,144 @@ mod tests {
     }
 
     #[test]
+    fn a_page_resets_only_its_own_settings() {
+        let changed = || {
+            let mut cfg = AppConfig::default();
+            cfg.battery.low_battery_alert_pct = 35;
+            cfg.battery.colorize_icon = !cfg.battery.colorize_icon;
+            cfg.media.visualizer_in_player = !cfg.media.visualizer_in_player;
+            cfg.topbar.monitor_index = 1;
+            cfg.dock.monitor_index = 1;
+            cfg.topbar.height = 36.0;
+            cfg.topbar.glass_island_enabled = !cfg.topbar.glass_island_enabled;
+            cfg
+        };
+        let reset = |tab| {
+            let mut cfg = changed();
+            let mut mods = TopBarModulesConfig::default_minimal();
+            reset_section_to_defaults(&mut cfg, &mut mods, tab);
+            cfg
+        };
+        let (def, was) = (AppConfig::default(), changed());
+
+        let bar = reset(SettingsTab::TopBar);
+        assert_eq!(bar.topbar.height, def.topbar.height);
+        assert_eq!(bar.battery.colorize_icon, def.battery.colorize_icon);
+        assert_eq!(bar.battery.low_battery_alert_pct, 35);
+        assert_eq!(
+            bar.media.visualizer_in_player,
+            was.media.visualizer_in_player
+        );
+        assert_eq!(bar.topbar.monitor_index, was.topbar.monitor_index);
+        assert_eq!(
+            bar.topbar.glass_island_enabled,
+            was.topbar.glass_island_enabled
+        );
+
+        let screens = reset(SettingsTab::Displays);
+        assert_eq!(screens.topbar.monitor_index, def.topbar.monitor_index);
+        assert_eq!(screens.dock.monitor_index, def.dock.monitor_index);
+        assert_eq!(screens.topbar.height, was.topbar.height);
+
+        let island = reset(SettingsTab::Island);
+        assert_eq!(
+            island.topbar.glass_island_enabled,
+            def.topbar.glass_island_enabled
+        );
+        assert_eq!(island.topbar.height, was.topbar.height);
+
+        let battery = reset(SettingsTab::Battery);
+        assert_eq!(
+            battery.battery.low_battery_alert_pct,
+            def.battery.low_battery_alert_pct
+        );
+        assert_eq!(battery.battery.colorize_icon, was.battery.colorize_icon);
+    }
+
+    #[test]
     fn all_tabs_have_non_empty_labels_and_descriptions_in_25_languages() {
         for &lang in UiLang::ALL {
-            for &g in SidebarGroup::ALL {
-                assert!(!g.label(lang).trim().is_empty());
-            }
             for &t in SettingsTab::ALL {
                 assert!(!t.label(lang).trim().is_empty());
                 assert!(!t.description(lang).trim().is_empty());
             }
         }
+    }
+
+    #[test]
+    fn glass_preset_and_opacity_slider_are_bidirectionally_coupled() {
+        let mut cfg = AppConfig::default();
+        let mut bat = test_battery();
+
+        cfg.theme.set_glass_preset(GlassPreset::Clear);
+        assert_eq!(cfg.theme.glass_preset, GlassPreset::Clear);
+        assert_eq!(
+            Some(cfg.theme.glass_opacity),
+            GlassPreset::Clear.glass_opacity_value()
+        );
+
+        cfg.theme.set_glass_preset(GlassPreset::Tinted);
+        assert_eq!(cfg.theme.glass_preset, GlassPreset::Tinted);
+        assert_eq!(
+            Some(cfg.theme.glass_opacity),
+            GlassPreset::Tinted.glass_opacity_value()
+        );
+
+        // Dragging GlassOpacity slider directly switches preset to Custom (snapped to 5% step)
+        SliderKind::GlassOpacity.write(&mut cfg, &mut bat, 0.63);
+        assert_eq!(cfg.theme.glass_preset, GlassPreset::Custom);
+        assert!((cfg.theme.glass_opacity - 0.65).abs() < 1e-4);
+    }
+
+    #[test]
+    fn dock_visibility_lossless_mapping_and_reserve_work_area_disable_rule() {
+        let mut dock = DockConfig::default();
+
+        DockVisibility::AlwaysShow.apply_to_config(&mut dock);
+        assert_eq!(
+            DockVisibility::from_config(&dock),
+            DockVisibility::AlwaysShow
+        );
+        assert!(DockVisibility::AlwaysShow.reserve_work_area_enabled());
+
+        DockVisibility::HideOverMaximized.apply_to_config(&mut dock);
+        assert_eq!(
+            DockVisibility::from_config(&dock),
+            DockVisibility::HideOverMaximized
+        );
+        assert!(!DockVisibility::HideOverMaximized.reserve_work_area_enabled());
+
+        DockVisibility::AutoHide.apply_to_config(&mut dock);
+        assert_eq!(DockVisibility::from_config(&dock), DockVisibility::AutoHide);
+        assert!(!DockVisibility::AutoHide.reserve_work_area_enabled());
+    }
+
+    #[test]
+    fn top_bar_style_lossless_mapping() {
+        let mut tb = TopBarConfig::default();
+
+        for style in [
+            TopBarStyle::Glass,
+            TopBarStyle::AdaptiveGlass,
+            TopBarStyle::SolidSeamless,
+        ] {
+            style.apply_to_config(&mut tb);
+            assert_eq!(TopBarStyle::from_config(&tb), style);
+        }
+    }
+
+    #[test]
+    fn wallpaper_thumb_cache_bounds_at_32_and_evicts_completely() {
+        let mut cache = WallpaperThumbCache::new(MAX_WALLPAPER_THUMB_BITMAPS);
+        assert_eq!(MAX_WALLPAPER_THUMB_BITMAPS, 32);
+        for i in 0..48usize {
+            cache.insert(format!("wp-{i:02}.jpg"), i);
+        }
+        assert_eq!(cache.len(), 32);
+        assert!(!cache.contains_key("wp-00.jpg"));
+        assert!(cache.contains_key("wp-47.jpg"));
+        cache.evict_all();
+        assert!(cache.is_empty());
+        assert_eq!(cache.len(), 0);
     }
 }

@@ -1,5 +1,3 @@
-use std::time::Instant;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PopoverId {
     LogoMenu,
@@ -21,18 +19,19 @@ pub enum PopoverId {
     ContextMenu,
 }
 
-/// Hover-intent delay before switching an already-open TopBar popover when hovering a neighbor.
-pub const HOVER_INTENT_MS: u64 = 90;
+/// Toggle-close guard window (`ms`) preventing a popover dismissed by clicking its owning
+/// Top Bar trigger (`WM_LBUTTONDOWN`) from immediately reopening on `WM_LBUTTONUP`.
+pub const TRIGGER_TOGGLE_GUARD_MS: u64 = 140;
 
-/// Coordinates TopBar popovers so at most one popover is active at a time,
-/// hover-over-neighbor switches cleanly after hover-intent without flicker,
+/// Coordinates TopBar popovers so at most one L3 popover is active at a time,
+/// switching happens strictly on explicit clicks (never on pointer hover),
+/// trigger-click toggle-close never reopens within `TRIGGER_TOGGLE_GUARD_MS`,
 /// and unavailable/fullscreen popovers dismiss cleanly.
 #[derive(Debug, Default)]
 pub struct PopoverManager {
     active: Option<PopoverId>,
-    hover_candidate: Option<(PopoverId, i32, Instant)>,
-    pending_switch: Option<(PopoverId, i32)>,
     last_trigger: Option<PopoverId>,
+    dismissed: Option<(PopoverId, u64)>,
 }
 
 impl PopoverManager {
@@ -40,17 +39,59 @@ impl PopoverManager {
         Self::default()
     }
 
-    pub fn begin_open(&mut self, id: PopoverId) {
+    /// Marks `id` active and enforces strict L3 mutual exclusion.
+    /// Returns the previously active popover if a different L3 popover was open
+    /// (caller should dismiss it immediately with `SPRING_POPOVER_CLOSE`).
+    pub fn begin_open_exclusive(&mut self, id: PopoverId) -> Option<PopoverId> {
+        let preempted = self.active.filter(|&prev| prev != id);
         self.active = Some(id);
         self.last_trigger = Some(id);
-        self.hover_candidate = None;
+        self.dismissed = None;
+        preempted
+    }
+
+    pub fn begin_open(&mut self, id: PopoverId) {
+        let _ = self.begin_open_exclusive(id);
     }
 
     pub fn end_open(&mut self, id: PopoverId) {
         if self.active == Some(id) {
             self.active = None;
         }
-        self.hover_candidate = None;
+    }
+
+    /// Records that `id` was dismissed at monotonic tick `now_ms` so the 140 ms
+    /// Trigger Toggle Guard suppresses immediate reopen on the matching `WM_LBUTTONUP`.
+    pub fn record_dismiss(&mut self, id: PopoverId, now_ms: u64) {
+        if self.active == Some(id) {
+            self.active = None;
+        }
+        self.dismissed = Some((id, now_ms));
+    }
+
+    /// Returns `true` if `id` was dismissed within `TRIGGER_TOGGLE_GUARD_MS` of `now_ms`.
+    /// Consumes the guard once matched or expired.
+    pub fn should_suppress_reopen(&mut self, id: PopoverId, now_ms: u64) -> bool {
+        let Some((dismissed_id, dismiss_tick_ms)) = self.dismissed else {
+            return false;
+        };
+        if now_ms.saturating_sub(dismiss_tick_ms) > TRIGGER_TOGGLE_GUARD_MS {
+            self.dismissed = None;
+            return false;
+        }
+        if dismissed_id == id {
+            self.dismissed = None;
+            return true;
+        }
+        false
+    }
+
+    pub fn dismissed_guard(&self) -> Option<(PopoverId, u64)> {
+        self.dismissed
+    }
+
+    pub fn clear_dismiss_guard(&mut self) {
+        self.dismissed = None;
     }
 
     pub fn active(&self) -> Option<PopoverId> {
@@ -65,68 +106,6 @@ impl PopoverManager {
         self.last_trigger
     }
 
-    /// Registers pointer hover over a TopBar zone while a popover is open.
-    /// Returns `true` when a new hover-intent candidate was armed (caller should arm a ~95ms timer).
-    pub fn on_topbar_hover(&mut self, target: Option<(PopoverId, i32)>, now: Instant) -> bool {
-        let Some(active) = self.active else {
-            self.hover_candidate = None;
-            return false;
-        };
-        if active == PopoverId::ContextMenu {
-            return false;
-        }
-        let Some((target_id, anchor_x_px)) = target else {
-            self.hover_candidate = None;
-            return false;
-        };
-        if target_id == active || target_id == PopoverId::ContextMenu {
-            self.hover_candidate = None;
-            return false;
-        }
-        match self.hover_candidate {
-            Some((cand_id, _, _)) if cand_id == target_id => {
-                // Keep original dwell start time while staying inside the same target
-                if let Some((_, ref mut ax, _)) = self.hover_candidate {
-                    *ax = anchor_x_px;
-                }
-                false
-            }
-            _ => {
-                self.hover_candidate = Some((target_id, anchor_x_px, now));
-                true
-            }
-        }
-    }
-
-    /// Checks whether the armed hover-intent candidate has dwelled past `HOVER_INTENT_MS`.
-    pub fn poll_hover_intent(&mut self, now: Instant) -> Option<(PopoverId, i32)> {
-        let active = self.active?;
-        let (cand_id, anchor_x_px, since) = self.hover_candidate?;
-        if cand_id == active {
-            self.hover_candidate = None;
-            return None;
-        }
-        if now.saturating_duration_since(since).as_millis() >= HOVER_INTENT_MS as u128 {
-            self.hover_candidate = None;
-            self.pending_switch = Some((cand_id, anchor_x_px));
-            return Some((cand_id, anchor_x_px));
-        }
-        None
-    }
-
-    pub fn set_pending_switch(&mut self, id: PopoverId, anchor_x_px: i32) {
-        self.pending_switch = Some((id, anchor_x_px));
-    }
-
-    pub fn take_pending_switch(&mut self) -> Option<(PopoverId, i32)> {
-        self.pending_switch.take()
-    }
-
-    pub fn clear_pending_switch(&mut self) {
-        self.hover_candidate = None;
-        self.pending_switch = None;
-    }
-
     /// Returns `true` if the active popover must close due to fullscreen or disappearing module.
     pub fn should_dismiss_for_state(&self, fullscreen: bool, visible_ids: &[PopoverId]) -> bool {
         let Some(active) = self.active else {
@@ -135,7 +114,7 @@ impl PopoverManager {
         if fullscreen {
             return true;
         }
-        if active == PopoverId::ContextMenu {
+        if active == PopoverId::ContextMenu || active == PopoverId::LogoMenu {
             return false;
         }
         !visible_ids.contains(&active)
@@ -145,34 +124,19 @@ impl PopoverManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
-    fn enforces_single_active_popover_and_hover_intent_delay() {
+    fn enforces_single_active_popover_lifecycle() {
         let mut mgr = PopoverManager::new();
         assert!(!mgr.is_open());
 
-        let t0 = Instant::now();
-        // Hovering while no popover is open never triggers hover-switch
-        assert!(!mgr.on_topbar_hover(Some((PopoverId::Wifi, 500)), t0));
-
         mgr.begin_open(PopoverId::Wifi);
         assert_eq!(mgr.active(), Some(PopoverId::Wifi));
-
-        // Hovering the already-open popover does not arm a switch
-        assert!(!mgr.on_topbar_hover(Some((PopoverId::Wifi, 500)), t0));
-
-        // Hovering a neighbor arms the 90ms intent timer
-        assert!(mgr.on_topbar_hover(Some((PopoverId::Volume, 540)), t0));
-        assert_eq!(mgr.poll_hover_intent(t0 + Duration::from_millis(40)), None);
-        assert_eq!(
-            mgr.poll_hover_intent(t0 + Duration::from_millis(HOVER_INTENT_MS + 5)),
-            Some((PopoverId::Volume, 540))
-        );
-        assert_eq!(mgr.take_pending_switch(), Some((PopoverId::Volume, 540)));
+        assert_eq!(mgr.last_trigger(), Some(PopoverId::Wifi));
 
         mgr.end_open(PopoverId::Wifi);
         assert!(!mgr.is_open());
+        assert_eq!(mgr.active(), None);
     }
 
     #[test]
@@ -186,23 +150,49 @@ mod tests {
     }
 
     #[test]
-    fn rapid_hover_replaces_candidate_and_clear_cancels_pending_switch() {
+    fn trigger_toggle_guard_suppresses_same_trigger_within_140ms_only() {
         let mut mgr = PopoverManager::new();
-        let t0 = Instant::now();
-        mgr.begin_open(PopoverId::PresetMenu(1));
+        mgr.begin_open(PopoverId::Wifi);
+        mgr.record_dismiss(PopoverId::Wifi, 1_000);
+        assert_eq!(mgr.active(), None);
+        assert_eq!(mgr.dismissed_guard(), Some((PopoverId::Wifi, 1_000)));
 
-        // Sweeping quickly across tabs replaces the candidate without firing prematurely
-        assert!(mgr.on_topbar_hover(Some((PopoverId::PresetMenu(2), 200)), t0));
-        let t1 = t0 + Duration::from_millis(30);
-        assert!(mgr.on_topbar_hover(Some((PopoverId::PresetMenu(3), 260)), t1));
-        assert_eq!(mgr.poll_hover_intent(t0 + Duration::from_millis(95)), None);
+        // Different trigger is NOT suppressed (clicking another TopBar icon opens it cleanly).
+        assert!(!mgr.should_suppress_reopen(PopoverId::Volume, 1_050));
+
+        // Same trigger inside 140 ms IS suppressed once, consuming the guard.
+        assert!(mgr.should_suppress_reopen(PopoverId::Wifi, 1_000 + TRIGGER_TOGGLE_GUARD_MS));
+        assert_eq!(mgr.dismissed_guard(), None);
+        assert!(!mgr.should_suppress_reopen(PopoverId::Wifi, 1_000 + TRIGGER_TOGGLE_GUARD_MS));
+
+        // Past 140 ms the guard expires and the trigger opens normally.
+        mgr.record_dismiss(PopoverId::ControlCenter, 2_000);
+        assert!(!mgr.should_suppress_reopen(
+            PopoverId::ControlCenter,
+            2_000 + TRIGGER_TOGGLE_GUARD_MS + 1
+        ));
+        assert_eq!(mgr.dismissed_guard(), None);
+    }
+
+    #[test]
+    fn l3_mutual_exclusion_preempts_previous_active_popover_on_click() {
+        let mut mgr = PopoverManager::new();
+
+        assert_eq!(mgr.begin_open_exclusive(PopoverId::Wifi), None);
+        assert_eq!(mgr.active(), Some(PopoverId::Wifi));
+
+        // Opening the same popover is idempotent.
+        assert_eq!(mgr.begin_open_exclusive(PopoverId::Wifi), None);
+
+        // Clicking a different L3 popover returns the preempted popover.
         assert_eq!(
-            mgr.poll_hover_intent(t1 + Duration::from_millis(HOVER_INTENT_MS + 5)),
-            Some((PopoverId::PresetMenu(3), 260))
+            mgr.begin_open_exclusive(PopoverId::ControlCenter),
+            Some(PopoverId::Wifi)
         );
+        assert_eq!(mgr.active(), Some(PopoverId::ControlCenter));
 
-        // Explicit click cancels any queued hover-switch so they never race
-        mgr.clear_pending_switch();
-        assert_eq!(mgr.take_pending_switch(), None);
+        // Closing the preempted popover must NOT clear the newly active popover.
+        mgr.end_open(PopoverId::Wifi);
+        assert_eq!(mgr.active(), Some(PopoverId::ControlCenter));
     }
 }

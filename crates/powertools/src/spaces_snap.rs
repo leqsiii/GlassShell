@@ -52,7 +52,6 @@ struct ActiveDragOverlay {
     hwnd: HWND,
     dragged_hwnd: HWND,
     surface: Option<GfxSurface>,
-    f_num: Option<IDWriteTextFormat>,
     f_badge: Option<IDWriteTextFormat>,
     tokens: DesignTokens,
     template_name: String,
@@ -134,17 +133,18 @@ impl ActiveDragOverlay {
             );
         }
         self.surface = None;
-        self.f_num = None;
         self.f_badge = None;
         let Ok(surface) = GfxSurface::new(self.hwnd, w as u32, h as u32, dpi) else {
             return false;
         };
         let ts = self.tokens.text_scale.clamp(0.85, 1.3);
-        self.f_num = surface
-            .create_font_ex(30.0 * ts, FontWeight::Bold, TextAlign::Center, false)
-            .ok();
         self.f_badge = surface
-            .create_font_ex(12.5 * ts, FontWeight::SemiBold, TextAlign::Center, self.rtl)
+            .create_font_ex(
+                glass_core::T_BODY * ts,
+                FontWeight::SemiBold,
+                TextAlign::Center,
+                self.rtl,
+            )
             .ok();
         self.surface = Some(surface);
         self.last_work = work;
@@ -175,35 +175,30 @@ impl ActiveDragOverlay {
                     bottom: (z.y + z.h) * sh_dip - 6.0,
                 };
                 let fill = if is_hov {
-                    color_with_alpha(
-                        t.accent_soft,
-                        if t.effects.high_contrast {
-                            0.92
-                        } else if t.dark {
-                            0.62
-                        } else {
-                            0.68
-                        },
-                    )
+                    if t.effects.high_contrast {
+                        color_with_alpha(t.accent_soft, 0.92)
+                    } else {
+                        color_with_alpha(t.accent, 0.22)
+                    }
                 } else if t.effects.high_contrast {
                     color_with_alpha(t.bg, 0.72)
                 } else if t.dark {
                     D2D1_COLOR_F {
-                        r: 0.06,
-                        g: 0.08,
-                        b: 0.13,
+                        r: 0.10,
+                        g: 0.10,
+                        b: 0.11,
                         a: 0.34,
                     }
                 } else {
                     D2D1_COLOR_F {
-                        r: 0.94,
+                        r: 0.96,
                         g: 0.96,
-                        b: 1.0,
-                        a: 0.38,
+                        b: 0.97,
+                        a: 0.42,
                     }
                 };
                 let stroke = if is_hov {
-                    color_with_alpha(t.accent, 0.98)
+                    color_with_alpha(t.accent, 0.92)
                 } else {
                     color_with_alpha(t.rim, 0.72)
                 };
@@ -216,7 +211,7 @@ impl ActiveDragOverlay {
                     ctx.FillRoundedRectangle(&rr, &fb);
                 }
                 if let Ok(sb) = surface.get_or_create_brush(stroke) {
-                    ctx.DrawRoundedRectangle(&rr, &sb, if is_hov { 2.6 } else { 1.3 }, None);
+                    ctx.DrawRoundedRectangle(&rr, &sb, if is_hov { 2.0 } else { 1.1 }, None);
                 }
                 if is_hov && !t.effects.high_contrast {
                     if let Ok(hl) =
@@ -237,21 +232,16 @@ impl ActiveDragOverlay {
                         );
                     }
                 }
-                if let Some(ref f_num) = self.f_num {
-                    let s = format!("{}", i + 1);
-                    let w16: Vec<u16> = s.encode_utf16().collect();
-                    let col = if is_hov { t.text } else { t.text_secondary };
-                    if let Ok(nb) = surface.get_or_create_brush(col) {
-                        ctx.DrawText(
-                            &w16,
-                            f_num,
-                            &rect,
-                            &nb,
-                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                            DWRITE_MEASURING_MODE_NATURAL,
-                        );
-                    }
-                }
+                let s = format!("{}", i + 1);
+                surface.draw_tabular_line(
+                    &s,
+                    30.0 * t.text_scale.clamp(0.85, 1.3),
+                    FontWeight::Bold,
+                    TextAlign::Center,
+                    false,
+                    rect,
+                    if is_hov { t.text } else { t.text_secondary },
+                );
             }
 
             if !self.template_name.is_empty() {
@@ -302,6 +292,20 @@ unsafe extern "system" fn snap_wnd_proc(
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         if msg == WM_TIMER && wparam.0 == TIMER_SNAP_POLL_ID {
             on_snap_poll_tick();
+            return LRESULT(0);
+        }
+        if msg == glass_gfx::WM_APP_GFX_DEVICE_LOST {
+            SNAP_ACTIVE.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        if let Some(ref mut surface) = st.surface {
+                            if surface.recover_from_device_loss(hwnd, "spaces") {
+                                st.render();
+                            }
+                        }
+                    }
+                }
+            });
             return LRESULT(0);
         }
         DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -495,7 +499,6 @@ pub fn spaces_snap_on_drag_start(hwnd_raw: isize) {
             hwnd: ov_hwnd,
             dragged_hwnd: dragged,
             surface: None,
-            f_num: None,
             f_badge: None,
             tokens: DesignTokens::from_theme(&theme),
             template_name,
@@ -508,22 +511,26 @@ pub fn spaces_snap_on_drag_start(hwnd_raw: isize) {
             last_dpi: 96.0,
             hovered_zone: None,
         };
-        SNAP_ACTIVE.with(|c| {
+        let installed = SNAP_ACTIVE.with(|c| {
             if let Ok(mut g) = c.try_borrow_mut() {
                 *g = Some(ov);
+                true
+            } else {
+                false
             }
         });
+        if !installed {
+            let _ = KillTimer(ov_hwnd, TIMER_SNAP_POLL_ID);
+            let _ = DestroyWindow(ov_hwnd);
+        }
     }
 }
 
 /// Finishes tracking a drag (`EVENT_SYSTEM_MOVESIZEEND`), releases overlay VRAM, and snaps the
 /// dropped window off the UI thread if a drop zone was highlighted.
 pub fn spaces_snap_on_drag_end(hwnd_raw: isize) {
-    let pending: Option<(isize, (i32, i32, i32, i32))> = SNAP_ACTIVE.with(|c| {
-        let Ok(mut g) = c.try_borrow_mut() else {
-            return None;
-        };
-        let ov = g.take()?;
+    let taken = SNAP_ACTIVE.with(|c| c.try_borrow_mut().ok().and_then(|mut g| g.take()));
+    let pending: Option<(isize, (i32, i32, i32, i32))> = taken.and_then(|ov| {
         let target_hwnd = ov.dragged_hwnd.0 as isize;
         let result = if !ov.canceled && ov.visible && (hwnd_raw == 0 || hwnd_raw == target_hwnd) {
             ov.hovered_zone.and_then(|zi| {
@@ -539,11 +546,14 @@ pub fn spaces_snap_on_drag_end(hwnd_raw: isize) {
         } else {
             None
         };
-        // SAFETY: Cancels drag timer, drops GfxSurface before destroying HWND, and trims VRAM.
+        // SAFETY: `SNAP_ACTIVE` borrow is already dropped before `KillTimer` / `DestroyWindow`.
+        // Drop `GfxSurface` strictly before destroying the underlying HWND.
+        let hwnd = ov.hwnd;
         unsafe {
-            let _ = KillTimer(ov.hwnd, TIMER_SNAP_POLL_ID);
-            let hwnd = ov.hwnd;
-            drop(ov);
+            let _ = KillTimer(hwnd, TIMER_SNAP_POLL_ID);
+        }
+        drop(ov);
+        unsafe {
             let _ = DestroyWindow(hwnd);
         }
         glass_gfx::trim_gpu_memory();

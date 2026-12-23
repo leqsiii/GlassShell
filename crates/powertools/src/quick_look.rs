@@ -11,13 +11,17 @@
 //!   (`MAX_CONCURRENT_PREVIEWS = 2`).
 //! - Closing the preview drops `GfxSurface` and pixel buffers and calls `glass_gfx::trim_gpu_memory()`.
 
+use crate::input_hooks;
 use crate::window_tools::copy_text_to_clipboard;
-use glass_core::{ThemeConfig, UiLang};
+use glass_core::{
+    concentric_radius, Spring, SpringConfig, SurfaceRole, ThemeConfig, UiLang, R_WINDOW,
+};
 use glass_gfx::{
-    clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged, draw_specular_rim,
-    force_foreground_window, is_windows_11_or_newer, monitor_from_window, DesignTokens, FontWeight,
-    GfxSurface, GlassBackdropWindow, IconBitmap, PopupAlignX, PopupAlignY, RoundedBlurBackdrop,
-    TextAlign,
+    clamp_popup_rect_in_work_area, color_from_rgba, color_with_alpha, dpi_from_wm_dpichanged,
+    draw_button, draw_specular_rim, draw_traffic_lights, force_foreground_window,
+    monitor_from_window, morph_spring, os_backdrop_tier, ButtonVariant, ControlState, DesignTokens,
+    FontWeight, GfxSurface, GlassBackdropWindow, IconBitmap, OsBackdropTier, PopupAlignX,
+    PopupAlignY, RoundedBlurBackdrop, TextAlign, TrafficLightKind, HAIRLINE_DARK, HAIRLINE_LIGHT,
 };
 use glass_win_shell::{
     decode_image_file_bgra_bounded, is_safe_local_preview_path, is_supported_image_extension,
@@ -59,11 +63,11 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW, GetClassNameW,
     GetForegroundWindow, IsWindow, LoadCursorW, PostMessageW, RegisterClassExW, SetWindowPos,
-    SetWindowsHookExW, ShowWindow, UnhookWindowsHookEx, HHOOK, HMENU, HWND_TOPMOST, IDC_ARROW,
-    KBDLLHOOKSTRUCT, LLKHF_INJECTED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW,
-    WH_KEYBOARD_LL, WM_APP, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_KEYUP,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SYSKEYDOWN, WM_SYSKEYUP,
-    WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    ShowWindow, HHOOK, HMENU, HWND_TOPMOST, IDC_ARROW, KBDLLHOOKSTRUCT, LLKHF_INJECTED,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOW, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_DESTROY,
+    WM_DPICHANGED, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 /// Posted asynchronously from `WH_KEYBOARD_LL` when Space is pressed in Explorer/Desktop.
@@ -91,9 +95,31 @@ static PENDING_PREVIEW: Mutex<Option<LoadedPreview>> = Mutex::new(None);
 static PENDING_OCR: Mutex<Option<(u64, Result<String, OcrError>)>> = Mutex::new(None);
 
 thread_local! {
-    static QL_HOOK: RefCell<HHOOK> = RefCell::new(HHOOK::default());
     static QL_REG: RefCell<bool> = const { RefCell::new(false) };
     static QL_WINDOW: RefCell<Option<QuickLookWindow>> = const { RefCell::new(None) };
+}
+
+/// `true` while the preview still grows out of the file it was opened from.
+pub(crate) fn is_quick_look_morphing() -> bool {
+    QL_WINDOW.with(|cell| {
+        cell.try_borrow()
+            .map(|g| g.as_ref().is_some_and(|w| w.morphing))
+            .unwrap_or(false)
+    })
+}
+
+/// Advances that growth by one display frame.
+pub(crate) fn step_quick_look_frame() -> bool {
+    QL_WINDOW.with(|cell| {
+        let Ok(mut g) = cell.try_borrow_mut() else {
+            return false;
+        };
+        let Some(w) = g.as_mut().filter(|w| w.morphing) else {
+            return false;
+        };
+        w.step_morph();
+        w.morphing
+    })
 }
 
 struct PreviewSlotGuard;
@@ -175,6 +201,13 @@ struct QuickLookWindow {
     y_px: i32,
     w_px: i32,
     h_px: i32,
+    morph_x: Spring,
+    morph_y: Spring,
+    morph_w: Spring,
+    morph_h: Spring,
+    morph_last: Option<std::time::Instant>,
+    morphing: bool,
+    window_focused: bool,
     tokens: DesignTokens,
     lang: UiLang,
     gen: u64,
@@ -378,36 +411,19 @@ unsafe extern "system" fn quick_look_keyboard_proc(
 
 /// Enables or completely disables the Quick Look keyboard hook (`0%` overhead when OFF).
 pub fn set_quick_look_enabled(enabled: bool, notify_hwnd: HWND) {
-    QL_ENABLED.store(enabled, Ordering::Release);
+    let was_enabled = QL_ENABLED.swap(enabled, Ordering::AcqRel);
     QL_NOTIFY_HWND.store(
         if enabled { notify_hwnd.0 as isize } else { 0 },
         Ordering::Release,
     );
-    QL_HOOK.with(|cell| {
-        let Ok(mut hook) = cell.try_borrow_mut() else {
-            return;
-        };
-        if enabled && hook.is_invalid() {
-            // SAFETY: Installs `WH_KEYBOARD_LL` with `catch_unwind`-wrapped callback.
-            unsafe {
-                let hinst: windows::Win32::Foundation::HINSTANCE =
-                    GetModuleHandleW(None).map(Into::into).unwrap_or_default();
-                if let Ok(h) =
-                    SetWindowsHookExW(WH_KEYBOARD_LL, Some(quick_look_keyboard_proc), hinst, 0)
-                {
-                    *hook = h;
-                }
-            }
-        } else if !enabled && !hook.is_invalid() {
-            // SAFETY: Unhooks the previously installed `WH_KEYBOARD_LL` handle.
-            unsafe {
-                let _ = UnhookWindowsHookEx(*hook);
-            }
-            *hook = HHOOK::default();
-            QL_SPACE_DOWN.store(false, Ordering::Release);
-            close_quick_look();
-        }
-    });
+    input_hooks::set(
+        input_hooks::Slot::QuickLook,
+        enabled.then_some(quick_look_keyboard_proc as input_hooks::HookProc),
+    );
+    if !enabled && was_enabled {
+        QL_SPACE_DOWN.store(false, Ordering::Release);
+        close_quick_look();
+    }
 }
 
 struct CoTaskMemPtrGuard(*mut core::ffi::c_void);
@@ -828,6 +844,10 @@ fn measure_wrapped_text_height(
     0.0
 }
 
+fn quick_look_radius_dip(tokens: &DesignTokens) -> f32 {
+    (R_WINDOW * tokens.radii.scale).clamp(6.0, R_WINDOW + 8.0)
+}
+
 impl QuickLookWindow {
     fn body_rect(&self) -> D2D_RECT_F {
         let header_h = 48.0_f32;
@@ -867,18 +887,84 @@ impl QuickLookWindow {
         let rtl = self.lang.is_rtl();
         if rtl {
             D2D_RECT_F {
-                left: 14.0,
-                top: 12.0,
-                right: 38.0,
-                bottom: 36.0,
+                left: self.width - 74.0,
+                top: 10.0,
+                right: self.width - 12.0,
+                bottom: 34.0,
             }
         } else {
             D2D_RECT_F {
-                left: self.width - 38.0,
-                top: 12.0,
-                right: self.width - 14.0,
-                bottom: 36.0,
+                left: 12.0,
+                top: 10.0,
+                right: 74.0,
+                bottom: 34.0,
             }
+        }
+    }
+
+    fn stop_morph(&mut self) {
+        self.morphing = false;
+        self.morph_last = None;
+    }
+
+    fn step_morph(&mut self) {
+        let now = std::time::Instant::now();
+        let dt = self
+            .morph_last
+            .map(|t| glass_gfx::FrameClock::clamp_dt((now - t).as_secs_f32()))
+            .unwrap_or(1.0 / 60.0);
+        self.morph_last = Some(now);
+        let cfg = morph_spring(true);
+        self.morph_x.config = cfg;
+        self.morph_y.config = cfg;
+        self.morph_w.config = cfg;
+        self.morph_h.config = cfg;
+        let ax = self.tokens.motion.step_spring(&mut self.morph_x, dt);
+        let ay = self.tokens.motion.step_spring(&mut self.morph_y, dt);
+        let aw = self.tokens.motion.step_spring(&mut self.morph_w, dt);
+        let ah = self.tokens.motion.step_spring(&mut self.morph_h, dt);
+        let nx = self.morph_x.value.round() as i32;
+        let ny = self.morph_y.value.round() as i32;
+        let nw = self.morph_w.value.round().max(260.0) as i32;
+        let nh = self.morph_h.value.round().max(160.0) as i32;
+        self.x_px = nx;
+        self.y_px = ny;
+        self.w_px = nw;
+        self.h_px = nh;
+        self.width = nw as f32 * 96.0 / self.dpi;
+        self.height = nh as f32 * 96.0 / self.dpi;
+        let rad_px = (quick_look_radius_dip(&self.tokens) * self.dpi / 96.0).round() as i32;
+        if let Some(ref mut cb) = self.comp_blur {
+            if self.tokens.effects.blur_enabled {
+                cb.set_dark(self.tokens.dark);
+                cb.update_pill(0.0, 0.0, nw as f32, nh as f32, rad_px as f32);
+            }
+        }
+        if let Some(ref bd) = self.backdrop {
+            if self.tokens.effects.blur_enabled {
+                bd.sync_pair_rounded(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    nx,
+                    ny,
+                    nw,
+                    nh,
+                    rad_px,
+                    SWP_NOACTIVATE,
+                    true,
+                );
+            }
+        } else {
+            unsafe {
+                let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, nx, ny, nw, nh, SWP_NOACTIVATE);
+            }
+        }
+        if let Some(ref mut s) = self.surface {
+            let _ = s.resize(nw.max(1) as u32, nh.max(1) as u32, self.dpi);
+        }
+        self.render();
+        if !(ax || ay || aw || ah) {
+            self.stop_morph();
         }
     }
 
@@ -893,6 +979,7 @@ impl QuickLookWindow {
     }
 
     fn hide_and_release(&mut self) {
+        self.stop_morph();
         if !self.hwnd.0.is_null() {
             // SAFETY: Hiding owned Quick Look window on UI thread.
             unsafe {
@@ -974,8 +1061,8 @@ impl QuickLookWindow {
         let frame = surface.begin_frame_guard();
         let t = &self.tokens;
         let rtl = self.lang.is_rtl();
-        let radius = t.radii.window;
-        let header_h = 48.0_f32;
+        let radius = quick_look_radius_dip(t);
+        let header_h = 44.0_f32;
         let footer_h = if matches!(self.content, Some(PreviewContent::Image { .. })) {
             50.0_f32
         } else {
@@ -1005,12 +1092,9 @@ impl QuickLookWindow {
                 radiusX: radius,
                 radiusY: radius,
             };
-            if let Ok(bg_b) = surface.get_or_create_vertical_gradient(
-                t.surface_elevated,
-                t.surface_glass,
-                0.0,
-                self.height,
-            ) {
+            let density = ((t.effects.glass_opacity - 0.15) / 0.80).clamp(0.0, 1.0);
+            let pane_rgba = SurfaceRole::ReadingPane.base_rgba(t.dark, t.glass_preset, density);
+            if let Ok(bg_b) = surface.get_or_create_brush(color_from_rgba(pane_rgba, None)) {
                 ctx.FillRoundedRectangle(&outer_rr, &bg_b);
             }
             draw_specular_rim(surface, outer_r, radius, t, 0.92);
@@ -1084,36 +1168,54 @@ impl QuickLookWindow {
                 return;
             };
 
-            // Header title (middle-truncated, preserves extension) + trailing file size badge
+            // Full 3-dot macOS traffic lights (Resizable, Card 5H)
+            let tl_origin = if rtl {
+                D2D_POINT_2F {
+                    x: self.width - 14.0 - 52.0,
+                    y: 16.0,
+                }
+            } else {
+                D2D_POINT_2F { x: 14.0, y: 16.0 }
+            };
+            draw_traffic_lights(
+                surface,
+                tl_origin,
+                TrafficLightKind::Resizable,
+                self.window_focused,
+                self.hover_close,
+                t.dark,
+            );
+
+            // Header title (middle-truncated, preserves extension) + trailing tabular file size
             let size_txt = format_file_size(self.size_bytes);
-            let size_w_dip = surface.measure_text_width(&size_txt, &meta_f).ceil() + 10.0;
+            let size_w_dip = surface.measure_text_width(&size_txt, &meta_f).ceil() + 12.0;
             let (title_r, size_r) = if rtl {
                 let sr = D2D_RECT_F {
-                    left: 48.0,
-                    top: 12.0,
-                    right: (48.0 + size_w_dip).min(self.width - 90.0),
-                    bottom: 36.0,
+                    left: 16.0,
+                    top: 10.0,
+                    right: (16.0 + size_w_dip).min(self.width - 120.0),
+                    bottom: 34.0,
                 };
                 let tr = D2D_RECT_F {
                     left: sr.right + 10.0,
-                    top: 12.0,
-                    right: (self.width - 18.0).max(sr.right + 10.0),
-                    bottom: 36.0,
+                    top: 10.0,
+                    right: (self.width - 78.0).max(sr.right + 10.0),
+                    bottom: 34.0,
                 };
                 (tr, sr)
             } else {
-                let size_right = self.width - 48.0;
+                let size_right = self.width - 16.0;
                 let sr = D2D_RECT_F {
-                    left: (size_right - size_w_dip).max(90.0),
-                    top: 12.0,
+                    left: (size_right - size_w_dip).max(120.0),
+                    top: 10.0,
                     right: size_right,
-                    bottom: 36.0,
+                    bottom: 34.0,
                 };
                 let tr = D2D_RECT_F {
-                    left: 18.0,
-                    top: 12.0,
-                    right: (sr.left - 10.0).max(18.0),
-                    bottom: 36.0,
+                    left: 78.0,
+                    top: 10.0,
+                    right: (sr.left - 10.0).max(78.0),
+                    bottom: 34.0,
                 };
                 (tr, sr)
             };
@@ -1129,72 +1231,36 @@ impl QuickLookWindow {
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
                 windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
             );
-            let size_w: Vec<u16> = size_txt.encode_utf16().collect();
-            ctx.DrawText(
-                &size_w,
-                &meta_f,
-                &size_r,
-                &muted_b,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+            surface.draw_tabular_line(
+                &size_txt,
+                t.typography.caption,
+                FontWeight::Regular,
+                TextAlign::Trailing,
+                false,
+                size_r,
+                t.muted,
             );
 
-            // Close button (`×`)
-            let cr = self.close_btn_rect();
-            if self.hover_close {
-                if let Ok(hb) = surface.get_or_create_brush(t.surface_hover) {
-                    ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: cr,
-                            radiusX: t.radii.sm,
-                            radiusY: t.radii.sm,
-                        },
-                        &hb,
-                    );
-                }
+            let hair = if t.dark {
+                HAIRLINE_DARK
+            } else {
+                HAIRLINE_LIGHT
+            };
+            if let Ok(hb) = surface.get_or_create_brush(hair) {
+                ctx.DrawLine(
+                    D2D_POINT_2F {
+                        x: 14.0,
+                        y: header_h,
+                    },
+                    D2D_POINT_2F {
+                        x: self.width - 14.0,
+                        y: header_h,
+                    },
+                    &hb,
+                    1.0,
+                    None,
+                );
             }
-            let cx = (cr.left + cr.right) * 0.5;
-            let cy = (cr.top + cr.bottom) * 0.5;
-            ctx.DrawLine(
-                D2D_POINT_2F {
-                    x: cx - 4.5,
-                    y: cy - 4.5,
-                },
-                D2D_POINT_2F {
-                    x: cx + 4.5,
-                    y: cy + 4.5,
-                },
-                &muted_b,
-                1.5,
-                None,
-            );
-            ctx.DrawLine(
-                D2D_POINT_2F {
-                    x: cx + 4.5,
-                    y: cy - 4.5,
-                },
-                D2D_POINT_2F {
-                    x: cx - 4.5,
-                    y: cy + 4.5,
-                },
-                &muted_b,
-                1.5,
-                None,
-            );
-
-            ctx.DrawLine(
-                D2D_POINT_2F {
-                    x: 14.0,
-                    y: header_h,
-                },
-                D2D_POINT_2F {
-                    x: self.width - 14.0,
-                    y: header_h,
-                },
-                &div_b,
-                1.0,
-                None,
-            );
 
             let body_r = D2D_RECT_F {
                 left: 16.0,
@@ -1221,77 +1287,124 @@ impl QuickLookWindow {
                             right: dx + dw,
                             bottom: dy + dh,
                         };
+                        let img_r = concentric_radius(radius, 10.0);
+                        let dst_rr = D2D1_ROUNDED_RECT {
+                            rect: dst,
+                            radiusX: img_r,
+                            radiusY: img_r,
+                        };
                         let src = D2D_RECT_F {
                             left: 0.0,
                             top: 0.0,
                             right: bmp.width as f32,
                             bottom: bmp.height as f32,
                         };
-                        ctx.DrawBitmap(
-                            &bmp.bitmap,
-                            Some(&dst),
+                        if let Ok(geom) = ctx
+                            .GetFactory()
+                            .and_then(|f| f.CreateRoundedRectangleGeometry(&dst_rr))
+                        {
+                            let params = windows::Win32::Graphics::Direct2D::D2D1_LAYER_PARAMETERS1 {
+                                contentBounds: dst,
+                                geometricMask: std::mem::ManuallyDrop::new(Some(geom.into())),
+                                maskAntialiasMode:
+                                    windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                maskTransform: windows::Foundation::Numerics::Matrix3x2::identity(),
+                                opacity: 1.0,
+                                layerOptions:
+                                    windows::Win32::Graphics::Direct2D::D2D1_LAYER_OPTIONS1_NONE,
+                                ..Default::default()
+                            };
+                            if let Ok(layer) = ctx.CreateLayer(None) {
+                                ctx.PushLayer(&params, &layer);
+                                ctx.DrawBitmap(
+                                    &bmp.bitmap,
+                                    Some(&dst),
+                                    1.0,
+                                    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                                    Some(&src),
+                                    None,
+                                );
+                                ctx.PopLayer();
+                            }
+                            let mut mask = params.geometricMask;
+                            std::mem::ManuallyDrop::drop(&mut mask);
+                        } else {
+                            ctx.DrawBitmap(
+                                &bmp.bitmap,
+                                Some(&dst),
+                                1.0,
+                                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                                Some(&src),
+                                None,
+                            );
+                        }
+                        if let Ok(fb) = surface.get_or_create_brush(color_with_alpha(
+                            if t.dark {
+                                HAIRLINE_DARK
+                            } else {
+                                HAIRLINE_LIGHT
+                            },
+                            1.8,
+                        )) {
+                            ctx.DrawRoundedRectangle(&dst_rr, &fb, 1.0, None);
+                        }
+                    }
+                    // Footer hairline + tabular W × H + ONE Primary Copy Text (OCR) capsule
+                    let hair = if t.dark {
+                        HAIRLINE_DARK
+                    } else {
+                        HAIRLINE_LIGHT
+                    };
+                    if let Ok(hb) = surface.get_or_create_brush(hair) {
+                        ctx.DrawLine(
+                            D2D_POINT_2F {
+                                x: 14.0,
+                                y: self.height - footer_h,
+                            },
+                            D2D_POINT_2F {
+                                x: self.width - 14.0,
+                                y: self.height - footer_h,
+                            },
+                            &hb,
                             1.0,
-                            D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-                            Some(&src),
                             None,
                         );
                     }
-                    // Footer dimension caption + dynamically sized OCR button
                     let lbl = match self.ocr_status {
                         OcrUiStatus::Idle => self.lang.t("ql.copy_ocr"),
                         OcrUiStatus::Running => self.lang.t("ql.ocr_running"),
                         OcrUiStatus::Copied => self.lang.t("ql.ocr_copied"),
                         OcrUiStatus::Empty => self.lang.t("ql.ocr_empty"),
                     };
-                    let desired_w = surface.measure_text_width(lbl, &btn_f).ceil() + 28.0;
+                    let desired_w = surface.measure_text_width(lbl, &btn_f).ceil() + 30.0;
                     let (dim_r, or) =
                         compute_quick_look_footer_rects(self.width, self.height, desired_w, rtl);
                     self.ocr_btn_w = or.right - or.left;
                     let dim_txt = format!("{width} × {height}");
-                    let dim_w: Vec<u16> = dim_txt.encode_utf16().collect();
-                    ctx.DrawText(
-                        &dim_w,
-                        &meta_f,
-                        &dim_r,
-                        &muted_b,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                    surface.draw_tabular_line(
+                        &dim_txt,
+                        t.typography.caption,
+                        FontWeight::Regular,
+                        TextAlign::Leading,
+                        false,
+                        dim_r,
+                        t.muted,
                     );
-                    {
-                        let ins = if self.pressed_ocr { 1.0 } else { 0.0 };
-                        let draw_r = D2D_RECT_F {
-                            left: or.left + ins,
-                            top: or.top + ins * 0.6,
-                            right: or.right - ins,
-                            bottom: or.bottom - ins * 0.6,
-                        };
-                        let rr = D2D1_ROUNDED_RECT {
-                            rect: draw_r,
-                            radiusX: t.radii.control,
-                            radiusY: t.radii.control,
-                        };
-                        let btn_fill = if self.pressed_ocr {
-                            t.accent_active
-                        } else if self.hover_ocr {
-                            t.accent_hover
-                        } else {
-                            color_with_alpha(t.accent, 0.92)
-                        };
-                        if let Ok(fb) = surface.get_or_create_brush(btn_fill) {
-                            ctx.FillRoundedRectangle(&rr, &fb);
-                        } else {
-                            ctx.FillRoundedRectangle(&rr, &accent_b);
-                        }
-                        let lw: Vec<u16> = lbl.encode_utf16().collect();
-                        ctx.DrawText(
-                            &lw,
-                            &btn_f,
-                            &draw_r,
-                            &on_acc_b,
-                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                            windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-                        );
-                    }
+                    draw_button(
+                        surface,
+                        or,
+                        lbl,
+                        ButtonVariant::Primary,
+                        ControlState {
+                            hovered: self.hover_ocr,
+                            pressed: self.pressed_ocr,
+                            ..ControlState::normal()
+                        },
+                        t,
+                        1.0,
+                        rtl,
+                    );
+                    let _ = (&accent_b, &on_acc_b, &div_b);
                 }
                 Some(PreviewContent::Text { text }) => {
                     if self.text_layout_h <= 0.0 && !text.is_empty() {
@@ -1356,6 +1469,44 @@ unsafe extern "system" fn quick_look_wnd_proc(
 ) -> LRESULT {
     catch_unwind(AssertUnwindSafe(|| unsafe {
         match msg {
+            glass_gfx::WM_APP_GFX_DEVICE_LOST => {
+                QL_WINDOW.with(|c| {
+                    if let Ok(mut guard) = c.try_borrow_mut() {
+                        if let Some(st) = guard.as_mut() {
+                            if let Some(ref mut surface) = st.surface {
+                                if surface.recover_from_device_loss(hwnd, "quick_look") {
+                                    st.bitmap = match &st.content {
+                                        Some(PreviewContent::Image {
+                                            width,
+                                            height,
+                                            bgra,
+                                        }) => {
+                                            surface.create_icon_bitmap(*width, *height, bgra).ok()
+                                        }
+                                        _ => None,
+                                    };
+                                    st.render();
+                                }
+                            }
+                        }
+                    }
+                });
+                LRESULT(0)
+            }
+            WM_ACTIVATE => {
+                let active = (wparam.0 & 0xFFFF) != 0;
+                QL_WINDOW.with(|cell| {
+                    if let Ok(mut g) = cell.try_borrow_mut() {
+                        if let Some(w) = g.as_mut() {
+                            if w.window_focused != active {
+                                w.window_focused = active;
+                                w.render();
+                            }
+                        }
+                    }
+                });
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
             WM_CLOSE => {
                 close_quick_look();
                 LRESULT(0)
@@ -1527,6 +1678,7 @@ unsafe extern "system" fn quick_look_wnd_proc(
                                     (w.tokens.radii.window * new_dpi / 96.0).round() as i32;
                                 if let Some(ref mut cb) = w.comp_blur {
                                     if w.tokens.effects.blur_enabled {
+                                        cb.set_dark(w.tokens.dark);
                                         cb.update_pill(
                                             0.0,
                                             0.0,
@@ -1633,16 +1785,22 @@ fn ensure_quick_look_window(theme: &ThemeConfig, lang: UiLang) -> bool {
                 return false;
             };
             let tokens = DesignTokens::from_theme(theme);
-            let comp_blur = if is_windows_11_or_newer() && tokens.effects.blur_enabled {
-                RoundedBlurBackdrop::new(hwnd, 26.0).ok()
-            } else {
-                None
-            };
-            let backdrop = if comp_blur.is_none() {
-                GlassBackdropWindow::new_with_blur(tokens.dark, tokens.effects.blur_enabled)
-            } else {
-                None
-            };
+            let mut comp_blur = None;
+            let mut backdrop = None;
+            if tokens.effects.blur_enabled {
+                match os_backdrop_tier() {
+                    OsBackdropTier::Win11RoundedBlur => {
+                        comp_blur =
+                            RoundedBlurBackdrop::new(hwnd, SurfaceRole::ReadingPane.blur_dip())
+                                .ok();
+                    }
+                    OsBackdropTier::Win10ClippedGlass => {
+                        backdrop = GlassBackdropWindow::new_with_blur(tokens.dark, true);
+                    }
+                    OsBackdropTier::BasicFallback => {}
+                }
+            }
+            let morph_cfg = SpringConfig::SPRING_MORPH;
             QL_WINDOW_HWND.store(hwnd.0 as isize, Ordering::Release);
             *guard = Some(QuickLookWindow {
                 hwnd,
@@ -1657,6 +1815,13 @@ fn ensure_quick_look_window(theme: &ThemeConfig, lang: UiLang) -> bool {
                 y_px: 0,
                 w_px: 640,
                 h_px: 460,
+                morph_x: Spring::new(0.0, morph_cfg),
+                morph_y: Spring::new(0.0, morph_cfg),
+                morph_w: Spring::new(640.0, morph_cfg),
+                morph_h: Spring::new(460.0, morph_cfg),
+                morph_last: None,
+                morphing: false,
+                window_focused: true,
                 tokens,
                 lang,
                 gen: 0,
@@ -1677,6 +1842,12 @@ fn ensure_quick_look_window(theme: &ThemeConfig, lang: UiLang) -> bool {
             true
         }
     })
+}
+
+/// Like `f32::clamp`, but the screen limit wins when it is below the preferred minimum
+/// (narrow monitors); `clamp` would panic on `min > max`.
+fn clamp_preview_dim(value: f32, min: f32, max: f32) -> f32 {
+    value.clamp(min.min(max), max)
 }
 
 fn show_loaded_preview(preview: LoadedPreview, theme: &ThemeConfig, lang: UiLang) {
@@ -1705,8 +1876,8 @@ fn show_loaded_preview(preview: LoadedPreview, theme: &ThemeConfig, lang: UiLang
                     .min((max_h_dip - 110.0) / ih)
                     .min(1.0);
                 (
-                    (iw * scale + 32.0).clamp(400.0, max_w_dip),
-                    (ih * scale + 110.0).clamp(300.0, max_h_dip),
+                    clamp_preview_dim(iw * scale + 32.0, 400.0, max_w_dip),
+                    clamp_preview_dim(ih * scale + 110.0, 300.0, max_h_dip),
                 )
             }
             PreviewContent::Text { .. } => (max_w_dip.min(680.0), max_h_dip.min(540.0)),
@@ -1728,14 +1899,15 @@ fn show_loaded_preview(preview: LoadedPreview, theme: &ThemeConfig, lang: UiLang
             PopupAlignY::BelowAnchor,
         );
 
+        let was_visible = w.visible;
+        let prev_rect = (w.x_px, w.y_px, w.w_px, w.h_px);
         w.dpi = dpi;
-        w.x_px = x_px;
-        w.y_px = y_px;
-        w.w_px = nw;
-        w.h_px = nh;
-        w.width = nw as f32 * 96.0 / dpi;
-        w.height = nh as f32 * 96.0 / dpi;
-        w.tokens = DesignTokens::from_theme(theme);
+        // A shown window would read itself, so it keeps the reading it was opened with.
+        w.tokens = if was_visible {
+            DesignTokens::over_backdrop(theme, w.tokens.backdrop)
+        } else {
+            DesignTokens::sampled(theme, x_px, y_px, nw, nh)
+        };
         w.lang = lang;
         w.gen = preview.gen;
         w.file_name = preview.file_name;
@@ -1746,10 +1918,40 @@ fn show_loaded_preview(preview: LoadedPreview, theme: &ThemeConfig, lang: UiLang
         w.ocr_status = OcrUiStatus::Idle;
         w.bitmap = None;
 
+        let use_morph = was_visible
+            && w.tokens.motion.enabled
+            && ((prev_rect.2 - nw).abs() > 2 || (prev_rect.3 - nh).abs() > 2);
+        let (init_x, init_y, init_w, init_h) = if use_morph {
+            w.morph_x.snap(prev_rect.0 as f32);
+            w.morph_y.snap(prev_rect.1 as f32);
+            w.morph_w.snap(prev_rect.2 as f32);
+            w.morph_h.snap(prev_rect.3 as f32);
+            w.morph_x.set_target(x_px as f32);
+            w.morph_y.set_target(y_px as f32);
+            w.morph_w.set_target(nw as f32);
+            w.morph_h.set_target(nh as f32);
+            w.morph_last = Some(std::time::Instant::now());
+            prev_rect
+        } else {
+            w.stop_morph();
+            w.morph_x.snap(x_px as f32);
+            w.morph_y.snap(y_px as f32);
+            w.morph_w.snap(nw as f32);
+            w.morph_h.snap(nh as f32);
+            (x_px, y_px, nw, nh)
+        };
+        w.x_px = init_x;
+        w.y_px = init_y;
+        w.w_px = init_w;
+        w.h_px = init_h;
+        w.width = init_w as f32 * 96.0 / dpi;
+        w.height = init_h as f32 * 96.0 / dpi;
+
         if w.surface.is_none() {
-            w.surface = GfxSurface::new(w.hwnd, nw.max(1) as u32, nh.max(1) as u32, dpi).ok();
+            w.surface =
+                GfxSurface::new(w.hwnd, init_w.max(1) as u32, init_h.max(1) as u32, dpi).ok();
         } else if let Some(ref mut s) = w.surface {
-            let _ = s.resize(nw.max(1) as u32, nh.max(1) as u32, dpi);
+            let _ = s.resize(init_w.max(1) as u32, init_h.max(1) as u32, dpi);
         }
         if let PreviewContent::Image {
             width,
@@ -1766,11 +1968,12 @@ fn show_loaded_preview(preview: LoadedPreview, theme: &ThemeConfig, lang: UiLang
         w.visible = true;
         QL_WINDOW_OPEN.store(true, Ordering::Release);
 
-        let rad_px = (w.tokens.radii.window * dpi / 96.0).round() as i32;
+        let rad_px = (quick_look_radius_dip(&w.tokens) * dpi / 96.0).round() as i32;
         if let Some(ref mut cb) = w.comp_blur {
             cb.set_visible(w.tokens.effects.blur_enabled);
             if w.tokens.effects.blur_enabled {
-                cb.update_pill(0.0, 0.0, nw as f32, nh as f32, rad_px as f32);
+                cb.set_dark(w.tokens.dark);
+                cb.update_pill(0.0, 0.0, init_w as f32, init_h as f32, rad_px as f32);
             }
         }
         // SAFETY: Repositions and shows owned Quick Look window on active monitor.
@@ -1780,20 +1983,39 @@ fn show_loaded_preview(preview: LoadedPreview, theme: &ThemeConfig, lang: UiLang
                     bd.sync_pair_rounded(
                         w.hwnd,
                         HWND_TOPMOST,
-                        x_px,
-                        y_px,
-                        nw,
-                        nh,
+                        init_x,
+                        init_y,
+                        init_w,
+                        init_h,
                         rad_px,
                         SWP_SHOWWINDOW,
                         true,
                     );
                 } else {
                     bd.hide();
-                    let _ = SetWindowPos(w.hwnd, HWND_TOPMOST, x_px, y_px, nw, nh, SWP_SHOWWINDOW);
+                    let _ = SetWindowPos(
+                        w.hwnd,
+                        HWND_TOPMOST,
+                        init_x,
+                        init_y,
+                        init_w,
+                        init_h,
+                        SWP_SHOWWINDOW,
+                    );
                 }
             } else {
-                let _ = SetWindowPos(w.hwnd, HWND_TOPMOST, x_px, y_px, nw, nh, SWP_SHOWWINDOW);
+                let _ = SetWindowPos(
+                    w.hwnd,
+                    HWND_TOPMOST,
+                    init_x,
+                    init_y,
+                    init_w,
+                    init_h,
+                    SWP_SHOWWINDOW,
+                );
+            }
+            if use_morph {
+                w.morphing = true;
             }
             let _ = ShowWindow(w.hwnd, SW_SHOW);
         }
@@ -1891,5 +2113,14 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn preview_size_clamp_survives_narrow_monitor() {
+        // 1080 px portrait at 200 %: max width 380 DIP, preferred minimum 400.
+        assert_eq!(clamp_preview_dim(900.0, 400.0, 380.0), 380.0);
+        assert_eq!(clamp_preview_dim(100.0, 400.0, 380.0), 380.0);
+        assert_eq!(clamp_preview_dim(100.0, 400.0, 820.0), 400.0);
+        assert_eq!(clamp_preview_dim(900.0, 400.0, 820.0), 820.0);
     }
 }

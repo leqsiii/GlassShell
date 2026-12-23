@@ -21,10 +21,9 @@ use crate::system_info::{
 };
 use crate::system_ops::{
     get_active_power_mode, get_battery_details, get_battery_health_percent, get_master_volume,
-    is_awake_enabled, is_hibernate_supported, is_user_notification_listener_available,
-    list_power_plans, open_notifications_settings, open_windows_notification_center,
-    set_active_power_plan, set_awake_enabled, set_master_volume, set_power_mode,
-    toggle_master_mute, BatteryDetails, PowerMode, PowerPlanEntry,
+    is_awake_enabled, is_hibernate_supported, list_power_plans, open_notifications_settings,
+    open_windows_notification_center, set_active_power_plan, set_awake_enabled, set_master_volume,
+    set_power_mode, toggle_master_mute, BatteryDetails, PowerMode, PowerPlanEntry,
 };
 use std::sync::Mutex;
 
@@ -98,7 +97,6 @@ pub trait MediaProvider: Send + Sync {
 }
 
 pub trait NotificationProvider: Send + Sync {
-    fn is_listener_available(&self) -> bool;
     fn open_notification_center(&self);
     fn open_settings(&self);
 }
@@ -319,10 +317,6 @@ impl MediaProvider for Win32MediaProvider {
 pub struct Win32NotificationProvider;
 
 impl NotificationProvider for Win32NotificationProvider {
-    fn is_listener_available(&self) -> bool {
-        is_user_notification_listener_available()
-    }
-
     fn open_notification_center(&self) {
         open_windows_notification_center();
     }
@@ -758,7 +752,6 @@ impl MediaProvider for MockMediaProvider {
 
 #[derive(Debug, Default)]
 pub struct MockNotificationState {
-    pub listener_available: bool,
     pub opened_center: u32,
     pub opened_settings: u32,
 }
@@ -768,13 +761,6 @@ pub struct MockNotificationProvider {
 }
 
 impl NotificationProvider for MockNotificationProvider {
-    fn is_listener_available(&self) -> bool {
-        self.state
-            .lock()
-            .map(|g| g.listener_available)
-            .unwrap_or(false)
-    }
-
     fn open_notification_center(&self) {
         if let Ok(mut g) = self.state.lock() {
             g.opened_center += 1;
@@ -856,6 +842,9 @@ mod tests {
                         device_type: BtDeviceType::Audio,
                         state: BtConnectionState::Connected,
                         battery_pct: Some(85),
+                        paired: true,
+                        apple_pid: None,
+                        pods: None,
                     },
                     BtDeviceInfo {
                         address: 0xAA_BB_CC_DD_EE_02,
@@ -863,6 +852,9 @@ mod tests {
                         device_type: BtDeviceType::Input,
                         state: BtConnectionState::Paired,
                         battery_pct: None,
+                        paired: true,
+                        apple_pid: None,
+                        pods: None,
                     },
                 ],
                 inquiry_calls: 0,
@@ -1025,7 +1017,6 @@ mod tests {
         let notif = MockNotificationProvider {
             state: Mutex::new(MockNotificationState::default()),
         };
-        assert!(!notif.is_listener_available());
         notif.open_notification_center();
         notif.open_settings();
         let st = notif.state.lock().unwrap();

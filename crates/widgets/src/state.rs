@@ -1,8 +1,7 @@
 use glass_core::{ClockWidgetMode, UiLang, WidgetInstance, WidgetKind};
 use glass_win_shell::{
-    get_battery_details, is_focus_dnd_active, is_user_notification_listener_available,
-    latest_notifications_snapshot, BatteryDetails, LocalDateTime, MediaTrackInfo, PowerMode,
-    WeatherSnapshot,
+    get_battery_details, is_focus_dnd_active, latest_notifications_snapshot, BatteryDetails,
+    LocalDateTime, MediaTrackInfo, PowerMode, WeatherSnapshot,
 };
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -23,25 +22,39 @@ pub enum WidgetHitAction {
     ClockMode(ClockWidgetMode),
     TimerToggle,
     TimerReset,
-    TimerPreset(u32),
     TimerEditCustom,
+    /// One of the ready durations, in seconds.
+    TimerPreset(u16),
     StopwatchToggle,
     StopwatchLap,
     StopwatchReset,
     NotesEdit,
+    NoteNext,
     PhotoPick,
     PhotoPrev,
     PhotoNext,
     WeatherRefresh,
     BatteryOpenSettings,
     NotificationsOpenCenter,
+    NotificationsClear,
+    /// The row in this place: open it to its full text, or close it.
+    NotificationToggle(u8),
+    NotificationDismiss(u8),
     NoteToggleCheck(usize),
     CalendarPrevMonth,
     CalendarNextMonth,
     CalendarToday,
+    /// A cell of the month grid, 0..42: shows how far that day is.
+    CalendarCell(u8),
     MediaPrev,
     MediaPlayPause,
     MediaNext,
+    MediaShuffle,
+    MediaRepeat,
+    /// The progress bar: press or drag to move inside the track.
+    MediaSeek,
+    /// Cover art and title: bring the player to the front.
+    MediaOpenApp,
     StackPrev,
     StackNext,
     CalcKey(u8),
@@ -49,12 +62,17 @@ pub enum WidgetHitAction {
     PinPickWindow,
     PinFocusWindow,
     PinToggleTopmost,
+    PinUnpin,
+    PinRefresh,
     ResizeNext,
+    /// The "−" badge shown on every widget in Desktop Edit Mode.
+    EditRemove,
 }
 
-pub const CALC_KEYS: [&str; 20] = [
-    "C", "⌫", "%", "÷", "7", "8", "9", "×", "4", "5", "6", "−", "1", "2", "3", "+", "±", "0", ".",
-    "=",
+/// Canonical 5×4 keypad matching Dark & Light Widget Parity (`07.html` Card 7F).
+/// Row 5 uses a double-wide `0` followed by `.` and `=`.
+pub const CALC_KEYS: [&str; 19] = [
+    "C", "⌫", "%", "÷", "7", "8", "9", "×", "4", "5", "6", "−", "1", "2", "3", "+", "0", ".", "=",
 ];
 
 /// Compact 4×4 key subset (indices into `CALC_KEYS`) so `Mini (1×1)` Calculator stays fully usable.
@@ -62,7 +80,7 @@ pub const CALC_MINI_INDICES: [u8; 16] = [
     4, 5, 6, 3, // 7 8 9 ÷
     8, 9, 10, 7, // 4 5 6 ×
     12, 13, 14, 11, // 1 2 3 −
-    0, 17, 19, 15, // C 0 = +
+    0, 16, 18, 15, // C 0 = +
 ];
 
 #[derive(Debug, Clone)]
@@ -153,7 +171,7 @@ impl CalcRuntimeState {
                     self.just_evaluated = true;
                     self.is_error = false;
                 } else {
-                    self.display = "Error".to_string();
+                    self.display = UiLang::En.t("widgets.error").to_string();
                     self.expr.clear();
                     self.just_evaluated = true;
                     self.is_error = true;
@@ -267,6 +285,67 @@ impl CalcRuntimeState {
             }
         }
     }
+}
+
+/// The month grid always has six rows, so it never jumps when the month changes.
+pub const CALENDAR_ROWS: usize = 6;
+
+/// Where the month grid lies, and whether it uses the large type.
+pub fn calendar_grid_area(size: glass_core::WidgetSize, w: f32, h: f32) -> (D2D_RECT_F, bool) {
+    use glass_core::WidgetSize as S;
+    let pad = 14.0;
+    let r = |left: f32, top: f32, right: f32, bottom: f32| D2D_RECT_F {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    match size {
+        S::Mini | S::Small => (
+            r(pad - 2.0, pad + 18.0, w - pad + 2.0, h - pad + 2.0),
+            false,
+        ),
+        S::MediumHorizontal => (
+            r(pad + 138.0, pad + 18.0, w - pad + 2.0, h - pad + 2.0),
+            false,
+        ),
+        S::MediumVertical => (r(pad - 2.0, pad + 88.0, w - pad + 2.0, h - pad), false),
+        S::Large | S::ExtraLarge => (r(pad, pad + 32.0, w - pad, h - pad), true),
+    }
+}
+
+/// One cell of the month grid, shared by drawing and hit testing.
+pub fn calendar_cell(area: D2D_RECT_F, large: bool, idx: usize) -> D2D_RECT_F {
+    let rows_top = area.top + if large { 24.0 } else { 18.0 };
+    let col_w = (area.right - area.left) / 7.0;
+    let row_h = (area.bottom - rows_top) / CALENDAR_ROWS as f32;
+    let (col, row) = ((idx % 7) as f32, (idx / 7) as f32);
+    D2D_RECT_F {
+        left: area.left + col * col_w,
+        top: rows_top + row * row_h,
+        right: area.left + (col + 1.0) * col_w,
+        bottom: rows_top + (row + 1.0) * row_h,
+    }
+}
+
+/// Days from 1970-01-01 to a date of the Gregorian calendar.
+pub fn day_number(year: i32, month: u32, day: u32) -> i64 {
+    let y = i64::from(year) - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (i64::from(month) + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Checked and total items of a note's checklist.
+pub fn checklist_progress(text: &str) -> (usize, usize) {
+    text.lines()
+        .filter_map(parse_note_checklist_line)
+        .fold((0, 0), |(done, all), (checked, _)| {
+            (done + usize::from(checked), all + 1)
+        })
 }
 
 /// Shifts `(year, month)` by `delta_months` (handles year wrap cleanly).
@@ -629,6 +708,8 @@ pub struct CalendarGrid {
     pub days_in_month: u32,
     /// 42 cells (6 rows x 7 cols, Monday-first or Sunday-first). `Some(day)` for days inside current month.
     pub cells: [Option<u32>; 42],
+    /// Adjacent-month spillover dates `(day, month_delta)` where `-1` = previous month, `+1` = next month.
+    pub spillover: [Option<(u32, i8)>; 42],
     pub used_rows: usize,
 }
 
@@ -693,6 +774,13 @@ impl CalendarGrid {
             first_mon0
         };
         let mut cells = [None; 42];
+        let mut spillover = [None; 42];
+        let (prev_y, prev_m) = shift_year_month(year, m, -1);
+        let prev_dim = days_in_month(prev_y, prev_m);
+        for (c, slot) in spillover.iter_mut().enumerate().take(first_col) {
+            let day = prev_dim.saturating_sub((first_col - 1 - c) as u32);
+            *slot = Some((day, -1));
+        }
         for d in 1..=dim {
             let idx = first_col + (d as usize - 1);
             if idx < 42 {
@@ -701,6 +789,10 @@ impl CalendarGrid {
         }
         let last_idx = first_col + dim as usize;
         let used_rows = last_idx.div_ceil(7).clamp(4, 6);
+        let shown_cells = (used_rows * 7).min(42);
+        for (next_d, slot) in (1u32..).zip(spillover.iter_mut().take(shown_cells).skip(last_idx)) {
+            *slot = Some((next_d, 1));
+        }
         let td = today.filter(|&d| d >= 1 && d <= dim);
         Self {
             year,
@@ -709,6 +801,7 @@ impl CalendarGrid {
             weekday_mon0: weekday_mon0(year, m, td.unwrap_or(1)),
             days_in_month: dim,
             cells,
+            spillover,
             used_rows,
         }
     }
@@ -787,6 +880,10 @@ pub struct NotificationCardItem {
     pub subtitle: String,
     pub badge: String,
     pub accent_tone: u8, // 0 = neutral, 1 = accent, 2 = warning, 3 = success
+    pub is_placeholder: bool,
+    /// What a cleared card is remembered by.
+    pub key: String,
+    pub bridge_id: Option<u32>,
 }
 
 pub fn collect_notification_items(
@@ -806,6 +903,9 @@ pub fn collect_notification_items(
             subtitle: n.body,
             badge: "Win".to_string(),
             accent_tone: 1,
+            is_placeholder: false,
+            key: format!("win:{}", n.id),
+            bridge_id: Some(n.id),
         });
     }
     if inst.notif_show_focus && is_focus_dnd_active() {
@@ -815,6 +915,9 @@ pub fn collect_notification_items(
             subtitle: lang.t("widgets.notif_focus_sub").to_string(),
             badge: "DND".to_string(),
             accent_tone: 1,
+            is_placeholder: false,
+            key: "focus".to_string(),
+            bridge_id: None,
         });
     }
     if inst.notif_show_media {
@@ -835,6 +938,9 @@ pub fn collect_notification_items(
                 subtitle: sub,
                 badge: if media.is_playing { "▶" } else { "❚❚" }.to_string(),
                 accent_tone: 1,
+                is_placeholder: false,
+                key: format!("media:{}", media.title),
+                bridge_id: None,
             });
         }
     }
@@ -850,6 +956,9 @@ pub fn collect_notification_items(
                 },
                 badge: format!("{}%", bat.percent),
                 accent_tone: 3,
+                is_placeholder: false,
+                key: "battery".to_string(),
+                bridge_id: None,
             });
         } else if bat.percent <= 25 || bat.battery_saver {
             items.push(NotificationCardItem {
@@ -858,6 +967,9 @@ pub fn collect_notification_items(
                 subtitle: format_remaining_duration(bat.remaining_secs, lang),
                 badge: format!("{}%", bat.percent),
                 accent_tone: 2,
+                is_placeholder: false,
+                key: "battery".to_string(),
+                bridge_id: None,
             });
         }
     }
@@ -876,21 +988,22 @@ pub fn collect_notification_items(
                 subtitle: format!("{} {feels_fmt}{unit}", lang.t("weather.feels_like")),
                 badge: temp_fmt,
                 accent_tone: 0,
+                is_placeholder: false,
+                key: "weather".to_string(),
+                bridge_id: None,
             });
         }
     }
     if items.is_empty() {
-        let winrt_ok = is_user_notification_listener_available();
         items.push(NotificationCardItem {
             source: "Windows".to_string(),
             title: lang.t("widgets.notif_all_caught_up").to_string(),
-            subtitle: if winrt_ok {
-                lang.t("widgets.notif_open_hint").to_string()
-            } else {
-                lang.t("widgets.notif_win_n_hint").to_string()
-            },
+            subtitle: lang.t("widgets.notif_win_n_hint").to_string(),
             badge: "Win+N".to_string(),
             accent_tone: 0,
+            is_placeholder: true,
+            key: String::new(),
+            bridge_id: None,
         });
     }
     items
@@ -1063,84 +1176,370 @@ pub fn widget_settings_gear_rect(inst: &WidgetInstance, w: f32) -> D2D_RECT_F {
     }
 }
 
-/// Computes the clickable timer readout rect inside/beside the ring so users can click
-/// the countdown time directly to type a custom duration.
-pub fn clock_timer_edit_rect(inst: &WidgetInstance, w: f32, h: f32) -> Option<D2D_RECT_F> {
-    if inst.active_stack_kind() != WidgetKind::Clock
-        || inst.clock_mode != ClockWidgetMode::Timer
-        || inst.size.is_compact()
-    {
-        return None;
-    }
-    let pad = 14.0_f32;
-    let content_top = pad + 28.0;
-    let bottom_area = if inst.size.is_wide() || inst.size.is_tall() {
-        h - pad - 64.0
-    } else {
-        h - pad - 34.0
-    };
-    let avail_h = (bottom_area - content_top).max(40.0);
-    let ring_r = (avail_h * 0.44)
-        .min((w - pad * 2.0) * 0.36)
-        .clamp(26.0, 82.0);
-    let ring_cy = content_top + avail_h * 0.5;
-    if inst.size == glass_core::WidgetSize::MediumHorizontal {
-        let ring_cx = pad + ring_r + 18.0;
-        let left = (ring_cx + ring_r + 14.0).min(w - pad - 60.0);
-        Some(D2D_RECT_F {
-            left,
-            top: (ring_cy - 22.0).max(content_top),
-            right: (w - pad).max(left + 40.0),
-            bottom: (ring_cy + 22.0).min(bottom_area),
-        })
-    } else {
-        let half_w = (ring_r * 0.78).clamp(24.0, 62.0);
-        let half_h = (ring_r * 0.36).clamp(13.0, 22.0);
-        Some(D2D_RECT_F {
-            left: (w * 0.5 - half_w).max(pad),
-            top: (ring_cy - half_h).max(content_top),
-            right: (w * 0.5 + half_w).min(w - pad),
-            bottom: (ring_cy + half_h).min(bottom_area),
-        })
+/// A click anywhere on the Batteries card opens the battery settings. The corners stay free for
+/// the gear and the resize handle; a drag from here still moves the widget.
+pub fn battery_settings_rect(_inst: &WidgetInstance, w: f32, h: f32) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: 6.0,
+        top: 6.0,
+        right: w - 36.0,
+        bottom: h - 18.0,
     }
 }
 
-/// Floating pill rect shown in Clock / Stopwatch mode when a timer is actively running
-/// (or just finished) in the background. Clicking it jumps right back to the Timer tab.
-pub fn clock_bg_timer_badge_rect(inst: &WidgetInstance, w: f32, h: f32) -> Option<D2D_RECT_F> {
-    if inst.active_stack_kind() != WidgetKind::Clock || inst.clock_mode == ClockWidgetMode::Timer {
-        return None;
-    }
-    if inst.size.is_compact() {
-        Some(D2D_RECT_F {
-            left: 8.0,
-            top: 6.0,
-            right: (w - 30.0).max(52.0),
-            bottom: 24.0,
-        })
-    } else {
-        let badge_w = 78.0_f32.min(w - 28.0);
-        let top = if inst.clock_mode == ClockWidgetMode::Stopwatch {
-            10.0
-        } else {
-            h - 32.0
-        };
-        let left = if inst.clock_mode == ClockWidgetMode::Stopwatch {
-            (w - 40.0 - badge_w).max(14.0)
-        } else {
-            14.0
-        };
-        Some(D2D_RECT_F {
-            left,
-            top,
-            right: left + badge_w,
-            bottom: top + 20.0,
-        })
+/// Places of everything on a Now Playing card, shared by drawing and hit testing. Cover art is
+/// given in its left-to-right place; the renderer mirrors it. Buttons and the progress bar are
+/// symmetric or direction-free (a timeline always runs left to right).
+pub struct MediaCardLayout {
+    pub art: D2D_RECT_F,
+    pub art_radius: f32,
+    pub title: D2D_RECT_F,
+    pub artist: D2D_RECT_F,
+    pub album: Option<D2D_RECT_F>,
+    /// Title and artist sit centred under the cover.
+    pub centered: bool,
+    /// Line of the progress bar.
+    pub track: D2D_RECT_F,
+    /// Row of the elapsed and remaining times; `None` when the card is too small for them.
+    pub times: Option<D2D_RECT_F>,
+    pub prev: (f32, f32),
+    pub play: (f32, f32),
+    pub next: (f32, f32),
+    /// Shuffle and repeat, on cards that have room for them.
+    pub modes: Option<((f32, f32), (f32, f32))>,
+    pub play_r: f32,
+    pub side_r: f32,
+    pub viz: Option<(D2D_RECT_F, usize)>,
+}
+
+pub fn media_card_layout(size: glass_core::WidgetSize, w: f32, h: f32) -> MediaCardLayout {
+    use glass_core::WidgetSize as S;
+    let r = |left: f32, top: f32, right: f32, bottom: f32| D2D_RECT_F {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    let row = |cy: f32, step: f32| {
+        let cx = w * 0.5;
+        ((cx - step, cy), (cx, cy), (cx + step, cy))
+    };
+    let modes = |cy: f32, step: f32| Some(((w * 0.5 - step * 2.0, cy), (w * 0.5 + step * 2.0, cy)));
+    match size {
+        S::Mini => {
+            let (prev, play, next) = row(h - 22.0, 28.0);
+            MediaCardLayout {
+                art: r(12.0, 12.0, 48.0, 48.0),
+                art_radius: 8.0,
+                title: r(56.0, 14.0, w - 10.0, 30.0),
+                artist: r(56.0, 30.0, w - 10.0, 46.0),
+                album: None,
+                centered: false,
+                track: r(12.0, 60.0, w - 12.0, 64.0),
+                times: None,
+                prev,
+                play,
+                next,
+                modes: None,
+                play_r: 14.0,
+                side_r: 12.0,
+                viz: None,
+            }
+        }
+        S::Small => {
+            let (prev, play, next) = row(h - 28.0, 42.0);
+            MediaCardLayout {
+                art: r(14.0, 14.0, 70.0, 70.0),
+                art_radius: 10.0,
+                title: r(14.0, 78.0, w - 14.0, 98.0),
+                artist: r(14.0, 97.0, w - 14.0, 114.0),
+                album: None,
+                centered: false,
+                track: r(14.0, 122.0, w - 14.0, 126.0),
+                times: None,
+                prev,
+                play,
+                next,
+                modes: None,
+                play_r: 17.0,
+                side_r: 14.0,
+                viz: Some((r(w - 54.0, 46.0, w - 14.0, 64.0), 5)),
+            }
+        }
+        S::MediumHorizontal => {
+            let cy = h - 27.0;
+            let (prev, play, next) = row(cy, 50.0);
+            MediaCardLayout {
+                art: r(16.0, 16.0, 88.0, 88.0),
+                art_radius: 12.0,
+                title: r(102.0, 31.0, w - 64.0, 53.0),
+                artist: r(102.0, 53.0, w - 64.0, 73.0),
+                album: None,
+                centered: false,
+                track: r(16.0, 101.0, w - 16.0, 105.0),
+                times: Some(r(16.0, 109.0, w - 16.0, 124.0)),
+                prev,
+                play,
+                next,
+                modes: modes(cy, 48.0),
+                play_r: 18.0,
+                side_r: 15.0,
+                viz: Some((r(w - 52.0, 44.0, w - 16.0, 62.0), 5)),
+            }
+        }
+        S::MediumVertical => {
+            let cy = 282.0;
+            let (prev, play, next) = row(cy, 33.0);
+            MediaCardLayout {
+                art: r(16.0, 16.0, w - 16.0, w - 16.0),
+                art_radius: 12.0,
+                title: r(16.0, 172.0, w - 16.0, 194.0),
+                artist: r(16.0, 193.0, w - 16.0, 212.0),
+                album: None,
+                centered: false,
+                track: r(16.0, 228.0, w - 16.0, 232.0),
+                times: Some(r(16.0, 237.0, w - 16.0, 252.0)),
+                prev,
+                play,
+                next,
+                modes: modes(cy, 32.0),
+                play_r: 18.0,
+                side_r: 14.0,
+                viz: Some((r(20.0, h - 48.0, w - 20.0, h - 18.0), 16)),
+            }
+        }
+        S::Large => {
+            let cy = 304.0;
+            let (prev, play, next) = row(cy, 54.0);
+            let art = 160.0;
+            MediaCardLayout {
+                art: r((w - art) * 0.5, 18.0, (w + art) * 0.5, 18.0 + art),
+                art_radius: 16.0,
+                title: r(16.0, 188.0, w - 16.0, 210.0),
+                artist: r(16.0, 209.0, w - 16.0, 228.0),
+                album: None,
+                centered: true,
+                track: r(24.0, 244.0, w - 24.0, 248.0),
+                times: Some(r(24.0, 253.0, w - 24.0, 268.0)),
+                prev,
+                play,
+                next,
+                modes: modes(cy, 54.0),
+                play_r: 22.0,
+                side_r: 17.0,
+                viz: Some((r(40.0, h - 34.0, w - 40.0, h - 12.0), 24)),
+            }
+        }
+        S::ExtraLarge => {
+            let cy = h - 46.0;
+            let (prev, play, next) = row(cy, 62.0);
+            MediaCardLayout {
+                art: r(24.0, 24.0, 224.0, 224.0),
+                art_radius: 18.0,
+                title: r(248.0, 56.0, w - 40.0, 86.0),
+                artist: r(248.0, 88.0, w - 24.0, 110.0),
+                album: Some(r(248.0, 112.0, w - 24.0, 132.0)),
+                centered: false,
+                track: r(24.0, 256.0, w - 24.0, 260.0),
+                times: Some(r(24.0, 266.0, w - 24.0, 282.0)),
+                prev,
+                play,
+                next,
+                modes: modes(cy, 62.0),
+                play_r: 24.0,
+                side_r: 18.0,
+                viz: Some((r(248.0, 168.0, w - 28.0, 212.0), 24)),
+            }
+        }
     }
 }
 
 /// Computes interactive action hitboxes for a widget at `(w, h)` DIP.
 /// Shared by both the Direct2D renderer and mouse hit-testing so controls are pixel-aligned.
+/// Ready durations of the timer, in seconds.
+pub const TIMER_PRESETS: [u16; 4] = [60, 300, 600, 1500];
+
+/// Places of everything on a clock card, shared by drawing and hit testing.
+pub struct ClockLayout {
+    /// Centre and radius of the dial or the timer ring.
+    pub face: (f32, f32),
+    pub radius: f32,
+    /// The clock · timer · stopwatch control.
+    pub switcher: D2D_RECT_F,
+    /// Left and right round buttons; a mini card is pressed as a whole instead.
+    pub buttons: Option<((f32, f32), (f32, f32))>,
+    pub button_r: f32,
+    /// Where the clock names the day.
+    pub side: Option<D2D_RECT_F>,
+    /// Ready durations of the timer.
+    pub presets: Vec<D2D_RECT_F>,
+    /// List of stopwatch laps.
+    pub laps: Option<D2D_RECT_F>,
+}
+
+pub fn clock_layout(
+    size: glass_core::WidgetSize,
+    mode: ClockWidgetMode,
+    w: f32,
+    h: f32,
+) -> ClockLayout {
+    use glass_core::WidgetSize as S;
+    let r = |left: f32, top: f32, right: f32, bottom: f32| D2D_RECT_F {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    let clock = mode == ClockWidgetMode::Clock;
+    let chips = |left: f32, right: f32, top: f32| -> Vec<D2D_RECT_F> {
+        if mode != ClockWidgetMode::Timer {
+            return Vec::new();
+        }
+        let step = (right - left + 6.0) / 4.0;
+        (0..4)
+            .map(|i| {
+                let x = left + i as f32 * step;
+                r(x, top, x + step - 6.0, top + 24.0)
+            })
+            .collect()
+    };
+    let laps = |area: D2D_RECT_F| (mode == ClockWidgetMode::Stopwatch).then_some(area);
+    let mut l = ClockLayout {
+        face: (w * 0.5, h * 0.5),
+        radius: w.min(h) * 0.5 - 12.0,
+        switcher: r(w * 0.5 - 39.0, h - 34.0, w * 0.5 + 39.0, h - 10.0),
+        buttons: None,
+        button_r: 17.0,
+        side: None,
+        presets: Vec::new(),
+        laps: None,
+    };
+    match size {
+        S::Mini => {
+            l.switcher = r(w * 0.5 - 33.0, h - 28.0, w * 0.5 + 33.0, h - 6.0);
+            if !clock {
+                l.face.1 = h * 0.5 - 12.0;
+                l.radius = 38.0;
+            }
+        }
+        S::Small => {
+            if !clock {
+                l.face.1 = 66.0;
+                l.radius = 54.0;
+                l.buttons = Some(((29.0, h - 27.0), (w - 29.0, h - 27.0)));
+                l.switcher = r(w * 0.5 - 39.0, h - 39.0, w * 0.5 + 39.0, h - 15.0);
+            }
+        }
+        S::MediumHorizontal => {
+            l.face = (h * 0.5, h * 0.5);
+            l.radius = h * 0.5 - 14.0;
+            let (left, right) = (h + 4.0, w - 16.0);
+            let mid = (left + right) * 0.5;
+            l.switcher = r(mid - 54.0, h - 40.0, mid + 54.0, h - 14.0);
+            if clock {
+                l.side = Some(r(left, 16.0, right, h - 36.0));
+            } else {
+                l.buttons = Some(((left + 18.0, h - 27.0), (right - 18.0, h - 27.0)));
+                l.presets = chips(left, right, 66.0);
+                l.laps = laps(r(left, 42.0, right, h - 50.0));
+                if mode == ClockWidgetMode::Stopwatch {
+                    // The dial's place holds the running time.
+                    l.radius = h * 0.5 - 22.0;
+                }
+            }
+        }
+        S::MediumVertical | S::Large | S::ExtraLarge => {
+            let tall = size == S::MediumVertical;
+            let radius = if tall { w * 0.5 - 14.0 } else { 108.0 };
+            l.switcher = r(w * 0.5 - 54.0, h - 40.0, w * 0.5 + 54.0, h - 14.0);
+            l.face = (w * 0.5, radius + 18.0);
+            l.radius = radius;
+            if clock {
+                let top = l.face.1 + radius + 8.0;
+                if tall {
+                    l.side = Some(r(12.0, top, w - 12.0, h - 44.0));
+                } else {
+                    l.face = (w * 0.5, h * 0.5 - 12.0);
+                    l.radius = w.min(h) * 0.5 - 36.0;
+                }
+            } else {
+                let y = h - 27.0;
+                let edge = if tall { 25.0 } else { 36.0 };
+                l.buttons = Some(((edge, y), (w - edge, y)));
+                if tall {
+                    l.switcher = r(w * 0.5 - 39.0, h - 39.0, w * 0.5 + 39.0, h - 15.0);
+                }
+                let below = l.face.1 + radius;
+                if tall {
+                    if mode == ClockWidgetMode::Timer {
+                        let top = below + 26.0;
+                        let mut two = chips(12.0, w - 12.0, top);
+                        for (i, c) in two.iter_mut().enumerate() {
+                            let x = 14.0 + (i % 2) as f32 * ((w - 28.0 + 8.0) * 0.5);
+                            let y = top + (i / 2) as f32 * 32.0;
+                            *c = r(x, y, x + (w - 36.0) * 0.5, y + 24.0);
+                        }
+                        l.presets = two;
+                    }
+                } else {
+                    l.presets = chips(36.0, w - 36.0, below + 16.0);
+                }
+                if mode == ClockWidgetMode::Stopwatch {
+                    let height = if tall { 90.0 } else { 88.0 };
+                    l.face.1 = if tall { 84.0 } else { 100.0 };
+                    let top = if tall { 130.0 } else { 172.0 };
+                    let span = if tall { h - 56.0 - top } else { height + 24.0 };
+                    let margin = if tall { 16.0 } else { 48.0 };
+                    l.laps = laps(r(margin, top, w - margin, top + span));
+                }
+            }
+        }
+    }
+    l
+}
+
+const NOTIF_TOP: f32 = 46.0;
+const NOTIF_ROW: f32 = 60.0;
+/// Room under the list for the link to the notification centre.
+const NOTIF_BOTTOM: f32 = 40.0;
+
+/// Places of the notification rows, top to bottom.
+pub fn notification_rows(w: f32, h: f32) -> Vec<D2D_RECT_F> {
+    let fit = ((h - NOTIF_TOP - NOTIF_BOTTOM) / NOTIF_ROW)
+        .floor()
+        .max(0.0) as usize;
+    (0..fit)
+        .map(|i| {
+            let top = NOTIF_TOP + i as f32 * NOTIF_ROW;
+            D2D_RECT_F {
+                left: 14.0,
+                top,
+                right: w - 14.0,
+                bottom: top + NOTIF_ROW,
+            }
+        })
+        .collect()
+}
+
+/// "Clear all", beside the place of the gear.
+pub fn notification_clear_rect(w: f32) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: w - 64.0,
+        top: 12.0,
+        right: w - 40.0,
+        bottom: 36.0,
+    }
+}
+
+pub fn notification_dismiss_rect(row: D2D_RECT_F) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: row.right - 18.0,
+        top: row.top + 5.0,
+        right: row.right,
+        bottom: row.top + 25.0,
+    }
+}
+
 pub fn widget_action_rects(
     inst: &WidgetInstance,
     w: f32,
@@ -1189,14 +1588,44 @@ pub fn calendar_nav_rects(
 
 /// Shared centered "Pick Window" pill rect shown on unconfigured, closed, or minimized PinnedWindow cards.
 pub fn pin_center_pick_rect(w: f32, h: f32) -> D2D_RECT_F {
-    let bw = (w - 28.0).clamp(84.0, 160.0);
-    let bx = (w - bw) * 0.5;
-    let by = (h * 0.5 + 10.0).min(h - 36.0).max(36.0);
+    let bw = 104.0_f32.min((w - 28.0).max(76.0));
+    let bh = 30.0_f32;
+    if w >= 260.0 {
+        D2D_RECT_F {
+            left: (w - bw - 14.0).max(14.0),
+            top: (h - bh) * 0.5,
+            right: (w - 14.0).max(14.0 + bw),
+            bottom: (h + bh) * 0.5,
+        }
+    } else {
+        let bx = (w - bw) * 0.5;
+        let by = (h * 0.5 + 14.0).min(h - bh - 10.0).max(36.0);
+        D2D_RECT_F {
+            left: bx,
+            top: by,
+            right: bx + bw,
+            bottom: (by + bh).min(h - 8.0),
+        }
+    }
+}
+
+/// "−" badge in the top-left corner while the desktop is being edited.
+pub fn edit_remove_rect() -> D2D_RECT_F {
     D2D_RECT_F {
-        left: bx,
-        top: by,
-        right: bx + bw,
-        bottom: (by + 28.0).min(h - 8.0),
+        left: 3.0,
+        top: 3.0,
+        right: 27.0,
+        bottom: 27.0,
+    }
+}
+
+/// Corner handle that resizes the widget while the desktop is being edited.
+pub fn edit_resize_rect(w: f32, h: f32) -> D2D_RECT_F {
+    D2D_RECT_F {
+        left: w - 30.0,
+        top: h - 30.0,
+        right: w,
+        bottom: h,
     }
 }
 
@@ -1219,13 +1648,15 @@ pub fn widget_action_rects_ex(
     }
 
     if inst.kind == WidgetKind::Stack {
-        // Subtle right-edge pagination click zones for Smart Stack flipping (checked before child)
-        if hovered {
+        // Register child interactive actions FIRST so Smart Stack dots never steal clicks
+        // from Calculator keys, Calendar navigation, or Notes checklists on the right edge.
+        push_kind_actions(inst.active_stack_kind(), inst, w, h, hovered, &mut out);
+        if hovered && inst.stack_items.len() > 1 {
             out.push((
                 WidgetHitAction::StackPrev,
                 D2D_RECT_F {
-                    left: w - 20.0,
-                    top: (h * 0.5 - 32.0).max(34.0),
+                    left: w - 15.0,
+                    top: (h * 0.5 - 28.0).max(34.0),
                     right: w - 2.0,
                     bottom: h * 0.5,
                 },
@@ -1233,14 +1664,13 @@ pub fn widget_action_rects_ex(
             out.push((
                 WidgetHitAction::StackNext,
                 D2D_RECT_F {
-                    left: w - 20.0,
+                    left: w - 15.0,
                     top: h * 0.5,
                     right: w - 2.0,
-                    bottom: (h * 0.5 + 32.0).min(h - 20.0),
+                    bottom: (h * 0.5 + 28.0).min(h - 20.0),
                 },
             ));
         }
-        push_kind_actions(inst.active_stack_kind(), inst, w, h, hovered, &mut out);
     } else {
         push_kind_actions(inst.kind, inst, w, h, hovered, &mut out);
     }
@@ -1271,159 +1701,57 @@ fn push_kind_actions(
     let pad = if inst.size.is_compact() { 10.0 } else { 14.0 };
     match kind {
         WidgetKind::Clock => {
-            if inst.size.is_compact() {
-                // Mini 1×1: hover reveals bottom mode switcher pill; tapping body controls active timer/stopwatch
-                if hovered {
+            let l = clock_layout(inst.size, inst.clock_mode, w, h);
+            let circle = |(cx, cy): (f32, f32), rad: f32| D2D_RECT_F {
+                left: cx - rad,
+                top: cy - rad,
+                right: cx + rad,
+                bottom: cy + rad,
+            };
+            // Over the dial the switcher exists only under the pointer.
+            if inst.clock_mode != ClockWidgetMode::Clock || hovered {
+                let part = (l.switcher.right - l.switcher.left) / 3.0;
+                for (i, mode) in [
+                    ClockWidgetMode::Clock,
+                    ClockWidgetMode::Timer,
+                    ClockWidgetMode::Stopwatch,
+                ]
+                .into_iter()
+                .enumerate()
+                {
                     out.push((
-                        WidgetHitAction::ClockMode(inst.clock_mode.next()),
+                        WidgetHitAction::ClockMode(mode),
                         D2D_RECT_F {
-                            left: pad,
-                            top: h - 28.0,
-                            right: w - pad,
-                            bottom: h - 8.0,
+                            left: l.switcher.left + i as f32 * part,
+                            right: l.switcher.left + (i + 1) as f32 * part,
+                            ..l.switcher
                         },
                     ));
                 }
-                if inst.clock_mode == ClockWidgetMode::Timer {
-                    out.push((
-                        WidgetHitAction::TimerToggle,
-                        D2D_RECT_F {
-                            left: pad,
-                            top: pad + 16.0,
-                            right: w - pad,
-                            bottom: h - 30.0,
-                        },
-                    ));
-                } else if inst.clock_mode == ClockWidgetMode::Stopwatch {
-                    out.push((
-                        WidgetHitAction::StopwatchToggle,
-                        D2D_RECT_F {
-                            left: pad,
-                            top: pad + 16.0,
-                            right: w - pad,
-                            bottom: h - 30.0,
-                        },
-                    ));
-                }
+            }
+            let (back, go, face) = match inst.clock_mode {
+                ClockWidgetMode::Clock => return,
+                ClockWidgetMode::Timer => (
+                    WidgetHitAction::TimerReset,
+                    WidgetHitAction::TimerToggle,
+                    WidgetHitAction::TimerEditCustom,
+                ),
+                ClockWidgetMode::Stopwatch => (
+                    WidgetHitAction::StopwatchLap,
+                    WidgetHitAction::StopwatchToggle,
+                    WidgetHitAction::StopwatchToggle,
+                ),
+            };
+            for (chip, secs) in l.presets.iter().zip(TIMER_PRESETS) {
+                out.push((WidgetHitAction::TimerPreset(secs), *chip));
+            }
+            if let Some((left, right)) = l.buttons {
+                out.push((back, circle(left, l.button_r)));
+                out.push((go, circle(right, l.button_r)));
+                out.push((face, circle(l.face, l.radius * 0.8)));
             } else {
-                // Hover-only top segmented mode switcher (Clock | Timer | Watch), clear of top-right gear
-                if hovered {
-                    let right_limit = w - 40.0;
-                    let seg_w = (right_limit - pad).clamp(112.0, 186.0);
-                    let seg_x = pad;
-                    let seg_y = 10.0;
-                    let seg_h = 24.0;
-                    let part = seg_w / 3.0;
-                    for (i, m) in [
-                        ClockWidgetMode::Clock,
-                        ClockWidgetMode::Timer,
-                        ClockWidgetMode::Stopwatch,
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        out.push((
-                            WidgetHitAction::ClockMode(m),
-                            D2D_RECT_F {
-                                left: seg_x + i as f32 * part,
-                                top: seg_y,
-                                right: seg_x + (i + 1) as f32 * part,
-                                bottom: seg_y + seg_h,
-                            },
-                        ));
-                    }
-                }
-
-                // Bottom action buttons for Timer / Stopwatch (always accessible while in Timer/Stopwatch)
-                let btn_h = 28.0;
-                let btn_y = h - pad - btn_h;
-                match inst.clock_mode {
-                    ClockWidgetMode::Clock => {}
-                    ClockWidgetMode::Timer => {
-                        if let Some(edit_r) = clock_timer_edit_rect(inst, w, h) {
-                            out.push((WidgetHitAction::TimerEditCustom, edit_r));
-                        }
-                        let gap = 8.0;
-                        let half = (w - pad * 2.0 - gap) * 0.5;
-                        out.push((
-                            WidgetHitAction::TimerToggle,
-                            D2D_RECT_F {
-                                left: pad,
-                                top: btn_y,
-                                right: pad + half,
-                                bottom: btn_y + btn_h,
-                            },
-                        ));
-                        out.push((
-                            WidgetHitAction::TimerReset,
-                            D2D_RECT_F {
-                                left: pad + half + gap,
-                                top: btn_y,
-                                right: w - pad,
-                                bottom: btn_y + btn_h,
-                            },
-                        ));
-                        if inst.size.is_wide() || inst.size.is_tall() {
-                            let presets = [60u32, 300, 600, 1500];
-                            let py = btn_y - 30.0;
-                            let pg = 6.0;
-                            // 4 quick presets + 1 "Custom" button on the right
-                            let cols = 5.0_f32;
-                            let pw = (w - pad * 2.0 - pg * (cols - 1.0)) / cols;
-                            for (i, &secs) in presets.iter().enumerate() {
-                                out.push((
-                                    WidgetHitAction::TimerPreset(secs),
-                                    D2D_RECT_F {
-                                        left: pad + i as f32 * (pw + pg),
-                                        top: py,
-                                        right: pad + i as f32 * (pw + pg) + pw,
-                                        bottom: py + 22.0,
-                                    },
-                                ));
-                            }
-                            out.push((
-                                WidgetHitAction::TimerEditCustom,
-                                D2D_RECT_F {
-                                    left: pad + 4.0 * (pw + pg),
-                                    top: py,
-                                    right: w - pad,
-                                    bottom: py + 22.0,
-                                },
-                            ));
-                        }
-                    }
-                    ClockWidgetMode::Stopwatch => {
-                        let gap = 6.0;
-                        let third = (w - pad * 2.0 - gap * 2.0) / 3.0;
-                        out.push((
-                            WidgetHitAction::StopwatchToggle,
-                            D2D_RECT_F {
-                                left: pad,
-                                top: btn_y,
-                                right: pad + third,
-                                bottom: btn_y + btn_h,
-                            },
-                        ));
-                        out.push((
-                            WidgetHitAction::StopwatchLap,
-                            D2D_RECT_F {
-                                left: pad + third + gap,
-                                top: btn_y,
-                                right: pad + third * 2.0 + gap,
-                                bottom: btn_y + btn_h,
-                            },
-                        ));
-                        out.push((
-                            WidgetHitAction::StopwatchReset,
-                            D2D_RECT_F {
-                                left: pad + (third + gap) * 2.0,
-                                top: btn_y,
-                                right: w - pad,
-                                bottom: btn_y + btn_h,
-                            },
-                        ));
-                    }
-                }
+                // A mini card starts and pauses on a press of the face.
+                out.push((go, circle(l.face, l.radius)));
             }
         }
         WidgetKind::Notes => {
@@ -1431,12 +1759,23 @@ fn push_kind_actions(
                 out.push((
                     WidgetHitAction::NotesEdit,
                     D2D_RECT_F {
-                        left: w - 62.0,
+                        left: w - 66.0,
                         top: 10.0,
-                        right: w - 38.0,
+                        right: w - 42.0,
                         bottom: 34.0,
                     },
                 ));
+                if !inst.note_others.is_empty() {
+                    out.push((
+                        WidgetHitAction::NoteNext,
+                        D2D_RECT_F {
+                            left: w - 110.0,
+                            top: 10.0,
+                            right: w - 70.0,
+                            bottom: 34.0,
+                        },
+                    ));
+                }
                 // Interactive checklist line hitboxes directly on the desktop card
                 let hdr_h = 36.0;
                 let row_h = 22.0;
@@ -1519,8 +1858,27 @@ fn push_kind_actions(
                 ));
             }
         }
-        WidgetKind::Battery => {}
+        WidgetKind::Battery => {
+            out.push((
+                WidgetHitAction::BatteryOpenSettings,
+                battery_settings_rect(inst, w, h),
+            ));
+        }
         WidgetKind::Notifications => {
+            if !inst.size.is_compact() {
+                out.push((
+                    WidgetHitAction::NotificationsClear,
+                    notification_clear_rect(w),
+                ));
+                for (i, row) in notification_rows(w, h).into_iter().enumerate() {
+                    let slot = i as u8;
+                    out.push((
+                        WidgetHitAction::NotificationDismiss(slot),
+                        notification_dismiss_rect(row),
+                    ));
+                    out.push((WidgetHitAction::NotificationToggle(slot), row));
+                }
+            }
             out.push((
                 WidgetHitAction::NotificationsOpenCenter,
                 D2D_RECT_F {
@@ -1538,36 +1896,48 @@ fn push_kind_actions(
                 out.push((WidgetHitAction::CalendarNextMonth, next));
                 out.push((WidgetHitAction::CalendarToday, today));
             }
+            if !inst.size.is_compact() {
+                let (area, large) = calendar_grid_area(inst.size, w, h);
+                for idx in 0..CALENDAR_ROWS * 7 {
+                    out.push((
+                        WidgetHitAction::CalendarCell(idx as u8),
+                        calendar_cell(area, large, idx),
+                    ));
+                }
+            }
         }
         WidgetKind::Media => {
-            let cy = (h - pad - 18.0).max(h * 0.5 + 8.0);
-            let btn_sz = 28.0;
-            let cx = w * 0.5;
+            let ml = media_card_layout(inst.size, w, h);
+            let circle = |(cx, cy): (f32, f32), rad: f32| D2D_RECT_F {
+                left: cx - rad,
+                top: cy - rad,
+                right: cx + rad,
+                bottom: cy + rad,
+            };
+            out.push((WidgetHitAction::MediaPrev, circle(ml.prev, ml.side_r)));
+            out.push((WidgetHitAction::MediaPlayPause, circle(ml.play, ml.play_r)));
+            out.push((WidgetHitAction::MediaNext, circle(ml.next, ml.side_r)));
+            if let Some((shuffle, repeat)) = ml.modes {
+                out.push((WidgetHitAction::MediaShuffle, circle(shuffle, ml.side_r)));
+                out.push((WidgetHitAction::MediaRepeat, circle(repeat, ml.side_r)));
+            }
+            // A thin bar with a generous grab area.
             out.push((
-                WidgetHitAction::MediaPrev,
+                WidgetHitAction::MediaSeek,
                 D2D_RECT_F {
-                    left: cx - 50.0,
-                    top: cy - btn_sz * 0.5,
-                    right: cx - 18.0,
-                    bottom: cy + btn_sz * 0.5,
+                    left: ml.track.left - 6.0,
+                    top: ml.track.top - 7.0,
+                    right: ml.track.right + 6.0,
+                    bottom: ml.track.bottom + 7.0,
                 },
             ));
             out.push((
-                WidgetHitAction::MediaPlayPause,
+                WidgetHitAction::MediaOpenApp,
                 D2D_RECT_F {
-                    left: cx - 16.0,
-                    top: cy - btn_sz * 0.5,
-                    right: cx + 16.0,
-                    bottom: cy + btn_sz * 0.5,
-                },
-            ));
-            out.push((
-                WidgetHitAction::MediaNext,
-                D2D_RECT_F {
-                    left: cx + 18.0,
-                    top: cy - btn_sz * 0.5,
-                    right: cx + 50.0,
-                    bottom: cy + btn_sz * 0.5,
+                    left: ml.art.left,
+                    top: ml.art.top,
+                    right: w - ml.art.left,
+                    bottom: ml.artist.bottom.max(ml.art.bottom).min(ml.track.top - 8.0),
                 },
             ));
         }
@@ -1627,7 +1997,8 @@ fn push_kind_actions(
                 let cell_w = (grid_w - gap * 3.0) / 4.0;
                 let cell_h = (grid_h - gap * 4.0) / 5.0;
                 if cell_w >= 14.0 && cell_h >= 12.0 {
-                    for idx in 0..20usize {
+                    // Rows 0..4: 4 keys each (indices 0..16)
+                    for idx in 0..16usize {
                         let r = (idx / 4) as f32;
                         let c = (idx % 4) as f32;
                         let x0 = pad + c * (cell_w + gap);
@@ -1642,38 +2013,91 @@ fn push_kind_actions(
                             },
                         ));
                     }
+                    // Row 4: double-wide `0` (index 16), `.` (index 17), `=` (index 18)
+                    let r4_y = grid_top + 4.0 * (cell_h + gap);
+                    out.push((
+                        WidgetHitAction::CalcKey(16),
+                        D2D_RECT_F {
+                            left: pad,
+                            top: r4_y,
+                            right: pad + cell_w * 2.0 + gap,
+                            bottom: r4_y + cell_h,
+                        },
+                    ));
+                    out.push((
+                        WidgetHitAction::CalcKey(17),
+                        D2D_RECT_F {
+                            left: pad + 2.0 * (cell_w + gap),
+                            top: r4_y,
+                            right: pad + 2.0 * (cell_w + gap) + cell_w,
+                            bottom: r4_y + cell_h,
+                        },
+                    ));
+                    out.push((
+                        WidgetHitAction::CalcKey(18),
+                        D2D_RECT_F {
+                            left: pad + 3.0 * (cell_w + gap),
+                            top: r4_y,
+                            right: pad + 3.0 * (cell_w + gap) + cell_w,
+                            bottom: r4_y + cell_h,
+                        },
+                    ));
                 }
             }
         }
         WidgetKind::PinnedWindow => {
-            if hovered {
-                out.push((
-                    WidgetHitAction::PinPickWindow,
-                    D2D_RECT_F {
-                        left: pad,
-                        top: 8.0,
-                        right: (w - 68.0).max(pad + 44.0),
-                        bottom: 30.0,
-                    },
-                ));
-                out.push((
-                    WidgetHitAction::PinToggleTopmost,
-                    D2D_RECT_F {
-                        left: w - 62.0,
-                        top: 10.0,
-                        right: w - 38.0,
-                        bottom: 34.0,
-                    },
-                ));
-            }
             if !inst.pinned_exe_path.trim().is_empty() {
+                if hovered {
+                    // Hover-only Interact / Unpin / Refresh capsule actions clear of top-right Settings Gear
+                    let right_edge = (w - 40.0).max(pad + 60.0);
+                    let pill_h = 22.0;
+                    let pill_y = 8.0;
+                    let refresh_w = 54.0;
+                    let unpin_w = 48.0;
+                    let interact_w = 56.0;
+                    let gap = 5.0;
+                    let rx0 = (right_edge - refresh_w).max(pad);
+                    let ux0 = (rx0 - gap - unpin_w).max(pad);
+                    let ix0 = (ux0 - gap - interact_w).max(pad);
+                    if ix0 >= pad && ux0 > ix0 + 20.0 {
+                        out.push((
+                            WidgetHitAction::PinFocusWindow,
+                            D2D_RECT_F {
+                                left: ix0,
+                                top: pill_y,
+                                right: ix0 + interact_w,
+                                bottom: pill_y + pill_h,
+                            },
+                        ));
+                    }
+                    if ux0 >= pad && rx0 > ux0 + 20.0 {
+                        out.push((
+                            WidgetHitAction::PinUnpin,
+                            D2D_RECT_F {
+                                left: ux0,
+                                top: pill_y,
+                                right: ux0 + unpin_w,
+                                bottom: pill_y + pill_h,
+                            },
+                        ));
+                    }
+                    out.push((
+                        WidgetHitAction::PinRefresh,
+                        D2D_RECT_F {
+                            left: rx0,
+                            top: pill_y,
+                            right: right_edge,
+                            bottom: pill_y + pill_h,
+                        },
+                    ));
+                }
                 out.push((
                     WidgetHitAction::PinFocusWindow,
                     D2D_RECT_F {
-                        left: pad,
+                        left: 12.0,
                         top: 36.0,
-                        right: w - pad,
-                        bottom: h - pad,
+                        right: (w - 12.0).max(24.0),
+                        bottom: (h - 12.0).max(48.0),
                     },
                 ));
             } else {
@@ -1720,6 +2144,14 @@ pub fn query_battery_snapshot() -> BatteryDetails {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn day_numbers_and_checklist_progress() {
+        assert_eq!(day_number(1970, 1, 1), 0);
+        assert_eq!(day_number(2027, 1, 1) - day_number(2026, 12, 23), 9);
+        assert_eq!(day_number(2024, 3, 1) - day_number(2024, 2, 28), 2);
+        assert_eq!(checklist_progress("title\n[x] a\n[ ] b"), (1, 2));
+    }
     use glass_core::WidgetSize;
     use std::time::Duration;
 
@@ -1864,6 +2296,44 @@ mod tests {
         assert_eq!(calc.display, "5.25−0.2");
         calc.press_key("=");
         assert_eq!(calc.display, "5.05");
+    }
+
+    #[test]
+    fn calculator_5x4_parity_and_31_day_calendar_spillover() {
+        assert_eq!(CALC_KEYS.len(), 19);
+        assert_eq!(&CALC_KEYS[0..4], &["C", "⌫", "%", "÷"]);
+        assert_eq!(&CALC_KEYS[16..19], &["0", ".", "="]);
+        let inst = WidgetInstance::new(
+            1,
+            WidgetKind::Calculator,
+            WidgetSize::MediumVertical,
+            0.0,
+            0.0,
+        );
+        let (w, h) = inst.size.dimensions_dip();
+        let rects = widget_action_rects_ex(&inst, w, h, false);
+        let keys: Vec<(u8, D2D_RECT_F)> = rects
+            .into_iter()
+            .filter_map(|(a, r)| match a {
+                WidgetHitAction::CalcKey(i) => Some((i, r)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(keys.len(), 19);
+        let zero = keys.iter().find(|(i, _)| *i == 16).unwrap().1;
+        let dot = keys.iter().find(|(i, _)| *i == 17).unwrap().1;
+        assert!((zero.right - zero.left) > (dot.right - dot.left) * 1.8);
+
+        // Dec 2026 starts Tuesday (col 1 Mon-first), has 31 days -> 5 rows, Mon=30 prev spillover, Fri..Sun=1..3 next
+        let dec = CalendarGrid::new_with_start(2026, 12, Some(20), false);
+        assert_eq!(dec.days_in_month, 31);
+        assert_eq!(dec.used_rows, 5);
+        assert_eq!(dec.spillover[0], Some((30, -1)));
+        assert_eq!(dec.cells[1], Some(1));
+        assert_eq!(dec.cells[31], Some(31));
+        assert_eq!(dec.spillover[32], Some((1, 1)));
+        assert_eq!(dec.spillover[33], Some((2, 1)));
+        assert_eq!(dec.spillover[34], Some((3, 1)));
     }
 
     #[test]

@@ -1,16 +1,17 @@
-use crate::toast::show_hud_toast_themed;
+use crate::toast::{emit_system_status, StatusEventKind, StatusNoticePayload};
 use crate::window_tools::copy_text_to_clipboard;
 use glass_core::{ThemeConfig, UiLang};
 use glass_gfx::{
-    color_with_alpha, force_foreground_window, monitor_from_cursor, ActiveModalGuard, DesignTokens,
-    FontWeight, GfxSurface, TextAlign,
+    color_with_alpha, draw_glass_surface, draw_keycap_badge, force_foreground_window,
+    monitor_from_cursor, ActiveModalGuard, DesignTokens, FontWeight, GfxSurface, GlassSurfaceLevel,
+    TextAlign,
 };
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
-use windows::Win32::Graphics::Direct2D::{D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ROUNDED_RECT};
+use windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE;
 use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -85,20 +86,16 @@ impl RulerState {
             };
             let Ok(fill_b) = self
                 .surface
-                .get_or_create_brush(color_with_alpha(tokens.accent, 0.16))
+                .get_or_create_brush(color_with_alpha(tokens.accent, 0.22))
             else {
                 return;
             };
-            let Ok(pill_b) = self
-                .surface
-                .get_or_create_brush(color_with_alpha(tokens.popover_bg, 0.94))
-            else {
-                return;
-            };
-            let Ok(rim_b) = self.surface.get_or_create_brush(tokens.border) else {
-                return;
-            };
-            let Ok(txt_b) = self.surface.get_or_create_brush(tokens.text) else {
+            let Ok(dot_b) = self.surface.get_or_create_brush(D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.96,
+            }) else {
                 return;
             };
 
@@ -112,7 +109,7 @@ impl RulerState {
                 &dim_b,
             );
 
-            // Live crosshair lines
+            // Thin crisp crosshair lines
             ctx.DrawLine(
                 D2D_POINT_2F { x: 0.0, y: my },
                 D2D_POINT_2F {
@@ -134,7 +131,8 @@ impl RulerState {
                 None,
             );
 
-            let label = if let Some((start, end)) = self.active_box() {
+            let (label, show_enter_cap, pill_anchor) = if let Some((start, end)) = self.active_box()
+            {
                 let sx = (start.x - self.origin_x) as f32 * 96.0 / self.dpi;
                 let sy = (start.y - self.origin_y) as f32 * 96.0 / self.dpi;
                 let ex = (end.x - self.origin_x) as f32 * 96.0 / self.dpi;
@@ -146,51 +144,107 @@ impl RulerState {
                     bottom: sy.max(ey),
                 };
                 ctx.FillRectangle(&rect, &fill_b);
-                ctx.DrawRectangle(&rect, &accent_b, 1.4, None);
+                ctx.DrawRectangle(&rect, &accent_b, 1.3, None);
+
+                // Crisp white-filled, accent-ringed corner + midpoint dots (Card 4F)
+                let mid_x = (rect.left + rect.right) * 0.5;
+                let mid_y = (rect.top + rect.bottom) * 0.5;
+                for (dx, dy) in [
+                    (rect.left, rect.top),
+                    (rect.right, rect.top),
+                    (rect.left, rect.bottom),
+                    (rect.right, rect.bottom),
+                    (mid_x, rect.top),
+                    (mid_x, rect.bottom),
+                    (rect.left, mid_y),
+                    (rect.right, mid_y),
+                ] {
+                    let ell = D2D1_ELLIPSE {
+                        point: D2D_POINT_2F { x: dx, y: dy },
+                        radiusX: 3.2,
+                        radiusY: 3.2,
+                    };
+                    ctx.FillEllipse(&ell, &dot_b);
+                    ctx.DrawEllipse(&ell, &accent_b, 1.2, None);
+                }
 
                 let dx_px = (end.x - start.x).abs();
                 let dy_px = (end.y - start.y).abs();
                 let diag = ((dx_px * dx_px + dy_px * dy_px) as f32).sqrt().round() as i32;
-                if self.dragging {
-                    format!("{dx_px} × {dy_px} px  (d = {diag} px)")
-                } else {
-                    format!("{dx_px} × {dy_px} px  (d = {diag} px)  •  Enter / Ctrl+C")
-                }
+                (
+                    format!("{dx_px} × {dy_px} px · d = {diag} px"),
+                    !self.dragging,
+                    if (rect.right - rect.left) >= 210.0 && (rect.bottom - rect.top) >= 56.0 {
+                        Some((mid_x, mid_y))
+                    } else {
+                        None
+                    },
+                )
             } else {
-                format!(
-                    "X: {}  Y: {} px  •  {}",
-                    self.cursor_px.x, self.cursor_px.y, self.hint_label
+                (
+                    format!(
+                        "X: {}  Y: {} px · {}",
+                        self.cursor_px.x, self.cursor_px.y, self.hint_label
+                    ),
+                    false,
+                    None,
                 )
             };
 
             let measured_w = self.surface.measure_text_width(&label, &self.f_pill);
-            let pw = (measured_w + 28.0).clamp(150.0, 480.0);
-            let ph = 30.0;
-            let px = (mx + 14.0).min(self.sw_dip - pw - 10.0).max(10.0);
-            let py = (my + 14.0).min(self.sh_dip - ph - 10.0).max(10.0);
+            let cap_w = if show_enter_cap { 48.0 } else { 0.0 };
+            let pw = (measured_w + 30.0 + cap_w).clamp(150.0, 500.0);
+            let ph = 32.0;
+            let (px, py) = if let Some((cx, cy)) = pill_anchor {
+                (
+                    (cx - pw * 0.5).clamp(10.0, (self.sw_dip - pw - 10.0).max(10.0)),
+                    (cy - ph * 0.5).clamp(10.0, (self.sh_dip - ph - 10.0).max(10.0)),
+                )
+            } else {
+                (
+                    (mx + 14.0).min(self.sw_dip - pw - 10.0).max(10.0),
+                    (my + 14.0).min(self.sh_dip - ph - 10.0).max(10.0),
+                )
+            };
             let prect = D2D_RECT_F {
                 left: px,
                 top: py,
                 right: px + pw,
                 bottom: py + ph,
             };
-            let prr = D2D1_ROUNDED_RECT {
-                rect: prect,
-                radiusX: tokens.radius_button,
-                radiusY: tokens.radius_button,
-            };
-            ctx.FillRoundedRectangle(&prr, &pill_b);
-            ctx.DrawRoundedRectangle(&prr, &rim_b, 1.0, None);
-
-            let lw: Vec<u16> = label.encode_utf16().collect();
-            ctx.DrawText(
-                &lw,
-                &self.f_pill,
-                &prect,
-                &txt_b,
-                D2D1_DRAW_TEXT_OPTIONS_NONE,
-                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+            // R_CAPSULE Liquid Glass dimension pill with tabular numerals + frosted Enter keycap.
+            draw_glass_surface(
+                &self.surface,
+                prect,
+                ph * 0.5,
+                GlassSurfaceLevel::Floating,
+                tokens,
+                1.0,
             );
+            let text_rect = D2D_RECT_F {
+                left: prect.left + 12.0,
+                top: prect.top,
+                right: prect.right - 12.0 - cap_w,
+                bottom: prect.bottom,
+            };
+            self.surface.draw_tabular_line(
+                &label,
+                glass_core::T_BODY * tokens.text_scale.clamp(0.8, 1.4),
+                FontWeight::Medium,
+                TextAlign::Center,
+                false,
+                text_rect,
+                tokens.text,
+            );
+            if show_enter_cap {
+                let kc_r = D2D_RECT_F {
+                    left: prect.right - 50.0,
+                    top: prect.top + 6.0,
+                    right: prect.right - 8.0,
+                    bottom: prect.bottom - 6.0,
+                };
+                draw_keycap_badge(&self.surface, kc_r, "Enter", tokens);
+            }
         }
         let _ = frame.finish_immediate(&self.surface);
     }
@@ -210,6 +264,18 @@ unsafe extern "system" fn ruler_wnd_proc(
 
 unsafe fn ruler_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        glass_gfx::WM_APP_GFX_DEVICE_LOST => {
+            RULER.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        if st.surface.recover_from_device_loss(hwnd, "screen_ruler") {
+                            st.render();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
         WM_SETCURSOR => {
             if let Ok(cur) = LoadCursorW(None, IDC_CROSS) {
                 let _ = SetCursor(cur);
@@ -435,7 +501,7 @@ pub fn show_screen_ruler_themed(theme: &ThemeConfig, lang: UiLang) {
 
         let ts = tokens.text_scale.clamp(0.8, 1.4);
         let Ok(f_pill) = surface.create_font_ex(
-            12.5 * ts,
+            glass_core::T_BODY * ts,
             FontWeight::Medium,
             TextAlign::Center,
             lang.is_rtl(),
@@ -468,7 +534,7 @@ pub fn show_screen_ruler_themed(theme: &ThemeConfig, lang: UiLang) {
         };
         st.render();
         RULER.with(|c| *c.borrow_mut() = Some(st));
-        let _modal_guard = ActiveModalGuard::register(hwnd);
+        let _modal_guard = ActiveModalGuard::register_overlay(hwnd);
 
         let _ = ShowWindow(hwnd, SW_SHOW);
         force_foreground_window(hwnd);
@@ -510,7 +576,15 @@ pub fn show_screen_ruler_themed(theme: &ThemeConfig, lang: UiLang) {
 
         if let Some(text) = copied {
             let prefix = lang.t("pt.color_copied");
-            show_hud_toast_themed(&format!("{prefix} {text}"), theme);
+            let _ = emit_system_status(StatusNoticePayload {
+                kind: StatusEventKind::Clipboard,
+                title: prefix,
+                subtitle: &text,
+                dwell_ms: 1_900,
+                theme,
+                rtl: lang.is_rtl(),
+                suppressed: false,
+            });
         }
     }
 }

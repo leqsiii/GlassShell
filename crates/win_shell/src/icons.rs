@@ -406,11 +406,14 @@ pub fn downscale_premul_bgra(
     src_h: u32,
     max_dim: u32,
 ) -> (u32, u32, Vec<u8>) {
+    let needed = (src_w as usize)
+        .checked_mul(src_h as usize)
+        .and_then(|px| px.checked_mul(4));
     if max_dim == 0
         || src_w == 0
         || src_h == 0
         || (src_w <= max_dim && src_h <= max_dim)
-        || src.len() < (src_w as usize * src_h as usize * 4)
+        || needed.map(|n| src.len() < n).unwrap_or(true)
     {
         return (src_w, src_h, src);
     }
@@ -1320,8 +1323,14 @@ pub fn extract_icon_from_hwnd(
     target_size: u32,
 ) -> Option<(u32, u32, Vec<u8>)> {
     let hwnd = HWND(hwnd_val as *mut _);
-    // 1. Packaged / UWP AUMID lookup (authentic high-res Windows Settings, Store, Terminal, etc.)
+    // 1. Explicit window `RelaunchIconResource` or `AppUserModelId` lookup (authentic high-res
+    // icons for UWP/Store apps, browser PWAs, Electron apps, and custom launchers).
     if !hwnd.0.is_null() {
+        if let Some(relaunch_icon) = crate::windows_tracker::query_window_relaunch_icon(hwnd) {
+            if let Some(icon) = extract_icon_for_app("", Some(&relaunch_icon), target_size) {
+                return Some(icon);
+            }
+        }
         if let Some(aumid) = crate::windows_tracker::query_window_aumid(hwnd) {
             if let Some(icon) =
                 extract_icon_from_path(&format!("shell:AppsFolder\\{aumid}"), target_size)

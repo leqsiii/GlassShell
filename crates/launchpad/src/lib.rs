@@ -1,49 +1,332 @@
-use glass_core::{BoundedLruCache, MemoryBudget, PerformanceConfig, Spring, ThemeConfig, UiLang};
+use glass_core::{
+    BoundedLruCache, GlassPreset, MemoryBudget, PerformanceConfig, Spring, ThemeConfig, UiLang,
+};
 use glass_gfx::{
-    apply_backdrop_ex, color_with_alpha, dpi_from_wm_dpichanged, draw_specular_rim,
-    draw_vec_search, force_foreground_window, monitor_from_cursor, show_glass_popover_themed_rtl,
-    ActiveModalGuard, BackdropStyle, DesignTokens, FontWeight, GfxSurface, IconBitmap,
-    PopoverAnchor, PopoverEntry, TextAlign,
+    color_with_alpha, dpi_from_wm_dpichanged, draw_specular_rim, draw_tile_plate, draw_vec_search,
+    force_foreground_window, monitor_from_cursor, os_backdrop_tier, show_glass_popover_themed_rtl,
+    ActiveModalGuard, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, IconBitmap,
+    OsBackdropTier, PopoverAnchor, PopoverEntry, RoundedBlurBackdrop, TextAlign,
 };
 use glass_win_shell::{
     extract_icon_for_app, get_cached_installed_apps_with_rev, is_apps_scan_in_progress,
     is_installed_apps_cache_fresh, launch_app, launch_app_as_admin, open_file_location,
     request_apps_scan_notify, ComApartmentGuard, InstalledApp,
 };
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use windows::core::w;
+use windows::core::{w, Interface};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-    D2D1_ROUNDED_RECT,
+    ID2D1Brush, D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
+    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_INTERPOLATION_MODE_LINEAR,
+    D2D1_PRIMITIVE_BLEND_COPY, D2D1_PRIMITIVE_BLEND_SOURCE_OVER, D2D1_ROUNDED_RECT,
 };
-use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
+use windows::Win32::Graphics::DirectWrite::{IDWriteTextFormat, IDWriteTextLayout};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_ESCAPE,
-    VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT,
+    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_DOWN,
+    VK_ESCAPE, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, IsWindow, LoadCursorW,
-    PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor, SetWindowPos,
-    ShowWindow, TranslateMessage, WaitMessage, HMENU, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_IBEAM,
-    MSG, PM_REMOVE, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    CreateWindowExW, DefWindowProcW, GetCursorPos, IsWindow, LoadCursorW, PostMessageW,
+    RegisterClassExW, SetCursor, SetWindowPos, ShowWindow, HMENU, HTCLIENT, HWND_TOPMOST,
+    IDC_ARROW, IDC_IBEAM, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SWP_SHOWWINDOW,
     SW_HIDE, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
-    WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_NCHITTEST, WM_QUIT, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW,
+    WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEHWHEEL,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WM_APP_LP_ICON_READY: u32 = WM_APP + 77;
 const WM_APP_LP_APPS_READY: u32 = WM_APP + 78;
+const MAX_ICON_UPLOADS_PER_FRAME: usize = 2;
+const LAUNCHPAD_OPEN_ZOOM_EXTRA: f32 = 0.045;
+const LAUNCHPAD_BLUR_DIP: f32 = 28.0;
+const LAUNCHPAD_PAGE_SPRING_RESPONSE: f32 = 0.42;
+const LAUNCHPAD_PAGE_SPRING_DAMPING: f32 = 0.93;
+const WHEEL_IDLE_RESET_MS: u64 = 180;
+const WHEEL_PAGE_COOLDOWN_MS: u64 = 210;
 
-type RawIconData = Option<(u32, u32, Vec<u8>)>;
+type RawIconData = Option<(u32, u32, Arc<Vec<u8>>)>;
+
+/// Deliberate macOS Launchpad page-switch spring (`0.40–0.44s`, `ζ = 0.93`), silky & bounce-free.
+fn launchpad_page_spring_config(motion: glass_gfx::MotionTokens) -> glass_core::SpringConfig {
+    let response =
+        (LAUNCHPAD_PAGE_SPRING_RESPONSE / motion.intensity.clamp(0.95, 1.05)).clamp(0.40, 0.44);
+    glass_core::SpringConfig::from_response(response, LAUNCHPAD_PAGE_SPRING_DAMPING, 0.001)
+}
+
+/// Clamps outward swipe velocity when released past the first/last page boundary.
+fn clamp_boundary_release_vel(pos: f32, max_p: f32, vel: f32) -> f32 {
+    if (pos <= 0.0 && vel < 0.0) || (pos >= max_p && vel > 0.0) {
+        0.0
+    } else {
+        vel.clamp(-8.0, 8.0)
+    }
+}
+
+/// Coalesces wheel/trackpad deltas so one crisp notch advances strictly 1 page (never double-skips).
+fn step_wheel_page(
+    accum: &mut i32,
+    last_at: &mut Option<Instant>,
+    last_page_at: &mut Option<Instant>,
+    delta: i32,
+    threshold: i32,
+    now: Instant,
+) -> i32 {
+    if delta == 0 {
+        return 0;
+    }
+    if last_at
+        .map(|prev| {
+            now.saturating_duration_since(prev) > Duration::from_millis(WHEEL_IDLE_RESET_MS)
+        })
+        .unwrap_or(false)
+    {
+        *accum = 0;
+    }
+    if (*accum > 0 && delta < 0) || (*accum < 0 && delta > 0) {
+        *accum = 0;
+    }
+    *last_at = Some(now);
+    *accum = accum.saturating_add(delta);
+    if accum.abs() < threshold {
+        return 0;
+    }
+    let dir = if *accum > 0 { 1 } else { -1 };
+    *accum = 0;
+    if last_page_at
+        .map(|prev| {
+            now.saturating_duration_since(prev) < Duration::from_millis(WHEEL_PAGE_COOLDOWN_MS)
+        })
+        .unwrap_or(false)
+    {
+        return 0;
+    }
+    *last_page_at = Some(now);
+    dir
+}
+
+/// Returns Launchpad pin badge state (`2` = Launchpad pinned, `1` = Dock pinned, `0` = unpinned).
+fn compute_pin_flag(
+    path: &str,
+    lp_pinned_lower_ranks: &HashMap<String, usize>,
+    dock_pinned_lower: &HashSet<String>,
+) -> u8 {
+    let lower = path.to_ascii_lowercase();
+    if lp_pinned_lower_ranks.contains_key(&lower) {
+        2
+    } else if dock_pinned_lower.contains(&lower) {
+        1
+    } else {
+        0
+    }
+}
+
+/// Mirrors a visual pagination dot slot index for RTL layouts.
+fn visual_dot_index(logical_page: usize, page_count: usize, rtl: bool) -> usize {
+    if rtl {
+        page_count.saturating_sub(1).saturating_sub(logical_page)
+    } else {
+        logical_page
+    }
+}
+
+/// Apple-style progressive rubber-band resistance for overscrolling past page `0` or `max_page`.
+pub fn rubberband_page_offset(raw: f32, max_page: f32) -> f32 {
+    if !raw.is_finite() {
+        return 0.0;
+    }
+    let mp = max_page.max(0.0);
+    let c = 0.35_f32;
+    let max_over = 0.28_f32;
+    if raw < 0.0 {
+        let over = -raw;
+        -((over * c) / (1.0 + c * over)).min(max_over)
+    } else if raw > mp {
+        let over = raw - mp;
+        mp + ((over * c) / (1.0 + c * over)).min(max_over)
+    } else {
+        raw
+    }
+}
+
+/// Computes Launchpad's translucent frost alpha matching the live-glass specification:
+/// Dark `0.34..=0.46`, Light `0.56..=0.68` when live blur is active.
+pub fn compute_launchpad_frost_alpha(
+    is_dark: bool,
+    blur_active: bool,
+    high_contrast: bool,
+    preset: GlassPreset,
+    custom_opacity: f32,
+) -> f32 {
+    if high_contrast || !blur_active {
+        return if is_dark { 0.84 } else { 0.90 };
+    }
+    let d = match preset {
+        GlassPreset::Clear => 0.0,
+        GlassPreset::Balanced => 0.5,
+        GlassPreset::Tinted => 1.0,
+        GlassPreset::Custom => {
+            if custom_opacity.is_finite() {
+                ((custom_opacity - 0.15) / 0.80).clamp(0.0, 1.0)
+            } else {
+                0.5
+            }
+        }
+    };
+    if is_dark {
+        0.34 + 0.12 * d
+    } else {
+        0.56 + 0.12 * d
+    }
+}
+
+struct LpIconJob {
+    path: String,
+    icon_path: Option<String>,
+    extract_px: u32,
+    hwnd_raw: isize,
+    alive: Arc<AtomicBool>,
+    pending_uploads: Arc<Mutex<Vec<(String, RawIconData)>>>,
+    has_pending: Arc<AtomicBool>,
+}
+
+struct LpIconWorkerState {
+    queue: VecDeque<LpIconJob>,
+    shutdown: bool,
+}
+
+/// Single serialized Condvar-sleeping background worker for Launchpad icon extraction
+/// (prevents spawning unbounded STA COM threads during rapid paging/searching).
+struct LpIconWorker {
+    inner: Arc<(Mutex<LpIconWorkerState>, Condvar)>,
+}
+
+impl LpIconWorker {
+    fn global() -> &'static Self {
+        static WORKER: OnceLock<LpIconWorker> = OnceLock::new();
+        WORKER.get_or_init(|| {
+            let inner = Arc::new((
+                Mutex::new(LpIconWorkerState {
+                    queue: VecDeque::new(),
+                    shutdown: false,
+                }),
+                Condvar::new(),
+            ));
+            let bg = Arc::clone(&inner);
+            let _ = std::thread::Builder::new()
+                .name("glass-lp-icons".to_string())
+                .spawn(move || {
+                    let _com = ComApartmentGuard::ensure_sta();
+                    loop {
+                        let batch = {
+                            let (mtx, cv) = &*bg;
+                            let Ok(mut guard) = mtx.lock() else {
+                                return;
+                            };
+                            while guard.queue.is_empty() && !guard.shutdown {
+                                guard = match cv.wait(guard) {
+                                    Ok(g) => g,
+                                    Err(e) => e.into_inner(),
+                                };
+                            }
+                            if guard.shutdown {
+                                return;
+                            }
+                            let mut jobs = Vec::with_capacity(guard.queue.len().min(32));
+                            while jobs.len() < 32 {
+                                if let Some(j) = guard.queue.pop_front() {
+                                    jobs.push(j);
+                                } else {
+                                    break;
+                                }
+                            }
+                            jobs
+                        };
+
+                        let mut processed = 0usize;
+                        let mut last_notify: Option<(isize, Arc<AtomicBool>)> = None;
+                        for job in batch {
+                            if !job.alive.load(Ordering::Acquire) {
+                                continue;
+                            }
+                            let raw: RawIconData = extract_icon_for_app(
+                                &job.path,
+                                job.icon_path.as_deref(),
+                                job.extract_px,
+                            )
+                            .map(|(w, h, px)| (w, h, Arc::new(px)));
+                            if let Some((_, _, ref px)) = raw {
+                                let byte_est = px.len();
+                                if let Ok(mut guard) = raw_icon_cache().lock() {
+                                    guard.insert(job.path.clone(), raw.clone(), byte_est);
+                                }
+                            }
+                            if let Ok(mut up) = job.pending_uploads.lock() {
+                                up.push((job.path, raw));
+                                job.has_pending.store(true, Ordering::Release);
+                            }
+                            processed += 1;
+                            last_notify = Some((job.hwnd_raw, Arc::clone(&job.alive)));
+                            if processed.is_multiple_of(4) && job.alive.load(Ordering::Acquire) {
+                                unsafe {
+                                    let _ = PostMessageW(
+                                        HWND(job.hwnd_raw as *mut _),
+                                        WM_APP_LP_ICON_READY,
+                                        WPARAM(0),
+                                        LPARAM(0),
+                                    );
+                                }
+                            }
+                        }
+                        if let Some((hwnd_raw, alive)) = last_notify {
+                            if alive.load(Ordering::Acquire) {
+                                unsafe {
+                                    let _ = PostMessageW(
+                                        HWND(hwnd_raw as *mut _),
+                                        WM_APP_LP_ICON_READY,
+                                        WPARAM(0),
+                                        LPARAM(0),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                });
+            Self { inner }
+        })
+    }
+
+    fn enqueue_batch(&self, jobs: Vec<LpIconJob>, front: bool) {
+        if jobs.is_empty() {
+            return;
+        }
+        let (mtx, cv) = &*self.inner;
+        if let Ok(mut guard) = mtx.lock() {
+            // Keep queue bounded so stale off-screen requests never starve visible pages.
+            if guard.queue.len() > 160 {
+                guard.queue.retain(|j| j.alive.load(Ordering::Relaxed));
+            }
+            if front {
+                for job in jobs.into_iter().rev() {
+                    guard.queue.push_front(job);
+                }
+            } else {
+                for job in jobs {
+                    guard.queue.push_back(job);
+                }
+            }
+            cv.notify_one();
+        }
+    }
+}
 
 static LP_BUDGET: Mutex<Option<MemoryBudget>> = Mutex::new(None);
 /// Bounded LRU/TTL RAM cache for decoded Launchpad icons.
@@ -124,6 +407,9 @@ struct CachedLaunchpadFonts {
 
 struct LaunchpadState {
     hwnd: HWND,
+    comp_blur: Option<RoundedBlurBackdrop>,
+    win10_backdrop: Option<GlassBackdropWindow>,
+    backdrop_tier: OsBackdropTier,
     surface: GfxSurface,
     cached_fonts: RefCell<Option<CachedLaunchpadFonts>>,
     lang: UiLang,
@@ -140,16 +426,25 @@ struct LaunchpadState {
     apps_rev: u64,
     is_scanning: bool,
     filtered: Vec<usize>,
+    cached_labels_utf16: Vec<Vec<u16>>,
+    cached_initials_utf16: Vec<Vec<u16>>,
+    cached_label_layouts: RefCell<Vec<Option<IDWriteTextLayout>>>,
+    cached_label_layout_key: Cell<(u64, u16, u16, bool)>,
+    cached_pin_flags: Vec<u8>,
     pinned_lower: HashSet<String>,
     lp_pinned_order: Vec<String>,
+    lp_pinned_lower_ranks: HashMap<String, usize>,
     lp_pins_dirty: bool,
     icons: HashMap<String, Option<IconBitmap>>,
     queued_icons: HashSet<String>,
+    ram_ready_queue: VecDeque<(String, RawIconData)>,
     pending_icon_uploads: Arc<Mutex<Vec<(String, RawIconData)>>>,
     has_pending_icons: Arc<AtomicBool>,
     loader_alive: Arc<AtomicBool>,
     page: usize,
     hovered: Option<usize>,
+    /// Tile chosen with the arrow keys; it shares the hover highlight and is what Enter opens.
+    key_slot: Option<usize>,
     pressed_slot: Option<usize>,
     pressed_on_dots: bool,
     search_focused: bool,
@@ -159,6 +454,9 @@ struct LaunchpadState {
     open_spring: Spring,
     page_spring: Spring,
     hover_springs: [Spring; PER_PAGE],
+    /// The one plate under the pointed tile (x, y of its slot) and its opacity.
+    plate: [Spring; 2],
+    plate_alpha: Spring,
     drag_active: bool,
     drag_moved: bool,
     pointer_moved: bool,
@@ -169,6 +467,14 @@ struct LaunchpadState {
     drag_vel_pages: f32,
     drag_last_t: Instant,
     wheel_accum: i32,
+    hwheel_accum: i32,
+    last_wheel_at: Option<Instant>,
+    last_hwheel_at: Option<Instant>,
+    last_wheel_page_at: Option<Instant>,
+    last_win10_bd_shown: bool,
+    last_comp_open_t: f32,
+    last_comp_size_px: (f32, f32),
+    content_dirty: bool,
     closing: bool,
     animating: bool,
     last_frame: Instant,
@@ -183,9 +489,25 @@ struct LaunchpadState {
 thread_local! {
     static LP: RefCell<Option<LaunchpadState>> = const { RefCell::new(None) };
     static LP_HOST: RefCell<Option<LpHost>> = const { RefCell::new(None) };
-    static LP_REG: RefCell<bool> = const { RefCell::new(false) };
+    static LP_REG: Cell<bool> = const { Cell::new(false) };
 }
 static LP_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// Starts the closing animation if Launchpad is on screen.
+pub fn close_launchpad_if_open() -> bool {
+    LP_OPEN.load(Ordering::SeqCst)
+        && LP.with(|c| {
+            c.try_borrow_mut()
+                .ok()
+                .and_then(|mut g| {
+                    g.as_mut().map(|st| {
+                        st.request_close();
+                        st.mark_animating();
+                    })
+                })
+                .is_some()
+        })
+}
 
 impl LaunchpadState {
     fn mark_animating(&mut self) {
@@ -198,12 +520,7 @@ impl LaunchpadState {
     fn request_close(&mut self) {
         if !self.closing {
             self.closing = true;
-            if !self.tokens.motion.enabled {
-                self.closed = true;
-                self.animating = false;
-                return;
-            }
-            self.open_spring.config = self.tokens.motion.close_spring;
+            self.open_spring.config = self.tokens.motion.space_preset(false);
             self.open_spring.set_target(0.0);
             self.mark_animating();
         }
@@ -214,9 +531,12 @@ impl LaunchpadState {
         if clamped != self.page {
             self.page = clamped;
             self.hovered = None;
+            self.key_slot = None;
+            self.page_spring.config = launchpad_page_spring_config(self.tokens.motion);
             self.page_spring.set_target(clamped as f32);
             self.trim_distant_page_icons();
             self.schedule_visible_icons();
+            self.content_dirty = true;
             self.mark_animating();
         }
     }
@@ -241,6 +561,30 @@ impl LaunchpadState {
         self.queued_icons.retain(|k| keep.contains(k));
     }
 
+    fn select_with_keys(&mut self, dx: i32, dy: i32) {
+        let len = self.page_slice().len();
+        let dx = if self.lang.is_rtl() { -dx } else { dx };
+        match key_step(self.key_slot, dx, dy, len) {
+            KeyStep::Slot(slot) => {
+                self.key_slot = Some(slot);
+                self.hovered = Some(slot);
+                self.content_dirty = true;
+                self.mark_animating();
+            }
+            KeyStep::NextPage if self.page + 1 < self.page_count() => {
+                self.set_page(self.page + 1);
+                self.select_with_keys(0, 0);
+            }
+            KeyStep::PrevPage if self.page > 0 => {
+                self.set_page(self.page - 1);
+                let last = self.page_slice().len().saturating_sub(1);
+                self.key_slot = Some(last);
+                self.hovered = Some(last);
+            }
+            _ => {}
+        }
+    }
+
     fn page_count(&self) -> usize {
         self.filtered.len().div_ceil(PER_PAGE).max(1)
     }
@@ -258,11 +602,145 @@ impl LaunchpadState {
         self.page_slice_at(self.page)
     }
 
+    fn rebuild_lp_pin_ranks(&mut self) {
+        self.lp_pinned_lower_ranks.clear();
+        for (i, p) in self.lp_pinned_order.iter().enumerate() {
+            self.lp_pinned_lower_ranks
+                .entry(p.to_ascii_lowercase())
+                .or_insert(i);
+        }
+    }
+
+    fn prewarm_label_layouts(&self) {
+        let (_, _, cw, _) = self.grid_metrics();
+        let label_max_w = (cw * 0.92).max(16.0);
+        let ts = self.tokens.text_scale.clamp(0.8, 1.4);
+        let ts_q = (ts * 100.0).round() as u16;
+        let cw_q = (label_max_w * 4.0).round() as u16;
+        let rtl = self.lang.is_rtl();
+        let gfx_gen = self.surface.generation();
+        let font_label = {
+            let Ok(mut slot) = self.cached_fonts.try_borrow_mut() else {
+                return;
+            };
+            let need = slot
+                .as_ref()
+                .map(|f| f.gfx_gen != gfx_gen || f.ts_q != ts_q || f.rtl != rtl)
+                .unwrap_or(true);
+            if need {
+                let (Ok(search), Ok(label), Ok(initial)) = (
+                    self.surface.create_font_ex(
+                        glass_core::T_TITLE * ts,
+                        FontWeight::Medium,
+                        TextAlign::Center,
+                        rtl,
+                    ),
+                    self.surface.create_font_ex(
+                        glass_core::T_SECONDARY * ts,
+                        FontWeight::Medium,
+                        TextAlign::Center,
+                        rtl,
+                    ),
+                    self.surface.create_font_ex(
+                        glass_core::T_DISPLAY * ts,
+                        FontWeight::Bold,
+                        TextAlign::Center,
+                        rtl,
+                    ),
+                ) else {
+                    return;
+                };
+                *slot = Some(CachedLaunchpadFonts {
+                    gfx_gen,
+                    ts_q,
+                    rtl,
+                    search,
+                    label,
+                    initial,
+                });
+            }
+            let Some(cf) = slot.as_ref() else {
+                return;
+            };
+            cf.label.clone()
+        };
+        let layout_key = (gfx_gen, ts_q, cw_q, rtl);
+        let Ok(mut layouts) = self.cached_label_layouts.try_borrow_mut() else {
+            return;
+        };
+        if self.cached_label_layout_key.get() != layout_key || layouts.len() != self.apps.len() {
+            layouts.clear();
+            layouts.resize(self.apps.len(), None);
+            self.cached_label_layout_key.set(layout_key);
+        }
+        let max_prewarm = (PER_PAGE * 4).min(self.filtered.len());
+        for &app_idx in self.filtered.iter().take(max_prewarm) {
+            if let (Some(slot_ref), Some(nw)) = (
+                layouts.get_mut(app_idx),
+                self.cached_labels_utf16.get(app_idx),
+            ) {
+                if slot_ref.is_none() {
+                    // SAFETY: Thread-confined DirectWrite factory creating immutable text layout.
+                    *slot_ref = unsafe {
+                        self.surface
+                            .dwrite_factory
+                            .CreateTextLayout(nw, &font_label, label_max_w, 28.0)
+                            .ok()
+                    };
+                }
+            }
+        }
+    }
+
+    fn rebuild_label_caches(&mut self) {
+        self.cached_labels_utf16.clear();
+        self.cached_initials_utf16.clear();
+        self.cached_labels_utf16.reserve(self.apps.len());
+        self.cached_initials_utf16.reserve(self.apps.len());
+        for app in &self.apps {
+            let short_name: String = if app.name.chars().count() > 16 {
+                let mut s: String = app.name.chars().take(15).collect();
+                s.push('…');
+                s
+            } else {
+                app.name.clone()
+            };
+            self.cached_labels_utf16
+                .push(short_name.encode_utf16().collect());
+            let init: String = app
+                .name
+                .chars()
+                .find(|c| c.is_alphanumeric())
+                .or_else(|| app.name.chars().next())
+                .into_iter()
+                .collect::<String>()
+                .to_uppercase();
+            self.cached_initials_utf16
+                .push(init.encode_utf16().collect());
+        }
+        if let Ok(mut layouts) = self.cached_label_layouts.try_borrow_mut() {
+            layouts.clear();
+        }
+        self.cached_label_layout_key.set((0, 0, 0, false));
+        self.rebuild_pin_flags();
+    }
+
+    fn rebuild_pin_flags(&mut self) {
+        self.cached_pin_flags.clear();
+        self.cached_pin_flags.reserve(self.apps.len());
+        for app in &self.apps {
+            self.cached_pin_flags.push(compute_pin_flag(
+                &app.launch_path,
+                &self.lp_pinned_lower_ranks,
+                &self.pinned_lower,
+            ));
+        }
+    }
+
     fn lp_pin_rank(&self, path: &str) -> Option<usize> {
-        let lower = path.to_ascii_lowercase();
-        self.lp_pinned_order
-            .iter()
-            .position(|p| p.to_ascii_lowercase() == lower)
+        self.lp_pinned_lower_ranks
+            .get(&path.to_ascii_lowercase())
+            .copied()
     }
 
     fn is_lp_pinned(&self, path: &str) -> bool {
@@ -280,41 +758,48 @@ impl LaunchpadState {
         } else {
             self.lp_pinned_order.push(path.to_string());
         }
+        self.rebuild_lp_pin_ranks();
+        self.rebuild_pin_flags();
         self.lp_pins_dirty = true;
         self.refilter();
     }
 
     fn refilter(&mut self) {
+        if self.cached_labels_utf16.len() != self.apps.len() {
+            self.rebuild_label_caches();
+        }
         let ql = self.query.trim().to_lowercase();
-        let mut indices: Vec<usize> = self
+        let mut keys: Vec<(usize, Option<usize>, String)> = self
             .apps
             .iter()
             .enumerate()
-            .filter(|(_, a)| ql.is_empty() || a.name.to_lowercase().contains(&ql))
-            .map(|(i, _)| i)
+            .filter_map(|(i, a)| {
+                let lower_name = a.name.to_lowercase();
+                if ql.is_empty() || lower_name.contains(&ql) {
+                    Some((i, self.lp_pin_rank(&a.launch_path), lower_name))
+                } else {
+                    None
+                }
+            })
             .collect();
-        // Pinned Launchpad apps always appear first in user's pin order!
-        indices.sort_by(|&ia, &ib| {
-            let ra = self.lp_pin_rank(&self.apps[ia].launch_path);
-            let rb = self.lp_pin_rank(&self.apps[ib].launch_path);
-            match (ra, rb) {
-                (Some(a), Some(b)) => a.cmp(&b),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => self.apps[ia]
-                    .name
-                    .to_lowercase()
-                    .cmp(&self.apps[ib].name.to_lowercase()),
-            }
+        // Pinned Launchpad apps always appear first in user's pin order (zero allocs inside comparator!).
+        keys.sort_by(|a, b| match (a.1, b.1) {
+            (Some(ra), Some(rb)) => ra.cmp(&rb),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => a.2.cmp(&b.2),
         });
-        self.filtered = indices;
-        let max_p = self.page_count().saturating_sub(1);
-        if self.page > max_p {
-            self.page = max_p;
+        self.filtered = keys.into_iter().map(|(i, _, _)| i).collect();
+        let pages = self.page_count();
+        let max_p = pages.saturating_sub(1);
+        if pages <= 1 || self.page > max_p {
+            self.page = self.page.min(max_p);
             self.page_spring.snap(self.page as f32);
         }
         self.hovered = None;
+        self.key_slot = None;
         self.schedule_visible_icons();
+        self.content_dirty = true;
         self.mark_animating();
     }
 
@@ -337,13 +822,23 @@ impl LaunchpadState {
         }
         let sr = self.search_rect();
         let cy = (sr.top + sr.bottom) * 0.5;
-        let right = sr.right - 9.0;
-        Some(D2D_RECT_F {
-            left: right - 20.0,
-            top: cy - 10.0,
-            right,
-            bottom: cy + 10.0,
-        })
+        if self.lang.is_rtl() {
+            let left = sr.left + 9.0;
+            Some(D2D_RECT_F {
+                left,
+                top: cy - 10.0,
+                right: left + 20.0,
+                bottom: cy + 10.0,
+            })
+        } else {
+            let right = sr.right - 9.0;
+            Some(D2D_RECT_F {
+                left: right - 20.0,
+                top: cy - 10.0,
+                right,
+                bottom: cy + 10.0,
+            })
+        }
     }
 
     fn grid_metrics(&self) -> (f32, f32, f32, f32) {
@@ -371,8 +866,10 @@ impl LaunchpadState {
         let spacing = 18.0_f32;
         let total_w = (pages.saturating_sub(1)) as f32 * spacing;
         let start_x = self.w_dip * 0.5 - total_w * 0.5;
+        let rtl = self.lang.is_rtl();
         for p in 0..pages {
-            let cx = start_x + p as f32 * spacing;
+            let draw_p = visual_dot_index(p, pages, rtl);
+            let cx = start_x + draw_p as f32 * spacing;
             if (x - cx).abs() <= 8.5 {
                 return Some(p);
             }
@@ -410,13 +907,38 @@ impl LaunchpadState {
             .unwrap_or(false)
     }
 
-    fn hit_test_grid(&self, x: f32, y: f32) -> Option<usize> {
+    /// Centre x and top of a tile on the resting page.
+    fn slot_origin(&self, slot: usize) -> [f32; 2] {
         let (gl, gt, cw, ch) = self.grid_metrics();
-        hit_test_grid_tile(x, y, gl, gt, cw, ch, self.page_slice().len())
+        let raw = slot % COLS;
+        let col = if self.lang.is_rtl() {
+            COLS - 1 - raw
+        } else {
+            raw
+        };
+        [
+            gl + col as f32 * cw + cw * 0.5,
+            gt + (slot / COLS) as f32 * ch,
+        ]
     }
 
-    /// Uploads any already-cached icons from RAM to GPU immediately, and dispatches missing
-    /// icons for current + neighbor pages to a background worker thread so UI never blocks!
+    fn hit_test_grid(&self, x: f32, y: f32) -> Option<usize> {
+        let (gl, gt, cw, ch) = self.grid_metrics();
+        let page_dx = (self.page as f32 - self.page_spring.value) * (self.w_dip * 0.84);
+        hit_test_grid_tile_rtl(
+            x - page_dx,
+            y,
+            gl,
+            gt,
+            cw,
+            ch,
+            self.page_slice().len(),
+            self.lang.is_rtl(),
+        )
+    }
+
+    /// Queues RAM-cached icons for budgeted GPU upload (zero frame-1 stall!) and dispatches
+    /// missing icons to the single serialized `LpIconWorker`.
     fn schedule_visible_icons(&mut self) {
         let pages = self.page_count();
         let mut target_pages = vec![self.page];
@@ -428,8 +950,6 @@ impl LaunchpadState {
         }
 
         let mut missing_items: Vec<(String, Option<String>)> = Vec::new();
-        let mut ready_from_ram: Vec<(String, RawIconData)> = Vec::new();
-
         {
             let mut cache_guard = raw_icon_cache().lock().ok();
             let mut candidate_items = Vec::new();
@@ -444,121 +964,68 @@ impl LaunchpadState {
             for (path, icon_path) in candidate_items {
                 if let Some(Some(cached_px)) = cache_guard.as_deref_mut().and_then(|g| g.get(&path))
                 {
-                    ready_from_ram.push((path, Some(cached_px.clone())));
+                    if self.queued_icons.insert(path.clone()) {
+                        self.ram_ready_queue
+                            .push_back((path, Some(cached_px.clone())));
+                    }
                 } else if self.queued_icons.insert(path.clone()) {
                     missing_items.push((path, icon_path));
                 }
             }
         }
 
-        for (path, raw) in ready_from_ram {
-            let bmp =
-                raw.and_then(|(w, h, data)| self.surface.create_icon_bitmap(w, h, &data).ok());
-            if bmp.is_some() {
-                self.icons.insert(path, bmp);
-            }
-        }
+        // Upload a small budget immediately only if there are pending RAM hits (zero blocking 105-texture upload!).
+        let _ = self.upload_pending_icons_budgeted(MAX_ICON_UPLOADS_PER_FRAME);
 
         if !missing_items.is_empty() {
             let hwnd_raw = self.hwnd.0 as isize;
-            let alive = Arc::clone(&self.loader_alive);
-            let pending_uploads = Arc::clone(&self.pending_icon_uploads);
-            let has_pending = Arc::clone(&self.has_pending_icons);
             let extract_px = current_lp_budget().icon_extract_px;
-            std::thread::spawn(move || {
-                // Keep a single STA COM apartment alive for the entire extraction batch
-                let _com_batch = ComApartmentGuard::ensure_sta();
-                let mut batch = 0usize;
-                for (path, icon_path) in missing_items {
-                    if !alive.load(Ordering::Relaxed) {
-                        return;
-                    }
-                    let raw = extract_icon_for_app(&path, icon_path.as_deref(), extract_px);
-                    // Only cache successful icon extractions in RAM so transient Shell hiccups
-                    // never lock an app into a fallback letter tile for the cache TTL.
-                    if let Some((_, _, ref px)) = raw {
-                        let byte_est = px.len();
-                        if let Ok(mut guard) = raw_icon_cache().lock() {
-                            guard.insert(path.clone(), raw.clone(), byte_est);
-                        }
-                    }
-                    if let Ok(mut up) = pending_uploads.lock() {
-                        up.push((path, raw));
-                        has_pending.store(true, Ordering::Release);
-                    }
-                    batch += 1;
-                    // Post progressive batches every 3 icons so icons pop in smoothly with zero stall
-                    if batch.is_multiple_of(3) && alive.load(Ordering::Relaxed) {
-                        unsafe {
-                            let _ = PostMessageW(
-                                HWND(hwnd_raw as *mut _),
-                                WM_APP_LP_ICON_READY,
-                                WPARAM(0),
-                                LPARAM(0),
-                            );
-                        }
-                    }
-                }
-                if alive.load(Ordering::Relaxed) {
-                    unsafe {
-                        let _ = PostMessageW(
-                            HWND(hwnd_raw as *mut _),
-                            WM_APP_LP_ICON_READY,
-                            WPARAM(0),
-                            LPARAM(0),
-                        );
-                    }
-                }
-            });
+            let jobs: Vec<LpIconJob> = missing_items
+                .into_iter()
+                .map(|(path, icon_path)| LpIconJob {
+                    path,
+                    icon_path,
+                    extract_px,
+                    hwnd_raw,
+                    alive: Arc::clone(&self.loader_alive),
+                    pending_uploads: Arc::clone(&self.pending_icon_uploads),
+                    has_pending: Arc::clone(&self.has_pending_icons),
+                })
+                .collect();
+            LpIconWorker::global().enqueue_batch(jobs, true);
         }
     }
 
-    fn pull_ready_icons_from_cache(&mut self) -> bool {
+    fn upload_pending_icons_budgeted(&mut self, max_uploads: usize) -> bool {
+        if self.has_pending_icons.load(Ordering::Acquire) {
+            self.has_pending_icons.store(false, Ordering::Release);
+            let arrived: Vec<(String, RawIconData)> = self
+                .pending_icon_uploads
+                .lock()
+                .map(|mut g| std::mem::take(&mut *g))
+                .unwrap_or_default();
+            for item in arrived {
+                self.ram_ready_queue.push_back(item);
+            }
+        }
+
         let mut uploaded = false;
-        self.has_pending_icons.store(false, Ordering::Release);
-        let pending: Vec<(String, RawIconData)> = self
-            .pending_icon_uploads
-            .lock()
-            .map(|mut g| std::mem::take(&mut *g))
-            .unwrap_or_default();
-        for (path, raw) in pending {
+        let mut count = 0usize;
+        while count < max_uploads {
+            let Some((path, raw)) = self.ram_ready_queue.pop_front() else {
+                break;
+            };
             if !matches!(self.icons.get(&path), Some(Some(_))) {
                 let bmp =
                     raw.and_then(|(w, h, data)| self.surface.create_icon_bitmap(w, h, &data).ok());
                 self.icons.insert(path, bmp);
                 uploaded = true;
+                count += 1;
             }
         }
-
-        let pages = self.page_count();
-        let mut check_pages = vec![self.page];
-        if self.page + 1 < pages {
-            check_pages.push(self.page + 1);
+        if uploaded {
+            self.content_dirty = true;
         }
-        if self.page > 0 {
-            check_pages.push(self.page - 1);
-        }
-
-        let mut to_upload: Vec<(String, RawIconData)> = Vec::new();
-        if let Ok(mut guard) = raw_icon_cache().lock() {
-            for p in check_pages {
-                for &idx in self.page_slice_at(p) {
-                    let path = &self.apps[idx].launch_path;
-                    if !self.icons.contains_key(path) {
-                        if let Some(raw) = guard.get(path) {
-                            to_upload.push((path.clone(), raw.clone()));
-                        }
-                    }
-                }
-            }
-        }
-        for (path, raw) in to_upload {
-            let bmp =
-                raw.and_then(|(w, h, data)| self.surface.create_icon_bitmap(w, h, &data).ok());
-            self.icons.insert(path, bmp);
-            uploaded = true;
-        }
-        self.trim_distant_page_icons();
         uploaded
     }
 
@@ -571,10 +1038,12 @@ impl LaunchpadState {
         if rev != self.apps_rev || cached.len() != self.apps.len() {
             self.apps_rev = rev;
             self.apps = cached;
+            self.rebuild_label_caches();
             self.refilter();
             return true;
         }
         if changed {
+            self.content_dirty = true;
             self.mark_animating();
         }
         false
@@ -585,35 +1054,78 @@ impl LaunchpadState {
     }
 
     fn step_frame(&mut self) {
-        if self.has_pending_icons.load(Ordering::Acquire) {
-            let _ = self.pull_ready_icons_from_cache();
-        }
+        let page_active =
+            !self.drag_active && (self.page_spring.value - self.page_spring.target).abs() > 0.002;
+        let open_active = (self.open_spring.value - self.open_spring.target).abs() > 0.005;
+        let uploaded = if !page_active && !open_active {
+            self.upload_pending_icons_budgeted(MAX_ICON_UPLOADS_PER_FRAME)
+        } else {
+            false
+        };
+        let more_icons_pending = !self.ram_ready_queue.is_empty();
         let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0002, 0.05);
+        let dt = glass_gfx::FrameClock::clamp_dt((now - self.last_frame).as_secs_f32());
         self.last_frame = now;
 
         let motion = self.tokens.motion;
-        let mut still = false;
-        if motion.step_spring(&mut self.open_spring, dt) {
+        let mut still = more_icons_pending;
+        let open_moving = motion.step_presence(&mut self.open_spring, dt);
+        if open_moving {
             still = true;
         }
-        if !(self.drag_active && self.drag_moved) && motion.step_spring(&mut self.page_spring, dt) {
+        let page_moving = !self.drag_active && motion.step_spring(&mut self.page_spring, dt);
+        if page_moving {
+            still = true;
+            self.content_dirty = true;
+        }
+        if self.drag_active && self.drag_moved {
+            self.content_dirty = true;
             still = true;
         }
+        let mut hover_moving = false;
         for (i, sp) in self.hover_springs.iter_mut().enumerate() {
             let target = if self.closing || (self.drag_active && self.drag_moved) {
                 1.0
             } else if self.pressed_slot == Some(i) && self.hovered == Some(i) {
-                0.93
+                0.95
             } else if self.hovered == Some(i) {
-                1.065
+                1.08
             } else {
                 1.0
             };
             sp.set_target(target);
             if motion.step_spring(sp, dt) {
+                hover_moving = true;
                 still = true;
             }
+        }
+        let shown = self
+            .hovered
+            .filter(|_| !self.closing && !(self.drag_active && self.drag_moved));
+        match shown {
+            Some(slot) => {
+                let origin = self.slot_origin(slot);
+                // A plate that was not on screen appears in place instead of flying in.
+                let jump = self.plate_alpha.value < 0.05 || !motion.enabled;
+                for (spring, to) in self.plate.iter_mut().zip(origin) {
+                    if jump {
+                        spring.snap(to);
+                    } else {
+                        spring.set_target(to);
+                    }
+                }
+                self.plate_alpha.set_target(1.0);
+            }
+            None => self.plate_alpha.set_target(0.0),
+        }
+        for spring in self.plate.iter_mut().chain([&mut self.plate_alpha]) {
+            if motion.step_spring(spring, dt) {
+                hover_moving = true;
+                still = true;
+            }
+        }
+        if hover_moving {
+            self.content_dirty = true;
         }
 
         if self.closing && self.open_spring.value <= 0.02 {
@@ -622,121 +1134,133 @@ impl LaunchpadState {
             return;
         }
 
-        if self.apps.is_empty()
+        let loading_empty = self.apps.is_empty()
             && (self.is_scanning || is_apps_scan_in_progress())
-            && motion.enabled
-        {
+            && motion.enabled;
+        if loading_empty {
             still = true;
+            self.content_dirty = true;
         }
 
-        self.render();
+        if self.content_dirty || uploaded {
+            self.render();
+            self.content_dirty = false;
+        }
+        self.apply_compositor_transforms();
         self.animating = still;
+    }
+
+    fn apply_compositor_transforms(&mut self) {
+        let open_t = self.open_spring.value.clamp(0.0, 1.0);
+        let sw_px = (self.w_dip * self.dpi / 96.0).round().max(1.0);
+        let sh_px = (self.h_dip * self.dpi / 96.0).round().max(1.0);
+        if (open_t - self.last_comp_open_t).abs() < 0.0005
+            && (sw_px - self.last_comp_size_px.0).abs() < 0.5
+            && (sh_px - self.last_comp_size_px.1).abs() < 0.5
+        {
+            return;
+        }
+        self.last_comp_open_t = open_t;
+        self.last_comp_size_px = (sw_px, sh_px);
+        if let Some(ref mut cb) = self.comp_blur {
+            cb.set_dark(self.tokens.dark);
+            cb.update_pill_opacity(0.0, 0.0, sw_px, sh_px, 0.0, open_t);
+        }
+        if let Some(ref bd) = self.win10_backdrop {
+            let want_show = open_t > 0.02;
+            if want_show {
+                if !self.last_win10_bd_shown || open_t < 0.998 {
+                    bd.sync_rounded(
+                        self.hwnd,
+                        self.origin_x,
+                        self.origin_y,
+                        sw_px as i32,
+                        sh_px as i32,
+                        0,
+                    );
+                    self.last_win10_bd_shown = true;
+                }
+            } else if self.last_win10_bd_shown {
+                bd.hide();
+                self.last_win10_bd_shown = false;
+            }
+        }
+        let scale = 1.0 + (1.0 - self.tokens.motion.travel(open_t)) * LAUNCHPAD_OPEN_ZOOM_EXTRA;
+        let _ = self.surface.set_visual_transform_and_opacity(
+            scale,
+            scale,
+            sw_px * 0.5,
+            sh_px * 0.5,
+            0.0,
+            0.0,
+            open_t,
+        );
     }
 
     fn render(&mut self) {
         let ctx = &self.surface.d2d_ctx;
         let (gl, gt, cw, ch) = self.grid_metrics();
         let pages = self.page_count();
-        let open_t = self.open_spring.value.clamp(0.0, 1.0);
-        // Authentic macOS Launchpad zoom-in (1.065x -> 1.0x) and fade
-        let zoom = 1.0 + (1.0 - open_t) * 0.065;
-        let cx_screen = self.w_dip * 0.5;
-        let cy_screen = self.h_dip * 0.5;
         let page_pos = self.page_spring.value;
+        let page_moving =
+            (page_pos - page_pos.round()).abs() > 0.002 || (self.drag_active && self.drag_moved);
         let page_stride_x = self.w_dip * 0.84;
 
         let tokens = &self.tokens;
         let ts = tokens.text_scale.clamp(0.8, 1.4);
         let rtl = self.lang.is_rtl();
-        let frame = self.surface.begin_frame_guard();
+        let blur_active = (self.comp_blur.is_some()
+            || self
+                .win10_backdrop
+                .as_ref()
+                .is_some_and(|b| b.is_blur_enabled()))
+            && !matches!(self.backdrop_tier, OsBackdropTier::BasicFallback)
+            && tokens.effects.blur_enabled;
+        let frame = self.surface.begin_frame_guard_no_clear();
         unsafe {
+            // Pure live-glass translucent frost (Dark 0.34–0.46, Light 0.56–0.68) with ZERO muddy washes.
+            let base_alpha = compute_launchpad_frost_alpha(
+                tokens.dark,
+                blur_active,
+                tokens.effects.high_contrast,
+                tokens.glass_preset,
+                tokens.effects.glass_opacity,
+            );
             let bg_c = if tokens.dark {
                 D2D1_COLOR_F {
-                    r: 0.04,
-                    g: 0.05,
-                    b: 0.08,
-                    a: 0.68 * open_t,
-                }
-            } else {
-                color_with_alpha(tokens.surface_glass, 0.80 * open_t)
-            };
-            let search_top_c = if tokens.dark {
-                D2D1_COLOR_F {
-                    r: 0.20,
-                    g: 0.22,
-                    b: 0.29,
-                    a: (if self.search_focused {
-                        0.78
-                    } else if self.search_hovered {
-                        0.70
-                    } else {
-                        0.62
-                    }) * open_t,
+                    r: 20.0 / 255.0,
+                    g: 21.0 / 255.0,
+                    b: 24.0 / 255.0,
+                    a: base_alpha,
                 }
             } else {
                 D2D1_COLOR_F {
-                    r: 1.0,
-                    g: 1.0,
-                    b: 1.0,
-                    a: (if self.search_focused {
-                        0.92
-                    } else if self.search_hovered {
-                        0.86
-                    } else {
-                        0.80
-                    }) * open_t,
+                    r: 242.0 / 255.0,
+                    g: 244.0 / 255.0,
+                    b: 248.0 / 255.0,
+                    a: base_alpha,
                 }
             };
-            let search_bot_c = if tokens.dark {
-                D2D1_COLOR_F {
-                    r: 0.13,
-                    g: 0.15,
-                    b: 0.21,
-                    a: (if self.search_focused {
-                        0.74
-                    } else if self.search_hovered {
-                        0.66
-                    } else {
-                        0.58
-                    }) * open_t,
-                }
-            } else {
-                D2D1_COLOR_F {
-                    r: 0.95,
-                    g: 0.96,
-                    b: 0.99,
-                    a: (if self.search_focused {
-                        0.88
-                    } else if self.search_hovered {
-                        0.82
-                    } else {
-                        0.76
-                    }) * open_t,
-                }
-            };
-            let text_c = color_with_alpha(tokens.text, 0.97 * open_t);
+            let text_c = color_with_alpha(tokens.text, 0.97);
             // High-contrast WCAG AA secondary foreground for placeholder & search icon
             let sub_c = color_with_alpha(
                 tokens.text_secondary,
-                (if self.search_focused { 0.90 } else { 0.82 }) * open_t,
+                if self.search_focused { 0.92 } else { 0.84 },
             );
-            let accent_c = color_with_alpha(tokens.accent, 0.88 * open_t);
-            let accent_halo_c = color_with_alpha(tokens.accent, 0.22 * open_t);
+            let accent_c = color_with_alpha(tokens.accent, 0.88);
 
             let draw_ok = (|| -> Option<()> {
                 let bg_b = self.surface.get_or_create_brush(bg_c).ok()?;
-                let search_fallback_b = self.surface.get_or_create_brush(search_bot_c).ok()?;
                 let text_b = self.surface.get_or_create_brush(text_c).ok()?;
                 let sub_b = self.surface.get_or_create_brush(sub_c).ok()?;
                 let accent_b = self.surface.get_or_create_brush(accent_c).ok()?;
-                let accent_halo_b = self.surface.get_or_create_brush(accent_halo_c).ok()?;
                 let shadow_b = self
                     .surface
                     .get_or_create_brush(D2D1_COLOR_F {
                         r: 0.0,
                         g: 0.0,
                         b: 0.0,
-                        a: (if tokens.dark { 0.26 } else { 0.10 }) * open_t,
+                        a: if tokens.dark { 0.28 } else { 0.11 },
                     })
                     .ok()?;
                 let label_shadow_b = self
@@ -745,16 +1269,16 @@ impl LaunchpadState {
                         r: 0.0,
                         g: 0.0,
                         b: 0.0,
-                        a: (if tokens.dark { 0.44 } else { 0.0 }) * open_t,
+                        a: if tokens.dark { 0.46 } else { 0.0 },
                     })
                     .ok()?;
                 let pin_b = self
                     .surface
-                    .get_or_create_brush(color_with_alpha(tokens.accent, 0.95 * open_t))
+                    .get_or_create_brush(color_with_alpha(tokens.accent, 0.95))
                     .ok()?;
                 let lp_pin_b = self
                     .surface
-                    .get_or_create_brush(color_with_alpha(tokens.warning, 0.98 * open_t))
+                    .get_or_create_brush(color_with_alpha(tokens.warning, 0.98))
                     .ok()?;
                 let white_b = self
                     .surface
@@ -762,7 +1286,7 @@ impl LaunchpadState {
                         r: 0.98,
                         g: 0.99,
                         b: 1.0,
-                        a: 0.96 * open_t,
+                        a: 0.96,
                     })
                     .ok()?;
 
@@ -777,15 +1301,30 @@ impl LaunchpadState {
                     if need {
                         let search = self
                             .surface
-                            .create_font_ex(14.0 * ts, FontWeight::Medium, TextAlign::Center, rtl)
+                            .create_font_ex(
+                                glass_core::T_TITLE * ts,
+                                FontWeight::Medium,
+                                TextAlign::Center,
+                                rtl,
+                            )
                             .ok()?;
                         let label = self
                             .surface
-                            .create_font_ex(12.0 * ts, FontWeight::Medium, TextAlign::Center, rtl)
+                            .create_font_ex(
+                                glass_core::T_SECONDARY * ts,
+                                FontWeight::Medium,
+                                TextAlign::Center,
+                                rtl,
+                            )
                             .ok()?;
                         let initial = self
                             .surface
-                            .create_font_ex(21.0 * ts, FontWeight::Bold, TextAlign::Center, rtl)
+                            .create_font_ex(
+                                glass_core::T_DISPLAY * ts,
+                                FontWeight::Bold,
+                                TextAlign::Center,
+                                rtl,
+                            )
                             .ok()?;
                         *slot = Some(CachedLaunchpadFonts {
                             gfx_gen,
@@ -800,6 +1339,8 @@ impl LaunchpadState {
                     (cf.search.clone(), cf.label.clone(), cf.initial.clone())
                 };
 
+                ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+                ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
                 ctx.FillRectangle(
                     &D2D_RECT_F {
                         left: 0.0,
@@ -809,10 +1350,12 @@ impl LaunchpadState {
                     },
                     &bg_b,
                 );
+                ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+                ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
-                // Centered elevated macOS Launchpad search capsule with crisp focus ring & specular rim
+                // Centered elevated macOS Launchpad frosted search capsule with crisp focus ring & specular rim
                 let srect = self.search_rect();
-                let srad = 11.0_f32;
+                let srad = (srect.bottom - srect.top) * 0.5;
                 ctx.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: D2D_RECT_F {
@@ -826,41 +1369,16 @@ impl LaunchpadState {
                     },
                     &shadow_b,
                 );
-                if self.search_focused || !self.query.is_empty() {
-                    ctx.DrawRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left: srect.left - 1.2,
-                                top: srect.top - 1.2,
-                                right: srect.right + 1.2,
-                                bottom: srect.bottom + 1.2,
-                            },
-                            radiusX: srad + 1.2,
-                            radiusY: srad + 1.2,
-                        },
-                        &accent_halo_b,
-                        2.4,
-                        None,
-                    );
-                }
                 let srr = D2D1_ROUNDED_RECT {
                     rect: srect,
                     radiusX: srad,
                     radiusY: srad,
                 };
-                if let Ok(sgb) = self.surface.get_or_create_vertical_gradient(
-                    search_top_c,
-                    search_bot_c,
-                    srect.top,
-                    srect.bottom,
-                ) {
-                    ctx.FillRoundedRectangle(&srr, &sgb);
-                } else {
-                    ctx.FillRoundedRectangle(&srr, &search_fallback_b);
-                }
-                draw_specular_rim(&self.surface, srect, srad, tokens, open_t);
+                let search_lit = if self.search_hovered { 1.0 } else { 0.0 };
+                draw_tile_plate(&self.surface, srect, srad, tokens, search_lit, 1.0);
                 if self.search_focused || !self.query.is_empty() {
-                    ctx.DrawRoundedRectangle(&srr, &accent_b, 1.2, None);
+                    // Single crisp focus ring replacing stacked outer halo + specular + inner border.
+                    ctx.DrawRoundedRectangle(&srr, &accent_b, 1.4, None);
                 }
 
                 let placeholder = self.lang.t("dock.search");
@@ -870,7 +1388,12 @@ impl LaunchpadState {
                     sub_c
                 };
                 let scy = (srect.top + srect.bottom) * 0.5;
-                let _ = draw_vec_search(&self.surface, srect.left + 19.0, scy, 14.5, icon_col);
+                let search_icon_x = if rtl {
+                    srect.right - 19.0
+                } else {
+                    srect.left + 19.0
+                };
+                let _ = draw_vec_search(&self.surface, search_icon_x, scy, 14.5, icon_col);
                 let label_str = if self.query.is_empty() {
                     placeholder
                 } else {
@@ -906,7 +1429,13 @@ impl LaunchpadState {
                     let text_mid = (text_rect.left + text_rect.right) * 0.5;
                     let caret_x = if self.query.is_empty() {
                         let ph_w = self.surface.measure_text_width(placeholder, &font_search);
-                        (text_mid - ph_w * 0.5 - 2.0).max(text_rect.left + 2.0)
+                        if rtl {
+                            (text_mid + ph_w * 0.5 + 2.0).min(text_rect.right - 2.0)
+                        } else {
+                            (text_mid - ph_w * 0.5 - 2.0).max(text_rect.left + 2.0)
+                        }
+                    } else if rtl {
+                        (text_mid - measured_q * 0.5 - 2.0).max(text_rect.left + 2.0)
                     } else {
                         (text_mid + measured_q * 0.5 + 2.0).min(text_rect.right - 2.0)
                     };
@@ -929,24 +1458,14 @@ impl LaunchpadState {
                 if let Some(cr) = self.search_clear_rect() {
                     let ccx = (cr.left + cr.right) * 0.5;
                     let ccy = (cr.top + cr.bottom) * 0.5;
-                    let clear_bg = color_with_alpha(
-                        if self.clear_hovered {
-                            tokens.surface_hover
-                        } else {
-                            tokens.pill_glass_bg
-                        },
-                        open_t,
-                    );
-                    if let Ok(cb) = self.surface.get_or_create_brush(clear_bg) {
-                        ctx.FillEllipse(
-                            &D2D1_ELLIPSE {
-                                point: D2D_POINT_2F { x: ccx, y: ccy },
-                                radiusX: 8.5,
-                                radiusY: 8.5,
-                            },
-                            &cb,
-                        );
-                    }
+                    let well = D2D_RECT_F {
+                        left: ccx - tokens.radii.control,
+                        top: ccy - tokens.radii.control,
+                        right: ccx + tokens.radii.control,
+                        bottom: ccy + tokens.radii.control,
+                    };
+                    let lit = if self.clear_hovered { 1.0 } else { 0.0 };
+                    draw_tile_plate(&self.surface, well, tokens.radii.control, tokens, lit, 1.0);
                     let d = 2.8;
                     let xb = if self.clear_hovered { &text_b } else { &sub_b };
                     ctx.DrawLine(
@@ -981,19 +1500,16 @@ impl LaunchpadState {
                     let show_loading =
                         self.apps.is_empty() && (self.is_scanning || is_apps_scan_in_progress());
                     if show_loading {
-                        // Draw smooth orbiting loading dots while first-launch scan is running
                         let t = self.opened_at.elapsed().as_secs_f32();
                         let spin_cx = self.w_dip * 0.5;
                         let spin_cy = gt + 76.0;
                         let r_orbit = 14.0_f32;
                         for k in 0..8 {
-                            let phase = t * 5.2 - (k as f32) * (std::f32::consts::TAU / 8.0);
-                            let fade = ((8 - k) as f32 / 8.0).powf(1.6) * open_t;
+                            let fade = ((8 - k) as f32 / 8.0).powf(1.6);
                             let mut dot_c = text_c;
                             dot_c.a = (0.85 * fade).clamp(0.05, 0.92);
                             if let Ok(db) = self.surface.get_or_create_brush(dot_c) {
                                 let angle = t * 4.0 + (k as f32) * (std::f32::consts::TAU / 8.0);
-                                let _ = phase;
                                 let dx = spin_cx + angle.cos() * r_orbit;
                                 let dy = spin_cy + angle.sin() * r_orbit;
                                 let rad = 2.0 + 1.1 * ((8 - k) as f32 / 8.0);
@@ -1041,78 +1557,103 @@ impl LaunchpadState {
                     }
                 }
 
-                // Render visible page(s) during smooth horizontal spring swipe!
+                // Render visible page(s) during smooth horizontal spring swipe + rubber-band!
                 let base_icon_sz = 64.0_f32;
                 let first_vis_p = (page_pos.floor() as isize).max(0) as usize;
                 let last_vis_p =
                     ((page_pos.ceil() as isize).max(0) as usize).min(pages.saturating_sub(1));
+                let interp_mode = if page_moving {
+                    D2D1_INTERPOLATION_MODE_LINEAR
+                } else {
+                    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC
+                };
+
+                let label_max_w = (cw * 0.92).max(16.0);
+                let cw_q = (label_max_w * 4.0).round() as u16;
+                let layout_key = (gfx_gen, ts_q, cw_q, rtl);
+                if let Ok(mut layouts) = self.cached_label_layouts.try_borrow_mut() {
+                    if self.cached_label_layout_key.get() != layout_key
+                        || layouts.len() != self.apps.len()
+                    {
+                        layouts.clear();
+                        layouts.resize(self.apps.len(), None);
+                        self.cached_label_layout_key.set(layout_key);
+                    }
+                }
+                let text_brush: ID2D1Brush = text_b.cast().ok()?;
+                let label_shadow_brush: ID2D1Brush = label_shadow_b.cast().ok()?;
+
+                let plate_alpha = self.plate_alpha.value.clamp(0.0, 1.0);
+                if plate_alpha > 0.01 {
+                    let [cx, top] = [self.plate[0].value, self.plate[1].value];
+                    let cx = cx + (self.page as f32 - page_pos) * page_stride_x;
+                    let plate = D2D_RECT_F {
+                        left: cx - 54.0,
+                        top: top + 2.0,
+                        right: cx + 54.0,
+                        bottom: top + base_icon_sz + 44.0,
+                    };
+                    draw_tile_plate(
+                        &self.surface,
+                        plate,
+                        glass_core::concentric_radius(tokens.radii.popover, 12.0),
+                        tokens,
+                        0.5,
+                        plate_alpha,
+                    );
+                }
 
                 for p in first_vis_p..=last_vis_p {
                     let page_dx = (p as f32 - page_pos) * page_stride_x;
-                    let page_alpha =
-                        (1.0 - (p as f32 - page_pos).abs() * 0.55).clamp(0.0, 1.0) * open_t;
+                    let page_alpha = (1.0 - (p as f32 - page_pos).abs() * 0.55).clamp(0.0, 1.0);
                     if page_alpha <= 0.01 {
                         continue;
                     }
-                    let slice = self.page_slice_at(p);
-                    for (slot, &app_idx) in slice.iter().enumerate() {
-                        let col = slot % COLS;
-                        let row = slot / COLS;
-                        let raw_cx = gl + col as f32 * cw + cw * 0.5 + page_dx;
-                        let raw_top = gt + row as f32 * ch;
-                        // Apply smooth macOS Launchpad open/close zoom centered on screen
-                        let cx = cx_screen + (raw_cx - cx_screen) * zoom;
-                        let cell_top = cy_screen + (raw_top - cy_screen) * zoom;
+                    let modulate_page = page_alpha < 0.999;
+                    let _op_text =
+                        modulate_page.then(|| GfxSurface::with_brush_opacity(&text_b, page_alpha));
+                    let _op_lsh = modulate_page
+                        .then(|| GfxSurface::with_brush_opacity(&label_shadow_b, page_alpha));
+                    let _op_pin =
+                        modulate_page.then(|| GfxSurface::with_brush_opacity(&pin_b, page_alpha));
+                    let _op_lp_pin = modulate_page
+                        .then(|| GfxSurface::with_brush_opacity(&lp_pin_b, page_alpha));
+                    let _op_sh = modulate_page
+                        .then(|| GfxSurface::with_brush_opacity(&shadow_b, page_alpha));
+                    let _op_white =
+                        modulate_page.then(|| GfxSurface::with_brush_opacity(&white_b, page_alpha));
 
-                        let hover_scale = if p == self.page {
-                            self.hover_springs[slot].value.clamp(0.88, 1.20)
+                    let slice = self.page_slice_at(p);
+                    // Pass 1: hover cards, app icons / fallback squircles, and pin dots (zero
+                    // per-tile SetAntialiasMode switches so Direct2D batches all bitmaps cleanly).
+                    for (slot, &app_idx) in slice.iter().enumerate() {
+                        let raw_col = slot % COLS;
+                        let col = if rtl { COLS - 1 - raw_col } else { raw_col };
+                        let row = slot / COLS;
+                        let cx = gl + col as f32 * cw + cw * 0.5 + page_dx;
+                        if cx + cw * 0.5 < 0.0 || cx - cw * 0.5 > self.w_dip {
+                            continue;
+                        }
+                        let cell_top = gt + row as f32 * ch;
+
+                        let page_focus = (1.0 - (p as f32 - page_pos).abs()).clamp(0.0, 1.0);
+                        let raw_hover_scale = if p == self.page {
+                            self.hover_springs[slot].value.clamp(0.90, 1.18)
                         } else {
                             1.0
                         };
-                        let hover_t = if hover_scale >= 1.0 {
-                            ((hover_scale - 1.0) / 0.065).clamp(0.0, 1.0)
-                        } else {
-                            0.45
-                        };
-                        let icon_sz = base_icon_sz * zoom * hover_scale;
+                        let hover_scale = 1.0 + (raw_hover_scale - 1.0) * page_focus;
+                        // The spring overshoots below 1.0 on the way back; that is not a press.
+                        let hover_t = ((hover_scale - 1.0) / 0.08).clamp(0.0, 1.0);
+                        let icon_sz = base_icon_sz * hover_scale;
                         let lift_y = if hover_scale >= 1.0 {
-                            -2.5 * hover_t
+                            -3.0 * hover_t
                         } else {
-                            0.8
+                            1.0
                         };
-
-                        if hover_t > 0.04 && p == self.page {
-                            let hov_rect = D2D_RECT_F {
-                                left: cx - 54.0 * zoom,
-                                top: cell_top + 2.0,
-                                right: cx + 54.0 * zoom,
-                                bottom: cell_top + base_icon_sz * zoom + 44.0,
-                            };
-                            let hc = color_with_alpha(
-                                tokens.pill_glass_bg,
-                                (if tokens.dark { 0.72 } else { 0.85 }) * open_t * hover_t,
-                            );
-                            if let Ok(hb) = self.surface.get_or_create_brush(hc) {
-                                ctx.FillRoundedRectangle(
-                                    &D2D1_ROUNDED_RECT {
-                                        rect: hov_rect,
-                                        radiusX: tokens.radii.popover,
-                                        radiusY: tokens.radii.popover,
-                                    },
-                                    &hb,
-                                );
-                            }
-                            draw_specular_rim(
-                                &self.surface,
-                                hov_rect,
-                                tokens.radii.popover,
-                                tokens,
-                                0.55 * open_t * hover_t,
-                            );
-                        }
 
                         let app = &self.apps[app_idx];
-                        let icon_cy = cell_top + 10.0 + base_icon_sz * zoom * 0.5 + lift_y;
+                        let icon_cy = cell_top + 10.0 + base_icon_sz * 0.5 + lift_y;
                         let dest = D2D_RECT_F {
                             left: cx - icon_sz * 0.5,
                             top: icon_cy - icon_sz * 0.5,
@@ -1131,7 +1672,7 @@ impl LaunchpadState {
                                 &bmp.bitmap,
                                 Some(&dest),
                                 page_alpha,
-                                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                                interp_mode,
                                 Some(&src),
                                 None,
                             );
@@ -1163,13 +1704,13 @@ impl LaunchpadState {
                                 r: c_top[0],
                                 g: c_top[1],
                                 b: c_top[2],
-                                a: 0.95 * page_alpha,
+                                a: 0.95,
                             };
                             let bot_f = D2D1_COLOR_F {
                                 r: c_bot[0],
                                 g: c_bot[1],
                                 b: c_bot[2],
-                                a: 0.97 * page_alpha,
+                                a: 0.97,
                             };
                             ctx.FillRoundedRectangle(
                                 &D2D1_ROUNDED_RECT {
@@ -1195,50 +1736,62 @@ impl LaunchpadState {
                                 tile_r.top,
                                 tile_r.bottom,
                             ) {
+                                let _op = modulate_page
+                                    .then(|| GfxSurface::with_brush_opacity(&fgb, page_alpha));
                                 ctx.FillRoundedRectangle(&tile_rr, &fgb);
                             } else if let Ok(fb) = self.surface.get_or_create_brush(bot_f) {
+                                let _op = modulate_page
+                                    .then(|| GfxSurface::with_brush_opacity(&fb, page_alpha));
                                 ctx.FillRoundedRectangle(&tile_rr, &fb);
                             }
-                            draw_specular_rim(&self.surface, tile_r, tile_rad, tokens, page_alpha);
-                            let init: String = app
-                                .name
-                                .chars()
-                                .find(|c| c.is_alphanumeric())
-                                .or_else(|| app.name.chars().next())
-                                .into_iter()
-                                .collect::<String>()
-                                .to_uppercase();
-                            let iw: Vec<u16> = init.encode_utf16().collect();
-                            ctx.DrawText(
-                                &iw,
-                                &font_initial,
-                                &tile_r,
-                                &white_b,
-                                D2D1_DRAW_TEXT_OPTIONS_NONE,
-                                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-                            );
+                            if !page_moving {
+                                draw_specular_rim(
+                                    &self.surface,
+                                    tile_r,
+                                    tile_rad,
+                                    tokens,
+                                    page_alpha,
+                                );
+                            }
+                            if let Some(iw) = self.cached_initials_utf16.get(app_idx) {
+                                ctx.DrawText(
+                                    iw,
+                                    &font_initial,
+                                    &tile_r,
+                                    &white_b,
+                                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                                    windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                                );
+                            }
                         }
 
                         // Golden badge if pinned in Launchpad, blue badge if pinned in Dock
-                        let in_lp = self.is_lp_pinned(&app.launch_path);
-                        let in_dock = self.is_pinned(&app.launch_path);
-                        if in_lp {
+                        let pin_flag = self.cached_pin_flags.get(app_idx).copied().unwrap_or(0);
+                        if pin_flag == 2 {
                             ctx.FillEllipse(
                                 &D2D1_ELLIPSE {
                                     point: D2D_POINT_2F {
-                                        x: dest.right - 4.0,
+                                        x: if rtl {
+                                            dest.left + 4.0
+                                        } else {
+                                            dest.right - 4.0
+                                        },
                                         y: dest.top + 4.0,
                                     },
-                                    radiusX: 5.0,
-                                    radiusY: 5.0,
+                                    radiusX: tokens.radii.sm,
+                                    radiusY: tokens.radii.sm,
                                 },
                                 &lp_pin_b,
                             );
-                        } else if in_dock {
+                        } else if pin_flag == 1 {
                             ctx.FillEllipse(
                                 &D2D1_ELLIPSE {
                                     point: D2D_POINT_2F {
-                                        x: dest.right - 4.0,
+                                        x: if rtl {
+                                            dest.left + 4.0
+                                        } else {
+                                            dest.right - 4.0
+                                        },
                                         y: dest.top + 4.0,
                                     },
                                     radiusX: 4.0,
@@ -1247,45 +1800,58 @@ impl LaunchpadState {
                                 &pin_b,
                             );
                         }
+                    }
 
-                        let short_name: String = if app.name.chars().count() > 16 {
-                            let mut s: String = app.name.chars().take(15).collect();
-                            s.push('…');
-                            s
-                        } else {
-                            app.name.clone()
-                        };
-                        let nw: Vec<u16> = short_name.encode_utf16().collect();
-                        let label_top = cell_top + 10.0 + base_icon_sz * zoom + 6.0;
-                        let lbl_rect = D2D_RECT_F {
-                            left: cx - cw * 0.46,
-                            top: label_top,
-                            right: cx + cw * 0.46,
-                            bottom: label_top + 28.0,
-                        };
-                        if tokens.dark {
-                            ctx.DrawText(
-                                &nw,
-                                &font_label,
-                                &D2D_RECT_F {
-                                    left: lbl_rect.left,
-                                    top: lbl_rect.top + 0.9,
-                                    right: lbl_rect.right,
-                                    bottom: lbl_rect.bottom + 0.9,
+                    // Pass 2: batch all visible app labels together with a single RefCell borrow.
+                    if let Ok(mut layouts) = self.cached_label_layouts.try_borrow_mut() {
+                        for (slot, &app_idx) in slice.iter().enumerate() {
+                            let raw_col = slot % COLS;
+                            let col = if rtl { COLS - 1 - raw_col } else { raw_col };
+                            let row = slot / COLS;
+                            let cx = gl + col as f32 * cw + cw * 0.5 + page_dx;
+                            if cx + cw * 0.5 < 0.0 || cx - cw * 0.5 > self.w_dip {
+                                continue;
+                            }
+                            let Some(nw) = self.cached_labels_utf16.get(app_idx) else {
+                                continue;
+                            };
+                            let Some(slot_ref) = layouts.get_mut(app_idx) else {
+                                continue;
+                            };
+                            if slot_ref.is_none() {
+                                *slot_ref = self
+                                    .surface
+                                    .dwrite_factory
+                                    .CreateTextLayout(nw, &font_label, label_max_w, 28.0)
+                                    .ok();
+                            }
+                            let Some(layout) = slot_ref.as_ref() else {
+                                continue;
+                            };
+                            let cell_top = gt + row as f32 * ch;
+                            let label_top = cell_top + 10.0 + base_icon_sz + 6.0;
+                            let lbl_left = cx - label_max_w * 0.5;
+                            if tokens.dark && !page_moving {
+                                ctx.DrawTextLayout(
+                                    D2D_POINT_2F {
+                                        x: lbl_left,
+                                        y: label_top + 0.9,
+                                    },
+                                    layout,
+                                    &label_shadow_brush,
+                                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                                );
+                            }
+                            ctx.DrawTextLayout(
+                                D2D_POINT_2F {
+                                    x: lbl_left,
+                                    y: label_top,
                                 },
-                                &label_shadow_b,
-                                D2D1_DRAW_TEXT_OPTIONS_NONE,
-                                windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+                                layout,
+                                &text_brush,
+                                D2D1_DRAW_TEXT_OPTIONS_CLIP,
                             );
                         }
-                        ctx.DrawText(
-                            &nw,
-                            &font_label,
-                            &lbl_rect,
-                            &text_b,
-                            D2D1_DRAW_TEXT_OPTIONS_NONE,
-                            windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
-                        );
                     }
                 }
 
@@ -1303,56 +1869,48 @@ impl LaunchpadState {
                         right: start_x + total_w + pill_pad_x,
                         bottom: dy + pill_h * 0.5,
                     };
-                    if let Ok(pb) = self.surface.get_or_create_brush(color_with_alpha(
-                        tokens.pill_glass_bg,
-                        (if tokens.dark { 0.80 } else { 0.88 }) * open_t,
-                    )) {
-                        ctx.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: pager_pill,
-                                radiusX: pill_h * 0.5,
-                                radiusY: pill_h * 0.5,
-                            },
-                            &pb,
-                        );
-                    }
-                    draw_specular_rim(
-                        &self.surface,
-                        pager_pill,
-                        pill_h * 0.5,
-                        tokens,
-                        0.70 * open_t,
-                    );
+                    draw_tile_plate(&self.surface, pager_pill, pill_h * 0.5, tokens, 0.0, 1.0);
 
                     for p in 0..pages {
-                        let cx = start_x + p as f32 * spacing;
-                        let focus = (1.0 - (p as f32 - page_pos).abs()).clamp(0.0, 1.0);
-                        let half_w = 2.9 + focus * 3.1;
-                        let half_h = 2.9;
-                        let dot_alpha = (0.34 + focus * 0.58) * open_t;
-                        let dot_c = color_with_alpha(tokens.text, dot_alpha);
-                        if let Ok(db) = self.surface.get_or_create_brush(dot_c) {
-                            ctx.FillRoundedRectangle(
-                                &D2D1_ROUNDED_RECT {
-                                    rect: D2D_RECT_F {
-                                        left: cx - half_w,
-                                        top: dy - half_h,
-                                        right: cx + half_w,
-                                        bottom: dy + half_h,
-                                    },
-                                    radiusX: half_h,
-                                    radiusY: half_h,
+                        let draw_p = visual_dot_index(p, pages, rtl);
+                        let cx = start_x + draw_p as f32 * spacing;
+                        let raw_focus = (1.0 - (p as f32 - page_pos).abs()).clamp(0.0, 1.0);
+                        // Smooth cubic smoothstep + subtle vertical settle on the active dot pill.
+                        let s = raw_focus * raw_focus * (3.0 - 2.0 * raw_focus);
+                        let half_w = 2.8 + s * 6.0;
+                        let half_h = 2.8 + s * 0.6;
+                        let dot_alpha = 0.34 + s * 0.60;
+                        let _op = GfxSurface::with_brush_opacity(&text_b, dot_alpha);
+                        ctx.FillRoundedRectangle(
+                            &D2D1_ROUNDED_RECT {
+                                rect: D2D_RECT_F {
+                                    left: cx - half_w,
+                                    top: dy - half_h,
+                                    right: cx + half_w,
+                                    bottom: dy + half_h,
                                 },
-                                &db,
-                            );
-                        }
+                                radiusX: half_h,
+                                radiusY: half_h,
+                            },
+                            &text_b,
+                        );
                     }
                 }
                 Some(())
             })();
             let _ = draw_ok;
         }
-        let _ = frame.finish_immediate(&self.surface);
+        if let Err(e) = frame.finish_immediate(&self.surface) {
+            if matches!(
+                self.surface.recover_after_error(self.hwnd, e.code().0),
+                Ok(true)
+            ) {
+                if let Ok(mut layouts) = self.cached_label_layouts.try_borrow_mut() {
+                    layouts.clear();
+                }
+                self.cached_label_layout_key.set((0, 0, 0, false));
+            }
+        }
     }
 }
 
@@ -1366,6 +1924,42 @@ enum LaunchpadClickAction {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Where an arrow key leads from the current tile.
+#[derive(Debug, PartialEq, Eq)]
+enum KeyStep {
+    Slot(usize),
+    NextPage,
+    PrevPage,
+    Stay,
+}
+
+fn key_step(from: Option<usize>, dx: i32, dy: i32, len: usize) -> KeyStep {
+    if len == 0 {
+        return KeyStep::Stay;
+    }
+    // The first key press only shows where the selection is.
+    let Some(from) = from else {
+        return KeyStep::Slot(0);
+    };
+    let to = from as i32 + dx + dy * COLS as i32;
+    if to < 0 {
+        if dx < 0 {
+            KeyStep::PrevPage
+        } else {
+            KeyStep::Stay
+        }
+    } else if (to as usize) < len {
+        KeyStep::Slot(to as usize)
+    } else if dx > 0 {
+        KeyStep::NextPage
+    } else if from / COLS < (len - 1) / COLS {
+        // The last row is shorter: land on its last tile.
+        KeyStep::Slot(len - 1)
+    } else {
+        KeyStep::Stay
+    }
+}
+
 fn decide_launchpad_lbuttonup(
     was_drag_active: bool,
     was_dragged: bool,
@@ -1409,6 +2003,7 @@ fn decide_launchpad_lbuttonup(
     }
 }
 
+#[cfg(test)]
 fn hit_test_grid_tile(
     x: f32,
     y: f32,
@@ -1418,21 +2013,40 @@ fn hit_test_grid_tile(
     ch: f32,
     page_len: usize,
 ) -> Option<usize> {
+    hit_test_grid_tile_rtl(x, y, gl, gt, cw, ch, page_len, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn hit_test_grid_tile_rtl(
+    x: f32,
+    y: f32,
+    gl: f32,
+    gt: f32,
+    cw: f32,
+    ch: f32,
+    page_len: usize,
+    rtl: bool,
+) -> Option<usize> {
     if x < gl || y < gt || cw <= 1.0 || ch <= 1.0 {
         return None;
     }
-    let col = ((x - gl) / cw) as usize;
+    let visual_col = ((x - gl) / cw) as usize;
     let row = ((y - gt) / ch) as usize;
-    if col >= COLS || row >= ROWS {
+    if visual_col >= COLS || row >= ROWS {
         return None;
     }
+    let col = if rtl {
+        COLS - 1 - visual_col
+    } else {
+        visual_col
+    };
     let slot = row * COLS + col;
     if slot >= page_len {
         return None;
     }
     // Match the rendered visual app tile (icon + label hover capsule) so clicks in
     // empty margins between icons are recognized as unused background and dismiss cleanly.
-    let cx = gl + col as f32 * cw + cw * 0.5;
+    let cx = gl + visual_col as f32 * cw + cw * 0.5;
     let cell_top = gt + row as f32 * ch;
     let half_w = 54.0_f32.min(cw * 0.48);
     let tile_top = cell_top + 2.0;
@@ -1543,46 +2157,66 @@ fn handle_launchpad_rclick(x_px: i32, y_px: i32) {
         lang.is_rtl(),
         entries,
     );
+    let mut external_action: u8 = 0;
     LP.with(|c| {
         if let Ok(mut guard) = c.try_borrow_mut() {
             if let Some(st) = guard.as_mut() {
                 st.menu_open = false;
                 match choice {
                     Some(APP_OPEN) => {
-                        launch_app(&path, "");
+                        external_action = 1;
                         st.closed = true;
                     }
                     Some(APP_ADMIN) => {
-                        launch_app_as_admin(&path);
+                        external_action = 2;
                         st.closed = true;
                     }
                     Some(APP_LP_PIN_TOGGLE) => {
                         st.toggle_lp_pin(&path);
-                        force_foreground_window(lp_hwnd);
-                        st.render();
+                        external_action = 4;
                     }
                     Some(APP_PIN_TOGGLE) => {
                         if is_dock_pinned {
                             st.pinned_lower.remove(&path.to_ascii_lowercase());
-                            st.outcome = LaunchpadOutcome::UnpinFromDock { path };
+                            st.outcome = LaunchpadOutcome::UnpinFromDock { path: path.clone() };
                         } else {
                             st.pinned_lower.insert(path.to_ascii_lowercase());
-                            st.outcome = LaunchpadOutcome::PinToDock { name, path };
+                            st.outcome = LaunchpadOutcome::PinToDock {
+                                name,
+                                path: path.clone(),
+                            };
                         }
+                        st.rebuild_pin_flags();
                         st.closed = true;
                     }
                     Some(APP_LOCATION) => {
-                        open_file_location(&path);
+                        external_action = 3;
                         st.closed = true;
                     }
                     _ => {
-                        force_foreground_window(lp_hwnd);
-                        st.render();
+                        external_action = 4;
                     }
                 }
             }
         }
     });
+    // Execute Win32 Shell / focus calls strictly OUTSIDE any `LP` RefCell borrow!
+    match external_action {
+        1 => launch_app(&path, ""),
+        2 => launch_app_as_admin(&path),
+        3 => open_file_location(&path),
+        4 => {
+            force_foreground_window(lp_hwnd);
+            LP.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        st.render();
+                    }
+                }
+            });
+        }
+        _ => {}
+    }
 }
 
 unsafe extern "system" fn lp_wnd_proc(
@@ -1598,6 +2232,14 @@ unsafe extern "system" fn lp_wnd_proc(
 }
 
 unsafe fn lp_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if glass_gfx::is_user_input(msg)
+        && LP.with(|cell| {
+            cell.try_borrow()
+                .is_ok_and(|st| st.as_ref().is_some_and(|st| st.closing || st.closed))
+        })
+    {
+        return glass_gfx::ignore_input_while_closing(msg);
+    }
     match msg {
         WM_NCHITTEST => LRESULT(HTCLIENT as isize),
         WM_SETCURSOR => {
@@ -1674,7 +2316,8 @@ unsafe fn lp_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                                 st.clear_hovered = false;
                                 st.refilter();
                             }
-                            st.render();
+                            st.content_dirty = true;
+                            st.mark_animating();
                             return;
                         }
                         if st.search_focused {
@@ -1740,20 +2383,16 @@ unsafe fn lp_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                                 let stride = (st.w_dip * 0.84).max(320.0);
                                 let max_p = st.page_count().saturating_sub(1) as f32;
                                 let raw_p = st.drag_base_page - dx / stride;
-                                let clamped = if raw_p < 0.0 {
-                                    raw_p * 0.28
-                                } else if raw_p > max_p {
-                                    max_p + (raw_p - max_p) * 0.28
-                                } else {
-                                    raw_p
-                                };
+                                let clamped = rubberband_page_offset(raw_p, max_p);
                                 let now = Instant::now();
                                 let dt = (now - st.drag_last_t).as_secs_f32().max(0.001);
                                 let inst_v = -(xd - st.drag_last_x_dip) / stride / dt;
-                                st.drag_vel_pages = st.drag_vel_pages * 0.6 + inst_v * 0.4;
+                                st.drag_vel_pages =
+                                    (st.drag_vel_pages * 0.55 + inst_v * 0.45).clamp(-8.0, 8.0);
                                 st.drag_last_x_dip = xd;
                                 st.drag_last_t = now;
                                 st.page_spring.snap(clamped);
+                                st.content_dirty = true;
                                 st.mark_animating();
                                 return;
                             }
@@ -1773,8 +2412,10 @@ unsafe fn lp_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                             || next_ch != st.clear_hovered
                         {
                             st.hovered = next;
+                            st.key_slot = None;
                             st.search_hovered = next_sh;
                             st.clear_hovered = next_ch;
+                            st.content_dirty = true;
                             st.mark_animating();
                         }
                     }
@@ -1796,6 +2437,7 @@ unsafe fn lp_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                             st.pressed_slot = None;
                             st.search_hovered = false;
                             st.clear_hovered = false;
+                            st.content_dirty = true;
                             st.mark_animating();
                         }
                     }
@@ -1805,28 +2447,32 @@ unsafe fn lp_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
         }
         WM_DPICHANGED => {
             if let Some((new_dpi, r)) = dpi_from_wm_dpichanged(wparam, lparam) {
+                let w = (r.right - r.left).max(1);
+                let h = (r.bottom - r.top).max(1);
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND::default(),
+                    r.left,
+                    r.top,
+                    w,
+                    h,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
                 LP.with(|c| {
                     if let Ok(mut guard) = c.try_borrow_mut() {
                         if let Some(st) = guard.as_mut() {
-                            let w = (r.right - r.left).max(1);
-                            let h = (r.bottom - r.top).max(1);
                             st.dpi = new_dpi;
                             st.origin_x = r.left;
                             st.origin_y = r.top;
                             st.w_dip = w as f32 * 96.0 / new_dpi;
                             st.h_dip = h as f32 * 96.0 / new_dpi;
-                            let _ = SetWindowPos(
-                                hwnd,
-                                HWND::default(),
-                                r.left,
-                                r.top,
-                                w,
-                                h,
-                                SWP_NOZORDER | SWP_NOACTIVATE,
-                            );
                             let _ = st.surface.resize(w as u32, h as u32, new_dpi);
                             *st.cached_fonts.get_mut() = None;
-                            st.render();
+                            st.cached_label_layouts.get_mut().clear();
+                            st.cached_label_layout_key.set((0, 0, 0, false));
+                            st.last_comp_open_t = -1.0;
+                            st.content_dirty = true;
+                            st.mark_animating();
                         }
                     }
                 });
@@ -1838,22 +2484,83 @@ unsafe fn lp_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             LP.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
-                        if st.drag_active {
-                            st.pointer_moved = true;
+                        if st.drag_active || st.closing {
+                            if st.drag_active {
+                                st.pointer_moved = true;
+                            }
+                            return;
                         }
                         let pages = st.page_count();
-                        st.wheel_accum += delta;
-                        if st.wheel_accum <= -120 {
-                            st.wheel_accum = 0;
+                        let step = step_wheel_page(
+                            &mut st.wheel_accum,
+                            &mut st.last_wheel_at,
+                            &mut st.last_wheel_page_at,
+                            -delta,
+                            120,
+                            Instant::now(),
+                        );
+                        if step > 0 {
                             if st.page + 1 < pages {
                                 let next = st.page + 1;
                                 st.set_page(next);
+                            } else if pages > 1 && st.tokens.motion.enabled {
+                                st.page_spring.velocity = (st.page_spring.velocity + 1.4).min(2.6);
+                                st.content_dirty = true;
+                                st.mark_animating();
                             }
-                        } else if st.wheel_accum >= 120 {
-                            st.wheel_accum = 0;
+                        } else if step < 0 {
                             if st.page > 0 {
                                 let prev = st.page - 1;
                                 st.set_page(prev);
+                            } else if pages > 1 && st.tokens.motion.enabled {
+                                st.page_spring.velocity = (st.page_spring.velocity - 1.4).max(-2.6);
+                                st.content_dirty = true;
+                                st.mark_animating();
+                            }
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_MOUSEHWHEEL => {
+            let delta = ((wparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            LP.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        if st.drag_active || st.closing {
+                            if st.drag_active {
+                                st.pointer_moved = true;
+                            }
+                            return;
+                        }
+                        let pages = st.page_count();
+                        let dir = if st.lang.is_rtl() { -delta } else { delta };
+                        let step = step_wheel_page(
+                            &mut st.hwheel_accum,
+                            &mut st.last_hwheel_at,
+                            &mut st.last_wheel_page_at,
+                            dir,
+                            120,
+                            Instant::now(),
+                        );
+                        if step > 0 {
+                            if st.page + 1 < pages {
+                                let next = st.page + 1;
+                                st.set_page(next);
+                            } else if pages > 1 && st.tokens.motion.enabled {
+                                st.page_spring.velocity = (st.page_spring.velocity + 1.4).min(2.6);
+                                st.content_dirty = true;
+                                st.mark_animating();
+                            }
+                        } else if step < 0 {
+                            if st.page > 0 {
+                                let prev = st.page - 1;
+                                st.set_page(prev);
+                            } else if pages > 1 && st.tokens.motion.enabled {
+                                st.page_spring.velocity = (st.page_spring.velocity - 1.4).max(-2.6);
+                                st.content_dirty = true;
+                                st.mark_animating();
                             }
                         }
                     }
@@ -1866,6 +2573,7 @@ unsafe fn lp_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         if st.pressed_slot.take().is_some() {
+                            st.content_dirty = true;
                             st.mark_animating();
                         }
                         st.pressed_on_dots = false;
@@ -1873,13 +2581,24 @@ unsafe fn lp_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                             st.drag_active = false;
                             if st.drag_moved {
                                 let max_p = st.page_count().saturating_sub(1);
-                                let projected = (st.page_spring.value + st.drag_vel_pages * 0.14)
+                                let release_v = clamp_boundary_release_vel(
+                                    st.page_spring.value,
+                                    max_p as f32,
+                                    st.drag_vel_pages,
+                                );
+                                let projected = (st.page_spring.value + release_v * 0.16)
                                     .round()
                                     .clamp(0.0, max_p as f32)
                                     as usize;
                                 st.page = projected;
+                                st.page_spring.config =
+                                    launchpad_page_spring_config(st.tokens.motion);
+                                // Exact velocity handoff from pointer drag to silky page spring!
+                                st.page_spring.velocity = release_v;
                                 st.page_spring.set_target(projected as f32);
+                                st.trim_distant_page_icons();
                                 st.schedule_visible_icons();
+                                st.content_dirty = true;
                                 st.mark_animating();
                             }
                             st.drag_moved = false;
@@ -1932,13 +2651,24 @@ unsafe fn lp_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         match action {
                             LaunchpadClickAction::FinishSwipe => {
                                 let max_p = st.page_count().saturating_sub(1);
-                                let projected = (st.page_spring.value + st.drag_vel_pages * 0.14)
+                                let release_v = clamp_boundary_release_vel(
+                                    st.page_spring.value,
+                                    max_p as f32,
+                                    st.drag_vel_pages,
+                                );
+                                let projected = (st.page_spring.value + release_v * 0.16)
                                     .round()
                                     .clamp(0.0, max_p as f32)
                                     as usize;
                                 st.page = projected;
+                                st.page_spring.config =
+                                    launchpad_page_spring_config(st.tokens.motion);
+                                // Seamless velocity handoff into silky Launchpad glide spring
+                                st.page_spring.velocity = release_v;
                                 st.page_spring.set_target(projected as f32);
+                                st.trim_distant_page_icons();
                                 st.schedule_visible_icons();
+                                st.content_dirty = true;
                                 st.mark_animating();
                             }
                             LaunchpadClickAction::SelectPage(p) => {
@@ -2000,7 +2730,8 @@ unsafe fn lp_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                                 st.refilter();
                             } else if st.search_focused {
                                 st.search_focused = false;
-                                st.render();
+                                st.content_dirty = true;
+                                st.mark_animating();
                             } else {
                                 st.request_close();
                             }
@@ -2013,18 +2744,23 @@ unsafe fn lp_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                                 st.refilter();
                             }
                         } else if vk == VK_RETURN.0 {
-                            if let Some(&first) = st.page_slice().first() {
-                                launch_app(&st.apps[first].launch_path, "");
+                            let slot = st.key_slot.unwrap_or(0);
+                            if let Some(&app) = st.page_slice().get(slot) {
+                                launch_app(&st.apps[app].launch_path, "");
                                 st.request_close();
                             }
-                        } else if (vk == VK_RIGHT.0 || vk == VK_NEXT.0)
-                            && st.page + 1 < st.page_count()
-                        {
-                            let next = st.page + 1;
-                            st.set_page(next);
-                        } else if (vk == VK_LEFT.0 || vk == VK_PRIOR.0) && st.page > 0 {
-                            let prev = st.page - 1;
-                            st.set_page(prev);
+                        } else if vk == VK_NEXT.0 && st.page + 1 < st.page_count() {
+                            st.set_page(st.page + 1);
+                        } else if vk == VK_PRIOR.0 && st.page > 0 {
+                            st.set_page(st.page - 1);
+                        } else if vk == VK_RIGHT.0 {
+                            st.select_with_keys(1, 0);
+                        } else if vk == VK_LEFT.0 {
+                            st.select_with_keys(-1, 0);
+                        } else if vk == VK_DOWN.0 {
+                            st.select_with_keys(0, 1);
+                        } else if vk == VK_UP.0 {
+                            st.select_with_keys(0, -1);
                         }
                     }
                 }
@@ -2035,9 +2771,11 @@ unsafe fn lp_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             LP.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
-                        if st.pull_ready_icons_from_cache() {
+                        if st.upload_pending_icons_budgeted(MAX_ICON_UPLOADS_PER_FRAME)
+                            || !st.ram_ready_queue.is_empty()
+                        {
+                            st.content_dirty = true;
                             st.mark_animating();
-                            st.render();
                         }
                     }
                 }
@@ -2138,7 +2876,7 @@ pub fn show_launchpad_themed(
             return empty_res;
         };
         LP_REG.with(|reg| {
-            if !*reg.borrow() {
+            if !reg.get() {
                 let wc = WNDCLASSEXW {
                     cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                     lpfnWndProc: Some(lp_wnd_proc),
@@ -2148,7 +2886,7 @@ pub fn show_launchpad_themed(
                     ..Default::default()
                 };
                 RegisterClassExW(&wc);
-                *reg.borrow_mut() = true;
+                reg.set(true);
             }
         });
 
@@ -2158,24 +2896,12 @@ pub fn show_launchpad_themed(
         let sw = mon.width();
         let sh = mon.height();
         let dpi = mon.dpi;
-        let backdrop_style = if tokens.effects.blur_enabled {
-            BackdropStyle::BlurBehind
-        } else {
-            BackdropStyle::None
-        };
-
-        let mut host_opt = LP_HOST.with(|h| h.borrow_mut().take());
-        let (hwnd, surface) = if let Some(host) = host_opt.take() {
+        let backdrop_tier = os_backdrop_tier();
+        let mut host_opt = LP_HOST.with(|h| h.try_borrow_mut().ok().and_then(|mut g| g.take()));
+        let mut hwnd = if let Some(host) = host_opt.take() {
             if IsWindow(host.hwnd).as_bool() {
-                apply_backdrop_ex(host.hwnd, backdrop_style, dark_mode, false);
                 let _ = SetWindowPos(host.hwnd, HWND_TOPMOST, ox, oy, sw, sh, SWP_NOACTIVATE);
-                let Ok(surface) =
-                    GfxSurface::new(host.hwnd, sw.max(1) as u32, sh.max(1) as u32, dpi)
-                else {
-                    let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(host.hwnd);
-                    return empty_res;
-                };
-                (host.hwnd, surface)
+                host.hwnd
             } else {
                 let _ = host;
                 let Ok(hwnd) = CreateWindowExW(
@@ -2194,14 +2920,8 @@ pub fn show_launchpad_themed(
                 ) else {
                     return empty_res;
                 };
-                apply_backdrop_ex(hwnd, backdrop_style, dark_mode, false);
                 let _ = SetWindowPos(hwnd, HWND_TOPMOST, ox, oy, sw, sh, SWP_NOACTIVATE);
-                let Ok(surface) = GfxSurface::new(hwnd, sw.max(1) as u32, sh.max(1) as u32, dpi)
-                else {
-                    let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
-                    return empty_res;
-                };
-                (hwnd, surface)
+                hwnd
             }
         } else {
             let Ok(hwnd) = CreateWindowExW(
@@ -2220,15 +2940,56 @@ pub fn show_launchpad_themed(
             ) else {
                 return empty_res;
             };
-
-            apply_backdrop_ex(hwnd, backdrop_style, dark_mode, false);
             let _ = SetWindowPos(hwnd, HWND_TOPMOST, ox, oy, sw, sh, SWP_NOACTIVATE);
+            hwnd
+        };
 
-            let Ok(surface) = GfxSurface::new(hwnd, sw.max(1) as u32, sh.max(1) as u32, dpi) else {
-                let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
-                return empty_res;
-            };
-            (hwnd, surface)
+        // Create live backdrop BEFORE GfxSurface so Win11 HostBackdropBrush target stacks cleanly behind D2D!
+        let blur_wanted = tokens.effects.blur_enabled && !tokens.effects.high_contrast;
+        let comp_blur = if blur_wanted && backdrop_tier == OsBackdropTier::Win11RoundedBlur {
+            match RoundedBlurBackdrop::new(hwnd, LAUNCHPAD_BLUR_DIP) {
+                Ok(cb) => Some(cb),
+                Err(_) => {
+                    // Recreate recycled HWND once if WinRT DesktopWindowTarget rejected reuse.
+                    let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
+                    let Ok(fresh_hwnd) = CreateWindowExW(
+                        WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+                        w!("GlassShellLaunchpad"),
+                        w!("Launchpad"),
+                        WS_POPUP,
+                        ox,
+                        oy,
+                        sw,
+                        sh,
+                        HWND::default(),
+                        HMENU::default(),
+                        hinstance,
+                        None,
+                    ) else {
+                        return empty_res;
+                    };
+                    let _ = SetWindowPos(fresh_hwnd, HWND_TOPMOST, ox, oy, sw, sh, SWP_NOACTIVATE);
+                    hwnd = fresh_hwnd;
+                    RoundedBlurBackdrop::new(hwnd, LAUNCHPAD_BLUR_DIP).ok()
+                }
+            }
+        } else {
+            None
+        };
+        let win10_backdrop = if blur_wanted
+            && comp_blur.is_none()
+            && !matches!(backdrop_tier, OsBackdropTier::BasicFallback)
+        {
+            GlassBackdropWindow::new_with_blur(dark_mode, true)
+        } else {
+            None
+        };
+
+        let Ok(surface) = GfxSurface::new(hwnd, sw.max(1) as u32, sh.max(1) as u32, dpi) else {
+            drop(comp_blur);
+            drop(win10_backdrop);
+            let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
+            return empty_res;
         };
         let icons = HashMap::new();
 
@@ -2245,18 +3006,24 @@ pub fn show_launchpad_themed(
             .map(|p| p.to_ascii_lowercase())
             .collect();
 
-        let anim_on = tokens.motion.enabled;
-        let mut open_spring = Spring::new(0.0, tokens.motion.open_spring);
-        if anim_on {
-            open_spring.set_target(1.0);
-        } else {
-            open_spring.snap(1.0);
+        let mut open_spring = Spring::new(0.0, tokens.motion.space_preset(true));
+        open_spring.set_target(1.0);
+        let page_spring = Spring::new(0.0, launchpad_page_spring_config(tokens.motion));
+        let hover_springs =
+            std::array::from_fn(|_| Spring::new(1.0, tokens.motion.snappy_preset(true)));
+        let lp_pinned_order = launchpad_pinned_paths.to_vec();
+        let mut lp_pinned_lower_ranks = HashMap::with_capacity(lp_pinned_order.len());
+        for (i, p) in lp_pinned_order.iter().enumerate() {
+            lp_pinned_lower_ranks
+                .entry(p.to_ascii_lowercase())
+                .or_insert(i);
         }
-        let page_spring = Spring::new(0.0, tokens.motion.open_spring);
-        let hover_springs = std::array::from_fn(|_| Spring::new(1.0, tokens.motion.snappy_spring));
 
-        let st = LaunchpadState {
+        let mut st = LaunchpadState {
             hwnd,
+            comp_blur,
+            win10_backdrop,
+            backdrop_tier,
             surface,
             cached_fonts: RefCell::new(None),
             lang,
@@ -2273,16 +3040,24 @@ pub fn show_launchpad_themed(
             apps_rev,
             is_scanning: needs_scan || is_apps_scan_in_progress(),
             filtered: Vec::new(),
+            cached_labels_utf16: Vec::new(),
+            cached_initials_utf16: Vec::new(),
+            cached_label_layouts: RefCell::new(Vec::new()),
+            cached_label_layout_key: Cell::new((0, 0, 0, false)),
+            cached_pin_flags: Vec::new(),
             pinned_lower,
-            lp_pinned_order: launchpad_pinned_paths.to_vec(),
+            lp_pinned_order,
+            lp_pinned_lower_ranks,
             lp_pins_dirty: false,
             icons,
             queued_icons: HashSet::new(),
+            ram_ready_queue: VecDeque::new(),
             pending_icon_uploads: Arc::new(Mutex::new(Vec::new())),
             has_pending_icons: Arc::new(AtomicBool::new(false)),
             loader_alive: Arc::clone(&loader_alive),
             page: 0,
             hovered: None,
+            key_slot: None,
             pressed_slot: None,
             pressed_on_dots: false,
             search_focused: false,
@@ -2290,6 +3065,8 @@ pub fn show_launchpad_themed(
             clear_hovered: false,
             open_spring,
             page_spring,
+            plate: [Spring::new(0.0, tokens.motion.snappy_preset(true)); 2],
+            plate_alpha: Spring::new(0.0, tokens.motion.snappy_preset(true)),
             hover_springs,
             drag_active: false,
             drag_moved: false,
@@ -2301,8 +3078,16 @@ pub fn show_launchpad_themed(
             drag_vel_pages: 0.0,
             drag_last_t: Instant::now(),
             wheel_accum: 0,
+            hwheel_accum: 0,
+            last_wheel_at: None,
+            last_hwheel_at: None,
+            last_wheel_page_at: None,
+            last_win10_bd_shown: false,
+            last_comp_open_t: -1.0,
+            last_comp_size_px: (0.0, 0.0),
+            content_dirty: true,
             closing: false,
-            animating: anim_on,
+            animating: true,
             last_frame: Instant::now(),
             menu_open: false,
             activated: false,
@@ -2311,18 +3096,26 @@ pub fn show_launchpad_themed(
             closed: false,
             destroyed: false,
         };
+        st.rebuild_label_caches();
         // Install state into LP BEFORE spawning background icon/app workers so early
         // WM_APP_LP_ICON_READY / WM_APP_LP_APPS_READY messages are never dropped.
-        LP.with(|c| *c.borrow_mut() = Some(st));
+        LP.with(|c| {
+            if let Ok(mut g) = c.try_borrow_mut() {
+                *g = Some(st);
+            }
+        });
         LP.with(|c| {
             if let Ok(mut guard) = c.try_borrow_mut() {
                 if let Some(st) = guard.as_mut() {
                     st.refilter();
                     st.render();
+                    st.prewarm_label_layouts();
+                    st.content_dirty = false;
+                    st.apply_compositor_transforms();
                 }
             }
         });
-        let _modal_guard = ActiveModalGuard::register(hwnd);
+        let _modal_guard = ActiveModalGuard::register_overlay(hwnd);
 
         if needs_scan {
             request_apps_scan_notify(
@@ -2343,41 +3136,33 @@ pub fn show_launchpad_themed(
         let _ = ShowWindow(hwnd, SW_SHOW);
         force_foreground_window(hwnd);
         LP.with(|c| {
-            if let Some(st) = c.borrow_mut().as_mut() {
-                st.last_frame = Instant::now();
+            if let Ok(mut g) = c.try_borrow_mut() {
+                if let Some(st) = g.as_mut() {
+                    st.last_frame = Instant::now();
+                }
             }
         });
 
-        let mut msg = MSG::default();
-        loop {
-            let closed = LP.with(|c| c.borrow().as_ref().map(|s| s.closed).unwrap_or(true));
-            if closed {
-                break;
+        struct BgShellPauseGuard(bool);
+        impl Drop for BgShellPauseGuard {
+            fn drop(&mut self) {
+                glass_gfx::set_bg_shell_ticks_paused(self.0);
             }
-            let mut quit_received = false;
-            while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
-                if msg.message == WM_QUIT {
-                    PostQuitMessage(msg.wParam.0 as i32);
-                    quit_received = true;
-                    break;
-                }
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-            if quit_received {
-                break;
-            }
-            let (closed_after, anim_after) = LP.with(|c| {
-                c.borrow()
-                    .as_ref()
-                    .map(|s| (s.closed, s.animating))
-                    .unwrap_or((true, false))
-            });
-            if closed_after {
-                break;
-            }
-            if anim_after {
-                let still_anim = LP.with(|c| {
+        }
+        let _bg_pause = BgShellPauseGuard(glass_gfx::is_bg_shell_ticks_paused());
+        glass_gfx::set_bg_shell_ticks_paused(true);
+
+        glass_gfx::run_modal_frame_loop(
+            || {
+                LP.with(|c| {
+                    c.try_borrow()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|s| (s.closed, s.animating)))
+                        .unwrap_or((true, false))
+                })
+            },
+            || {
+                LP.with(|c| {
                     if let Ok(mut guard) = c.try_borrow_mut() {
                         if let Some(st) = guard.as_mut() {
                             st.step_frame();
@@ -2385,18 +3170,13 @@ pub fn show_launchpad_themed(
                         }
                     }
                     false
-                });
-                if still_anim {
-                    glass_gfx::wait_for_vblank_or_fallback();
-                }
-            } else {
-                let _ = WaitMessage();
-            }
-        }
+                })
+            },
+        );
 
-        loader_alive.store(false, Ordering::Relaxed);
+        loader_alive.store(false, Ordering::Release);
         let (result, host_back) = LP.with(|c| {
-            if let Some(s) = c.borrow_mut().take() {
+            if let Some(s) = c.try_borrow_mut().ok().and_then(|mut g| g.take()) {
                 let res = LaunchpadResult {
                     dock_action: s.outcome,
                     updated_launchpad_pins: if s.lp_pins_dirty {
@@ -2407,7 +3187,9 @@ pub fn show_launchpad_themed(
                 };
                 let host = if !s.destroyed && IsWindow(s.hwnd).as_bool() {
                     let _ = ShowWindow(s.hwnd, SW_HIDE);
-                    apply_backdrop_ex(s.hwnd, BackdropStyle::None, s.tokens.dark, false);
+                    if let Some(ref bd) = s.win10_backdrop {
+                        bd.hide();
+                    }
                     let _ = SetWindowPos(
                         s.hwnd,
                         HWND::default(),
@@ -2422,6 +3204,8 @@ pub fn show_launchpad_themed(
                     None
                 };
                 drop(s.icons);
+                drop(s.comp_blur);
+                drop(s.win10_backdrop);
                 drop(s.surface);
                 drop(s.apps);
                 (res, host)
@@ -2429,7 +3213,11 @@ pub fn show_launchpad_themed(
                 (empty_res, None)
             }
         });
-        LP_HOST.with(|h| *h.borrow_mut() = host_back);
+        LP_HOST.with(|h| {
+            if let Ok(mut g) = h.try_borrow_mut() {
+                *g = host_back;
+            }
+        });
         if let Ok(mut guard) = raw_icon_cache().lock() {
             guard.prune_expired();
         }
@@ -2441,7 +3229,7 @@ pub fn show_launchpad_themed(
 /// Destroys the cached hidden Launchpad window and clears its icon cache on shutdown.
 pub fn destroy_launchpad() {
     LP_HOST.with(|h| {
-        if let Some(host) = h.borrow_mut().take() {
+        if let Some(host) = h.try_borrow_mut().ok().and_then(|mut g| g.take()) {
             unsafe {
                 if IsWindow(host.hwnd).as_bool() {
                     let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(host.hwnd);
@@ -2449,6 +3237,11 @@ pub fn destroy_launchpad() {
             }
         }
     });
+    if let Ok(mut g) = LpIconWorker::global().inner.0.lock() {
+        g.shutdown = true;
+        g.queue.clear();
+        LpIconWorker::global().inner.1.notify_all();
+    }
     if let Some(cache_mtx) = LP_RAW_ICON_CACHE.get() {
         if let Ok(mut guard) = cache_mtx.lock() {
             guard.clear();
@@ -2459,6 +3252,20 @@ pub fn destroy_launchpad() {
 #[cfg(test)]
 mod tests {
     use glass_core::UiLang;
+
+    #[test]
+    fn arrow_keys_walk_the_grid_and_pages() {
+        use super::{key_step, KeyStep};
+
+        assert_eq!(key_step(None, 1, 0, 10), KeyStep::Slot(0));
+        assert_eq!(key_step(Some(0), 1, 0, 10), KeyStep::Slot(1));
+        assert_eq!(key_step(Some(5), 0, 1, 10), KeyStep::Slot(9));
+        assert_eq!(key_step(Some(9), 0, 1, 10), KeyStep::Stay);
+        assert_eq!(key_step(Some(9), 1, 0, 10), KeyStep::NextPage);
+        assert_eq!(key_step(Some(0), -1, 0, 10), KeyStep::PrevPage);
+        assert_eq!(key_step(Some(3), 0, -1, 10), KeyStep::Stay);
+        assert_eq!(key_step(None, 0, 1, 0), KeyStep::Stay);
+    }
 
     #[test]
     fn launchpad_context_menu_does_not_use_broken_wifi_open_network_key() {
@@ -2588,5 +3395,128 @@ mod tests {
             ),
             LaunchpadClickAction::Ignore
         );
+    }
+
+    #[test]
+    fn launchpad_frost_alpha_and_rubberband_stay_in_spec() {
+        use super::{compute_launchpad_frost_alpha, rubberband_page_offset};
+        use glass_core::GlassPreset;
+
+        for p in [
+            GlassPreset::Clear,
+            GlassPreset::Balanced,
+            GlassPreset::Tinted,
+        ] {
+            let da = compute_launchpad_frost_alpha(true, true, false, p, 0.55);
+            let la = compute_launchpad_frost_alpha(false, true, false, p, 0.55);
+            assert!(
+                (0.34..=0.46).contains(&da),
+                "dark frost alpha out of range for {p:?}: {da}"
+            );
+            assert!(
+                (0.56..=0.68).contains(&la),
+                "light frost alpha out of range for {p:?}: {la}"
+            );
+        }
+        assert!(rubberband_page_offset(-0.5, 3.0) < 0.0);
+        assert!(rubberband_page_offset(-10.0, 3.0) >= -0.281);
+        assert!(rubberband_page_offset(3.5, 3.0) > 3.0);
+        assert!(rubberband_page_offset(10.0, 3.0) <= 3.281);
+        assert_eq!(rubberband_page_offset(1.4, 3.0), 1.4);
+    }
+
+    #[test]
+    fn launchpad_page_spring_and_wheel_coalescing_v25() {
+        use super::{
+            clamp_boundary_release_vel, launchpad_page_spring_config, step_wheel_page,
+            visual_dot_index, LAUNCHPAD_PAGE_SPRING_DAMPING, LAUNCHPAD_PAGE_SPRING_RESPONSE,
+        };
+        use std::time::{Duration, Instant};
+
+        assert!((0.40..=0.44).contains(&LAUNCHPAD_PAGE_SPRING_RESPONSE));
+        assert!((0.92..=0.94).contains(&LAUNCHPAD_PAGE_SPRING_DAMPING));
+        let cfg = launchpad_page_spring_config(glass_gfx::MotionTokens::default());
+        assert!(cfg.stiffness > 100.0 && cfg.damping > 20.0);
+
+        // Coalescing: 1 crisp notch = strictly 1 page; rapid bounce within 210ms is absorbed.
+        let mut accum = 0;
+        let mut last_at = None;
+        let mut last_page_at = None;
+        let t0 = Instant::now();
+        assert_eq!(
+            step_wheel_page(&mut accum, &mut last_at, &mut last_page_at, 120, 120, t0),
+            1
+        );
+        assert_eq!(
+            step_wheel_page(
+                &mut accum,
+                &mut last_at,
+                &mut last_page_at,
+                120,
+                120,
+                t0 + Duration::from_millis(60)
+            ),
+            0
+        );
+        assert_eq!(
+            step_wheel_page(
+                &mut accum,
+                &mut last_at,
+                &mut last_page_at,
+                120,
+                120,
+                t0 + Duration::from_millis(260)
+            ),
+            1
+        );
+        // Polarity flip resets accumulator.
+        assert_eq!(
+            step_wheel_page(
+                &mut accum,
+                &mut last_at,
+                &mut last_page_at,
+                60,
+                120,
+                t0 + Duration::from_millis(500)
+            ),
+            0
+        );
+        assert_eq!(
+            step_wheel_page(
+                &mut accum,
+                &mut last_at,
+                &mut last_page_at,
+                -120,
+                120,
+                t0 + Duration::from_millis(540)
+            ),
+            -1
+        );
+
+        // Boundary outward velocity clamp & RTL dot mirroring
+        assert_eq!(clamp_boundary_release_vel(-0.1, 3.0, -4.0), 0.0);
+        assert_eq!(clamp_boundary_release_vel(3.1, 3.0, 4.0), 0.0);
+        assert_eq!(clamp_boundary_release_vel(-0.1, 3.0, 2.0), 2.0);
+        assert_eq!(visual_dot_index(0, 4, false), 0);
+        assert_eq!(visual_dot_index(0, 4, true), 3);
+        assert_eq!(visual_dot_index(1, 4, true), 2);
+    }
+
+    #[test]
+    fn compute_pin_flag_prioritizes_lp_over_dock_case_insensitively() {
+        use super::compute_pin_flag;
+        use std::collections::{HashMap, HashSet};
+
+        let mut lp = HashMap::new();
+        lp.insert("c:\\apps\\both.exe".to_string(), 0);
+        lp.insert("c:\\apps\\lp.exe".to_string(), 1);
+        let mut dock = HashSet::new();
+        dock.insert("c:\\apps\\both.exe".to_string());
+        dock.insert("c:\\apps\\dock.exe".to_string());
+
+        assert_eq!(compute_pin_flag("C:\\Apps\\Both.exe", &lp, &dock), 2);
+        assert_eq!(compute_pin_flag("C:\\Apps\\LP.EXE", &lp, &dock), 2);
+        assert_eq!(compute_pin_flag("C:\\Apps\\Dock.exe", &lp, &dock), 1);
+        assert_eq!(compute_pin_flag("C:\\Apps\\Other.exe", &lp, &dock), 0);
     }
 }

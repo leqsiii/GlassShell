@@ -11,7 +11,9 @@ GlassShell/
 ├── README.md
 ├── LICENSE
 ├── CHANGELOG.md
+├── Wallpapers/
 ├── Data/
+│   ├── PORTABLE_DATA.txt
 │   ├── Config/
 │   │   ├── config.toml
 │   │   ├── config.bak.toml
@@ -36,4 +38,4 @@ GlassShell/
 
 1. Close GlassShell cleanly (`Quit` from Dock/TopBar menu).
 2. Copy the entire `GlassShell/` folder to a USB drive, another drive letter, or another Windows 10/11 PC.
-3. Launch `glass_shell.exe` — normalized tokens (`%GLASSSHELL_DIR%`, `%SystemRoot%`, `%ProgramFiles%`, `%USERPROFILE%`) resolve automatically on the destination computer.
+3. Launch `glass_shell.exe`: normalized tokens (`%GLASSSHELL_DIR%`, `%SystemRoot%`, `%ProgramFiles%`, `%USERPROFILE%`) resolve automatically on the destination computer.

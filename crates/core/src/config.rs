@@ -2,7 +2,7 @@ use crate::meta::{DEFAULT_REPO_NAME, DEFAULT_REPO_OWNER};
 use crate::paths::{self, expand_portable_path, normalize_portable_path};
 use crate::widgets::WidgetsConfig;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -38,9 +38,9 @@ impl PerformanceProfile {
 
     pub fn tray_maint_interval_ms(self) -> u32 {
         match self {
-            Self::LowResource => 5000,
-            Self::Balanced => 3000,
-            Self::HighQuality => 2500,
+            Self::LowResource => 30_000,
+            Self::Balanced => 20_000,
+            Self::HighQuality => 15_000,
         }
     }
 
@@ -66,6 +66,86 @@ pub enum ThemeMode {
     #[default]
     Dark,
     Light,
+    Schedule,
+}
+
+/// Material translucency preset mapped cleanly onto `ThemeConfig::glass_opacity` (`DESIGN.md` §2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GlassPreset {
+    Clear,
+    #[default]
+    Balanced,
+    Tinted,
+    Custom,
+}
+
+impl GlassPreset {
+    pub const ALL: &'static [GlassPreset] =
+        &[Self::Clear, Self::Balanced, Self::Tinted, Self::Custom];
+
+    /// Corresponding `ThemeConfig::glass_opacity` for non-custom presets.
+    pub fn glass_opacity_value(self) -> Option<f32> {
+        match self {
+            Self::Clear => Some(0.28),
+            Self::Balanced => Some(0.55),
+            Self::Tinted => Some(0.80),
+            Self::Custom => None,
+        }
+    }
+
+    pub fn from_glass_opacity(opacity: f32) -> Self {
+        let o = clamp_finite_f32(opacity, 0.15, 0.95, 0.55);
+        if (o - 0.28).abs() <= 0.04 {
+            Self::Clear
+        } else if (o - 0.55).abs() <= 0.04 {
+            Self::Balanced
+        } else if (o - 0.80).abs() <= 0.04 {
+            Self::Tinted
+        } else {
+            Self::Custom
+        }
+    }
+}
+
+/// Optical outer bevel chromatic dispersion mode (`DESIGN.md` §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ChromaticEdgeMode {
+    Off,
+    #[default]
+    Subtle,
+    Prism,
+}
+
+/// Color palette driving audio-reactive visualizers and beat rims (`DESIGN.md` §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum VisualizerPalette {
+    #[default]
+    AlbumArt,
+    Accent,
+    CustomDuo,
+}
+
+/// 3-step strength selector for synchronized beat-reactive outer border glow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BeatRimIntensity {
+    Subtle,
+    #[default]
+    Medium,
+    Strong,
+}
+
+impl BeatRimIntensity {
+    pub const fn multiplier(self) -> f32 {
+        match self {
+            Self::Subtle => 0.40,
+            Self::Medium => 0.85,
+            Self::Strong => 1.35,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -124,8 +204,6 @@ pub struct PerformanceConfig {
     pub profile: PerformanceProfile,
     #[serde(default = "default_true")]
     pub hardware_acceleration: bool,
-    #[serde(default = "default_true")]
-    pub pause_hidden_rendering: bool,
     #[serde(default = "default_cache_limit_mb")]
     pub cache_limit_mb: u32,
 }
@@ -139,7 +217,6 @@ impl Default for PerformanceConfig {
         Self {
             profile: PerformanceProfile::Balanced,
             hardware_acceleration: true,
-            pause_hidden_rendering: true,
             cache_limit_mb: default_cache_limit_mb(),
         }
     }
@@ -274,7 +351,7 @@ pub struct NotificationConfig {
     pub battery_alerts: bool,
     #[serde(default = "default_true")]
     pub media_toast: bool,
-    /// Opt-in Windows Notification Bridge (`UserNotificationListener`, requires optional sparse package identity).
+    /// Opt-in Windows Notification Bridge (portable: reads the Windows notification database).
     #[serde(default)]
     pub windows_bridge_enabled: bool,
     /// Shows incoming bridged Windows notifications as GlassShell Liquid Glass banners.
@@ -290,6 +367,10 @@ pub struct NotificationConfig {
     pub layout_always_on_top: bool,
     #[serde(default = "default_true")]
     pub layout_hide_fullscreen: bool,
+    /// Automatically silences floating banners & chimes during fullscreen games while keeping
+    /// Notification Center populated.
+    #[serde(default = "default_true")]
+    pub game_silence: bool,
 }
 
 impl Default for NotificationConfig {
@@ -306,6 +387,7 @@ impl Default for NotificationConfig {
             layout_flash_enabled: true,
             layout_always_on_top: false,
             layout_hide_fullscreen: true,
+            game_silence: true,
         }
     }
 }
@@ -337,8 +419,6 @@ pub struct UpdateConfig {
     pub channel: UpdateChannel,
     #[serde(default = "default_true")]
     pub auto_check: bool,
-    #[serde(default = "default_check_interval_hours")]
-    pub check_interval_hours: u32,
     #[serde(default = "default_true")]
     pub auto_backup_before_update: bool,
     #[serde(default)]
@@ -351,13 +431,8 @@ pub struct UpdateConfig {
     pub custom_update_source_enabled: bool,
     #[serde(default = "default_true")]
     pub updates_enabled: bool,
-    #[serde(default)]
-    pub last_checked_unix: u64,
 }
 
-fn default_check_interval_hours() -> u32 {
-    24
-}
 fn default_repo_owner() -> String {
     DEFAULT_REPO_OWNER.to_string()
 }
@@ -370,14 +445,12 @@ impl Default for UpdateConfig {
         Self {
             channel: UpdateChannel::Stable,
             auto_check: true,
-            check_interval_hours: default_check_interval_hours(),
             auto_backup_before_update: true,
             skipped_version: String::new(),
             repo_owner: default_repo_owner(),
             repo_name: default_repo_name(),
             custom_update_source_enabled: false,
             updates_enabled: true,
-            last_checked_unix: 0,
         }
     }
 }
@@ -440,6 +513,152 @@ pub struct AppConfig {
     pub control_center: ControlCenterConfig,
     #[serde(default)]
     pub widgets: WidgetsConfig,
+    #[serde(default)]
+    pub wallpaper: WallpaperConfig,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WallpaperMode {
+    #[default]
+    Picture,
+    SolidColor,
+    Slideshow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WallpaperFit {
+    #[default]
+    Fill,
+    Fit,
+    Stretch,
+    Tile,
+    Center,
+    Span,
+}
+
+impl WallpaperFit {
+    pub const ALL: &'static [Self] = &[
+        Self::Fill,
+        Self::Fit,
+        Self::Stretch,
+        Self::Tile,
+        Self::Center,
+        Self::Span,
+    ];
+
+    /// Maps to documented Windows `HKCU\Control Panel\Desktop` `(WallpaperStyle, TileWallpaper)`.
+    pub const fn registry_style_and_tile(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Fill => ("10", "0"),
+            Self::Fit => ("6", "0"),
+            Self::Stretch => ("2", "0"),
+            Self::Tile => ("0", "1"),
+            Self::Center => ("0", "0"),
+            Self::Span => ("22", "0"),
+        }
+    }
+
+    pub fn from_registry_style_and_tile(style: &str, tile: &str) -> Self {
+        if tile.trim() == "1" {
+            return Self::Tile;
+        }
+        match style.trim() {
+            "6" => Self::Fit,
+            "2" => Self::Stretch,
+            "0" => Self::Center,
+            "22" => Self::Span,
+            _ => Self::Fill,
+        }
+    }
+}
+
+pub const WALLPAPER_SLIDESHOW_INTERVALS: &[u32] = &[1, 10, 30, 60, 360, 1440];
+pub const MAX_WALLPAPER_SLIDESHOW_FOLDERS: usize = 16;
+
+fn default_solid_wallpaper_color() -> [u8; 3] {
+    [26, 26, 28]
+}
+
+fn default_slideshow_interval_mins() -> u32 {
+    30
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WallpaperConfig {
+    pub mode: WallpaperMode,
+    pub fit: WallpaperFit,
+    pub solid_color: [u8; 3],
+    pub active_wallpaper: String,
+    pub auto_accent_from_wallpaper: bool,
+    pub day_wallpaper: String,
+    pub night_wallpaper: String,
+    pub dim_pct: u8,
+    pub blur_pct: u8,
+    /// Empty string means the bundled GlassShell Pack (`Wallpapers/`).
+    pub slideshow_folder: String,
+    pub slideshow_extra_folders: Vec<String>,
+    pub slideshow_interval_mins: u32,
+    pub slideshow_shuffle: bool,
+    pub slideshow_pause_on_battery: bool,
+    pub previous_windows_wallpaper: String,
+    pub previous_windows_solid_color: Option<[u8; 3]>,
+    pub per_monitor_wallpapers: BTreeMap<String, String>,
+}
+
+impl Default for WallpaperConfig {
+    fn default() -> Self {
+        Self {
+            mode: WallpaperMode::Picture,
+            fit: WallpaperFit::Fill,
+            solid_color: default_solid_wallpaper_color(),
+            active_wallpaper: String::new(),
+            auto_accent_from_wallpaper: false,
+            day_wallpaper: String::new(),
+            night_wallpaper: String::new(),
+            dim_pct: 0,
+            blur_pct: 0,
+            slideshow_folder: String::new(),
+            slideshow_extra_folders: Vec::new(),
+            slideshow_interval_mins: default_slideshow_interval_mins(),
+            slideshow_shuffle: false,
+            slideshow_pause_on_battery: true,
+            previous_windows_wallpaper: String::new(),
+            previous_windows_solid_color: None,
+            per_monitor_wallpapers: BTreeMap::new(),
+        }
+    }
+}
+
+impl WallpaperConfig {
+    pub fn validate_and_clamp(&mut self) {
+        self.dim_pct = self.dim_pct.min(40);
+        self.blur_pct = self.blur_pct.min(100);
+        self.slideshow_interval_mins = self.slideshow_interval_mins.clamp(1, 1440);
+        self.slideshow_extra_folders
+            .retain(|s| !s.trim().is_empty() && !s.contains('\0'));
+        self.slideshow_extra_folders
+            .truncate(MAX_WALLPAPER_SLIDESHOW_FOLDERS);
+        self.per_monitor_wallpapers
+            .retain(|k, v| !k.trim().is_empty() && !v.trim().is_empty() && !v.contains('\0'));
+    }
+
+    /// Resolves the configured Day/Night wallpaper path matching `dark_mode`.
+    /// Returns `None` if no pair entry is assigned for the target polarity.
+    pub fn resolve_day_night_path(&self, dark_mode: bool) -> Option<&str> {
+        let raw = if dark_mode {
+            self.night_wallpaper.trim()
+        } else {
+            self.day_wallpaper.trim()
+        };
+        if raw.is_empty() {
+            None
+        } else {
+            Some(raw)
+        }
+    }
 }
 
 pub const DEFAULT_CONTROL_CENTER_TILES: &[&str] = &[
@@ -479,10 +698,6 @@ pub struct ControlCenterConfig {
     pub custom_apps: Vec<ControlCenterAppTile>,
     #[serde(default = "default_true")]
     pub show_media_card: bool,
-    #[serde(default = "default_true")]
-    pub show_brightness_slider: bool,
-    #[serde(default = "default_true")]
-    pub show_volume_slider: bool,
 }
 
 fn default_cc_tile_order() -> Vec<String> {
@@ -506,8 +721,6 @@ impl Default for ControlCenterConfig {
             hidden_tiles: default_cc_hidden_tiles(),
             custom_apps: Vec::new(),
             show_media_card: true,
-            show_brightness_slider: true,
-            show_volume_slider: true,
         }
     }
 }
@@ -648,6 +861,16 @@ impl BatteryConfig {
         self.display_mode = Some(mode);
         self.show_percentage = mode != BatteryDisplayMode::IconOnly;
     }
+
+    /// `true` when the charge has just dropped to the user's warning level. `prev` is the last
+    /// known `(on_ac, percent)`. A level of 0 turns the warning off.
+    pub fn crossed_low_battery(&self, on_ac: bool, pct: u8, prev: Option<(bool, u8)>) -> bool {
+        let level = self.low_battery_alert_pct;
+        level > 0
+            && !on_ac
+            && pct <= level
+            && prev.is_some_and(|(was_ac, was_pct)| was_ac || was_pct > level)
+    }
 }
 
 fn default_low_battery_alert_pct() -> u8 {
@@ -672,6 +895,17 @@ pub struct MediaConfig {
     pub show_track_toast: bool,
     #[serde(default)]
     pub show_in_topbar: bool,
+    #[serde(default = "default_true")]
+    pub visualizer_in_player: bool,
+    /// Pulses the outer glass rim of the Media Flyout, Glass Island, and Media Widget on beats.
+    #[serde(default = "default_true")]
+    pub visualizer_beat_border: bool,
+    #[serde(default)]
+    pub beat_rim_intensity: BeatRimIntensity,
+    #[serde(default)]
+    pub visualizer_palette: VisualizerPalette,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visualizer_duo: Option<[[u8; 3]; 2]>,
 }
 
 impl Default for MediaConfig {
@@ -679,6 +913,11 @@ impl Default for MediaConfig {
         Self {
             show_track_toast: true,
             show_in_topbar: false,
+            visualizer_in_player: true,
+            visualizer_beat_border: true,
+            beat_rim_intensity: BeatRimIntensity::Medium,
+            visualizer_palette: VisualizerPalette::AlbumArt,
+            visualizer_duo: None,
         }
     }
 }
@@ -716,6 +955,9 @@ pub struct PowerToolsConfig {
     pub quick_look: bool,
     #[serde(default)]
     pub center_window: bool,
+    /// Custom Alt+Tab live DWM window switcher (`true` by default; bypasses exclusive D3D games).
+    #[serde(default = "default_true")]
+    pub alt_tab_switcher: bool,
 }
 
 fn default_day_hour() -> u8 {
@@ -743,8 +985,19 @@ impl Default for PowerToolsConfig {
             clipboard_history: false,
             quick_look: false,
             center_window: false,
+            alt_tab_switcher: true,
         }
     }
+}
+
+/// The GlassShell surface a `Win` tap opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum WinKeyTarget {
+    /// The logo menu of the Top Bar.
+    Menu,
+    #[default]
+    Start,
+    Launchpad,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -765,12 +1018,25 @@ pub struct GeneralConfig {
     pub confirm_destructive_actions: bool,
     #[serde(default)]
     pub launchpad_pinned_apps: Vec<String>,
+    /// Pinned in the GlassShell Start menu; empty means "show the Launchpad and Dock pins".
+    #[serde(default)]
+    pub start_pinned_apps: Vec<String>,
+    /// What a lone `Win` tap opens while `win_key_opens_menu` is on.
+    #[serde(default)]
+    pub win_key_target: WinKeyTarget,
     #[serde(default)]
     pub first_run_preset_applied: bool,
     #[serde(default)]
     pub last_seen_whats_new_version: String,
     #[serde(default = "default_true")]
     pub haptics_enabled: bool,
+    /// When `true`, tapping `Win` alone (with zero chord keys/mouse) opens `win_key_target`
+    /// instead of the Windows Start menu.
+    #[serde(default = "default_true")]
+    pub win_key_opens_menu: bool,
+    /// When `true`, the one-time legacy `%APPDATA%\GlassShell` migration prompt has been handled.
+    #[serde(default)]
+    pub legacy_appdata_prompt_dismissed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -778,6 +1044,8 @@ pub enum DockMonitorMode {
     #[default]
     Primary,
     Specific,
+    /// Moves to the screen whose bottom edge the pointer rests on.
+    Follow,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -786,6 +1054,77 @@ pub enum TopBarMonitorMode {
     Primary,
     Specific,
     All,
+    /// One bar stretched over two screens: the left part on one, the right part on another.
+    Split,
+}
+
+/// Where the middle of a split TopBar goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SplitCenter {
+    Left,
+    Right,
+    #[default]
+    All,
+    /// On the left screen, pushed against the edge the two screens share.
+    Seam,
+}
+
+/// Which parts of the TopBar one screen shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZoneMask {
+    pub left: bool,
+    pub center: bool,
+    pub right: bool,
+}
+
+impl ZoneMask {
+    pub const FULL: Self = Self {
+        left: true,
+        center: true,
+        right: true,
+    };
+
+    pub fn is_empty(self) -> bool {
+        !(self.left || self.center || self.right)
+    }
+}
+
+/// The screens showing the left and the right part. `xs` are the screens' left edges; a choice
+/// that is missing or unplugged falls back to the leftmost / rightmost screen.
+pub fn topbar_split_screens(
+    xs: &[i32],
+    left: Option<usize>,
+    right: Option<usize>,
+) -> (usize, usize) {
+    let edge = |rightmost: bool, skip: Option<usize>| {
+        let all = (0..xs.len()).filter(|i| Some(*i) != skip);
+        if rightmost {
+            all.max_by_key(|&i| xs[i]).unwrap_or(0)
+        } else {
+            all.min_by_key(|&i| xs[i]).unwrap_or(0)
+        }
+    };
+    let chosen = |c: Option<usize>| c.filter(|&i| i < xs.len());
+    let l = chosen(left).unwrap_or_else(|| edge(false, chosen(right)));
+    let r = chosen(right)
+        .filter(|&i| i != l)
+        .unwrap_or_else(|| edge(true, Some(l)));
+    (l, r)
+}
+
+pub fn topbar_zone_mask(center: SplitCenter, screen: usize, left: usize, right: usize) -> ZoneMask {
+    if left == right {
+        return ZoneMask::FULL;
+    }
+    ZoneMask {
+        left: screen == left,
+        center: match center {
+            SplitCenter::Left | SplitCenter::Seam => screen == left,
+            SplitCenter::Right => screen == right,
+            SplitCenter::All => true,
+        },
+        right: screen == right,
+    }
 }
 
 /// Resolves the 0-based monitor index (in `enumerate_monitors()` order, where 0 is primary)
@@ -799,7 +1138,8 @@ pub fn resolve_dock_monitor_index(
         return 0;
     }
     match mode {
-        DockMonitorMode::Primary => 0,
+        // The Dock tracks the followed screen itself; this is where it starts.
+        DockMonitorMode::Primary | DockMonitorMode::Follow => 0,
         DockMonitorMode::Specific => {
             if index < monitor_count {
                 index
@@ -820,7 +1160,7 @@ pub fn resolve_topbar_primary_index(
         return 0;
     }
     match mode {
-        TopBarMonitorMode::Primary | TopBarMonitorMode::All => 0,
+        TopBarMonitorMode::Primary | TopBarMonitorMode::All | TopBarMonitorMode::Split => 0,
         TopBarMonitorMode::Specific => {
             if index < monitor_count {
                 index
@@ -833,7 +1173,7 @@ pub fn resolve_topbar_primary_index(
 
 /// Returns `true` when secondary TopBar instances should be spawned on non-primary monitors.
 pub fn topbar_uses_secondary_monitors(mode: TopBarMonitorMode) -> bool {
-    matches!(mode, TopBarMonitorMode::All)
+    matches!(mode, TopBarMonitorMode::All | TopBarMonitorMode::Split)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -910,6 +1250,9 @@ pub struct DockConfig {
     pub preview_media_controls: bool,
     #[serde(default)]
     pub show_minimized_windows: bool,
+    /// Opt-in beat-reactive outer border glow on the Dock pill while media plays (0% CPU at idle).
+    #[serde(default)]
+    pub visualizer_beat_border: bool,
     #[serde(default = "default_pinned_apps")]
     pub pinned_apps: Vec<PinnedApp>,
 }
@@ -1155,6 +1498,101 @@ impl WeatherConfig {
     }
 }
 
+/// Placement & physics mode for Glass Island.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GlassIslandMode {
+    /// Attached seamlessly as a concave notch below the TopBar.
+    #[default]
+    TopBarNotch,
+    /// Standalone floating Dynamic Island pill centered at the top edge (works with TopBar disabled).
+    StandaloneTop,
+    /// Standalone floating Dynamic Island pill centered at the bottom edge (works with TopBar disabled).
+    StandaloneBottom,
+}
+
+fn default_island_offset_y() -> f32 {
+    10.0
+}
+
+fn default_island_scale() -> f32 {
+    1.0
+}
+
+/// Which screens carry the Glass Island.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IslandScreen {
+    /// Every screen with a Top Bar; a floating Island follows the cursor. Pop-up cards
+    /// appear only where the cursor is.
+    #[default]
+    All,
+    /// The main screen only.
+    Main,
+    /// One screen by its number (0-based, primary first); the main one while it is unplugged.
+    Screen(u8),
+}
+
+impl IslandScreen {
+    /// Screens that get an Island, out of `hosts` (screens able to carry one). Never empty
+    /// while `hosts` is not: a choice without a host falls back to `main`, then to any.
+    pub fn pick(self, hosts: &[usize], main: usize) -> Vec<usize> {
+        let wanted = match self {
+            Self::All => return hosts.to_vec(),
+            Self::Main => main,
+            Self::Screen(n) => n as usize,
+        };
+        [wanted, main]
+            .into_iter()
+            .find(|i| hosts.contains(i))
+            .or_else(|| hosts.first().copied())
+            .into_iter()
+            .collect()
+    }
+}
+
+/// Configuration for Glass Island placement, expansion trigger, and visible content channels.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GlassIslandConfig {
+    pub mode: GlassIslandMode,
+    pub screen: IslandScreen,
+    /// When `true`, hovering the resting trigger only highlights it; clicking expands directly.
+    pub click_only_expand: bool,
+    /// Vertical distance (DIPs) from the top/bottom work-area edge in standalone floating modes.
+    pub standalone_offset_y: f32,
+    /// UI scale multiplier (`0.80..=1.35`) in standalone floating modes.
+    pub standalone_scale: f32,
+    pub show_media: bool,
+    pub show_notifications: bool,
+    pub show_layout_flash: bool,
+    pub show_timers: bool,
+    pub show_camera_mic: bool,
+    pub show_transfers: bool,
+    pub show_devices: bool,
+    pub show_shelf: bool,
+}
+
+impl Default for GlassIslandConfig {
+    fn default() -> Self {
+        Self {
+            mode: GlassIslandMode::TopBarNotch,
+            screen: IslandScreen::All,
+            click_only_expand: false,
+            standalone_offset_y: default_island_offset_y(),
+            standalone_scale: default_island_scale(),
+            show_media: true,
+            show_notifications: true,
+            show_layout_flash: true,
+            show_timers: true,
+            show_camera_mic: true,
+            show_transfers: true,
+            show_devices: true,
+            show_shelf: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TopBarConfig {
     #[serde(default = "default_true")]
@@ -1163,6 +1601,13 @@ pub struct TopBarConfig {
     pub monitor_mode: TopBarMonitorMode,
     #[serde(default)]
     pub monitor_index: usize,
+    /// Screens of a split bar; `None` picks the leftmost / rightmost one.
+    #[serde(default)]
+    pub split_left: Option<usize>,
+    #[serde(default)]
+    pub split_right: Option<usize>,
+    #[serde(default)]
+    pub split_center: SplitCenter,
     #[serde(default = "default_topbar_height")]
     pub height: f32,
     #[serde(default = "default_true")]
@@ -1171,6 +1616,11 @@ pub struct TopBarConfig {
     pub adaptive_color: bool,
     #[serde(default = "default_true")]
     pub adaptive_disable_glass: bool,
+    /// When `true` (default), keeps vivid bright adapted TopBar colors even in Dark Mode
+    /// (e.g. bright pink Edge -> pink TopBar with crisp dark WCAG ink). When `false`, clamps
+    /// bright adapted titlebars to muted frosted dark graphite in Dark Mode.
+    #[serde(default = "default_true")]
+    pub adaptive_preserve_bright_dark: bool,
     #[serde(default = "default_true")]
     pub show_global_menu: bool,
     #[serde(default = "default_true")]
@@ -1195,13 +1645,13 @@ pub struct TopBarConfig {
     pub show_clock: bool,
     #[serde(default)]
     pub clock_centered: bool,
-    /// Opt-in adaptive floating hub ("Glass Island") at top-center for media, layout, and notifications.
+    /// Opt-in adaptive floating hub ("Glass Island") for media, layout, timers, and notifications.
     #[serde(default)]
     pub glass_island_enabled: bool,
+    #[serde(default)]
+    pub glass_island: GlassIslandConfig,
     #[serde(default = "default_true")]
     pub show_desktop_strip: bool,
-    #[serde(default = "default_clock_format")]
-    pub clock_format: String,
     #[serde(default = "default_true")]
     pub clock_24h: bool,
     #[serde(default)]
@@ -1222,6 +1672,10 @@ pub struct PinnedApp {
     pub args: String,
     #[serde(default)]
     pub icon_path: Option<String>,
+    /// Explicit Windows `AppUserModelId` (from `.lnk` `PKEY_AppUserModel_ID`, `shell:AppsFolder\`,
+    /// or packaged process identity). Used as the primary Windows-native window grouping key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aumid: Option<String>,
 }
 
 impl PinnedApp {
@@ -1233,6 +1687,7 @@ impl PinnedApp {
             path: Self::SEPARATOR_PATH.to_string(),
             args: String::new(),
             icon_path: None,
+            aumid: None,
         }
     }
 
@@ -1257,13 +1712,9 @@ impl CornerPreset {
         &[Self::Sharp, Self::Balanced, Self::MacOS, Self::Liquid];
 
     /// Radius multiplier applied to all semantic `RadiiTokens` values.
+    /// Single source of truth: [`crate::design::corner_preset_multiplier`].
     pub fn radius_scale(self) -> f32 {
-        match self {
-            Self::Sharp => 0.50,
-            Self::Balanced => 0.78,
-            Self::MacOS => 1.00,
-            Self::Liquid => 1.25,
-        }
+        crate::design::corner_preset_multiplier(self)
     }
 
     pub fn from_scale(scale: f32) -> Option<Self> {
@@ -1304,11 +1755,40 @@ pub struct ThemeConfig {
     /// when `false` (default), `dock.corner_radius` stays independently customizable.
     #[serde(default)]
     pub dock_sync_radius: bool,
+    #[serde(default)]
+    pub glass_preset: GlassPreset,
+    #[serde(default)]
+    pub chromatic_edge: ChromaticEdgeMode,
+    /// Optional subtle accent tint mixed into neutral glass (`0.0..=0.15`, default `0.0`).
+    #[serde(default)]
+    pub glass_tint_strength: f32,
+    /// Up to 5 most recently chosen custom RGB accent colors.
+    #[serde(default)]
+    pub custom_recent_accents: Vec<[u8; 3]>,
 }
+
+pub const MAX_RECENT_ACCENTS: usize = 5;
 
 impl ThemeConfig {
     pub fn effective_radius_scale(&self) -> f32 {
-        clamp_finite_f32(self.radius_scale, 0.40, 1.50, default_radius_scale())
+        clamp_finite_f32(self.radius_scale, 0.35, 1.50, default_radius_scale())
+    }
+
+    pub fn effective_glass_tint_strength(&self) -> f32 {
+        clamp_finite_f32(self.glass_tint_strength, 0.0, 0.15, 0.0)
+    }
+
+    pub fn set_glass_preset(&mut self, preset: GlassPreset) {
+        self.glass_preset = preset;
+        if let Some(op) = preset.glass_opacity_value() {
+            self.glass_opacity = op;
+        }
+    }
+
+    pub fn push_recent_accent(&mut self, rgb: [u8; 3]) {
+        self.custom_recent_accents.retain(|c| *c != rgb);
+        self.custom_recent_accents.insert(0, rgb);
+        self.custom_recent_accents.truncate(MAX_RECENT_ACCENTS);
     }
 
     pub fn set_corner_preset(&mut self, preset: CornerPreset) {
@@ -1324,13 +1804,41 @@ impl ThemeConfig {
         })
     }
 
+    /// Evaluates whether `hour` (`0..=23`) falls inside the dark schedule interval.
+    pub fn scheduled_dark_for_hour(hour: u8, day_hour: u8, night_hour: u8) -> bool {
+        let h = hour.min(23);
+        let d = day_hour.min(23);
+        let n = night_hour.min(23);
+        if d == n {
+            false
+        } else if d < n {
+            h < d || h >= n
+        } else {
+            h >= n && h < d
+        }
+    }
+
     pub fn set_mode(&mut self, mode: ThemeMode, os_dark: bool) {
         self.mode = Some(mode);
         self.dark_mode = match mode {
             ThemeMode::Dark => true,
             ThemeMode::Light => false,
             ThemeMode::System => os_dark,
+            ThemeMode::Schedule => self.dark_mode,
         };
+    }
+
+    pub fn sync_scheduled_dark_mode(&mut self, hour: u8, day_hour: u8, night_hour: u8) -> bool {
+        if self.resolved_mode() != ThemeMode::Schedule {
+            return false;
+        }
+        let target = Self::scheduled_dark_for_hour(hour, day_hour, night_hour);
+        if self.dark_mode != target {
+            self.dark_mode = target;
+            true
+        } else {
+            false
+        }
     }
 
     pub fn sync_system_dark_mode(&mut self, os_dark: bool) -> bool {
@@ -1388,6 +1896,24 @@ fn default_slide_speed() -> f32 {
 fn default_auto_hide_delay_ms() -> u32 {
     260
 }
+/// Shortest reveal delay while the Dock follows the pointer, so passing by an edge doesn't drag it.
+pub const FOLLOW_REVEAL_DELAY_MIN_MS: u32 = 120;
+
+impl DockConfig {
+    /// Shortest reveal delay that has an effect in the current monitor mode.
+    pub fn reveal_delay_min_ms(&self) -> u32 {
+        match self.monitor_mode {
+            DockMonitorMode::Follow => FOLLOW_REVEAL_DELAY_MIN_MS,
+            _ => 0,
+        }
+    }
+
+    /// Reveal delay in use. The saved value stays, so it is back when the Dock no longer follows.
+    pub fn effective_reveal_delay_ms(&self) -> u32 {
+        self.reveal_delay_ms.max(self.reveal_delay_min_ms())
+    }
+}
+
 fn default_reveal_delay_ms() -> u32 {
     40
 }
@@ -1395,13 +1921,10 @@ fn default_preview_show_delay_ms() -> u32 {
     350
 }
 fn default_preview_hide_delay_ms() -> u32 {
-    260
+    200
 }
 fn default_topbar_height() -> f32 {
     28.0
-}
-fn default_clock_format() -> String {
-    "%b %d %a %H:%M".to_string()
 }
 fn default_glass_opacity() -> f32 {
     0.56
@@ -1409,8 +1932,9 @@ fn default_glass_opacity() -> f32 {
 fn default_border_opacity() -> f32 {
     0.26
 }
+/// Malina #D61F69: white text on it and the colour itself on light and dark surfaces stay readable.
 fn default_accent_color() -> [f32; 4] {
-    [0.02, 0.42, 0.95, 1.0]
+    [0.84, 0.12, 0.41, 1.0]
 }
 fn default_text_scale() -> f32 {
     1.0
@@ -1451,6 +1975,7 @@ fn default_pinned_apps() -> Vec<PinnedApp> {
             path,
             args: args.to_string(),
             icon_path: None,
+            aumid: None,
         })
         .collect()
 }
@@ -1466,9 +1991,13 @@ impl Default for GeneralConfig {
             launchpad_enabled: true,
             confirm_destructive_actions: true,
             launchpad_pinned_apps: Vec::new(),
+            start_pinned_apps: Vec::new(),
+            win_key_target: WinKeyTarget::default(),
             first_run_preset_applied: false,
             last_seen_whats_new_version: String::new(),
             haptics_enabled: true,
+            win_key_opens_menu: true,
+            legacy_appdata_prompt_dismissed: false,
         }
     }
 }
@@ -1512,6 +2041,7 @@ impl Default for DockConfig {
             preview_hide_delay_ms: default_preview_hide_delay_ms(),
             preview_media_controls: true,
             show_minimized_windows: false,
+            visualizer_beat_border: false,
             pinned_apps: default_pinned_apps(),
         }
     }
@@ -1523,10 +2053,14 @@ impl Default for TopBarConfig {
             enabled: true,
             monitor_mode: TopBarMonitorMode::Primary,
             monitor_index: 0,
+            split_left: None,
+            split_right: None,
+            split_center: SplitCenter::All,
             height: default_topbar_height(),
             reserve_work_area: true,
             adaptive_color: true,
             adaptive_disable_glass: true,
+            adaptive_preserve_bright_dark: true,
             show_global_menu: true,
             show_system_tray: true,
             show_display_icon: true,
@@ -1540,8 +2074,8 @@ impl Default for TopBarConfig {
             show_clock: true,
             clock_centered: false,
             glass_island_enabled: false,
+            glass_island: GlassIslandConfig::default(),
             show_desktop_strip: true,
-            clock_format: default_clock_format(),
             clock_24h: true,
             clock_show_seconds: false,
             clock_show_date: true,
@@ -1565,6 +2099,10 @@ impl Default for ThemeConfig {
             corner_preset: CornerPreset::MacOS,
             radius_scale: default_radius_scale(),
             dock_sync_radius: false,
+            glass_preset: GlassPreset::Balanced,
+            chromatic_edge: ChromaticEdgeMode::Subtle,
+            glass_tint_strength: 0.0,
+            custom_recent_accents: Vec::new(),
         }
     }
 }
@@ -1588,6 +2126,7 @@ impl Default for AppConfig {
             backup: BackupConfig::default(),
             control_center: ControlCenterConfig::default(),
             widgets: WidgetsConfig::default(),
+            wallpaper: WallpaperConfig::default(),
         }
     }
 }
@@ -1610,6 +2149,7 @@ pub struct ConfigChangeSet {
     pub backup: bool,
     pub control_center: bool,
     pub widgets: bool,
+    pub wallpaper: bool,
     pub restart_required: bool,
 }
 
@@ -1631,6 +2171,7 @@ impl ConfigChangeSet {
             || self.backup
             || self.control_center
             || self.widgets
+            || self.wallpaper
     }
 
     pub fn affects_dock(&self) -> bool {
@@ -1665,6 +2206,17 @@ impl ConfigChangeSet {
             || self.performance
             || self.general
             || self.battery
+            || self.media
+    }
+
+    pub fn affects_glass_island(&self) -> bool {
+        self.topbar
+            || self.theme
+            || self.animations
+            || self.performance
+            || self.media
+            || self.general
+            || self.notifications
     }
 }
 
@@ -1677,6 +2229,34 @@ pub struct MigrationReport {
 }
 
 impl AppConfig {
+    /// Applies a `light_switch` schedule decision **only** when `light_switch` is enabled
+    /// **and** `theme.resolved_mode() == ThemeMode::Schedule`. Preserves `ThemeMode::Schedule`
+    /// so subsequent daytime/nighttime checks continue working without clobbering explicit
+    /// `Dark`/`Light`/`System` user choices.
+    pub fn apply_light_switch_if_scheduled(&mut self, desired_dark: bool) -> bool {
+        if !self.powertools.light_switch || self.theme.resolved_mode() != ThemeMode::Schedule {
+            return false;
+        }
+        if self.theme.dark_mode == desired_dark {
+            return false;
+        }
+        self.theme.dark_mode = desired_dark;
+        self.theme.mode = Some(ThemeMode::Schedule);
+        true
+    }
+
+    /// Commits an explicit user-chosen `Dark`/`Light` theme and disables `light_switch`
+    /// so daytime/nighttime schedules never override the manual choice.
+    pub fn apply_explicit_dark_mode(&mut self, dark: bool) {
+        self.theme.dark_mode = dark;
+        self.theme.mode = Some(if dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        });
+        self.powertools.light_switch = false;
+    }
+
     /// Returns whether glass blur should be active right now, combining the user's
     /// `theme.blur_enabled` preference, the active `PerformanceProfile`, and the
     /// optional `battery.reduce_effects_on_battery_saver` override.
@@ -1705,6 +2285,7 @@ impl AppConfig {
             backup: self.backup != other.backup,
             control_center: self.control_center != other.control_center,
             widgets: self.widgets != other.widgets,
+            wallpaper: self.wallpaper != other.wallpaper,
             restart_required: self.performance.hardware_acceleration
                 != other.performance.hardware_acceleration,
         }
@@ -1768,6 +2349,18 @@ impl AppConfig {
         self.dock.preview_hide_delay_ms = self.dock.preview_hide_delay_ms.clamp(40, 1500);
         self.topbar.height =
             clamp_finite_f32(self.topbar.height, 20.0, 48.0, default_topbar_height());
+        self.topbar.glass_island.standalone_offset_y = clamp_finite_f32(
+            self.topbar.glass_island.standalone_offset_y,
+            0.0,
+            64.0,
+            default_island_offset_y(),
+        );
+        self.topbar.glass_island.standalone_scale = clamp_finite_f32(
+            self.topbar.glass_island.standalone_scale,
+            0.80,
+            1.35,
+            default_island_scale(),
+        );
         if !self.topbar.weather.latitude.is_finite() || !self.topbar.weather.longitude.is_finite() {
             self.topbar.weather.latitude = 0.0;
             self.topbar.weather.longitude = 0.0;
@@ -1791,7 +2384,24 @@ impl AppConfig {
         self.theme.text_scale =
             clamp_finite_f32(self.theme.text_scale, 0.85, 1.25, default_text_scale());
         self.theme.radius_scale =
-            clamp_finite_f32(self.theme.radius_scale, 0.40, 1.50, default_radius_scale());
+            clamp_finite_f32(self.theme.radius_scale, 0.35, 1.50, default_radius_scale());
+        self.theme.glass_tint_strength =
+            clamp_finite_f32(self.theme.glass_tint_strength, 0.0, 0.15, 0.0);
+        let mut dedup_accents = Vec::with_capacity(
+            self.theme
+                .custom_recent_accents
+                .len()
+                .min(MAX_RECENT_ACCENTS),
+        );
+        for rgb in self.theme.custom_recent_accents.drain(..) {
+            if !dedup_accents.contains(&rgb) {
+                dedup_accents.push(rgb);
+                if dedup_accents.len() >= MAX_RECENT_ACCENTS {
+                    break;
+                }
+            }
+        }
+        self.theme.custom_recent_accents = dedup_accents;
         let def_accent = default_accent_color();
         for (c, def) in self.theme.accent_color.iter_mut().zip(def_accent) {
             *c = clamp_finite_f32(*c, 0.0, 1.0, def);
@@ -1814,6 +2424,12 @@ impl AppConfig {
             } else {
                 ThemeMode::Light
             });
+        } else {
+            match self.theme.mode {
+                Some(ThemeMode::Dark) => self.theme.dark_mode = true,
+                Some(ThemeMode::Light) => self.theme.dark_mode = false,
+                _ => {}
+            }
         }
         self.animations.intensity = clamp_finite_f32(
             self.animations.intensity,
@@ -1821,9 +2437,8 @@ impl AppConfig {
             1.5,
             default_anim_intensity(),
         );
-        self.performance.cache_limit_mb = self.performance.cache_limit_mb.clamp(16, 512);
+        self.performance.cache_limit_mb = self.performance.cache_limit_mb.clamp(16, 256);
         self.backup.max_backups = self.backup.max_backups.clamp(1, 50);
-        self.updates.check_interval_hours = self.updates.check_interval_hours.clamp(1, 168);
         if self.updates.repo_owner.trim().is_empty() {
             self.updates.repo_owner = DEFAULT_REPO_OWNER.to_string();
         }
@@ -1833,40 +2448,82 @@ impl AppConfig {
         self.battery.low_battery_alert_pct = self.battery.low_battery_alert_pct.min(50);
         self.powertools.light_switch_day_hour = self.powertools.light_switch_day_hour.min(23);
         self.powertools.light_switch_night_hour = self.powertools.light_switch_night_hour.min(23);
+        for p in &mut self.dock.pinned_apps {
+            if !p.is_separator() {
+                if let Some(ref raw_aumid) = p.aumid {
+                    let trimmed = raw_aumid.trim();
+                    if trimmed.is_empty()
+                        || trimmed.len() > 260
+                        || trimmed.chars().any(|c| c.is_control())
+                    {
+                        p.aumid = None;
+                    } else if trimmed.len() != raw_aumid.len() {
+                        p.aumid = Some(trimmed.to_string());
+                    }
+                }
+            }
+        }
         self.topbar.weather.ensure_synced();
         self.control_center.validate_and_clamp();
         self.widgets.validate_and_clamp();
+        self.wallpaper.validate_and_clamp();
+    }
+
+    /// Calls `f` for every saved file or folder path that is not empty.
+    fn for_each_path_mut(&mut self, mut f: impl FnMut(&mut String)) {
+        let mut visit = |s: &mut String| {
+            if !s.is_empty() {
+                f(s);
+            }
+        };
+        for p in &mut self.dock.pinned_apps {
+            if !p.is_separator() {
+                visit(&mut p.path);
+                if let Some(ic) = &mut p.icon_path {
+                    visit(ic);
+                }
+            }
+        }
+        self.general
+            .launchpad_pinned_apps
+            .iter_mut()
+            .chain(&mut self.general.start_pinned_apps)
+            .for_each(&mut visit);
+        for app in &mut self.control_center.custom_apps {
+            visit(&mut app.path);
+        }
+        for w in &mut self.widgets.items {
+            visit(&mut w.photo_path);
+            visit(&mut w.pinned_exe_path);
+        }
+        visit(&mut self.backup.custom_backup_dir);
+        let wp = &mut self.wallpaper;
+        for s in [
+            &mut wp.active_wallpaper,
+            &mut wp.day_wallpaper,
+            &mut wp.night_wallpaper,
+            &mut wp.slideshow_folder,
+            &mut wp.previous_windows_wallpaper,
+        ] {
+            visit(s);
+        }
+        wp.slideshow_extra_folders.iter_mut().for_each(&mut visit);
+        wp.per_monitor_wallpapers.values_mut().for_each(&mut visit);
     }
 
     pub fn normalize_paths_for_export(&self, exe_dir: Option<&Path>) -> Self {
         let mut cloned = self.clone();
-        for p in &mut cloned.dock.pinned_apps {
-            if !p.is_separator() {
-                p.path = normalize_portable_path(&p.path, exe_dir);
-                if let Some(ref ic) = p.icon_path {
-                    p.icon_path = Some(normalize_portable_path(ic, exe_dir));
-                }
-            }
-        }
-        for lp in &mut cloned.general.launchpad_pinned_apps {
-            *lp = normalize_portable_path(lp, exe_dir);
-        }
-        for app in &mut cloned.control_center.custom_apps {
-            app.path = normalize_portable_path(&app.path, exe_dir);
-        }
-        for w in &mut cloned.widgets.items {
-            if !w.photo_path.is_empty() {
-                w.photo_path = normalize_portable_path(&w.photo_path, exe_dir);
-            }
-            if !w.pinned_exe_path.is_empty() {
-                w.pinned_exe_path = normalize_portable_path(&w.pinned_exe_path, exe_dir);
-            }
-        }
-        if !cloned.backup.custom_backup_dir.is_empty() {
-            cloned.backup.custom_backup_dir =
-                normalize_portable_path(&cloned.backup.custom_backup_dir, exe_dir);
-        }
+        cloned.for_each_path_mut(|s| *s = normalize_portable_path(s, exe_dir));
         cloned
+    }
+
+    /// Points saved paths inside `from` at the same place inside `to`, after a data folder move.
+    pub fn rebase_paths(&mut self, from: &Path, to: &Path) {
+        self.for_each_path_mut(|s| {
+            if let Some(moved) = paths::rebase_path_prefix(s, from, to) {
+                *s = moved;
+            }
+        });
     }
 
     pub fn expand_paths_after_load(&mut self, exe_dir: Option<&Path>) {
@@ -1878,7 +2535,12 @@ impl AppConfig {
                 }
             }
         }
-        for lp in &mut self.general.launchpad_pinned_apps {
+        for lp in self
+            .general
+            .launchpad_pinned_apps
+            .iter_mut()
+            .chain(&mut self.general.start_pinned_apps)
+        {
             *lp = expand_portable_path(lp, exe_dir);
         }
         for app in &mut self.control_center.custom_apps {
@@ -1896,6 +2558,27 @@ impl AppConfig {
             self.backup.custom_backup_dir =
                 expand_portable_path(&self.backup.custom_backup_dir, exe_dir);
         }
+        for s in [
+            &mut self.wallpaper.active_wallpaper,
+            &mut self.wallpaper.day_wallpaper,
+            &mut self.wallpaper.night_wallpaper,
+            &mut self.wallpaper.slideshow_folder,
+            &mut self.wallpaper.previous_windows_wallpaper,
+        ] {
+            if !s.is_empty() {
+                *s = expand_portable_path(s, exe_dir);
+            }
+        }
+        for f in &mut self.wallpaper.slideshow_extra_folders {
+            if !f.is_empty() {
+                *f = expand_portable_path(f, exe_dir);
+            }
+        }
+        for v in self.wallpaper.per_monitor_wallpapers.values_mut() {
+            if !v.is_empty() {
+                *v = expand_portable_path(v, exe_dir);
+            }
+        }
     }
 
     pub fn load_or_create() -> Self {
@@ -1906,23 +2589,54 @@ impl AppConfig {
     /// `is_first_run` is `true` ONLY when neither `config.toml` nor its backup existed on disk.
     pub fn load_or_create_with_status() -> (Self, bool) {
         let _ = paths::ensure_portable_dirs();
-        let path = Self::config_path();
-        if let Ok((cfg, migration)) = Self::load_and_migrate_from_path(&path) {
-            if migration.is_some() {
-                let _ = cfg.save();
+        Self::load_or_create_at(&Self::config_path(), &Self::backup_path())
+    }
+
+    /// A missing file may be replaced by the backup or defaults. A file that exists but
+    /// cannot be read or parsed is never overwritten here: it may be the user's only copy.
+    fn load_or_create_at(path: &Path, bak: &Path) -> (Self, bool) {
+        let (missing, error) = match fs::read_to_string(path) {
+            Ok(text) => match Self::parse_and_migrate(&text, Some(path)) {
+                Ok((cfg, migration)) => {
+                    if migration.is_some() {
+                        Self::log_save_error(cfg.save_to(path, bak));
+                    }
+                    return (cfg, false);
+                }
+                Err(e) => (false, e),
+            },
+            Err(e) => (e.kind() == std::io::ErrorKind::NotFound, e.to_string()),
+        };
+        if !missing {
+            crate::logging::log_msg(
+                LogLevel::Error,
+                "config",
+                &format!("config.toml is unreadable or invalid: {error}"),
+            );
+            if preserve_copy(path).is_err() {
+                pending_preserve().push(path.to_path_buf());
             }
-            return (cfg, false);
         }
-        // Fallback to automatic rolling backup if main config was corrupted
-        let bak = Self::backup_path();
-        if let Ok((cfg, _)) = Self::load_and_migrate_from_path(&bak) {
-            let _ = cfg.save();
+        // Fallback to the automatic rolling backup.
+        if let Ok((cfg, _)) = Self::load_and_migrate_from_path(bak) {
+            // An invalid file was copied aside above, so restoring over it is safe.
+            // A locked or unreadable one (no copy) makes `save_to` refuse.
+            Self::log_save_error(cfg.save_to(path, bak));
             return (cfg, false);
         }
         let mut cfg = Self::default();
         cfg.validate_and_clamp();
-        let _ = cfg.save();
-        (cfg, true)
+        let first_run = missing && !bak.exists();
+        if first_run {
+            Self::log_save_error(cfg.save_to(path, bak));
+        }
+        (cfg, first_run)
+    }
+
+    fn log_save_error(result: Result<(), String>) {
+        if let Err(e) = result {
+            crate::logging::log_msg(LogLevel::Error, "config", &format!("save failed: {e}"));
+        }
     }
 
     pub fn load_from_path(path: &Path) -> Result<Self, String> {
@@ -2006,17 +2720,40 @@ impl AppConfig {
         if UNINSTALL_IN_PROGRESS.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let path = Self::config_path();
-        let bak = Self::backup_path();
+        let result = self.save_to(&Self::config_path(), &Self::backup_path());
+        // Most callers cannot do anything about a failed save, so it is logged here for all of them.
+        if let Err(ref e) = result {
+            Self::log_save_error(Err(e.clone()));
+        }
+        result
+    }
+
+    fn save_to(&self, path: &Path, bak: &Path) -> Result<(), String> {
+        // Settings saves from its own thread; both writers share the temp and backup files.
+        static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _saving = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        if path.exists() {
-            let _ = fs::copy(&path, &bak);
+        {
+            // The file could not be copied aside at load time: do it before the first overwrite.
+            let mut pending = pending_preserve();
+            if let Some(i) = pending.iter().position(|p| p == path) {
+                if path.exists() {
+                    preserve_copy(path).map_err(|e| format!("cannot preserve config: {e}"))?;
+                }
+                pending.swap_remove(i);
+            }
+        }
+        // Only a file that still parses may replace the rolling backup.
+        let main_is_valid =
+            fs::read_to_string(path).is_ok_and(|text| Self::parse_and_migrate(&text, None).is_ok());
+        if main_is_valid {
+            let _ = fs::copy(path, bak);
         }
         let exe_dir = paths::current_paths().exe_dir;
         let portable_cfg = self.normalize_paths_for_export(Some(&exe_dir));
-        portable_cfg.export_to_path(&path)
+        portable_cfg.export_to_path(path)
     }
 
     /// Exports portable settings snapshot to any user-chosen path (for reinstall/update/migration).
@@ -2053,9 +2790,35 @@ impl AppConfig {
     }
 }
 
+/// Config files that failed to load and have no `.corrupt` copy yet.
+fn pending_preserve() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    static PENDING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+    PENDING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Keeps an unloadable config next to the original as `config.corrupt.toml`.
+fn preserve_copy(path: &Path) -> std::io::Result<()> {
+    fs::copy(path, path.with_extension("corrupt.toml")).map(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn low_battery_warning_follows_the_user_level() {
+        let mut bat = BatteryConfig {
+            low_battery_alert_pct: 10,
+            ..Default::default()
+        };
+        assert!(!bat.crossed_low_battery(false, 20, Some((false, 21))));
+        assert!(bat.crossed_low_battery(false, 10, Some((false, 11))));
+        assert!(!bat.crossed_low_battery(false, 9, Some((false, 10))));
+        assert!(bat.crossed_low_battery(false, 8, Some((true, 8))));
+        assert!(!bat.crossed_low_battery(true, 5, Some((false, 11))));
+        bat.low_battery_alert_pct = 0;
+        assert!(!bat.crossed_low_battery(false, 1, Some((false, 50))));
+    }
 
     #[test]
     fn config_export_import_roundtrip() {
@@ -2109,7 +2872,7 @@ clock_centered = true
         assert_eq!(parsed.dock.slide_speed, 1.0);
         assert_eq!(parsed.dock.auto_hide_delay_ms, 260);
         assert_eq!(parsed.dock.preview_show_delay_ms, 350);
-        assert_eq!(parsed.dock.preview_hide_delay_ms, 260);
+        assert_eq!(parsed.dock.preview_hide_delay_ms, 200);
         assert!(parsed.dock.auto_hide_maximized);
         assert!(parsed.topbar.clock_centered);
         assert!(parsed.topbar.show_system_tray);
@@ -2548,5 +3311,386 @@ intensity = nan
             Some(("Львів", "Львівська область, Україна")),
             "uk",
         ));
+    }
+
+    #[test]
+    fn glass_island_config_clamps_migrates_and_diffs() {
+        // Legacy config without [topbar.glass_island] deserializes with clean defaults.
+        let (legacy, _) = AppConfig::parse_and_migrate("[topbar]\nenabled = true\n", None)
+            .expect("legacy TOML parses");
+        assert_eq!(
+            legacy.topbar.glass_island.mode,
+            GlassIslandMode::TopBarNotch
+        );
+        assert!(!legacy.topbar.glass_island.click_only_expand);
+        assert!((legacy.topbar.glass_island.standalone_scale - 1.0).abs() < 1e-4);
+        assert!(legacy.media.visualizer_beat_border);
+        assert!(legacy.topbar.glass_island.show_transfers);
+        assert!(legacy.topbar.glass_island.show_devices);
+        assert!(legacy.topbar.glass_island.show_shelf);
+
+        // NaN & out-of-range values clamp safely without panicking.
+        let mut bad = AppConfig::default();
+        bad.topbar.glass_island.standalone_offset_y = f32::NAN;
+        bad.topbar.glass_island.standalone_scale = 9.0;
+        bad.validate_and_clamp();
+        assert!(bad.topbar.glass_island.standalone_offset_y.is_finite());
+        assert!((0.0..=64.0).contains(&bad.topbar.glass_island.standalone_offset_y));
+        assert_eq!(bad.topbar.glass_island.standalone_scale, 1.35);
+
+        // Diff propagation: media -> affects_widgets(), glass_island -> affects_glass_island().
+        let base = AppConfig::default();
+        let mut media_changed = base.clone();
+        media_changed.media.visualizer_in_player = !base.media.visualizer_in_player;
+        let media_diff = base.diff(&media_changed);
+        assert!(media_diff.media);
+        assert!(media_diff.affects_widgets());
+
+        let mut island_changed = base.clone();
+        island_changed.topbar.glass_island.mode = GlassIslandMode::StandaloneBottom;
+        let island_diff = base.diff(&island_changed);
+        assert!(island_diff.affects_glass_island());
+
+        let mut beat_changed = base.clone();
+        beat_changed.media.visualizer_beat_border = false;
+        assert!(base.diff(&beat_changed).media);
+
+        let mut shelf_changed = base.clone();
+        shelf_changed.topbar.glass_island.show_shelf = false;
+        assert!(base.diff(&shelf_changed).affects_glass_island());
+    }
+
+    #[test]
+    fn v22_theme_and_media_fields_default_losslessly_and_clamp() {
+        // Legacy v3 TOML missing all new v2.2 keys must parse cleanly with canonical defaults.
+        let old_v3 = r#"
+schema_version = 3
+[theme]
+dark_mode = true
+glass_opacity = 0.52
+[media]
+show_track_toast = true
+"#;
+        let (cfg, _) = AppConfig::parse_and_migrate(old_v3, None).expect("parse legacy v3");
+        assert_eq!(cfg.schema_version, CONFIG_SCHEMA_VERSION);
+        assert_eq!(cfg.theme.glass_preset, GlassPreset::Balanced);
+        assert_eq!(cfg.theme.chromatic_edge, ChromaticEdgeMode::Subtle);
+        assert_eq!(cfg.theme.glass_tint_strength, 0.0);
+        assert!(cfg.theme.custom_recent_accents.is_empty());
+        assert_eq!(cfg.media.visualizer_palette, VisualizerPalette::AlbumArt);
+        assert_eq!(cfg.media.visualizer_duo, None);
+
+        // Clamp NaN / out-of-range glass_tint_strength and dedup/cap custom_recent_accents at 5.
+        let mut bad = cfg;
+        bad.theme.glass_tint_strength = f32::NAN;
+        bad.validate_and_clamp();
+        assert_eq!(bad.theme.glass_tint_strength, 0.0);
+        bad.theme.glass_tint_strength = 0.90;
+        bad.validate_and_clamp();
+        assert_eq!(bad.theme.glass_tint_strength, 0.15);
+
+        for c in [
+            [1, 2, 3],
+            [4, 5, 6],
+            [1, 2, 3],
+            [7, 8, 9],
+            [10, 11, 12],
+            [13, 14, 15],
+            [16, 17, 18],
+        ] {
+            bad.theme.push_recent_accent(c);
+        }
+        assert_eq!(bad.theme.custom_recent_accents.len(), 5);
+        assert_eq!(bad.theme.custom_recent_accents[0], [16, 17, 18]);
+        bad.theme.custom_recent_accents.push([16, 17, 18]);
+        bad.theme.custom_recent_accents.push([99, 99, 99]);
+        bad.validate_and_clamp();
+        assert_eq!(bad.theme.custom_recent_accents.len(), 5);
+
+        // ThemeMode::Schedule round-trip and light_switch_day/night_hour evaluation.
+        bad.theme.dark_mode = false;
+        bad.theme.set_mode(ThemeMode::Schedule, false);
+        assert_eq!(bad.theme.resolved_mode(), ThemeMode::Schedule);
+        assert!(ThemeConfig::scheduled_dark_for_hour(22, 7, 20));
+        assert!(ThemeConfig::scheduled_dark_for_hour(6, 7, 20));
+        assert!(!ThemeConfig::scheduled_dark_for_hour(12, 7, 20));
+        assert!(bad.theme.sync_scheduled_dark_mode(23, 7, 20));
+        assert!(bad.theme.dark_mode);
+        assert!(!bad.theme.sync_scheduled_dark_mode(23, 7, 20));
+        assert!(bad.theme.sync_scheduled_dark_mode(12, 7, 20));
+        assert!(!bad.theme.dark_mode);
+        let toml_out = toml::to_string(&bad).expect("serialize");
+        let (reloaded, _) = AppConfig::parse_and_migrate(&toml_out, None).expect("reparse");
+        assert_eq!(reloaded.theme.resolved_mode(), ThemeMode::Schedule);
+        assert_eq!(reloaded.theme.glass_preset, GlassPreset::Balanced);
+    }
+
+    #[test]
+    fn theme_mode_4way_indices_and_light_switch_never_override_explicit_dark_at_1054am() {
+        // Daytime hour 10:54 AM with default schedule 07:00..19:00 -> schedule wants Light (`false`).
+        let desired_dark_at_1054 = ThemeConfig::scheduled_dark_for_hour(10, 7, 19);
+        assert!(!desired_dark_at_1054);
+
+        // 0: System, 1: Light, 2: Dark, 3: Schedule
+        let modes = [
+            (0usize, ThemeMode::System, false, false),
+            (1usize, ThemeMode::Light, true, false),
+            (2usize, ThemeMode::Dark, false, true),
+            (3usize, ThemeMode::Schedule, false, false),
+        ];
+        for (idx, mode, os_dark, expected_dark_when_applied) in modes {
+            let mut cfg = AppConfig::default();
+            // Simulate previously enabled Light Switch!
+            cfg.powertools.light_switch = true;
+            cfg.powertools.light_switch_day_hour = 7;
+            cfg.powertools.light_switch_night_hour = 19;
+            cfg.theme.set_mode(mode, os_dark);
+            cfg.powertools.light_switch = mode == ThemeMode::Schedule;
+
+            if mode == ThemeMode::Dark {
+                assert_eq!(idx, 2);
+                assert!(!cfg.powertools.light_switch);
+                assert_eq!(cfg.theme.resolved_mode(), ThemeMode::Dark);
+                assert!(cfg.theme.dark_mode);
+                // Even if caller tries applying 10:54 AM schedule result, Dark MUST stay true!
+                assert!(!cfg.apply_light_switch_if_scheduled(desired_dark_at_1054));
+                assert!(cfg.theme.dark_mode);
+            } else if mode == ThemeMode::Light {
+                assert_eq!(idx, 1);
+                assert!(!cfg.powertools.light_switch);
+                assert!(!cfg.theme.dark_mode);
+                assert!(!cfg.apply_light_switch_if_scheduled(true));
+                assert!(!cfg.theme.dark_mode);
+            } else if mode == ThemeMode::System {
+                assert_eq!(idx, 0);
+                assert!(!cfg.powertools.light_switch);
+                assert_eq!(cfg.theme.dark_mode, os_dark);
+                assert!(!cfg.apply_light_switch_if_scheduled(true));
+                assert_eq!(cfg.theme.dark_mode, os_dark);
+            } else {
+                assert_eq!(idx, 3);
+                assert!(cfg.powertools.light_switch);
+                cfg.theme.dark_mode = true;
+                assert!(cfg.apply_light_switch_if_scheduled(desired_dark_at_1054));
+                assert!(!cfg.theme.dark_mode);
+                // Crucially, `ThemeMode::Schedule` must remain preserved!
+                assert_eq!(cfg.theme.resolved_mode(), ThemeMode::Schedule);
+            }
+
+            if mode != ThemeMode::Schedule {
+                assert_eq!(cfg.theme.dark_mode, expected_dark_when_applied);
+            }
+        }
+
+        // Even if a legacy TOML had `mode = Dark` AND `light_switch = true`,
+        // `apply_light_switch_if_scheduled` MUST refuse to flip Dark -> Light at 10:54 AM!
+        let mut legacy = AppConfig::default();
+        legacy.powertools.light_switch = true;
+        legacy.theme.mode = Some(ThemeMode::Dark);
+        legacy.theme.dark_mode = true;
+        assert!(!legacy.apply_light_switch_if_scheduled(false));
+        assert!(legacy.theme.dark_mode);
+        assert_eq!(legacy.theme.resolved_mode(), ThemeMode::Dark);
+
+        // Explicit dark mode helper disables `light_switch` cleanly.
+        legacy.apply_explicit_dark_mode(false);
+        assert!(!legacy.powertools.light_switch);
+        assert!(!legacy.theme.dark_mode);
+        assert_eq!(legacy.theme.resolved_mode(), ThemeMode::Light);
+    }
+
+    #[test]
+    fn corner_preset_matches_design_module_and_vivid_chameleon_defaults_true() {
+        for preset in CornerPreset::ALL {
+            assert_eq!(
+                preset.radius_scale(),
+                crate::design::corner_preset_multiplier(*preset),
+                "CornerPreset::{preset:?} diverged from design.rs"
+            );
+            let mut theme = ThemeConfig::default();
+            theme.set_corner_preset(*preset);
+            assert!(
+                (theme.effective_radius_scale() - preset.radius_scale()).abs() < 1e-5,
+                "effective_radius_scale clipped CornerPreset::{preset:?}"
+            );
+        }
+
+        let cfg = AppConfig::default();
+        assert!(cfg.topbar.adaptive_preserve_bright_dark);
+        let toml_str = toml::to_string(&cfg).expect("serialize default config");
+        let parsed: AppConfig = toml::from_str(&toml_str).expect("deserialize roundtrip");
+        assert!(parsed.topbar.adaptive_preserve_bright_dark);
+
+        let mut muted = cfg.clone();
+        muted.topbar.adaptive_preserve_bright_dark = false;
+        let diff = cfg.diff(&muted);
+        assert!(diff.topbar);
+    }
+
+    #[test]
+    fn wallpaper_config_backward_compat_roundtrip_and_clamping() {
+        // Legacy v3 TOML without `[wallpaper]` section deserializes cleanly to defaults.
+        let legacy_toml = "schema_version = 3\n[theme]\ndark_mode = true\n";
+        let (parsed_legacy, _) = AppConfig::parse_and_migrate(legacy_toml, None).unwrap();
+        assert_eq!(parsed_legacy.wallpaper, WallpaperConfig::default());
+        assert_eq!(parsed_legacy.wallpaper.mode, WallpaperMode::Picture);
+        assert_eq!(parsed_legacy.wallpaper.fit, WallpaperFit::Fill);
+        assert_eq!(parsed_legacy.wallpaper.dim_pct, 0);
+        assert_eq!(parsed_legacy.wallpaper.blur_pct, 0);
+        assert!(!parsed_legacy.wallpaper.auto_accent_from_wallpaper);
+        assert!(parsed_legacy.wallpaper.slideshow_pause_on_battery);
+
+        // Full roundtrip with clamping & diff detection.
+        let mut cfg = AppConfig::default();
+        cfg.wallpaper.mode = WallpaperMode::Slideshow;
+        cfg.wallpaper.fit = WallpaperFit::Span;
+        cfg.wallpaper.solid_color = [18, 92, 164];
+        cfg.wallpaper.day_wallpaper = r"C:\Wallpapers\day.jpg".into();
+        cfg.wallpaper.night_wallpaper = r"C:\Wallpapers\night.jpg".into();
+        cfg.wallpaper.dim_pct = 99;
+        cfg.wallpaper.blur_pct = 250;
+        cfg.wallpaper.slideshow_interval_mins = 0;
+        cfg.wallpaper.slideshow_shuffle = true;
+        cfg.wallpaper.auto_accent_from_wallpaper = true;
+        cfg.wallpaper
+            .per_monitor_wallpapers
+            .insert("mon-1".into(), r"C:\Wallpapers\m1.png".into());
+        cfg.validate_and_clamp();
+
+        assert_eq!(cfg.wallpaper.dim_pct, 40);
+        assert_eq!(cfg.wallpaper.blur_pct, 100);
+        assert_eq!(cfg.wallpaper.slideshow_interval_mins, 1);
+
+        let serialized = toml::to_string_pretty(&cfg).unwrap();
+        let (roundtrip, _) = AppConfig::parse_and_migrate(&serialized, None).unwrap();
+        assert_eq!(roundtrip.wallpaper, cfg.wallpaper);
+
+        let diff = AppConfig::default().diff(&roundtrip);
+        assert!(diff.wallpaper);
+        assert!(diff.any());
+    }
+
+    #[test]
+    fn wallpaper_fit_registry_mapping_and_day_night_resolution() {
+        for &fit in WallpaperFit::ALL {
+            let (style, tile) = fit.registry_style_and_tile();
+            assert_eq!(WallpaperFit::from_registry_style_and_tile(style, tile), fit);
+        }
+        assert_eq!(WallpaperFit::Fill.registry_style_and_tile(), ("10", "0"));
+        assert_eq!(WallpaperFit::Span.registry_style_and_tile(), ("22", "0"));
+
+        let mut wp = WallpaperConfig::default();
+        assert_eq!(wp.resolve_day_night_path(false), None);
+        assert_eq!(wp.resolve_day_night_path(true), None);
+        wp.day_wallpaper = r"D:\day.jpg".into();
+        wp.night_wallpaper = r"D:\night.jpg".into();
+        assert_eq!(wp.resolve_day_night_path(false), Some(r"D:\day.jpg"));
+        assert_eq!(wp.resolve_day_night_path(true), Some(r"D:\night.jpg"));
+    }
+
+    fn scratch_config(name: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("gs_cfg_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("scratch dir");
+        (dir.join("config.toml"), dir.join("config.bak.toml"))
+    }
+
+    fn cfg_with_icon(size: f32) -> String {
+        format!("schema_version = {CONFIG_SCHEMA_VERSION}\n[dock]\nicon_size = {size:.1}\n")
+    }
+
+    #[test]
+    fn missing_config_creates_defaults_as_first_run() {
+        let (path, bak) = scratch_config("missing");
+        let (_, first_run) = AppConfig::load_or_create_at(&path, &bak);
+        assert!(first_run);
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn invalid_config_without_backup_is_left_untouched() {
+        let (path, bak) = scratch_config("corrupt");
+        fs::write(&path, "[dock\nicon_size = ").unwrap();
+        let (_, first_run) = AppConfig::load_or_create_at(&path, &bak);
+        assert!(!first_run);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "[dock\nicon_size = ");
+        let copy = path.with_extension("corrupt.toml");
+        assert_eq!(fs::read_to_string(copy).unwrap(), "[dock\nicon_size = ");
+        assert!(!bak.exists());
+    }
+
+    #[test]
+    fn invalid_config_never_replaces_a_good_backup() {
+        let (path, bak) = scratch_config("good_bak");
+        fs::write(&path, "garbage =").unwrap();
+        fs::write(&bak, cfg_with_icon(62.0)).unwrap();
+        let (cfg, first_run) = AppConfig::load_or_create_at(&path, &bak);
+        assert!(!first_run);
+        assert_eq!(cfg.dock.icon_size, 62.0);
+        assert_eq!(fs::read_to_string(&bak).unwrap(), cfg_with_icon(62.0));
+        let restored = AppConfig::load_from_path(&path).expect("restored from backup");
+        assert_eq!(restored.dock.icon_size, 62.0);
+    }
+
+    #[test]
+    fn save_over_invalid_file_keeps_backup() {
+        let (path, bak) = scratch_config("save_guard");
+        fs::write(&path, "garbage =").unwrap();
+        fs::write(&bak, cfg_with_icon(62.0)).unwrap();
+        AppConfig::default().save_to(&path, &bak).expect("save");
+        assert_eq!(fs::read_to_string(&bak).unwrap(), cfg_with_icon(62.0));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_config_is_not_overwritten_and_is_preserved_before_a_later_save() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (path, bak) = scratch_config("locked");
+        fs::write(&path, cfg_with_icon(62.0)).unwrap();
+        // share_mode(0): every other open fails with a sharing violation.
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let (cfg, first_run) = AppConfig::load_or_create_at(&path, &bak);
+        assert!(!first_run);
+        assert!(cfg.save_to(&path, &bak).is_err());
+        drop(lock);
+        assert_eq!(fs::read_to_string(&path).unwrap(), cfg_with_icon(62.0));
+
+        cfg.save_to(&path, &bak).expect("save after unlock");
+        let copy = path.with_extension("corrupt.toml");
+        assert_eq!(fs::read_to_string(copy).unwrap(), cfg_with_icon(62.0));
+    }
+}
+
+#[cfg(test)]
+mod split_bar_tests {
+    use super::*;
+
+    #[test]
+    fn auto_split_takes_the_outer_screens_and_never_the_same_twice() {
+        assert_eq!(topbar_split_screens(&[0, 2560, -1920], None, None), (2, 1));
+        assert_eq!(topbar_split_screens(&[0, 2560], Some(1), None), (1, 0));
+        assert_eq!(topbar_split_screens(&[0, 2560], Some(9), Some(9)), (0, 1));
+        assert_eq!(topbar_split_screens(&[0], None, None), (0, 0));
+        assert_eq!(topbar_zone_mask(SplitCenter::All, 0, 0, 0), ZoneMask::FULL);
+        assert!(topbar_zone_mask(SplitCenter::Seam, 2, 0, 1).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod island_screen_tests {
+    use super::IslandScreen;
+
+    #[test]
+    fn island_screen_picks_with_fallbacks() {
+        assert_eq!(IslandScreen::All.pick(&[0, 1], 0), vec![0, 1]);
+        assert_eq!(IslandScreen::Main.pick(&[0, 1], 1), vec![1]);
+        assert_eq!(IslandScreen::Screen(1).pick(&[0, 1], 0), vec![1]);
+        assert_eq!(IslandScreen::Screen(3).pick(&[0, 1], 0), vec![0]);
+        assert_eq!(IslandScreen::Main.pick(&[1], 0), vec![1]);
+        assert!(IslandScreen::All.pick(&[], 0).is_empty());
     }
 }

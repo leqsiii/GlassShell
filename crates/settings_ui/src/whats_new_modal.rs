@@ -4,13 +4,16 @@
 //! update one table + i18n strings. Click any feature row to jump straight to its Settings tab.
 
 use crate::model::SettingsTab;
-use glass_core::{meta::APP_VERSION, ThemeConfig, UiLang, CURRENT_HIGHLIGHTS};
+use glass_core::{
+    meta::APP_VERSION, SemanticBadgeTone, SurfaceRole, ThemeConfig, UiLang, CURRENT_HIGHLIGHTS,
+};
 use glass_gfx::{
-    clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, draw_button, draw_focus_ring,
-    draw_glass_surface, draw_inset_group, draw_inset_row_divider, draw_mini_badge,
-    is_device_loss_hr, is_windows_11_or_newer, monitor_from_cursor, ActiveModalGuard,
-    ButtonVariant, ControlState, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow,
-    GlassSurfaceLevel, PopupAlignX, PopupAlignY, RoundedBlurBackdrop, StatusTone, TextAlign,
+    clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, draw_button, draw_dialog_frame,
+    draw_focus_ring, draw_semantic_badge, draw_vec_bell, draw_vec_check, draw_vec_display,
+    draw_vec_headphones, draw_vec_refresh, draw_vec_theme, draw_vec_widgets_grid,
+    is_device_loss_hr, monitor_from_cursor, os_backdrop_tier, ActiveModalGuard, ButtonVariant,
+    ControlState, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, OsBackdropTier,
+    PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign,
 };
 use std::cell::RefCell;
 use windows::core::w;
@@ -27,17 +30,20 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, IsWindow,
     LoadCursorW, PostQuitMessage, RegisterClassExW, SetForegroundWindow, SetWindowPos, ShowWindow,
     TranslateMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG, SWP_NOACTIVATE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_SHOW, WM_CAPTURECHANGED, WM_CLOSE, WM_DPICHANGED, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SWP_SHOWWINDOW, SW_SHOW, WM_CAPTURECHANGED, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_EXITSIZEMOVE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WNDCLASSEXW,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
-const MODAL_W: f32 = 532.0;
-const PAD: f32 = 24.0;
-const ROW_H: f32 = 58.0;
+const MODAL_W: f32 = 520.0;
+const PAD: f32 = 32.0;
+/// Where the highlights start, and the room kept under them for the button and the link.
+const LIST_TOP: f32 = 96.0;
+const FOOTER_H: f32 = 92.0;
+const ROW_H: f32 = 64.0;
 
 fn desired_modal_height() -> f32 {
-    (168.0 + CURRENT_HIGHLIGHTS.len() as f32 * ROW_H).clamp(260.0, 640.0)
+    (LIST_TOP + FOOTER_H + CURRENT_HIGHLIGHTS.len() as f32 * ROW_H).clamp(260.0, 640.0)
 }
 
 pub fn tab_from_id(id: &str) -> SettingsTab {
@@ -46,8 +52,11 @@ pub fn tab_from_id(id: &str) -> SettingsTab {
         "dock" => SettingsTab::Dock,
         "previews" => SettingsTab::Previews,
         "topbar" => SettingsTab::TopBar,
+        "island" => SettingsTab::Island,
+        "displays" => SettingsTab::Displays,
         "spaces" => SettingsTab::Spaces,
         "appearance" => SettingsTab::Appearance,
+        "wallpaper" => SettingsTab::Wallpaper,
         "animations" => SettingsTab::Animations,
         "performance" => SettingsTab::Performance,
         "battery" => SettingsTab::Battery,
@@ -63,6 +72,7 @@ pub fn tab_from_id(id: &str) -> SettingsTab {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WnHit {
     Feature(usize),
+    Changelog,
     Close,
 }
 
@@ -104,6 +114,9 @@ fn apply_wn_hit(st: &mut WnState, hit: WnHit) {
             }
             st.closed = true;
         }
+        WnHit::Changelog => {
+            glass_win_shell::open_url_in_browser(glass_core::meta::GITHUB_CHANGELOG_URL);
+        }
         WnHit::Close => {
             st.closed = true;
         }
@@ -111,10 +124,11 @@ fn apply_wn_hit(st: &mut WnState, hit: WnHit) {
 }
 
 fn move_wn_focus(st: &mut WnState, delta: isize) {
-    let total = CURRENT_HIGHLIGHTS.len() + 1;
+    let total = CURRENT_HIGHLIGHTS.len() + 2;
     let cur = match st.focused {
         Some(WnHit::Feature(i)) if i < CURRENT_HIGHLIGHTS.len() => Some(i as isize),
-        Some(WnHit::Close) => Some(CURRENT_HIGHLIGHTS.len() as isize),
+        Some(WnHit::Changelog) => Some(CURRENT_HIGHLIGHTS.len() as isize),
+        Some(WnHit::Close) => Some((CURRENT_HIGHLIGHTS.len() + 1) as isize),
         _ => None,
     };
     let next = match cur {
@@ -129,6 +143,8 @@ fn move_wn_focus(st: &mut WnState, delta: isize) {
     };
     st.focused = if next < CURRENT_HIGHLIGHTS.len() {
         Some(WnHit::Feature(next))
+    } else if next == CURRENT_HIGHLIGHTS.len() {
+        Some(WnHit::Changelog)
     } else {
         Some(WnHit::Close)
     };
@@ -150,24 +166,43 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
         let ctx = &surface.d2d_ctx;
         ctx.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 
-        let full = D2D_RECT_F {
-            left: 0.5,
-            top: 0.5,
-            right: w - 0.5,
-            bottom: h - 0.5,
-        };
-        draw_glass_surface(
-            surface,
-            full,
-            t.radii.window,
-            GlassSurfaceLevel::Floating,
-            t,
-            1.0,
-        );
-
-        // Dynamically measure version pill and "NEW" badge widths for all 25 languages.
+        draw_dialog_frame(surface, w, h, t, 1.0);
         let ver_text = format!("v{APP_VERSION}");
-        let new_text = st.lang.t("common.new");
+        for (text, size, weight, color, top, bottom) in [
+            (
+                st.lang.t("wn.title"),
+                glass_core::T_DISPLAY,
+                FontWeight::Bold,
+                t.text,
+                28.0,
+                58.0,
+            ),
+            (
+                ver_text.as_str(),
+                t.typography.caption,
+                FontWeight::Regular,
+                t.text_secondary,
+                60.0,
+                78.0,
+            ),
+        ] {
+            if let (Ok(f), Ok(b)) = (
+                surface.create_font_ex(size, weight, TextAlign::Center, rtl),
+                surface.get_or_create_brush(color),
+            ) {
+                surface.draw_text_single_line_centered_ellipsis(
+                    text,
+                    &f,
+                    D2D_RECT_F {
+                        left: PAD,
+                        top,
+                        right: w - PAD,
+                        bottom,
+                    },
+                    &b,
+                );
+            }
+        }
         let badge_font = surface
             .create_font_ex(
                 t.typography.badge.max(9.0),
@@ -176,86 +211,10 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
                 rtl,
             )
             .ok();
-        let ver_w = badge_font
-            .as_ref()
-            .map(|bf| (surface.measure_text_width(&ver_text, bf) + 20.0).clamp(58.0, 112.0))
-            .unwrap_or(72.0);
-        let new_w = badge_font
-            .as_ref()
-            .map(|bf| (surface.measure_text_width(new_text, bf) + 18.0).clamp(44.0, 96.0))
-            .unwrap_or(52.0);
 
-        // Header + version pill
-        let (title_r, ver_r) = if rtl {
-            (
-                D2D_RECT_F {
-                    left: PAD + ver_w + 12.0,
-                    top: 20.0,
-                    right: w - PAD,
-                    bottom: 50.0,
-                },
-                D2D_RECT_F {
-                    left: PAD,
-                    top: 24.0,
-                    right: PAD + ver_w,
-                    bottom: 44.0,
-                },
-            )
-        } else {
-            (
-                D2D_RECT_F {
-                    left: PAD,
-                    top: 20.0,
-                    right: w - PAD - ver_w - 12.0,
-                    bottom: 50.0,
-                },
-                D2D_RECT_F {
-                    left: w - PAD - ver_w,
-                    top: 24.0,
-                    right: w - PAD,
-                    bottom: 44.0,
-                },
-            )
-        };
-
-        if let (Ok(tf), Ok(tb)) = (
-            surface.create_font_ex(
-                t.typography.page_title,
-                FontWeight::Bold,
-                TextAlign::Leading,
-                rtl,
-            ),
-            surface.get_or_create_brush(t.text),
-        ) {
-            surface.draw_text_wrapped_ellipsis(st.lang.t("wn.title"), &tf, title_r, &tb);
-        }
-        draw_mini_badge(surface, ver_r, &ver_text, StatusTone::Accent, t, 1.0, rtl);
-
-        if let (Ok(sf), Ok(sb)) = (
-            surface.create_font_ex(
-                t.typography.caption,
-                FontWeight::Regular,
-                TextAlign::Leading,
-                rtl,
-            ),
-            surface.get_or_create_brush(t.text_secondary),
-        ) {
-            surface.draw_text_wrapped_ellipsis(
-                st.lang.t("wn.subtitle"),
-                &sf,
-                D2D_RECT_F {
-                    left: PAD,
-                    top: 50.0,
-                    right: w - PAD,
-                    bottom: 76.0,
-                },
-                &sb,
-            );
-        }
-
-        // Grouped highlights list
-        let g_top = 84.0;
-        let max_g_bottom = (h - PAD - 52.0).max(g_top + ROW_H);
+        // Borderless hairline highlights list (zero nested box, no redundant NEW badges)
+        let g_top = LIST_TOP;
+        let max_g_bottom = (h - FOOTER_H).max(g_top + ROW_H);
         let row_h = if !CURRENT_HIGHLIGHTS.is_empty() {
             ((max_g_bottom - g_top) / CURRENT_HIGHLIGHTS.len() as f32).min(ROW_H)
         } else {
@@ -267,7 +226,6 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
             right: w - PAD,
             bottom: g_top + CURRENT_HIGHLIGHTS.len() as f32 * row_h,
         };
-        draw_inset_group(surface, g_rect, t, 1.0);
 
         for (i, item) in CURRENT_HIGHLIGHTS.iter().enumerate() {
             let ry = g_top + i as f32 * row_h;
@@ -277,16 +235,6 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
                 right: g_rect.right,
                 bottom: ry + row_h,
             };
-            if i > 0 {
-                draw_inset_row_divider(
-                    surface,
-                    g_rect.left + 14.0,
-                    g_rect.right - 14.0,
-                    ry,
-                    t,
-                    1.0,
-                );
-            }
             let is_hov = st.hovered == Some(WnHit::Feature(i));
             let is_press = st.pressed == Some(WnHit::Feature(i));
             let is_foc = st.kb_nav && st.focused == Some(WnHit::Feature(i));
@@ -300,9 +248,9 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
                     ctx.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
                             rect: D2D_RECT_F {
-                                left: row_r.left + 4.0,
+                                left: row_r.left,
                                 top: row_r.top + 3.0,
-                                right: row_r.right - 4.0,
+                                right: row_r.right,
                                 bottom: row_r.bottom - 3.0,
                             },
                             radiusX: t.radii.sm,
@@ -316,9 +264,9 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
                 draw_focus_ring(
                     surface,
                     D2D_RECT_F {
-                        left: row_r.left + 4.0,
+                        left: row_r.left,
                         top: row_r.top + 3.0,
-                        right: row_r.right - 4.0,
+                        right: row_r.right,
                         bottom: row_r.bottom - 3.0,
                     },
                     t.radii.sm,
@@ -326,34 +274,69 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
                     1.0,
                 );
             }
-            let new_r = if rtl {
-                D2D_RECT_F {
-                    left: g_rect.left + 14.0,
-                    top: ry + 10.0,
-                    right: g_rect.left + 14.0 + new_w,
-                    bottom: ry + 26.0,
-                }
+            // Leading icon: one per highlight, in the accent colour.
+            let icon_cx = if rtl {
+                g_rect.right - 18.0
             } else {
-                D2D_RECT_F {
-                    left: g_rect.right - 14.0 - new_w,
-                    top: ry + 10.0,
-                    right: g_rect.right - 14.0,
-                    bottom: ry + 26.0,
+                g_rect.left + 18.0
+            };
+            let icon_cy = ry + row_h * 0.5;
+            let icon_c = t.accent;
+            let _ = match item.id {
+                "start_menu" => draw_vec_widgets_grid(surface, icon_cx, icon_cy, 24.0, icon_c),
+                "multi_monitor" => draw_vec_display(surface, icon_cx, icon_cy, 24.0, icon_c),
+                "visual_redesign" => draw_vec_theme(surface, icon_cx, icon_cy, 24.0, icon_c),
+                "device_battery" => draw_vec_headphones(surface, icon_cx, icon_cy, 24.0, icon_c),
+                "notification_history" => draw_vec_bell(surface, icon_cx, icon_cy, 24.0, icon_c),
+                "setup_and_updates" => {
+                    draw_vec_refresh(surface, icon_cx, icon_cy, 24.0, icon_c, 0.0)
                 }
+                _ => draw_vec_check(surface, icon_cx, icon_cy, 24.0, icon_c),
             };
-            if item.is_new {
-                draw_mini_badge(surface, new_r, new_text, StatusTone::Accent, t, 1.0, rtl);
-            }
-            let pad_badge = if item.is_new { new_w + 10.0 } else { 0.0 };
-            let tl = if rtl {
-                g_rect.left + 14.0 + pad_badge
-            } else {
-                g_rect.left + 14.0
-            };
+
+            let tl = if rtl { g_rect.left } else { g_rect.left + 52.0 };
             let tr = if rtl {
-                g_rect.right - 14.0
+                g_rect.right - 52.0
             } else {
-                g_rect.right - 14.0 - pad_badge
+                g_rect.right
+            };
+            let show_beta = item.id == "glass_island";
+            let beta_txt = st.lang.t("common.beta");
+            let beta_w = if show_beta {
+                badge_font
+                    .as_ref()
+                    .map(|bf| (surface.measure_text_width(beta_txt, bf) + 14.0).clamp(38.0, 74.0))
+                    .unwrap_or(44.0)
+            } else {
+                0.0
+            };
+            let (title_l, title_r, beta_r) = if show_beta {
+                let gap = 8.0;
+                if rtl {
+                    (
+                        tl + beta_w + gap,
+                        tr,
+                        Some(D2D_RECT_F {
+                            left: tl,
+                            top: ry + 8.0,
+                            right: tl + beta_w,
+                            bottom: ry + 26.0,
+                        }),
+                    )
+                } else {
+                    (
+                        tl,
+                        tr - beta_w - gap,
+                        Some(D2D_RECT_F {
+                            left: tr - beta_w,
+                            top: ry + 8.0,
+                            right: tr,
+                            bottom: ry + 26.0,
+                        }),
+                    )
+                }
+            } else {
+                (tl, tr, None)
             };
             if let (Ok(tf), Ok(tb)) = (
                 surface.create_font_ex(
@@ -368,13 +351,40 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
                     st.lang.t(item.title_key),
                     &tf,
                     D2D_RECT_F {
-                        left: tl,
+                        left: title_l,
                         top: ry + 7.0,
-                        right: tr,
+                        right: title_r,
                         bottom: ry + 27.0,
                     },
                     &tb,
                 );
+            }
+            // A quiet credit for the idea; a name and a heart need no translation.
+            if item.id == "start_menu" {
+                let align = if rtl {
+                    TextAlign::Leading
+                } else {
+                    TextAlign::Trailing
+                };
+                if let (Ok(f), Ok(b)) = (
+                    surface.create_font_ex(t.typography.caption, FontWeight::Regular, align, rtl),
+                    surface.get_or_create_brush(t.text_secondary),
+                ) {
+                    surface.draw_text_wrapped_ellipsis(
+                        "♥ xCDZ4",
+                        &f,
+                        D2D_RECT_F {
+                            left: tl,
+                            top: ry + 8.0,
+                            right: tr,
+                            bottom: ry + 27.0,
+                        },
+                        &b,
+                    );
+                }
+            }
+            if let Some(br) = beta_r {
+                draw_semantic_badge(surface, br, beta_txt, SemanticBadgeTone::Amber, t);
             }
             if let (Ok(df), Ok(sb)) = (
                 surface.create_font_ex(
@@ -389,9 +399,9 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
                     st.lang.t(item.desc_key),
                     &df,
                     D2D_RECT_F {
-                        left: g_rect.left + 14.0,
+                        left: tl,
                         top: ry + 27.0,
-                        right: g_rect.right - 14.0,
+                        right: tr,
                         bottom: ry + row_h - 5.0,
                     },
                     &sb,
@@ -400,15 +410,37 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
             st.hits.push((row_r, WnHit::Feature(i)));
         }
 
-        let btn_r = D2D_RECT_F {
+        let got_r = D2D_RECT_F {
             left: PAD,
-            top: h - PAD - 36.0,
+            top: h - FOOTER_H + 12.0,
             right: w - PAD,
-            bottom: h - PAD,
+            bottom: h - FOOTER_H + 48.0,
         };
+        let ch_r = D2D_RECT_F {
+            left: w * 0.5 - 90.0,
+            top: got_r.bottom + 6.0,
+            right: w * 0.5 + 90.0,
+            bottom: got_r.bottom + 34.0,
+        };
+        let ch_lbl = format!("{} ↗", st.lang.t("upd.changelog"));
         draw_button(
             surface,
-            btn_r,
+            ch_r,
+            &ch_lbl,
+            ButtonVariant::Ghost,
+            ControlState {
+                hovered: st.hovered == Some(WnHit::Changelog),
+                pressed: st.pressed == Some(WnHit::Changelog),
+                focused: st.kb_nav && st.focused == Some(WnHit::Changelog),
+                ..ControlState::normal()
+            },
+            t,
+            1.0,
+            rtl,
+        );
+        draw_button(
+            surface,
+            got_r,
             st.lang.t("wn.got_it"),
             ButtonVariant::Primary,
             ControlState {
@@ -421,7 +453,8 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
             1.0,
             rtl,
         );
-        st.hits.push((btn_r, WnHit::Close));
+        st.hits.push((ch_r, WnHit::Changelog));
+        st.hits.push((got_r, WnHit::Close));
     }
     frame.finish_immediate(surface)
 }
@@ -448,6 +481,38 @@ fn render_wn(st: &mut WnState) {
     }
 }
 
+/// Brings the dialog in, or takes it away, blur and content together.
+fn fade(hwnd: HWND, opening: bool) {
+    glass_gfx::fade_dialog(hwnd, opening, |frame| {
+        WN_STATE.with(|c| {
+            // Let go before the next message is pumped.
+            if let Some(s) = c.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
+                frame(glass_gfx::DialogLayers {
+                    surface: s.surface.as_mut(),
+                    blur: s.win11_blur.as_mut(),
+                    win10: s.win10_backdrop.as_ref(),
+                    animate: s.tokens.motion.enabled,
+                });
+            }
+        });
+    });
+}
+
+/// Fits the dialog again for the monitor it is on now.
+///
+/// # Safety
+/// `hwnd` is this dialog's window and its state must not be borrowed.
+unsafe fn refit(hwnd: HWND) {
+    let size = WN_STATE.with(|c| {
+        c.try_borrow()
+            .ok()
+            .and_then(|g| g.as_ref().map(|s| (MODAL_W, desired_modal_height(), s.dpi)))
+    });
+    if let Some((w, h, dpi)) = size {
+        glass_gfx::refit_dialog(hwnd, w, h, dpi);
+    }
+}
+
 unsafe extern "system" fn wn_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -466,11 +531,21 @@ unsafe extern "system" fn wn_wnd_proc(
                 });
                 LRESULT(0)
             }
+            WM_DISPLAYCHANGE | WM_EXITSIZEMOVE => {
+                refit(hwnd);
+                LRESULT(0)
+            }
             WM_DPICHANGED => {
                 if let Some((new_dpi, r)) = dpi_from_wm_dpichanged(wparam, lparam) {
                     WN_STATE.with(|c| {
                         if let Ok(mut g) = c.try_borrow_mut() {
                             if let Some(st) = g.as_mut() {
+                                let (new_dpi, r) = glass_gfx::fit_dpi_change(
+                                    new_dpi,
+                                    r,
+                                    MODAL_W,
+                                    desired_modal_height(),
+                                );
                                 st.dpi = new_dpi;
                                 let scale = new_dpi / 96.0;
                                 let x = r.left;
@@ -479,7 +554,7 @@ unsafe extern "system" fn wn_wnd_proc(
                                 let h_px = (r.bottom - r.top).max(1);
                                 st.width_dip = (w_px as f32 / scale).max(320.0);
                                 st.height_dip = (h_px as f32 / scale).max(240.0);
-                                let rad_px = st.tokens.radii.window * scale;
+                                let rad_px = glass_gfx::dialog_radius(&st.tokens) * scale;
                                 if let Some(ref bd) = st.win10_backdrop {
                                     bd.sync_pair_rounded(
                                         hwnd,
@@ -507,6 +582,7 @@ unsafe extern "system" fn wn_wnd_proc(
                                     let _ = surf.resize(w_px as u32, h_px as u32, new_dpi);
                                 }
                                 if let Some(ref mut blur) = st.win11_blur {
+                                    blur.set_window_dark(st.tokens.dark);
                                     blur.update_pill(0.0, 0.0, w_px as f32, h_px as f32, rad_px);
                                 }
                                 render_wn(st);
@@ -717,7 +793,12 @@ pub fn show_whats_new_modal(theme: &ThemeConfig, lang: UiLang) -> Option<Setting
         });
 
         let mon = monitor_from_cursor();
-        let dpi = mon.dpi.max(96.0);
+        let dpi = glass_gfx::fit_dpi(
+            mon.dpi.max(96.0),
+            MODAL_W,
+            desired_modal_height(),
+            mon.work_rect,
+        );
         let scale = dpi / 96.0;
         let want_w = (MODAL_W * scale).round() as i32;
         let want_h = (desired_modal_height() * scale).round() as i32;
@@ -752,6 +833,7 @@ pub fn show_whats_new_modal(theme: &ThemeConfig, lang: UiLang) -> Option<Setting
             return None;
         };
 
+        glass_gfx::cloak_dialog(hwnd, true);
         let Ok(surface) = GfxSurface::new(hwnd, w_px as u32, h_px as u32, dpi) else {
             let _ = DestroyWindow(hwnd);
             return None;
@@ -759,18 +841,24 @@ pub fn show_whats_new_modal(theme: &ThemeConfig, lang: UiLang) -> Option<Setting
 
         let tokens = DesignTokens::from_theme(theme);
         let blur_on = tokens.effects.blur_enabled;
-        let rad_px = tokens.radii.window * scale;
+        let rad_px = glass_gfx::dialog_radius(&tokens) * scale;
         let mut win11_blur = None;
         let mut win10_backdrop = None;
         if blur_on {
-            if is_windows_11_or_newer() {
-                if let Ok(mut b) = RoundedBlurBackdrop::new(hwnd, tokens.effects.blur_sigma) {
-                    b.update_pill(0.0, 0.0, w_px as f32, h_px as f32, rad_px);
-                    win11_blur = Some(b);
+            match os_backdrop_tier() {
+                OsBackdropTier::Win11RoundedBlur => {
+                    if let Ok(mut b) =
+                        RoundedBlurBackdrop::new(hwnd, SurfaceRole::ModalSheet.blur_dip())
+                    {
+                        b.set_window_dark(tokens.dark);
+                        b.update_pill(0.0, 0.0, w_px as f32, h_px as f32, rad_px);
+                        win11_blur = Some(b);
+                    }
                 }
-            }
-            if win11_blur.is_none() {
-                win10_backdrop = GlassBackdropWindow::new(theme.dark_mode);
+                OsBackdropTier::Win10ClippedGlass => {
+                    win10_backdrop = GlassBackdropWindow::new_with_blur(theme.dark_mode, true);
+                }
+                OsBackdropTier::BasicFallback => {}
             }
         }
 
@@ -829,6 +917,7 @@ pub fn show_whats_new_modal(theme: &ThemeConfig, lang: UiLang) -> Option<Setting
             let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
         }
         let _ = ShowWindow(hwnd, SW_SHOW);
+        fade(hwnd, true);
         let _ = SetForegroundWindow(hwnd);
 
         let mut msg = MSG::default();
@@ -853,6 +942,7 @@ pub fn show_whats_new_modal(theme: &ThemeConfig, lang: UiLang) -> Option<Setting
             DispatchMessageW(&msg);
         }
 
+        fade(hwnd, false);
         let jump = WN_STATE.with(|c| {
             c.try_borrow_mut()
                 .ok()

@@ -2,12 +2,14 @@
 //! Each Space stores normalized window rects (`0.0..=1.0` of a monitor's work area) so layouts
 //! stay accurate across DPI scaling and resolution changes.
 
+use crate::config::LogLevel;
+use crate::logging::log_msg;
 use crate::paths;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const MAX_SPACES: usize = 24;
 pub const MAX_SLOTS_PER_SPACE: usize = 12;
@@ -394,7 +396,7 @@ fn default_active_snap_template_id() -> Option<u64> {
 }
 
 fn default_drag_snap_enabled() -> bool {
-    true
+    false
 }
 
 impl Default for SpacesStore {
@@ -412,24 +414,52 @@ impl Default for SpacesStore {
 
 impl SpacesStore {
     pub fn file_path() -> PathBuf {
-        paths::data_dir().join("spaces.toml")
+        paths::current_paths().spaces_path()
     }
 
     pub fn load() -> Self {
-        let path = Self::file_path();
-        let Ok(raw) = fs::read_to_string(&path) else {
+        Self::load_for(&paths::current_paths())
+    }
+
+    fn load_for(p: &paths::ResolvedPaths) -> Self {
+        let raw = fs::read_to_string(p.spaces_path())
+            .or_else(|_| fs::read_to_string(p.misplaced_spaces_path()));
+        let Ok(raw) = raw else {
             return Self::default();
         };
-        let mut store: Self = parse_spaces_toml(&raw).unwrap_or_default();
+        let mut store: Self = parse_spaces_toml(&raw).unwrap_or_else(|| {
+            // The next save would overwrite the broken file: keep a copy first.
+            let copy = p.spaces_path().with_extension("corrupt.toml");
+            let outcome = match fs::write(&copy, &raw) {
+                Ok(()) => format!("copy kept as {}", copy.display()),
+                Err(e) => format!("copy failed: {e}"),
+            };
+            log_msg(
+                LogLevel::Warn,
+                "spaces",
+                &format!("spaces.toml is damaged, using defaults; {outcome}"),
+            );
+            Self::default()
+        });
         store.sanitize();
         store
     }
 
+    /// Parses a backed-up `spaces.toml`; unlike `load`, a broken file is an error.
+    pub(crate) fn parse(raw: &str) -> Result<Self, String> {
+        let mut store = toml::from_str::<Self>(raw).map_err(|e| e.to_string())?;
+        store.sanitize();
+        Ok(store)
+    }
+
     pub fn save_atomic(&self) -> Result<(), String> {
+        self.save_to_path(&Self::file_path())
+    }
+
+    pub(crate) fn save_to_path(&self, path: &Path) -> Result<(), String> {
         if crate::config::AppConfig::is_uninstalling() {
             return Ok(());
         }
-        let path = Self::file_path();
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
@@ -440,9 +470,9 @@ impl SpacesStore {
             f.write_all(body.as_bytes()).map_err(|e| e.to_string())?;
             let _ = f.sync_all();
         }
-        if fs::rename(&tmp, &path).is_err() {
+        if fs::rename(&tmp, path).is_err() {
             // Windows AV/indexer can briefly hold the destination; fall back to direct overwrite.
-            fs::write(&path, body.as_bytes()).map_err(|e| e.to_string())?;
+            fs::write(path, body.as_bytes()).map_err(|e| e.to_string())?;
             let _ = fs::remove_file(&tmp);
         }
         Ok(())
@@ -713,10 +743,16 @@ h = 1.0
         store.sanitize();
         assert_eq!(store.spaces.len(), 1);
         assert_eq!(store.templates.len(), 3);
-        assert!(store.drag_snap_enabled);
+        assert!(!store.drag_snap_enabled);
         assert_eq!(store.active_snap_template_id, Some(1));
         assert_eq!(store.active_snap_template().unwrap().name, "50 / 50");
         assert!(store.next_template_id >= 4);
+    }
+
+    #[test]
+    fn spaces_grid_drag_snap_is_disabled_by_default() {
+        let store = SpacesStore::default();
+        assert!(!store.drag_snap_enabled);
     }
 
     #[test]

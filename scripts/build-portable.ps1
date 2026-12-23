@@ -56,9 +56,17 @@ foreach ($doc in @("README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "CHANGELOG.
 
 $DataReadmeDir = Join-Path $PkgDir "Data"
 New-Item -ItemType Directory -Force -Path $DataReadmeDir | Out-Null
-Set-Content -Path (Join-Path $DataReadmeDir "PORTABLE_DATA.txt") -Value "GlassShell Portable user data (Config, Backups, Cache, Logs, Themes, Profiles) is stored here." -Encoding UTF8
+Set-Content -Path (Join-Path $DataReadmeDir "PORTABLE_DATA.txt") -Value "GlassShell Portable user data (Config, Backups, Cache, Logs, Themes, Profiles, Wallpapers) is stored here." -Encoding UTF8
 
-Compress-Archive -Path (Join-Path $PkgDir "*") -DestinationPath $ZipPath -CompressionLevel Optimal -Force
+$WallpapersSrc = Join-Path $RepoRoot "assets\wallpapers"
+if (Test-Path $WallpapersSrc) {
+    $WallpapersDst = Join-Path $PkgDir "Wallpapers"
+    New-Item -ItemType Directory -Force -Path $WallpapersDst | Out-Null
+    Copy-Item -Path (Join-Path $WallpapersSrc "*.jpg") -Destination $WallpapersDst -Force
+}
+
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::CreateFromDirectory($PkgDir, $ZipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 
 $ExeHash = (Get-FileHash -Path (Join-Path $PkgDir "glass_shell.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
 $ZipHash = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()

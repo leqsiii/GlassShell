@@ -1,33 +1,35 @@
+use crate::battery_card::draw_battery_widget;
+use crate::clock_card::draw_clock_widget;
+use crate::media_card::draw_media_widget;
+use crate::notif_card::draw_notifications_widget;
 use crate::pinned_thumb::PinnedLiveStatus;
 use crate::settings_modal::note_accent_color;
 use crate::state::{
-    calendar_nav_rects, clock_bg_timer_badge_rect, clock_timer_edit_rect,
-    collect_notification_items, format_ms_stopwatch, format_remaining_duration, format_timer_short,
-    is_weekend_col, month_name, parse_note_checklist_line, pin_center_pick_rect, shift_year_month,
-    short_weekday_from_iso, weekday_initials, weekday_name_mon0, widget_action_rects_ex,
-    widget_settings_gear_rect, CalcRuntimeState, CalendarGrid, ClockRuntimeState, WidgetHitAction,
-    CALC_KEYS,
+    calendar_cell, calendar_grid_area, calendar_nav_rects, checklist_progress, day_number,
+    edit_remove_rect, edit_resize_rect, is_weekend_col, month_name, parse_note_checklist_line,
+    pin_center_pick_rect, shift_year_month, short_weekday_from_iso, weekday_initials, weekday_mon0,
+    weekday_name_mon0, widget_action_rects_ex, widget_settings_gear_rect, CalcRuntimeState,
+    CalendarGrid, ClockRuntimeState, WidgetHitAction, CALC_KEYS, CALENDAR_ROWS,
 };
-use glass_core::{ClockTheme, ClockWidgetMode, UiLang, WidgetInstance, WidgetKind, WidgetSize};
+use glass_core::{ClockTheme, SurfaceRole, UiLang, WidgetInstance, WidgetKind, WidgetSize};
 use glass_gfx::{
-    color_with_alpha, contrasting_text_on, draw_liquid_glass_card, draw_specular_rim,
-    draw_vec_bolt, draw_vec_check, draw_vec_chevron_left, draw_vec_chevron_right, draw_vec_gear,
-    draw_vec_media_next, draw_vec_media_pause, draw_vec_media_play, draw_vec_media_prev,
-    draw_vec_moon, draw_vec_music_note, draw_vec_refresh, draw_vec_sun, sky_gradient,
-    temperature_color, DesignTokens, FontWeight, GfxSurface, IconBitmap, SkyTone, TextAlign,
-    WEATHER_BOLT, WEATHER_RAIN, WEATHER_SUN,
+    color_with_alpha, contrasting_text_on, draw_beat_reactive_rim_duo_intensity,
+    draw_liquid_glass_card, draw_specular_rim, draw_synchronized_soundwave, draw_vec_check,
+    draw_vec_chevron_left, draw_vec_chevron_right, draw_vec_gear, draw_vec_refresh,
+    resolve_visualizer_duo_colors, temperature_color, DesignTokens, FontWeight, GfxSurface,
+    IconBitmap, TextAlign, WEATHER_CLOUD,
 };
 use glass_win_shell::{
-    BatteryDetails, LocalDateTime, MediaTrackInfo, PowerMode, WeatherIconKind, WeatherSnapshot,
+    BatteryDetails, LocalDateTime, MediaTrackInfo, WeatherIconKind, WeatherSnapshot,
 };
 use std::cell::RefCell;
 use std::f32::consts::PI;
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1Brush, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
-    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
-    D2D1_ROUNDED_RECT,
+    ID2D1Brush, ID2D1RoundedRectangleGeometry, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{IDWriteTextFormat, DWRITE_MEASURING_MODE_NATURAL};
 
@@ -49,8 +51,13 @@ pub struct WidgetFonts {
     pub micro_center: IDWriteTextFormat,
 }
 
+type GeomCacheKey = (u64, i32, i32, i32, i32, i32);
+const MAX_WIDGET_GEOM_CACHE: usize = 24;
+
 thread_local! {
     static WIDGET_FONTS: RefCell<Option<WidgetFonts>> = const { RefCell::new(None) };
+    static WIDGET_GEOM_CACHE: RefCell<Vec<(GeomCacheKey, ID2D1RoundedRectangleGeometry)>> =
+        const { RefCell::new(Vec::new()) };
 }
 
 pub fn clear_widget_font_cache() {
@@ -59,6 +66,60 @@ pub fn clear_widget_font_cache() {
             *g = None;
         }
     });
+    WIDGET_GEOM_CACHE.with(|slot| {
+        if let Ok(mut g) = slot.try_borrow_mut() {
+            g.clear();
+        }
+    });
+}
+
+pub(crate) fn get_or_create_rounded_rect_geom(
+    surface: &GfxSurface,
+    rr: D2D1_ROUNDED_RECT,
+) -> Option<ID2D1RoundedRectangleGeometry> {
+    let gen = surface.generation();
+    let q = |v: f32| (v * 2.0).round() as i32;
+    let key: GeomCacheKey = (
+        gen,
+        q(rr.rect.left),
+        q(rr.rect.top),
+        q(rr.rect.right - rr.rect.left),
+        q(rr.rect.bottom - rr.rect.top),
+        q(rr.radiusX),
+    );
+    let cached = WIDGET_GEOM_CACHE.with(|slot| {
+        let Ok(mut cache) = slot.try_borrow_mut() else {
+            return None;
+        };
+        cache.retain(|(k, _)| k.0 == gen);
+        if let Some(pos) = cache.iter().position(|(k, _)| *k == key) {
+            let entry = cache.remove(pos);
+            let cloned = entry.1.clone();
+            cache.push(entry);
+            return Some(cloned);
+        }
+        None
+    });
+    if cached.is_some() {
+        return cached;
+    }
+    // SAFETY: Valid D2D factory owned on the UI thread; geometry is cached & dropped in
+    // `clear_widget_font_cache()` before GPU teardown.
+    let geom = unsafe {
+        surface
+            .d2d_factory
+            .CreateRoundedRectangleGeometry(&rr)
+            .ok()?
+    };
+    WIDGET_GEOM_CACHE.with(|slot| {
+        if let Ok(mut cache) = slot.try_borrow_mut() {
+            if cache.len() >= MAX_WIDGET_GEOM_CACHE {
+                cache.remove(0);
+            }
+            cache.push((key, geom.clone()));
+        }
+    });
+    Some(geom)
 }
 
 fn acquire_fonts(surface: &GfxSurface, t: &DesignTokens, rtl: bool) -> Option<WidgetFonts> {
@@ -79,14 +140,24 @@ fn acquire_fonts(surface: &GfxSurface, t: &DesignTokens, rtl: bool) -> Option<Wi
                 ts_q,
                 rtl,
                 hero: surface
-                    .create_font_ex(34.0 * txt_scale, FontWeight::Bold, TextAlign::Leading, rtl)
+                    .create_font_ex(
+                        34.0 * txt_scale,
+                        FontWeight::SemiBold,
+                        TextAlign::Leading,
+                        rtl,
+                    )
                     .ok()?,
                 hero_center: surface
-                    .create_font_ex(32.0 * txt_scale, FontWeight::Bold, TextAlign::Center, rtl)
+                    .create_font_ex(
+                        32.0 * txt_scale,
+                        FontWeight::SemiBold,
+                        TextAlign::Center,
+                        rtl,
+                    )
                     .ok()?,
                 title: surface
                     .create_font_ex(
-                        15.0 * txt_scale,
+                        glass_core::T_TITLE * txt_scale,
                         FontWeight::SemiBold,
                         TextAlign::Leading,
                         rtl,
@@ -94,7 +165,7 @@ fn acquire_fonts(surface: &GfxSurface, t: &DesignTokens, rtl: bool) -> Option<Wi
                     .ok()?,
                 title_center: surface
                     .create_font_ex(
-                        15.0 * txt_scale,
+                        glass_core::T_TITLE * txt_scale,
                         FontWeight::SemiBold,
                         TextAlign::Center,
                         rtl,
@@ -102,18 +173,23 @@ fn acquire_fonts(surface: &GfxSurface, t: &DesignTokens, rtl: bool) -> Option<Wi
                     .ok()?,
                 body: surface
                     .create_font_ex(
-                        12.5 * txt_scale,
+                        glass_core::T_BODY * txt_scale,
                         FontWeight::Regular,
                         TextAlign::Leading,
                         rtl,
                     )
                     .ok()?,
                 body_center: surface
-                    .create_font_ex(12.5 * txt_scale, FontWeight::Medium, TextAlign::Center, rtl)
+                    .create_font_ex(
+                        glass_core::T_BODY * txt_scale,
+                        FontWeight::Medium,
+                        TextAlign::Center,
+                        rtl,
+                    )
                     .ok()?,
                 sub: surface
                     .create_font_ex(
-                        11.0 * txt_scale,
+                        glass_core::T_CAPTION * txt_scale,
                         FontWeight::Medium,
                         TextAlign::Leading,
                         rtl,
@@ -121,7 +197,7 @@ fn acquire_fonts(surface: &GfxSurface, t: &DesignTokens, rtl: bool) -> Option<Wi
                     .ok()?,
                 sub_center: surface
                     .create_font_ex(
-                        11.0 * txt_scale,
+                        glass_core::T_CAPTION * txt_scale,
                         FontWeight::SemiBold,
                         TextAlign::Center,
                         rtl,
@@ -129,7 +205,7 @@ fn acquire_fonts(surface: &GfxSurface, t: &DesignTokens, rtl: bool) -> Option<Wi
                     .ok()?,
                 sub_trailing: surface
                     .create_font_ex(
-                        11.0 * txt_scale,
+                        glass_core::T_CAPTION * txt_scale,
                         FontWeight::Medium,
                         TextAlign::Trailing,
                         rtl,
@@ -137,7 +213,7 @@ fn acquire_fonts(surface: &GfxSurface, t: &DesignTokens, rtl: bool) -> Option<Wi
                     .ok()?,
                 micro: surface
                     .create_font_ex(
-                        9.5 * txt_scale,
+                        glass_core::T_CAPTION * txt_scale,
                         FontWeight::SemiBold,
                         TextAlign::Leading,
                         rtl,
@@ -145,7 +221,7 @@ fn acquire_fonts(surface: &GfxSurface, t: &DesignTokens, rtl: bool) -> Option<Wi
                     .ok()?,
                 micro_center: surface
                     .create_font_ex(
-                        9.5 * txt_scale,
+                        glass_core::T_CAPTION * txt_scale,
                         FontWeight::SemiBold,
                         TextAlign::Center,
                         rtl,
@@ -158,16 +234,23 @@ fn acquire_fonts(surface: &GfxSurface, t: &DesignTokens, rtl: bool) -> Option<Wi
     })
 }
 
+#[derive(Clone, Copy)]
 pub struct WidgetRenderContext<'a> {
     pub instance: &'a WidgetInstance,
     pub width: f32,
     pub height: f32,
     pub opacity: f32,
     pub cal_month_offset: i32,
+    /// Day of the shown month the user pressed.
+    pub cal_selected: Option<u32>,
+    pub photo_index: usize,
     pub hovered: bool,
     pub hovered_action: Option<WidgetHitAction>,
+    pub pressed_action: Option<WidgetHitAction>,
     pub dragging: bool,
     pub locked: bool,
+    /// Desktop Edit Mode: the content rests, only the "−" badge and the corner handle respond.
+    pub editing: bool,
     pub lang: UiLang,
     pub tokens: &'a DesignTokens,
     pub now: &'a LocalDateTime,
@@ -177,6 +260,22 @@ pub struct WidgetRenderContext<'a> {
     pub pin_status: PinnedLiveStatus,
     pub battery: &'a BatteryDetails,
     pub media: Option<&'a MediaTrackInfo>,
+    /// Where the track is now, or where a drag on the progress bar would put it.
+    pub media_position_secs: f32,
+    pub media_seeking: bool,
+    /// Cards the user cleared, and the one opened to its full text.
+    pub notif_hidden: &'a [String],
+    pub notif_open: Option<u8>,
+    pub media_viz_enabled: bool,
+    pub media_beat_border: bool,
+    pub media_beat_intensity: f32,
+    pub media_viz_palette: glass_core::VisualizerPalette,
+    pub media_viz_duo: Option<[[u8; 3]; 2]>,
+    pub media_viz_bars: &'a [f32; 24],
+    pub media_viz_pulse: f32,
+    pub(crate) layer: CardLayer<'a>,
+    pub media_art: Option<&'a IconBitmap>,
+    pub media_accent: Option<D2D1_COLOR_F>,
     pub weather: Option<&'a WeatherSnapshot>,
     pub weather_city: &'a str,
     pub multi_city_weather: &'a [(String, Option<WeatherSnapshot>)],
@@ -188,11 +287,183 @@ pub fn render_widget(
     surface: &GfxSurface,
     rc: &WidgetRenderContext<'_>,
 ) -> windows::core::Result<()> {
+    let frame = surface.begin_frame_guard();
+    render_widget_card_content(surface, rc);
+    // The next repaint can be a minute away: a dropped one would leave the old theme on screen.
+    frame.finish_always_shown(surface)
+}
+
+/// Place and number of the visualizer bars inside a media card.
+type BarsSlot = std::cell::Cell<Option<(D2D_RECT_F, usize)>>;
+
+/// Which part of a card to paint. Music moves only the glow, the rim and the bars of a media card,
+/// so [`render_media_frame`] keeps the rest as two pictures: one below the glow, one above it.
+#[derive(Clone, Copy)]
+pub(crate) enum CardLayer<'a> {
+    All,
+    Card,
+    /// Everything above the glow. The bars are not painted, their place goes into the slot.
+    Content(&'a BarsSlot),
+}
+
+pub(crate) struct MediaLayers {
+    card: glass_gfx::FrameSnapshot,
+    content: glass_gfx::FrameSnapshot,
+    bars: Option<(D2D_RECT_F, usize)>,
+}
+
+impl MediaLayers {
+    fn capture(surface: &GfxSurface, rc: &WidgetRenderContext<'_>) -> windows::core::Result<Self> {
+        draw_widget_card(
+            surface,
+            &WidgetRenderContext {
+                layer: CardLayer::Card,
+                ..*rc
+            },
+        );
+        let card = surface.capture_frame(surface.height_px())?;
+        surface.clear_frame();
+        let bars = BarsSlot::new(None);
+        draw_widget_card(
+            surface,
+            &WidgetRenderContext {
+                layer: CardLayer::Content(&bars),
+                ..*rc
+            },
+        );
+        let content = surface.capture_frame(surface.height_px())?;
+        Ok(Self {
+            card,
+            content,
+            bars: bars.get(),
+        })
+    }
+}
+
+/// Paints one visualizer frame of a media card: the glow, the rim and the bars are new, the rest
+/// comes from `layers`. Returns the layers for the next frame.
+pub(crate) fn render_media_frame(
+    surface: &GfxSurface,
+    rc: &WidgetRenderContext<'_>,
+    layers: Option<MediaLayers>,
+) -> windows::core::Result<MediaLayers> {
+    let frame = surface.begin_frame_guard();
+    let layers = match layers
+        .filter(|l| surface.snapshot_is_current(&l.card) && surface.snapshot_is_current(&l.content))
+    {
+        Some(layers) => layers,
+        None => MediaLayers::capture(surface, rc)?,
+    };
+    let a = rc.opacity.clamp(0.45, 1.0);
+    surface.draw_snapshot(&layers.card);
+    draw_media_glow(surface, rc, a);
+    surface.draw_snapshot_over(&layers.content);
+    if let Some((area, n_bars)) = layers.bars {
+        draw_media_bars(surface, rc, area, n_bars, a);
+    }
+    frame.finish_immediate(surface)?;
+    Ok(layers)
+}
+
+/// Renders a widget's full Liquid Glass card and body inside an existing D2D `BeginDraw`/`EndDraw`
+/// pair so both live desktop widget windows and the Widget Gallery miniature preview share the
+/// exact same vector layout and typography.
+pub(crate) fn render_widget_card_content(surface: &GfxSurface, rc: &WidgetRenderContext<'_>) {
+    if !rc.editing {
+        draw_widget_card(surface, rc);
+        return;
+    }
+    let resting = WidgetRenderContext {
+        hovered: false,
+        hovered_action: None,
+        pressed_action: None,
+        ..*rc
+    };
+    draw_widget_card(surface, &resting);
+    unsafe { draw_edit_controls(surface, rc) };
+}
+
+/// Size of the resting content inside its card while the desktop is being edited.
+const EDIT_CONTENT_SCALE: f32 = 0.86;
+
+/// "−" badge and corner handle of Desktop Edit Mode.
+unsafe fn draw_edit_controls(surface: &GfxSurface, rc: &WidgetRenderContext<'_>) {
+    let t = rc.tokens;
+    let ctx = &surface.d2d_ctx;
+    let r = edit_remove_rect();
+    let (cx, cy) = ((r.left + r.right) * 0.5, (r.top + r.bottom) * 0.5);
+    let hot = rc.hovered_action == Some(WidgetHitAction::EditRemove);
+    let pressed = rc.pressed_action == Some(WidgetHitAction::EditRemove);
+    let rad = (r.right - r.left) * if pressed { 0.36 } else { 0.4 };
+    let (fill, ink) = if hot {
+        (t.danger, contrasting_text_on(t.danger))
+    } else {
+        (
+            D2D1_COLOR_F {
+                a: 0.94,
+                ..t.popover_bg
+            },
+            t.text,
+        )
+    };
+    if let Ok(b) = surface.get_or_create_brush(fill) {
+        ctx.FillEllipse(
+            &D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: cx, y: cy },
+                radiusX: rad,
+                radiusY: rad,
+            },
+            &b,
+        );
+    }
+    if let Ok(b) = surface.get_or_create_brush(ink) {
+        ctx.DrawLine(
+            D2D_POINT_2F { x: cx - 4.5, y: cy },
+            D2D_POINT_2F { x: cx + 4.5, y: cy },
+            &b,
+            1.8,
+            None,
+        );
+    }
+    if rc.instance.kind.supported_sizes().len() < 2 {
+        return;
+    }
+    // The handle hugs the corner: one quarter of a concentric rounded rectangle.
+    let h = edit_resize_rect(rc.width, rc.height);
+    let inset = 6.0;
+    let radius = (rc.instance.size.corner_radius_for(t.radii.scale) - inset).max(4.0);
+    let ink = if rc.hovered_action == Some(WidgetHitAction::ResizeNext) {
+        t.accent
+    } else {
+        color_with_alpha(t.text, 0.72)
+    };
+    if let Ok(b) = surface.get_or_create_brush(ink) {
+        ctx.PushAxisAlignedClip(&h, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        ctx.DrawRoundedRectangle(
+            &D2D1_ROUNDED_RECT {
+                rect: D2D_RECT_F {
+                    left: inset,
+                    top: inset,
+                    right: rc.width - inset,
+                    bottom: rc.height - inset,
+                },
+                radiusX: radius,
+                radiusY: radius,
+            },
+            &b,
+            3.0,
+            None,
+        );
+        ctx.PopAxisAlignedClip();
+    }
+}
+
+fn draw_widget_card(surface: &GfxSurface, rc: &WidgetRenderContext<'_>) {
     let t = rc.tokens;
     let a = rc.opacity.clamp(0.45, 1.0);
     let rtl = rc.lang.is_rtl();
     let Some(fonts) = acquire_fonts(surface, t, rtl) else {
-        return Ok(());
+        return;
     };
     let radius = rc.instance.size.corner_radius_for(t.radii.scale);
     let full = D2D_RECT_F {
@@ -205,22 +476,117 @@ pub fn render_widget(
     let pin_live =
         rc.instance.kind == WidgetKind::PinnedWindow && rc.pin_status == PinnedLiveStatus::Live;
 
-    let frame = surface.begin_frame_guard();
     unsafe {
         let ctx = &surface.d2d_ctx;
-        // Base Liquid Glass card surface (Photos draws edge-to-edge; active PinnedWindow keeps center clear for live DWM thumbnail)
-        if pin_live {
-            draw_specular_rim(
-                surface,
-                full,
-                radius,
-                t,
-                if rc.hovered { 0.85 * a } else { 0.55 * a },
-            );
+        // Base Liquid Glass card surface with canonical DesktopWidget legibility floor
+        // (`>= 0.36` Dark `#1A1A1C`, `>= 0.56` Light `#F5F6F8`).
+        if matches!(rc.layer, CardLayer::Content(_)) {
+            // The card is in the layer below.
+        } else if pin_live {
+            // Draw outer Liquid Glass bezel then punch a concentric `rgba(0,0,0,0)` aperture so
+            // the live DWM mirror behind `overlay_hwnd` stays razor-sharp and completely unoccluded!
+            draw_liquid_glass_card(surface, full, radius, t, rc.hovered && !rc.locked, false, a);
+            let inner_pad = (rc.width.min(rc.height) * 0.05).round().clamp(6.0, 12.0);
+            let inner_r = (radius - inner_pad).max(6.0);
+            let inner = D2D_RECT_F {
+                left: inner_pad,
+                top: inner_pad,
+                right: (rc.width - inner_pad).max(inner_pad + 16.0),
+                bottom: (rc.height - inner_pad).max(inner_pad + 16.0),
+            };
+            if let Ok(clear_b) = surface.get_or_create_brush(D2D1_COLOR_F {
+                r: 0.0,
+                g: 0.0,
+                b: 0.0,
+                a: 0.0,
+            }) {
+                ctx.SetPrimitiveBlend(
+                    windows::Win32::Graphics::Direct2D::D2D1_PRIMITIVE_BLEND_COPY,
+                );
+                ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: inner,
+                        radiusX: inner_r,
+                        radiusY: inner_r,
+                    },
+                    &clear_b,
+                );
+                ctx.SetPrimitiveBlend(
+                    windows::Win32::Graphics::Direct2D::D2D1_PRIMITIVE_BLEND_SOURCE_OVER,
+                );
+            }
+            draw_specular_rim(surface, inner, inner_r, t, 0.52 * a);
         } else {
             draw_liquid_glass_card(surface, full, radius, t, rc.hovered && !rc.locked, false, a);
+            let floor_a = if t.dark {
+                SurfaceRole::DesktopWidget
+                    .alpha(true, t.glass_preset, 0.36)
+                    .max(0.36)
+            } else {
+                let density = ((t.effects.glass_opacity - 0.15) / 0.80).clamp(0.0, 1.0);
+                SurfaceRole::DesktopWidget.alpha(false, t.glass_preset, density)
+            };
+            let current_a = t.card.a;
+            if current_a < floor_a {
+                // Light: the boost composites over the card, so solve for the combined alpha.
+                let gap = if t.dark {
+                    floor_a - current_a
+                } else {
+                    (floor_a - current_a) / (1.0 - current_a)
+                };
+                let boost = gap.clamp(0.0, 0.55) * a;
+                let base_col = if t.dark {
+                    D2D1_COLOR_F {
+                        r: 26.0 / 255.0,
+                        g: 26.0 / 255.0,
+                        b: 28.0 / 255.0,
+                        a: boost,
+                    }
+                } else {
+                    D2D1_COLOR_F {
+                        r: 245.0 / 255.0,
+                        g: 246.0 / 255.0,
+                        b: 248.0 / 255.0,
+                        a: boost,
+                    }
+                };
+                if let Ok(fb) = surface.get_or_create_brush(base_col) {
+                    ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: full.left + 1.0,
+                                top: full.top + 1.0,
+                                right: full.right - 1.0,
+                                bottom: full.bottom - 1.0,
+                            },
+                            radiusX: (radius - 1.0).max(4.0),
+                            radiusY: (radius - 1.0).max(4.0),
+                        },
+                        &fb,
+                    );
+                }
+            }
         }
 
+        if matches!(rc.layer, CardLayer::Card) {
+            return;
+        }
+
+        // While editing the content steps back a little, which also clears the "−" corner.
+        let mut unscaled = windows::Foundation::Numerics::Matrix3x2::identity();
+        ctx.GetTransform(&mut unscaled);
+        if rc.editing && !pin_live {
+            let (cx, cy) = (rc.width * 0.5, rc.height * 0.5);
+            let shrink = windows::Foundation::Numerics::Matrix3x2 {
+                M11: EDIT_CONTENT_SCALE,
+                M12: 0.0,
+                M21: 0.0,
+                M22: EDIT_CONTENT_SCALE,
+                M31: cx * (1.0 - EDIT_CONTENT_SCALE),
+                M32: cy * (1.0 - EDIT_CONTENT_SCALE),
+            };
+            ctx.SetTransform(&(shrink * unscaled));
+        }
         match rc.instance.kind {
             WidgetKind::Clock => draw_clock_widget(surface, rc, &fonts, a),
             WidgetKind::Calendar => draw_calendar_widget(surface, rc, &fonts, a),
@@ -234,6 +600,8 @@ pub fn render_widget(
             WidgetKind::Calculator => draw_calculator_widget(surface, rc, &fonts, a),
             WidgetKind::PinnedWindow => draw_pinned_window_widget(surface, rc, &fonts, a, radius),
         }
+
+        ctx.SetTransform(&unscaled);
 
         // Subtle bottom-right hover resize grip (when unlocked)
         if rc.hovered && !rc.dragging && !rc.locked && !rc.instance.size.is_compact() {
@@ -326,7 +694,9 @@ pub fn render_widget(
             );
         }
 
-        // Subtle drag highlight ring when actively repositioning
+        // Subtle drag highlight ring when actively repositioning.
+        // Only redraw the outer specular rim when clipped full-bleed photo or Notes header painted over it
+        // (`draw_liquid_glass_card` already renders the specular rim for every other widget).
         if rc.dragging {
             if let Ok(ab) = surface.get_or_create_brush(color_with_alpha(t.accent, 0.85 * a)) {
                 ctx.DrawRoundedRectangle(
@@ -345,7 +715,9 @@ pub fn render_widget(
                     None,
                 );
             }
-        } else {
+        } else if (eff_kind == WidgetKind::Photos && rc.photo_bitmap.is_some())
+            || eff_kind == WidgetKind::Notes
+        {
             draw_specular_rim(
                 surface,
                 full,
@@ -355,10 +727,9 @@ pub fn render_widget(
             );
         }
     }
-    frame.finish_immediate(surface)
 }
 
-unsafe fn draw_text_str(
+pub(crate) unsafe fn draw_text_str(
     surface: &GfxSurface,
     text: &str,
     font: &IDWriteTextFormat,
@@ -415,77 +786,7 @@ unsafe fn draw_pill_btn(
     draw_text_str(surface, label, font, r, txt_c);
 }
 
-/// Draws a smooth circular progress ring using short stroked segments (zero per-frame geometry alloc).
-unsafe fn draw_ring_gauge(
-    surface: &GfxSurface,
-    cx: f32,
-    cy: f32,
-    radius: f32,
-    thickness: f32,
-    progress: f32,
-    track_color: D2D1_COLOR_F,
-    fill_color: D2D1_COLOR_F,
-) {
-    let ctx = &surface.d2d_ctx;
-    if let Ok(tb) = surface.get_or_create_brush(track_color) {
-        ctx.DrawEllipse(
-            &D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: cx, y: cy },
-                radiusX: radius,
-                radiusY: radius,
-            },
-            &tb,
-            thickness,
-            None,
-        );
-    }
-    let p = progress.clamp(0.0, 1.0);
-    if p <= 0.004 {
-        return;
-    }
-    let segs = ((p * 64.0).ceil() as usize).clamp(4, 64);
-    let sweep = p * PI * 2.0;
-    let start_ang = -PI * 0.5;
-    if let Ok(fb) = surface.get_or_create_brush(fill_color) {
-        let mut prev = D2D_POINT_2F {
-            x: cx + start_ang.cos() * radius,
-            y: cy + start_ang.sin() * radius,
-        };
-        for i in 1..=segs {
-            let ang = start_ang + sweep * (i as f32 / segs as f32);
-            let cur = D2D_POINT_2F {
-                x: cx + ang.cos() * radius,
-                y: cy + ang.sin() * radius,
-            };
-            ctx.DrawLine(prev, cur, &fb, thickness, None);
-            prev = cur;
-        }
-        // Rounded start & end caps for crisp macOS gauge polish
-        let cap_r = thickness * 0.48;
-        let p0 = D2D_POINT_2F {
-            x: cx + start_ang.cos() * radius,
-            y: cy + start_ang.sin() * radius,
-        };
-        ctx.FillEllipse(
-            &D2D1_ELLIPSE {
-                point: p0,
-                radiusX: cap_r,
-                radiusY: cap_r,
-            },
-            &fb,
-        );
-        ctx.FillEllipse(
-            &D2D1_ELLIPSE {
-                point: prev,
-                radiusX: cap_r,
-                radiusY: cap_r,
-            },
-            &fb,
-        );
-    }
-}
-
-unsafe fn draw_analog_dial(
+pub(crate) unsafe fn draw_analog_dial(
     surface: &GfxSurface,
     cx: f32,
     cy: f32,
@@ -664,8 +965,41 @@ unsafe fn draw_analog_dial(
             None,
         );
     }
-    // 12 hour ticks
-    if let (Ok(major_b), Ok(minor_b)) = (
+    // A large dial reads by its numbers, a small one by twelve ticks.
+    if radius >= 52.0 {
+        if let Ok(tick) = surface.get_or_create_brush(minor_c) {
+            for i in 0..60 {
+                let ang = i as f32 * (PI / 30.0) - PI * 0.5;
+                let inner = radius - if i % 5 == 0 { 6.0 } else { 4.0 };
+                let point = |r: f32| D2D_POINT_2F {
+                    x: cx + ang.cos() * r,
+                    y: cy + ang.sin() * r,
+                };
+                ctx.DrawLine(point(inner), point(radius - 2.0), &tick, 1.0, None);
+            }
+        }
+        let size = (radius * 0.17).max(glass_core::T_CAPTION);
+        let ring = radius - size * 1.3;
+        let half = size * 0.9;
+        for n in 1..=12u16 {
+            let ang = f32::from(n) * (PI / 6.0) - PI * 0.5;
+            let (x, y) = (cx + ang.cos() * ring, cy + ang.sin() * ring);
+            surface.draw_tabular_line(
+                &n.to_string(),
+                size,
+                FontWeight::Medium,
+                TextAlign::Center,
+                false,
+                D2D_RECT_F {
+                    left: x - half,
+                    top: y - half,
+                    right: x + half,
+                    bottom: y + half,
+                },
+                major_c,
+            );
+        }
+    } else if let (Ok(major_b), Ok(minor_b)) = (
         surface.get_or_create_brush(major_c),
         surface.get_or_create_brush(minor_c),
     ) {
@@ -752,843 +1086,6 @@ unsafe fn draw_analog_dial(
 }
 
 // =========================================================================
-// 1. CLOCK WIDGET (Clock / Timer / Stopwatch across all 6 sizes & 5 themes)
-// =========================================================================
-unsafe fn draw_clock_widget(
-    surface: &GfxSurface,
-    rc: &WidgetRenderContext<'_>,
-    fonts: &WidgetFonts,
-    a: f32,
-) {
-    let t = rc.tokens;
-    let w = rc.width;
-    let h = rc.height;
-    let pad = if rc.instance.size.is_compact() {
-        10.0
-    } else {
-        14.0
-    };
-    let text_c = color_with_alpha(t.text, 0.98 * a);
-    let sec_c = color_with_alpha(t.text_secondary, 0.90 * a);
-    let track_c = color_with_alpha(t.surface_idle, 0.9 * a);
-    let accent_c = color_with_alpha(t.accent, a);
-    let actions = widget_action_rects_ex(rc.instance, w, h, rc.hovered);
-    let use_24h = rc.instance.clock_24h_override.unwrap_or(rc.clock_24h);
-    let show_sec = rc.instance.clock_show_seconds;
-    let theme = rc.instance.clock_theme;
-
-    // Format digital time
-    let time_str = if use_24h {
-        if show_sec {
-            format!(
-                "{:02}:{:02}:{:02}",
-                rc.now.hour, rc.now.minute, rc.now.second
-            )
-        } else {
-            format!("{:02}:{:02}", rc.now.hour, rc.now.minute)
-        }
-    } else {
-        let h12 = match rc.now.hour % 12 {
-            0 => 12,
-            v => v,
-        };
-        if show_sec {
-            format!("{h12}:{:02}:{:02}", rc.now.minute, rc.now.second)
-        } else {
-            format!("{h12}:{:02}", rc.now.minute)
-        }
-    };
-    let ampm = if use_24h {
-        ""
-    } else if rc.now.hour >= 12 {
-        "PM"
-    } else {
-        "AM"
-    };
-    let full_time = format!("{time_str} {ampm}").trim().to_string();
-
-    if rc.instance.size.is_compact() {
-        // Mini 1×1: clean centered mode display + hover-only bottom mode switcher pill
-        match rc.instance.clock_mode {
-            ClockWidgetMode::Clock => {
-                if theme == ClockTheme::MinimalDigital {
-                    let hm = if use_24h {
-                        format!("{:02}:{:02}", rc.now.hour, rc.now.minute)
-                    } else {
-                        let h12 = match rc.now.hour % 12 {
-                            0 => 12,
-                            v => v,
-                        };
-                        format!("{h12}:{:02}", rc.now.minute)
-                    };
-                    draw_text_str(
-                        surface,
-                        &hm,
-                        &fonts.title_center,
-                        D2D_RECT_F {
-                            left: 6.0,
-                            top: h * 0.5 - 18.0,
-                            right: w - 6.0,
-                            bottom: h * 0.5 + 8.0,
-                        },
-                        text_c,
-                    );
-                    if show_sec {
-                        draw_text_str(
-                            surface,
-                            &format!(":{:02}", rc.now.second),
-                            &fonts.sub_center,
-                            D2D_RECT_F {
-                                left: 6.0,
-                                top: h * 0.5 + 8.0,
-                                right: w - 6.0,
-                                bottom: h * 0.5 + 26.0,
-                            },
-                            accent_c,
-                        );
-                    }
-                } else {
-                    draw_analog_dial(
-                        surface,
-                        w * 0.5,
-                        if rc.hovered { h * 0.41 } else { h * 0.5 },
-                        if rc.hovered { 30.0 } else { 38.0 },
-                        rc.now.hour,
-                        rc.now.minute,
-                        rc.now.second,
-                        show_sec,
-                        theme,
-                        t,
-                        a,
-                    );
-                }
-            }
-            ClockWidgetMode::Timer => {
-                draw_ring_gauge(
-                    surface,
-                    w * 0.5,
-                    h * 0.46,
-                    29.0,
-                    4.0,
-                    rc.clock_state.timer_progress(),
-                    track_c,
-                    if rc.clock_state.timer_finished {
-                        color_with_alpha(t.danger, a)
-                    } else {
-                        accent_c
-                    },
-                );
-                draw_text_str(
-                    surface,
-                    &rc.clock_state.format_timer(),
-                    &fonts.title_center,
-                    D2D_RECT_F {
-                        left: 6.0,
-                        top: h * 0.46 - 12.0,
-                        right: w - 6.0,
-                        bottom: h * 0.46 + 12.0,
-                    },
-                    text_c,
-                );
-            }
-            ClockWidgetMode::Stopwatch => {
-                draw_ring_gauge(
-                    surface,
-                    w * 0.5,
-                    h * 0.46,
-                    29.0,
-                    4.0,
-                    ((rc.clock_state.sw_elapsed_ms % 60_000) as f32) / 60_000.0,
-                    track_c,
-                    accent_c,
-                );
-                draw_text_str(
-                    surface,
-                    &rc.clock_state.format_stopwatch(),
-                    &fonts.sub_center,
-                    D2D_RECT_F {
-                        left: 6.0,
-                        top: h * 0.46 - 10.0,
-                        right: w - 6.0,
-                        bottom: h * 0.46 + 10.0,
-                    },
-                    text_c,
-                );
-            }
-        }
-        // Hover-only mode switcher pill at bottom of Mini widget
-        if rc.hovered {
-            if let Some((_, mr)) = actions
-                .iter()
-                .find(|(act, _)| matches!(act, WidgetHitAction::ClockMode(_)))
-            {
-                let lbl = match rc.instance.clock_mode {
-                    ClockWidgetMode::Clock => rc.lang.t("widgets.clock_tab_timer"),
-                    ClockWidgetMode::Timer => rc.lang.t("widgets.clock_tab_sw"),
-                    ClockWidgetMode::Stopwatch => rc.lang.t("widgets.clock_tab_clock"),
-                };
-                draw_pill_btn(
-                    surface,
-                    *mr,
-                    lbl,
-                    &fonts.micro_center,
-                    false,
-                    matches!(rc.hovered_action, Some(WidgetHitAction::ClockMode(_))),
-                    t,
-                    a,
-                );
-            }
-        }
-        return;
-    }
-
-    // Content area: when at rest in Clock mode, use the entire card height cleanly;
-    // when hovered (or in Timer/Stopwatch), keep room for hover mode tabs at top!
-    let content_top = if rc.instance.clock_mode == ClockWidgetMode::Clock && !rc.hovered {
-        pad
-    } else {
-        pad + 28.0
-    };
-    match rc.instance.clock_mode {
-        ClockWidgetMode::Clock => {
-            let date_str = format!(
-                "{}, {} {}",
-                weekday_name_mon0(
-                    crate::state::weekday_mon0(
-                        rc.now.year as i32,
-                        rc.now.month as u32,
-                        rc.now.day as u32
-                    ),
-                    rc.lang
-                ),
-                rc.now.day,
-                month_name(rc.now.month as u32, rc.lang)
-            );
-            if theme == ClockTheme::MinimalDigital {
-                // Clean macOS Standby / Lock Screen typographic clock face
-                let cy = (content_top + h - pad) * 0.5;
-                let hm_only = if use_24h {
-                    format!("{:02}:{:02}", rc.now.hour, rc.now.minute)
-                } else {
-                    let h12 = match rc.now.hour % 12 {
-                        0 => 12,
-                        v => v,
-                    };
-                    format!("{h12}:{:02}", rc.now.minute)
-                };
-                draw_text_str(
-                    surface,
-                    &hm_only,
-                    &fonts.hero_center,
-                    D2D_RECT_F {
-                        left: pad,
-                        top: cy - 30.0,
-                        right: w - pad,
-                        bottom: cy + 14.0,
-                    },
-                    text_c,
-                );
-                let sub_line = if show_sec {
-                    if ampm.is_empty() {
-                        format!(":{:02}  ·  {date_str}", rc.now.second)
-                    } else {
-                        format!(":{:02} {ampm}  ·  {date_str}", rc.now.second)
-                    }
-                } else if ampm.is_empty() {
-                    date_str
-                } else {
-                    format!("{ampm}  ·  {date_str}")
-                };
-                draw_text_str(
-                    surface,
-                    &sub_line,
-                    &fonts.sub_center,
-                    D2D_RECT_F {
-                        left: pad,
-                        top: cy + 16.0,
-                        right: w - pad,
-                        bottom: cy + 38.0,
-                    },
-                    sec_c,
-                );
-            } else {
-                match rc.instance.size {
-                    WidgetSize::Small => {
-                        let dial_r = if rc.hovered { 42.0 } else { 52.0 };
-                        let dial_cy = if rc.hovered {
-                            content_top + 48.0
-                        } else {
-                            h * 0.43
-                        };
-                        draw_analog_dial(
-                            surface,
-                            w * 0.5,
-                            dial_cy,
-                            dial_r,
-                            rc.now.hour,
-                            rc.now.minute,
-                            rc.now.second,
-                            show_sec,
-                            theme,
-                            t,
-                            a,
-                        );
-                        draw_text_str(
-                            surface,
-                            &full_time,
-                            &fonts.sub_center,
-                            D2D_RECT_F {
-                                left: pad,
-                                top: h - pad - 20.0,
-                                right: w - pad,
-                                bottom: h - pad + 2.0,
-                            },
-                            text_c,
-                        );
-                    }
-                    WidgetSize::MediumHorizontal => {
-                        let dial_r = 56.0;
-                        let dial_cx = pad + dial_r + 10.0;
-                        let dial_cy = (content_top + h - pad) * 0.5;
-                        draw_analog_dial(
-                            surface,
-                            dial_cx,
-                            dial_cy,
-                            dial_r,
-                            rc.now.hour,
-                            rc.now.minute,
-                            rc.now.second,
-                            show_sec,
-                            theme,
-                            t,
-                            a,
-                        );
-                        let rx = dial_cx + dial_r + 18.0;
-                        draw_text_str(
-                            surface,
-                            &full_time,
-                            &fonts.hero,
-                            D2D_RECT_F {
-                                left: rx,
-                                top: dial_cy - 34.0,
-                                right: w - pad,
-                                bottom: dial_cy + 12.0,
-                            },
-                            text_c,
-                        );
-                        draw_text_str(
-                            surface,
-                            &date_str,
-                            &fonts.body,
-                            D2D_RECT_F {
-                                left: rx,
-                                top: dial_cy + 14.0,
-                                right: w - pad,
-                                bottom: dial_cy + 38.0,
-                            },
-                            sec_c,
-                        );
-                    }
-                    WidgetSize::MediumVertical => {
-                        draw_analog_dial(
-                            surface,
-                            w * 0.5,
-                            content_top + 78.0,
-                            64.0,
-                            rc.now.hour,
-                            rc.now.minute,
-                            rc.now.second,
-                            show_sec,
-                            theme,
-                            t,
-                            a,
-                        );
-                        draw_text_str(
-                            surface,
-                            &full_time,
-                            &fonts.title_center,
-                            D2D_RECT_F {
-                                left: pad,
-                                top: content_top + 162.0,
-                                right: w - pad,
-                                bottom: content_top + 196.0,
-                            },
-                            text_c,
-                        );
-                        draw_text_str(
-                            surface,
-                            &date_str,
-                            &fonts.sub_center,
-                            D2D_RECT_F {
-                                left: pad,
-                                top: content_top + 202.0,
-                                right: w - pad,
-                                bottom: content_top + 228.0,
-                            },
-                            sec_c,
-                        );
-                    }
-                    _ => {
-                        // Large & ExtraLarge
-                        let dial_r = 94.0;
-                        let dial_cx = pad + dial_r + 18.0;
-                        let dial_cy = (content_top + h - pad) * 0.5;
-                        draw_analog_dial(
-                            surface,
-                            dial_cx,
-                            dial_cy,
-                            dial_r,
-                            rc.now.hour,
-                            rc.now.minute,
-                            rc.now.second,
-                            show_sec,
-                            theme,
-                            t,
-                            a,
-                        );
-                        let rx = dial_cx + dial_r + 22.0;
-                        draw_text_str(
-                            surface,
-                            &full_time,
-                            &fonts.hero,
-                            D2D_RECT_F {
-                                left: rx,
-                                top: dial_cy - 42.0,
-                                right: w - pad,
-                                bottom: dial_cy + 6.0,
-                            },
-                            text_c,
-                        );
-                        draw_text_str(
-                            surface,
-                            &date_str,
-                            &fonts.title,
-                            D2D_RECT_F {
-                                left: rx,
-                                top: dial_cy + 12.0,
-                                right: w - pad,
-                                bottom: dial_cy + 38.0,
-                            },
-                            sec_c,
-                        );
-                    }
-                }
-            }
-        }
-        ClockWidgetMode::Timer => {
-            let bottom_area = if rc.instance.size.is_wide() || rc.instance.size.is_tall() {
-                h - pad - 64.0
-            } else {
-                h - pad - 34.0
-            };
-            let avail_h = (bottom_area - content_top).max(40.0);
-            let ring_r = (avail_h * 0.44)
-                .min((w - pad * 2.0) * 0.36)
-                .clamp(26.0, 82.0);
-            let ring_cx = if rc.instance.size == WidgetSize::MediumHorizontal {
-                pad + ring_r + 18.0
-            } else {
-                w * 0.5
-            };
-            let ring_cy = content_top + avail_h * 0.5;
-            let ring_col = if rc.clock_state.timer_finished {
-                color_with_alpha(t.danger, a)
-            } else {
-                accent_c
-            };
-            draw_ring_gauge(
-                surface,
-                ring_cx,
-                ring_cy,
-                ring_r,
-                if ring_r > 48.0 { 7.0 } else { 5.0 },
-                rc.clock_state.timer_progress(),
-                track_c,
-                ring_col,
-            );
-            let time_txt = rc.clock_state.format_timer();
-            let edit_hovered = rc.hovered_action == Some(WidgetHitAction::TimerEditCustom);
-            if let Some(edit_r) = clock_timer_edit_rect(rc.instance, w, h) {
-                if edit_hovered {
-                    let h_bg = color_with_alpha(t.surface_hover, 0.88 * a);
-                    if let Ok(hb) = surface.get_or_create_brush(h_bg) {
-                        surface.d2d_ctx.FillRoundedRectangle(
-                            &D2D1_ROUNDED_RECT {
-                                rect: edit_r,
-                                radiusX: 10.0,
-                                radiusY: 10.0,
-                            },
-                            &hb,
-                        );
-                    }
-                    draw_specular_rim(surface, edit_r, 10.0, t, 0.72 * a);
-                }
-            }
-            if rc.instance.size == WidgetSize::MediumHorizontal {
-                draw_text_str(
-                    surface,
-                    &time_txt,
-                    &fonts.hero,
-                    D2D_RECT_F {
-                        left: ring_cx + ring_r + 22.0,
-                        top: ring_cy - 22.0,
-                        right: w - pad,
-                        bottom: ring_cy + 22.0,
-                    },
-                    text_c,
-                );
-                if rc.hovered && !rc.clock_state.timer_running {
-                    draw_text_str(
-                        surface,
-                        rc.lang.t("widgets.timer_click_to_edit"),
-                        &fonts.micro,
-                        D2D_RECT_F {
-                            left: ring_cx + ring_r + 22.0,
-                            top: ring_cy + 18.0,
-                            right: w - pad,
-                            bottom: ring_cy + 34.0,
-                        },
-                        sec_c,
-                    );
-                }
-            } else {
-                draw_text_str(
-                    surface,
-                    &time_txt,
-                    if ring_r > 52.0 {
-                        &fonts.hero_center
-                    } else {
-                        &fonts.title_center
-                    },
-                    D2D_RECT_F {
-                        left: ring_cx - ring_r + 4.0,
-                        top: ring_cy - 18.0,
-                        right: ring_cx + ring_r - 4.0,
-                        bottom: ring_cy + 18.0,
-                    },
-                    text_c,
-                );
-                if rc.hovered && !rc.clock_state.timer_running && ring_r >= 50.0 {
-                    draw_text_str(
-                        surface,
-                        rc.lang.t("widgets.timer_custom"),
-                        &fonts.micro_center,
-                        D2D_RECT_F {
-                            left: ring_cx - ring_r + 8.0,
-                            top: ring_cy + 16.0,
-                            right: ring_cx + ring_r - 8.0,
-                            bottom: ring_cy + 32.0,
-                        },
-                        color_with_alpha(t.accent, 0.92 * a),
-                    );
-                }
-            }
-            let standard_presets = [60u32, 300, 600, 1500];
-            let is_custom_duration = !standard_presets.contains(&rc.clock_state.timer_total_secs);
-            let edit_center_r = clock_timer_edit_rect(rc.instance, w, h);
-            for (act, r) in &actions {
-                match *act {
-                    WidgetHitAction::TimerToggle => {
-                        let lbl = if rc.clock_state.timer_running {
-                            rc.lang.t("widgets.clock_pause")
-                        } else {
-                            rc.lang.t("widgets.clock_start")
-                        };
-                        draw_pill_btn(
-                            surface,
-                            *r,
-                            lbl,
-                            &fonts.sub_center,
-                            true,
-                            rc.hovered_action == Some(*act),
-                            t,
-                            a,
-                        );
-                    }
-                    WidgetHitAction::TimerReset => {
-                        draw_pill_btn(
-                            surface,
-                            *r,
-                            rc.lang.t("common.reset"),
-                            &fonts.sub_center,
-                            false,
-                            rc.hovered_action == Some(*act),
-                            t,
-                            a,
-                        );
-                    }
-                    WidgetHitAction::TimerPreset(secs) => {
-                        let lbl = format!("{}m", secs / 60);
-                        draw_pill_btn(
-                            surface,
-                            *r,
-                            &lbl,
-                            &fonts.micro_center,
-                            rc.clock_state.timer_total_secs == secs,
-                            rc.hovered_action == Some(*act),
-                            t,
-                            a,
-                        );
-                    }
-                    WidgetHitAction::TimerEditCustom => {
-                        // Only render as a preset-row pill (skip the transparent central readout rect)
-                        let is_center_rect = edit_center_r
-                            .map(|cr| {
-                                (cr.top - r.top).abs() < 1.0 && (cr.left - r.left).abs() < 1.0
-                            })
-                            .unwrap_or(false);
-                        if !is_center_rect {
-                            let lbl = if is_custom_duration {
-                                format_timer_short(rc.clock_state.timer_total_secs, rc.lang)
-                            } else {
-                                rc.lang.t("widgets.timer_custom").to_string()
-                            };
-                            draw_pill_btn(
-                                surface,
-                                *r,
-                                &lbl,
-                                &fonts.micro_center,
-                                is_custom_duration,
-                                edit_hovered,
-                                t,
-                                a,
-                            );
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        ClockWidgetMode::Stopwatch => {
-            let bottom_area = h - pad - 36.0;
-            let sw_txt = rc.clock_state.format_stopwatch();
-            if rc.instance.size == WidgetSize::Small {
-                let cy = (content_top + bottom_area) * 0.5;
-                draw_ring_gauge(
-                    surface,
-                    w * 0.5,
-                    cy,
-                    36.0,
-                    5.0,
-                    ((rc.clock_state.sw_elapsed_ms % 60_000) as f32) / 60_000.0,
-                    track_c,
-                    accent_c,
-                );
-                draw_text_str(
-                    surface,
-                    &sw_txt,
-                    &fonts.title_center,
-                    D2D_RECT_F {
-                        left: pad,
-                        top: cy - 12.0,
-                        right: w - pad,
-                        bottom: cy + 12.0,
-                    },
-                    text_c,
-                );
-            } else {
-                draw_text_str(
-                    surface,
-                    &sw_txt,
-                    &fonts.hero_center,
-                    D2D_RECT_F {
-                        left: pad,
-                        top: content_top + 4.0,
-                        right: w - pad,
-                        bottom: content_top + 48.0,
-                    },
-                    text_c,
-                );
-                // Lap rows in larger sizes
-                let mut ly = content_top + 54.0;
-                let max_laps = ((bottom_area - ly) / 22.0).floor().max(0.0) as usize;
-                for (idx, &lap_ms) in rc.clock_state.sw_laps_ms.iter().take(max_laps).enumerate() {
-                    let lap_num = rc.clock_state.sw_laps_ms.len() - idx;
-                    let row_r = D2D_RECT_F {
-                        left: pad,
-                        top: ly,
-                        right: w - pad,
-                        bottom: ly + 19.0,
-                    };
-                    draw_text_str(
-                        surface,
-                        &format!("{} #{lap_num}", rc.lang.t("widgets.clock_lap")),
-                        &fonts.sub,
-                        row_r,
-                        sec_c,
-                    );
-                    draw_text_str(
-                        surface,
-                        &format_ms_stopwatch(lap_ms),
-                        &fonts.sub_trailing,
-                        row_r,
-                        text_c,
-                    );
-                    ly += 22.0;
-                }
-            }
-            for (act, r) in &actions {
-                match *act {
-                    WidgetHitAction::StopwatchToggle => {
-                        let lbl = if rc.clock_state.sw_running {
-                            rc.lang.t("widgets.clock_pause")
-                        } else {
-                            rc.lang.t("widgets.clock_start")
-                        };
-                        draw_pill_btn(
-                            surface,
-                            *r,
-                            lbl,
-                            &fonts.micro_center,
-                            true,
-                            rc.hovered_action == Some(*act),
-                            t,
-                            a,
-                        );
-                    }
-                    WidgetHitAction::StopwatchLap => {
-                        draw_pill_btn(
-                            surface,
-                            *r,
-                            rc.lang.t("widgets.clock_lap"),
-                            &fonts.micro_center,
-                            false,
-                            rc.hovered_action == Some(*act),
-                            t,
-                            a,
-                        );
-                    }
-                    WidgetHitAction::StopwatchReset => {
-                        draw_pill_btn(
-                            surface,
-                            *r,
-                            rc.lang.t("common.reset"),
-                            &fonts.micro_center,
-                            false,
-                            rc.hovered_action == Some(*act),
-                            t,
-                            a,
-                        );
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-
-    // Background Timer live pill when running (or finished) while viewing Clock or Stopwatch
-    if rc.instance.clock_mode != ClockWidgetMode::Timer
-        && (rc.clock_state.timer_running || rc.clock_state.timer_finished)
-    {
-        if let Some(br) = clock_bg_timer_badge_rect(rc.instance, w, h) {
-            let rad = (br.bottom - br.top) * 0.5;
-            let bg_col = if rc.clock_state.timer_finished {
-                color_with_alpha(t.danger, 0.90 * a)
-            } else {
-                color_with_alpha(t.accent, 0.88 * a)
-            };
-            if let Ok(bb) = surface.get_or_create_brush(bg_col) {
-                surface.d2d_ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: br,
-                        radiusX: rad,
-                        radiusY: rad,
-                    },
-                    &bb,
-                );
-            }
-            draw_specular_rim(surface, br, rad, t, 0.65 * a);
-            let txt_col = if rc.clock_state.timer_finished {
-                color_with_alpha(contrasting_text_on(t.danger), a)
-            } else {
-                color_with_alpha(contrasting_text_on(t.accent), a)
-            };
-            let badge_txt = format!("⏱ {}", rc.clock_state.format_timer());
-            draw_text_str(surface, &badge_txt, &fonts.micro_center, br, txt_col);
-        }
-    }
-
-    // Hover-only floating mode switcher capsule (Clock | Timer | Watch) with frosted track for legibility
-    if rc.hovered {
-        let mode_rects: Vec<(ClockWidgetMode, D2D_RECT_F)> = actions
-            .iter()
-            .filter_map(|(act, r)| match *act {
-                WidgetHitAction::ClockMode(m) => Some((m, *r)),
-                _ => None,
-            })
-            .collect();
-        if let (Some(first), Some(last)) = (mode_rects.first(), mode_rects.last()) {
-            let track = D2D_RECT_F {
-                left: first.1.left - 2.0,
-                top: first.1.top - 2.0,
-                right: last.1.right + 2.0,
-                bottom: last.1.bottom + 2.0,
-            };
-            let track_r = (track.bottom - track.top) * 0.5;
-            let track_bg = if t.dark {
-                D2D1_COLOR_F {
-                    r: 0.06,
-                    g: 0.07,
-                    b: 0.10,
-                    a: 0.62 * a,
-                }
-            } else {
-                D2D1_COLOR_F {
-                    r: 0.96,
-                    g: 0.97,
-                    b: 0.99,
-                    a: 0.72 * a,
-                }
-            };
-            if let Ok(tb) = surface.get_or_create_brush(track_bg) {
-                surface.d2d_ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: track,
-                        radiusX: track_r,
-                        radiusY: track_r,
-                    },
-                    &tb,
-                );
-            }
-            draw_specular_rim(surface, track, track_r, t, 0.55 * a);
-        }
-        for (m, r) in mode_rects {
-            let lbl = match m {
-                ClockWidgetMode::Clock => rc.lang.t("widgets.clock_tab_clock"),
-                ClockWidgetMode::Timer => rc.lang.t("widgets.clock_tab_timer"),
-                ClockWidgetMode::Stopwatch => rc.lang.t("widgets.clock_tab_sw"),
-            };
-            let active = rc.instance.clock_mode == m;
-            let hov = rc.hovered_action == Some(WidgetHitAction::ClockMode(m));
-            let rad = (r.bottom - r.top) * 0.5;
-            if active || hov {
-                let fill = if active {
-                    color_with_alpha(t.accent, 0.94 * a)
-                } else {
-                    color_with_alpha(t.surface_hover, 0.85 * a)
-                };
-                if let Ok(fb) = surface.get_or_create_brush(fill) {
-                    surface.d2d_ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: r,
-                            radiusX: rad,
-                            radiusY: rad,
-                        },
-                        &fb,
-                    );
-                }
-            }
-            let txt_c = if active {
-                color_with_alpha(contrasting_text_on(t.accent), a)
-            } else {
-                color_with_alpha(t.text, 0.94 * a)
-            };
-            draw_text_str(surface, lbl, &fonts.micro_center, r, txt_c);
-        }
-    }
-}
-
-// =========================================================================
 // 2. CALENDAR WIDGET (All 6 sizes, macOS 27 month grid + today ring)
 // =========================================================================
 unsafe fn draw_calendar_widget(
@@ -1617,17 +1114,35 @@ unsafe fn draw_calendar_widget(
     );
     let m_name = month_name(grid.month, rc.lang);
     let today_wd = weekday_name_mon0(
-        crate::state::weekday_mon0(rc.now.year as i32, rc.now.month as u32, rc.now.day as u32),
+        weekday_mon0(rc.now.year as i32, rc.now.month as u32, rc.now.day as u32),
         rc.lang,
     );
     let text_c = color_with_alpha(t.text, 0.98 * a);
-    let sec_c = color_with_alpha(t.text_secondary, 0.86 * a);
-    let red_c = D2D1_COLOR_F {
-        r: 1.0,
-        g: 0.30,
-        b: 0.28,
-        a: 0.96 * a,
+    let sec_c = color_with_alpha(t.text_secondary, 0.88 * a);
+    let weekend_c = if t.dark {
+        D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.84 * a,
+        }
+    } else {
+        color_with_alpha(t.text, 0.78 * a)
     };
+    let spillover_c = if t.dark {
+        D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.34 * a,
+        }
+    } else {
+        color_with_alpha(t.text, 0.32 * a)
+    };
+    // Blue accent circle active day matching Sheet 07 (Columns 1 & 3 Card 7F)
+    let active_day_c = color_with_alpha(t.accent, 0.96 * a);
+    let active_day_fg = color_with_alpha(contrasting_text_on(t.accent), 0.99 * a);
+    let red_c = text_c;
 
     if rc.instance.size.is_compact() {
         // Mini 1×1: Apple icon-style day card
@@ -1671,7 +1186,29 @@ unsafe fn draw_calendar_widget(
     }
 
     let pad = 14.0;
+    // A pressed day takes the header: its date and how many days away it is.
+    let picked = rc.cal_selected.map(|day| {
+        let away = day_number(view_y, grid.month, day)
+            - day_number(rc.now.year.into(), rc.now.month.into(), rc.now.day.into());
+        let date = format!("{day:02}.{:02}", grid.month);
+        let count = if away > 0 {
+            format!("+{away}")
+        } else {
+            away.to_string()
+        };
+        (day, date, count)
+    });
+
     let draw_nav_header = |title_text: &str, large_font: bool| {
+        let picked_title = picked.as_ref().map(|(day, date, count)| {
+            if large_font {
+                let weekday = weekday_name_mon0(weekday_mon0(view_y, grid.month, *day), rc.lang);
+                format!("{weekday}  ·  {date}  ·  {count}")
+            } else {
+                format!("{date}  ·  {count}")
+            }
+        });
+        let title_text = picked_title.as_deref().unwrap_or(title_text);
         let (prev_r, today_r, next_r) = calendar_nav_rects(rc.instance, w, rc.hovered);
         if rc.hovered {
             for (act, r, is_prev) in [
@@ -1715,8 +1252,8 @@ unsafe fn draw_calendar_widget(
                     surface.d2d_ctx.FillRoundedRectangle(
                         &D2D1_ROUNDED_RECT {
                             rect: today_r,
-                            radiusX: 7.0,
-                            radiusY: 7.0,
+                            radiusX: t.radii.control,
+                            radiusY: t.radii.control,
                         },
                         &tb,
                     );
@@ -1767,9 +1304,9 @@ unsafe fn draw_calendar_widget(
         let hdr_h = if large { 22.0 } else { 16.0 };
         for (c, init) in initials.iter().enumerate() {
             let col_c = if hi_weekends && is_weekend_col(c, sunday_first) {
-                sec_c
+                weekend_c
             } else {
-                color_with_alpha(t.muted, 0.9 * a)
+                color_with_alpha(t.text_secondary, 0.68 * a)
             };
             draw_text_str(
                 surface,
@@ -1788,23 +1325,19 @@ unsafe fn draw_calendar_widget(
                 col_c,
             );
         }
-        let rows_top = area.top + hdr_h + 2.0;
-        let row_h = ((area.bottom - rows_top) / grid.used_rows as f32).max(16.0);
-        for row in 0..grid.used_rows {
+        for row in 0..CALENDAR_ROWS {
             for col in 0..7 {
-                if let Some(day) = grid.cells[row * 7 + col] {
-                    let cx = area.left + (col as f32 + 0.5) * col_w;
-                    let cy = rows_top + (row as f32 + 0.5) * row_h;
-                    let cell_r = D2D_RECT_F {
-                        left: area.left + col as f32 * col_w,
-                        top: rows_top + row as f32 * row_h,
-                        right: area.left + (col + 1) as f32 * col_w,
-                        bottom: rows_top + (row + 1) as f32 * row_h,
-                    };
+                let idx = row * 7 + col;
+                let cell_r = calendar_cell(area, large, idx);
+                let cx = (cell_r.left + cell_r.right) * 0.5;
+                let cy = (cell_r.top + cell_r.bottom) * 0.5;
+                let row_h = cell_r.bottom - cell_r.top;
+
+                if let Some(day) = grid.cells[idx] {
                     let is_today = grid.today == Some(day);
                     if is_today {
                         let rad = (col_w.min(row_h) * 0.44).clamp(7.5, 16.0);
-                        if let Ok(rb) = surface.get_or_create_brush(red_c) {
+                        if let Ok(rb) = surface.get_or_create_brush(active_day_c) {
                             surface.d2d_ctx.FillEllipse(
                                 &D2D1_ELLIPSE {
                                     point: D2D_POINT_2F { x: cx, y: cy },
@@ -1815,46 +1348,65 @@ unsafe fn draw_calendar_widget(
                             );
                         }
                     }
-                    let txt_c = if is_today {
-                        D2D1_COLOR_F {
-                            r: 1.0,
-                            g: 1.0,
-                            b: 1.0,
-                            a: 0.99 * a,
+                    let hit = rc.hovered_action == Some(WidgetHitAction::CalendarCell(idx as u8));
+                    if !is_today && (hit || rc.cal_selected == Some(day)) {
+                        let rad = (col_w.min(row_h) * 0.44).clamp(7.5, 16.0);
+                        let ring = D2D1_ELLIPSE {
+                            point: D2D_POINT_2F { x: cx, y: cy },
+                            radiusX: rad,
+                            radiusY: rad,
+                        };
+                        if rc.cal_selected == Some(day) {
+                            if let Ok(b) = surface.get_or_create_brush(active_day_c) {
+                                surface.d2d_ctx.DrawEllipse(&ring, &b, 1.5, None);
+                            }
+                        } else if let Ok(b) =
+                            surface.get_or_create_brush(color_with_alpha(t.surface_hover, 0.9 * a))
+                        {
+                            surface.d2d_ctx.FillEllipse(&ring, &b);
                         }
+                    }
+
+                    let txt_c = if is_today {
+                        active_day_fg
                     } else if hi_weekends && is_weekend_col(col, sunday_first) {
-                        sec_c
+                        weekend_c
                     } else {
                         text_c
                     };
-                    draw_text_str(
-                        surface,
+                    surface.draw_tabular_line(
                         &day.to_string(),
-                        if large {
-                            &fonts.body_center
+                        if large { 12.0 } else { 10.2 },
+                        if is_today {
+                            FontWeight::Bold
                         } else {
-                            &fonts.micro_center
+                            FontWeight::Medium
                         },
+                        TextAlign::Center,
+                        false,
                         cell_r,
                         txt_c,
+                    );
+                } else if let Some((sp_day, _)) = grid.spillover[idx] {
+                    surface.draw_tabular_line(
+                        &sp_day.to_string(),
+                        if large { 11.5 } else { 9.8 },
+                        FontWeight::Regular,
+                        TextAlign::Center,
+                        false,
+                        cell_r,
+                        spillover_c,
                     );
                 }
             }
         }
     };
 
+    let (grid_area, large_grid) = calendar_grid_area(rc.instance.size, w, h);
     match rc.instance.size {
         WidgetSize::Small => {
             draw_nav_header(&format!("{} {}", m_name.to_uppercase(), grid.year), false);
-            draw_month_grid(
-                D2D_RECT_F {
-                    left: pad - 2.0,
-                    top: pad + 18.0,
-                    right: w - pad + 2.0,
-                    bottom: h - pad + 2.0,
-                },
-                false,
-            );
+            draw_month_grid(grid_area, large_grid);
         }
         WidgetSize::MediumHorizontal => {
             let left_w = 132.0;
@@ -1895,15 +1447,7 @@ unsafe fn draw_calendar_widget(
                 sec_c,
             );
             draw_nav_header(&format!("{} {}", m_name.to_uppercase(), grid.year), false);
-            draw_month_grid(
-                D2D_RECT_F {
-                    left: pad + left_w + 6.0,
-                    top: pad + 18.0,
-                    right: w - pad + 2.0,
-                    bottom: h - pad + 2.0,
-                },
-                false,
-            );
+            draw_month_grid(grid_area, large_grid);
         }
         WidgetSize::MediumVertical => {
             draw_nav_header(&format!("{} {}", m_name.to_uppercase(), grid.year), false);
@@ -1931,249 +1475,28 @@ unsafe fn draw_calendar_widget(
                 },
                 text_c,
             );
-            draw_month_grid(
-                D2D_RECT_F {
-                    left: pad - 2.0,
-                    top: pad + 88.0,
-                    right: w - pad + 2.0,
-                    bottom: h - pad - 42.0,
-                },
-                false,
-            );
-            // Bottom minimal day progress badge
-            let pill_r = D2D_RECT_F {
-                left: pad,
-                top: h - pad - 32.0,
-                right: w - pad,
-                bottom: h - pad,
-            };
-            draw_liquid_glass_card(surface, pill_r, 10.0, t, false, false, a * 0.9);
-            let badge_txt = if let Some(td) = grid.today {
-                let rem = grid.days_in_month.saturating_sub(td);
-                format!("{td}/{} · -{rem}d", grid.days_in_month)
-            } else {
-                format!("{m_name} {} · {}d", grid.year, grid.days_in_month)
-            };
-            draw_text_str(surface, &badge_txt, &fonts.sub_center, pill_r, sec_c);
+            draw_month_grid(grid_area, large_grid);
         }
         _ => {
             // Large (4×4) & ExtraLarge (6×4)
             draw_nav_header(&format!("{} {}  ·  {}", m_name, grid.year, today_wd), true);
-            draw_month_grid(
-                D2D_RECT_F {
-                    left: pad,
-                    top: pad + 32.0,
-                    right: w - pad,
-                    bottom: h - pad,
-                },
-                true,
-            );
+            draw_month_grid(grid_area, large_grid);
         }
     }
 }
 
-// =========================================================================
-// 3. WEATHER WIDGET (All 6 sizes + macOS 27 multi-day temp range bars)
-// =========================================================================
-fn weather_icon_sky_tone(kind: WeatherIconKind) -> SkyTone {
-    match kind {
-        WeatherIconKind::ClearDay => SkyTone::ClearDay,
-        WeatherIconKind::ClearNight => SkyTone::ClearNight,
-        WeatherIconKind::PartlyCloudy => SkyTone::PartlyCloudy,
-        WeatherIconKind::Cloudy => SkyTone::Cloudy,
-        WeatherIconKind::Fog => SkyTone::Fog,
-        WeatherIconKind::Rain => SkyTone::Rain,
-        WeatherIconKind::Snow => SkyTone::Snow,
-        WeatherIconKind::Storm => SkyTone::Storm,
-    }
-}
-
-unsafe fn draw_widget_cloud(surface: &GfxSurface, cx: f32, cy: f32, sz: f32, color: D2D1_COLOR_F) {
-    let Ok(b) = surface.get_or_create_brush(color) else {
-        return;
-    };
-    let ctx = &surface.d2d_ctx;
-    let r_main = sz * 0.26;
-    ctx.FillEllipse(
-        &D2D1_ELLIPSE {
-            point: D2D_POINT_2F {
-                x: cx - sz * 0.16,
-                y: cy + sz * 0.05,
-            },
-            radiusX: sz * 0.20,
-            radiusY: sz * 0.18,
-        },
-        &b,
-    );
-    ctx.FillEllipse(
-        &D2D1_ELLIPSE {
-            point: D2D_POINT_2F {
-                x: cx + sz * 0.02,
-                y: cy - sz * 0.04,
-            },
-            radiusX: r_main,
-            radiusY: r_main * 0.92,
-        },
-        &b,
-    );
-    ctx.FillEllipse(
-        &D2D1_ELLIPSE {
-            point: D2D_POINT_2F {
-                x: cx + sz * 0.22,
-                y: cy + sz * 0.07,
-            },
-            radiusX: sz * 0.17,
-            radiusY: sz * 0.15,
-        },
-        &b,
-    );
-    ctx.FillRoundedRectangle(
-        &D2D1_ROUNDED_RECT {
-            rect: D2D_RECT_F {
-                left: cx - sz * 0.34,
-                top: cy + sz * 0.04,
-                right: cx + sz * 0.38,
-                bottom: cy + sz * 0.22,
-            },
-            radiusX: sz * 0.09,
-            radiusY: sz * 0.09,
-        },
-        &b,
-    );
-}
-
-unsafe fn draw_weather_icon(
+/// The weather icon in the ink of the weather card.
+fn draw_weather_icon(
     surface: &GfxSurface,
+    t: &DesignTokens,
     kind: WeatherIconKind,
     cx: f32,
     cy: f32,
     size: f32,
     a: f32,
 ) {
-    let ctx = &surface.d2d_ctx;
-    let sun_c = color_with_alpha(WEATHER_SUN, 0.98 * a);
-    let cloud_c = D2D1_COLOR_F {
-        r: 0.95,
-        g: 0.97,
-        b: 1.0,
-        a: 0.95 * a,
-    };
-    let rain_c = color_with_alpha(WEATHER_RAIN, 0.96 * a);
-    let bolt_c = color_with_alpha(WEATHER_BOLT, 0.98 * a);
-    match kind {
-        WeatherIconKind::ClearDay => {
-            let _ = draw_vec_sun(surface, cx, cy, size, sun_c);
-        }
-        WeatherIconKind::ClearNight => {
-            let _ = draw_vec_moon(surface, cx, cy, size * 0.92, cloud_c);
-        }
-        WeatherIconKind::PartlyCloudy => {
-            let _ = draw_vec_sun(
-                surface,
-                cx + size * 0.16,
-                cy - size * 0.18,
-                size * 0.58,
-                sun_c,
-            );
-            draw_widget_cloud(
-                surface,
-                cx - size * 0.06,
-                cy + size * 0.12,
-                size * 0.78,
-                cloud_c,
-            );
-        }
-        WeatherIconKind::Cloudy | WeatherIconKind::Fog => {
-            draw_widget_cloud(surface, cx, cy, size * 0.86, cloud_c);
-            if kind == WeatherIconKind::Fog {
-                if let Ok(b) = surface.get_or_create_brush(color_with_alpha(cloud_c, 0.72 * a)) {
-                    ctx.DrawLine(
-                        D2D_POINT_2F {
-                            x: cx - size * 0.32,
-                            y: cy + size * 0.34,
-                        },
-                        D2D_POINT_2F {
-                            x: cx + size * 0.32,
-                            y: cy + size * 0.34,
-                        },
-                        &b,
-                        1.3,
-                        None,
-                    );
-                }
-            }
-        }
-        WeatherIconKind::Rain => {
-            draw_widget_cloud(surface, cx, cy - size * 0.10, size * 0.78, cloud_c);
-            if let Ok(rb) = surface.get_or_create_brush(rain_c) {
-                for dx in [-0.22_f32, 0.0, 0.22] {
-                    let rx = cx + dx * size;
-                    ctx.DrawLine(
-                        D2D_POINT_2F {
-                            x: rx,
-                            y: cy + size * 0.18,
-                        },
-                        D2D_POINT_2F {
-                            x: rx - size * 0.06,
-                            y: cy + size * 0.38,
-                        },
-                        &rb,
-                        1.45,
-                        None,
-                    );
-                }
-            }
-        }
-        WeatherIconKind::Snow => {
-            draw_widget_cloud(surface, cx, cy - size * 0.10, size * 0.78, cloud_c);
-            if let Ok(sb) = surface.get_or_create_brush(cloud_c) {
-                for dx in [-0.22_f32, 0.0, 0.22] {
-                    ctx.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F {
-                                x: cx + dx * size,
-                                y: cy + size * 0.30,
-                            },
-                            radiusX: (size * 0.075).max(1.3),
-                            radiusY: (size * 0.075).max(1.3),
-                        },
-                        &sb,
-                    );
-                }
-            }
-        }
-        WeatherIconKind::Storm => {
-            draw_widget_cloud(surface, cx, cy - size * 0.12, size * 0.78, cloud_c);
-            if let Ok(bb) = surface.get_or_create_brush(bolt_c) {
-                ctx.DrawLine(
-                    D2D_POINT_2F {
-                        x: cx + size * 0.04,
-                        y: cy + size * 0.10,
-                    },
-                    D2D_POINT_2F {
-                        x: cx - size * 0.08,
-                        y: cy + size * 0.26,
-                    },
-                    &bb,
-                    1.6,
-                    None,
-                );
-                ctx.DrawLine(
-                    D2D_POINT_2F {
-                        x: cx - size * 0.08,
-                        y: cy + size * 0.26,
-                    },
-                    D2D_POINT_2F {
-                        x: cx + size * 0.06,
-                        y: cy + size * 0.42,
-                    },
-                    &bb,
-                    1.6,
-                    None,
-                );
-            }
-        }
-    }
+    let cloud = color_with_alpha(if t.dark { WEATHER_CLOUD } else { t.text }, 0.95 * a);
+    glass_gfx::draw_weather_icon(surface, kind, cx, cy, size, cloud);
 }
 
 unsafe fn draw_weather_widget(
@@ -2193,35 +1516,6 @@ unsafe fn draw_weather_widget(
     let text_c = color_with_alpha(t.text, 0.98 * a);
     let sec_c = color_with_alpha(t.text_secondary, 0.88 * a);
 
-    // Subtle macOS Weather sky-gradient atmosphere overlay inside the widget card
-    if !rc.instance.weather_multi_city {
-        if let Some(ws) = rc.weather {
-            let (sky_top, sky_bot) = sky_gradient(weather_icon_sky_tone(ws.icon_kind()));
-            let tint_a = if t.dark { 0.30 * a } else { 0.22 * a };
-            if let Ok(sb) = surface.get_or_create_vertical_gradient(
-                color_with_alpha(sky_top, tint_a),
-                color_with_alpha(sky_bot, tint_a * 0.55),
-                0.5,
-                h - 0.5,
-            ) {
-                let rad = rc.instance.size.corner_radius_for(t.radii.scale);
-                surface.d2d_ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: 0.5,
-                            top: 0.5,
-                            right: w - 0.5,
-                            bottom: h - 0.5,
-                        },
-                        radiusX: rad,
-                        radiusY: rad,
-                    },
-                    &sb,
-                );
-            }
-        }
-    }
-
     // Subtle refresh icon on hover next to universal Settings Gear (non-Mini)
     if !rc.instance.size.is_compact() && rc.hovered {
         let rr = D2D_RECT_F {
@@ -2231,21 +1525,18 @@ unsafe fn draw_weather_widget(
             bottom: 34.0,
         };
         let hov_ref = rc.hovered_action == Some(WidgetHitAction::WeatherRefresh);
-        if let Ok(rb) = surface.get_or_create_brush(if hov_ref {
-            color_with_alpha(t.surface_hover, 0.96 * a)
-        } else {
-            color_with_alpha(t.pill_glass_bg, 0.86 * a)
-        }) {
-            surface.d2d_ctx.FillRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: rr,
-                    radiusX: 12.0,
-                    radiusY: 12.0,
-                },
-                &rb,
-            );
+        if hov_ref {
+            if let Ok(rb) = surface.get_or_create_brush(color_with_alpha(t.surface_hover, a)) {
+                surface.d2d_ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: rr,
+                        radiusX: t.radii.card,
+                        radiusY: t.radii.card,
+                    },
+                    &rb,
+                );
+            }
         }
-        draw_specular_rim(surface, rr, 12.0, t, 0.65 * a);
         let _ = draw_vec_refresh(
             surface,
             (rr.left + rr.right) * 0.5,
@@ -2338,6 +1629,7 @@ unsafe fn draw_weather_widget(
                     if ch >= 46.0 {
                         draw_weather_icon(
                             surface,
+                            t,
                             ws.icon_kind(),
                             cr.left + 18.0,
                             cr.bottom - 14.0,
@@ -2400,6 +1692,7 @@ unsafe fn draw_weather_widget(
                 if let Some(ws) = snap_opt {
                     draw_weather_icon(
                         surface,
+                        t,
                         ws.icon_kind(),
                         cr.right - 52.0,
                         (cr.top + cr.bottom) * 0.5,
@@ -2427,6 +1720,7 @@ unsafe fn draw_weather_widget(
     let Some(ws) = rc.weather else {
         draw_weather_icon(
             surface,
+            t,
             WeatherIconKind::PartlyCloudy,
             w * 0.5,
             h * 0.36,
@@ -2475,7 +1769,7 @@ unsafe fn draw_weather_widget(
         .unwrap_or_default();
 
     if rc.instance.size.is_compact() {
-        draw_weather_icon(surface, ws.icon_kind(), w * 0.5, 28.0, 24.0, a);
+        draw_weather_icon(surface, t, ws.icon_kind(), w * 0.5, 28.0, 24.0, a);
         draw_text_str(
             surface,
             &temp_str,
@@ -2550,6 +1844,7 @@ unsafe fn draw_weather_widget(
             );
             draw_weather_icon(
                 surface,
+                t,
                 glass_win_shell::wmo_code_to_icon(d.weather_code, true),
                 area.left + 58.0,
                 cy,
@@ -2699,7 +1994,15 @@ unsafe fn draw_weather_widget(
                 },
                 text_c,
             );
-            draw_weather_icon(surface, ws.icon_kind(), pad + 14.0, h - pad - 38.0, 22.0, a);
+            draw_weather_icon(
+                surface,
+                t,
+                ws.icon_kind(),
+                pad + 14.0,
+                h - pad - 38.0,
+                22.0,
+                a,
+            );
             draw_text_str(
                 surface,
                 cond,
@@ -2752,6 +2055,7 @@ unsafe fn draw_weather_widget(
             );
             draw_weather_icon(
                 surface,
+                t,
                 ws.icon_kind(),
                 w - pad - 26.0,
                 if rc.hovered { pad + 38.0 } else { pad + 30.0 },
@@ -2796,6 +2100,7 @@ unsafe fn draw_weather_widget(
                     );
                     draw_weather_icon(
                         surface,
+                        t,
                         glass_win_shell::wmo_code_to_icon(d.weather_code, true),
                         x0 + col_w * 0.5,
                         strip_top + 30.0,
@@ -2842,7 +2147,15 @@ unsafe fn draw_weather_widget(
                 },
                 text_c,
             );
-            draw_weather_icon(surface, ws.icon_kind(), w - pad - 24.0, pad + 48.0, 28.0, a);
+            draw_weather_icon(
+                surface,
+                t,
+                ws.icon_kind(),
+                w - pad - 24.0,
+                pad + 48.0,
+                28.0,
+                a,
+            );
             draw_text_str(
                 surface,
                 cond,
@@ -2893,6 +2206,7 @@ unsafe fn draw_weather_widget(
                     );
                     draw_weather_icon(
                         surface,
+                        t,
                         glass_win_shell::wmo_code_to_icon(d.weather_code, true),
                         w * 0.5,
                         y0 + rh * 0.5,
@@ -2944,7 +2258,15 @@ unsafe fn draw_weather_widget(
                 },
                 text_c,
             );
-            draw_weather_icon(surface, ws.icon_kind(), w - pad - 34.0, pad + 38.0, 38.0, a);
+            draw_weather_icon(
+                surface,
+                t,
+                ws.icon_kind(),
+                w - pad - 34.0,
+                pad + 38.0,
+                38.0,
+                a,
+            );
             draw_text_str(
                 surface,
                 &format!("{cond}  ·  {hi_lo}"),
@@ -2991,308 +2313,6 @@ unsafe fn draw_weather_widget(
 }
 
 // =========================================================================
-// 4. BATTERY WIDGET (Circular macOS 27 ring gauge, laptop + desktop PC aware)
-// =========================================================================
-unsafe fn draw_battery_widget(
-    surface: &GfxSurface,
-    rc: &WidgetRenderContext<'_>,
-    fonts: &WidgetFonts,
-    a: f32,
-) {
-    let t = rc.tokens;
-    let w = rc.width;
-    let h = rc.height;
-    let pad = if rc.instance.size.is_compact() {
-        10.0
-    } else {
-        14.0
-    };
-    let text_c = color_with_alpha(t.text, 0.98 * a);
-    let sec_c = color_with_alpha(t.text_secondary, 0.88 * a);
-    let track_c = color_with_alpha(t.surface_idle, 0.92 * a);
-
-    let bat = rc.battery;
-    let pct = if bat.present { bat.percent } else { 100 };
-    let ring_col = if !bat.present || bat.is_charging {
-        D2D1_COLOR_F {
-            r: 0.22,
-            g: 0.86,
-            b: 0.44,
-            a: 0.98 * a,
-        }
-    } else if bat.percent <= 20 {
-        color_with_alpha(t.danger, a)
-    } else if bat.battery_saver {
-        D2D1_COLOR_F {
-            r: 0.98,
-            g: 0.74,
-            b: 0.16,
-            a: 0.98 * a,
-        }
-    } else {
-        D2D1_COLOR_F {
-            r: 0.22,
-            g: 0.86,
-            b: 0.44,
-            a: 0.98 * a,
-        }
-    };
-    let status_lbl = if !bat.present {
-        rc.lang.t("bat.ac_power").to_string()
-    } else if bat.is_charging {
-        rc.lang.t("bat.charging").to_string()
-    } else if rc.instance.battery_show_time {
-        let rem = format_remaining_duration(bat.remaining_secs, rc.lang);
-        if rem.is_empty() {
-            rc.lang.t("bat.plugged_in").to_string()
-        } else {
-            rem
-        }
-    } else {
-        rc.lang.t("widgets.kind_battery").to_string()
-    };
-    let power_mode_lbl = match bat.power_mode {
-        PowerMode::PowerSaver => rc.lang.t("bat.mode_efficiency"),
-        PowerMode::HighPerformance => rc.lang.t("bat.mode_performance"),
-        PowerMode::Balanced => rc.lang.t("bat.mode_balanced"),
-    };
-
-    match rc.instance.size {
-        WidgetSize::Mini => {
-            draw_ring_gauge(
-                surface,
-                w * 0.5,
-                h * 0.46,
-                32.0,
-                6.0,
-                pct as f32 / 100.0,
-                track_c,
-                ring_col,
-            );
-            draw_text_str(
-                surface,
-                &format!("{pct}%"),
-                &fonts.title_center,
-                D2D_RECT_F {
-                    left: 6.0,
-                    top: h * 0.46 - 12.0,
-                    right: w - 6.0,
-                    bottom: h * 0.46 + 12.0,
-                },
-                text_c,
-            );
-            if bat.is_charging {
-                let _ = draw_vec_bolt(surface, w * 0.5, h - 16.0, 11.0, ring_col);
-            }
-        }
-        WidgetSize::Small => {
-            draw_ring_gauge(
-                surface,
-                w * 0.5,
-                h * 0.44,
-                48.0,
-                8.5,
-                pct as f32 / 100.0,
-                track_c,
-                ring_col,
-            );
-            if bat.is_charging {
-                let _ = draw_vec_bolt(surface, w * 0.5, h * 0.44 - 22.0, 13.0, ring_col);
-            }
-            draw_text_str(
-                surface,
-                &format!("{pct}%"),
-                &fonts.hero_center,
-                D2D_RECT_F {
-                    left: pad,
-                    top: h * 0.44 - 16.0,
-                    right: w - pad,
-                    bottom: h * 0.44 + 26.0,
-                },
-                text_c,
-            );
-            draw_text_str(
-                surface,
-                &status_lbl,
-                &fonts.sub_center,
-                D2D_RECT_F {
-                    left: pad,
-                    top: h - pad - 22.0,
-                    right: w - pad,
-                    bottom: h - pad,
-                },
-                sec_c,
-            );
-        }
-        WidgetSize::MediumHorizontal => {
-            let r = 52.0;
-            let cx = pad + r + 14.0;
-            let cy = h * 0.5;
-            draw_ring_gauge(
-                surface,
-                cx,
-                cy,
-                r,
-                9.0,
-                pct as f32 / 100.0,
-                track_c,
-                ring_col,
-            );
-            draw_text_str(
-                surface,
-                &format!("{pct}%"),
-                &fonts.title_center,
-                D2D_RECT_F {
-                    left: cx - r,
-                    top: cy - 12.0,
-                    right: cx + r,
-                    bottom: cy + 12.0,
-                },
-                text_c,
-            );
-            let rx = cx + r + 24.0;
-            draw_text_str(
-                surface,
-                rc.lang.t("widgets.kind_battery"),
-                &fonts.title,
-                D2D_RECT_F {
-                    left: rx,
-                    top: pad + 18.0,
-                    right: w - pad,
-                    bottom: pad + 42.0,
-                },
-                text_c,
-            );
-            draw_text_str(
-                surface,
-                &status_lbl,
-                &fonts.body,
-                D2D_RECT_F {
-                    left: rx,
-                    top: pad + 48.0,
-                    right: w - pad,
-                    bottom: pad + 72.0,
-                },
-                sec_c,
-            );
-            if rc.instance.battery_show_power_mode {
-                draw_text_str(
-                    surface,
-                    power_mode_lbl,
-                    &fonts.sub,
-                    D2D_RECT_F {
-                        left: rx,
-                        top: pad + 80.0,
-                        right: w - pad,
-                        bottom: pad + 104.0,
-                    },
-                    ring_col,
-                );
-            }
-        }
-        _ => {
-            // MediumVertical / Large / ExtraLarge
-            let r = if rc.instance.size == WidgetSize::MediumVertical {
-                54.0
-            } else {
-                68.0
-            };
-            let cx = w * 0.5;
-            let cy = pad + r + 26.0;
-            draw_text_str(
-                surface,
-                rc.lang.t("widgets.kind_battery"),
-                &fonts.title,
-                D2D_RECT_F {
-                    left: pad,
-                    top: pad,
-                    right: w - pad - 24.0,
-                    bottom: pad + 22.0,
-                },
-                text_c,
-            );
-            draw_ring_gauge(
-                surface,
-                cx,
-                cy,
-                r,
-                10.0,
-                pct as f32 / 100.0,
-                track_c,
-                ring_col,
-            );
-            draw_text_str(
-                surface,
-                &format!("{pct}%"),
-                &fonts.hero_center,
-                D2D_RECT_F {
-                    left: pad,
-                    top: cy - 20.0,
-                    right: w - pad,
-                    bottom: cy + 24.0,
-                },
-                text_c,
-            );
-            let card_top = cy + r + 24.0;
-            let mut info_rows: Vec<(&str, String)> =
-                vec![(rc.lang.t("widgets.bat_status"), status_lbl)];
-            if rc.instance.battery_show_power_mode {
-                info_rows.push((
-                    rc.lang.t("widgets.bat_power_mode"),
-                    power_mode_lbl.to_string(),
-                ));
-            }
-            info_rows.push((
-                rc.lang.t("cc.energy_saver"),
-                if bat.battery_saver {
-                    rc.lang.t("common.on").to_string()
-                } else {
-                    rc.lang.t("common.off").to_string()
-                },
-            ));
-            let mut ry = card_top;
-            for (k, v) in info_rows {
-                if ry + 30.0 > h - pad + 2.0 {
-                    break;
-                }
-                let rr = D2D_RECT_F {
-                    left: pad,
-                    top: ry,
-                    right: w - pad,
-                    bottom: ry + 28.0,
-                };
-                draw_liquid_glass_card(surface, rr, 9.0, t, false, false, a * 0.85);
-                draw_text_str(
-                    surface,
-                    k,
-                    &fonts.sub,
-                    D2D_RECT_F {
-                        left: rr.left + 10.0,
-                        top: rr.top,
-                        right: rr.right - 10.0,
-                        bottom: rr.bottom,
-                    },
-                    sec_c,
-                );
-                draw_text_str(
-                    surface,
-                    &v,
-                    &fonts.sub_trailing,
-                    D2D_RECT_F {
-                        left: rr.left + 10.0,
-                        top: rr.top,
-                        right: rr.right - 10.0,
-                        bottom: rr.bottom,
-                    },
-                    text_c,
-                );
-                ry += 34.0;
-            }
-        }
-    }
-}
-
-// =========================================================================
 // 5. NOTES WIDGET (All 6 sizes, macOS warm amber header + editable body)
 // =========================================================================
 unsafe fn draw_notes_widget(
@@ -3316,19 +2336,25 @@ unsafe fn draw_notes_widget(
         36.0
     };
 
-    // Configurable macOS Notes Liquid Glass header bar clipped to card radius
+    // Seamless top accent glow fading cleanly to 0% alpha into neutral crystal (zero hard seam!)
     let base_acc = note_accent_color(rc.instance.note_accent);
-    let amber_top = D2D1_COLOR_F {
+    let glow_top = D2D1_COLOR_F {
         r: base_acc.r,
         g: base_acc.g,
         b: base_acc.b,
-        a: if t.dark { 0.36 * a } else { 0.44 * a },
+        a: if t.dark { 0.16 * a } else { 0.20 * a },
     };
-    let amber_bot = D2D1_COLOR_F {
-        r: base_acc.r * 0.92,
-        g: base_acc.g * 0.88,
-        b: base_acc.b * 0.86,
-        a: if t.dark { 0.18 * a } else { 0.24 * a },
+    let glow_mid = D2D1_COLOR_F {
+        r: base_acc.r,
+        g: base_acc.g,
+        b: base_acc.b,
+        a: if t.dark { 0.04 * a } else { 0.06 * a },
+    };
+    let glow_bot = D2D1_COLOR_F {
+        r: base_acc.r,
+        g: base_acc.g,
+        b: base_acc.b,
+        a: 0.0,
     };
     let card_rr = D2D1_ROUNDED_RECT {
         rect: D2D_RECT_F {
@@ -3340,7 +2366,7 @@ unsafe fn draw_notes_widget(
         radiusX: radius,
         radiusY: radius,
     };
-    if let Ok(clip_geom) = surface.d2d_factory.CreateRoundedRectangleGeometry(&card_rr) {
+    if let Some(clip_geom) = get_or_create_rounded_rect_geom(surface, card_rr) {
         let mut lp = D2D1_LAYER_PARAMETERS1 {
             contentBounds: card_rr.rect,
             geometricMask: std::mem::ManuallyDrop::new(Some(clip_geom.into())),
@@ -3351,13 +2377,21 @@ unsafe fn draw_notes_widget(
             layerOptions: D2D1_LAYER_OPTIONS1_NONE,
         };
         surface.d2d_ctx.PushLayer(&lp, None);
-        if let Ok(gb) = surface.get_or_create_vertical_gradient(amber_top, amber_bot, 0.0, hdr_h) {
+        let fade_bottom = (h * 0.72).max(hdr_h + 24.0);
+        if let Ok(gb) = surface.get_or_create_vertical_gradient3(
+            glow_top,
+            0.42,
+            glow_mid,
+            glow_bot,
+            0.0,
+            fade_bottom,
+        ) {
             surface.d2d_ctx.FillRectangle(
                 &D2D_RECT_F {
                     left: 0.0,
                     top: 0.0,
                     right: w,
-                    bottom: hdr_h,
+                    bottom: fade_bottom,
                 },
                 &gb,
             );
@@ -3386,25 +2420,42 @@ unsafe fn draw_notes_widget(
             top: 4.0,
             right: if rc.instance.size.is_compact() {
                 w - pad - 22.0
+            } else if rc.instance.note_others.is_empty() {
+                w - 72.0
             } else {
-                w - 68.0
+                w - 114.0
             },
             bottom: hdr_h - 2.0,
         },
         text_c,
     );
-    // Subtle edit glyph "✎" clear of top-right hover Settings Gear
-    if !rc.instance.size.is_compact() {
+    // "2/3": tap to show the next note.
+    if !rc.instance.size.is_compact() && !rc.instance.note_others.is_empty() {
+        let count = rc.instance.note_others.len() + 1;
         draw_text_str(
             surface,
-            "✎",
+            &format!("{}/{count}", rc.instance.note_index.min(count - 1) + 1),
             &fonts.sub_center,
             D2D_RECT_F {
-                left: w - 62.0,
+                left: w - 110.0,
                 top: 10.0,
-                right: w - 38.0,
+                right: w - 70.0,
                 bottom: 34.0,
             },
+            if rc.hovered_action == Some(WidgetHitAction::NoteNext) {
+                text_c
+            } else {
+                sec_c
+            },
+        );
+    }
+    // Subtle edit glyph "✎" with clear 8 DIP breathing gap before top-right hover Settings Gear
+    if !rc.instance.size.is_compact() {
+        let _ = glass_gfx::draw_vec_pencil(
+            surface,
+            w - 54.0,
+            22.0,
+            13.0,
             if rc.hovered_action == Some(WidgetHitAction::NotesEdit) {
                 text_c
             } else {
@@ -3423,6 +2474,30 @@ unsafe fn draw_notes_widget(
         .note_text
         .lines()
         .any(|l| parse_note_checklist_line(l).is_some());
+    let (done, all) = checklist_progress(&rc.instance.note_text);
+    if all > 0 && !rc.instance.size.is_compact() {
+        let mut bar = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: pad,
+                top: hdr_h + 1.0,
+                right: w - pad,
+                bottom: hdr_h + 4.0,
+            },
+            radiusX: 1.5,
+            radiusY: 1.5,
+        };
+        if let Ok(b) = surface.get_or_create_brush(color_with_alpha(t.text, 0.10 * a)) {
+            surface.d2d_ctx.FillRoundedRectangle(&bar, &b);
+        }
+        if done > 0 {
+            let full = bar.rect.right - bar.rect.left;
+            bar.rect.right = bar.rect.left + full * done as f32 / all as f32;
+            if let Ok(b) = surface.get_or_create_brush(color_with_alpha(t.accent, a)) {
+                surface.d2d_ctx.FillRoundedRectangle(&bar, &b);
+            }
+        }
+    }
+
     if has_checklist && !rc.instance.size.is_compact() {
         let row_h = 22.0;
         let mut y = hdr_h + 8.0;
@@ -3559,174 +2634,122 @@ unsafe fn draw_notes_widget(
 }
 
 // =========================================================================
-// 8. MEDIA WIDGET (Liquid Glass Now Playing + interactive SMTC controls)
+// 8. MEDIA WIDGET (Liquid Glass Now Playing + floating audio visualizer)
 // =========================================================================
-unsafe fn draw_media_widget(
-    surface: &GfxSurface,
-    rc: &WidgetRenderContext<'_>,
-    fonts: &WidgetFonts,
-    a: f32,
-) {
+pub(crate) fn media_accent(rc: &WidgetRenderContext<'_>) -> D2D1_COLOR_F {
     let t = rc.tokens;
-    let w = rc.width;
-    let h = rc.height;
-    let pad = if rc.instance.size.is_compact() {
-        10.0
+    if t.effects.high_contrast {
+        t.accent
     } else {
-        14.0
-    };
-    let text_c = color_with_alpha(t.text, 0.98 * a);
-    let sec_c = color_with_alpha(t.text_secondary, 0.88 * a);
-    let ctx = &surface.d2d_ctx;
+        rc.media_accent.unwrap_or(t.accent)
+    }
+}
 
-    // Subtle ambient accent wash
+fn media_is_playing(rc: &WidgetRenderContext<'_>) -> bool {
+    rc.media.is_some_and(|m| m.has_track() && m.is_playing)
+}
+
+/// The part of a media card under its content that moves with the beat: the tint and the rim.
+pub(crate) fn draw_media_glow(surface: &GfxSurface, rc: &WidgetRenderContext<'_>, a: f32) {
+    let t = rc.tokens;
+    let (w, h) = (rc.width, rc.height);
+    let accent = media_accent(rc);
+    let is_playing = media_is_playing(rc);
+    let pulse = if is_playing && rc.media_viz_enabled {
+        rc.media_viz_pulse.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+
+    // Subtle cover-tinted ambient wash modulated via `SetOpacity` (zero brush cache churn on pulse!)
     if let Ok(gb) = surface.get_or_create_vertical_gradient(
-        color_with_alpha(t.accent, if t.dark { 0.22 * a } else { 0.14 * a }),
-        color_with_alpha(t.accent, 0.0),
+        color_with_alpha(accent, if t.dark { 0.28 } else { 0.16 }),
+        color_with_alpha(accent, 0.0),
         0.5,
-        h * 0.65,
+        h * 0.72,
     ) {
+        let _bg_op =
+            GfxSurface::with_brush_opacity(&gb, (a * (0.82 + 0.36 * pulse)).clamp(0.0, 1.0));
         let rad = rc.instance.size.corner_radius_for(t.radii.scale);
-        ctx.FillRoundedRectangle(
-            &D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: 0.5,
-                    top: 0.5,
-                    right: w - 0.5,
-                    bottom: h - 0.5,
-                },
-                radiusX: rad,
-                radiusY: rad,
-            },
-            &gb,
-        );
-    }
-
-    let track = rc.media.filter(|m| m.has_track());
-    let art_sz = if rc.instance.size.is_compact() {
-        34.0
-    } else {
-        52.0
-    };
-    let art_r = D2D_RECT_F {
-        left: pad,
-        top: pad,
-        right: pad + art_sz,
-        bottom: pad + art_sz,
-    };
-    if let Ok(ab) = surface.get_or_create_brush(color_with_alpha(t.accent_soft, 0.9 * a)) {
-        ctx.FillRoundedRectangle(
-            &D2D1_ROUNDED_RECT {
-                rect: art_r,
-                radiusX: t.radii.control,
-                radiusY: t.radii.control,
-            },
-            &ab,
-        );
-    }
-    let _ = draw_vec_music_note(
-        surface,
-        (art_r.left + art_r.right) * 0.5,
-        (art_r.top + art_r.bottom) * 0.5,
-        art_sz * 0.42,
-        t.accent,
-    );
-
-    if let Some(m) = track {
-        let title = if m.title.trim().is_empty() {
-            m.pretty_source_app()
-        } else {
-            m.title.clone()
+        let card_rect = D2D_RECT_F {
+            left: 0.5,
+            top: 0.5,
+            right: w - 0.5,
+            bottom: h - 0.5,
         };
-        let sub = if m.artist.trim().is_empty() {
-            m.pretty_source_app()
-        } else {
-            m.artist.clone()
-        };
-        draw_text_str(
-            surface,
-            &title,
-            if rc.instance.size.is_compact() {
-                &fonts.sub
-            } else {
-                &fonts.title
-            },
-            D2D_RECT_F {
-                left: art_r.right + 10.0,
-                top: pad + 2.0,
-                right: w - pad - 24.0,
-                bottom: pad + 26.0,
-            },
-            text_c,
-        );
-        draw_text_str(
-            surface,
-            &sub,
-            &fonts.sub,
-            D2D_RECT_F {
-                left: art_r.right + 10.0,
-                top: pad + 26.0,
-                right: w - pad,
-                bottom: pad + 46.0,
-            },
-            sec_c,
-        );
-    } else {
-        draw_text_str(
-            surface,
-            rc.lang.t("widgets.no_media"),
-            &fonts.title,
-            D2D_RECT_F {
-                left: art_r.right + 10.0,
-                top: pad + 12.0,
-                right: w - pad - 24.0,
-                bottom: pad + 38.0,
-            },
-            sec_c,
-        );
-    }
-
-    // Interactive transport controls pill row
-    let cy = (h - pad - 18.0).max(h * 0.5 + 8.0);
-    let cx = w * 0.5;
-    let is_playing = track.map(|m| m.is_playing).unwrap_or(false);
-    let draw_btn_pill = |bcx: f32, act: WidgetHitAction, primary: bool| {
-        let hov = rc.hovered_action == Some(act);
-        let rad = if primary { 16.0 } else { 14.0 };
-        let bg = if primary {
-            color_with_alpha(if hov { t.accent_hover } else { t.accent }, 0.92 * a)
-        } else if hov {
-            color_with_alpha(t.surface_hover, 0.95 * a)
-        } else {
-            color_with_alpha(t.pill_glass_bg, 0.78 * a)
-        };
-        if let Ok(b) = surface.get_or_create_brush(bg) {
-            ctx.FillEllipse(
-                &D2D1_ELLIPSE {
-                    point: D2D_POINT_2F { x: bcx, y: cy },
+        // SAFETY: Called inside a frame of this surface, the brush belongs to its device.
+        unsafe {
+            surface.d2d_ctx.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: card_rect,
                     radiusX: rad,
                     radiusY: rad,
                 },
-                &b,
-            );
-        }
-        if primary {
-            contrasting_text_on(t.accent)
-        } else {
-            text_c
-        }
-    };
-
-    let c_prev = draw_btn_pill(cx - 34.0, WidgetHitAction::MediaPrev, false);
-    let _ = draw_vec_media_prev(surface, cx - 34.0, cy, 12.0, c_prev);
-    let c_play = draw_btn_pill(cx, WidgetHitAction::MediaPlayPause, true);
-    if is_playing {
-        let _ = draw_vec_media_pause(surface, cx, cy, 13.0, c_play);
-    } else {
-        let _ = draw_vec_media_play(surface, cx + 1.0, cy, 13.0, c_play);
+                &gb,
+            )
+        };
+        let (duo_start, duo_end) = glass_gfx::resolve_visualizer_duo_colors(
+            rc.media_viz_palette,
+            rc.media_accent,
+            None,
+            t.accent,
+            rc.media_viz_duo,
+        );
+        draw_beat_reactive_rim_duo_intensity(
+            surface,
+            card_rect,
+            rad,
+            duo_start,
+            duo_end,
+            pulse,
+            rc.media_beat_border && is_playing,
+            t,
+            rc.media_beat_intensity,
+        );
     }
-    let c_next = draw_btn_pill(cx + 34.0, WidgetHitAction::MediaNext, false);
-    let _ = draw_vec_media_next(surface, cx + 34.0, cy, 12.0, c_next);
+}
+
+/// Smooth bell-shaped soundwave of a media card.
+pub(crate) fn draw_media_bars(
+    surface: &GfxSurface,
+    rc: &WidgetRenderContext<'_>,
+    area: D2D_RECT_F,
+    n_bars: usize,
+    a: f32,
+) {
+    let count = n_bars.min(28);
+    let mut resampled = [0.0_f32; 28];
+    let denom = count.saturating_sub(1).max(1) as f32;
+    for (i, slot) in resampled.iter_mut().take(count).enumerate() {
+        let u = i as f32 / denom;
+        let src_pos = u * 23.0;
+        let s0 = (src_pos.floor() as usize).min(23);
+        let s1 = (s0 + 1).min(23);
+        let frac = src_pos - s0 as f32;
+        let raw =
+            (rc.media_viz_bars[s0] * (1.0 - frac) + rc.media_viz_bars[s1] * frac).clamp(0.0, 1.0);
+        // Hanning envelope: low at both ends, full in the middle.
+        let hanning = 0.14 + 0.86 * (0.5 * (1.0 - (std::f32::consts::TAU * u).cos()));
+        *slot = (raw * hanning).clamp(0.0, 1.0);
+    }
+    let (c_left, c_right) = resolve_visualizer_duo_colors(
+        rc.media_viz_palette,
+        rc.media_accent,
+        None,
+        media_accent(rc),
+        rc.media_viz_duo,
+    );
+    draw_synchronized_soundwave(
+        surface,
+        area,
+        &resampled[..count],
+        1.0,
+        media_is_playing(rc),
+        c_left,
+        c_right,
+        rc.tokens.text,
+        a,
+    );
 }
 
 // =========================================================================
@@ -3761,19 +2784,19 @@ unsafe fn draw_stack_widget(
         WidgetKind::PinnedWindow => draw_pinned_window_widget(surface, rc, fonts, a, radius),
     }
 
-    // Minimal macOS right-edge vertical pagination indicator dots
+    // Minimal macOS right-edge vertical pagination indicator dots (`• · ·`) centered well clear of `⏭`
     if len > 1 {
         let t = rc.tokens;
-        let dot_x = rc.width - 7.5;
-        let spacing = 8.0;
+        let dot_x = rc.width - 10.5;
+        let spacing = 8.5;
         let total_h = (len - 1) as f32 * spacing;
         let start_y = rc.height * 0.5 - total_h * 0.5;
         for i in 0..len {
             let is_cur = i == idx;
             let col = if is_cur {
-                color_with_alpha(t.accent, 0.96 * a)
+                color_with_alpha(t.text, 0.96 * a)
             } else {
-                color_with_alpha(t.text_secondary, (if rc.hovered { 0.55 } else { 0.28 }) * a)
+                color_with_alpha(t.text_secondary, (if rc.hovered { 0.58 } else { 0.34 }) * a)
             };
             if let Ok(db) = surface.get_or_create_brush(col) {
                 surface.d2d_ctx.FillEllipse(
@@ -3782,8 +2805,8 @@ unsafe fn draw_stack_widget(
                             x: dot_x,
                             y: start_y + i as f32 * spacing,
                         },
-                        radiusX: if is_cur { 2.6 } else { 1.9 },
-                        radiusY: if is_cur { 2.6 } else { 1.9 },
+                        radiusX: if is_cur { 2.8 } else { 1.9 },
+                        radiusY: if is_cur { 2.8 } else { 1.9 },
                     },
                     &db,
                 );
@@ -3818,7 +2841,7 @@ unsafe fn draw_photos_widget(
             radiusX: radius,
             radiusY: radius,
         };
-        if let Ok(clip_geom) = surface.d2d_factory.CreateRoundedRectangleGeometry(&rr) {
+        if let Some(clip_geom) = get_or_create_rounded_rect_geom(surface, rr) {
             let mut lp = D2D1_LAYER_PARAMETERS1 {
                 contentBounds: full,
                 geometricMask: std::mem::ManuallyDrop::new(Some(clip_geom.into())),
@@ -3901,6 +2924,27 @@ unsafe fn draw_photos_widget(
                 b: 1.0,
                 a: 0.96 * a,
             };
+            if rc.photo_count > 1 && !rc.instance.size.is_compact() {
+                let pill = D2D_RECT_F {
+                    left: w * 0.5 - 28.0,
+                    top: h - 30.0,
+                    right: w * 0.5 + 28.0,
+                    bottom: h - 10.0,
+                };
+                if let Ok(b) = surface.get_or_create_brush(glass_pill) {
+                    surface.d2d_ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: pill,
+                            radiusX: 10.0,
+                            radiusY: 10.0,
+                        },
+                        &b,
+                    );
+                }
+                let place = format!("{} / {}", rc.photo_index + 1, rc.photo_count);
+                draw_text_str(surface, &place, &fonts.micro_center, pill, white);
+            }
+
             for (act, r) in widget_action_rects_ex(rc.instance, w, h, true) {
                 if act == WidgetHitAction::OpenSettings {
                     continue;
@@ -3931,7 +2975,7 @@ unsafe fn draw_photos_widget(
                         let _ = draw_vec_chevron_right(surface, cx, cy, 11.0, white);
                     }
                     WidgetHitAction::PhotoPick => {
-                        draw_text_str(surface, "+", &fonts.title_center, r, white);
+                        let _ = glass_gfx::draw_vec_plus(surface, cx, cy, 14.0, white);
                     }
                     _ => {}
                 }
@@ -3939,18 +2983,9 @@ unsafe fn draw_photos_widget(
         }
     } else {
         let text_c = color_with_alpha(t.text, 0.92 * a);
-        draw_text_str(
-            surface,
-            "+",
-            &fonts.hero_center,
-            D2D_RECT_F {
-                left: 10.0,
-                top: (h * 0.5 - 38.0).max(8.0),
-                right: w - 10.0,
-                bottom: h * 0.5 + 2.0,
-            },
-            text_c,
-        );
+        let top = (h * 0.5 - 38.0).max(8.0);
+        let _ =
+            glass_gfx::draw_vec_plus(surface, w * 0.5, (top + h * 0.5 + 2.0) * 0.5, 28.0, text_c);
         if let Some((_, pick_r)) = widget_action_rects_ex(rc.instance, w, h, false)
             .into_iter()
             .find(|(act, _)| *act == WidgetHitAction::PhotoPick)
@@ -3969,189 +3004,10 @@ unsafe fn draw_photos_widget(
     }
 }
 
-// =========================================================================
-// 7. NOTIFICATIONS WIDGET (All 6 sizes + Win+N Notification Center action)
-// =========================================================================
-unsafe fn draw_notifications_widget(
-    surface: &GfxSurface,
-    rc: &WidgetRenderContext<'_>,
-    fonts: &WidgetFonts,
-    a: f32,
-) {
-    let t = rc.tokens;
-    let w = rc.width;
-    let h = rc.height;
-    let pad = if rc.instance.size.is_compact() {
-        10.0
-    } else {
-        14.0
-    };
-    let text_c = color_with_alpha(t.text, 0.98 * a);
-    let sec_c = color_with_alpha(t.text_secondary, 0.88 * a);
-    let items = collect_notification_items(
-        rc.instance,
-        rc.lang,
-        rc.battery,
-        rc.weather,
-        rc.weather_city,
-        rc.media,
-    );
-
-    if rc.instance.size.is_compact() {
-        draw_text_str(
-            surface,
-            &items.len().to_string(),
-            &fonts.hero_center,
-            D2D_RECT_F {
-                left: 8.0,
-                top: 16.0,
-                right: w - 8.0,
-                bottom: 58.0,
-            },
-            text_c,
-        );
-        draw_text_str(
-            surface,
-            rc.lang.t("widgets.kind_notifications"),
-            &fonts.micro_center,
-            D2D_RECT_F {
-                left: 6.0,
-                top: 58.0,
-                right: w - 6.0,
-                bottom: 76.0,
-            },
-            sec_c,
-        );
-        if let Some((_, br)) = widget_action_rects_ex(rc.instance, w, h, false)
-            .into_iter()
-            .find(|(act, _)| *act == WidgetHitAction::NotificationsOpenCenter)
-        {
-            draw_pill_btn(
-                surface,
-                br,
-                "Win+N",
-                &fonts.micro_center,
-                false,
-                rc.hovered_action == Some(WidgetHitAction::NotificationsOpenCenter),
-                t,
-                a,
-            );
-        }
-        return;
-    }
-
-    draw_text_str(
-        surface,
-        rc.lang.t("widgets.kind_notifications"),
-        &fonts.title,
-        D2D_RECT_F {
-            left: pad,
-            top: pad,
-            right: if rc.hovered { w - 40.0 } else { w - pad },
-            bottom: pad + 22.0,
-        },
-        text_c,
-    );
-
-    let list_top = pad + 28.0;
-    let list_bot = h - pad - 34.0;
-    let card_h = if rc.instance.size == WidgetSize::Small {
-        42.0
-    } else {
-        48.0
-    };
-    let mut y = list_top;
-    for item in items.iter() {
-        if y + card_h > list_bot + 2.0 {
-            break;
-        }
-        let cr = D2D_RECT_F {
-            left: pad,
-            top: y,
-            right: w - pad,
-            bottom: y + card_h,
-        };
-        draw_liquid_glass_card(surface, cr, 11.0, t, false, false, a * 0.9);
-        let dot_c = match item.accent_tone {
-            1 => color_with_alpha(t.accent, a),
-            2 => D2D1_COLOR_F {
-                r: 0.98,
-                g: 0.68,
-                b: 0.16,
-                a,
-            },
-            3 => D2D1_COLOR_F {
-                r: 0.22,
-                g: 0.86,
-                b: 0.44,
-                a,
-            },
-            _ => sec_c,
-        };
-        if let Ok(db) = surface.get_or_create_brush(dot_c) {
-            surface.d2d_ctx.FillEllipse(
-                &D2D1_ELLIPSE {
-                    point: D2D_POINT_2F {
-                        x: cr.left + 11.0,
-                        y: cr.top + 14.0,
-                    },
-                    radiusX: 3.5,
-                    radiusY: 3.5,
-                },
-                &db,
-            );
-        }
-        draw_text_str(
-            surface,
-            &item.title,
-            &fonts.sub,
-            D2D_RECT_F {
-                left: cr.left + 20.0,
-                top: cr.top + 5.0,
-                right: cr.right - 10.0,
-                bottom: cr.top + 23.0,
-            },
-            text_c,
-        );
-        draw_text_str(
-            surface,
-            &item.subtitle,
-            &fonts.micro,
-            D2D_RECT_F {
-                left: cr.left + 20.0,
-                top: cr.top + 23.0,
-                right: cr.right - 10.0,
-                bottom: cr.bottom - 4.0,
-            },
-            sec_c,
-        );
-        y += card_h + 6.0;
-    }
-
-    if let Some((_, br)) = widget_action_rects_ex(rc.instance, w, h, rc.hovered)
-        .into_iter()
-        .find(|(act, _)| *act == WidgetHitAction::NotificationsOpenCenter)
-    {
-        draw_pill_btn(
-            surface,
-            br,
-            rc.lang.t("widgets.notif_open_center"),
-            &fonts.micro_center,
-            false,
-            rc.hovered_action == Some(WidgetHitAction::NotificationsOpenCenter),
-            t,
-            a,
-        );
-    }
-}
-
-// =========================================================================
-// 10. NATIVE CALCULATOR WIDGET (Liquid Glass keypad + history + click-to-copy)
-// =========================================================================
 unsafe fn draw_calculator_widget(
     surface: &GfxSurface,
     rc: &WidgetRenderContext<'_>,
-    fonts: &WidgetFonts,
+    _fonts: &WidgetFonts,
     a: f32,
 ) {
     let t = rc.tokens;
@@ -4170,22 +3026,24 @@ unsafe fn draw_calculator_widget(
     let sec_c = color_with_alpha(t.text_secondary, 0.85 * a);
     let ctx = &surface.d2d_ctx;
 
-    // Expression / history line
+    // Expression / history line (right-aligned tabular matching Sheet 07)
     if !rc.calc_state.history.is_empty() && h >= 260.0 {
-        draw_text_str(
-            surface,
+        surface.draw_tabular_line(
             &rc.calc_state.history,
-            &fonts.sub_trailing,
+            glass_core::T_CAPTION,
+            FontWeight::Regular,
+            TextAlign::Trailing,
+            false,
             D2D_RECT_F {
                 left: pad,
                 top: pad,
-                right: w - pad - 24.0,
-                bottom: pad + 20.0,
+                right: w - pad - if rc.hovered { 26.0 } else { 0.0 },
+                bottom: pad + 18.0,
             },
             sec_c,
         );
     }
-    // Main numeric readout (click copies result!)
+    // Main numeric readout (click copies result!) — right-aligned tabular numerals
     let copied = rc
         .calc_state
         .copied_at
@@ -4198,27 +3056,40 @@ unsafe fn draw_calculator_widget(
     } else {
         rc.calc_state.display.as_str()
     };
-    draw_text_str(
-        surface,
+    let readout_sz = if compact {
+        14.0
+    } else if h >= 260.0 {
+        34.0
+    } else {
+        22.0
+    };
+    surface.draw_tabular_line(
         readout,
-        if compact {
-            &fonts.sub_center
-        } else if h >= 260.0 {
-            &fonts.hero_center
-        } else {
-            &fonts.title_center
-        },
+        readout_sz,
+        FontWeight::SemiBold,
+        TextAlign::Trailing,
+        false,
         D2D_RECT_F {
             left: pad,
             top: pad
                 + if compact {
                     1.0
                 } else if h >= 260.0 {
-                    22.0
+                    20.0
                 } else {
                     4.0
                 },
-            right: w - pad - if compact && rc.hovered { 22.0 } else { 0.0 },
+            right: w
+                - pad
+                - if rc.hovered {
+                    if compact {
+                        22.0
+                    } else {
+                        26.0
+                    }
+                } else {
+                    0.0
+                },
             bottom: pad + disp_h,
         },
         if copied {
@@ -4230,62 +3101,74 @@ unsafe fn draw_calculator_widget(
         },
     );
 
-    // Keypad buttons
+    // Round keys: digits in quiet ink, operators in soft accent, one solid key for `=`.
     for (act, r) in widget_action_rects_ex(rc.instance, w, h, rc.hovered) {
         if let WidgetHitAction::CalcKey(idx) = act {
             let key = CALC_KEYS.get(idx as usize).copied().unwrap_or("");
-            let is_op = matches!(key, "÷" | "×" | "−" | "+" | "=");
+            let is_eq = key == "=";
+            let is_op = matches!(key, "÷" | "×" | "−" | "+");
             let is_top = matches!(key, "C" | "⌫" | "%");
             let hov = rc.hovered_action == Some(act);
-            let bg = if key == "=" {
-                color_with_alpha(if hov { t.accent_hover } else { t.accent }, 0.94 * a)
-            } else if is_op {
-                color_with_alpha(
-                    if hov { t.accent_hover } else { t.accent_soft },
-                    if hov { 0.92 * a } else { 0.85 * a },
-                )
-            } else if is_top {
-                color_with_alpha(if hov { t.surface_hover } else { t.surface_idle }, 0.95 * a)
+            let pr = rc.pressed_action == Some(act);
+            let dr = if pr {
+                D2D_RECT_F {
+                    left: r.left + 1.0,
+                    top: r.top + 1.0,
+                    right: r.right - 1.0,
+                    bottom: r.bottom - 1.0,
+                }
             } else {
-                color_with_alpha(
-                    if hov {
-                        t.surface_hover
-                    } else {
-                        t.pill_glass_bg
-                    },
-                    0.92 * a,
-                )
+                r
             };
-            let key_r = t.radii.control.min((r.bottom - r.top) * 0.44);
+            let level = if pr {
+                0.22
+            } else if hov {
+                0.18
+            } else {
+                0.0
+            };
+            let bg = if is_eq {
+                let fill = if hov { t.accent_hover } else { t.accent };
+                color_with_alpha(fill, if pr { 0.82 * a } else { a })
+            } else if is_op {
+                color_with_alpha(t.accent, (0.24_f32).max(level + 0.14) * a)
+            } else {
+                let rest = if is_top { 0.14 } else { 0.08 };
+                color_with_alpha(t.text, (rest + level * 0.5) * a)
+            };
+            let key_r = (dr.bottom - dr.top).min(dr.right - dr.left) * 0.5;
             if let Ok(kb) = surface.get_or_create_brush(bg) {
                 ctx.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
-                        rect: r,
+                        rect: dr,
                         radiusX: key_r,
                         radiusY: key_r,
                     },
                     &kb,
                 );
             }
-            if is_op || hov {
-                draw_specular_rim(surface, r, key_r, t, 0.55 * a);
-            }
-            let fg = if key == "=" || (is_op && hov) {
-                contrasting_text_on(t.accent)
-            } else if is_op {
-                t.accent
+            let fg = if is_eq {
+                color_with_alpha(contrasting_text_on(t.accent), a)
             } else {
-                text_c
+                color_with_alpha(t.text, a)
             };
-            draw_text_str(
-                surface,
+            surface.draw_tabular_line(
                 key,
                 if compact {
-                    &fonts.micro_center
+                    11.0
+                } else if is_op || is_eq {
+                    15.0
                 } else {
-                    &fonts.body_center
+                    13.0
                 },
-                r,
+                if is_op || is_eq {
+                    FontWeight::SemiBold
+                } else {
+                    FontWeight::Medium
+                },
+                TextAlign::Center,
+                false,
+                dr,
                 fg,
             );
         }
@@ -4322,7 +3205,7 @@ unsafe fn draw_pinned_window_widget(
             radiusX: radius,
             radiusY: radius,
         };
-        if let Ok(clip_geom) = surface.d2d_factory.CreateRoundedRectangleGeometry(&card_rr) {
+        if let Some(clip_geom) = get_or_create_rounded_rect_geom(surface, card_rr) {
             let mut lp = D2D1_LAYER_PARAMETERS1 {
                 contentBounds: card_rr.rect,
                 geometricMask: std::mem::ManuallyDrop::new(Some(clip_geom.into())),
@@ -4356,12 +3239,12 @@ unsafe fn draw_pinned_window_widget(
         std::path::Path::new(&rc.instance.pinned_exe_path)
             .file_stem()
             .and_then(|s| s.to_str())
-            .unwrap_or("Pinned App")
+            .unwrap_or_else(|| rc.lang.t("widgets.kind_pinned_window"))
     } else {
         rc.lang.t("widgets.kind_pinned_window")
     };
 
-    if rc.hovered || !pin_live {
+    if rc.hovered && pin_live {
         draw_text_str(
             surface,
             label,
@@ -4369,57 +3252,163 @@ unsafe fn draw_pinned_window_widget(
             D2D_RECT_F {
                 left: pad,
                 top: 9.0,
-                right: w - 68.0,
+                right: (w - 220.0).max(pad + 48.0),
                 bottom: 29.0,
             },
             text_c,
         );
     }
 
-    if rc.hovered {
-        if let Some((_, tr)) = widget_action_rects_ex(rc.instance, w, h, true)
-            .into_iter()
-            .find(|(act, _)| *act == WidgetHitAction::PinToggleTopmost)
-        {
-            draw_text_str(
+    if rc.hovered && !rc.instance.pinned_exe_path.trim().is_empty() {
+        for (act, rr) in widget_action_rects_ex(rc.instance, w, h, true) {
+            let lbl = match act {
+                WidgetHitAction::PinFocusWindow if rr.bottom <= 34.0 => {
+                    rc.lang.t("widgets.interact")
+                }
+                WidgetHitAction::PinUnpin => rc.lang.t("widgets.unpin"),
+                WidgetHitAction::PinRefresh => rc.lang.t("common.refresh"),
+                _ => continue,
+            };
+            draw_pill_btn(
                 surface,
-                if rc.instance.pinned_topmost {
-                    "●"
-                } else {
-                    "○"
-                },
+                rr,
+                lbl,
                 &fonts.micro_center,
-                tr,
-                if rc.instance.pinned_topmost {
-                    t.accent
-                } else {
-                    sec_c
-                },
+                false,
+                rc.hovered_action == Some(act),
+                t,
+                a,
             );
         }
     }
 
     if !pin_live {
-        let status_key = match rc.pin_status {
-            PinnedLiveStatus::Minimized => Some("widgets.minimized"),
-            PinnedLiveStatus::Closed => Some("widgets.window_closed"),
-            _ => None,
+        let br = pin_center_pick_rect(w, h);
+        // Calm empty/disconnected state matching Sheet 07 (window icon + description + ONE Pick Window CTA)
+        let is_wide = w >= 260.0;
+        let icon_sz = 40.0;
+        let (ix, iy) = if is_wide {
+            (pad + 4.0, (h - icon_sz) * 0.5)
+        } else {
+            ((w - icon_sz) * 0.5, (br.top - 78.0).max(16.0))
         };
-        if let Some(key) = status_key {
+        let ibox = D2D_RECT_F {
+            left: ix,
+            top: iy,
+            right: ix + icon_sz,
+            bottom: iy + icon_sz,
+        };
+        if let Ok(bg) = surface.get_or_create_brush(color_with_alpha(
+            if t.dark {
+                D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.08,
+                }
+            } else {
+                D2D1_COLOR_F {
+                    r: 12.0 / 255.0,
+                    g: 14.0 / 255.0,
+                    b: 18.0 / 255.0,
+                    a: 0.07,
+                }
+            },
+            a,
+        )) {
+            surface.d2d_ctx.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: ibox,
+                    radiusX: t.radii.card,
+                    radiusY: t.radii.card,
+                },
+                &bg,
+            );
+        }
+        // Minimal crisp window glyph inside the badge
+        if let Ok(wb) = surface.get_or_create_brush(color_with_alpha(t.text_secondary, 0.85 * a)) {
+            let wr = D2D_RECT_F {
+                left: ix + 11.0,
+                top: iy + 13.0,
+                right: ix + 29.0,
+                bottom: iy + 27.0,
+            };
+            surface.d2d_ctx.DrawRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: wr,
+                    radiusX: 2.5,
+                    radiusY: 2.5,
+                },
+                &wb,
+                1.35,
+                None,
+            );
+            surface.d2d_ctx.DrawLine(
+                D2D_POINT_2F {
+                    x: wr.left,
+                    y: wr.top + 4.5,
+                },
+                D2D_POINT_2F {
+                    x: wr.right,
+                    y: wr.top + 4.5,
+                },
+                &wb,
+                1.2,
+                None,
+            );
+        }
+        let sub_desc = match rc.pin_status {
+            PinnedLiveStatus::Minimized => rc.lang.t("widgets.minimized"),
+            PinnedLiveStatus::Closed => rc.lang.t("widgets.window_closed"),
+            // Nothing pinned yet: the title and the button already say it all.
+            _ => "",
+        };
+        let label_y = if sub_desc.is_empty() {
+            h * 0.5 - 9.0
+        } else {
+            h * 0.5 - 18.0
+        };
+        if is_wide {
+            let tx = ibox.right + 12.0;
+            let tr = (br.left - 12.0).max(tx + 40.0);
             draw_text_str(
                 surface,
-                rc.lang.t(key),
+                label,
+                &fonts.sub,
+                D2D_RECT_F {
+                    left: tx,
+                    top: label_y,
+                    right: tr,
+                    bottom: label_y + 18.0,
+                },
+                text_c,
+            );
+            draw_text_str(
+                surface,
+                sub_desc,
+                &fonts.micro,
+                D2D_RECT_F {
+                    left: tx,
+                    top: h * 0.5 + 1.0,
+                    right: tr,
+                    bottom: h * 0.5 + 18.0,
+                },
+                sec_c,
+            );
+        } else {
+            draw_text_str(
+                surface,
+                if sub_desc.is_empty() { label } else { sub_desc },
                 &fonts.micro_center,
                 D2D_RECT_F {
                     left: pad,
-                    top: (h * 0.5 - 16.0).max(32.0),
+                    top: ibox.bottom + 8.0,
                     right: w - pad,
-                    bottom: h * 0.5 + 6.0,
+                    bottom: (br.top - 6.0).max(ibox.bottom + 24.0),
                 },
                 sec_c,
             );
         }
-        let br = pin_center_pick_rect(w, h);
         draw_pill_btn(
             surface,
             br,

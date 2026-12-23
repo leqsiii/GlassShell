@@ -1,3 +1,7 @@
+use crate::window_control::{
+    bring_to_front, minimize_window, request_window_close, restore_window,
+};
+use glass_core::{config::LogLevel, logging::log_msg};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
@@ -16,31 +20,32 @@ use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, MapWindowPoints, MonitorFromWindow, HDC, HMONITOR,
     MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
 };
-use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
-};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, TerminateProcess, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    OpenProcess, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{
     SHQueryUserNotificationState, ShellExecuteW, QUERY_USER_NOTIFICATION_STATE, QUNS_NOT_PRESENT,
     QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, FindWindowExW, FindWindowW, GetClassNameW, GetForegroundWindow,
-    GetLayeredWindowAttributes, GetParent, GetTopWindow, GetWindow, GetWindowLongPtrW,
-    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SendMessageTimeoutW, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    ShowWindowAsync, GWLP_HWNDPARENT, GWL_EXSTYLE, GWL_STYLE, GW_HWNDNEXT, GW_OWNER, HWND_TOP,
-    LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, MONITORINFOF_PRIMARY, SC_MINIMIZE, SMTO_NORMAL,
-    SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-    SW_FORCEMINIMIZE, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
-    WM_CLOSE, WM_SYSCOMMAND, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_APPWINDOW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+    AllowSetForegroundWindow, ClipCursor, EnumChildWindows, EnumWindows, FindWindowExW,
+    FindWindowW, GetClassNameW, GetForegroundWindow, GetLayeredWindowAttributes, GetParent,
+    GetTopWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+    PostMessageW, SendMessageTimeoutW, SetForegroundWindow, SetLayeredWindowAttributes, SetParent,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, ShowWindowAsync, GWLP_HWNDPARENT, GWL_EXSTYLE,
+    GWL_STYLE, GW_HWNDNEXT, GW_OWNER, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, HWND_TOPMOST,
+    LAYERED_WINDOW_ATTRIBUTES_FLAGS, LWA_ALPHA, MONITORINFOF_PRIMARY, SC_MINIMIZE,
+    SMTO_ABORTIFHUNG, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_HIDEWINDOW, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_FORCEMINIMIZE, SW_HIDE, SW_MINIMIZE, SW_SHOW,
+    SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WM_SYSCOMMAND, WS_CAPTION, WS_CHILD, WS_CLIPSIBLINGS,
+    WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 #[derive(Debug, Clone)]
@@ -51,10 +56,190 @@ pub struct WindowInfo {
     pub exe_name: String,
     pub is_minimized: bool,
     pub is_active: bool,
-    /// Packaged AppUserModelId (empty for classic unpackaged Win32 apps).
+    /// Explicit per-window `PKEY_AppUserModel_ID` or packaged process `AppUserModelId`.
     pub aumid: String,
-    /// Enclosing non-shell parent process executable path (unifies CEF/helper apps like Steam).
-    pub parent_exe_path: String,
+    /// Explicit `PKEY_AppUserModel_RelaunchCommand` set by the window, if any.
+    pub relaunch_command: String,
+    /// Explicit direct (non-`@dll,-id`) `PKEY_AppUserModel_RelaunchDisplayNameResource`, if any.
+    pub relaunch_display_name: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct WindowShellIdentity {
+    pub aumid: String,
+    pub relaunch_command: String,
+    pub relaunch_display_name: String,
+}
+
+#[derive(Clone)]
+struct CachedWindowIdentity {
+    exe_path: String,
+    exe_name: String,
+    shell_id: WindowShellIdentity,
+    first_seen: Instant,
+}
+
+const MAX_WINDOW_IDENTITY_CACHE: usize = 256;
+const WINDOW_IDENTITY_SETTLE_WINDOW: Duration = Duration::from_secs(3);
+
+static WINDOW_IDENTITY_CACHE: OnceLock<Mutex<HashMap<(isize, u32), CachedWindowIdentity>>> =
+    OnceLock::new();
+
+fn window_identity_cache() -> &'static Mutex<HashMap<(isize, u32), CachedWindowIdentity>> {
+    WINDOW_IDENTITY_CACHE.get_or_init(|| Mutex::new(HashMap::with_capacity(64)))
+}
+
+pub(crate) fn clear_window_identity_cache() {
+    if let Ok(mut guard) = window_identity_cache().lock() {
+        guard.clear();
+    }
+}
+
+/// Resolves or returns cached `(exe_path, exe_name, WindowShellIdentity)` for `(hwnd, raw_pid)`.
+/// Newly created windows whose `aumid` is still empty or hosted inside `ApplicationFrameHost.exe`
+/// are re-probed for up to 3 seconds so late `SetCurrentProcessExplicitAppUserModelID` / UWP child
+/// attachment is captured, while steady-state refreshes do zero `OpenProcess` or COM calls.
+fn resolve_window_identity_cached(
+    hwnd: HWND,
+    raw_pid: u32,
+    fallback_title: &str,
+) -> (String, String, WindowShellIdentity) {
+    let hwnd_val = hwnd.0 as isize;
+    let key = (hwnd_val, raw_pid);
+    let mut prior_first_seen = None;
+
+    if hwnd_val != 0 && raw_pid != 0 {
+        if let Ok(guard) = window_identity_cache().lock() {
+            if let Some(cached) = guard.get(&key) {
+                let is_frame_host = cached
+                    .exe_path
+                    .rsplit(['\\', '/'])
+                    .next()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("applicationframehost.exe"));
+                let needs_reprobe = (cached.shell_id.aumid.is_empty() || is_frame_host)
+                    && cached.first_seen.elapsed() < WINDOW_IDENTITY_SETTLE_WINDOW;
+                if !needs_reprobe {
+                    let exe_name = if cached.exe_name.is_empty() {
+                        fallback_title.to_string()
+                    } else {
+                        cached.exe_name.clone()
+                    };
+                    return (cached.exe_path.clone(), exe_name, cached.shell_id.clone());
+                }
+                prior_first_seen = Some(cached.first_seen);
+            }
+        }
+    }
+
+    let (effective_pid, exe_path) = resolve_effective_window_pid_and_exe(hwnd);
+    let stem = Path::new(&exe_path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_string();
+    let shell_id = query_window_shell_identity(hwnd, effective_pid);
+
+    if hwnd_val != 0 && raw_pid != 0 {
+        if let Ok(mut guard) = window_identity_cache().lock() {
+            if guard.len() >= MAX_WINDOW_IDENTITY_CACHE && !guard.contains_key(&key) {
+                guard.clear();
+            }
+            guard.insert(
+                key,
+                CachedWindowIdentity {
+                    exe_path: exe_path.clone(),
+                    exe_name: stem.clone(),
+                    shell_id: shell_id.clone(),
+                    first_seen: prior_first_seen.unwrap_or_else(Instant::now),
+                },
+            );
+        }
+    }
+
+    let exe_name = if stem.is_empty() {
+        fallback_title.to_string()
+    } else {
+        stem
+    };
+    (exe_path, exe_name, shell_id)
+}
+
+/// Reads the authoritative Windows taskbar identity properties (`PKEY_AppUserModel_ID`,
+/// `PKEY_AppUserModel_RelaunchCommand`, `PKEY_AppUserModel_RelaunchDisplayNameResource`)
+/// directly from `hwnd`, falling back to `GetApplicationUserModelId(effective_pid)` for packaged
+/// MSIX/UWP apps hosted inside `ApplicationFrameHost.exe`.
+pub(crate) fn query_window_shell_identity(hwnd: HWND, effective_pid: u32) -> WindowShellIdentity {
+    let mut id = WindowShellIdentity::default();
+    if !hwnd.0.is_null() {
+        // SAFETY: `SHGetPropertyStoreForWindow` reads in-process window properties without
+        // blocking on the target window's message queue; COM interface drops on exit.
+        unsafe {
+            if let Ok(store) = SHGetPropertyStoreForWindow::<_, IPropertyStore>(hwnd) {
+                if let Some(aumid) = crate::shortcut::prop_store_string(
+                    &store,
+                    &crate::shortcut::PKEY_APP_USER_MODEL_ID,
+                ) {
+                    id.aumid = aumid;
+                }
+                if let Some(cmd) = crate::shortcut::prop_store_string(
+                    &store,
+                    &crate::shortcut::PKEY_APP_USER_MODEL_RELAUNCH_COMMAND,
+                ) {
+                    id.relaunch_command = cmd;
+                }
+                if let Some(name) = crate::shortcut::prop_store_string(
+                    &store,
+                    &crate::shortcut::PKEY_APP_USER_MODEL_RELAUNCH_DISPLAY_NAME_RESOURCE,
+                ) {
+                    // Skip unexpanded `@dll,-id` resource references on hot paths.
+                    if !name.starts_with('@') {
+                        id.relaunch_display_name = name;
+                    }
+                }
+            }
+        }
+    }
+    if id.aumid.is_empty() && effective_pid != 0 {
+        if let Some(pkg_aumid) = query_pid_aumid(effective_pid) {
+            id.aumid = pkg_aumid;
+        }
+    }
+    id
+}
+
+/// Resolves `(effective_pid, exe_path)` for `hwnd` in a single pass, descending into the hosted
+/// child window when `hwnd` is owned by `ApplicationFrameHost.exe`.
+fn resolve_effective_window_pid_and_exe(hwnd: HWND) -> (u32, String) {
+    // SAFETY: Queries window PID and child window PID synchronously (no `SendMessage`).
+    unsafe {
+        let mut raw_pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut raw_pid));
+        let Some(raw_path) = get_pid_exe_path(raw_pid) else {
+            return (raw_pid, String::new());
+        };
+        let is_frame_host = raw_path
+            .rsplit(['\\', '/'])
+            .next()
+            .is_some_and(|n| n.eq_ignore_ascii_case("applicationframehost.exe"));
+        if is_frame_host {
+            let mut probe = UwpChildPidProbe {
+                host_pid: raw_pid,
+                found_pid: 0,
+            };
+            let _ = EnumChildWindows(
+                hwnd,
+                Some(enum_uwp_child_pid_cb),
+                LPARAM(&mut probe as *mut UwpChildPidProbe as isize),
+            );
+            if probe.found_pid != 0 {
+                if let Some(child_path) = get_pid_exe_path(probe.found_pid) {
+                    return (probe.found_pid, child_path);
+                }
+                return (probe.found_pid, raw_path);
+            }
+        }
+        (raw_pid, raw_path)
+    }
 }
 
 type GetAppUserModelIdFn = unsafe extern "system" fn(HANDLE, *mut u32, *mut u16) -> i32;
@@ -99,128 +284,33 @@ pub(crate) fn query_pid_aumid(pid: u32) -> Option<String> {
     }
 }
 
-/// Resolves the packaged `AppUserModelId` for `hwnd` (checking the hosted UWP child PID when
-/// owned by `ApplicationFrameHost.exe`).
+/// Reads explicit `PKEY_AppUserModel_RelaunchIconResource` from `hwnd` (expanding `%VAR%` tokens)
+/// so PWAs, Electron apps, and custom launchers render their authentic per-window icon.
+pub(crate) fn query_window_relaunch_icon(hwnd: HWND) -> Option<String> {
+    if hwnd.0.is_null() {
+        return None;
+    }
+    // SAFETY: In-process window property read via `SHGetPropertyStoreForWindow`; COM interface drops on exit.
+    unsafe {
+        let store: IPropertyStore = SHGetPropertyStoreForWindow(hwnd).ok()?;
+        let raw = crate::shortcut::prop_store_string(
+            &store,
+            &crate::shortcut::PKEY_APP_USER_MODEL_RELAUNCH_ICON_RESOURCE,
+        )?;
+        let expanded = crate::shortcut::expand_cmd_env_vars(&raw);
+        (!expanded.trim().is_empty()).then_some(expanded)
+    }
+}
+
+/// Resolves the `AppUserModelId` for `hwnd` (checking per-window `PKEY_AppUserModel_ID` first,
+/// then packaged process AUMID on the hosted UWP child PID when owned by `ApplicationFrameHost.exe`).
 pub(crate) fn query_window_aumid(hwnd: HWND) -> Option<String> {
     if hwnd.0.is_null() {
         return None;
     }
-    // SAFETY: Read-only Win32 PID query + `EnumChildWindows` wrapped in `catch_unwind`.
-    unsafe {
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid == 0 {
-            return None;
-        }
-        let is_frame_host = get_pid_exe_path(pid)
-            .map(|p| {
-                p.rsplit(['\\', '/'])
-                    .next()
-                    .map(|n| n.eq_ignore_ascii_case("applicationframehost.exe"))
-                    .unwrap_or(false)
-            })
-            .unwrap_or(false);
-        if is_frame_host {
-            let mut probe = UwpChildPidProbe {
-                host_pid: pid,
-                found_pid: 0,
-            };
-            let _ = EnumChildWindows(
-                hwnd,
-                Some(enum_uwp_child_pid_cb),
-                LPARAM(&mut probe as *mut UwpChildPidProbe as isize),
-            );
-            if probe.found_pid != 0 {
-                if let Some(aumid) = query_pid_aumid(probe.found_pid) {
-                    return Some(aumid);
-                }
-            }
-        }
-        query_pid_aumid(pid)
-    }
-}
-
-fn is_generic_parent_exe_name(name_lower: &str) -> bool {
-    matches!(
-        name_lower,
-        "explorer.exe"
-            | "svchost.exe"
-            | "services.exe"
-            | "wininit.exe"
-            | "winlogon.exe"
-            | "sihost.exe"
-            | "cmd.exe"
-            | "powershell.exe"
-            | "pwsh.exe"
-            | "runtimebroker.exe"
-            | "taskhostw.exe"
-            | "applicationframehost.exe"
-            | "conhost.exe"
-            | "system"
-    )
-}
-
-fn snapshot_process_parents() -> HashMap<u32, (u32, String)> {
-    let mut map = HashMap::with_capacity(256);
-    // SAFETY: Standard ToolHelp snapshot; handle closed before returning.
-    unsafe {
-        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return map;
-        };
-        let mut pe = PROCESSENTRY32W {
-            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        if Process32FirstW(snap, &mut pe).is_ok() {
-            loop {
-                let end = pe
-                    .szExeFile
-                    .iter()
-                    .position(|&c| c == 0)
-                    .unwrap_or(pe.szExeFile.len());
-                let name = String::from_utf16_lossy(&pe.szExeFile[..end]);
-                map.insert(pe.th32ProcessID, (pe.th32ParentProcessID, name));
-                if Process32NextW(snap, &mut pe).is_err() {
-                    break;
-                }
-            }
-        }
-        let _ = CloseHandle(snap);
-    }
-    map
-}
-
-fn resolve_enclosing_parent_exe(
-    pid: u32,
-    self_exe_lower: &str,
-    parents: &HashMap<u32, (u32, String)>,
-) -> String {
-    let mut cur = pid;
-    let mut visited = [0u32; 4];
-    for i in 0..visited.len() {
-        let Some(&(ppid, _)) = parents.get(&cur) else {
-            break;
-        };
-        if ppid == 0 || ppid == cur || visited.contains(&ppid) {
-            break;
-        }
-        visited[i] = cur;
-        let Some((_, pname)) = parents.get(&ppid) else {
-            break;
-        };
-        let p_low = pname.to_ascii_lowercase();
-        if is_generic_parent_exe_name(&p_low) {
-            break;
-        }
-        if p_low != self_exe_lower {
-            if let Some(full) = get_pid_exe_path(ppid) {
-                return full;
-            }
-            return pname.clone();
-        }
-        cur = ppid;
-    }
-    String::new()
+    let (effective_pid, _) = resolve_effective_window_pid_and_exe(hwnd);
+    let id = query_window_shell_identity(hwnd, effective_pid);
+    (!id.aumid.is_empty()).then_some(id.aumid)
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -247,7 +337,7 @@ fn get_class_name(hwnd: HWND) -> String {
     }
 }
 
-fn get_pid_exe_path(pid: u32) -> Option<String> {
+pub(crate) fn get_pid_exe_path(pid: u32) -> Option<String> {
     if pid == 0 {
         return None;
     }
@@ -271,36 +361,8 @@ fn get_pid_exe_path(pid: u32) -> Option<String> {
 }
 
 fn get_process_exe_path(hwnd: HWND) -> Option<String> {
-    // SAFETY: Queries the process image path for `hwnd`. For UWP windows hosted by
-    // `ApplicationFrameHost.exe`, enumerates child windows synchronously to resolve the
-    // real hosted app PID so Dock/TopBar/Spaces match Store apps accurately.
-    unsafe {
-        let mut pid: u32 = 0;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        let path = get_pid_exe_path(pid)?;
-        let fname = path
-            .rsplit(['\\', '/'])
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if fname == "applicationframehost.exe" {
-            let mut probe = UwpChildPidProbe {
-                host_pid: pid,
-                found_pid: 0,
-            };
-            let _ = EnumChildWindows(
-                hwnd,
-                Some(enum_uwp_child_pid_cb),
-                LPARAM(&mut probe as *mut UwpChildPidProbe as isize),
-            );
-            if probe.found_pid != 0 {
-                if let Some(child_path) = get_pid_exe_path(probe.found_pid) {
-                    return Some(child_path);
-                }
-            }
-        }
-        Some(path)
-    }
+    let (_, path) = resolve_effective_window_pid_and_exe(hwnd);
+    (!path.is_empty()).then_some(path)
 }
 
 fn is_window_cloaked(hwnd: HWND) -> bool {
@@ -319,7 +381,7 @@ fn is_window_cloaked(hwnd: HWND) -> bool {
 struct EnumContext {
     my_pid: u32,
     fg_hwnd: isize,
-    parents: HashMap<u32, (u32, String)>,
+    live_keys: HashSet<(isize, u32)>,
     windows: Vec<WindowInfo>,
 }
 
@@ -389,46 +451,14 @@ unsafe fn enum_windows_proc_inner(hwnd: HWND, lparam: LPARAM) -> BOOL {
         return BOOL(1);
     }
 
-    let exe_path = get_process_exe_path(hwnd).unwrap_or_default();
-    let exe_name = Path::new(&exe_path)
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or(&title)
-        .to_string();
-    let mut raw_pid = 0u32;
+    let mut raw_pid: u32 = 0;
     GetWindowThreadProcessId(hwnd, Some(&mut raw_pid));
-    let mut effective_pid = raw_pid;
-    let self_file_low = exe_path
-        .rsplit(['\\', '/'])
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if get_pid_exe_path(raw_pid)
-        .map(|p| {
-            p.rsplit(['\\', '/'])
-                .next()
-                .map(|n| n.eq_ignore_ascii_case("applicationframehost.exe"))
-                .unwrap_or(false)
-        })
-        .unwrap_or(false)
-    {
-        let mut probe = UwpChildPidProbe {
-            host_pid: raw_pid,
-            found_pid: 0,
-        };
-        let _ = EnumChildWindows(
-            hwnd,
-            Some(enum_uwp_child_pid_cb),
-            LPARAM(&mut probe as *mut UwpChildPidProbe as isize),
-        );
-        if probe.found_pid != 0 {
-            effective_pid = probe.found_pid;
-        }
-    }
-    let aumid = query_pid_aumid(effective_pid).unwrap_or_default();
-    let parent_exe_path = resolve_enclosing_parent_exe(effective_pid, &self_file_low, &ctx.parents);
-
     let hwnd_val = hwnd.0 as isize;
+    if hwnd_val != 0 && raw_pid != 0 {
+        ctx.live_keys.insert((hwnd_val, raw_pid));
+    }
+    let (exe_path, exe_name, shell_id) = resolve_window_identity_cached(hwnd, raw_pid, &title);
+
     ctx.windows.push(WindowInfo {
         hwnd: hwnd_val,
         title,
@@ -436,46 +466,154 @@ unsafe fn enum_windows_proc_inner(hwnd: HWND, lparam: LPARAM) -> BOOL {
         exe_name,
         is_minimized: IsIconic(hwnd).as_bool(),
         is_active: hwnd_val == ctx.fg_hwnd,
-        aumid,
-        parent_exe_path,
+        aumid: shell_id.aumid,
+        relaunch_command: shell_id.relaunch_command,
+        relaunch_display_name: shell_id.relaunch_display_name,
     });
 
     BOOL(1)
 }
 
 pub fn enumerate_app_windows() -> Vec<WindowInfo> {
+    enumerate_app_windows_except_pid(std::process::id())
+}
+
+fn enumerate_app_windows_except_pid(excluded_pid: u32) -> Vec<WindowInfo> {
     unsafe {
         let fg = GetForegroundWindow();
         let mut ctx = EnumContext {
-            my_pid: std::process::id(),
+            my_pid: excluded_pid,
             fg_hwnd: fg.0 as isize,
-            parents: snapshot_process_parents(),
+            live_keys: HashSet::with_capacity(32),
             windows: Vec::with_capacity(32),
         };
         let _ = EnumWindows(
             Some(enum_windows_proc),
             LPARAM(&mut ctx as *mut EnumContext as isize),
         );
+        if let Ok(mut guard) = window_identity_cache().lock() {
+            if !guard.is_empty() {
+                guard.retain(|k, _| ctx.live_keys.contains(k));
+            }
+        }
         ctx.windows
     }
 }
 
+/// Enumerates open application windows for `Alt+Tab`, guaranteeing that `explicit_fg_hwnd`
+/// (if it is a valid visible external non-shell window such as a borderless fullscreen game)
+/// is present at index `0` so the first `Alt+Tab` press always switches away from it.
+/// Our own regular windows (Settings) are listed too; bars, popups and sheets are tool windows.
+pub fn enumerate_app_windows_including_fg(explicit_fg_hwnd: isize) -> Vec<WindowInfo> {
+    let mut list = enumerate_app_windows_except_pid(0);
+    if explicit_fg_hwnd == 0 {
+        return list;
+    }
+    if let Some(pos) = list.iter().position(|w| w.hwnd == explicit_fg_hwnd) {
+        if pos > 0 {
+            let fg_item = list.remove(pos);
+            list.insert(0, fg_item);
+        }
+        return list;
+    }
+    // SAFETY: Validates live window handle, process ownership, visibility, and shell class exclusion.
+    unsafe {
+        let h = HWND(explicit_fg_hwnd as *mut _);
+        if !IsWindow(h).as_bool() || !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+            return list;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        if pid == 0 || pid == std::process::id() {
+            return list;
+        }
+        let cls = get_class_name(h);
+        if is_shell_system_class(&cls) || is_window_cloaked(h) {
+            return list;
+        }
+        let raw_title = get_window_text(h);
+        let (exe_path, exe_name, shell_id) = resolve_window_identity_cached(h, pid, &raw_title);
+        let title = if raw_title.trim().is_empty() {
+            if !exe_name.is_empty() {
+                exe_name.clone()
+            } else {
+                cls
+            }
+        } else {
+            raw_title
+        };
+        list.insert(
+            0,
+            WindowInfo {
+                hwnd: explicit_fg_hwnd,
+                title,
+                exe_path,
+                exe_name,
+                is_minimized: false,
+                is_active: true,
+                aumid: shell_id.aumid,
+                relaunch_command: shell_id.relaunch_command,
+                relaunch_display_name: shell_id.relaunch_display_name,
+            },
+        );
+    }
+    list
+}
+
 /// Returns `true` if a class name belongs to Windows desktop / shell chrome overlays
-/// that must never be treated as a fullscreen application or game.
+/// (including Windows 11 XAML popup/context-menu hosts) that must never be treated as a
+/// fullscreen application/game or forcibly minimized.
 pub fn is_shell_system_class(class_name: &str) -> bool {
     matches!(
         class_name,
         "Progman"
             | "WorkerW"
+            | "Shell_Desktop"
             | "Shell_TrayWnd"
             | "Shell_SecondaryTrayWnd"
             | "Windows.UI.Core.CoreWindow"
             | "XamlExplorerHostIslandWindow"
+            | "Xaml_WindowedPopupClass"
+            | "TopLevelWindowForOverflowXamlIsland"
+            | "DesktopWindowXamlSource"
+            | "Microsoft.UI.Content.PopupWindowSiteBridge"
+            | "Microsoft.UI.Content.DesktopChildSiteBridge"
+            | "Shell_InputSwitchTopLevelWindow"
+            | "Shell_InputSwitchDismissOverlayWindow"
+            | "ControlCenterWindow"
+            | "NotifyIconOverflowWindow"
+            | "NativeHWNDHost"
             | "TaskListThumbnailWnd"
             | "MultitaskingViewFrame"
             | "ForegroundStaging"
             | "ApplicationManager_ImmersiveShellWindow"
+            | "#32768"
+            | "SysShadow"
     )
+}
+
+/// Returns `true` if a window belongs to a Windows shell host process (e.g. `explorer.exe`
+/// non-folder chrome/XAML popup hosts or `ShellHost.exe`) that must never be minimized or
+/// reordered during Show Desktop. Regular File Explorer folder windows (`CabinetWClass` /
+/// `ExploreWClass`) remain eligible.
+pub fn is_non_folder_shell_host_window(exe_path: &str, class_name: &str) -> bool {
+    let file_name = exe_path
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    match file_name.as_str() {
+        "explorer.exe" => !matches!(class_name, "CabinetWClass" | "ExploreWClass"),
+        "shellhost.exe"
+        | "shellexperiencehost.exe"
+        | "startmenuexperiencehost.exe"
+        | "searchhost.exe"
+        | "textinputhost.exe"
+        | "dwm.exe"
+        | "sihost.exe" => true,
+        _ => false,
+    }
 }
 
 /// Classifies Windows `SHQueryUserNotificationState` fullscreen/presentation states.
@@ -483,17 +621,167 @@ pub fn is_quns_fullscreen_state(state: QUERY_USER_NOTIFICATION_STATE) -> bool {
     state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE
 }
 
+/// Returns `true` ONLY when Windows reports exclusive Direct3D fullscreen
+/// (`QUNS_RUNNING_D3D_FULL_SCREEN`). Borderless fullscreen games (such as CS2
+/// Fullscreen Windowed) return `false`, allowing our anti-cheat-safe `Alt+Tab`
+/// live grid and its `Desktop` tile to operate seamlessly.
+pub fn is_exclusive_d3d_fullscreen() -> bool {
+    unsafe {
+        SHQueryUserNotificationState()
+            .map(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN)
+            .unwrap_or(false)
+    }
+}
+
+/// Pure per-monitor Game Silence predicate.
+///
+/// Guarantees:
+/// - Desktop/shell classes (`Progman`, `WorkerW`, `Shell_TrayWnd`, etc.) never trigger silence.
+/// - Invalid, minimized, hidden, or self-owned foreground windows never trigger silence.
+/// - A fullscreen app on monitor A silences monitor A while keeping monitor B live.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_monitor_game_silence(
+    monitor_rect: (i32, i32, i32, i32),
+    fg_monitor_rect: Option<(i32, i32, i32, i32)>,
+    fg_is_valid_external: bool,
+    fg_is_shell_class: bool,
+    fg_covers_monitor: bool,
+    quns_fullscreen: bool,
+    total_monitors: usize,
+) -> bool {
+    if !fg_is_valid_external || fg_is_shell_class {
+        return false;
+    }
+    let Some(fg_mon) = fg_monitor_rect else {
+        return quns_fullscreen && total_monitors <= 1;
+    };
+    if fg_mon != monitor_rect {
+        return false;
+    }
+    quns_fullscreen || fg_covers_monitor
+}
+
+/// Returns `true` when the specific monitor rectangle is occupied by a fullscreen D3D /
+/// presentation / borderless game or app (ignoring desktop/shell windows and other monitors).
+pub fn is_monitor_in_fullscreen_game(monitor_rect: RECT) -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() || !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() {
+            return false;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        let fg_is_valid_external = pid != 0 && pid != std::process::id();
+        let class_name = get_class_name(fg);
+        let fg_is_shell_class = is_shell_system_class(&class_name);
+        if !fg_is_valid_external || fg_is_shell_class {
+            return false;
+        }
+        let monitor = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let fg_mon = if GetMonitorInfoW(monitor, &mut mi).as_bool() {
+            Some((
+                mi.rcMonitor.left,
+                mi.rcMonitor.top,
+                mi.rcMonitor.right,
+                mi.rcMonitor.bottom,
+            ))
+        } else {
+            None
+        };
+        let quns_fs = SHQueryUserNotificationState()
+            .map(is_quns_fullscreen_state)
+            .unwrap_or(false);
+        let covers = if fg_mon
+            == Some((
+                monitor_rect.left,
+                monitor_rect.top,
+                monitor_rect.right,
+                monitor_rect.bottom,
+            ))
+            && !quns_fs
+        {
+            window_covers_monitor_rect(fg, monitor_rect)
+                || is_borderless_windowed_game_on_monitor(fg, pid, &class_name, &mi)
+        } else {
+            false
+        };
+        let total_monitors = windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
+            windows::Win32::UI::WindowsAndMessaging::SM_CMONITORS,
+        )
+        .max(1) as usize;
+        evaluate_monitor_game_silence(
+            (
+                monitor_rect.left,
+                monitor_rect.top,
+                monitor_rect.right,
+                monitor_rect.bottom,
+            ),
+            fg_mon,
+            fg_is_valid_external,
+            fg_is_shell_class,
+            covers,
+            quns_fs,
+            total_monitors,
+        )
+    }
+}
+
+/// Pure rect-coverage helper with configurable pixel tolerance (`2 px` for borderless DXGI
+/// flip-model games such as `1920x1079` and DPI rounding edges).
+pub fn window_rect_covers_target(win_rect: RECT, target: RECT, tolerance_px: i32) -> bool {
+    rect_covers_target(win_rect, target, tolerance_px)
+}
+
+/// Pure helper classifying a chromeless borderless-windowed ("fullscreen windowed") game
+/// whose bounds were clamped to `rcWork` (for example below `TopAppBarGuard` or above a pinned Dock)
+/// rather than full `rcMonitor`.
+///
+/// Requires all three conditions so normal titled maximized desktop apps and titled windowed
+/// games are never misclassified as fullscreen:
+/// 1. Window lacks `WS_CAPTION` (`(style_bits & WS_CAPTION.0) != WS_CAPTION.0`).
+/// 2. Window covers `mi.rcWork` within `2 px` (`covers_work_area`).
+/// 3. Window belongs to a detected game class, store install, or engine (`is_game`).
+pub fn is_chromeless_work_area_borderless_game(
+    style_bits: u32,
+    covers_work_area: bool,
+    is_game: bool,
+) -> bool {
+    let has_caption = (style_bits & WS_CAPTION.0) == WS_CAPTION.0;
+    !has_caption && covers_work_area && is_game
+}
+
+/// A maximized window with a title bar hangs over the screen edges by its frame, so it covers the
+/// whole monitor when no work area is reserved. It is not fullscreen. A real fullscreen window ends
+/// exactly at the edges, also when it keeps `WS_CAPTION` (UWP apps).
+pub fn is_plain_maximized_window(
+    style_bits: u32,
+    zoomed: bool,
+    win_rect: RECT,
+    monitor: RECT,
+) -> bool {
+    let has_caption = (style_bits & WS_CAPTION.0) == WS_CAPTION.0;
+    has_caption
+        && zoomed
+        && win_rect.left < monitor.left
+        && win_rect.top < monitor.top
+        && win_rect.right > monitor.right
+}
+
 unsafe fn window_covers_monitor_rect(fg: HWND, m: RECT) -> bool {
     let mut win_rect = RECT::default();
     if GetWindowRect(fg, &mut win_rect).is_err() {
         return false;
     }
-    // Allow 1px tolerance for borderless fullscreen browsers / video players / games
-    let covers_raw = win_rect.left <= m.left + 1
-        && win_rect.top <= m.top + 1
-        && win_rect.right >= m.right - 1
-        && win_rect.bottom >= m.bottom - 1;
-    if covers_raw {
+    let style_bits = GetWindowLongPtrW(fg, GWL_STYLE) as u32;
+    if is_plain_maximized_window(style_bits, IsZoomed(fg).as_bool(), win_rect, m) {
+        return false;
+    }
+    // Allow 2px tolerance for borderless fullscreen browsers, video players, and DXGI flip-model games.
+    if rect_covers_target(win_rect, m, 2) {
         return true;
     }
     let mut ext_rect = RECT::default();
@@ -505,12 +793,27 @@ unsafe fn window_covers_monitor_rect(fg: HWND, m: RECT) -> bool {
     )
     .is_ok()
     {
-        return ext_rect.left <= m.left + 1
-            && ext_rect.top <= m.top + 1
-            && ext_rect.right >= m.right - 1
-            && ext_rect.bottom >= m.bottom - 1;
+        return rect_covers_target(ext_rect, m, 2);
     }
     false
+}
+
+unsafe fn is_borderless_windowed_game_on_monitor(
+    fg: HWND,
+    pid: u32,
+    class_name: &str,
+    mi: &MONITORINFO,
+) -> bool {
+    let style_bits = GetWindowLongPtrW(fg, GWL_STYLE) as u32;
+    if (style_bits & WS_CAPTION.0) == WS_CAPTION.0 {
+        return false;
+    }
+    if !window_covers_monitor_rect(fg, mi.rcWork) {
+        return false;
+    }
+    let (exe_path, _, _) = resolve_window_identity_cached(fg, pid, "");
+    let is_game = is_game_process_cached(pid, &exe_path, class_name);
+    is_chromeless_work_area_borderless_game(style_bits, true, is_game)
 }
 
 /// Detects whether a real fullscreen application or borderless/D3D-exclusive game
@@ -548,6 +851,46 @@ pub fn is_monitor_fullscreen(monitor_rect: RECT) -> bool {
         }
 
         window_covers_monitor_rect(fg, mi.rcMonitor)
+            || is_borderless_windowed_game_on_monitor(fg, pid, &class_name, &mi)
+    }
+}
+
+/// Detects whether a real fullscreen application or borderless-windowed game occupies
+/// **any** connected monitor (primary or secondary), ignoring Windows Start/Shell overlays.
+pub fn is_any_foreground_fullscreen() -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() || !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() {
+            return false;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        if pid == 0 || pid == std::process::id() {
+            return false;
+        }
+
+        let class_name = get_class_name(fg);
+        if is_shell_system_class(&class_name) {
+            return false;
+        }
+
+        if let Ok(quns) = SHQueryUserNotificationState() {
+            if is_quns_fullscreen_state(quns) {
+                return true;
+            }
+        }
+
+        let monitor = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut mi).as_bool() {
+            return false;
+        }
+
+        window_covers_monitor_rect(fg, mi.rcMonitor)
+            || is_borderless_windowed_game_on_monitor(fg, pid, &class_name, &mi)
     }
 }
 
@@ -591,10 +934,15 @@ pub fn is_foreground_fullscreen() -> bool {
         }
 
         window_covers_monitor_rect(fg, mi.rcMonitor)
+            || is_borderless_windowed_game_on_monitor(fg, pid, &class_name, &mi)
     }
 }
 
-unsafe fn is_window_maximized_or_overlapping_primary_dock(hwnd: HWND, dock_top_px: i32) -> bool {
+unsafe fn is_window_maximized_or_overlapping_dock_on_monitor(
+    hwnd: HWND,
+    dock_top_px: i32,
+    target_monitor_rect: Option<RECT>,
+) -> bool {
     if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
         return false;
     }
@@ -603,7 +951,18 @@ unsafe fn is_window_maximized_or_overlapping_primary_dock(hwnd: HWND, dock_top_p
         cbSize: std::mem::size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
-    if !GetMonitorInfoW(monitor, &mut mi).as_bool() || (mi.dwFlags & MONITORINFOF_PRIMARY) == 0 {
+    if !GetMonitorInfoW(monitor, &mut mi).as_bool() {
+        return false;
+    }
+    let matches_target = if let Some(target) = target_monitor_rect {
+        mi.rcMonitor.left == target.left
+            && mi.rcMonitor.top == target.top
+            && mi.rcMonitor.right == target.right
+            && mi.rcMonitor.bottom == target.bottom
+    } else {
+        (mi.dwFlags & MONITORINFOF_PRIMARY) != 0
+    };
+    if !matches_target {
         return false;
     }
     if IsZoomed(hwnd).as_bool() {
@@ -628,19 +987,60 @@ unsafe fn is_window_maximized_or_overlapping_primary_dock(hwnd: HWND, dock_top_p
     false
 }
 
+/// Returns `true` if the active foreground application window is maximized (`IsZoomed`) on the
+/// monitor containing `target_rect`. Used by `StandaloneTop` `smart_autohide` (zero polling).
+pub fn is_foreground_window_maximized_on(target_rect: RECT) -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() || !IsWindowVisible(fg).as_bool() || IsIconic(fg).as_bool() {
+            return false;
+        }
+        if !IsZoomed(fg).as_bool() {
+            return false;
+        }
+        let fg_mon = MonitorFromWindow(fg, MONITOR_DEFAULTTOPRIMARY);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(fg_mon, &mut mi).as_bool() {
+            return false;
+        }
+        let cx = target_rect.left + (target_rect.right - target_rect.left) / 2;
+        let cy = target_rect.top + (target_rect.bottom - target_rect.top) / 2;
+        cx >= mi.rcMonitor.left
+            && cx <= mi.rcMonitor.right
+            && cy >= mi.rcMonitor.top
+            && cy <= mi.rcMonitor.bottom
+    }
+}
+
 /// Returns `true` if any visible non-minimized application window on the primary monitor
 /// is maximized (`IsZoomed`) or overlaps the bottom dock zone (`dock_top_px`).
 pub fn is_any_window_maximized_or_overlapping_dock(
     live_windows: &[WindowInfo],
     dock_top_px: i32,
 ) -> bool {
+    is_any_window_maximized_or_overlapping_dock_on_monitor(live_windows, dock_top_px, None)
+}
+
+/// Returns `true` if any visible non-minimized application window on `monitor_rect`
+/// (or primary monitor when `None`) is maximized or overlaps `dock_top_px`.
+pub fn is_any_window_maximized_or_overlapping_dock_on_monitor(
+    live_windows: &[WindowInfo],
+    dock_top_px: i32,
+    monitor_rect: Option<RECT>,
+) -> bool {
     unsafe {
         for w in live_windows {
             if w.is_minimized || w.hwnd == 0 {
                 continue;
             }
-            if is_window_maximized_or_overlapping_primary_dock(HWND(w.hwnd as *mut _), dock_top_px)
-            {
+            if is_window_maximized_or_overlapping_dock_on_monitor(
+                HWND(w.hwnd as *mut _),
+                dock_top_px,
+                monitor_rect,
+            ) {
                 return true;
             }
         }
@@ -651,6 +1051,7 @@ pub fn is_any_window_maximized_or_overlapping_dock(
 struct BoundsCheckCtx {
     my_pid: u32,
     dock_top_px: i32,
+    target_monitor_rect: Option<RECT>,
     any_non_minimized: bool,
     has_overlap: bool,
 }
@@ -673,7 +1074,11 @@ unsafe fn bounds_check_enum_proc_inner(hwnd: HWND, lparam: LPARAM) -> BOOL {
     if !IsIconic(hwnd).as_bool() {
         ctx.any_non_minimized = true;
         if !ctx.has_overlap
-            && is_window_maximized_or_overlapping_primary_dock(hwnd, ctx.dock_top_px)
+            && is_window_maximized_or_overlapping_dock_on_monitor(
+                hwnd,
+                ctx.dock_top_px,
+                ctx.target_monitor_rect,
+            )
         {
             ctx.has_overlap = true;
         }
@@ -687,10 +1092,19 @@ unsafe fn bounds_check_enum_proc_inner(hwnd: HWND, lparam: LPARAM) -> BOOL {
 /// Zero-allocation check returning `(on_desktop, has_maximized_or_overlapping_dock)`
 /// without calling `OpenProcess`, `QueryFullProcessImageNameW`, or `GetWindowTextW`.
 pub fn check_desktop_and_dock_overlap(dock_top_px: i32) -> (bool, bool) {
+    check_desktop_and_dock_overlap_on_monitor(dock_top_px, None)
+}
+
+/// Monitor-aware zero-allocation check returning `(on_desktop, has_maximized_or_overlapping_dock)`.
+pub fn check_desktop_and_dock_overlap_on_monitor(
+    dock_top_px: i32,
+    target_monitor_rect: Option<RECT>,
+) -> (bool, bool) {
     unsafe {
         let mut ctx = BoundsCheckCtx {
             my_pid: std::process::id(),
             dock_top_px,
+            target_monitor_rect,
             any_non_minimized: false,
             has_overlap: false,
         };
@@ -723,12 +1137,12 @@ pub fn activate_or_toggle_window(hwnd_val: isize) {
         }
         let fg = GetForegroundWindow();
         if IsIconic(hwnd).as_bool() {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
-            let _ = SetForegroundWindow(hwnd);
+            restore_window(hwnd);
+            bring_to_front(hwnd);
         } else if fg == hwnd {
-            let _ = ShowWindowAsync(hwnd, SW_MINIMIZE);
+            minimize_window(hwnd);
         } else {
-            let _ = SetForegroundWindow(hwnd);
+            bring_to_front(hwnd);
         }
     }
 }
@@ -747,7 +1161,7 @@ pub fn restore_and_focus_window(hwnd_val: isize) {
             return;
         }
         if IsIconic(hwnd).as_bool() {
-            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+            restore_window(hwnd);
         }
         let fg = GetForegroundWindow();
         if fg == hwnd {
@@ -768,7 +1182,7 @@ pub fn restore_and_focus_window(hwnd_val: isize) {
             && tgt_tid != fg_tid
             && AttachThreadInput(cur_tid, tgt_tid, true).as_bool();
         let _ = BringWindowToTop(hwnd);
-        let _ = SetForegroundWindow(hwnd);
+        bring_to_front(hwnd);
         if attach_tgt {
             let _ = AttachThreadInput(cur_tid, tgt_tid, false);
         }
@@ -792,12 +1206,7 @@ pub fn open_paths_with_app(app_path: &str, file_paths: &[String]) {
 }
 
 pub fn close_window(hwnd_val: isize) {
-    unsafe {
-        let hwnd = HWND(hwnd_val as *mut _);
-        if !hwnd.0.is_null() {
-            let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
-        }
-    }
+    request_window_close(HWND(hwnd_val as *mut _));
 }
 
 /// Posts `WM_CLOSE` to every valid window handle in `hwnds`.
@@ -913,11 +1322,63 @@ pub fn terminate_app_process(hwnd_val: isize) -> bool {
         if is_protected_system_process(&exe_path) {
             return false;
         }
-        let Ok(handle) = OpenProcess(PROCESS_TERMINATE, false, pid) else {
-            return false;
-        };
+        // Release any active cursor confinement and demote topmost / foreground state BEFORE
+        // hard-terminating fullscreen games (e.g. CS2 / Source 2 / DXGI) so Explorer's desktop
+        // does not get left with stale cursor-clip or dead foreground focus.
+        let _ = ClipCursor(None);
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex_style & WS_EX_TOPMOST.0) != 0 {
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_NOTOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            );
+        }
+        let fg_before = GetForegroundWindow();
+        let mut fg_pid: u32 = 0;
+        if !fg_before.0.is_null() {
+            GetWindowThreadProcessId(fg_before, Some(&mut fg_pid));
+        }
+        if fg_before == hwnd || fg_pid == pid {
+            focus_desktop_shell();
+        }
+
+        let (handle, can_sync) =
+            match OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) {
+                Ok(h) => (h, true),
+                Err(_) => match OpenProcess(PROCESS_TERMINATE, false, pid) {
+                    Ok(h) => (h, false),
+                    Err(_) => return false,
+                },
+            };
         let terminated = TerminateProcess(handle, 1).is_ok();
+        if terminated && can_sync {
+            // Brief bounded wait so the kernel finishes tearing down the killed process's
+            // HWNDs, DXGI fullscreen session, and cursor clip before we restore focus.
+            let _ = WaitForSingleObject(handle, 200);
+        }
         let _ = CloseHandle(handle);
+
+        if terminated {
+            let _ = ClipCursor(None);
+            let fg_after = GetForegroundWindow();
+            let mut fg_after_pid: u32 = 0;
+            if !fg_after.0.is_null() {
+                GetWindowThreadProcessId(fg_after, Some(&mut fg_after_pid));
+            }
+            let fg_invalid = fg_after.0.is_null()
+                || !IsWindow(fg_after).as_bool()
+                || !IsWindowVisible(fg_after).as_bool()
+                || IsIconic(fg_after).as_bool()
+                || fg_after_pid == pid;
+            if fg_invalid {
+                focus_desktop_shell();
+            }
+        }
         terminated
     }
 }
@@ -933,7 +1394,7 @@ pub fn launch_app(path: &str, args: &str) {
     let wide_args = to_wide(actual_args);
     let wide_open = to_wide("open");
     unsafe {
-        ShellExecuteW(
+        let result = ShellExecuteW(
             HWND::default(),
             PCWSTR(wide_open.as_ptr()),
             PCWSTR(wide_path.as_ptr()),
@@ -945,6 +1406,14 @@ pub fn launch_app(path: &str, args: &str) {
             PCWSTR::null(),
             SW_SHOWNORMAL,
         );
+        // Values up to 32 are error codes, a refused elevation prompt among them.
+        if result.0 as usize <= 32 {
+            glass_core::logging::log_msg(
+                glass_core::LogLevel::Warn,
+                "launch",
+                &format!("Cannot start {path}: code {}", result.0 as usize),
+            );
+        }
     }
 }
 
@@ -952,6 +1421,42 @@ static LAST_EXT_FG_APP: OnceLock<Mutex<(String, String)>> = OnceLock::new();
 
 fn last_ext_fg_store() -> &'static Mutex<(String, String)> {
     LAST_EXT_FG_APP.get_or_init(|| Mutex::new(("Finder".to_string(), "desktop".to_string())))
+}
+
+/// Returns the lowercase executable stem for any window handle (`"desktop"` for `Progman`/`WorkerW`).
+pub fn get_exe_stem_for_hwnd(hwnd: HWND) -> String {
+    if hwnd.0.is_null() {
+        return String::new();
+    }
+    let cls = get_class_name(hwnd);
+    if matches!(cls.as_str(), "Progman" | "WorkerW") {
+        return "desktop".to_string();
+    }
+    get_process_exe_path(hwnd)
+        .and_then(|p| {
+            Path::new(&p)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_ascii_lowercase())
+        })
+        .unwrap_or_default()
+}
+
+/// Windows of Explorer that hold the foreground only in passing: the (hidden) taskbar, the task
+/// switcher and the window that Windows activates between two apps. They are not an app, so the
+/// bar keeps the last one instead of showing "Finder" for a moment.
+fn is_transient_shell_class(class_name: &str) -> bool {
+    matches!(
+        class_name,
+        "Shell_TrayWnd"
+            | "Shell_SecondaryTrayWnd"
+            | "ForegroundStaging"
+            | "XamlExplorerHostIslandWindow"
+            | "MultitaskingViewFrame"
+            | "TaskSwitcherWnd"
+            | "NotifyIconOverflowWindow"
+            | "TopLevelWindowForOverflowXamlIsland"
+    )
 }
 
 /// Returns the foreground window's lowercase executable stem (e.g. `"msedge"`, `"chrome"`, `"code"`).
@@ -973,19 +1478,13 @@ pub fn get_foreground_exe_stem() -> String {
                 .map(|g| g.1.clone())
                 .unwrap_or_else(|_| "desktop".to_string());
         }
-        let cls = get_class_name(fg);
-        let stem = if matches!(cls.as_str(), "Progman" | "WorkerW") {
-            "desktop".to_string()
-        } else {
-            get_process_exe_path(fg)
-                .and_then(|p| {
-                    Path::new(&p)
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .map(|s| s.to_ascii_lowercase())
-                })
-                .unwrap_or_default()
-        };
+        if is_transient_shell_class(&get_class_name(fg)) {
+            return last_ext_fg_store()
+                .lock()
+                .map(|g| g.1.clone())
+                .unwrap_or_else(|_| "desktop".to_string());
+        }
+        let stem = get_exe_stem_for_hwnd(fg);
         if let Ok(mut g) = last_ext_fg_store().lock() {
             g.1 = stem.clone();
         }
@@ -1029,37 +1528,63 @@ pub fn get_foreground_app_name() -> String {
                 .unwrap_or_else(|_| "Finder".to_string());
         }
         let class_name = get_class_name(fg);
+        if is_transient_shell_class(&class_name) {
+            return last_ext_fg_store()
+                .lock()
+                .map(|g| g.0.clone())
+                .unwrap_or_else(|_| "Finder".to_string());
+        }
         let resolved = if matches!(class_name.as_str(), "Progman" | "WorkerW") {
             "Finder".to_string()
-        } else if let Some(exe) = get_process_exe_path(fg) {
-            if let Some(stem) = Path::new(&exe).file_stem().and_then(|s| s.to_str()) {
-                let pretty = match stem.to_ascii_lowercase().as_str() {
-                    "explorer" => "Finder",
-                    "msedge" => "Microsoft Edge",
-                    "chrome" => "Google Chrome",
-                    "firefox" => "Firefox",
-                    "code" => "Visual Studio Code",
-                    "antigravity" => "Antigravity",
-                    "windowsterminal" | "wt" => "Terminal",
-                    "powershell" | "pwsh" => "PowerShell",
-                    "notepad" => "Notepad",
-                    "spotify" => "Spotify",
-                    "telegram" => "Telegram",
-                    "discord" => "Discord",
-                    "steam" => "Steam",
-                    "taskmgr" => "Task Manager",
-                    _ => stem,
-                };
-                pretty.to_string()
-            } else {
-                "Finder".to_string()
-            }
         } else {
-            let title = get_window_text(fg);
-            if !title.is_empty() {
-                title.chars().take(24).collect()
-            } else {
+            let (exe, _, shell_id) = resolve_window_identity_cached(fg, pid, "");
+            let exe_stem = Path::new(&exe)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("");
+            if exe_stem.eq_ignore_ascii_case("explorer") {
                 "Finder".to_string()
+            } else if !shell_id.relaunch_display_name.is_empty() {
+                shell_id.relaunch_display_name
+            } else if let Some(sc) = (!shell_id.aumid.is_empty())
+                .then(|| crate::apps_index::lookup_shortcut_by_aumid(&shell_id.aumid))
+                .flatten()
+            {
+                sc.name
+            } else if let Some(sc) = (!shell_id.relaunch_command.is_empty())
+                .then(|| {
+                    crate::shortcut::parse_command_line_exe_and_args(&shell_id.relaunch_command)
+                })
+                .flatten()
+                .filter(|(_, args)| !crate::shortcut::has_scoping_launch_args(args))
+                .and_then(|(relaunch_exe, _)| {
+                    crate::apps_index::lookup_shortcut_by_exe(&relaunch_exe)
+                })
+            {
+                sc.name
+            } else if let Some(sc) = (!exe.is_empty())
+                .then(|| crate::apps_index::lookup_shortcut_by_exe(&exe))
+                .flatten()
+            {
+                sc.name
+            } else if let Some(ver_name) = (!exe.is_empty())
+                .then(|| crate::apps_index::lookup_cached_exe_display_name(&exe))
+                .flatten()
+            {
+                ver_name
+            } else if !exe_stem.is_empty() {
+                match exe_stem.to_ascii_lowercase().as_str() {
+                    "windowsterminal" | "wt" => "Terminal".to_string(),
+                    "taskmgr" => "Task Manager".to_string(),
+                    _ => exe_stem.to_string(),
+                }
+            } else {
+                let title = get_window_text(fg);
+                if !title.is_empty() {
+                    title.chars().take(24).collect()
+                } else {
+                    "Finder".to_string()
+                }
             }
         };
         if let Ok(mut g) = last_ext_fg_store().lock() {
@@ -1108,6 +1633,37 @@ unsafe extern "system" fn force_min_enum_proc(hwnd: HWND, lparam: LPARAM) -> BOO
     .unwrap_or(BOOL(0))
 }
 
+/// Pure filter predicate for `force_toggle_show_desktop` / `show_desktop_from_hwnd`:
+/// includes standard top-level app windows AND chromeless/owned fullscreen game windows
+/// covering at least 75% of their monitor (while excluding click-through/noactivate overlays).
+pub fn should_force_min_include_window(
+    is_tool: bool,
+    is_noactivate: bool,
+    is_app: bool,
+    has_owner: bool,
+    is_transparent: bool,
+    covers_large_monitor_area: bool,
+) -> bool {
+    if is_noactivate || is_transparent {
+        return false;
+    }
+    if (!is_tool && !has_owner) || is_app {
+        return true;
+    }
+    covers_large_monitor_area
+}
+
+/// Pure policy deciding whether switching away from `prev_hwnd` to `target_hwnd` via `Alt+Tab`
+/// should demote `prev_hwnd` out of `WS_EX_TOPMOST` so `target_hwnd` is visible on top
+/// (matching native Windows behavior: never force-minimizing a borderless game when switching apps).
+pub fn should_demote_previous_topmost_window(
+    prev_hwnd: isize,
+    target_hwnd: isize,
+    prev_is_topmost: bool,
+) -> bool {
+    prev_hwnd != 0 && prev_hwnd != target_hwnd && prev_is_topmost
+}
+
 unsafe fn force_min_enum_proc_inner(hwnd: HWND, lparam: LPARAM) -> BOOL {
     if lparam.0 == 0 {
         return BOOL(0);
@@ -1118,39 +1674,364 @@ unsafe fn force_min_enum_proc_inner(hwnd: HWND, lparam: LPARAM) -> BOOL {
     }
     let mut pid: u32 = 0;
     GetWindowThreadProcessId(hwnd, Some(&mut pid));
-    if pid == ctx.my_pid {
+    if pid == 0 || pid == ctx.my_pid {
         return BOOL(1);
     }
     let cls = get_class_name(hwnd);
     if is_shell_system_class(&cls) {
         return BOOL(1);
     }
-    let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-    let is_tool = (ex_style & WS_EX_TOOLWINDOW.0) != 0;
-    let is_app = (ex_style & WS_EX_APPWINDOW.0) != 0;
-    let is_noactivate = (ex_style & WS_EX_NOACTIVATE.0) != 0;
-    if (is_tool || is_noactivate) && !is_app {
-        return BOOL(1);
-    }
-    let owner = GetWindow(hwnd, GW_OWNER).unwrap_or_default();
-    if !owner.0.is_null() && !is_app {
-        return BOOL(1);
+    if let Some(exe_path) = get_pid_exe_path(pid) {
+        if is_non_folder_shell_host_window(&exe_path, &cls) {
+            return BOOL(1);
+        }
     }
     if is_window_cloaked(hwnd) {
         return BOOL(1);
     }
     let mut r = RECT::default();
-    if GetWindowRect(hwnd, &mut r).is_ok() && ((r.right - r.left) < 40 || (r.bottom - r.top) < 30) {
+    if GetWindowRect(hwnd, &mut r).is_err() || (r.right - r.left) < 40 || (r.bottom - r.top) < 30 {
+        return BOOL(1);
+    }
+    let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+    let is_tool = (ex_style & WS_EX_TOOLWINDOW.0) != 0;
+    let is_app = (ex_style & WS_EX_APPWINDOW.0) != 0;
+    let is_noactivate = (ex_style & WS_EX_NOACTIVATE.0) != 0;
+    let is_transparent = (ex_style & WS_EX_TRANSPARENT.0) != 0;
+    let owner = GetWindow(hwnd, GW_OWNER).unwrap_or_default();
+    let has_owner = !owner.0.is_null();
+
+    let mut covers_large_monitor_area = false;
+    if is_tool || has_owner {
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(mon, &mut mi).as_bool() {
+            let mw = (mi.rcMonitor.right - mi.rcMonitor.left).max(1) as i64;
+            let mh = (mi.rcMonitor.bottom - mi.rcMonitor.top).max(1) as i64;
+            let ww = (r.right - r.left).max(0) as i64;
+            let wh = (r.bottom - r.top).max(0) as i64;
+            covers_large_monitor_area = ww * wh * 100 >= mw * mh * 75;
+        }
+    }
+
+    if !should_force_min_include_window(
+        is_tool,
+        is_noactivate,
+        is_app,
+        has_owner,
+        is_transparent,
+        covers_large_monitor_area,
+    ) {
         return BOOL(1);
     }
     ctx.targets.push(hwnd.0 as isize);
     BOOL(1)
 }
 
-/// Forcibly minimizes ALL visible application and borderless-fullscreen game windows
-/// (such as CS2 / SDL / Unreal / DirectX borderless windows that ignore Windows' `Win+D`).
-/// Clicking a second time when everything is already minimized restores the saved windows.
-/// Returns `true` if windows were minimized, `false` if restored.
+/// Resolves the actual top-level desktop window that hosts `SHELLDLL_DefView` (`Progman` on
+/// Win11 24H2/26H2 Raised Desktop and classic desktops, or the sibling top-level `WorkerW`
+/// when Explorer moved `SHELLDLL_DefView` there) plus the `SHELLDLL_DefView` child HWND.
+unsafe fn find_desktop_defview_host() -> (Option<HWND>, HWND, HWND) {
+    let progman = FindWindowW(w!("Progman"), PCWSTR::null())
+        .ok()
+        .filter(|h| !h.0.is_null())
+        .unwrap_or_default();
+    if !progman.0.is_null() {
+        if let Ok(defview) = FindWindowExW(
+            progman,
+            HWND::default(),
+            w!("SHELLDLL_DefView"),
+            PCWSTR::null(),
+        ) {
+            if !defview.0.is_null() {
+                return (Some(progman), defview, progman);
+            }
+        }
+    }
+    let mut cur = HWND::default();
+    for _ in 0..64 {
+        let Ok(worker) = FindWindowExW(HWND::default(), cur, w!("WorkerW"), PCWSTR::null()) else {
+            break;
+        };
+        if worker.0.is_null() {
+            break;
+        }
+        if let Ok(defview) = FindWindowExW(
+            worker,
+            HWND::default(),
+            w!("SHELLDLL_DefView"),
+            PCWSTR::null(),
+        ) {
+            if !defview.0.is_null() {
+                return (Some(worker), defview, progman);
+            }
+        }
+        cur = worker;
+    }
+    let fallback = if !progman.0.is_null() {
+        Some(progman)
+    } else {
+        FindWindowW(w!("WorkerW"), PCWSTR::null())
+            .ok()
+            .filter(|h| !h.0.is_null())
+    };
+    (fallback, HWND::default(), progman)
+}
+
+unsafe fn focus_desktop_shell() {
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    let _ = ClipCursor(None);
+    let (target, defview, progman) = find_desktop_defview_host();
+    let Some(dt) = target else {
+        return;
+    };
+    // If a sibling top-level `WorkerW` owns `SHELLDLL_DefView`, ensure `Progman` stays behind
+    // it so an empty `Progman` layer can never swallow desktop right-clicks.
+    if !progman.0.is_null() && dt != progman {
+        let _ = SetWindowPos(
+            progman,
+            HWND_BOTTOM,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+        );
+    }
+    let mut dt_pid: u32 = 0;
+    let dt_tid = GetWindowThreadProcessId(dt, Some(&mut dt_pid));
+    if dt_pid != 0 {
+        let _ = AllowSetForegroundWindow(dt_pid);
+    }
+    let cur_tid = GetCurrentThreadId();
+    let fg = GetForegroundWindow();
+    let fg_tid = if !fg.0.is_null() {
+        GetWindowThreadProcessId(fg, None)
+    } else {
+        0
+    };
+    let att_fg =
+        fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, true).as_bool();
+    let att_dt = dt_tid != 0
+        && dt_tid != cur_tid
+        && dt_tid != fg_tid
+        && AttachThreadInput(cur_tid, dt_tid, true).as_bool();
+    // Never call `BringWindowToTop(Progman)` — raising `Progman` disrupts Explorer's desktop
+    // Z-order and can block desktop right-click context menus on Windows 10/11.
+    let _ = SetForegroundWindow(dt);
+    if !defview.0.is_null() && IsWindow(defview).as_bool() {
+        let _ = SetFocus(defview);
+    }
+    if att_dt {
+        let _ = AttachThreadInput(cur_tid, dt_tid, false);
+    }
+    if att_fg {
+        let _ = AttachThreadInput(cur_tid, fg_tid, false);
+    }
+}
+
+/// Minimizes `h` cleanly like native Windows: uses standard `SW_MINIMIZE` for normal titled
+/// desktop windows and escalates to `HWND_NOTOPMOST` + `SW_FORCEMINIMIZE` only for chromeless
+/// borderless/topmost windows (such as CS2) that ignore standard `SW_MINIMIZE`.
+unsafe fn force_minimize_single_window(h: HWND) {
+    if h.0.is_null() || !IsWindow(h).as_bool() || IsIconic(h).as_bool() {
+        return;
+    }
+    let style_bits = GetWindowLongPtrW(h, GWL_STYLE) as u32;
+    let ex_style = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+    let has_caption = (style_bits & WS_CAPTION.0) == WS_CAPTION.0;
+    let is_topmost = (ex_style & WS_EX_TOPMOST.0) != 0;
+    if has_caption && !is_topmost {
+        minimize_window(h);
+        return;
+    }
+    let swp_flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+    let _ = SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, swp_flags);
+    let _ = SetWindowPos(h, HWND_BOTTOM, 0, 0, 0, 0, swp_flags);
+    let _ = ShowWindowAsync(h, SW_FORCEMINIMIZE);
+    let _ = ShowWindowAsync(h, SW_MINIMIZE);
+    let _ = PostMessageW(h, WM_SYSCOMMAND, WPARAM(SC_MINIMIZE as usize), LPARAM(0));
+}
+
+unsafe fn prepend_external_target_if_valid(targets: &mut Vec<isize>, candidate: HWND, my_pid: u32) {
+    if candidate.0.is_null()
+        || !IsWindow(candidate).as_bool()
+        || !IsWindowVisible(candidate).as_bool()
+        || IsIconic(candidate).as_bool()
+    {
+        return;
+    }
+    let mut pid: u32 = 0;
+    GetWindowThreadProcessId(candidate, Some(&mut pid));
+    if pid == 0 || pid == my_pid {
+        return;
+    }
+    let cls = get_class_name(candidate);
+    if is_shell_system_class(&cls) {
+        return;
+    }
+    if let Some(exe_path) = get_pid_exe_path(pid) {
+        if is_non_folder_shell_host_window(&exe_path, &cls) {
+            return;
+        }
+    }
+    let val = candidate.0 as isize;
+    if let Some(pos) = targets.iter().position(|&x| x == val) {
+        if pos > 0 {
+            targets.remove(pos);
+            targets.insert(0, val);
+        }
+    } else {
+        targets.insert(0, val);
+    }
+}
+
+/// Switches focus from `prev_fg_hwnd` (captured before `Alt+Tab` opened) to `target_hwnd`
+/// just like native Windows: releases any active cursor clip, demotes `WS_EX_TOPMOST` if
+/// `prev_fg_hwnd` had it so `target_hwnd` renders cleanly on top, and focuses `target_hwnd`
+/// without forcibly minimizing borderless-windowed games.
+pub fn switch_window_from_alt_tab(prev_fg_hwnd: isize, target_hwnd: isize) {
+    if target_hwnd == 0 {
+        return;
+    }
+    unsafe {
+        let _ = ClipCursor(None);
+        let prev_h = HWND(prev_fg_hwnd as *mut _);
+        if prev_fg_hwnd != 0 && prev_fg_hwnd != target_hwnd && IsWindow(prev_h).as_bool() {
+            let mut prev_pid: u32 = 0;
+            GetWindowThreadProcessId(prev_h, Some(&mut prev_pid));
+            let prev_cls = get_class_name(prev_h);
+            if prev_pid != 0 && prev_pid != std::process::id() && !is_shell_system_class(&prev_cls)
+            {
+                let ex_style = GetWindowLongPtrW(prev_h, GWL_EXSTYLE) as u32;
+                let prev_topmost = (ex_style & WS_EX_TOPMOST.0) != 0;
+                if should_demote_previous_topmost_window(prev_fg_hwnd, target_hwnd, prev_topmost) {
+                    let _ = SetWindowPos(
+                        prev_h,
+                        HWND_NOTOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                    );
+                }
+            }
+        }
+        // Picking the already-active window must only keep it focused: the Dock's click-to-toggle
+        // (`activate_or_toggle_window`) would minimize it.
+        restore_and_focus_window(target_hwnd);
+    }
+}
+
+/// `true` when `hwnd` belongs to this process.
+pub fn is_own_window(hwnd: isize) -> bool {
+    let mut pid: u32 = 0;
+    // SAFETY: Read-only query; a stale handle leaves `pid` at 0.
+    unsafe { GetWindowThreadProcessId(HWND(hwnd as *mut _), Some(&mut pid)) };
+    pid == std::process::id()
+}
+
+/// Lets the app the user switched to cover our always-on-top window `hwnd`.
+/// Does nothing while the foreground window is one of ours (a sheet, a menu).
+pub fn yield_topmost_to_foreground(hwnd: isize) {
+    // SAFETY: Read-only queries plus z-order changes of a window owned by this thread.
+    unsafe {
+        let fg = GetForegroundWindow();
+        if is_own_window(fg.0 as isize) {
+            return;
+        }
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        let own = HWND(hwnd as *mut _);
+        if !IsWindow(own).as_bool() {
+            return;
+        }
+        if let Err(e) = SetWindowPos(own, HWND_NOTOPMOST, 0, 0, 0, 0, flags) {
+            log_msg(
+                LogLevel::Warn,
+                "windows",
+                &format!("Failed to lower an own window: {e}"),
+            );
+            return;
+        }
+        // The new foreground window may already be raised: go right below it. Never below the
+        // desktop or an always-on-top window.
+        let fg_topmost = GetWindowLongPtrW(fg, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+        if !fg.0.is_null() && !fg_topmost && !is_shell_system_class(&get_class_name(fg)) {
+            if let Err(e) = SetWindowPos(own, fg, 0, 0, 0, 0, flags) {
+                log_msg(
+                    LogLevel::Warn,
+                    "windows",
+                    &format!("Failed to place an own window below the active one: {e}"),
+                );
+            }
+        }
+    }
+}
+
+/// Puts an own window back on top when the user returns to it.
+pub fn reclaim_topmost(hwnd: isize) {
+    // SAFETY: Z-order change of a window owned by this thread.
+    if let Err(e) = unsafe {
+        SetWindowPos(
+            HWND(hwnd as *mut _),
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+    } {
+        log_msg(
+            LogLevel::Warn,
+            "windows",
+            &format!("Failed to raise an own window: {e}"),
+        );
+    }
+}
+
+/// One-way native Show Desktop helper used by the `Alt+Tab` `Desktop` tile, explicitly
+/// including `extra_fg_hwnd` (the foreground game HWND saved before `Alt+Tab` took focus).
+pub fn show_desktop_from_hwnd(extra_fg_hwnd: isize) {
+    unsafe {
+        let my_pid = std::process::id();
+        let mut ctx = ForceMinEnumCtx {
+            my_pid,
+            targets: Vec::with_capacity(32),
+        };
+        let _ = EnumWindows(
+            Some(force_min_enum_proc),
+            LPARAM(&mut ctx as *mut ForceMinEnumCtx as isize),
+        );
+
+        let fg = GetForegroundWindow();
+        prepend_external_target_if_valid(&mut ctx.targets, fg, my_pid);
+        if extra_fg_hwnd != 0 {
+            prepend_external_target_if_valid(
+                &mut ctx.targets,
+                HWND(extra_fg_hwnd as *mut _),
+                my_pid,
+            );
+        }
+
+        // Transfer focus to Progman FIRST so SDL2 / Source 2 / DXGI games receive
+        // WM_ACTIVATEAPP(FALSE) and release cursor confinement before SW_FORCEMINIMIZE.
+        focus_desktop_shell();
+        for hwnd_val in ctx.targets {
+            force_minimize_single_window(HWND(hwnd_val as *mut _));
+        }
+        focus_desktop_shell();
+    }
+}
+
+pub fn show_desktop_native() {
+    show_desktop_from_hwnd(0);
+}
+
 pub fn force_toggle_show_desktop() -> bool {
     unsafe {
         let my_pid = std::process::id();
@@ -1163,55 +2044,38 @@ pub fn force_toggle_show_desktop() -> bool {
             LPARAM(&mut ctx as *mut ForceMinEnumCtx as isize),
         );
 
-        // Explicitly include the foreground window even if a game uses unusual window styles
-        // (e.g., borderless fullscreen CS2 / SDL2 / Vulkan / DX12 window without standard title/owner flags).
         let fg = GetForegroundWindow();
-        if !fg.0.is_null() && IsWindowVisible(fg).as_bool() && !IsIconic(fg).as_bool() {
-            let mut fg_pid: u32 = 0;
-            GetWindowThreadProcessId(fg, Some(&mut fg_pid));
-            let fg_cls = get_class_name(fg);
-            if fg_pid != my_pid && !is_shell_system_class(&fg_cls) {
-                let fg_val = fg.0 as isize;
-                if !ctx.targets.contains(&fg_val) {
-                    ctx.targets.insert(0, fg_val);
-                }
-            }
-        }
+        prepend_external_target_if_valid(&mut ctx.targets, fg, my_pid);
 
         if !ctx.targets.is_empty() {
             let mut minimized_list = Vec::with_capacity(ctx.targets.len());
+            focus_desktop_shell();
             for hwnd_val in ctx.targets {
-                let h = HWND(hwnd_val as *mut _);
-                let _ = ShowWindowAsync(h, SW_MINIMIZE);
-                // Borderless games (CS2 / Source 2 / DXGI) sometimes ignore SW_MINIMIZE;
-                // issue WM_SYSCOMMAND(SC_MINIMIZE) + SW_FORCEMINIMIZE as reinforcement.
-                if !IsIconic(h).as_bool() {
-                    let _ = PostMessageW(h, WM_SYSCOMMAND, WPARAM(SC_MINIMIZE as usize), LPARAM(0));
-                    let _ = ShowWindowAsync(h, SW_FORCEMINIMIZE);
-                }
+                force_minimize_single_window(HWND(hwnd_val as *mut _));
                 minimized_list.push(hwnd_val);
             }
             if let Ok(mut guard) = show_desktop_store().lock() {
                 *guard = minimized_list;
             }
-            if let Ok(progman) = FindWindowW(w!("Progman"), PCWSTR::null()) {
-                if !progman.0.is_null() {
-                    let _ = SetForegroundWindow(progman);
-                }
-            }
+            focus_desktop_shell();
             return true;
         }
 
-        // All windows are already minimized -> restore previously minimized batch
+        // All windows are already minimized: restore previously minimized batch
         let saved: Vec<isize> = show_desktop_store()
             .lock()
             .map(|mut g| std::mem::take(&mut *g))
             .unwrap_or_default();
+        let mut last_restored: isize = 0;
         for hwnd_val in saved.into_iter().rev() {
             let h = HWND(hwnd_val as *mut _);
             if IsWindow(h).as_bool() {
-                let _ = ShowWindowAsync(h, SW_RESTORE);
+                restore_window(h);
+                last_restored = hwnd_val;
             }
+        }
+        if last_restored != 0 {
+            restore_and_focus_window(last_restored);
         }
         false
     }
@@ -1383,9 +2247,9 @@ pub fn restore_window_from_tray(hwnd_val: isize) -> bool {
         if matches_window_identity(hwnd, entry.pid, &entry.class_name) {
             let _ = ShowWindow(hwnd, SW_SHOW);
             if IsIconic(hwnd).as_bool() {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
+                restore_window(hwnd);
             }
-            let _ = SetForegroundWindow(hwnd);
+            bring_to_front(hwnd);
             return true;
         }
     }
@@ -1407,7 +2271,7 @@ pub fn restore_all_hidden_tray_windows() {
             if matches_window_identity(hwnd, e.pid, &e.class_name) {
                 let _ = ShowWindow(hwnd, SW_SHOW);
                 if IsIconic(hwnd).as_bool() {
-                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                    restore_window(hwnd);
                 }
             }
         }
@@ -1445,6 +2309,15 @@ const GAME_NEIGHBOR_MARKERS: &[&str] = &[
     "EasyAntiCheat",
     "BattlEye",
     "Galaxy64.dll",
+    "nvngx_dlss.dll",
+    "amd_fidelityfx_dx12.dll",
+    "sl.interposer.dll",
+    "bink2w64.dll",
+    "fmodstudio.dll",
+    "PhysX3_x64.dll",
+    "PhysX_64.dll",
+    "oo2core_9_win64.dll",
+    "oo2core_8_win64.dll",
 ];
 
 const MAX_GAME_PID_CACHE: usize = 256;
@@ -1468,32 +2341,37 @@ pub fn is_game_window_class(class_name: &str) -> bool {
     )
 }
 
+/// Returns the canonical store-launcher family name (e.g. `"steam"`, `"epic"`, `"ea"`,
+/// `"ubisoft"`, `"battlenet"`, `"gog"`, `"riot"`) for known game store clients and their
+/// UI/helper subprocesses, and `None` for actual games or unrelated applications.
+pub fn game_store_launcher_family(exe_path: &str) -> Option<&'static str> {
+    let norm = exe_path.trim().replace('/', "\\").to_ascii_lowercase();
+    if norm.is_empty() || norm.contains(r"\steamapps\") {
+        return None;
+    }
+    if norm.contains(r"\epic games\launcher\") {
+        return Some("epic");
+    }
+    if norm.contains(r"\steam\bin\") {
+        return Some("steam");
+    }
+    let fname = norm.rsplit('\\').next().unwrap_or("");
+    match fname {
+        "steam.exe" | "steamwebhelper.exe" => Some("steam"),
+        "epicgameslauncher.exe" | "epicwebhelper.exe" => Some("epic"),
+        "eadesktop.exe" | "eabackgroundservice.exe" => Some("ea"),
+        "upc.exe" | "ubisoftconnect.exe" | "uplaywebcore.exe" => Some("ubisoft"),
+        "battle.net.exe" | "battle.net helper.exe" => Some("battlenet"),
+        "galaxyclient.exe" | "galaxyclient helper.exe" => Some("gog"),
+        "riotclientservices.exe" | "riotclientux.exe" | "riotclientuxrender.exe" => Some("riot"),
+        _ => None,
+    }
+}
+
 /// Returns `true` for game store launchers that live inside game store folders
 /// but should NOT themselves be treated as fullscreen games.
 pub fn is_game_store_launcher_exe(exe_path: &str) -> bool {
-    let norm = exe_path.trim().replace('/', "\\").to_ascii_lowercase();
-    if norm.is_empty() {
-        return false;
-    }
-    if norm.contains(r"\epic games\launcher\") || norm.contains(r"\steam\bin\") {
-        return true;
-    }
-    let fname = norm.rsplit('\\').next().unwrap_or("");
-    matches!(
-        fname,
-        "steam.exe"
-            | "steamwebhelper.exe"
-            | "epicgameslauncher.exe"
-            | "epicwebhelper.exe"
-            | "eadesktop.exe"
-            | "eabackgroundservice.exe"
-            | "upc.exe"
-            | "ubisoftconnect.exe"
-            | "battle.net.exe"
-            | "galaxyclient.exe"
-            | "riotclientservices.exe"
-            | "riotclientux.exe"
-    )
+    game_store_launcher_family(exe_path).is_some()
 }
 
 /// Pure, zero-disk-I/O game path heuristic matching known game store install locations
@@ -1704,7 +2582,7 @@ pub fn evaluate_occlusion_snapshot(
                 continue;
             }
 
-            let covers_full = rect_covers_target(win.rect, mon.rect, 1);
+            let covers_full = rect_covers_target(win.rect, mon.rect, 2);
             let is_game = win.is_foreground
                 && rect_center_inside(win.rect, mon.rect)
                 && (is_game_window_class(&win.class_name) || is_known_game_exe_path(&win.exe_path));
@@ -2466,7 +3344,7 @@ pub fn discover_desktop_host() -> Option<DesktopHostInfo> {
             WM_SPAWN_WORKERW,
             WPARAM(0x0000_000D),
             LPARAM(0x0000_0001),
-            SMTO_NORMAL,
+            SMTO_ABORTIFHUNG,
             1000,
             Some(&mut msg_result),
         );
@@ -2494,7 +3372,7 @@ pub fn discover_desktop_host() -> Option<DesktopHostInfo> {
                     WM_SPAWN_WORKERW,
                     WPARAM(0),
                     LPARAM(0),
-                    SMTO_NORMAL,
+                    SMTO_ABORTIFHUNG,
                     1000,
                     Some(&mut msg_result),
                 );
@@ -2538,7 +3416,7 @@ pub fn discover_desktop_host() -> Option<DesktopHostInfo> {
             WM_SPAWN_WORKERW,
             WPARAM(0),
             LPARAM(0),
-            SMTO_NORMAL,
+            SMTO_ABORTIFHUNG,
             1000,
             Some(&mut msg_result),
         );
@@ -2711,9 +3589,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_taskbar_and_the_switcher_do_not_rename_the_app_in_the_bar() {
+        for class in [
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+            "ForegroundStaging",
+            "XamlExplorerHostIslandWindow",
+        ] {
+            assert!(is_transient_shell_class(class), "{class}");
+        }
+        // Real folders and the desktop are "Finder".
+        for class in ["CabinetWClass", "ExploreWClass", "Progman", "WorkerW"] {
+            assert!(!is_transient_shell_class(class), "{class}");
+        }
+    }
+
+    #[test]
     fn shell_overlays_are_never_treated_as_fullscreen_games() {
         assert!(is_shell_system_class("Windows.UI.Core.CoreWindow"));
         assert!(is_shell_system_class("XamlExplorerHostIslandWindow"));
+        assert!(is_shell_system_class("Xaml_WindowedPopupClass"));
+        assert!(is_shell_system_class(
+            "Microsoft.UI.Content.PopupWindowSiteBridge"
+        ));
+        assert!(is_shell_system_class("DesktopWindowXamlSource"));
+        assert!(is_shell_system_class("#32768"));
         assert!(is_shell_system_class("Progman"));
         assert!(is_shell_system_class("WorkerW"));
         assert!(is_shell_system_class("Shell_TrayWnd"));
@@ -2723,6 +3623,24 @@ mod tests {
         assert!(!is_shell_system_class("SDL_app"));
         assert!(!is_shell_system_class("UnrealWindow"));
         assert!(!is_shell_system_class("Chrome_WidgetWin_1"));
+
+        // Shell popup host windows must never be minimized, while Explorer folder windows remain eligible
+        assert!(is_non_folder_shell_host_window(
+            r"C:\Windows\explorer.exe",
+            "Xaml_WindowedPopupClass"
+        ));
+        assert!(is_non_folder_shell_host_window(
+            r"C:\Windows\System32\ShellHost.exe",
+            "ApplicationFrameWindow"
+        ));
+        assert!(!is_non_folder_shell_host_window(
+            r"C:\Windows\explorer.exe",
+            "CabinetWClass"
+        ));
+        assert!(!is_non_folder_shell_host_window(
+            r"C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe",
+            "SDL_app"
+        ));
     }
 
     #[test]
@@ -2736,7 +3654,8 @@ mod tests {
                 is_minimized: true,
                 is_active: false,
                 aumid: String::new(),
-                parent_exe_path: String::new(),
+                relaunch_command: String::new(),
+                relaunch_display_name: String::new(),
             },
             WindowInfo {
                 hwnd: 102,
@@ -2746,7 +3665,8 @@ mod tests {
                 is_minimized: true,
                 is_active: false,
                 aumid: String::new(),
-                parent_exe_path: String::new(),
+                relaunch_command: String::new(),
+                relaunch_display_name: String::new(),
             },
         ];
         assert!(is_on_desktop(&[]));
@@ -2844,6 +3764,108 @@ mod tests {
             r"C:\Program Files\Google\Chrome\Application\chrome.exe"
         ));
         assert!(!is_game_window_class("Chrome_WidgetWin_1"));
+
+        // Store-launcher family classification keeps helpers paired and excludes games/steamapps.
+        assert_eq!(
+            game_store_launcher_family(r"C:\Program Files (x86)\Steam\steam.exe"),
+            Some("steam")
+        );
+        assert_eq!(
+            game_store_launcher_family(
+                r"C:\Program Files (x86)\Steam\bin\cef\cef.win7x64\steamwebhelper.exe"
+            ),
+            Some("steam")
+        );
+        assert_eq!(
+            game_store_launcher_family(
+                r"C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe"
+            ),
+            None
+        );
+        assert_eq!(
+            game_store_launcher_family(r"D:\SteamLibrary\steamapps\common\SomeApp\steam.exe"),
+            None
+        );
+        assert_eq!(
+            game_store_launcher_family(
+                r"C:\Program Files (x86)\Epic Games\Launcher\Engine\Binaries\Win64\EpicWebHelper.exe"
+            ),
+            Some("epic")
+        );
+        assert_eq!(
+            game_store_launcher_family(
+                r"D:\Epic Games\Fortnite\FortniteGame\Binaries\Win64\FortniteClient-Win64-Shipping.exe"
+            ),
+            None
+        );
+        assert_eq!(
+            game_store_launcher_family(
+                r"C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\upc.exe"
+            ),
+            Some("ubisoft")
+        );
+    }
+
+    #[test]
+    fn reads_window_aumid_relaunch_command_and_display_name_from_real_hwnd() {
+        use crate::com_guard::ComApartmentGuard;
+        use crate::shortcut::{
+            PKEY_APP_USER_MODEL_ID, PKEY_APP_USER_MODEL_RELAUNCH_COMMAND,
+            PKEY_APP_USER_MODEL_RELAUNCH_DISPLAY_NAME_RESOURCE,
+        };
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, HMENU, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+        };
+        use windows_core::PROPVARIANT;
+
+        let _com = ComApartmentGuard::init_sta().expect("STA COM");
+        unsafe {
+            let hinst = GetModuleHandleW(None).unwrap_or_default();
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("GlassShellIdentityTest"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                16,
+                16,
+                HWND::default(),
+                HMENU::default(),
+                hinst,
+                None,
+            )
+            .expect("create hidden test HWND");
+            let store: IPropertyStore =
+                SHGetPropertyStoreForWindow(hwnd).expect("SHGetPropertyStoreForWindow");
+            store
+                .SetValue(
+                    &PKEY_APP_USER_MODEL_ID,
+                    &PROPVARIANT::from("GlassShell.UnitTest.WindowId"),
+                )
+                .expect("set AUMID");
+            store
+                .SetValue(
+                    &PKEY_APP_USER_MODEL_RELAUNCH_COMMAND,
+                    &PROPVARIANT::from(r#""C:\Apps\MyApp.exe" --app-id=xyz"#),
+                )
+                .expect("set RelaunchCommand");
+            store
+                .SetValue(
+                    &PKEY_APP_USER_MODEL_RELAUNCH_DISPLAY_NAME_RESOURCE,
+                    &PROPVARIANT::from("My Test App"),
+                )
+                .expect("set RelaunchDisplayName");
+            store.Commit().expect("commit window props");
+
+            let id = query_window_shell_identity(hwnd, 0);
+            let _ = DestroyWindow(hwnd);
+
+            assert_eq!(id.aumid, "GlassShell.UnitTest.WindowId");
+            assert_eq!(id.relaunch_command, r#""C:\Apps\MyApp.exe" --app-id=xyz"#);
+            assert_eq!(id.relaunch_display_name, "My Test App");
+        }
     }
 
     #[test]
@@ -3150,5 +4172,217 @@ mod tests {
             false,
             SWP_SHOWWINDOW.0 | SWP_NOACTIVATE.0
         ));
+    }
+
+    #[test]
+    fn maximized_window_is_not_a_fullscreen_game() {
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let mon = rect(0, 0, 2560, 1440);
+        let maximized = rect(-8, -8, 2568, 1448);
+        assert!(rect_covers_target(maximized, mon, 2));
+        assert!(is_plain_maximized_window(
+            WS_CAPTION.0,
+            true,
+            maximized,
+            mon
+        ));
+        // Borderless game, fullscreen UWP app with a caption, and a window that is only large.
+        assert!(!is_plain_maximized_window(0, true, maximized, mon));
+        assert!(!is_plain_maximized_window(WS_CAPTION.0, true, mon, mon));
+        assert!(!is_plain_maximized_window(
+            WS_CAPTION.0,
+            false,
+            maximized,
+            mon
+        ));
+        // Second monitor above and to the right of the main one.
+        let mon2 = rect(2560, -160, 5120, 1440);
+        assert!(is_plain_maximized_window(
+            WS_CAPTION.0,
+            true,
+            rect(2550, -170, 5130, 1450),
+            mon2
+        ));
+    }
+
+    #[test]
+    fn per_monitor_game_silence_isolates_monitors_and_ignores_shell() {
+        let primary = (0, 0, 1920, 1080);
+        let secondary = (1920, 0, 3840, 1080);
+
+        // Fullscreen borderless game on primary silences primary, leaves secondary active.
+        assert!(evaluate_monitor_game_silence(
+            primary,
+            Some(primary),
+            true,
+            false,
+            true,
+            false,
+            2,
+        ));
+        assert!(!evaluate_monitor_game_silence(
+            secondary,
+            Some(primary),
+            true,
+            false,
+            true,
+            false,
+            2,
+        ));
+
+        // Exclusive D3D QUNS on primary silences primary only on multi-monitor.
+        assert!(evaluate_monitor_game_silence(
+            primary,
+            Some(primary),
+            true,
+            false,
+            false,
+            true,
+            2,
+        ));
+        assert!(!evaluate_monitor_game_silence(
+            secondary,
+            Some(primary),
+            true,
+            false,
+            false,
+            true,
+            2,
+        ));
+
+        // Desktop/shell windows (Progman, WorkerW, Shell_TrayWnd) never trigger silence.
+        assert!(!evaluate_monitor_game_silence(
+            primary,
+            Some(primary),
+            true,
+            true,
+            true,
+            true,
+            1,
+        ));
+
+        // Self/invalid/minimized windows never trigger silence.
+        assert!(!evaluate_monitor_game_silence(
+            primary,
+            Some(primary),
+            false,
+            false,
+            true,
+            true,
+            1,
+        ));
+
+        // Normal non-covering window (taskbar visible) does not trigger silence.
+        assert!(!evaluate_monitor_game_silence(
+            primary,
+            Some(primary),
+            true,
+            false,
+            false,
+            false,
+            2,
+        ));
+    }
+
+    #[test]
+    fn borderless_windowed_and_dxgi_flip_offset_detection() {
+        let mon = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let work_with_topbar = RECT {
+            left: 0,
+            top: 28,
+            right: 1920,
+            bottom: 1080,
+        };
+
+        // DXGI flip-model borderless window (1920x1079 or 2px inset) counts as full monitor coverage.
+        let dxgi_flip = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1078,
+        };
+        assert!(window_rect_covers_target(dxgi_flip, mon, 2));
+
+        // Chromeless borderless-windowed game clamped below 28px TopBar matches fullscreen game.
+        let clamped_game = RECT {
+            left: 0,
+            top: 28,
+            right: 1920,
+            bottom: 1080,
+        };
+        assert!(!window_rect_covers_target(clamped_game, mon, 2));
+        assert!(window_rect_covers_target(clamped_game, work_with_topbar, 2));
+        assert!(is_chromeless_work_area_borderless_game(
+            0x8000_0000,
+            true,
+            true
+        ));
+
+        // Titled maximized window (WS_CAPTION = 0x00C0_0000) or non-game borderless app is NOT treated as fullscreen game.
+        assert!(!is_chromeless_work_area_borderless_game(
+            WS_CAPTION.0,
+            true,
+            true
+        ));
+        assert!(!is_chromeless_work_area_borderless_game(
+            0x8000_0000,
+            true,
+            false
+        ));
+    }
+
+    #[test]
+    fn force_minimize_and_alt_tab_demote_policies_cover_borderless_games() {
+        // Owned or tool-styled fullscreen game covering >= 75% of monitor is included in force-minimize.
+        assert!(should_force_min_include_window(
+            false, false, false, true, false, true
+        ));
+        assert!(should_force_min_include_window(
+            true, false, false, false, false, true
+        ));
+        // Transparent or no-activate HUD overlays are never minimized.
+        assert!(!should_force_min_include_window(
+            false, true, false, false, false, true
+        ));
+        assert!(!should_force_min_include_window(
+            false, false, false, false, true, true
+        ));
+        // Small owned popup dialog is skipped unless it has WS_EX_APPWINDOW.
+        assert!(!should_force_min_include_window(
+            false, false, false, true, false, false
+        ));
+        assert!(should_force_min_include_window(
+            false, false, true, true, false, false
+        ));
+
+        // Switching from a topmost borderless game to another window demotes topmost
+        // without forcibly minimizing the borderless game (native Windows behavior).
+        assert!(should_demote_previous_topmost_window(101, 202, true));
+        assert!(!should_demote_previous_topmost_window(101, 202, false));
+        assert!(!should_demote_previous_topmost_window(101, 101, true));
+        assert!(!should_demote_previous_topmost_window(0, 202, true));
+    }
+
+    /// A real foreground window cannot be arranged reliably in tests, so guard the source: the
+    /// switcher must never reach the Dock's click-to-toggle, which minimizes the active window.
+    #[test]
+    fn alt_tab_switch_never_toggles_or_minimizes_the_picked_window() {
+        let src = include_str!("windows_tracker.rs");
+        let start = src.find("pub fn switch_window_from_alt_tab(").unwrap();
+        let body = &src[start..];
+        let body = &body[..body.find("pub fn show_desktop_from_hwnd(").unwrap()];
+        assert!(body.contains("restore_and_focus_window(target_hwnd)"));
+        assert!(!body.contains("activate_or_toggle_window(target_hwnd)"));
+        assert!(!body.contains("SW_MINIMIZE"));
     }
 }

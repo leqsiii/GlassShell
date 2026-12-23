@@ -57,15 +57,17 @@ impl<K: Eq + Hash + Clone, V> BoundedLruCache<K, V> {
     }
 
     pub fn contains_key(&self, key: &K) -> bool {
-        if let Some(entry) = self.entries.get(key) {
-            if let Some(ttl) = self.ttl {
-                if entry.last_used.elapsed() > ttl {
-                    return false;
-                }
+        self.peek(key).is_some()
+    }
+
+    pub fn peek(&self, key: &K) -> Option<&V> {
+        let entry = self.entries.get(key)?;
+        if let Some(ttl) = self.ttl {
+            if entry.last_used.elapsed() > ttl {
+                return None;
             }
-            return true;
         }
-        false
+        Some(&entry.value)
     }
 
     pub fn get(&mut self, key: &K) -> Option<&V> {

@@ -1,10 +1,11 @@
 //! Draft / Review / Apply / Discard transaction model for Settings Center.
 
 use crate::model::{SettingsTab, SliderKind};
+use glass_core::WinKeyTarget;
 use glass_core::{
-    AppConfig, ConfigChangeSet, DockMonitorMode, LogLevel, NotificationBannerPosition,
-    PerformanceProfile, ThemeMode, TopBarModulesConfig, TopBarMonitorMode, UiDensity, UiLang,
-    UpdateChannel,
+    AppConfig, ConfigChangeSet, DockMonitorMode, GlassIslandMode, LogLevel,
+    NotificationBannerPosition, PerformanceProfile, SplitCenter, ThemeMode, TopBarModulesConfig,
+    TopBarMonitorMode, UiDensity, UiLang, UpdateChannel,
 };
 use glass_gfx::ApplyBarState;
 use glass_win_shell::{BatteryDetails, PowerMode, WindowsTaskbarSettings};
@@ -148,6 +149,16 @@ pub fn validate_draft(snap: &SettingsSnapshot) -> Result<(), String> {
     if !cfg.topbar.height.is_finite() || !(20.0..=48.0).contains(&cfg.topbar.height) {
         return Err("topbar.height out of valid range (20..=48)".into());
     }
+    if !cfg.topbar.glass_island.standalone_offset_y.is_finite()
+        || !(0.0..=64.0).contains(&cfg.topbar.glass_island.standalone_offset_y)
+    {
+        return Err("topbar.glass_island.standalone_offset_y out of valid range (0..=64)".into());
+    }
+    if !cfg.topbar.glass_island.standalone_scale.is_finite()
+        || !(0.80..=1.35).contains(&cfg.topbar.glass_island.standalone_scale)
+    {
+        return Err("topbar.glass_island.standalone_scale out of valid range (0.80..=1.35)".into());
+    }
     if !cfg.theme.text_scale.is_finite() || !(0.75..=1.5).contains(&cfg.theme.text_scale) {
         return Err("theme.text_scale out of valid range (0.75..=1.5)".into());
     }
@@ -163,14 +174,23 @@ pub fn validate_draft(snap: &SettingsSnapshot) -> Result<(), String> {
     if !cfg.animations.intensity.is_finite() || !(0.25..=2.0).contains(&cfg.animations.intensity) {
         return Err("animations.intensity out of valid range (0.25..=2.0)".into());
     }
-    if !(16..=1024).contains(&cfg.performance.cache_limit_mb) {
-        return Err("performance.cache_limit_mb out of valid range (16..=1024)".into());
+    if !(16..=256).contains(&cfg.performance.cache_limit_mb) {
+        return Err("performance.cache_limit_mb out of valid range (16..=256)".into());
     }
     if !(1..=50).contains(&cfg.backup.max_backups) {
         return Err("backup.max_backups out of valid range (1..=50)".into());
     }
     if snap.system.battery_saver_threshold > 100 {
         return Err("system.battery_saver_threshold out of valid range (0..=100)".into());
+    }
+    if cfg.wallpaper.dim_pct > 40 {
+        return Err("wallpaper.dim_pct out of valid range (0..=40)".into());
+    }
+    if cfg.wallpaper.blur_pct > 100 {
+        return Err("wallpaper.blur_pct out of valid range (0..=100)".into());
+    }
+    if !(1..=1440).contains(&cfg.wallpaper.slideshow_interval_mins) {
+        return Err("wallpaper.slideshow_interval_mins out of valid range (1..=1440)".into());
     }
     Ok(())
 }
@@ -467,7 +487,7 @@ impl SettingsDraftManager {
             new_s.desktop_context_menu_enabled,
         );
         push_bool!(
-            SettingsTab::General,
+            SettingsTab::FootprintCleanup,
             "general.watchdog",
             "set.watchdog_title",
             old_c.general.enable_watchdog,
@@ -487,6 +507,71 @@ impl SettingsDraftManager {
             old_c.general.launchpad_enabled,
             new_c.general.launchpad_enabled,
         );
+        let screen = |s: Option<usize>| match s {
+            Some(i) => format!("#{}", i + 1),
+            None => lang.t("disp.auto").to_string(),
+        };
+        let middle = |c: SplitCenter| {
+            lang.t(match c {
+                SplitCenter::Left => "disp.left",
+                SplitCenter::Right => "disp.right",
+                SplitCenter::All => "monitor.all",
+                SplitCenter::Seam => "disp.seam",
+            })
+            .to_string()
+        };
+        for (label_key, old_value, new_value) in [
+            (
+                "disp.left_part",
+                screen(old_c.topbar.split_left),
+                screen(new_c.topbar.split_left),
+            ),
+            (
+                "disp.right_part",
+                screen(old_c.topbar.split_right),
+                screen(new_c.topbar.split_right),
+            ),
+            (
+                "disp.middle",
+                middle(old_c.topbar.split_center),
+                middle(new_c.topbar.split_center),
+            ),
+        ] {
+            if old_value != new_value {
+                items.push(DraftChangeItem {
+                    tab: SettingsTab::Displays,
+                    setting_id: "general.displays",
+                    label_key,
+                    old_value,
+                    new_value,
+                    requires_restart: false,
+                });
+            }
+        }
+        let win_key = |c: &AppConfig| {
+            c.general
+                .win_key_opens_menu
+                .then_some(c.general.win_key_target)
+        };
+        if win_key(old_c) != win_key(new_c) {
+            let name = |c: &AppConfig| {
+                match win_key(c) {
+                    None => "Windows",
+                    Some(WinKeyTarget::Start) => lang.t("start.title"),
+                    Some(WinKeyTarget::Launchpad) => "Launchpad",
+                    Some(WinKeyTarget::Menu) => lang.t("start.opt_menu"),
+                }
+                .to_string()
+            };
+            items.push(DraftChangeItem {
+                tab: SettingsTab::General,
+                setting_id: "general.win_key_menu",
+                label_key: "start.win_key",
+                old_value: name(old_c),
+                new_value: name(new_c),
+                requires_restart: false,
+            });
+        }
         push_bool!(
             SettingsTab::General,
             "general.confirm_destructive",
@@ -715,7 +800,7 @@ impl SettingsDraftManager {
             || old_c.dock.monitor_index != new_c.dock.monitor_index
         {
             items.push(DraftChangeItem {
-                tab: SettingsTab::Dock,
+                tab: SettingsTab::Displays,
                 setting_id: "dock.monitor",
                 label_key: "dock_cfg.monitor",
                 old_value: fmt_dock_monitor(
@@ -833,6 +918,13 @@ impl SettingsDraftManager {
         );
         push_bool!(
             SettingsTab::TopBar,
+            "topbar.adaptive_preserve_bright_dark",
+            "tb_cfg.adaptive_preserve_bright_dark",
+            old_c.topbar.adaptive_preserve_bright_dark,
+            new_c.topbar.adaptive_preserve_bright_dark,
+        );
+        push_bool!(
+            SettingsTab::TopBar,
             "topbar.reserve_workarea",
             "tb_cfg.reserve_workarea",
             old_c.topbar.reserve_work_area,
@@ -874,11 +966,136 @@ impl SettingsDraftManager {
             new_c.topbar.show_global_menu,
         );
         push_bool!(
-            SettingsTab::TopBar,
+            SettingsTab::Island,
             "island.enable",
             "island.enable",
             old_c.topbar.glass_island_enabled,
             new_c.topbar.glass_island_enabled,
+        );
+        if old_c.topbar.glass_island.mode != new_c.topbar.glass_island.mode {
+            let fmt_mode = |m: GlassIslandMode| match m {
+                GlassIslandMode::TopBarNotch => lang.t("island.mode_notch"),
+                GlassIslandMode::StandaloneTop => lang.t("island.mode_standalone_top"),
+                GlassIslandMode::StandaloneBottom => lang.t("island.mode_standalone_bottom"),
+            };
+            items.push(DraftChangeItem {
+                tab: SettingsTab::Island,
+                setting_id: "island.mode",
+                label_key: "island.mode",
+                old_value: fmt_mode(old_c.topbar.glass_island.mode).to_string(),
+                new_value: fmt_mode(new_c.topbar.glass_island.mode).to_string(),
+                requires_restart: false,
+            });
+        }
+        push_bool!(
+            SettingsTab::Island,
+            "island.click_only",
+            "island.click_only",
+            old_c.topbar.glass_island.click_only_expand,
+            new_c.topbar.glass_island.click_only_expand,
+        );
+        push_slider!(
+            SettingsTab::Island,
+            "island.offset_y",
+            "island.offset_y",
+            SliderKind::IslandStandaloneOffsetY,
+            old_c.topbar.glass_island.standalone_offset_y
+                != new_c.topbar.glass_island.standalone_offset_y,
+        );
+        push_slider!(
+            SettingsTab::Island,
+            "island.scale",
+            "island.scale",
+            SliderKind::IslandStandaloneScale,
+            old_c.topbar.glass_island.standalone_scale
+                != new_c.topbar.glass_island.standalone_scale,
+        );
+        push_bool!(
+            SettingsTab::Island,
+            "island.show_media",
+            "island.show_media",
+            old_c.topbar.glass_island.show_media,
+            new_c.topbar.glass_island.show_media,
+        );
+        push_bool!(
+            SettingsTab::Island,
+            "island.show_notifs",
+            "island.show_notifs",
+            old_c.topbar.glass_island.show_notifications,
+            new_c.topbar.glass_island.show_notifications,
+        );
+        push_bool!(
+            SettingsTab::Island,
+            "island.show_layout",
+            "island.show_layout",
+            old_c.topbar.glass_island.show_layout_flash,
+            new_c.topbar.glass_island.show_layout_flash,
+        );
+        push_bool!(
+            SettingsTab::Island,
+            "island.show_timers",
+            "island.show_timers",
+            old_c.topbar.glass_island.show_timers,
+            new_c.topbar.glass_island.show_timers,
+        );
+        push_bool!(
+            SettingsTab::Island,
+            "island.show_privacy",
+            "island.show_privacy",
+            old_c.topbar.glass_island.show_camera_mic,
+            new_c.topbar.glass_island.show_camera_mic,
+        );
+        push_bool!(
+            SettingsTab::Island,
+            "island.show_transfers",
+            "island.show_transfers",
+            old_c.topbar.glass_island.show_transfers,
+            new_c.topbar.glass_island.show_transfers,
+        );
+        push_bool!(
+            SettingsTab::Island,
+            "island.show_devices",
+            "island.show_devices",
+            old_c.topbar.glass_island.show_devices,
+            new_c.topbar.glass_island.show_devices,
+        );
+        push_bool!(
+            SettingsTab::Island,
+            "island.show_shelf",
+            "island.show_shelf",
+            old_c.topbar.glass_island.show_shelf,
+            new_c.topbar.glass_island.show_shelf,
+        );
+        push_bool!(
+            SettingsTab::Appearance,
+            "media.player_viz",
+            "media.player_viz",
+            old_c.media.visualizer_in_player,
+            new_c.media.visualizer_in_player,
+        );
+        push_bool!(
+            SettingsTab::Appearance,
+            "media.visualizer_beat_border",
+            "media.visualizer_beat_border",
+            old_c.media.visualizer_beat_border,
+            new_c.media.visualizer_beat_border,
+        );
+        if old_c.media.beat_rim_intensity != new_c.media.beat_rim_intensity {
+            items.push(DraftChangeItem {
+                tab: SettingsTab::Appearance,
+                setting_id: "media.beat_rim_intensity",
+                label_key: "media.beat_rim_intensity",
+                old_value: format!("{:?}", old_c.media.beat_rim_intensity),
+                new_value: format!("{:?}", new_c.media.beat_rim_intensity),
+                requires_restart: false,
+            });
+        }
+        push_bool!(
+            SettingsTab::Dock,
+            "dock.visualizer_beat_border",
+            "dock.visualizer_beat_border",
+            old_c.dock.visualizer_beat_border,
+            new_c.dock.visualizer_beat_border,
         );
         push_bool!(
             SettingsTab::TopBar,
@@ -891,7 +1108,7 @@ impl SettingsDraftManager {
             || old_c.topbar.monitor_index != new_c.topbar.monitor_index
         {
             items.push(DraftChangeItem {
-                tab: SettingsTab::TopBar,
+                tab: SettingsTab::Displays,
                 setting_id: "topbar.monitor",
                 label_key: "tb_cfg.monitor",
                 old_value: fmt_topbar_monitor(
@@ -1013,7 +1230,6 @@ impl SettingsDraftManager {
             SliderKind::TextScale,
             old_c.theme.text_scale != new_c.theme.text_scale,
         );
-
         // Animations
         push_bool!(
             SettingsTab::Animations,
@@ -1051,6 +1267,84 @@ impl SettingsDraftManager {
             old_c.animations.intensity != new_c.animations.intensity,
         );
 
+        // Wallpaper Studio
+        if old_c.wallpaper.mode != new_c.wallpaper.mode {
+            items.push(DraftChangeItem {
+                tab: SettingsTab::Wallpaper,
+                setting_id: "wp.mode",
+                label_key: "wp.mode",
+                old_value: format!("{:?}", old_c.wallpaper.mode),
+                new_value: format!("{:?}", new_c.wallpaper.mode),
+                requires_restart: false,
+            });
+        }
+        if old_c.wallpaper.fit != new_c.wallpaper.fit {
+            items.push(DraftChangeItem {
+                tab: SettingsTab::Wallpaper,
+                setting_id: "wp.fit",
+                label_key: "wp.fit",
+                old_value: format!("{:?}", old_c.wallpaper.fit),
+                new_value: format!("{:?}", new_c.wallpaper.fit),
+                requires_restart: false,
+            });
+        }
+        if old_c.wallpaper.solid_color != new_c.wallpaper.solid_color {
+            let fmt_hex = |c: [u8; 3]| format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]);
+            items.push(DraftChangeItem {
+                tab: SettingsTab::Wallpaper,
+                setting_id: "wp.solid_color",
+                label_key: "wp.solid_color",
+                old_value: fmt_hex(old_c.wallpaper.solid_color),
+                new_value: fmt_hex(new_c.wallpaper.solid_color),
+                requires_restart: false,
+            });
+        }
+        push_slider!(
+            SettingsTab::Wallpaper,
+            "wp.dim_pct",
+            "wp.dim_pct",
+            SliderKind::WallpaperDim,
+            old_c.wallpaper.dim_pct != new_c.wallpaper.dim_pct,
+        );
+        push_slider!(
+            SettingsTab::Wallpaper,
+            "wp.blur_pct",
+            "wp.blur_pct",
+            SliderKind::WallpaperBlur,
+            old_c.wallpaper.blur_pct != new_c.wallpaper.blur_pct,
+        );
+        push_bool!(
+            SettingsTab::Wallpaper,
+            "wp.auto_accent",
+            "wp.auto_accent",
+            old_c.wallpaper.auto_accent_from_wallpaper,
+            new_c.wallpaper.auto_accent_from_wallpaper,
+        );
+        push_bool!(
+            SettingsTab::Wallpaper,
+            "wp.slideshow_shuffle",
+            "wp.slideshow_shuffle",
+            old_c.wallpaper.slideshow_shuffle,
+            new_c.wallpaper.slideshow_shuffle,
+        );
+        push_bool!(
+            SettingsTab::Wallpaper,
+            "wp.slideshow_pause_on_battery",
+            "wp.slideshow_battery",
+            old_c.wallpaper.slideshow_pause_on_battery,
+            new_c.wallpaper.slideshow_pause_on_battery,
+        );
+        if old_c.wallpaper.slideshow_interval_mins != new_c.wallpaper.slideshow_interval_mins {
+            items.push(DraftChangeItem {
+                tab: SettingsTab::Wallpaper,
+                setting_id: "wp.slideshow_interval",
+                label_key: "wp.slideshow_interval",
+                old_value: format!("{}m", old_c.wallpaper.slideshow_interval_mins),
+                new_value: format!("{}m", new_c.wallpaper.slideshow_interval_mins),
+                requires_restart: false,
+            });
+        }
+
         // Performance
         if old_c.performance.profile != new_c.performance.profile {
             items.push(DraftChangeItem {
@@ -1072,13 +1366,6 @@ impl SettingsDraftManager {
                 requires_restart: true,
             });
         }
-        push_bool!(
-            SettingsTab::Performance,
-            "perf.pause_hidden",
-            "perf.pause_hidden",
-            old_c.performance.pause_hidden_rendering,
-            new_c.performance.pause_hidden_rendering,
-        );
         push_slider!(
             SettingsTab::Performance,
             "perf.cache_limit",
@@ -1127,7 +1414,7 @@ impl SettingsDraftManager {
             old_c.battery.low_battery_alert_pct != new_c.battery.low_battery_alert_pct,
         );
         push_bool!(
-            SettingsTab::Battery,
+            SettingsTab::TopBar,
             "bat.show_topbar",
             "bat.show_topbar",
             old_c.topbar.show_battery,
@@ -1142,7 +1429,7 @@ impl SettingsDraftManager {
                 glass_core::BatteryDisplayMode::PercentOnly => lang.t("bat.mode_pct"),
             };
             items.push(DraftChangeItem {
-                tab: SettingsTab::Battery,
+                tab: SettingsTab::TopBar,
                 setting_id: "bat.display_mode",
                 label_key: "bat.display_mode",
                 old_value: fmt_mode(old_bat_mode).to_string(),
@@ -1151,7 +1438,7 @@ impl SettingsDraftManager {
             });
         }
         push_bool!(
-            SettingsTab::Battery,
+            SettingsTab::TopBar,
             "bat.colorize",
             "bat.colorize",
             old_c.battery.colorize_icon,
@@ -1257,6 +1544,13 @@ impl SettingsDraftManager {
             old_c.powertools.center_window,
             new_c.powertools.center_window,
         );
+        push_bool!(
+            SettingsTab::PowerTools,
+            "pt.alt_tab",
+            "pt_cfg.alt_tab_title",
+            old_c.powertools.alt_tab_switcher,
+            new_c.powertools.alt_tab_switcher,
+        );
 
         // Notifications & Privacy
         push_bool!(
@@ -1320,7 +1614,7 @@ impl SettingsDraftManager {
         }
         if old_c.privacy.log_level != new_c.privacy.log_level {
             items.push(DraftChangeItem {
-                tab: SettingsTab::NotificationsPrivacy,
+                tab: SettingsTab::FootprintCleanup,
                 setting_id: "priv.log_level",
                 label_key: "priv.log_level",
                 old_value: fmt_log_level(old_c.privacy.log_level, lang),
@@ -1329,7 +1623,7 @@ impl SettingsDraftManager {
             });
         }
         push_bool!(
-            SettingsTab::NotificationsPrivacy,
+            SettingsTab::FootprintCleanup,
             "priv.diag_mode",
             "priv.diag_mode",
             old_c.privacy.diagnostic_mode,
@@ -1538,6 +1832,7 @@ fn fmt_dock_monitor(mode: DockMonitorMode, index: usize, lang: UiLang) -> String
     match mode {
         DockMonitorMode::Primary => lang.t("monitor.primary").to_string(),
         DockMonitorMode::Specific => format!("#{}", index + 1),
+        DockMonitorMode::Follow => lang.t("req.dock_follow").to_string(),
     }
 }
 
@@ -1546,6 +1841,7 @@ fn fmt_topbar_monitor(mode: TopBarMonitorMode, index: usize, lang: UiLang) -> St
         TopBarMonitorMode::Primary => lang.t("monitor.primary").to_string(),
         TopBarMonitorMode::Specific => format!("#{}", index + 1),
         TopBarMonitorMode::All => lang.t("monitor.all").to_string(),
+        TopBarMonitorMode::Split => lang.t("disp.split").to_string(),
     }
 }
 
@@ -1563,6 +1859,7 @@ fn fmt_theme_mode(m: ThemeMode, lang: UiLang) -> String {
         ThemeMode::System => lang.t("app_cfg.theme_system"),
         ThemeMode::Dark => lang.t("app_cfg.theme_dark"),
         ThemeMode::Light => lang.t("app_cfg.theme_light"),
+        ThemeMode::Schedule => lang.t("pt_cfg.light_switch_title"),
     }
     .to_string()
 }

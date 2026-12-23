@@ -2,9 +2,10 @@ use crate::icons::{extract_icon_from_hicon, extract_icon_from_path};
 use crate::taskbar::find_real_explorer_tray_hwnd;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
@@ -27,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     RegisterWindowMessageW, SendMessageTimeoutW, SendNotifyMessageW, SetForegroundWindow, SetTimer,
     SetWindowPos, TranslateMessage, ASFW_ANY, CS_DBLCLKS, HMENU, HWND_BROADCAST, HWND_MESSAGE,
     HWND_TOPMOST, MSG, MSGFLT_ALLOW, SMTO_ABORTIFHUNG, SMTO_NORMAL, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, WM_CLOSE, WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_LBUTTONDBLCLK,
+    SWP_NOSIZE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_COPYDATA, WM_DESTROY, WM_LBUTTONDBLCLK,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_RBUTTONDOWN, WM_RBUTTONUP,
     WM_SYSCOMMAND, WM_TIMER, WM_USER, WNDCLASSEXW, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP,
@@ -40,11 +41,50 @@ const NIN_SELECT: u32 = WM_USER;
 const TIMER_TRAY_MAINT_ID: usize = 71;
 const TIMER_BROADCAST_RETRY_ID: usize = 72;
 const TIMER_BROADCAST_RETRY2_ID: usize = 73;
+const WM_APP_TRAY_SYNC_TIMER: u32 = WM_APP + 1;
+/// Hard upper bound on tracked tray icons and icon rects to keep memory & pruning O(1).
+pub const MAX_TRAY_ICONS: usize = 128;
 
 static TRAY_MAINT_INTERVAL_MS: AtomicU32 = AtomicU32::new(3000);
+static TRAY_READER_SUSPENDED: AtomicBool = AtomicBool::new(false);
+static TRAY_HOST_HWND: AtomicIsize = AtomicIsize::new(0);
+
+/// Keeps the maintenance period sane without cutting the performance profiles' 15–30 s down.
+fn clamp_tray_maint_interval_ms(ms: u32) -> u32 {
+    ms.clamp(1_000, 60_000)
+}
 
 pub fn set_tray_maint_interval_ms(ms: u32) {
-    TRAY_MAINT_INTERVAL_MS.store(ms.clamp(1000, 10_000), Ordering::Relaxed);
+    let clamped = clamp_tray_maint_interval_ms(ms);
+    let prev = TRAY_MAINT_INTERVAL_MS.swap(clamped, Ordering::Relaxed);
+    if prev != clamped && !TRAY_READER_SUSPENDED.load(Ordering::Acquire) {
+        let raw = TRAY_HOST_HWND.load(Ordering::Acquire);
+        if raw != 0 {
+            unsafe {
+                let h = HWND(raw as *mut _);
+                if IsWindow(h).as_bool() {
+                    let _ = PostMessageW(h, WM_APP_TRAY_SYNC_TIMER, WPARAM(0), LPARAM(0));
+                }
+            }
+        }
+    }
+}
+
+/// Suspends or resumes background `TIMER_TRAY_MAINT_ID` polling (e.g. during session lock or display-off)
+/// so the tray proxy performs zero periodic timer/Z-order churn while the user is away.
+pub fn set_tray_reader_suspended(paused: bool) {
+    let prev = TRAY_READER_SUSPENDED.swap(paused, Ordering::AcqRel);
+    if prev != paused {
+        let raw = TRAY_HOST_HWND.load(Ordering::Acquire);
+        if raw != 0 {
+            unsafe {
+                let h = HWND(raw as *mut _);
+                if IsWindow(h).as_bool() {
+                    let _ = PostMessageW(h, WM_APP_TRAY_SYNC_TIMER, WPARAM(0), LPARAM(0));
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -190,9 +230,29 @@ impl TraySharedState {
 /// forwards everything cleanly to Explorer's real `Shell_TrayWnd` so Windows stays 100% in sync,
 /// and dispatches genuine Win32 mouse/context-menu callbacks (`WM_LBUTTON*`, `WM_RBUTTON*`,
 /// `WM_MBUTTON*`, `NIN_SELECT`, `WM_CONTEXTMENU`) directly to each application's tray window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrayHostLifecycle {
+    Starting,
+    Running(isize),
+    Exited,
+}
+
+struct TrayExitGuard(Arc<(Mutex<TrayHostLifecycle>, Condvar)>);
+
+impl Drop for TrayExitGuard {
+    fn drop(&mut self) {
+        if let Ok(mut st) = self.0 .0.lock() {
+            *st = TrayHostLifecycle::Exited;
+            self.0 .1.notify_all();
+        }
+    }
+}
+
 pub struct SystemTrayMirror {
     shared: Arc<Mutex<TraySharedState>>,
     host_hwnd: Arc<AtomicIsize>,
+    startup_cancel: Arc<AtomicBool>,
+    lifecycle: Arc<(Mutex<TrayHostLifecycle>, Condvar)>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -221,17 +281,29 @@ impl SystemTrayMirror {
             wm_taskbar_created,
         }));
         let host_hwnd = Arc::new(AtomicIsize::new(0));
+        let startup_cancel = Arc::new(AtomicBool::new(false));
+        let lifecycle = Arc::new((Mutex::new(TrayHostLifecycle::Starting), Condvar::new()));
 
         let shared_bg = Arc::clone(&shared);
         let host_bg = Arc::clone(&host_hwnd);
+        let cancel_bg = Arc::clone(&startup_cancel);
+        let lifecycle_bg = Arc::clone(&lifecycle);
         let worker = thread::Builder::new()
             .name("glass-tray-host".into())
-            .spawn(move || run_tray_host_thread(shared_bg, host_bg))
+            .spawn(move || run_tray_host_thread(shared_bg, host_bg, cancel_bg, lifecycle_bg))
             .ok();
+        if worker.is_none() {
+            if let Ok(mut st) = lifecycle.0.lock() {
+                *st = TrayHostLifecycle::Exited;
+                lifecycle.1.notify_all();
+            }
+        }
 
         Self {
             shared,
             host_hwnd,
+            startup_cancel,
+            lifecycle,
             worker,
         }
     }
@@ -401,14 +473,50 @@ impl SystemTrayMirror {
 
 impl Drop for SystemTrayMirror {
     fn drop(&mut self) {
-        let hwnd_val = self.host_hwnd.swap(0, Ordering::SeqCst);
-        if hwnd_val != 0 {
-            unsafe {
-                let _ = PostMessageW(HWND(hwnd_val as *mut _), WM_CLOSE, WPARAM(0), LPARAM(0));
+        self.startup_cancel.store(true, Ordering::SeqCst);
+
+        let observed = {
+            let (lock, cv) = &*self.lifecycle;
+            if let Ok(guard) = lock.lock() {
+                let res = cv.wait_timeout_while(guard, Duration::from_secs(2), |st| {
+                    matches!(*st, TrayHostLifecycle::Starting)
+                });
+                res.map(|(g, _)| *g).unwrap_or(TrayHostLifecycle::Starting)
+            } else {
+                TrayHostLifecycle::Exited
             }
+        };
+
+        let hwnd_val = match observed {
+            TrayHostLifecycle::Running(h) => {
+                let prev = self.host_hwnd.swap(0, Ordering::SeqCst);
+                if h != 0 {
+                    h
+                } else {
+                    prev
+                }
+            }
+            _ => self.host_hwnd.swap(0, Ordering::SeqCst),
+        };
+
+        let mut can_join = matches!(observed, TrayHostLifecycle::Exited);
+        if hwnd_val != 0 {
+            // SAFETY: Posting `WM_CLOSE` asynchronously to our tray host window without holding any lock.
+            let posted = unsafe {
+                PostMessageW(HWND(hwnd_val as *mut _), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok()
+            };
+            let alive = unsafe { IsWindow(HWND(hwnd_val as *mut _)).as_bool() };
+            if posted || !alive {
+                can_join = true;
+            }
+        } else if matches!(observed, TrayHostLifecycle::Running(0)) {
+            can_join = true;
         }
+
         if let Some(handle) = self.worker.take() {
-            let _ = handle.join();
+            if can_join {
+                let _ = handle.join();
+            }
         }
     }
 }
@@ -795,6 +903,23 @@ fn read_win11_promoted_settings() -> PromotedSettings {
 thread_local! {
     static HOST_SHARED: std::cell::RefCell<Option<Arc<Mutex<TraySharedState>>>> =
         const { std::cell::RefCell::new(None) };
+    static HOST_MAINT_TIMER_STATE: std::cell::Cell<(bool, u32)> =
+        const { std::cell::Cell::new((false, 0)) };
+}
+
+unsafe fn sync_tray_maint_timer(hwnd: HWND) {
+    let paused = TRAY_READER_SUSPENDED.load(Ordering::Acquire);
+    let desired = TRAY_MAINT_INTERVAL_MS.load(Ordering::Relaxed);
+    let (running, cur_ms) = HOST_MAINT_TIMER_STATE.with(|s| s.get());
+    if paused {
+        if running {
+            let _ = KillTimer(hwnd, TIMER_TRAY_MAINT_ID);
+            HOST_MAINT_TIMER_STATE.with(|s| s.set((false, 0)));
+        }
+    } else if !running || cur_ms != desired {
+        let _ = SetTimer(hwnd, TIMER_TRAY_MAINT_ID, desired, None);
+        HOST_MAINT_TIMER_STATE.with(|s| s.set((true, desired)));
+    }
 }
 
 fn forward_to_explorer(
@@ -1100,6 +1225,24 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) {
     g.next_revision = g.next_revision.wrapping_add(1).max(1);
     let rev = g.next_revision;
 
+    // Enforce hard cap (<= MAX_TRAY_ICONS): prune dead HWNDs first, then drop oldest hidden/excess entry.
+    if g.icons.len() >= MAX_TRAY_ICONS {
+        unsafe {
+            g.icons
+                .retain(|it| IsWindow(HWND(it.key.hwnd as *mut _)).as_bool());
+        }
+        if g.icons.len() >= MAX_TRAY_ICONS {
+            if let Some(pos) = g.icons.iter().position(|it| it.is_hidden) {
+                g.icons.remove(pos);
+            } else {
+                g.icons.remove(0);
+            }
+        }
+        let alive: std::collections::HashSet<TrayIconKey> =
+            g.icons.iter().map(|it| it.key).collect();
+        g.icon_rects.retain(|k, _| alive.contains(k));
+    }
+
     g.icons.push(TrayAppIcon {
         key,
         stable_id,
@@ -1119,6 +1262,11 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) {
         icon_revision: rev,
         icon_rgba,
     });
+    if g.icon_rects.len() > MAX_TRAY_ICONS {
+        let alive: std::collections::HashSet<TrayIconKey> =
+            g.icons.iter().map(|it| it.key).collect();
+        g.icon_rects.retain(|k, _| alive.contains(k));
+    }
     g.notify_ui();
 }
 
@@ -1212,6 +1360,10 @@ unsafe fn tray_host_wnd_proc_inner(
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
+        WM_APP_TRAY_SYNC_TIMER => {
+            sync_tray_maint_timer(hwnd);
+            LRESULT(0)
+        }
         WM_TIMER => {
             if wparam.0 == TIMER_BROADCAST_RETRY_ID || wparam.0 == TIMER_BROADCAST_RETRY2_ID {
                 let _ = KillTimer(hwnd, wparam.0);
@@ -1228,20 +1380,34 @@ unsafe fn tray_host_wnd_proc_inner(
                 broadcast_taskbar_created(wm_tc);
                 crate::taskbar::enforce_taskbar_hidden();
             } else if wparam.0 == TIMER_TRAY_MAINT_ID {
+                if TRAY_READER_SUSPENDED.load(Ordering::Acquire) {
+                    sync_tray_maint_timer(hwnd);
+                    return LRESULT(0);
+                }
                 let desired = TRAY_MAINT_INTERVAL_MS.load(Ordering::Relaxed);
-                let _ = SetTimer(hwnd, TIMER_TRAY_MAINT_ID, desired, None);
+                let (running, cur_ms) = HOST_MAINT_TIMER_STATE.with(|s| s.get());
+                if !running || cur_ms != desired {
+                    let _ = SetTimer(hwnd, TIMER_TRAY_MAINT_ID, desired, None);
+                    HOST_MAINT_TIMER_STATE.with(|s| s.set((true, desired)));
+                }
                 ensure_host_z_order(hwnd);
                 HOST_SHARED.with(|c| {
                     if let Some(shared) = c.try_borrow().ok().and_then(|g| g.clone()) {
                         if let Ok(mut g) = shared.lock() {
+                            if g.icons.is_empty() && g.icon_rects.is_empty() {
+                                return;
+                            }
                             let before = g.icons.len();
                             g.icons
                                 .retain(|it| IsWindow(HWND(it.key.hwnd as *mut _)).as_bool());
-                            if g.icons.len() != before {
+                            let over_rect_cap = g.icon_rects.len() > g.icons.len();
+                            if g.icons.len() != before || over_rect_cap {
                                 let alive: std::collections::HashSet<TrayIconKey> =
                                     g.icons.iter().map(|it| it.key).collect();
                                 g.icon_rects.retain(|k, _| alive.contains(k));
-                                g.notify_ui();
+                                if g.icons.len() != before {
+                                    g.notify_ui();
+                                }
                             }
                         }
                     }
@@ -1292,7 +1458,17 @@ unsafe extern "system" fn tray_notify_child_proc(
     .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
 }
 
-fn run_tray_host_thread(shared: Arc<Mutex<TraySharedState>>, host_hwnd_out: Arc<AtomicIsize>) {
+fn run_tray_host_thread(
+    shared: Arc<Mutex<TraySharedState>>,
+    host_hwnd_out: Arc<AtomicIsize>,
+    startup_cancel: Arc<AtomicBool>,
+    lifecycle: Arc<(Mutex<TrayHostLifecycle>, Condvar)>,
+) {
+    let _exit_guard = TrayExitGuard(Arc::clone(&lifecycle));
+    if startup_cancel.load(Ordering::Acquire) {
+        return;
+    }
+
     HOST_SHARED.with(|c| *c.borrow_mut() = Some(Arc::clone(&shared)));
 
     unsafe {
@@ -1319,6 +1495,11 @@ fn run_tray_host_thread(shared: Arc<Mutex<TraySharedState>>, host_hwnd_out: Arc<
             ..Default::default()
         };
         RegisterClassExW(&wc_notify);
+
+        if startup_cancel.load(Ordering::Acquire) {
+            HOST_SHARED.with(|c| *c.borrow_mut() = None);
+            return;
+        }
 
         let Ok(hwnd) = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -1365,18 +1546,34 @@ fn run_tray_host_thread(shared: Arc<Mutex<TraySharedState>>, host_hwnd_out: Arc<
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         );
 
-        host_hwnd_out.store(hwnd.0 as isize, Ordering::SeqCst);
+        // Publish `Running(hwnd)` and check `startup_cancel` under the lifecycle mutex so
+        // `Drop` can never lose `WM_CLOSE` or deadlock waiting in `handle.join()`.
+        let cancelled = match lifecycle.0.lock() {
+            Ok(mut st) => {
+                if startup_cancel.load(Ordering::SeqCst) {
+                    true
+                } else {
+                    host_hwnd_out.store(hwnd.0 as isize, Ordering::SeqCst);
+                    TRAY_HOST_HWND.store(hwnd.0 as isize, Ordering::Release);
+                    *st = TrayHostLifecycle::Running(hwnd.0 as isize);
+                    lifecycle.1.notify_all();
+                    false
+                }
+            }
+            Err(_) => true,
+        };
+        if cancelled {
+            let _ = DestroyWindow(hwnd);
+            HOST_SHARED.with(|c| *c.borrow_mut() = None);
+            return;
+        }
 
         // Broadcast `TaskbarCreated` shortly after message loop starts (plus a delayed retry) so every
         // running app — including HWND_MESSAGE owners like Steam — re-registers its real tray icon.
         let _ = SetTimer(hwnd, TIMER_BROADCAST_RETRY_ID, 80, None);
         let _ = SetTimer(hwnd, TIMER_BROADCAST_RETRY2_ID, 1500, None);
-        let _ = SetTimer(
-            hwnd,
-            TIMER_TRAY_MAINT_ID,
-            TRAY_MAINT_INTERVAL_MS.load(Ordering::Relaxed),
-            None,
-        );
+        HOST_MAINT_TIMER_STATE.with(|s| s.set((false, 0)));
+        sync_tray_maint_timer(hwnd);
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, HWND::default(), 0, 0).0 > 0 {
@@ -1384,6 +1581,13 @@ fn run_tray_host_thread(shared: Arc<Mutex<TraySharedState>>, host_hwnd_out: Arc<
             DispatchMessageW(&msg);
         }
 
+        let _ = TRAY_HOST_HWND.compare_exchange(
+            hwnd.0 as isize,
+            0,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+        HOST_MAINT_TIMER_STATE.with(|s| s.set((false, 0)));
         host_hwnd_out.store(0, Ordering::SeqCst);
     }
 
@@ -1710,5 +1914,20 @@ mod tests {
             r"C:\Program Files (x86)\Steam\steam.exe",
             "Steam"
         ));
+    }
+
+    #[test]
+    fn tray_maint_interval_honours_every_performance_profile() {
+        use glass_core::PerformanceProfile as Profile;
+        for profile in [
+            Profile::LowResource,
+            Profile::Balanced,
+            Profile::HighQuality,
+        ] {
+            let ms = profile.tray_maint_interval_ms();
+            assert_eq!(clamp_tray_maint_interval_ms(ms), ms);
+        }
+        assert_eq!(clamp_tray_maint_interval_ms(0), 1_000);
+        assert_eq!(clamp_tray_maint_interval_ms(u32::MAX), 60_000);
     }
 }

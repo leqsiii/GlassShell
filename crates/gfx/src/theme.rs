@@ -2,13 +2,50 @@
 
 use crate::motion::MotionTokens;
 use crate::surface::GfxSurface;
-use glass_core::{AnimationConfig, ThemeConfig, ThemeMode};
+use glass_core::design::{
+    CATCHLIGHT_DARK_ALPHA, CATCHLIGHT_LIGHT_ALPHA, SHEEN_ACCENT_ALPHA, SHEEN_DARK_ALPHA,
+    SHEEN_LIGHT_ALPHA, SHEEN_REACH_DIP, SHEEN_REACH_RATIO,
+};
+use glass_core::{
+    AccentPalette, AnimationConfig, ChromaticEdgeMode, GlassPreset, SemanticBadgeTone, SurfaceRole,
+    ThemeConfig, ThemeMode, DARK_BASE_RGB, HAIRLINE_DARK_ALPHA, HAIRLINE_LIGHT_ALPHA,
+    LIGHT_BASE_RGB, LIGHT_INK_RGB, ROSE_PINK_RGB, SPLIT_DARK_ALPHA, SPLIT_LIGHT_ALPHA,
+};
 use std::sync::{Mutex, OnceLock};
-use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D_POINT_2F, D2D_RECT_F,
+};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_PRIMITIVE_BLEND_COPY,
+    D2D1_PRIMITIVE_BLEND_SOURCE_OVER, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
+
+/// Canonical 1.0 DIP hairline colors (`DESIGN.md` §2).
+pub const HAIRLINE_DARK: D2D1_COLOR_F = D2D1_COLOR_F {
+    r: 1.0,
+    g: 1.0,
+    b: 1.0,
+    a: HAIRLINE_DARK_ALPHA,
+};
+pub const HAIRLINE_LIGHT: D2D1_COLOR_F = D2D1_COLOR_F {
+    r: LIGHT_INK_RGB[0] as f32 / 255.0,
+    g: LIGHT_INK_RGB[1] as f32 / 255.0,
+    b: LIGHT_INK_RGB[2] as f32 / 255.0,
+    a: HAIRLINE_LIGHT_ALPHA,
+};
+pub const SPLIT_DARK: D2D1_COLOR_F = D2D1_COLOR_F {
+    r: 1.0,
+    g: 1.0,
+    b: 1.0,
+    a: SPLIT_DARK_ALPHA,
+};
+pub const SPLIT_LIGHT: D2D1_COLOR_F = D2D1_COLOR_F {
+    r: LIGHT_INK_RGB[0] as f32 / 255.0,
+    g: LIGHT_INK_RGB[1] as f32 / 255.0,
+    b: LIGHT_INK_RGB[2] as f32 / 255.0,
+    a: SPLIT_LIGHT_ALPHA,
+};
 
 #[derive(Debug, Clone, Copy)]
 pub struct AccentPreset {
@@ -17,6 +54,10 @@ pub struct AccentPreset {
 }
 
 pub const ACCENT_PRESETS: &[AccentPreset] = &[
+    AccentPreset {
+        name: "Malina",
+        rgba: [0.84, 0.12, 0.41, 1.0],
+    },
     AccentPreset {
         name: "Ocean Blue",
         rgba: [0.02, 0.42, 0.95, 1.0],
@@ -35,7 +76,12 @@ pub const ACCENT_PRESETS: &[AccentPreset] = &[
     },
     AccentPreset {
         name: "Rose",
-        rgba: [0.82, 0.17, 0.38, 1.0],
+        rgba: [
+            ROSE_PINK_RGB[0] as f32 / 255.0,
+            ROSE_PINK_RGB[1] as f32 / 255.0,
+            ROSE_PINK_RGB[2] as f32 / 255.0,
+            1.0,
+        ],
     },
     AccentPreset {
         name: "Amber",
@@ -56,6 +102,7 @@ pub fn resolve_dark_mode(cfg: &ThemeConfig, os_dark: bool) -> bool {
         ThemeMode::Dark => true,
         ThemeMode::Light => false,
         ThemeMode::System => os_dark,
+        ThemeMode::Schedule => cfg.dark_mode,
     }
 }
 
@@ -100,25 +147,39 @@ pub fn contrast_ratio(a: D2D1_COLOR_F, b: D2D1_COLOR_F) -> f32 {
     (hi + 0.05) / (lo + 0.05)
 }
 
-/// Selects high-contrast ink or white foreground text for an arbitrary solid surface color.
+/// Selects high-contrast ink (`#0C0E12`) or white (`#FFFFFF`) foreground text for an arbitrary solid surface color.
 pub fn contrasting_text_on(bg: D2D1_COLOR_F) -> D2D1_COLOR_F {
     let dark_ink = D2D1_COLOR_F {
-        r: 0.05,
-        g: 0.06,
-        b: 0.08,
+        r: LIGHT_INK_RGB[0] as f32 / 255.0,
+        g: LIGHT_INK_RGB[1] as f32 / 255.0,
+        b: LIGHT_INK_RGB[2] as f32 / 255.0,
         a: 1.0,
     };
     let light_ink = D2D1_COLOR_F {
-        r: 0.99,
-        g: 0.99,
+        r: 1.0,
+        g: 1.0,
         b: 1.0,
         a: 1.0,
     };
-    if contrast_ratio(bg, dark_ink) >= contrast_ratio(bg, light_ink) {
+    if contrast_ratio(bg, dark_ink) > contrast_ratio(bg, light_ink) {
         dark_ink
     } else {
         light_ink
     }
+}
+
+#[inline]
+fn tint_rgb(base: [f32; 3], accent: D2D1_COLOR_F, strength: f32) -> (f32, f32, f32) {
+    let s = if strength.is_finite() {
+        strength.clamp(0.0, 0.15)
+    } else {
+        0.0
+    };
+    (
+        (base[0] * (1.0 - s) + accent.r * s).clamp(0.0, 1.0),
+        (base[1] * (1.0 - s) + accent.g * s).clamp(0.0, 1.0),
+        (base[2] * (1.0 - s) + accent.b * s).clamp(0.0, 1.0),
+    )
 }
 
 /// Shifts RGB brightness linearly by `delta` (`-1.0..=1.0`), preserving alpha.
@@ -136,6 +197,7 @@ pub fn adjust_brightness(c: D2D1_COLOR_F, delta: f32) -> D2D1_COLOR_F {
 pub struct TypographyTokens {
     pub display: f32,
     pub page_title: f32,
+    pub title: f32,
     pub section_heading: f32,
     pub body: f32,
     pub secondary: f32,
@@ -194,7 +256,9 @@ impl RadiiTokens {
     /// inside a container with `outer` radius.
     #[inline]
     pub fn inner(&self, outer: f32, inset: f32) -> f32 {
-        (outer - inset).clamp(2.0, outer.max(2.0))
+        (outer - inset)
+            .max(glass_core::R_KEYCAP)
+            .min(outer.max(2.0))
     }
 
     /// Resolves the Dock pill corner radius: either synced to the ecosystem scale or using
@@ -326,6 +390,12 @@ pub struct DesignTokens {
     pub bg_primary: D2D1_COLOR_F,
     pub bg_secondary: D2D1_COLOR_F,
     pub popover_bg: D2D1_COLOR_F,
+    /// What lies behind the window these tokens paint, when it was read at open time.
+    pub backdrop: Option<glass_core::BackdropLuma>,
+    /// The backdrop turned the theme's appearance around: the user's theme is `dark ^ flipped`.
+    pub flipped: bool,
+    /// Opaque neutral window without glass optics: see [`DesignTokens::solid_window`].
+    pub solid: bool,
     pub text_secondary: D2D1_COLOR_F,
     pub divider: D2D1_COLOR_F,
     pub accent_hover: D2D1_COLOR_F,
@@ -372,6 +442,9 @@ pub struct DesignTokens {
     pub radii: RadiiTokens,
     pub effects: EffectTokens,
     pub motion: MotionTokens,
+    pub chromatic_edge: ChromaticEdgeMode,
+    pub glass_preset: GlassPreset,
+    pub glass_tint_strength: f32,
 }
 
 impl DesignTokens {
@@ -434,62 +507,69 @@ impl DesignTokens {
         let op_t = ((glass_opacity - 0.15) / 0.80).clamp(0.0, 1.0);
         let border_scale = (border_opacity / 0.26).clamp(0.25, 2.2);
 
-        let bg_alpha = if a11y.high_contrast {
-            1.0
-        } else if a11y.reduced_transparency {
-            0.99
-        } else if blur_active {
-            if dark {
-                0.34 + 0.48 * op_t
-            } else {
-                0.42 + 0.44 * op_t
-            }
-        } else {
-            0.97
+        // Glass alpha comes only from `SurfaceRole`. A stored preset is honoured while it
+        // still matches `glass_opacity`; a hand-tuned opacity drives the `Custom` curve.
+        let preset = match theme.glass_preset.glass_opacity_value() {
+            Some(v) if (v - glass_opacity).abs() < 0.005 => theme.glass_preset,
+            _ => GlassPreset::Custom,
         };
-        let glass_alpha = if a11y.high_contrast {
-            1.0
-        } else if a11y.reduced_transparency {
-            0.98
-        } else if blur_active {
-            if dark {
-                0.28 + 0.50 * op_t
+        let role_alpha = |role: SurfaceRole| role.alpha(dark, preset, op_t);
+        // Accessibility and blur-off fallbacks stay near-solid and bypass the roles.
+        let surface_alpha = |role: SurfaceRole, reduced: f32, no_blur: f32| {
+            if a11y.high_contrast {
+                1.0
+            } else if a11y.reduced_transparency {
+                reduced
+            } else if blur_active {
+                role_alpha(role)
             } else {
-                0.36 + 0.48 * op_t
+                no_blur
             }
-        } else {
-            0.96
-        };
-        let elevated_alpha = if a11y.high_contrast {
-            1.0
-        } else if a11y.reduced_transparency {
-            0.99
-        } else if blur_active {
-            if dark {
-                0.38 + 0.46 * op_t
-            } else {
-                0.46 + 0.42 * op_t
-            }
-        } else {
-            0.98
         };
 
-        let accent = color_from_rgba(theme.accent_color, Some(1.0));
-        let accent_hover = adjust_brightness(accent, if dark { 0.04 } else { -0.06 });
-        let accent_active = adjust_brightness(accent, if dark { -0.07 } else { -0.14 });
-        let accent_text = contrasting_text_on(accent);
-        let accent_soft = color_from_rgba(theme.accent_color, Some(if dark { 0.22 } else { 0.16 }));
-        let focus_ring = color_with_alpha(accent, 0.92);
+        // Shell background (Top Bar, Island, flyouts). Windows take `window_glass` instead.
+        let bg_alpha = surface_alpha(SurfaceRole::FloatingPopover, 0.99, 0.97);
+        let glass_alpha = surface_alpha(SurfaceRole::FloatingPopover, 0.98, 0.96);
+        // No dedicated "elevated" role: in dark the sidebar tier is the one step above popover
+        // glass; light shell surfaces all share one clear glass.
+        let elevated_role = if dark {
+            SurfaceRole::WindowSidebar
+        } else {
+            SurfaceRole::FloatingPopover
+        };
+        let elevated_alpha = surface_alpha(elevated_role, 0.99, 0.98);
+
+        let accent_pal = AccentPalette::from_normalized(
+            [
+                theme.accent_color[0],
+                theme.accent_color[1],
+                theme.accent_color[2],
+            ],
+            dark,
+        );
+        let accent = color_from_rgba(accent_pal.primary, Some(1.0));
+        let accent_hover = color_from_rgba(accent_pal.hover, Some(1.0));
+        let accent_active = color_from_rgba(accent_pal.pressed, Some(1.0));
+        let accent_text = color_from_rgba(accent_pal.ink, Some(1.0));
+        let accent_soft = color_from_rgba(accent_pal.soft_fill, None);
+        let focus_ring = color_with_alpha(accent, 0.75);
+        let glass_tint_strength = theme.effective_glass_tint_strength();
+        let chromatic_edge = if a11y.high_contrast {
+            ChromaticEdgeMode::Off
+        } else {
+            theme.chromatic_edge
+        };
 
         let typography = TypographyTokens {
-            display: (20.0 * text_scale * 10.0).round() / 10.0,
-            page_title: (18.0 * text_scale * 10.0).round() / 10.0,
-            section_heading: (13.0 * text_scale * 10.0).round() / 10.0,
-            body: (13.0 * text_scale * 10.0).round() / 10.0,
-            secondary: (11.5 * text_scale * 10.0).round() / 10.0,
-            caption: (10.5 * text_scale * 10.0).round() / 10.0,
-            numeric: (12.5 * text_scale * 10.0).round() / 10.0,
-            badge: (10.0 * text_scale * 10.0).round() / 10.0,
+            display: (glass_core::T_DISPLAY * text_scale * 10.0).round() / 10.0,
+            page_title: (glass_core::T_PAGE * text_scale * 10.0).round() / 10.0,
+            title: (glass_core::T_TITLE * text_scale * 10.0).round() / 10.0,
+            section_heading: (glass_core::T_BODY * text_scale * 10.0).round() / 10.0,
+            body: (glass_core::T_BODY * text_scale * 10.0).round() / 10.0,
+            secondary: (glass_core::T_SECONDARY * text_scale * 10.0).round() / 10.0,
+            caption: (glass_core::T_CAPTION * text_scale * 10.0).round() / 10.0,
+            numeric: (glass_core::T_BODY * text_scale * 10.0).round() / 10.0,
+            badge: (glass_core::T_CAPTION * text_scale * 10.0).round() / 10.0,
         };
 
         let space = SpacingTokens {
@@ -524,8 +604,8 @@ impl DesignTokens {
             lg: (11.0 * r_scale).clamp(5.0, 18.0),
             control: (9.0 * r_scale).clamp(4.0, 16.0),
             card: (12.0 * r_scale).clamp(5.0, 20.0),
-            popover: (16.0 * r_scale).clamp(6.0, 26.0),
-            window: (16.0 * r_scale).clamp(6.0, 26.0),
+            popover: (glass_core::R_POPOVER * r_scale).clamp(6.0, 30.0),
+            window: (glass_core::R_WINDOW * r_scale).clamp(6.0, 28.0),
             widget_sm: (20.0 * r_scale).clamp(8.0, 30.0),
             widget_md: (22.0 * r_scale).clamp(9.0, 32.0),
             widget_lg: (24.0 * r_scale).clamp(10.0, 34.0),
@@ -548,7 +628,7 @@ impl DesignTokens {
             },
             blur_sigma: if blur_active { 26.0 } else { 0.0 },
             hover_alpha: if dark { 0.10 } else { 0.07 },
-            focus_ring_width: if a11y.high_contrast { 2.5 } else { 1.8 },
+            focus_ring_width: if a11y.high_contrast { 2.5 } else { 2.0 },
         };
 
         if a11y.high_contrast {
@@ -638,6 +718,9 @@ impl DesignTokens {
                 bg_primary: bg,
                 bg_secondary: sidebar,
                 popover_bg: bg,
+                backdrop: None,
+                flipped: false,
+                solid: false,
                 text_secondary: hc_muted,
                 divider: hc_divider,
                 accent_hover: adjust_brightness(hc_accent, if hc_dark { 0.08 } else { -0.08 }),
@@ -686,45 +769,72 @@ impl DesignTokens {
                 radii,
                 effects,
                 motion,
+                chromatic_edge: ChromaticEdgeMode::Off,
+                glass_preset: theme.glass_preset,
+                glass_tint_strength: 0.0,
             };
         }
 
         if dark {
+            let dark_base = [
+                DARK_BASE_RGB[0] as f32 / 255.0,
+                DARK_BASE_RGB[1] as f32 / 255.0,
+                DARK_BASE_RGB[2] as f32 / 255.0,
+            ];
+            let (br, bg_g, bb) = tint_rgb(dark_base, accent, glass_tint_strength);
+            let (sr, sg, sb) = tint_rgb(
+                [
+                    (dark_base[0] - 0.016).max(0.0),
+                    (dark_base[1] - 0.016).max(0.0),
+                    (dark_base[2] - 0.016).max(0.0),
+                ],
+                accent,
+                glass_tint_strength,
+            );
+            let (er, eg, eb) = tint_rgb(
+                [
+                    (dark_base[0] + 0.032).min(1.0),
+                    (dark_base[1] + 0.032).min(1.0),
+                    (dark_base[2] + 0.032).min(1.0),
+                ],
+                accent,
+                glass_tint_strength,
+            );
             let bg = D2D1_COLOR_F {
-                r: 0.095,
-                g: 0.105,
-                b: 0.125,
+                r: br,
+                g: bg_g,
+                b: bb,
                 a: bg_alpha,
             };
             let sidebar = D2D1_COLOR_F {
-                r: 0.075,
-                g: 0.085,
-                b: 0.105,
+                r: sr,
+                g: sg,
+                b: sb,
                 a: (bg_alpha - 0.04).clamp(0.38, 0.98),
             };
             let surface_glass = D2D1_COLOR_F {
-                r: 0.11,
-                g: 0.125,
-                b: 0.17,
+                r: br,
+                g: bg_g,
+                b: bb,
                 a: glass_alpha,
             };
             let surface_elevated = D2D1_COLOR_F {
-                r: 0.15,
-                g: 0.17,
-                b: 0.22,
+                r: er,
+                g: eg,
+                b: eb,
                 a: elevated_alpha,
             };
             let border = D2D1_COLOR_F {
                 r: 1.0,
                 g: 1.0,
                 b: 1.0,
-                a: (0.095 * border_scale).clamp(0.03, 0.34),
+                a: (0.075 * border_scale).clamp(0.025, 0.30),
             };
             let divider = D2D1_COLOR_F {
                 r: 1.0,
                 g: 1.0,
                 b: 1.0,
-                a: (0.075 * border_scale).clamp(0.025, 0.26),
+                a: (HAIRLINE_DARK_ALPHA * border_scale).clamp(0.025, 0.26),
             };
             let rim = D2D1_COLOR_F {
                 r: 1.0,
@@ -733,16 +843,16 @@ impl DesignTokens {
                 a: (0.105 * border_scale).clamp(0.03, 0.36),
             };
             let muted = D2D1_COLOR_F {
-                r: 0.64,
-                g: 0.68,
-                b: 0.75,
-                a: 0.92,
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.84,
             };
             let text = D2D1_COLOR_F {
-                r: 0.96,
-                g: 0.97,
+                r: 1.0,
+                g: 1.0,
                 b: 1.0,
-                a: 1.0,
+                a: 0.94,
             };
 
             Self {
@@ -801,14 +911,17 @@ impl DesignTokens {
                 separator: divider,
                 rim,
                 text_inverse: D2D1_COLOR_F {
-                    r: 0.08,
-                    g: 0.09,
-                    b: 0.12,
+                    r: LIGHT_INK_RGB[0] as f32 / 255.0,
+                    g: LIGHT_INK_RGB[1] as f32 / 255.0,
+                    b: LIGHT_INK_RGB[2] as f32 / 255.0,
                     a: 1.0,
                 },
                 bg_primary: bg,
                 bg_secondary: sidebar,
                 popover_bg: surface_glass,
+                backdrop: None,
+                flipped: false,
+                solid: false,
                 text_secondary: muted,
                 divider,
                 accent_hover,
@@ -870,29 +983,24 @@ impl DesignTokens {
                     a: (0.11 * border_scale).clamp(0.04, 0.28),
                 },
                 sidebar_backdrop: D2D1_COLOR_F {
-                    r: 0.062,
-                    g: 0.072,
-                    b: 0.094,
+                    r: sr,
+                    g: sg,
+                    b: sb,
                     a: (bg_alpha - 0.06).clamp(0.36, 0.98),
                 },
                 inset_group_bg: D2D1_COLOR_F {
                     r: 1.0,
                     g: 1.0,
                     b: 1.0,
-                    a: 0.048,
+                    a: 0.040,
                 },
                 inset_group_top: D2D1_COLOR_F {
                     r: 1.0,
                     g: 1.0,
                     b: 1.0,
-                    a: 0.075,
+                    a: 0.055,
                 },
-                hairline_divider: D2D1_COLOR_F {
-                    r: 1.0,
-                    g: 1.0,
-                    b: 1.0,
-                    a: (0.065 * border_scale).clamp(0.025, 0.20),
-                },
+                hairline_divider: HAIRLINE_DARK,
                 seg_track_bg: D2D1_COLOR_F {
                     r: 0.0,
                     g: 0.0,
@@ -952,61 +1060,98 @@ impl DesignTokens {
                 radii,
                 effects,
                 motion,
+                chromatic_edge,
+                glass_preset: theme.glass_preset,
+                glass_tint_strength,
             }
         } else {
+            // Light shell glass; window sidebars fill through `window_glass`. Fallbacks keep the old
+            // offset from `bg`.
+            let sidebar_light_alpha = if blur_active {
+                role_alpha(SurfaceRole::FloatingPopover)
+            } else {
+                (bg_alpha - 0.04).clamp(0.48, 0.98)
+            };
+            let light_base = [
+                LIGHT_BASE_RGB[0] as f32 / 255.0,
+                LIGHT_BASE_RGB[1] as f32 / 255.0,
+                LIGHT_BASE_RGB[2] as f32 / 255.0,
+            ];
+            let ink_r = LIGHT_INK_RGB[0] as f32 / 255.0;
+            let ink_g = LIGHT_INK_RGB[1] as f32 / 255.0;
+            let ink_b = LIGHT_INK_RGB[2] as f32 / 255.0;
+            let (lbr, lbg, lbb) = tint_rgb(light_base, accent, glass_tint_strength);
+            let (lsr, lsg, lsb) = tint_rgb(
+                [
+                    (light_base[0] - 0.035).max(0.0),
+                    (light_base[1] - 0.035).max(0.0),
+                    (light_base[2] - 0.035).max(0.0),
+                ],
+                accent,
+                glass_tint_strength,
+            );
+            let (ler, leg, leb) = tint_rgb(
+                [
+                    (light_base[0] + 0.025).min(1.0),
+                    (light_base[1] + 0.025).min(1.0),
+                    (light_base[2] + 0.025).min(1.0),
+                ],
+                accent,
+                glass_tint_strength,
+            );
             let bg = D2D1_COLOR_F {
-                r: 0.95,
-                g: 0.96,
-                b: 0.98,
+                r: lbr,
+                g: lbg,
+                b: lbb,
                 a: bg_alpha,
             };
             let sidebar = D2D1_COLOR_F {
-                r: 0.90,
-                g: 0.915,
-                b: 0.945,
-                a: (bg_alpha - 0.04).clamp(0.48, 0.98),
+                r: lsr,
+                g: lsg,
+                b: lsb,
+                a: sidebar_light_alpha,
             };
             let surface_glass = D2D1_COLOR_F {
-                r: 0.95,
-                g: 0.965,
-                b: 0.99,
+                r: lbr,
+                g: lbg,
+                b: lbb,
                 a: glass_alpha,
             };
             let surface_elevated = D2D1_COLOR_F {
-                r: 0.98,
-                g: 0.99,
-                b: 1.0,
+                r: ler,
+                g: leg,
+                b: leb,
                 a: elevated_alpha,
             };
             let border = D2D1_COLOR_F {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: (0.095 * border_scale).clamp(0.03, 0.32),
+                r: ink_r,
+                g: ink_g,
+                b: ink_b,
+                a: (if blur_active { 0.08 } else { 0.095 } * border_scale).clamp(0.03, 0.32),
             };
             let divider = D2D1_COLOR_F {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: (0.075 * border_scale).clamp(0.025, 0.24),
+                r: ink_r,
+                g: ink_g,
+                b: ink_b,
+                a: (HAIRLINE_LIGHT_ALPHA * border_scale).clamp(0.025, 0.24),
             };
             let rim = D2D1_COLOR_F {
                 r: 1.0,
                 g: 1.0,
                 b: 1.0,
-                a: (0.34 * border_scale).clamp(0.12, 0.65),
+                a: (if blur_active { 0.60 } else { 0.34 } * border_scale).clamp(0.12, 0.80),
             };
             let muted = D2D1_COLOR_F {
-                r: 0.36,
-                g: 0.39,
-                b: 0.45,
-                a: 0.92,
+                r: ink_r,
+                g: ink_g,
+                b: ink_b,
+                a: if blur_active { 0.96 } else { 0.90 },
             };
             let text = D2D1_COLOR_F {
-                r: 0.10,
-                g: 0.11,
-                b: 0.14,
-                a: 1.0,
+                r: ink_r,
+                g: ink_g,
+                b: ink_b,
+                a: 0.96,
             };
 
             Self {
@@ -1014,38 +1159,41 @@ impl DesignTokens {
                 bg,
                 sidebar,
                 card: D2D1_COLOR_F {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 0.045,
+                    r: if blur_active { 1.0 } else { 0.0 },
+                    g: if blur_active { 1.0 } else { 0.0 },
+                    b: if blur_active { 1.0 } else { 0.0 },
+                    a: if blur_active { 0.24 } else { 0.045 },
                 },
                 card_hover: D2D1_COLOR_F {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: 0.08,
+                    r: if blur_active { 1.0 } else { 0.0 },
+                    g: if blur_active { 1.0 } else { 0.0 },
+                    b: if blur_active { 1.0 } else { 0.0 },
+                    a: if blur_active { 0.36 } else { 0.08 },
                 },
                 border,
                 text,
                 muted,
                 accent,
                 accent_soft,
+                // Deep tones: status text has to reach AA on light glass.
                 success: D2D1_COLOR_F {
-                    r: 0.10,
-                    g: 0.64,
-                    b: 0.36,
+                    r: 12.0 / 255.0,
+                    g: 100.0 / 255.0,
+                    b: 54.0 / 255.0,
                     a: 1.0,
                 },
+                // Amber darkened to burnt orange for the same reason.
                 warning: D2D1_COLOR_F {
-                    r: 0.85,
-                    g: 0.52,
-                    b: 0.08,
+                    r: 128.0 / 255.0,
+                    g: 71.0 / 255.0,
+                    b: 0.0 / 255.0,
                     a: 1.0,
                 },
+                // Red, same rule.
                 danger: D2D1_COLOR_F {
-                    r: 0.86,
-                    g: 0.20,
-                    b: 0.22,
+                    r: 176.0 / 255.0,
+                    g: 30.0 / 255.0,
+                    b: 40.0 / 255.0,
                     a: 1.0,
                 },
                 surface_glass,
@@ -1073,6 +1221,9 @@ impl DesignTokens {
                 bg_primary: bg,
                 bg_secondary: sidebar,
                 popover_bg: surface_glass,
+                backdrop: None,
+                flipped: false,
+                solid: false,
                 text_secondary: muted,
                 divider,
                 accent_hover,
@@ -1107,7 +1258,7 @@ impl DesignTokens {
                     r: 1.0,
                     g: 1.0,
                     b: 1.0,
-                    a: (0.54 * border_scale).clamp(0.18, 0.82),
+                    a: (if blur_active { 0.60 } else { 0.54 } * border_scale).clamp(0.18, 0.82),
                 },
                 specular_bottom: D2D1_COLOR_F {
                     r: 0.0,
@@ -1119,7 +1270,7 @@ impl DesignTokens {
                     r: 1.0,
                     g: 1.0,
                     b: 1.0,
-                    a: 0.56,
+                    a: if blur_active { 0.28 } else { 0.56 },
                 },
                 pill_glass_bg: D2D1_COLOR_F {
                     r: 0.06,
@@ -1134,29 +1285,24 @@ impl DesignTokens {
                     a: (0.10 * border_scale).clamp(0.035, 0.26),
                 },
                 sidebar_backdrop: D2D1_COLOR_F {
-                    r: 0.875,
-                    g: 0.892,
-                    b: 0.928,
-                    a: (bg_alpha - 0.05).clamp(0.46, 0.98),
+                    r: lsr,
+                    g: lsg,
+                    b: lsb,
+                    a: sidebar_light_alpha,
                 },
                 inset_group_bg: D2D1_COLOR_F {
                     r: 1.0,
                     g: 1.0,
                     b: 1.0,
-                    a: 0.62,
+                    a: if blur_active { 0.24 } else { 0.62 },
                 },
                 inset_group_top: D2D1_COLOR_F {
                     r: 1.0,
                     g: 1.0,
                     b: 1.0,
-                    a: 0.82,
+                    a: if blur_active { 0.36 } else { 0.82 },
                 },
-                hairline_divider: D2D1_COLOR_F {
-                    r: 0.0,
-                    g: 0.0,
-                    b: 0.0,
-                    a: (0.06 * border_scale).clamp(0.025, 0.18),
-                },
+                hairline_divider: HAIRLINE_LIGHT,
                 seg_track_bg: D2D1_COLOR_F {
                     r: 0.06,
                     g: 0.08,
@@ -1216,14 +1362,386 @@ impl DesignTokens {
                 radii,
                 effects,
                 motion,
+                chromatic_edge,
+                glass_preset: theme.glass_preset,
+                glass_tint_strength,
             }
         }
     }
 }
 
-/// Draws a 1.0 DIP rounded-rectangle specular border catching overhead light via a cached
-/// vertical gradient (`tokens.specular_top` -> `tokens.specular_bottom`), plus a subtle
-/// VisionOS optical inner refraction bevel and top-edge Fresnel glint when blur is enabled.
+/// `theme` pinned to a light or dark appearance.
+pub fn theme_with_appearance(theme: &ThemeConfig, dark: bool) -> ThemeConfig {
+    let mut pinned = theme.clone();
+    pinned.dark_mode = dark;
+    pinned.mode = Some(if dark {
+        glass_core::ThemeMode::Dark
+    } else {
+        glass_core::ThemeMode::Light
+    });
+    pinned
+}
+
+fn solid_greys(dark: bool) -> glass_core::SolidWindowGreys {
+    if dark {
+        glass_core::SOLID_WINDOW_DARK
+    } else {
+        glass_core::SOLID_WINDOW_LIGHT
+    }
+}
+
+impl DesignTokens {
+    /// The translucent fill of a popover, banner or menu: the role's alpha, raised when the
+    /// backdrop read at open time would otherwise make text unreadable.
+    pub fn popover_glass(&self) -> D2D1_COLOR_F {
+        self.adapted_glass(|role_alpha| role_alpha)
+    }
+
+    /// The same for the large panels of the Top Bar (Control Center and the flyouts): clearer glass
+    /// at rest, and the same guarantee for text. Fill with this alpha as it is, scaled only by the
+    /// fade of the panel.
+    pub fn panel_glass(&self) -> D2D1_COLOR_F {
+        self.adapted_glass(|role_alpha| role_alpha * role_alpha)
+    }
+
+    fn adapted_glass(&self, at_rest: impl Fn(f32) -> f32) -> D2D1_COLOR_F {
+        let density = ((self.effects.glass_opacity - 0.15) / 0.80).clamp(0.0, 1.0);
+        let mut rgba =
+            SurfaceRole::FloatingPopover.base_rgba(self.dark, self.glass_preset, density);
+        if self.flipped && self.dark {
+            rgba[3] = glass_core::FLIPPED_DARK_ALPHA;
+        }
+        rgba[3] = glass_core::adaptive_popover_alpha(self.dark, at_rest(rgba[3]), self.backdrop);
+        color_from_rgba(rgba, None)
+    }
+
+    /// Tokens of an opaque window in neutral greys (Settings): no glass, light or rims, whatever
+    /// the user's glass settings are. High Contrast keeps the system colours.
+    pub fn solid_window(theme: &ThemeConfig) -> Self {
+        let t = Self::build_with_motion(
+            theme,
+            crate::motion::global_motion(),
+            theme.dark_mode,
+            true,
+            global_accessibility(),
+        );
+        if t.effects.high_contrast {
+            return t;
+        }
+        let greys = solid_greys(t.dark);
+        let grey = |v: u8| {
+            color_from_rgba(
+                [v as f32 / 255.0, v as f32 / 255.0, v as f32 / 255.0, 1.0],
+                None,
+            )
+        };
+        // Overlays are white on dark and black on light, so every tint stays neutral.
+        let over = |on_dark: f32, on_light: f32| {
+            let (v, a) = if t.dark {
+                (1.0, on_dark)
+            } else {
+                (0.0, on_light)
+            };
+            D2D1_COLOR_F {
+                r: v,
+                g: v,
+                b: v,
+                a,
+            }
+        };
+        let hairline = over(0.09, 0.09);
+        let secondary = over(0.62, 0.60);
+        let card = grey(greys.card);
+        let pane = grey(greys.pane);
+        let sidebar = grey(greys.sidebar);
+        let sheet = grey(greys.sheet);
+        let segment = if t.dark { over(0.24, 0.0) } else { grey(255) };
+        Self {
+            solid: true,
+            chromatic_edge: ChromaticEdgeMode::Off,
+            bg: pane,
+            bg_primary: pane,
+            sidebar,
+            bg_secondary: sidebar,
+            sidebar_backdrop: sidebar,
+            surface_glass: sheet,
+            surface_elevated: sheet,
+            popover_bg: sheet,
+            card,
+            card_hover: card,
+            card_top: card,
+            inset_group_bg: card,
+            inset_group_top: card,
+            text: over(0.92, 0.88),
+            muted: secondary,
+            text_secondary: secondary,
+            border: hairline,
+            divider: hairline,
+            separator: hairline,
+            hairline_divider: hairline,
+            surface_hover: over(0.06, 0.045),
+            surface_idle: over(0.17, 0.13),
+            control_pressed: over(0.13, 0.10),
+            pill_glass_bg: over(0.10, 0.06),
+            pill_glass_border: over(0.0, 0.0),
+            seg_track_bg: over(0.08, 0.06),
+            seg_pill_bg: segment,
+            seg_pill_top: segment,
+            ..t
+        }
+    }
+
+    /// Fill of a window region (sidebar, pane, sheet): the role's glass with the user's accent
+    /// warmth, near-solid when there is no blur behind it to look through.
+    pub fn window_glass(&self, role: SurfaceRole) -> D2D1_COLOR_F {
+        if self.effects.high_contrast {
+            return self.bg;
+        }
+        if self.solid {
+            return match role {
+                SurfaceRole::WindowSidebar => self.sidebar,
+                SurfaceRole::ModalSheet => self.surface_elevated,
+                _ => self.bg,
+            };
+        }
+        let density = ((self.effects.glass_opacity - 0.15) / 0.80).clamp(0.0, 1.0);
+        let [r, g, b, a] = role.base_rgba(self.dark, self.glass_preset, density);
+        let (r, g, b) = tint_rgb([r, g, b], self.accent, self.glass_tint_strength);
+        let a = if self.effects.blur_enabled { a } else { 0.97 };
+        D2D1_COLOR_F { r, g, b, a }
+    }
+
+    /// Fill of a chip, idle control or icon well on popover glass. Light theme: frosted white.
+    /// Dark and High Contrast keep `other`.
+    pub fn frosted(&self, other: D2D1_COLOR_F, hovered: bool, fade: f32) -> D2D1_COLOR_F {
+        if self.dark || self.solid || self.effects.high_contrast {
+            return other;
+        }
+        let alpha = if hovered {
+            glass_core::FROST_LIGHT_HOVER_ALPHA
+        } else {
+            glass_core::FROST_LIGHT_ALPHA
+        };
+        D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: alpha * fade,
+        }
+    }
+
+    /// Tokens for a surface over `reading`: the appearance that keeps text apart from the
+    /// backdrop, and the reading itself for the glass density.
+    pub fn over_backdrop(theme: &ThemeConfig, reading: Option<glass_core::BackdropLuma>) -> Self {
+        let mut tokens = Self::from_theme(theme);
+        // Solid surfaces (High Contrast, blur off) read the same over anything.
+        if !tokens.effects.high_contrast && tokens.effects.blur_enabled {
+            let dark = glass_core::adaptive_is_dark(tokens.dark, reading)
+                || (!tokens.dark
+                    && reading.is_some_and(|r| r.dark < glass_core::FLIP_TO_DARK_ZONE_BELOW));
+            if dark != tokens.dark {
+                tokens = Self::from_theme(&theme_with_appearance(theme, dark));
+                tokens.flipped = true;
+            }
+        }
+        tokens.backdrop = reading;
+        tokens
+    }
+
+    /// Adds the screen strip (physical px) an open popover is about to grow over, so its glass gets
+    /// dense enough for that part too. The appearance stays: a popover must not flip while open.
+    pub fn grow_over(&mut self, x: i32, y: i32, width: i32, height: i32) {
+        if self.effects.high_contrast || !self.effects.blur_enabled {
+            return;
+        }
+        if let (Some(old), Some(more)) = (
+            self.backdrop,
+            crate::backdrop_luma::sample_screen(x, y, width, height),
+        ) {
+            self.backdrop = Some(old.joined(more));
+        }
+    }
+
+    /// Reads what lies under the screen rectangle (physical px) a window is about to cover.
+    /// Call it while that window is still hidden, or it reads itself.
+    pub fn sampled(theme: &ThemeConfig, x: i32, y: i32, width: i32, height: i32) -> Self {
+        Self::over_backdrop(
+            theme,
+            crate::backdrop_luma::sample_screen(x, y, width, height),
+        )
+    }
+}
+
+/// Shared floating Liquid Glass card palette derived strictly from `DesignTokens` and
+/// `SurfaceRole::FloatingPopover` so Glass Banners, compact status pills, pinned action offers,
+/// and fallback overlays match Control Center, Settings, and Dock context menus seamlessly.
+#[derive(Debug, Clone, Copy)]
+pub struct FloatingCardPalette {
+    pub fill: D2D1_COLOR_F,
+    pub hover_sheen: D2D1_COLOR_F,
+    pub hover_border: D2D1_COLOR_F,
+    pub title_ink: D2D1_COLOR_F,
+    pub secondary_ink: D2D1_COLOR_F,
+    pub meta_ink: D2D1_COLOR_F,
+    pub track_bg: D2D1_COLOR_F,
+    pub track_fill: D2D1_COLOR_F,
+    pub card_radius: f32,
+    pub compact_radius: f32,
+    pub badge_radius_card: f32,
+    pub badge_radius_compact: f32,
+    pub blur_dip: f32,
+}
+
+/// Builds the canonical floating Liquid Glass card palette from `DesignTokens`.
+///
+/// Reuses `SurfaceRole::FloatingPopover` neutral base (`#1A1A1C` dark / `#F5F6F8` light) with
+/// legibility floors that keep primary and secondary text above WCAG AA even over vibrant bright
+/// windows behind the translucent surface.
+pub fn floating_card_palette(tokens: &DesignTokens) -> FloatingCardPalette {
+    let blur_dip = if tokens.effects.blur_enabled && !tokens.effects.high_contrast {
+        SurfaceRole::FloatingPopover.blur_dip()
+    } else {
+        0.0
+    };
+    let card_radius = tokens.radii.widget_md;
+    let compact_radius = glass_core::R_COMPACT * tokens.radii.scale;
+    let badge_radius_card = tokens.radii.md;
+    let badge_radius_compact = tokens.radii.sm;
+
+    if tokens.effects.high_contrast {
+        return FloatingCardPalette {
+            fill: color_with_alpha(tokens.bg_primary, 1.0),
+            hover_sheen: tokens.surface_hover,
+            hover_border: tokens.focus_ring,
+            title_ink: color_with_alpha(tokens.text, 1.0),
+            secondary_ink: color_with_alpha(tokens.text_secondary, 1.0),
+            meta_ink: color_with_alpha(tokens.muted, 0.96),
+            track_bg: tokens.pill_glass_bg,
+            track_fill: tokens.accent,
+            card_radius,
+            compact_radius,
+            badge_radius_card,
+            badge_radius_compact,
+            blur_dip,
+        };
+    }
+
+    let dark = tokens.dark;
+    let fill = if !tokens.effects.blur_enabled || tokens.effects.reduced_effects {
+        color_with_alpha(tokens.popover_bg, 0.97)
+    } else {
+        tokens.popover_glass()
+    };
+
+    let solid_fill = D2D1_COLOR_F { a: 1.0, ..fill };
+    let title_candidate = color_with_alpha(tokens.text, 0.99);
+    let title_ink = if contrast_ratio(title_candidate, solid_fill) >= 4.5 {
+        title_candidate
+    } else {
+        contrasting_text_on(solid_fill)
+    };
+    let secondary_ink = if dark {
+        D2D1_COLOR_F {
+            r: (tokens.text.r * 0.90).clamp(0.0, 1.0),
+            g: (tokens.text.g * 0.91).clamp(0.0, 1.0),
+            b: (tokens.text.b * 0.94).clamp(0.0, 1.0),
+            a: 0.94,
+        }
+    } else {
+        D2D1_COLOR_F {
+            r: LIGHT_INK_RGB[0] as f32 / 255.0 + 0.08,
+            g: LIGHT_INK_RGB[1] as f32 / 255.0 + 0.10,
+            b: LIGHT_INK_RGB[2] as f32 / 255.0 + 0.14,
+            a: 0.94,
+        }
+    };
+    let meta_ink = if dark {
+        color_with_alpha(tokens.muted, 0.92)
+    } else {
+        color_with_alpha(tokens.muted, 0.96)
+    };
+    let hover_sheen = if dark {
+        color_with_alpha(tokens.surface_hover, 0.55)
+    } else {
+        D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 0.14,
+        }
+    };
+    let hover_border = color_with_alpha(tokens.accent, if dark { 0.42 } else { 0.36 });
+    let track_bg = if dark {
+        tokens.pill_glass_bg
+    } else {
+        tokens.seg_track_bg
+    };
+
+    FloatingCardPalette {
+        fill,
+        hover_sheen,
+        hover_border,
+        title_ink,
+        secondary_ink,
+        meta_ink,
+        track_bg,
+        track_fill: tokens.accent,
+        card_radius,
+        compact_radius,
+        badge_radius_card,
+        badge_radius_compact,
+        blur_dip,
+    }
+}
+
+/// Resolves `(badge_fill, glyph_ink)` for a semantic icon badge strictly from `DesignTokens`.
+pub fn semantic_icon_badge_colors(
+    tone: SemanticBadgeTone,
+    tokens: &DesignTokens,
+) -> (D2D1_COLOR_F, D2D1_COLOR_F) {
+    let bg = match tone {
+        SemanticBadgeTone::Accent => tokens.accent,
+        SemanticBadgeTone::Success => tokens.success,
+        SemanticBadgeTone::Amber => tokens.warning,
+        SemanticBadgeTone::Destructive => tokens.danger,
+        SemanticBadgeTone::Neutral => {
+            if tokens.effects.high_contrast {
+                tokens.sidebar
+            } else if tokens.dark {
+                // Translucent frosted glass well so neutral badges harmonize with Liquid Glass
+                // pills instead of reading as an opaque flat gray block.
+                D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.12,
+                }
+            } else {
+                D2D1_COLOR_F {
+                    r: LIGHT_INK_RGB[0] as f32 / 255.0,
+                    g: LIGHT_INK_RGB[1] as f32 / 255.0,
+                    b: LIGHT_INK_RGB[2] as f32 / 255.0,
+                    a: 0.12,
+                }
+            }
+        }
+    };
+    let glyph = match tone {
+        SemanticBadgeTone::Neutral => {
+            if tokens.effects.high_contrast {
+                tokens.text
+            } else {
+                color_with_alpha(tokens.text, 0.92)
+            }
+        }
+        _ => contrasting_text_on(D2D1_COLOR_F { a: 1.0, ..bg }),
+    };
+    (bg, glyph)
+}
+
+/// Draws ONE crisp pixel-snapped outer optical bevel (`1.25 DIP`) using cached multi-stop
+/// gradients (zero per-frame allocations). Removes inner double borders and hard top Fresnel
+/// streaks. Honors `ChromaticEdgeMode` (`Off`, `Subtle`, `Prism`) and High Contrast.
 pub fn draw_specular_rim(
     surface: &GfxSurface,
     rect: D2D_RECT_F,
@@ -1232,108 +1750,784 @@ pub fn draw_specular_rim(
     alpha: f32,
 ) {
     let a = alpha.clamp(0.0, 1.0);
-    if a <= 0.004 {
+    if a <= 0.004 || tokens.solid || rect.right <= rect.left || rect.bottom <= rect.top {
+        return;
+    }
+    let stroke_w = 1.5_f32;
+    let half = stroke_w * 0.5;
+    let snapped = D2D_RECT_F {
+        left: rect.left + half,
+        top: rect.top + half,
+        right: (rect.right - half).max(rect.left + half),
+        bottom: (rect.bottom - half).max(rect.top + half),
+    };
+    let h = (snapped.bottom - snapped.top).max(0.0);
+    let r = (radius - half).clamp(0.0, (h * 0.5).max(0.0));
+    let rr = D2D1_ROUNDED_RECT {
+        rect: snapped,
+        radiusX: r,
+        radiusY: r,
+    };
+
+    unsafe {
+        if tokens.effects.high_contrast {
+            if let Ok(solid) = surface.get_or_create_brush(color_with_alpha(tokens.border, a)) {
+                surface
+                    .d2d_ctx
+                    .DrawRoundedRectangle(&rr, &solid, stroke_w, None);
+            }
+            return;
+        }
+
+        let start = D2D_POINT_2F {
+            x: snapped.left,
+            y: snapped.top,
+        };
+        let end = D2D_POINT_2F {
+            x: snapped.right,
+            y: snapped.bottom,
+        };
+        let unit_start = D2D_POINT_2F { x: 0.0, y: 0.0 };
+        let unit_end = D2D_POINT_2F { x: 1.0, y: 1.0 };
+        let mode = if !tokens.effects.blur_enabled {
+            ChromaticEdgeMode::Off
+        } else {
+            tokens.chromatic_edge
+        };
+        let light_scale = if tokens.dark { 1.0_f32 } else { 1.35_f32 };
+        let disp = match mode {
+            ChromaticEdgeMode::Off => 0.0_f32,
+            ChromaticEdgeMode::Subtle => 1.0_f32,
+            ChromaticEdgeMode::Prism => 1.35_f32,
+        };
+
+        let stops = if disp == 0.0 {
+            let s0 = if tokens.dark { 0.24_f32 } else { 0.48_f32 };
+            let s1 = if tokens.dark { 0.05_f32 } else { 0.14_f32 };
+            let s2 = if tokens.dark { 0.03_f32 } else { 0.08_f32 };
+            let s3 = if tokens.dark { 0.11_f32 } else { 0.22_f32 };
+            [
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: s0.clamp(0.0, 1.0),
+                    },
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.45,
+                    color: D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: s1.clamp(0.0, 1.0),
+                    },
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.72,
+                    color: D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: s2.clamp(0.0, 1.0),
+                    },
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: s3.clamp(0.0, 1.0),
+                    },
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: s3.clamp(0.0, 1.0),
+                    },
+                },
+            ]
+        } else {
+            // 5-stop cyan / white / sides / rose / warm catchlight (`DESIGN.md` §3).
+            let m = disp * light_scale;
+            [
+                D2D1_GRADIENT_STOP {
+                    position: 0.0,
+                    color: D2D1_COLOR_F {
+                        r: 165.0 / 255.0,
+                        g: 232.0 / 255.0,
+                        b: 1.0,
+                        a: (0.24 * m).clamp(0.0, 1.0),
+                    },
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.24,
+                    color: D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: (0.30 * m).clamp(0.0, 1.0),
+                    },
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.52,
+                    color: D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: (0.08 * m).clamp(0.0, 1.0),
+                    },
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 0.78,
+                    color: D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 198.0 / 255.0,
+                        b: 214.0 / 255.0,
+                        a: (0.22 * m).clamp(0.0, 1.0),
+                    },
+                },
+                D2D1_GRADIENT_STOP {
+                    position: 1.0,
+                    color: D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 224.0 / 255.0,
+                        b: 190.0 / 255.0,
+                        a: (0.16 * m).clamp(0.0, 1.0),
+                    },
+                },
+            ]
+        };
+
+        let stop_slice = if disp == 0.0 {
+            &stops[..4]
+        } else {
+            &stops[..5]
+        };
+        if let Ok(grad) =
+            surface.get_or_create_multi_stop_gradient(unit_start, unit_end, stop_slice)
+        {
+            let _op = GfxSurface::with_brush_opacity(&grad, a);
+            let prev_start = grad.GetStartPoint();
+            let prev_end = grad.GetEndPoint();
+            grad.SetStartPoint(start);
+            grad.SetEndPoint(end);
+            surface
+                .d2d_ctx
+                .DrawRoundedRectangle(&rr, &grad, stroke_w, None);
+            grad.SetStartPoint(prev_start);
+            grad.SetEndPoint(prev_end);
+        } else if let Ok(solid) = surface.get_or_create_brush(color_with_alpha(tokens.border, a)) {
+            surface
+                .d2d_ctx
+                .DrawRoundedRectangle(&rr, &solid, stroke_w, None);
+        }
+    }
+}
+
+/// Soft pool of light under the cursor, clipped to `bounds`. It only adds light: no edge, no line.
+pub fn draw_cursor_light(
+    surface: &GfxSurface,
+    bounds: D2D_RECT_F,
+    at: D2D_POINT_2F,
+    tokens: &DesignTokens,
+    intensity: f32,
+) {
+    let k = intensity.clamp(0.0, 1.0);
+    if k <= 0.004 || tokens.effects.high_contrast || tokens.chromatic_edge == ChromaticEdgeMode::Off
+    {
+        return;
+    }
+    if let Ok(brush) = surface.unit_glow_brush() {
+        let _op = GfxSurface::with_brush_opacity(&brush, k * glass_core::CURSOR_LIGHT_ALPHA);
+        let reach = glass_core::CURSOR_LIGHT_REACH_DIP;
+        // SAFETY: called inside the surface's active draw session.
+        unsafe {
+            brush.SetTransform(&windows::Foundation::Numerics::Matrix3x2 {
+                M11: reach,
+                M12: 0.0,
+                M21: 0.0,
+                M22: reach,
+                M31: at.x,
+                M32: at.y,
+            });
+            let area = D2D_RECT_F {
+                left: (at.x - reach).max(bounds.left),
+                top: bounds.top,
+                right: (at.x + reach).min(bounds.right),
+                bottom: bounds.bottom,
+            };
+            surface.d2d_ctx.FillRectangle(&area, &brush);
+        }
+    }
+}
+
+/// Draws a localized `±55°` cursor-tracked specular/prism catchlight gliding along the top curved
+/// bevel of the Dock pill directly above the magnified icon peak (matching `docs/design/sheets_fixed/09.html`).
+/// Works cleanly in all `ChromaticEdgeMode` modes and uses a single cached gradient brush repositioned
+/// via `SetTransform` + `with_brush_opacity` (zero per-frame gradient LRU churn).
+pub fn draw_dock_cursor_glint_rim(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    radius: f32,
+    cursor_x_dip: f32,
+    tokens: &DesignTokens,
+    intensity: f32,
+) {
+    let k = intensity.clamp(0.0, 1.0);
+    if k <= 0.004
+        || tokens.effects.high_contrast
+        || rect.right <= rect.left
+        || rect.bottom <= rect.top
+    {
         return;
     }
     let w = rect.right - rect.left;
     let h = rect.bottom - rect.top;
-    let rr = D2D1_ROUNDED_RECT {
+    let mx = cursor_x_dip.clamp(rect.left + 8.0, rect.right - 8.0);
+    // Quantize span to 4 DIP buckets so smooth Dock magnification never churns the gradient LRU cache.
+    let half_span = (((w * 0.34).clamp(64.0, 110.0) / 4.0).round() * 4.0).max(64.0);
+    let (glint_rgb, peak_a, side_a) = if tokens.dark {
+        ((1.0_f32, 1.0_f32, 1.0_f32), 0.80_f32, 0.44_f32)
+    } else {
+        // Subtle crisp luminous edge + slate contrast on Light Glass `#F5F6F8` so glint stays visible.
+        ((0.28_f32, 0.34_f32, 0.44_f32), 0.52_f32, 0.24_f32)
+    };
+    let stops = match tokens.chromatic_edge {
+        ChromaticEdgeMode::Off => [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: D2D1_COLOR_F {
+                    r: glint_rgb.0,
+                    g: glint_rgb.1,
+                    b: glint_rgb.2,
+                    a: 0.0,
+                },
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.28,
+                color: D2D1_COLOR_F {
+                    r: glint_rgb.0,
+                    g: glint_rgb.1,
+                    b: glint_rgb.2,
+                    a: side_a,
+                },
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.50,
+                color: D2D1_COLOR_F {
+                    r: glint_rgb.0,
+                    g: glint_rgb.1,
+                    b: glint_rgb.2,
+                    a: peak_a,
+                },
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.72,
+                color: D2D1_COLOR_F {
+                    r: glint_rgb.0,
+                    g: glint_rgb.1,
+                    b: glint_rgb.2,
+                    a: side_a * 0.95,
+                },
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: D2D1_COLOR_F {
+                    r: glint_rgb.0,
+                    g: glint_rgb.1,
+                    b: glint_rgb.2,
+                    a: 0.0,
+                },
+            },
+        ],
+        ChromaticEdgeMode::Subtle => [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.0,
+                },
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.24,
+                color: D2D1_COLOR_F {
+                    r: 132.0 / 255.0,
+                    g: 236.0 / 255.0,
+                    b: 1.0,
+                    a: 0.58,
+                },
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.50,
+                color: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.84,
+                },
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.76,
+                color: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 196.0 / 255.0,
+                    b: 214.0 / 255.0,
+                    a: 0.46,
+                },
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.0,
+                },
+            },
+        ],
+        ChromaticEdgeMode::Prism => [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.0,
+                },
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.22,
+                color: D2D1_COLOR_F {
+                    r: 132.0 / 255.0,
+                    g: 236.0 / 255.0,
+                    b: 1.0,
+                    a: 0.76,
+                },
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.48,
+                color: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.92,
+                },
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.74,
+                color: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 196.0 / 255.0,
+                    b: 214.0 / 255.0,
+                    a: 0.62,
+                },
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: D2D1_COLOR_F {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 0.0,
+                },
+            },
+        ],
+    };
+    let stroke_w = 1.6_f32;
+    let half = stroke_w * 0.5;
+    let rim_r = D2D_RECT_F {
+        left: rect.left + half,
+        top: rect.top + half,
+        right: (rect.right - half).max(rect.left + half),
+        bottom: (rect.bottom - half).max(rect.top + half),
+    };
+    let r = (radius - half).clamp(0.0, ((rim_r.bottom - rim_r.top) * 0.5).max(0.0));
+    let clip_top = D2D_RECT_F {
+        left: rect.left - 2.0,
+        top: rect.top - 2.0,
+        right: rect.right + 2.0,
+        bottom: rect.top + (h * 0.58).max(16.0),
+    };
+    let start = D2D_POINT_2F {
+        x: -half_span,
+        y: 0.0,
+    };
+    let end = D2D_POINT_2F {
+        x: half_span,
+        y: 0.0,
+    };
+    if let Ok(grad) = surface.get_or_create_multi_stop_gradient(start, end, &stops) {
+        let _op = GfxSurface::with_brush_opacity(&grad, k * if tokens.dark { 1.0 } else { 0.88 });
+        // SAFETY: Thread-confined UI context inside active frame; restores transform & clip immediately.
+        unsafe {
+            let mut prev_tf = windows::Foundation::Numerics::Matrix3x2::identity();
+            grad.GetTransform(&mut prev_tf);
+            grad.SetTransform(&windows::Foundation::Numerics::Matrix3x2::translation(
+                mx, rect.top,
+            ));
+            surface.d2d_ctx.PushAxisAlignedClip(
+                &clip_top,
+                windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            );
+            surface.d2d_ctx.DrawRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: rim_r,
+                    radiusX: r,
+                    radiusY: r,
+                },
+                &grad,
+                stroke_w,
+                None,
+            );
+            surface.d2d_ctx.PopAxisAlignedClip();
+            grad.SetTransform(&prev_tf);
+        }
+    }
+}
+
+/// Replaces what is already drawn under `shape` with `fill` instead of blending over it. A sheet or
+/// bar floating inside a window then shows the blurred desktop, not the text it covers.
+pub fn fill_glass_cutout(surface: &GfxSurface, shape: &D2D1_ROUNDED_RECT, fill: D2D1_COLOR_F) {
+    let Ok(brush) = surface.get_or_create_brush(fill) else {
+        return;
+    };
+    // SAFETY: called inside the surface's active draw session; the blend mode is restored at once.
+    unsafe {
+        surface.d2d_ctx.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+        surface.d2d_ctx.FillRoundedRectangle(shape, &brush);
+        surface
+            .d2d_ctx
+            .SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+    }
+}
+
+/// Light falling on glass from above: a soft glow under the top edge and a thin catchlight that
+/// fades towards the corners. `on_accent` is for solid accent fills. No-op in High Contrast and
+/// without blur, where surfaces are not glass.
+pub fn draw_glass_sheen(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    radius: f32,
+    tokens: &DesignTokens,
+    on_accent: bool,
+    alpha: f32,
+) {
+    let a = alpha.clamp(0.0, 1.0);
+    let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+    if a <= 0.004
+        || w <= 2.0
+        || h <= 2.0
+        || tokens.effects.high_contrast
+        || !tokens.effects.blur_enabled
+    {
+        return;
+    }
+    let white = |a: f32| D2D1_COLOR_F {
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+        a,
+    };
+    let stop = |position: f32, a: f32| D2D1_GRADIENT_STOP {
+        position,
+        color: white(a),
+    };
+    let (glow, line) = if on_accent {
+        (SHEEN_ACCENT_ALPHA, CATCHLIGHT_DARK_ALPHA)
+    } else if tokens.dark {
+        (SHEEN_DARK_ALPHA, CATCHLIGHT_DARK_ALPHA)
+    } else {
+        (SHEEN_LIGHT_ALPHA, CATCHLIGHT_LIGHT_ALPHA)
+    };
+    let r = radius.clamp(0.0, h * 0.5);
+    let reach = (h * SHEEN_REACH_RATIO).min(SHEEN_REACH_DIP);
+    let origin = D2D_POINT_2F { x: 0.0, y: 0.0 };
+    // Unit gradients moved into place, so scrolling never churns the gradient cache.
+    // SAFETY: called inside the surface's active draw session; brush end points are restored.
+    unsafe {
+        if let Ok(brush) = surface.get_or_create_multi_stop_gradient(
+            origin,
+            D2D_POINT_2F { x: 0.0, y: 1.0 },
+            &[stop(0.0, glow), stop(0.45, glow * 0.32), stop(1.0, 0.0)],
+        ) {
+            let _op = GfxSurface::with_brush_opacity(&brush, a);
+            let (prev_start, prev_end) = (brush.GetStartPoint(), brush.GetEndPoint());
+            brush.SetStartPoint(D2D_POINT_2F {
+                x: 0.0,
+                y: rect.top,
+            });
+            brush.SetEndPoint(D2D_POINT_2F {
+                x: 0.0,
+                y: rect.top + reach,
+            });
+            surface.d2d_ctx.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect,
+                    radiusX: r,
+                    radiusY: r,
+                },
+                &brush,
+            );
+            brush.SetStartPoint(prev_start);
+            brush.SetEndPoint(prev_end);
+        }
+
+        let (x0, x1) = (rect.left + r * 0.7, rect.right - r * 0.7);
+        if x1 - x0 < 6.0 {
+            return;
+        }
+        if let Ok(brush) = surface.get_or_create_multi_stop_gradient(
+            origin,
+            D2D_POINT_2F { x: 1.0, y: 0.0 },
+            &[
+                stop(0.0, 0.0),
+                stop(0.22, line),
+                stop(0.60, line * 0.55),
+                stop(1.0, 0.0),
+            ],
+        ) {
+            let _op = GfxSurface::with_brush_opacity(&brush, a);
+            let (prev_start, prev_end) = (brush.GetStartPoint(), brush.GetEndPoint());
+            let y = rect.top + 1.0;
+            let (from, to) = (D2D_POINT_2F { x: x0, y }, D2D_POINT_2F { x: x1, y });
+            brush.SetStartPoint(from);
+            brush.SetEndPoint(to);
+            surface.d2d_ctx.DrawLine(from, to, &brush, 1.0, None);
+            brush.SetStartPoint(prev_start);
+            brush.SetEndPoint(prev_end);
+        }
+    }
+}
+
+/// Edge of a frosted chip on light glass: an ink hairline under a specular rim.
+pub fn draw_frost_edge(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    radius: f32,
+    tokens: &DesignTokens,
+    fade: f32,
+) {
+    if tokens.dark || tokens.effects.high_contrast || fade <= 0.001 {
+        return;
+    }
+    let shape = D2D1_ROUNDED_RECT {
         rect,
         radiusX: radius,
         radiusY: radius,
     };
-    let top_c = color_with_alpha(tokens.specular_top, a);
-    let bot_c = color_with_alpha(tokens.specular_bottom, a);
-    unsafe {
-        if let Ok(grad) =
-            surface.get_or_create_vertical_gradient(top_c, bot_c, rect.top, rect.bottom)
-        {
-            surface.d2d_ctx.DrawRoundedRectangle(&rr, &grad, 1.0, None);
-        } else if let Ok(solid) = surface.get_or_create_brush(color_with_alpha(tokens.border, a)) {
-            surface.d2d_ctx.DrawRoundedRectangle(&rr, &solid, 1.0, None);
-        }
+    if let Ok(line) = surface.get_or_create_brush(color_with_alpha(HAIRLINE_LIGHT, fade)) {
+        // SAFETY: called inside the surface's active draw session.
+        unsafe {
+            surface
+                .d2d_ctx
+                .DrawRoundedRectangle(&shape, &line, 0.9, None)
+        };
+    }
+    draw_specular_rim(surface, rect, radius, tokens, 0.6 * fade);
+}
 
-        if tokens.effects.blur_enabled && !tokens.effects.high_contrast {
-            if h >= 18.0 && w >= 24.0 {
-                let inner_rect = D2D_RECT_F {
-                    left: rect.left + 1.0,
-                    top: rect.top + 1.0,
-                    right: rect.right - 1.0,
-                    bottom: rect.bottom - 1.0,
-                };
-                let inner_r = (radius - 1.0).max(0.0);
-                let (in_top, in_bot) = if tokens.dark {
-                    (
-                        D2D1_COLOR_F {
-                            r: 0.92,
-                            g: 0.97,
-                            b: 1.0,
-                            a: 0.13 * a,
-                        },
-                        D2D1_COLOR_F {
-                            r: 0.68,
-                            g: 0.85,
-                            b: 1.0,
-                            a: 0.04 * a,
-                        },
-                    )
-                } else {
-                    (
-                        D2D1_COLOR_F {
-                            r: 1.0,
-                            g: 1.0,
-                            b: 1.0,
-                            a: 0.34 * a,
-                        },
-                        D2D1_COLOR_F {
-                            r: 0.0,
-                            g: 0.0,
-                            b: 0.0,
-                            a: 0.03 * a,
-                        },
-                    )
-                };
-                if let Ok(in_grad) = surface.get_or_create_vertical_gradient(
-                    in_top,
-                    in_bot,
-                    inner_rect.top,
-                    inner_rect.bottom,
-                ) {
-                    surface.d2d_ctx.DrawRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: inner_rect,
-                            radiusX: inner_r,
-                            radiusY: inner_r,
-                        },
-                        &in_grad,
-                        0.75,
-                        None,
-                    );
-                }
-            }
-            if w - radius * 2.0 >= 16.0 {
-                let glint_a = (if tokens.dark { 0.24 } else { 0.52 }) * a;
-                if let Ok(glint_b) = surface.get_or_create_brush(D2D1_COLOR_F {
-                    r: 1.0,
-                    g: 1.0,
-                    b: 1.0,
-                    a: glint_a,
-                }) {
-                    surface.d2d_ctx.DrawLine(
-                        D2D_POINT_2F {
-                            x: rect.left + radius,
-                            y: rect.top + 0.7,
-                        },
-                        D2D_POINT_2F {
-                            x: rect.right - radius,
-                            y: rect.top + 0.7,
-                        },
-                        &glint_b,
-                        0.9,
-                        None,
-                    );
-                }
-            }
+/// How far an ambient shadow reaches past the body that casts it.
+#[derive(Debug, Clone, Copy)]
+pub struct ShadowReach {
+    pub side: f32,
+    /// Offset of the top edge; positive tucks the shadow under the body.
+    pub top: f32,
+    pub bottom: f32,
+}
+
+/// Soft shadow under a glass body, drawn before its fill. Light glass is thin enough to show a
+/// filled shadow through itself as a grey veil, so there the shadow is only a rim outside the body.
+pub fn draw_ambient_shadow(
+    surface: &GfxSurface,
+    body: D2D_RECT_F,
+    radius: f32,
+    reach: ShadowReach,
+    alpha: f32,
+    tokens: &DesignTokens,
+) {
+    let shade = D2D1_COLOR_F {
+        a: alpha.clamp(0.0, 1.0),
+        ..SHADOW_BLACK
+    };
+    if shade.a <= 0.004 {
+        return;
+    }
+    let Ok(brush) = surface.get_or_create_brush(shade) else {
+        return;
+    };
+    let ctx = &surface.d2d_ctx;
+    if tokens.dark || tokens.solid || !tokens.effects.blur_enabled {
+        let shape = D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F {
+                left: body.left - reach.side,
+                top: body.top + reach.top,
+                right: body.right + reach.side,
+                bottom: body.bottom + reach.bottom,
+            },
+            radiusX: (radius + 0.5).max(1.0),
+            radiusY: (radius + 0.5).max(1.0),
+        };
+        // SAFETY: called inside the surface's active draw session.
+        unsafe { ctx.FillRoundedRectangle(&shape, &brush) };
+        return;
+    }
+    let half = LIGHT_SHADOW_RIM_DIP * 0.5;
+    let shape = D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F {
+            left: body.left - half,
+            top: body.top - half,
+            right: body.right + half,
+            bottom: body.bottom + half + LIGHT_SHADOW_DROP_DIP,
+        },
+        radiusX: radius + half,
+        radiusY: radius + half,
+    };
+    // SAFETY: called inside the surface's active draw session.
+    unsafe { ctx.DrawRoundedRectangle(&shape, &brush, LIGHT_SHADOW_RIM_DIP, None) };
+}
+
+/// Draws a localized `±55°` cursor-tracked prismatic hover catchlight flare along the outer rim
+/// (`DESIGN.md` §3). No-op when `intensity <= 0.001`, `ChromaticEdgeMode::Off`, or High Contrast.
+pub fn draw_cursor_prism_rim(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    radius: f32,
+    cursor_pt: D2D_POINT_2F,
+    tokens: &DesignTokens,
+    intensity: f32,
+) {
+    let k = intensity.clamp(0.0, 1.0);
+    if k <= 0.001
+        || tokens.effects.high_contrast
+        || tokens.chromatic_edge == ChromaticEdgeMode::Off
+        || rect.right <= rect.left
+        || rect.bottom <= rect.top
+    {
+        return;
+    }
+    let w = rect.right - rect.left;
+    let h = rect.bottom - rect.top;
+    // Localized span clamped to keep wide pills/cards focused instead of stretching edge-to-edge.
+    let half_span = (w.min(h) * 0.95).clamp(24.0, 110.0);
+    let edge_x = cursor_pt.x.clamp(rect.left + 4.0, rect.right - 4.0);
+    let edge_y = cursor_pt.y.clamp(rect.top, rect.bottom);
+    let dist_top = (edge_y - rect.top).abs();
+    let dist_bot = (rect.bottom - edge_y).abs();
+    let dist_left = (edge_x - rect.left).abs();
+    let dist_right = (rect.right - edge_x).abs();
+    let min_d = dist_top.min(dist_bot).min(dist_left).min(dist_right);
+    let (px, py) = if min_d == dist_left || min_d == dist_right {
+        (0.0_f32, 1.0_f32)
+    } else {
+        (1.0_f32, 0.0_f32)
+    };
+    let start = D2D_POINT_2F {
+        x: -px * half_span,
+        y: -py * half_span,
+    };
+    let end = D2D_POINT_2F {
+        x: px * half_span,
+        y: py * half_span,
+    };
+    let stops = [
+        D2D1_GRADIENT_STOP {
+            position: 0.0,
+            color: D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.0,
+            },
+        },
+        D2D1_GRADIENT_STOP {
+            position: 0.25,
+            color: D2D1_COLOR_F {
+                r: 122.0 / 255.0,
+                g: 236.0 / 255.0,
+                b: 1.0,
+                a: 0.40,
+            },
+        },
+        D2D1_GRADIENT_STOP {
+            position: 0.50,
+            color: D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.60,
+            },
+        },
+        D2D1_GRADIENT_STOP {
+            position: 0.75,
+            color: D2D1_COLOR_F {
+                r: 1.0,
+                g: 206.0 / 255.0,
+                b: 178.0 / 255.0,
+                a: 0.36,
+            },
+        },
+        D2D1_GRADIENT_STOP {
+            position: 1.0,
+            color: D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.0,
+            },
+        },
+    ];
+    let stroke_w = 1.5_f32;
+    let half = stroke_w * 0.5;
+    let rim_r = D2D_RECT_F {
+        left: rect.left + half,
+        top: rect.top + half,
+        right: (rect.right - half).max(rect.left + half),
+        bottom: (rect.bottom - half).max(rect.top + half),
+    };
+    let r = (radius - half).clamp(0.0, ((rim_r.bottom - rim_r.top) * 0.5).max(0.0));
+    if let Ok(grad) = surface.get_or_create_multi_stop_gradient(start, end, &stops) {
+        let _op = GfxSurface::with_brush_opacity(&grad, k);
+        // SAFETY: Thread-confined UI context inside active frame; restores transform immediately.
+        unsafe {
+            let mut prev_tf = windows::Foundation::Numerics::Matrix3x2::identity();
+            grad.GetTransform(&mut prev_tf);
+            grad.SetTransform(&windows::Foundation::Numerics::Matrix3x2::translation(
+                edge_x, edge_y,
+            ));
+            surface.d2d_ctx.DrawRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: rim_r,
+                    radiusX: r,
+                    radiusY: r,
+                },
+                &grad,
+                stroke_w,
+                None,
+            );
+            grad.SetTransform(&prev_tf);
+        }
+    }
+}
+
+/// Renders the canonical parent dimming scrim behind `SurfaceRole::ModalSheet` (`DESIGN.md` §2):
+/// `rgba(0, 0, 0, 0.45)` dark / `rgba(12, 14, 18, 0.28)` light.
+pub fn draw_modal_scrim(surface: &GfxSurface, bounds: D2D_RECT_F, is_dark: bool) {
+    if bounds.right <= bounds.left || bounds.bottom <= bounds.top {
+        return;
+    }
+    let rgba = glass_core::modal_scrim_rgba(is_dark);
+    if let Ok(brush) = surface.get_or_create_brush(color_from_rgba(rgba, None)) {
+        unsafe {
+            surface.d2d_ctx.FillRectangle(&bounds, &brush);
         }
     }
 }
@@ -1362,28 +2556,12 @@ pub fn draw_liquid_glass_card(
     unsafe {
         // 1. Soft offset ambient elevation shadow (never zero-offset halo)
         let sh_alpha = tokens.effects.shadow_opacity * (if tokens.dark { 0.52 } else { 0.42 }) * a;
-        if sh_alpha > 0.005 {
-            if let Ok(sh_b) = surface.get_or_create_brush(D2D1_COLOR_F {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: sh_alpha,
-            }) {
-                ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: D2D_RECT_F {
-                            left: rect.left - 0.5,
-                            top: rect.top + 1.2,
-                            right: rect.right + 0.5,
-                            bottom: rect.bottom + 2.2,
-                        },
-                        radiusX: radius + 0.5,
-                        radiusY: radius + 0.5,
-                    },
-                    &sh_b,
-                );
-            }
-        }
+        let reach = ShadowReach {
+            side: 0.5,
+            top: 1.2,
+            bottom: 2.2,
+        };
+        draw_ambient_shadow(surface, rect, radius, reach, sh_alpha, tokens);
 
         // 2. Layered vertical glass fill
         let (top_base, bot_base) = if pressed {
@@ -1407,6 +2585,15 @@ pub fn draw_liquid_glass_card(
             ctx.FillRoundedRectangle(&rr, &grad_b);
         } else if let Ok(fill_b) = surface.get_or_create_brush(bot_c) {
             ctx.FillRoundedRectangle(&rr, &fill_b);
+        }
+    }
+
+    // Light glass: an ink hairline separates the translucent card from its shell.
+    if !tokens.dark && tokens.effects.blur_enabled {
+        if let Ok(line_b) = surface.get_or_create_brush(color_with_alpha(tokens.border, a)) {
+            unsafe {
+                ctx.DrawRoundedRectangle(&rr, &line_b, 1.0, None);
+            }
         }
     }
 
@@ -1922,6 +3109,35 @@ impl SkyTone {
     ];
 }
 
+const SHADOW_BLACK: D2D1_COLOR_F = D2D1_COLOR_F {
+    r: 0.0,
+    g: 0.0,
+    b: 0.0,
+    a: 1.0,
+};
+const LIGHT_SHADOW_RIM_DIP: f32 = 1.2;
+const LIGHT_SHADOW_DROP_DIP: f32 = 0.6;
+
+/// Weather colours for light surfaces, where the bright set fades into the glass.
+pub const WEATHER_SUN_ON_LIGHT: D2D1_COLOR_F = D2D1_COLOR_F {
+    r: 0.95,
+    g: 0.55,
+    b: 0.02,
+    a: 1.0,
+};
+pub const WEATHER_CLOUD_ON_LIGHT: D2D1_COLOR_F = D2D1_COLOR_F {
+    r: 0.36,
+    g: 0.44,
+    b: 0.57,
+    a: 1.0,
+};
+pub const WEATHER_RAIN_ON_LIGHT: D2D1_COLOR_F = D2D1_COLOR_F {
+    r: 0.05,
+    g: 0.40,
+    b: 0.88,
+    a: 1.0,
+};
+
 pub const WEATHER_SUN: D2D1_COLOR_F = D2D1_COLOR_F {
     r: 0.98,
     g: 0.78,
@@ -1929,6 +3145,12 @@ pub const WEATHER_SUN: D2D1_COLOR_F = D2D1_COLOR_F {
     a: 1.0,
 };
 
+pub const WEATHER_CLOUD: D2D1_COLOR_F = D2D1_COLOR_F {
+    r: 0.95,
+    g: 0.97,
+    b: 1.0,
+    a: 1.0,
+};
 pub const WEATHER_BOLT: D2D1_COLOR_F = D2D1_COLOR_F {
     r: 0.98,
     g: 0.76,
@@ -2014,12 +3236,81 @@ mod tests {
     use glass_core::UiDensity;
 
     #[test]
+    fn light_semantic_colors_reach_aa_on_light_glass_and_frost() {
+        let theme = ThemeConfig {
+            dark_mode: false,
+            mode: Some(glass_core::ThemeMode::Light),
+            ..ThemeConfig::default()
+        };
+        let tokens = DesignTokens::from_theme(&theme);
+        assert!(!tokens.dark);
+        let over = |top: D2D1_COLOR_F, under: D2D1_COLOR_F| D2D1_COLOR_F {
+            r: top.r * top.a + under.r * (1.0 - top.a),
+            g: top.g * top.a + under.g * (1.0 - top.a),
+            b: top.b * top.a + under.b * (1.0 - top.a),
+            a: 1.0,
+        };
+        // A light window or wallpaper behind the popover, down to sRGB 80%.
+        for level in [1.0, 0.9, 0.8] {
+            let behind = D2D1_COLOR_F {
+                r: level,
+                g: level,
+                b: level,
+                a: 1.0,
+            };
+            // The popover is read against its backdrop before it shows.
+            let luma = glass_core::wcag_relative_luminance([level, level, level, 1.0]);
+            let mut tokens = tokens;
+            tokens.backdrop = Some(glass_core::BackdropLuma {
+                dark: luma,
+                bright: luma,
+            });
+            let glass = over(tokens.popover_glass(), behind);
+            let chip = over(tokens.frosted(tokens.surface_idle, false, 1.0), glass);
+            for (name, ink) in [
+                ("success", tokens.success),
+                ("warning", tokens.warning),
+                ("danger", tokens.danger),
+            ] {
+                for surface in [glass, chip] {
+                    let cr = contrast_ratio(ink, surface);
+                    assert!(cr >= 4.5, "{name} over {level}: {cr:.2}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn panel_glass_is_clear_at_rest_and_readable_over_a_white_zone() {
+        let zone = |dark, bright| Some(glass_core::BackdropLuma { dark, bright });
+        for theme_dark in [true, false] {
+            let cfg = theme_with_appearance(&ThemeConfig::default(), theme_dark);
+            let rest = DesignTokens::over_backdrop(&cfg, zone(0.0, 0.0));
+            assert!(rest.dark, "dark glass over black");
+            assert!(rest.panel_glass().a < rest.popover_glass().a);
+
+            // Half on black, half on white: the case where the Wi-Fi panel could not be read.
+            let mixed = DesignTokens::over_backdrop(&cfg, zone(0.0, 1.0));
+            let glass = mixed.panel_glass();
+            let on_white = |c: f32| c * glass.a + (1.0 - glass.a);
+            let painted = D2D1_COLOR_F {
+                r: on_white(glass.r),
+                g: on_white(glass.g),
+                b: on_white(glass.b),
+                a: 1.0,
+            };
+            let cr = contrast_ratio(mixed.text, painted);
+            assert!(cr >= 4.5, "theme_dark={theme_dark}: {cr:.2}");
+        }
+    }
+
+    #[test]
     fn design_tokens_preserve_layout_defaults_and_alpha_scaling() {
         let mut cfg = ThemeConfig::default();
         cfg.dark_mode = true;
         let dark_tokens = DesignTokens::from_theme(&cfg);
         assert!(dark_tokens.dark);
-        assert_eq!(dark_tokens.radius_popover, 16.0);
+        assert_eq!(dark_tokens.radius_popover, glass_core::R_POPOVER);
         assert_eq!(dark_tokens.radius_row, 9.0);
         assert_eq!(dark_tokens.radius_pill, 9.0);
         assert_eq!(dark_tokens.row_height, 32.0);
@@ -2042,6 +3333,44 @@ mod tests {
         assert!((scaled.a - 0.25).abs() < 1e-6);
         assert_eq!(color_with_alpha(c, 3.0).a, 1.0);
         assert_eq!(color_with_alpha(c, -1.0).a, 0.0);
+    }
+
+    #[test]
+    fn glass_token_alphas_follow_surface_roles() {
+        for dark in [true, false] {
+            for preset in [
+                GlassPreset::Clear,
+                GlassPreset::Balanced,
+                GlassPreset::Tinted,
+            ] {
+                let mut cfg = ThemeConfig::default();
+                cfg.mode = Some(if dark {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::Light
+                });
+                cfg.dark_mode = dark;
+                cfg.glass_preset = preset;
+                cfg.glass_opacity = preset.glass_opacity_value().unwrap();
+                let t = DesignTokens::from_theme_with_accessibility(
+                    &cfg,
+                    &AnimationConfig::default(),
+                    dark,
+                    false,
+                    false,
+                    SystemAccessibilityPrefs::default(),
+                );
+                let expect = |role: SurfaceRole| role.alpha(dark, preset, 0.5);
+                let elevated_role = if dark {
+                    SurfaceRole::WindowSidebar
+                } else {
+                    SurfaceRole::FloatingPopover
+                };
+                assert_eq!(t.bg.a, expect(SurfaceRole::FloatingPopover));
+                assert_eq!(t.surface_glass.a, expect(SurfaceRole::FloatingPopover));
+                assert_eq!(t.surface_elevated.a, expect(elevated_role));
+            }
+        }
     }
 
     #[test]
@@ -2085,6 +3414,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn default_accent_reads_on_light_and_dark_surfaces() {
+        let accent = color_from_rgba(ThemeConfig::default().accent_color, Some(1.0));
+        let surface = |[r, g, b]: [u8; 3]| D2D1_COLOR_F {
+            r: f32::from(r) / 255.0,
+            g: f32::from(g) / 255.0,
+            b: f32::from(b) / 255.0,
+            a: 1.0,
+        };
+        let white = surface([255; 3]);
+        assert!(contrast_ratio(accent, white) >= 4.5);
+        assert!(contrast_ratio(accent, surface(glass_core::LIGHT_BASE_RGB)) >= 4.5);
+        assert!(contrast_ratio(accent, surface(glass_core::DARK_BASE_RGB)) >= 3.0);
     }
 
     #[test]
@@ -2225,7 +3569,9 @@ mod tests {
         assert_eq!(liquid.radius_card, liquid.radii.card);
         assert_eq!(macos.radii.inner(22.0, 10.0), 12.0);
         assert_eq!(macos.radii.for_dock(false, 14.0, 64.0), 14.0);
-        assert_eq!(sharp.radii.for_dock(true, 14.0, 64.0), 12.0);
+        assert!(
+            (sharp.radii.for_dock(true, 14.0, 64.0) - (glass_core::R_POPOVER * 0.35)).abs() < 0.01
+        );
     }
 
     #[test]
@@ -2299,14 +3645,15 @@ mod tests {
 
         cfg.dark_mode = false;
         let light_tok = DesignTokens::from_theme(&cfg);
-        assert!(light_tok.bg.a <= 0.58, "got light bg.a={}", light_tok.bg.a);
-        assert!(
-            light_tok.sidebar_backdrop.a <= 0.52,
-            "got light sidebar_backdrop.a={}",
-            light_tok.sidebar_backdrop.a
-        );
+        for (name, fill) in [
+            ("bg", light_tok.bg),
+            ("surface_glass", light_tok.surface_glass),
+            ("sidebar_backdrop", light_tok.sidebar_backdrop),
+        ] {
+            assert!(fill.a <= 0.12, "got light {name}.a={}", fill.a);
+        }
 
-        for name in ["Ocean Blue", "Violet", "Rose", "Coral", "Graphite"] {
+        for name in ["Ocean Blue", "Violet", "Coral", "Graphite"] {
             let preset = ACCENT_PRESETS
                 .iter()
                 .find(|p| p.name == name)
@@ -2320,6 +3667,89 @@ mod tests {
             );
             let cr = contrast_ratio(tok.accent, tok.accent_text);
             assert!(cr >= 4.5, "preset {name} contrast too low: {cr:.2}");
+        }
+
+        // Canonical Rose Pink #FF375F must choose #0C0E12 dark ink (5.52:1) over white (3.52:1).
+        let rose = ACCENT_PRESETS
+            .iter()
+            .find(|p| p.name == "Rose")
+            .expect("Rose preset exists");
+        cfg.accent_color = rose.rgba;
+        let rose_tok = DesignTokens::from_theme(&cfg);
+        assert!(
+            rose_tok.accent_text.r < 0.1
+                && rose_tok.accent_text.g < 0.1
+                && rose_tok.accent_text.b < 0.12,
+            "Rose #FF375F should select #0C0E12 ink, got {:?}",
+            rose_tok.accent_text
+        );
+        assert!(contrast_ratio(rose_tok.accent, rose_tok.accent_text) >= 4.5);
+    }
+
+    #[test]
+    fn v22_neutral_graphite_base_light_ink_and_tint_strength() {
+        let mut cfg = ThemeConfig::default();
+        cfg.dark_mode = true;
+        cfg.glass_tint_strength = 0.0;
+        let dark = DesignTokens::from_theme(&cfg);
+        assert!((dark.bg.r - 26.0 / 255.0).abs() < 1e-4);
+        assert!((dark.bg.g - 26.0 / 255.0).abs() < 1e-4);
+        assert!((dark.bg.b - 28.0 / 255.0).abs() < 1e-4);
+        assert!((dark.hairline_divider.a - HAIRLINE_DARK_ALPHA).abs() < 1e-5);
+        assert_eq!(dark.effects.focus_ring_width, 2.0);
+        assert!((dark.focus_ring.a - 0.75).abs() < 1e-4);
+
+        cfg.glass_tint_strength = 0.15;
+        cfg.accent_color = [1.0, 0.0, 0.0, 1.0];
+        let tinted = DesignTokens::from_theme(&cfg);
+        assert!(tinted.bg.r > dark.bg.r + 0.05);
+
+        cfg.dark_mode = false;
+        cfg.glass_tint_strength = 0.0;
+        let light = DesignTokens::from_theme(&cfg);
+        assert!((light.bg.r - 245.0 / 255.0).abs() < 1e-4);
+        assert!((light.bg.g - 246.0 / 255.0).abs() < 1e-4);
+        assert!((light.bg.b - 248.0 / 255.0).abs() < 1e-4);
+        assert!((light.hairline_divider.a - HAIRLINE_LIGHT_ALPHA).abs() < 1e-5);
+        assert!((light.text.r - 12.0 / 255.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn specular_rim_reuses_cached_gradient_across_varying_rects_and_alphas() {
+        use crate::surface::shutdown_shared_gfx;
+        use crate::surface::tests::{create_headless_test_hwnd, TEST_GFX_LOCK};
+        use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
+
+        let _lock = TEST_GFX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let hwnd = create_headless_test_hwnd();
+        let surf = GfxSurface::new_with_options(hwnd, 640, 320, 96.0, false)
+            .expect("WARP GfxSurface should initialize");
+        let cfg = ThemeConfig::default();
+        let tokens = DesignTokens::from_theme(&cfg);
+
+        let before = surf.gradient_cache_len();
+        let _frame = surf.begin_frame_guard();
+        for i in 0..40 {
+            let fi = i as f32;
+            let rect = D2D_RECT_F {
+                left: 10.0 + fi * 1.75,
+                top: 12.0 + fi * 0.5,
+                right: 320.0 + fi * 4.3,
+                bottom: 84.0 + fi * 1.25,
+            };
+            let alpha = 0.25 + (i % 16) as f32 * 0.045;
+            draw_specular_rim(&surf, rect, 18.0, &tokens, alpha);
+        }
+        let added = surf.gradient_cache_len().saturating_sub(before);
+        assert!(
+            added <= 1,
+            "draw_specular_rim must reuse a single cached gradient across varying rects/alphas, added={added}"
+        );
+        drop(_frame);
+        drop(surf);
+        shutdown_shared_gfx();
+        unsafe {
+            let _ = DestroyWindow(hwnd);
         }
     }
 }

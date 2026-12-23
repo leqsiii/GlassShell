@@ -79,6 +79,126 @@ impl WidgetKind {
             Self::Notes => 6,
         }
     }
+
+    /// Supported widget sizes for clean Studio & context-menu presentation (omits unhelpful sizes).
+    pub fn supported_sizes(self) -> &'static [WidgetSize] {
+        match self {
+            Self::Clock => &[
+                WidgetSize::Mini,
+                WidgetSize::Small,
+                WidgetSize::MediumHorizontal,
+                WidgetSize::MediumVertical,
+                WidgetSize::Large,
+            ],
+            Self::Calendar => &[
+                WidgetSize::Mini,
+                WidgetSize::Small,
+                WidgetSize::MediumHorizontal,
+                WidgetSize::MediumVertical,
+                WidgetSize::Large,
+            ],
+            Self::Weather => &[
+                WidgetSize::Small,
+                WidgetSize::MediumHorizontal,
+                WidgetSize::Large,
+            ],
+            Self::Battery => &[
+                WidgetSize::Mini,
+                WidgetSize::Small,
+                WidgetSize::MediumHorizontal,
+                WidgetSize::MediumVertical,
+            ],
+            Self::Notes => &[
+                WidgetSize::Small,
+                WidgetSize::MediumHorizontal,
+                WidgetSize::MediumVertical,
+                WidgetSize::Large,
+                WidgetSize::ExtraLarge,
+            ],
+            Self::Photos => &[
+                WidgetSize::Small,
+                WidgetSize::MediumHorizontal,
+                WidgetSize::MediumVertical,
+                WidgetSize::Large,
+                WidgetSize::ExtraLarge,
+            ],
+            Self::Notifications => &[
+                WidgetSize::MediumHorizontal,
+                WidgetSize::MediumVertical,
+                WidgetSize::Large,
+            ],
+            Self::Media => &[
+                WidgetSize::Small,
+                WidgetSize::MediumHorizontal,
+                WidgetSize::MediumVertical,
+                WidgetSize::Large,
+            ],
+            Self::Stack => &[
+                WidgetSize::Small,
+                WidgetSize::MediumHorizontal,
+                WidgetSize::MediumVertical,
+                WidgetSize::Large,
+            ],
+            Self::Calculator => &[
+                WidgetSize::Small,
+                WidgetSize::MediumHorizontal,
+                WidgetSize::MediumVertical,
+                WidgetSize::Large,
+            ],
+            Self::PinnedWindow => &[
+                WidgetSize::MediumHorizontal,
+                WidgetSize::MediumVertical,
+                WidgetSize::Large,
+                WidgetSize::ExtraLarge,
+            ],
+        }
+    }
+
+    pub fn supports_size(self, size: WidgetSize) -> bool {
+        self.supported_sizes().contains(&size)
+    }
+
+    /// Cycles cleanly to the next supported size for this widget kind.
+    pub fn next_supported_size(self, current: WidgetSize) -> WidgetSize {
+        let supported = self.supported_sizes();
+        if supported.is_empty() {
+            return self.default_size();
+        }
+        let pos = supported.iter().position(|&s| s == current).unwrap_or(0);
+        supported[(pos + 1) % supported.len()]
+    }
+
+    /// The supported size whose footprint is closest to `w × h` DIP (corner-drag resizing).
+    pub fn nearest_supported_size(self, w_dip: f32, h_dip: f32) -> WidgetSize {
+        let err = |s: WidgetSize| {
+            let (w, h) = s.dimensions_dip();
+            (w - w_dip).powi(2) + (h - h_dip).powi(2)
+        };
+        self.supported_sizes()
+            .iter()
+            .copied()
+            .min_by(|a, b| err(*a).total_cmp(&err(*b)))
+            .unwrap_or_default()
+    }
+
+    /// Returns `true` when this widget needs periodic `15 s` telemetry/time refresh while visible.
+    /// Static widgets (`Notes`, `Calculator`, `Photos`, `Calendar`, `PinnedWindow`) wake 0 idle timers.
+    pub fn is_dynamic_live_widget(self) -> bool {
+        matches!(
+            self,
+            Self::Clock | Self::Weather | Self::Battery | Self::Media | Self::Notifications
+        )
+    }
+}
+
+/// Checks whether dragging `source` onto `target` can merge them into a Smart Stack.
+pub fn can_merge_into_stack(source: &WidgetInstance, target: &WidgetInstance) -> bool {
+    source.id != target.id
+        && source.monitor_index == target.monitor_index
+        && source.size == target.size
+        && !matches!(source.kind, WidgetKind::PinnedWindow)
+        && !matches!(target.kind, WidgetKind::PinnedWindow)
+        && source.size != WidgetSize::Mini
 }
 
 /// Visual face theme for desktop Clock widgets.
@@ -204,7 +324,7 @@ impl WidgetSize {
     /// Ecosystem-scaled outer corner radius in DIP driven by `ThemeConfig::effective_radius_scale`.
     pub fn corner_radius_for(self, radius_scale: f32) -> f32 {
         let s = if radius_scale.is_finite() {
-            radius_scale.clamp(0.40, 1.50)
+            radius_scale.clamp(0.35, 1.50)
         } else {
             1.0
         };
@@ -262,6 +382,17 @@ impl ClockWidgetMode {
     }
 }
 
+/// Notes one widget can hold.
+pub const MAX_NOTES: usize = 8;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct WidgetNote {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WidgetInstance {
     pub id: u64,
@@ -292,6 +423,12 @@ pub struct WidgetInstance {
     pub note_title: String,
     #[serde(default)]
     pub note_text: String,
+    /// The widget's other notes. `note_title`/`note_text` are the one it shows.
+    #[serde(default)]
+    pub note_others: Vec<WidgetNote>,
+    /// Where the shown note sits among all of them.
+    #[serde(default)]
+    pub note_index: usize,
     #[serde(default)]
     pub note_accent: NoteAccent,
     #[serde(default)]
@@ -326,6 +463,8 @@ pub struct WidgetInstance {
     pub stack_items: Vec<WidgetKind>,
     #[serde(default)]
     pub stack_index: usize,
+    #[serde(default = "default_true_flag")]
+    pub stack_smart_rotate: bool,
     #[serde(default)]
     pub pinned_exe_path: String,
     #[serde(default)]
@@ -395,6 +534,45 @@ fn default_photo_interval_mins() -> u32 {
 }
 
 impl WidgetInstance {
+    /// All notes of the widget in order, and which one it shows.
+    pub fn note_book(&self) -> (Vec<WidgetNote>, usize) {
+        let index = self.note_index.min(self.note_others.len());
+        let mut notes = self.note_others.clone();
+        notes.insert(
+            index,
+            WidgetNote {
+                title: self.note_title.clone(),
+                text: self.note_text.clone(),
+            },
+        );
+        (notes, index)
+    }
+
+    /// Stores all notes and shows `current`. Blank ones are dropped.
+    pub fn set_note_book(&mut self, mut notes: Vec<WidgetNote>, current: usize) {
+        let blank = |n: &WidgetNote| n.title.trim().is_empty() && n.text.trim().is_empty();
+        let mut current = current.min(notes.len().saturating_sub(1));
+        current -= notes.iter().take(current).filter(|n| blank(n)).count();
+        notes.retain(|n| !blank(n));
+        notes.truncate(MAX_NOTES);
+        current = current.min(notes.len().saturating_sub(1));
+        let shown = if notes.is_empty() {
+            WidgetNote::default()
+        } else {
+            notes.remove(current)
+        };
+        self.note_title = shown.title;
+        self.note_text = shown.text;
+        self.note_others = notes;
+        self.note_index = current;
+    }
+
+    pub fn show_next_note(&mut self) {
+        let (notes, index) = self.note_book();
+        let next = (index + 1) % notes.len();
+        self.set_note_book(notes, next);
+    }
+
     /// Returns the effective active widget kind (resolving Smart Stack's current child).
     pub fn active_stack_kind(&self) -> WidgetKind {
         if self.kind != WidgetKind::Stack {
@@ -429,6 +607,8 @@ impl WidgetInstance {
             calendar_highlight_weekends: true,
             note_title: String::new(),
             note_text: String::new(),
+            note_others: Vec::new(),
+            note_index: 0,
             note_accent: NoteAccent::Amber,
             photo_path: String::new(),
             photo_interval_mins: default_photo_interval_mins(),
@@ -446,6 +626,7 @@ impl WidgetInstance {
             notif_show_weather: true,
             stack_items: default_stack_items(),
             stack_index: 0,
+            stack_smart_rotate: true,
             pinned_exe_path: String::new(),
             pinned_title_hint: String::new(),
             pinned_topmost: false,
@@ -455,7 +636,7 @@ impl WidgetInstance {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WidgetsConfig {
-    #[serde(default = "default_widgets_enabled")]
+    #[serde(default)]
     pub enabled: bool,
     #[serde(default)]
     pub locked: bool,
@@ -492,7 +673,7 @@ fn default_next_id() -> u64 {
 impl Default for WidgetsConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             locked: false,
             hide_in_fullscreen: true,
             snap_to_grid: true,
@@ -706,10 +887,130 @@ impl WidgetsConfig {
         WidgetCapacityStatus::Allowed
     }
 
+    /// The free place closest to `(x, y)` for widget `id` on its monitor: the point itself when
+    /// nothing is there, otherwise next to a neighbour with a 12 DIP gutter. `None` when the
+    /// monitor has no room left.
+    pub fn nearest_free_spot(
+        &self,
+        id: u64,
+        x: f32,
+        y: f32,
+        work_w_dip: f32,
+        work_h_dip: f32,
+    ) -> Option<(f32, f32)> {
+        const GUTTER: f32 = 12.0;
+        let me = self.items.iter().find(|w| w.id == id)?;
+        let (w, h) = me.size.dimensions_dip();
+        let (max_x, max_y) = ((work_w_dip - w).max(0.0), (work_h_dip - h).max(0.0));
+        let (x, y) = (x.clamp(0.0, max_x), y.clamp(0.0, max_y));
+        let others: Vec<(f32, f32, f32, f32)> = self
+            .items
+            .iter()
+            .filter(|o| o.id != id && o.monitor_index == me.monitor_index)
+            .map(|o| {
+                let (ow, oh) = o.size.dimensions_dip();
+                (o.x_dip, o.y_dip, o.x_dip + ow, o.y_dip + oh)
+            })
+            .collect();
+        // One DIP of slack: rounding to device pixels must not read as an overlap.
+        let free = |cx: f32, cy: f32| {
+            others.iter().all(|&(l, t, r, b)| {
+                cx + w <= l + 1.0 || cx >= r - 1.0 || cy + h <= t + 1.0 || cy >= b - 1.0
+            })
+        };
+        if free(x, y) {
+            return Some((x, y));
+        }
+        let mut xs = vec![x, 0.0, max_x];
+        let mut ys = vec![y, 0.0, max_y];
+        for &(l, t, r, b) in &others {
+            xs.extend([l - GUTTER - w, r + GUTTER, l, r - w]);
+            ys.extend([t - GUTTER - h, b + GUTTER, t, b - h]);
+        }
+        xs.retain(|v| (0.0..=max_x).contains(v));
+        ys.retain(|v| (0.0..=max_y).contains(v));
+        let dist = |p: &(f32, f32)| (p.0 - x).powi(2) + (p.1 - y).powi(2);
+        xs.iter()
+            .flat_map(|&cx| ys.iter().map(move |&cy| (cx, cy)))
+            .filter(|&(cx, cy)| free(cx, cy))
+            .min_by(|a, b| dist(a).total_cmp(&dist(b)))
+    }
+
     pub fn remove_widget(&mut self, id: u64) -> bool {
         let before = self.items.len();
         self.items.retain(|w| w.id != id);
         self.items.len() != before
+    }
+
+    /// Merges `source_id` into `target_id` as a Smart Stack (preserving `target`'s position & size).
+    /// Returns `Some(target_id)` on success.
+    pub fn merge_widgets_into_stack(&mut self, source_id: u64, target_id: u64) -> Option<u64> {
+        let src_pos = self.items.iter().position(|w| w.id == source_id)?;
+        let tgt_pos = self.items.iter().position(|w| w.id == target_id)?;
+        if src_pos == tgt_pos {
+            return None;
+        }
+        if !can_merge_into_stack(&self.items[src_pos], &self.items[tgt_pos]) {
+            return None;
+        }
+        let src = self.items.remove(src_pos);
+        let adj_tgt_pos = if src_pos < tgt_pos {
+            tgt_pos - 1
+        } else {
+            tgt_pos
+        };
+        let tgt = self.items.get_mut(adj_tgt_pos)?;
+
+        let mut merged: Vec<WidgetKind> = Vec::with_capacity(8);
+        let push_unique = |list: &mut Vec<WidgetKind>, k: WidgetKind| {
+            if !matches!(k, WidgetKind::Stack | WidgetKind::PinnedWindow)
+                && !list.contains(&k)
+                && list.len() < 8
+            {
+                list.push(k);
+            }
+        };
+        if tgt.kind == WidgetKind::Stack {
+            for &k in &tgt.stack_items {
+                push_unique(&mut merged, k);
+            }
+        } else {
+            push_unique(&mut merged, tgt.kind);
+        }
+        let focus_idx = merged.len();
+        if src.kind == WidgetKind::Stack {
+            for &k in &src.stack_items {
+                push_unique(&mut merged, k);
+            }
+        } else {
+            push_unique(&mut merged, src.kind);
+        }
+        if merged.is_empty() {
+            merged = default_stack_items();
+        }
+        tgt.kind = WidgetKind::Stack;
+        tgt.stack_items = merged;
+        tgt.stack_index = focus_idx.min(tgt.stack_items.len().saturating_sub(1));
+        tgt.stack_smart_rotate = true;
+        // Carry over user-configured fields from `src` when `tgt` left them empty.
+        if tgt.note_title.is_empty() && !src.note_title.is_empty() {
+            tgt.note_title = src.note_title;
+        }
+        if tgt.note_text.is_empty() && !src.note_text.is_empty() {
+            tgt.note_text = src.note_text;
+        }
+        if tgt.note_others.is_empty() && !src.note_others.is_empty() {
+            tgt.note_others = src.note_others;
+        }
+        if tgt.photo_path.is_empty() && !src.photo_path.is_empty() {
+            tgt.photo_path = src.photo_path;
+        }
+        if tgt.city_override.is_empty() && !src.city_override.is_empty() {
+            tgt.city_override = src.city_override;
+            tgt.weather_lat_override = src.weather_lat_override;
+            tgt.weather_lon_override = src.weather_lon_override;
+        }
+        Some(tgt.id)
     }
 
     pub fn validate_and_clamp(&mut self) {
@@ -753,6 +1054,16 @@ impl WidgetsConfig {
             if w.note_text.chars().count() > 1200 {
                 w.note_text = w.note_text.chars().take(1200).collect();
             }
+            w.note_others.truncate(MAX_NOTES - 1);
+            for note in &mut w.note_others {
+                if note.title.chars().count() > 64 {
+                    note.title = note.title.chars().take(64).collect();
+                }
+                if note.text.chars().count() > 1200 {
+                    note.text = note.text.chars().take(1200).collect();
+                }
+            }
+            w.note_index = w.note_index.min(w.note_others.len());
             w.weather_lat_override = w
                 .weather_lat_override
                 .filter(|v| v.is_finite())
@@ -946,5 +1257,142 @@ mod tests {
             small_screen.check_can_add(WidgetKind::Notes, WidgetSize::ExtraLarge, 1024.0, 720.0),
             WidgetCapacityStatus::DesktopSpaceFull { .. }
         ));
+    }
+
+    #[test]
+    fn dropped_widget_never_covers_a_neighbour() {
+        let mut cfg = WidgetsConfig::default();
+        let a = cfg.add_widget(WidgetKind::Clock, WidgetSize::Small);
+        let b = cfg.add_widget(WidgetKind::Calendar, WidgetSize::Small);
+        for (id, x, y) in [(a, 100.0, 100.0), (b, 600.0, 600.0)] {
+            let w = cfg.items.iter_mut().find(|w| w.id == id).unwrap();
+            (w.x_dip, w.y_dip) = (x, y);
+        }
+        // Free place: exactly where it was dropped.
+        assert_eq!(
+            cfg.nearest_free_spot(b, 500.0, 300.0, 1920.0, 1040.0),
+            Some((500.0, 300.0))
+        );
+        // On top of a neighbour: beside it, with the gutter.
+        assert_eq!(
+            cfg.nearest_free_spot(b, 200.0, 110.0, 1920.0, 1040.0),
+            Some((288.0, 110.0))
+        );
+        // Off-screen: pulled back in.
+        assert_eq!(
+            cfg.nearest_free_spot(b, 5000.0, -40.0, 1920.0, 1040.0),
+            Some((1744.0, 0.0))
+        );
+        // No room at all.
+        assert_eq!(cfg.nearest_free_spot(b, 0.0, 0.0, 300.0, 300.0), None);
+    }
+
+    #[test]
+    fn corner_drag_picks_the_closest_supported_size() {
+        assert_eq!(
+            WidgetKind::Weather.nearest_supported_size(350.0, 200.0),
+            WidgetSize::MediumHorizontal
+        );
+        // Weather has no vertical layout, so a tall drag lands on a supported one.
+        assert!(WidgetKind::Weather
+            .supports_size(WidgetKind::Weather.nearest_supported_size(176.0, 364.0)));
+    }
+
+    #[test]
+    fn supported_sizes_omit_unsupported_layouts_and_cycle_cleanly() {
+        assert_eq!(
+            WidgetKind::Weather.supported_sizes(),
+            &[
+                WidgetSize::Small,
+                WidgetSize::MediumHorizontal,
+                WidgetSize::Large
+            ]
+        );
+        assert!(!WidgetKind::Weather.supports_size(WidgetSize::ExtraLarge));
+        assert!(!WidgetKind::Calculator.supports_size(WidgetSize::ExtraLarge));
+        assert_eq!(
+            WidgetKind::Weather.next_supported_size(WidgetSize::Large),
+            WidgetSize::Small
+        );
+        for &kind in WidgetKind::ALL {
+            assert!(
+                kind.supports_size(kind.default_size()),
+                "{kind:?} default_size must be in supported_sizes"
+            );
+        }
+    }
+
+    #[test]
+    fn smart_stack_merge_eligibility_and_deduplication() {
+        let mut cfg = WidgetsConfig::default();
+        let a = cfg.add_widget(WidgetKind::Clock, WidgetSize::MediumHorizontal);
+        let b = cfg.add_widget(WidgetKind::Weather, WidgetSize::MediumHorizontal);
+        let c = cfg.add_widget(WidgetKind::Notes, WidgetSize::Small);
+        let p = cfg.add_widget(WidgetKind::PinnedWindow, WidgetSize::MediumHorizontal);
+
+        // Same size, non-pinned, same monitor -> eligible.
+        assert!(can_merge_into_stack(&cfg.items[0], &cfg.items[1]));
+        // Different size -> ineligible.
+        assert!(!can_merge_into_stack(&cfg.items[0], &cfg.items[2]));
+        // PinnedWindow -> ineligible.
+        assert!(!can_merge_into_stack(&cfg.items[3], &cfg.items[0]));
+        assert!(!can_merge_into_stack(&cfg.items[0], &cfg.items[3]));
+        // Self merge -> ineligible.
+        assert!(!can_merge_into_stack(&cfg.items[0], &cfg.items[0]));
+
+        // Merge Clock onto Weather => target Weather becomes Smart Stack [Weather, Clock]
+        assert_eq!(cfg.merge_widgets_into_stack(a, b), Some(b));
+        assert_eq!(cfg.items.len(), 3);
+        let stack = cfg.items.iter().find(|w| w.id == b).unwrap();
+        assert_eq!(stack.kind, WidgetKind::Stack);
+        assert_eq!(
+            stack.stack_items,
+            vec![WidgetKind::Weather, WidgetKind::Clock]
+        );
+        assert_eq!(stack.stack_index, 1);
+        assert!(stack.stack_smart_rotate);
+        // Unrelated widgets untouched
+        assert!(cfg.items.iter().any(|w| w.id == c));
+        assert!(cfg.items.iter().any(|w| w.id == p));
+    }
+
+    #[test]
+    fn dynamic_live_widget_classification_matches_zero_idle_contract() {
+        assert!(!WidgetKind::Notes.is_dynamic_live_widget());
+        assert!(!WidgetKind::Calculator.is_dynamic_live_widget());
+        assert!(!WidgetKind::Photos.is_dynamic_live_widget());
+        assert!(!WidgetKind::Calendar.is_dynamic_live_widget());
+        assert!(!WidgetKind::PinnedWindow.is_dynamic_live_widget());
+        assert!(WidgetKind::Clock.is_dynamic_live_widget());
+        assert!(WidgetKind::Weather.is_dynamic_live_widget());
+        assert!(WidgetKind::Battery.is_dynamic_live_widget());
+        assert!(WidgetKind::Media.is_dynamic_live_widget());
+        assert!(WidgetKind::Notifications.is_dynamic_live_widget());
+    }
+}
+
+#[cfg(test)]
+mod note_book_tests {
+    use super::*;
+
+    fn note(title: &str) -> WidgetNote {
+        WidgetNote {
+            title: title.into(),
+            text: String::new(),
+        }
+    }
+
+    #[test]
+    fn notes_keep_their_order_while_the_shown_one_changes() {
+        let mut w: WidgetInstance =
+            toml::from_str("id = 1\nkind = \"notes\"\nnote_title = \"old\"")
+                .unwrap_or_else(|e| panic!("old config must still load: {e}"));
+        assert_eq!(w.note_book(), (vec![note("old")], 0));
+        w.set_note_book(vec![note("a"), note(""), note("b"), note("c")], 2);
+        assert_eq!(w.note_book(), (vec![note("a"), note("b"), note("c")], 1));
+        w.show_next_note();
+        w.show_next_note();
+        assert_eq!(w.note_title, "a");
+        assert_eq!(w.note_book().0.len(), 3);
     }
 }

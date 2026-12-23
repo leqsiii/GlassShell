@@ -22,11 +22,11 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassLongPtrW, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowPlacement,
     GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
-    SendMessageTimeoutW, SetWindowPos, ShowWindowAsync, CS_SAVEBITS, GCL_STYLE, GWL_EXSTYLE,
-    GWL_STYLE, GW_OWNER, SMTO_ABORTIFHUNG, SMTO_BLOCK, SMTO_NOTIMEOUTIFNOTHUNG, SWP_ASYNCWINDOWPOS,
-    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_RESTORE, WINDOWPLACEMENT, WM_NULL,
-    WS_CAPTION, WS_CHILD, WS_EX_APPWINDOW, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_POPUP, WS_THICKFRAME,
+    SendMessageTimeoutW, SetWindowPos, CS_SAVEBITS, GCL_STYLE, GWL_EXSTYLE, GWL_STYLE, GW_OWNER,
+    SMTO_ABORTIFHUNG, SMTO_BLOCK, SMTO_NOTIMEOUTIFNOTHUNG, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, WINDOWPLACEMENT, WM_NULL, WS_CAPTION, WS_CHILD,
+    WS_EX_APPWINDOW, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    WS_THICKFRAME,
 };
 
 static RESTORE_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -81,20 +81,10 @@ pub enum PlaceWindowOutcome {
     Failed(u32),
 }
 
-/// Returns `true` for reserved Windows desktop/shell chrome window classes that must never be
-/// tiled, snapped, or dragged.
+/// Returns `true` for reserved Windows desktop/shell chrome window classes (including Win11
+/// XAML context-menu and popup hosts) that must never be tiled, snapped, auto-centered, or dragged.
 pub fn is_shell_system_window_class(class_name: &str) -> bool {
-    matches!(
-        class_name,
-        "Progman"
-            | "WorkerW"
-            | "Shell_TrayWnd"
-            | "Shell_SecondaryTrayWnd"
-            | "XamlExplorerHostIslandWindow"
-            | "Windows.UI.Core.CoreWindow"
-            | "ApplicationManager_ImmersiveShellWindow"
-            | "ForegroundStaging"
-    )
+    crate::windows_tracker::is_shell_system_class(class_name)
 }
 
 fn is_shell_system_process_name(process_name: &str) -> bool {
@@ -102,6 +92,7 @@ fn is_shell_system_process_name(process_name: &str) -> bool {
     matches!(
         lower.as_str(),
         "searchhost.exe"
+            | "shellhost.exe"
             | "startmenuexperiencehost.exe"
             | "shellexperiencehost.exe"
             | "textinputhost.exe"
@@ -109,10 +100,16 @@ fn is_shell_system_process_name(process_name: &str) -> bool {
     )
 }
 
+/// Byte-wise comparison: foreign class names may hold multi-byte text at the cut point.
+fn has_winforms_prefix(class_name: &str) -> bool {
+    class_name
+        .as_bytes()
+        .get(..WINFORMS_CLASS_PREFIX.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(WINFORMS_CLASS_PREFIX.as_bytes()))
+}
+
 fn is_winforms_dropdown(facts: &WindowFilterFacts) -> bool {
-    let starts_winforms = facts.class_name.len() >= WINFORMS_CLASS_PREFIX.len()
-        && facts.class_name[..WINFORMS_CLASS_PREFIX.len()]
-            .eq_ignore_ascii_case(WINFORMS_CLASS_PREFIX);
+    let starts_winforms = has_winforms_prefix(&facts.class_name);
     let is_popup = (facts.style & WS_POPUP.0) != 0;
     let has_caption_or_frame = (facts.style & (WS_CAPTION.0 | WS_THICKFRAME.0)) != 0;
     let is_app_or_modal = (facts.ex_style & (WS_EX_APPWINDOW.0 | WS_EX_DLGMODALFRAME.0)) != 0;
@@ -183,10 +180,7 @@ pub fn read_window_filter_facts(hwnd: HWND, process_name: &str) -> Option<Window
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
         let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         let owner = GetWindow(hwnd, GW_OWNER).unwrap_or_default();
-        let class_style = if class_name.len() >= WINFORMS_CLASS_PREFIX.len()
-            && class_name[..WINFORMS_CLASS_PREFIX.len()].eq_ignore_ascii_case(WINFORMS_CLASS_PREFIX)
-            && (style & WS_POPUP.0) != 0
-        {
+        let class_style = if has_winforms_prefix(&class_name) && (style & WS_POPUP.0) != 0 {
             GetClassLongPtrW(hwnd, GCL_STYLE) as u32
         } else {
             0
@@ -418,7 +412,7 @@ pub fn query_visible_window_rect(
     visible_frame_and_insets(hwnd).map(|(r, _)| (r.left, r.top, r.right, r.bottom))
 }
 
-/// Un-maximizes / un-minimizes if needed (`ShowWindowAsync(SW_RESTORE)`), computes DWM extended
+/// Un-maximizes / un-minimizes if needed (`restore_window`), computes DWM extended
 /// frame border compensation, and runs [`place_window_verified`] off the UI thread.
 pub fn place_visible_window_verified<F>(
     hwnd_val: isize,
@@ -441,7 +435,7 @@ where
             return PlaceWindowOutcome::InvalidIdentity;
         }
         if IsIconic(hwnd).as_bool() || IsZoomed(hwnd).as_bool() {
-            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
+            crate::window_control::restore_window(hwnd);
             std::thread::sleep(Duration::from_millis(35));
             if is_canceled() {
                 return PlaceWindowOutcome::Canceled;
@@ -693,14 +687,14 @@ pub fn restore_space_layout_async(space: SpaceProfile) {
                     continue;
                 }
                 let exe_l = trimmed_exe.to_ascii_lowercase();
-                let title_l = slot.title_hint.to_ascii_lowercase();
+                let title_l = slot.title_hint.to_lowercase();
                 let matched = live
                     .iter()
                     .find(|w| {
                         !used_hwnds.contains(&w.hwnd)
                             && w.exe_path.to_ascii_lowercase() == exe_l
                             && !title_l.is_empty()
-                            && w.title.to_ascii_lowercase().contains(&title_l)
+                            && w.title.to_lowercase().contains(&title_l)
                     })
                     .or_else(|| {
                         live.iter().find(|w| {
@@ -886,5 +880,14 @@ mod tests {
             false,
             1
         ));
+    }
+
+    #[test]
+    fn winforms_prefix_check_survives_multibyte_class_names() {
+        // Byte 22 falls inside a Cyrillic letter / emoji.
+        assert!(!has_winforms_prefix("WindowsForms10.WindowЖ"));
+        assert!(!has_winforms_prefix("aaaaaaaaaaaaaaaaaaaaa\u{1F600}"));
+        assert!(!has_winforms_prefix("Окно"));
+        assert!(has_winforms_prefix("windowsforms10.window.808.app"));
     }
 }

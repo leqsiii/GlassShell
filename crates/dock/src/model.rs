@@ -1,5 +1,11 @@
 use glass_core::{AppConfig, PinnedApp, Spring, SpringConfig};
-use glass_win_shell::{detect_os_lang, WindowInfo};
+use glass_win_shell::{
+    detect_os_lang, expand_cmd_env_vars, extract_process_start_exe, game_store_launcher_family,
+    has_scoping_launch_args, has_store_game_launch_args, is_generic_launcher_exe_name,
+    lookup_cached_exe_display_name, lookup_shortcut_by_aumid, lookup_shortcut_by_exe,
+    lookup_shortcut_by_squirrel_exe, parse_command_line_exe_and_args, resolve_app_aumid_for_exe,
+    split_cmd_tokens, WindowInfo,
+};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -8,12 +14,23 @@ pub enum DockItemKind {
     StartMenu,
     Launchpad,
     Search,
-    Pinned { path: String, args: String },
-    RunningApp { exe_path: String },
+    Pinned {
+        path: String,
+        args: String,
+        aumid: Option<String>,
+    },
+    RunningApp {
+        exe_path: String,
+    },
     Calendar,
-    MinimizedWindow { hwnd: isize, exe_path: String },
+    MinimizedWindow {
+        hwnd: isize,
+        exe_path: String,
+    },
     Separator,
-    UserSeparator { pinned_idx: usize },
+    UserSeparator {
+        pinned_idx: usize,
+    },
     RecycleBin,
 }
 
@@ -38,6 +55,11 @@ impl DockItem {
 
     pub fn is_active(&self) -> bool {
         self.windows.iter().any(|w| w.is_active)
+    }
+
+    /// Open, but with nothing on screen.
+    pub fn is_minimized(&self) -> bool {
+        self.is_running() && self.windows.iter().all(|w| w.is_minimized)
     }
 
     pub fn is_separator(&self) -> bool {
@@ -70,12 +92,33 @@ pub fn concentric_inner_radius(outer_radius: f32, edge_padding: f32, icon_size: 
     (outer_radius - edge_padding).clamp(4.0, (icon_size * 0.36).max(4.0))
 }
 
+/// Width of a separator, in DIP.
+const SEPARATOR_WIDTH: f32 = 14.0;
+
+/// Smallest share of the configured size the icons shrink to on a full Dock.
+const MIN_FIT_SCALE: f32 = 0.35;
+
+/// Dock measures in use, in DIP: the configured ones, or smaller when the icons don't fit the screen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DockFit {
+    pub icon_size: f32,
+    pub max_icon_size: f32,
+    pub icon_spacing: f32,
+    pub magnification_range: f32,
+    pub padding_y: f32,
+    pub bottom_margin: f32,
+}
+
 pub struct DockModel {
     pub config: AppConfig,
+    /// Widest the Dock may get on its screen, in DIP.
+    pub available_width: f32,
     pub items: Vec<DockItem>,
     pub hovered_index: Option<usize>,
     pub pressed_index: Option<usize>,
     pub mouse_x: Option<f32>,
+    /// `mouse_x` after a short low-pass: whole-pixel cursor steps never reach the wave.
+    wave_x: Option<f32>,
     pub drop_hover_x: Option<f32>,
     pub dragging_pinned_idx: Option<usize>,
     pub drag_cursor_x: Option<f32>,
@@ -83,25 +126,40 @@ pub struct DockModel {
     pub tooltip_alpha: Spring,
     pub tooltip_index: Option<usize>,
     pub visible_slide: Spring,
+    pub hover_envelope: Spring,
+    pub cursor_prism: Spring,
+    pub cursor_prism_x: Spring,
+    pub last_prism_x: Option<f32>,
+    pub drop_target_item_idx: Option<usize>,
+    pub media_playing: bool,
+    pub menu_locked: bool,
     pub is_fullscreen_hidden: bool,
     initial_sync_done: bool,
 }
 
-fn normalize_app_key(path: &str) -> String {
-    let lower = path.trim().to_ascii_lowercase();
-    if lower.ends_with(".exe") {
-        Path::new(&lower)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&lower)
-            .to_string()
-    } else {
-        lower
-    }
+fn normalize_full_path(path: &str) -> String {
+    expand_cmd_env_vars(path.trim())
+        .trim()
+        .replace('/', "\\")
+        .to_ascii_lowercase()
 }
 
-fn normalize_exe_key(path: &str) -> String {
-    normalize_app_key(path)
+fn normalize_exe_basename(path: &str) -> String {
+    let lower = normalize_full_path(path);
+    Path::new(&lower)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&lower)
+        .to_string()
+}
+
+fn normalize_args(args: &str) -> String {
+    split_cmd_tokens(args).join(" ").to_ascii_lowercase()
+}
+
+fn non_empty_trimmed_opt(s: &str) -> Option<String> {
+    let t = s.trim();
+    (!t.is_empty()).then(|| t.to_string())
 }
 
 fn alnum_lower(s: &str) -> String {
@@ -112,114 +170,254 @@ fn alnum_lower(s: &str) -> String {
 }
 
 fn exe_stem_from_key(key: &str) -> String {
-    let fname = Path::new(key)
+    let stripped = key
+        .strip_prefix("exe:")
+        .or_else(|| key.strip_prefix("aumid:"))
+        .or_else(|| key.strip_prefix("cmd:"))
+        .unwrap_or(key);
+    let head = stripped.split('|').next().unwrap_or(stripped);
+    let fname = Path::new(head)
         .file_name()
         .and_then(|s| s.to_str())
-        .unwrap_or(key);
+        .unwrap_or(head);
     fname.strip_suffix(".exe").unwrap_or(fname).to_string()
 }
 
-fn split_cmd_tokens(args: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut in_quotes = false;
-    for ch in args.chars() {
-        match ch {
-            '"' => in_quotes = !in_quotes,
-            c if c.is_whitespace() && !in_quotes => {
-                if !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
-                }
-            }
-            c => cur.push(c),
-        }
-    }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
-    out
-}
-
-fn is_generic_launcher_host(exe_lower: &str) -> bool {
-    matches!(
-        exe_lower,
-        "update.exe"
-            | "cmd.exe"
-            | "powershell.exe"
-            | "pwsh.exe"
-            | "wscript.exe"
-            | "cscript.exe"
-            | "java.exe"
-            | "javaw.exe"
-            | "python.exe"
-            | "pythonw.exe"
-            | "msedge_proxy.exe"
-            | "chrome_proxy.exe"
-            | "rundll32.exe"
-    )
-}
-
 fn is_shell_icon_host(exe_lower: &str) -> bool {
-    is_generic_launcher_host(exe_lower)
+    is_generic_launcher_exe_name(exe_lower)
         || matches!(
             exe_lower,
             "explorer.exe" | "shell32.dll" | "imageres.dll" | "applicationframehost.exe"
         )
 }
 
-fn has_scoping_args(args_lower: &str) -> bool {
-    args_lower.contains("--app-id=")
-        || args_lower.contains("--app=")
-        || args_lower.contains("--profile-directory=")
+fn is_packaged_app_window(w: &WindowInfo) -> bool {
+    if !w.aumid.contains('!') {
+        return false;
+    }
+    let norm = normalize_full_path(&w.exe_path);
+    norm.ends_with("applicationframehost.exe")
+        || norm.contains(r"\windowsapps\")
+        || norm.contains(r"\windows\systemapps\")
+        || norm.contains(r"\windows\immersivecontrolpanel\")
 }
 
-/// Extracts `<target>.exe` from Squirrel/launcher args like `--processStart Discord.exe`
-/// or `--processStart "My App.exe"` (respecting quoted filenames).
-fn extract_process_start_exe(args: &str) -> Option<String> {
-    let tokens = split_cmd_tokens(args);
-    let mut i = 0;
-    while i < tokens.len() {
-        let low = tokens[i].trim().to_ascii_lowercase();
-        if low == "--processstart" || low == "--process-start" || low == "-processstart" {
-            if let Some(next) = tokens.get(i + 1) {
-                let exe = next.trim().to_ascii_lowercase();
-                if exe.ends_with(".exe") {
-                    return Some(normalize_exe_key(&exe));
-                }
+/// Resolves the canonical Dock label, icon key, and `PinnedApp` payload for a live window using
+/// Windows Shell identity (`PKEY_AppUserModel_ID`, `RelaunchCommand`, packaged AUMID, and the
+/// cached Start Menu shortcut index) with zero hardcoded app lists.
+pub fn resolve_canonical_window_app(w: &WindowInfo) -> (String, String, PinnedApp) {
+    let pretty_exe_fallback = || {
+        if w.exe_name.eq_ignore_ascii_case("explorer") {
+            "Finder".to_string()
+        } else if !w.relaunch_display_name.trim().is_empty() {
+            w.relaunch_display_name.trim().to_string()
+        } else if let Some(ver_name) = lookup_cached_exe_display_name(&w.exe_path) {
+            ver_name
+        } else {
+            w.exe_name.clone()
+        }
+    };
+
+    if !w.aumid.trim().is_empty() {
+        if let Some(sc) = lookup_shortcut_by_aumid(&w.aumid) {
+            let launch_path = if !sc.target_path.is_empty() {
+                sc.target_path.clone()
+            } else {
+                sc.lnk_path.clone()
+            };
+            let icon_key = sc
+                .icon_path
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| launch_path.clone());
+            let pin = PinnedApp {
+                name: sc.name.clone(),
+                path: launch_path,
+                args: sc.args,
+                icon_path: sc.icon_path,
+                aumid: sc.aumid.or_else(|| non_empty_trimmed_opt(&w.aumid)),
+            };
+            return (sc.name, icon_key, pin);
+        }
+        if is_packaged_app_window(w) {
+            let shell_uri = format!("shell:AppsFolder\\{}", w.aumid.trim());
+            let label = pretty_exe_fallback();
+            let pin = PinnedApp {
+                name: label.clone(),
+                path: shell_uri.clone(),
+                args: String::new(),
+                icon_path: Some(shell_uri.clone()),
+                aumid: Some(w.aumid.trim().to_string()),
+            };
+            return (label, shell_uri, pin);
+        }
+    }
+
+    if let Some((relaunch_exe, relaunch_args)) =
+        parse_command_line_exe_and_args(&w.relaunch_command)
+    {
+        let sc_opt = (!has_scoping_launch_args(&relaunch_args))
+            .then(|| lookup_shortcut_by_exe(&relaunch_exe))
+            .flatten();
+        let label = if let Some(ref sc) = sc_opt {
+            sc.name.clone()
+        } else {
+            pretty_exe_fallback()
+        };
+        let icon_key = sc_opt
+            .as_ref()
+            .and_then(|s| s.icon_path.clone())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| relaunch_exe.clone());
+        let aumid = non_empty_trimmed_opt(&w.aumid)
+            .or_else(|| sc_opt.as_ref().and_then(|s| s.aumid.clone()));
+        let pin = PinnedApp {
+            name: label.clone(),
+            path: relaunch_exe,
+            args: relaunch_args,
+            icon_path: sc_opt.and_then(|s| s.icon_path),
+            aumid,
+        };
+        return (label, icon_key, pin);
+    }
+
+    if !w.exe_path.trim().is_empty() {
+        if let Some(sc) = lookup_shortcut_by_exe(&w.exe_path) {
+            let label = if normalize_exe_basename(&sc.target_path) == "explorer.exe" {
+                "Finder".to_string()
+            } else {
+                sc.name.clone()
+            };
+            let icon_key = sc
+                .icon_path
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| sc.target_path.clone());
+            let pin = PinnedApp {
+                name: label.clone(),
+                path: sc.target_path,
+                args: sc.args,
+                icon_path: sc.icon_path,
+                aumid: sc.aumid.or_else(|| non_empty_trimmed_opt(&w.aumid)),
+            };
+            return (label, icon_key, pin);
+        }
+    }
+
+    let label = pretty_exe_fallback();
+    let icon_key = if !w.exe_path.trim().is_empty() {
+        w.exe_path.clone()
+    } else {
+        format!("hwnd:{}", w.hwnd)
+    };
+    let pin = PinnedApp {
+        name: label.clone(),
+        path: w.exe_path.clone(),
+        args: String::new(),
+        icon_path: None,
+        aumid: non_empty_trimmed_opt(&w.aumid),
+    };
+    (label, icon_key, pin)
+}
+
+/// Computes the canonical grouping key for a live window using Windows Shell identity:
+/// `PKEY_AppUserModel_ID` / packaged AUMID -> `PKEY_AppUserModel_RelaunchCommand` ->
+/// canonical full executable path -> HWND fallback.
+pub fn window_group_key(w: &WindowInfo) -> String {
+    let aumid = w.aumid.trim();
+    if !aumid.is_empty() {
+        return format!("aumid:{}", aumid.to_ascii_lowercase());
+    }
+    if let Some((relaunch_exe, relaunch_args)) =
+        parse_command_line_exe_and_args(&w.relaunch_command)
+    {
+        let exe_norm = normalize_full_path(&relaunch_exe);
+        let fname = normalize_exe_basename(&exe_norm);
+        let args_norm = normalize_args(&relaunch_args);
+        if is_generic_launcher_exe_name(&fname) || has_scoping_launch_args(&args_norm) {
+            if let Some(sq) = extract_process_start_exe(&relaunch_args) {
+                return format!("sq:{sq}");
             }
-        } else if let Some(val) = low
-            .strip_prefix("--processstart=")
-            .or_else(|| low.strip_prefix("--process-start="))
-            .or_else(|| low.strip_prefix("-processstart="))
-        {
-            let exe = val.trim();
-            if exe.ends_with(".exe") {
-                return Some(normalize_exe_key(exe));
+            return format!("cmd:{exe_norm}|{args_norm}");
+        }
+        return format!("exe:{exe_norm}");
+    }
+    if !w.exe_path.trim().is_empty() {
+        return format!("exe:{}", normalize_full_path(&w.exe_path));
+    }
+    format!("hwnd:{}", w.hwnd)
+}
+
+/// Resolves a pinned app's effective Windows `AppUserModelId` without touching disk:
+/// explicit `PinnedApp.aumid` -> `shell:AppsFolder\` suffix -> cached Start Menu shortcut index
+/// (only for unscoped `.exe` or Squirrel `--processStart` pins).
+fn pinned_effective_aumid(pinned: &PinnedApp) -> Option<String> {
+    if let Some(ref a) = pinned.aumid {
+        let trimmed = a.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_ascii_lowercase());
+        }
+    }
+    let low_path = pinned.path.trim().to_ascii_lowercase();
+    if let Some(suffix) = low_path.strip_prefix("shell:appsfolder\\") {
+        let trimmed = suffix.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    if let Some(sq_exe) = extract_process_start_exe(&pinned.args) {
+        if let Some(a) = lookup_shortcut_by_squirrel_exe(&sq_exe).and_then(|s| s.aumid) {
+            return Some(a.to_ascii_lowercase());
+        }
+    }
+    if low_path.ends_with(".exe") && !has_scoping_launch_args(&pinned.args) {
+        let fname = normalize_exe_basename(&low_path);
+        if !is_generic_launcher_exe_name(&fname) {
+            if let Some(a) = resolve_app_aumid_for_exe(&pinned.path) {
+                return Some(a.to_ascii_lowercase());
             }
         }
-        i += 1;
     }
     None
 }
 
-/// Computes a stable identity key for a `PinnedApp` that separates multi-app launchers
-/// (`Update.exe --processStart Discord.exe` vs `Slack.exe`, `cmd.exe`, browser `--app-id=`
-/// shortcuts, `.lnk` and `shell:AppsFolder\` entries) while cleanly deduplicating exact `.exe` pins.
+fn aumids_conflict(pin_aumid: Option<&str>, win_aumid: &str) -> bool {
+    let w = win_aumid.trim();
+    match (pin_aumid.map(str::trim).filter(|s| !s.is_empty()), w) {
+        (Some(p), w) if !w.is_empty() => !p.eq_ignore_ascii_case(w),
+        _ => false,
+    }
+}
+
+/// Computes a stable identity key for a `PinnedApp` so deduplication, pinning, and unpinning
+/// cleanly separate UWP/Store apps, browser PWAs, store game shortcuts, and Squirrel launchers.
 pub fn pinned_identity_key(entry: &PinnedApp) -> String {
     if entry.is_separator() {
         return String::new();
     }
-    if let Some(target_exe) = extract_process_start_exe(&entry.args) {
-        return format!("exe:{target_exe}");
+    if let Some(ref aumid) = entry.aumid {
+        let a = aumid.trim().to_ascii_lowercase();
+        if !a.is_empty() {
+            return format!("aumid:{a}");
+        }
     }
-    let low_path = entry.path.trim().to_ascii_lowercase();
-    let args_norm = split_cmd_tokens(&entry.args).join(" ").to_ascii_lowercase();
+    let low_path = normalize_full_path(&entry.path);
+    if let Some(suffix) = low_path.strip_prefix("shell:appsfolder\\") {
+        let a = suffix.trim();
+        if !a.is_empty() {
+            return format!("aumid:{a}");
+        }
+    }
+    if let Some(target_exe) = extract_process_start_exe(&entry.args) {
+        return format!("sq:{target_exe}");
+    }
+    let args_norm = normalize_args(&entry.args);
     if low_path.ends_with(".exe") {
-        let fname = normalize_exe_key(&low_path);
-        if is_generic_launcher_host(&fname) || has_scoping_args(&args_norm) {
+        let fname = normalize_exe_basename(&low_path);
+        if is_generic_launcher_exe_name(&fname) || has_scoping_launch_args(&args_norm) {
             format!("host:{low_path}|{args_norm}")
         } else {
-            format!("exe:{fname}")
+            format!("exe:{low_path}")
         }
     } else if args_norm.is_empty() {
         format!("path:{low_path}")
@@ -228,156 +426,246 @@ pub fn pinned_identity_key(entry: &PinnedApp) -> String {
     }
 }
 
-/// Pass 1 exact key: matches direct `.exe` pins and Squirrel `--processStart <exe>`.
-fn pinned_exact_exe_key(pinned: &PinnedApp) -> Option<String> {
-    if let Some(target_exe) = extract_process_start_exe(&pinned.args) {
-        return Some(target_exe);
+/// Checks whether two `PinnedApp` entries refer to the same underlying Windows application,
+/// even when one entry was saved as a legacy bare `.exe` (`aumid: None`) and the other comes
+/// from a `.lnk` / Launchpad shortcut carrying an explicit `aumid: Some(...)`.
+pub fn pinned_entries_match(a: &PinnedApp, b: &PinnedApp) -> bool {
+    if a.is_separator() || b.is_separator() {
+        return false;
     }
-    let low_path = pinned.path.trim().to_ascii_lowercase();
-    if low_path.ends_with(".exe") {
-        let fname = normalize_exe_key(&low_path);
-        if !is_generic_launcher_host(&fname) {
-            return Some(fname);
+    let ka = pinned_identity_key(a);
+    let kb = pinned_identity_key(b);
+    if !ka.is_empty() && ka == kb {
+        return true;
+    }
+
+    let eff_a = pinned_effective_aumid(a);
+    let eff_b = pinned_effective_aumid(b);
+    if let (Some(ref aa), Some(ref bb)) = (&eff_a, &eff_b) {
+        return aa.eq_ignore_ascii_case(bb);
+    }
+
+    let path_a = normalize_full_path(&a.path);
+    let path_b = normalize_full_path(&b.path);
+    let args_a = normalize_args(&a.args);
+    let args_b = normalize_args(&b.args);
+    let scope_a = has_scoping_launch_args(&args_a);
+    let scope_b = has_scoping_launch_args(&args_b);
+
+    let sq_a = extract_process_start_exe(&a.args);
+    let sq_b = extract_process_start_exe(&b.args);
+    if let (Some(sa), Some(sb)) = (&sq_a, &sq_b) {
+        return sa == sb;
+    }
+    if let Some(ref sa) = sq_a {
+        if path_b.ends_with(".exe") && !scope_b && normalize_exe_basename(&path_b) == *sa {
+            return true;
         }
     }
-    None
+    if let Some(ref sb) = sq_b {
+        if path_a.ends_with(".exe") && !scope_a && normalize_exe_basename(&path_a) == *sb {
+            return true;
+        }
+    }
+
+    if path_a.ends_with(".exe") && path_b == path_a {
+        let fname = normalize_exe_basename(&path_a);
+        if is_generic_launcher_exe_name(&fname) {
+            return !args_a.is_empty() && args_a == args_b;
+        }
+        return args_a == args_b || (!scope_a && !scope_b);
+    }
+
+    false
 }
 
-/// Returns `false` for shared OS/user roots where sibling executables belong to unrelated apps
-/// (e.g. `C:\Windows\System32`, `C:\Program Files`), and `true` for app-specific install subtrees
-/// (e.g. `C:\Program Files (x86)\Steam`).
-fn is_dedicated_app_dir(dir_lower: &str) -> bool {
-    let norm = dir_lower
-        .trim()
-        .replace('/', "\\")
-        .trim_end_matches('\\')
-        .to_string();
-    if norm.len() <= 3 {
-        return false;
+/// Builds the full set of Launchpad `launch_path` strings corresponding to currently pinned Dock
+/// items (covering resolved `.exe` paths, original `.lnk` paths, `shell:AppsFolder\<AUMID>`, and
+/// cached Start Menu shortcuts) so Launchpad's `is_pinned` badge stays 100% accurate.
+pub fn collect_dock_pinned_launchpad_keys(pinned_apps: &[PinnedApp]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(pinned_apps.len() * 2);
+    let mut push_unique = |s: &str| {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() && !out.iter().any(|e| e.eq_ignore_ascii_case(trimmed)) {
+            out.push(trimmed.to_string());
+        }
+    };
+    for p in pinned_apps {
+        if p.is_separator() {
+            continue;
+        }
+        push_unique(&p.path);
+        let expanded_path = expand_cmd_env_vars(&p.path);
+        push_unique(&expanded_path);
+        if let Some(ref ic) = p.icon_path {
+            let ic_low = ic.trim().to_ascii_lowercase();
+            if ic_low.ends_with(".lnk")
+                || ic_low.ends_with(".url")
+                || ic_low.ends_with(".appref-ms")
+                || ic_low.starts_with("shell:appsfolder\\")
+            {
+                push_unique(ic);
+            }
+        }
+        if let Some(aumid) = pinned_effective_aumid(p) {
+            push_unique(&format!("shell:AppsFolder\\{aumid}"));
+            if let Some(sc) = lookup_shortcut_by_aumid(&aumid) {
+                push_unique(&sc.lnk_path);
+                push_unique(&sc.target_path);
+            }
+        }
+        if let Some(sq) = extract_process_start_exe(&p.args) {
+            if let Some(sc) = lookup_shortcut_by_squirrel_exe(&sq) {
+                push_unique(&sc.lnk_path);
+            }
+        } else if expanded_path.to_ascii_lowercase().ends_with(".exe")
+            && !has_scoping_launch_args(&p.args)
+        {
+            if let Some(sc) = lookup_shortcut_by_exe(&expanded_path) {
+                push_unique(&sc.lnk_path);
+            }
+        }
     }
-    if matches!(
-        norm.as_str(),
-        r"c:\windows"
-            | r"c:\windows\system32"
-            | r"c:\windows\syswow64"
-            | r"c:\program files"
-            | r"c:\program files (x86)"
-    ) {
-        return false;
-    }
-    if norm.ends_with(r"\windows")
-        || norm.ends_with(r"\windows\system32")
-        || norm.ends_with(r"\windows\syswow64")
-        || norm.ends_with(r"\program files")
-        || norm.ends_with(r"\program files (x86)")
-        || norm.ends_with(r"\desktop")
-        || norm.ends_with(r"\downloads")
-        || norm.ends_with(r"\temp")
-        || norm.ends_with(r"\appdata\local\programs")
-        || norm.ends_with(r"\appdata\roaming")
-        || norm.ends_with(r"\scoop\shims")
-        || norm.ends_with(r"\apps")
-        || norm.ends_with(r"\tools")
-        || norm.ends_with(r"\portable")
-        || norm.ends_with(r"\games")
-        || norm.ends_with(r"\software")
-        || norm.ends_with(r"\utilities")
-        || norm.ends_with(r"\utils")
-    {
-        return false;
-    }
-    true
+    out
 }
 
-fn dir_of_path_lower(path_lower: &str) -> Option<&str> {
-    let norm = path_lower.trim();
-    let pos = norm.rfind(['\\', '/'])?;
-    if pos <= 2 {
-        return None;
-    }
-    Some(&norm[..pos])
-}
-
-/// Pass 2 universal matcher for `.lnk`, `.appref-ms`, `shell:AppsFolder\` AUMIDs,
-/// multi-process parent launchers (`steam.exe` <-> `steamwebhelper.exe`), dedicated
-/// install-subtree containment, and non-shell `.exe` icon paths.
-fn pinned_matches_group_heuristic(
+/// Pass 1 authoritative match (exact AUMID, exact `RelaunchCommand`, or exact executable identity)
+/// strictly enforcing conflicting-AUMID and scoping-arg boundaries.
+fn pinned_matches_group_exact(
     pinned: &PinnedApp,
-    group_key: &str,
+    pin_aumid: Option<&str>,
     sample: &WindowInfo,
 ) -> bool {
-    let low_path = pinned.path.trim().to_ascii_lowercase();
-
-    // 2a. Exact packaged AUMID match (`shell:AppsFolder\<AUMID>` == `sample.aumid`)
-    if let Some(pin_aumid) = low_path.strip_prefix("shell:appsfolder\\") {
-        if !sample.aumid.is_empty() && pin_aumid == sample.aumid.to_ascii_lowercase() {
-            return true;
+    let win_aumid = sample.aumid.trim();
+    if let Some(pa) = pin_aumid {
+        if !win_aumid.is_empty() {
+            return pa.eq_ignore_ascii_case(win_aumid);
         }
     }
 
-    // 2b. Resolve shortcut target once when inspecting a `.lnk` pin
-    let lnk_target_lower = if low_path.ends_with(".lnk") {
-        glass_win_shell::resolve_dropped_path(&pinned.path)
-            .map(|r| r.path.trim().to_ascii_lowercase())
-            .filter(|t| t.ends_with(".exe"))
-    } else {
-        None
-    };
+    let low_path = normalize_full_path(&pinned.path);
+    let pin_args_norm = normalize_args(&pinned.args);
+    let pin_has_scoping = has_scoping_launch_args(&pin_args_norm);
 
-    let candidate_exe_path = if low_path.ends_with(".exe") {
-        Some(low_path.as_str())
-    } else {
-        lnk_target_lower.as_deref()
-    };
+    if let Some((relaunch_exe, relaunch_args)) =
+        parse_command_line_exe_and_args(&sample.relaunch_command)
+    {
+        let r_exe_norm = normalize_full_path(&relaunch_exe);
+        let r_args_norm = normalize_args(&relaunch_args);
+        let r_has_scoping = has_scoping_launch_args(&r_args_norm);
 
-    if let Some(cand_path) = candidate_exe_path {
-        let cand_exe = normalize_exe_key(cand_path);
-        // 2c. Exact target exe match (catches `.lnk` -> `.exe` pins)
-        if !is_generic_launcher_host(&cand_exe) && cand_exe == group_key {
+        if low_path.ends_with(".exe")
+            && r_exe_norm == low_path
+            && (r_args_norm == pin_args_norm || (!r_has_scoping && !pin_has_scoping))
+        {
             return true;
         }
-        // 2d. Enclosing parent process match (e.g. `steam.exe` owns `steamwebhelper.exe`)
-        if !sample.parent_exe_path.is_empty() && !is_generic_launcher_host(&cand_exe) {
-            let parent_exe = normalize_exe_key(&sample.parent_exe_path);
-            if parent_exe == cand_exe {
+        if let (Some(pin_sq), Some(win_sq)) = (
+            extract_process_start_exe(&pinned.args),
+            extract_process_start_exe(&relaunch_args),
+        ) {
+            if pin_sq == win_sq {
                 return true;
             }
         }
-        // 2e. Dedicated app install-subtree containment (must sit in a nested subdirectory,
-        // e.g. `...\Steam\bin\cef\...\steamwebhelper.exe`, never sibling exes like `Code`/`Codex`)
-        if !sample.exe_path.is_empty() {
-            if let Some(pin_dir) = dir_of_path_lower(cand_path) {
-                if is_dedicated_app_dir(pin_dir) {
-                    let prefix = format!("{}\\", pin_dir.replace('/', "\\").trim_end_matches('\\'));
-                    let win_norm = sample
-                        .exe_path
-                        .trim()
-                        .replace('/', "\\")
-                        .to_ascii_lowercase();
-                    if let Some(rel) = win_norm.strip_prefix(&prefix) {
-                        if rel.contains('\\') {
-                            return true;
-                        }
-                    }
+        // If the window explicitly declares scoping args (e.g. browser PWA `--app-id=...`),
+        // never let an unscoped pin steal it via bare exe filename below.
+        if r_has_scoping && !pin_has_scoping {
+            return false;
+        }
+    }
+
+    if !low_path.ends_with(".exe") {
+        return false;
+    }
+
+    // Store game shortcuts like `steam.exe -applaunch 730` must never match the store client itself.
+    if game_store_launcher_family(&low_path).is_some() && has_store_game_launch_args(&pin_args_norm)
+    {
+        return false;
+    }
+
+    // Squirrel pins (`Update.exe --processStart Discord.exe`) match the versioned target exe name.
+    if let Some(target_exe) = extract_process_start_exe(&pinned.args) {
+        let win_fname = normalize_exe_basename(&sample.exe_path);
+        return !win_fname.is_empty() && win_fname == target_exe;
+    }
+
+    if pin_has_scoping {
+        return false;
+    }
+
+    let win_exe_norm = normalize_full_path(&sample.exe_path);
+    if win_exe_norm.is_empty() {
+        return false;
+    }
+    if win_exe_norm == low_path {
+        return true;
+    }
+
+    // Windows 11 execution-alias compatibility (e.g. `System32\notepad.exe` launching
+    // `WindowsApps\Microsoft.WindowsNotepad_...\Notepad.exe`): allow basename match only when
+    // neither side carries a conflicting AUMID or scoping args, and the exe isn't a generic host.
+    let pin_fname = normalize_exe_basename(&low_path);
+    let win_fname = normalize_exe_basename(&win_exe_norm);
+    !is_generic_launcher_exe_name(&pin_fname) && pin_fname == win_fname
+}
+
+/// Pass 2 conservative fallback for legacy `.lnk`/`.appref-ms`/`shell:AppsFolder\` entries
+/// without explicit AUMID metadata, plus same-family helper pairing (e.g. `steam.exe` <->
+/// `steamwebhelper.exe`) ONLY when the running window exposes no explicit AUMID or RelaunchCommand.
+fn pinned_matches_group_fallback(
+    pinned: &PinnedApp,
+    pin_aumid: Option<&str>,
+    group_key: &str,
+    sample: &WindowInfo,
+) -> bool {
+    if aumids_conflict(pin_aumid, &sample.aumid) {
+        return false;
+    }
+    let low_path = normalize_full_path(&pinned.path);
+    let pin_args_low = pinned.args.trim().to_ascii_lowercase();
+    let pin_has_scoping = has_scoping_launch_args(&pin_args_low);
+
+    if let Some((_, relaunch_args)) = parse_command_line_exe_and_args(&sample.relaunch_command) {
+        if has_scoping_launch_args(&relaunch_args) && !pin_has_scoping {
+            return false;
+        }
+    }
+
+    // 2a. Exact store-client UI/helper fallback (ONLY when neither AUMID nor RelaunchCommand
+    // matched and the window has no explicit identity of its own — never absorbs any game!).
+    if low_path.ends_with(".exe")
+        && !has_store_game_launch_args(&pin_args_low)
+        && sample.aumid.trim().is_empty()
+        && sample.relaunch_command.trim().is_empty()
+    {
+        if let Some(pin_fam) = game_store_launcher_family(&low_path) {
+            if game_store_launcher_family(&sample.exe_path) == Some(pin_fam) {
+                return true;
+            }
+        }
+    }
+
+    // 2b. Non-shell icon_path `.exe` match (for legacy shortcut pins without target AUMID).
+    if !pin_has_scoping {
+        if let Some(ref ic) = pinned.icon_path {
+            let ic_low = normalize_full_path(ic);
+            if ic_low.ends_with(".exe") {
+                let ic_exe = normalize_exe_basename(&ic_low);
+                let win_exe = normalize_exe_basename(&sample.exe_path);
+                if !is_shell_icon_host(&ic_exe) && !win_exe.is_empty() && ic_exe == win_exe {
+                    return true;
                 }
             }
         }
     }
 
-    if let Some(ref ic) = pinned.icon_path {
-        let ic_low = ic.trim().to_ascii_lowercase();
-        if ic_low.ends_with(".exe") {
-            let ic_exe = normalize_exe_key(&ic_low);
-            if !is_shell_icon_host(&ic_exe) && ic_exe == group_key {
-                return true;
-            }
-        }
-    }
-
+    // 2c. Legacy `.lnk` / `.appref-ms` / `shell:AppsFolder\` name fallback.
     let is_shortcut_or_aumid = low_path.ends_with(".lnk")
         || low_path.ends_with(".appref-ms")
         || low_path.starts_with("shell:appsfolder\\");
-    if is_shortcut_or_aumid {
+    if is_shortcut_or_aumid && !pin_has_scoping {
         let g_stem = alnum_lower(&exe_stem_from_key(group_key));
         let w_name = alnum_lower(&sample.exe_name);
         let p_name = alnum_lower(&pinned.name);
@@ -396,7 +684,6 @@ fn pinned_matches_group_heuristic(
         }
         if low_path.starts_with("shell:appsfolder\\") && g_stem.len() >= 4 {
             let suffix = &low_path["shell:appsfolder\\".len()..];
-            // Whole-token matching prevents false substring collisions (e.g. "code" inside "barcode").
             let matched_token = suffix
                 .split(|c: char| !c.is_alphanumeric())
                 .filter(|t| !t.is_empty())
@@ -409,22 +696,39 @@ fn pinned_matches_group_heuristic(
     false
 }
 
+/// Time constant of the cursor low-pass that drives the magnification wave.
+const WAVE_SMOOTH_SECS: f32 = 0.022;
+/// How late the wave locks to the cursor while the Dock is still opening up.
+const FOLLOW_POWER: i32 = 2;
+
 impl DockModel {
     pub fn new(config: AppConfig) -> Self {
-        let slide_cfg = SpringConfig::scaled_slide(config.dock.slide_speed);
+        let slide_cfg = SpringConfig::scaled_dock_hide(
+            config.dock.slide_speed * config.animations.effective_intensity(),
+            false,
+        );
         let mut model = Self {
             config,
             items: Vec::new(),
             hovered_index: None,
             pressed_index: None,
             mouse_x: None,
+            wave_x: None,
             drop_hover_x: None,
             dragging_pinned_idx: None,
             drag_cursor_x: None,
             preview_visible: false,
-            tooltip_alpha: Spring::new(0.0, SpringConfig::MACOS_FADE),
+            tooltip_alpha: Spring::new(0.0, glass_gfx::popover_spring(true)),
             tooltip_index: None,
             visible_slide: Spring::new(0.0, slide_cfg),
+            available_width: f32::INFINITY,
+            hover_envelope: Spring::new(0.0, glass_gfx::snappy_spring(true)),
+            cursor_prism: Spring::new(0.0, SpringConfig::POINTER_LIGHT),
+            cursor_prism_x: Spring::new(0.0, SpringConfig::POINTER_LIGHT_X),
+            last_prism_x: None,
+            drop_target_item_idx: None,
+            media_playing: false,
+            menu_locked: false,
             is_fullscreen_hidden: false,
             initial_sync_done: false,
         };
@@ -437,13 +741,14 @@ impl DockModel {
     /// (never reshuffling unpinned icons when Z-order/focus changes).
     /// Returns `true` only if visible items, running/active state, or window counts changed.
     pub fn sync_windows(&mut self, live_windows: &[WindowInfo]) -> bool {
-        let prev_sig: Vec<(String, String, bool, bool, usize)> = self
+        let prev_sig: Vec<(String, String, String, bool, bool, usize)> = self
             .items
             .iter()
             .map(|it| {
                 (
                     it.id.clone(),
                     it.label.clone(),
+                    it.icon_key.clone(),
                     it.is_running(),
                     it.is_active(),
                     it.windows.len(),
@@ -473,17 +778,13 @@ impl DockModel {
             .map(|item| (item.id.clone(), (item.size_spring, item.bounce_spring)))
             .collect();
 
-        let base_size = self.config.dock.icon_size;
+        let base_size = self.fit().icon_size;
 
         let mut groups: HashMap<String, Vec<WindowInfo>> = HashMap::new();
         let mut live_group_order: Vec<String> = Vec::new();
 
         for w in live_windows {
-            let key = if !w.exe_path.is_empty() {
-                normalize_exe_key(&w.exe_path)
-            } else {
-                format!("hwnd:{}", w.hwnd)
-            };
+            let key = window_group_key(w);
             if !groups.contains_key(&key) {
                 live_group_order.push(key.clone());
             }
@@ -577,25 +878,29 @@ impl DockModel {
             });
         }
 
-        // 1. Pinned apps & user-inserted custom separators — two-pass matching so
-        // exact `.exe` / Squirrel pins always claim their windows before heuristic `.lnk`/AUMID fallbacks.
+        // 1. Pinned apps & user-inserted custom separators — two-pass Windows Shell matching:
+        // Pass 1 claims exact AUMID / RelaunchCommand / executable matches; Pass 2 handles
+        // legacy shortcuts and identity-less store-helper fallbacks.
+        let pin_aumids: Vec<Option<String>> = self
+            .config
+            .dock
+            .pinned_apps
+            .iter()
+            .map(|p| {
+                if p.is_separator() {
+                    None
+                } else {
+                    pinned_effective_aumid(p)
+                }
+            })
+            .collect();
         let mut pinned_matched_key: Vec<Option<String>> =
             vec![None; self.config.dock.pinned_apps.len()];
         for (pinned_idx, pinned) in self.config.dock.pinned_apps.iter().enumerate() {
             if pinned.is_separator() {
                 continue;
             }
-            if let Some(exact_k) = pinned_exact_exe_key(pinned) {
-                if !consumed_keys.contains_key(&exact_k) && groups.contains_key(&exact_k) {
-                    consumed_keys.insert(exact_k.clone(), true);
-                    pinned_matched_key[pinned_idx] = Some(exact_k);
-                }
-            }
-        }
-        for (pinned_idx, pinned) in self.config.dock.pinned_apps.iter().enumerate() {
-            if pinned.is_separator() || pinned_matched_key[pinned_idx].is_some() {
-                continue;
-            }
+            let pin_aumid = pin_aumids[pinned_idx].as_deref();
             let matched_key = group_order
                 .iter()
                 .find(|k| {
@@ -603,8 +908,31 @@ impl DockModel {
                         && groups
                             .get(*k)
                             .and_then(|ws| ws.first())
-                            .map(|sample| pinned_matches_group_heuristic(pinned, k, sample))
-                            .unwrap_or(false)
+                            .is_some_and(|sample| {
+                                pinned_matches_group_exact(pinned, pin_aumid, sample)
+                            })
+                })
+                .cloned();
+            if let Some(mk) = matched_key {
+                consumed_keys.insert(mk.clone(), true);
+                pinned_matched_key[pinned_idx] = Some(mk);
+            }
+        }
+        for (pinned_idx, pinned) in self.config.dock.pinned_apps.iter().enumerate() {
+            if pinned.is_separator() || pinned_matched_key[pinned_idx].is_some() {
+                continue;
+            }
+            let pin_aumid = pin_aumids[pinned_idx].as_deref();
+            let matched_key = group_order
+                .iter()
+                .find(|k| {
+                    !consumed_keys.contains_key(*k)
+                        && groups
+                            .get(*k)
+                            .and_then(|ws| ws.first())
+                            .is_some_and(|sample| {
+                                pinned_matches_group_fallback(pinned, pin_aumid, k, sample)
+                            })
                 })
                 .cloned();
             if let Some(mk) = matched_key {
@@ -643,6 +971,7 @@ impl DockModel {
                 kind: DockItemKind::Pinned {
                     path: pinned.path.clone(),
                     args: pinned.args.clone(),
+                    aumid: pinned.aumid.clone(),
                 },
                 icon_key: pinned
                     .icon_path
@@ -657,7 +986,7 @@ impl DockModel {
             });
         }
 
-        // 2. Unpinned running apps
+        // 2. Unpinned running apps (resolved through canonical Windows Shell identity)
         let mut unpinned_running = Vec::new();
         for key in group_order {
             if consumed_keys.contains_key(&key) {
@@ -667,14 +996,10 @@ impl DockModel {
                 if let Some(first) = wins.first() {
                     let id = format!("run:{}", key);
                     let (size_spring, bounce_spring) = make_springs(&id);
-                    let icon_key = if !first.exe_path.is_empty() {
-                        first.exe_path.clone()
-                    } else {
-                        format!("hwnd:{}", first.hwnd)
-                    };
+                    let (label, icon_key, _) = resolve_canonical_window_app(first);
                     unpinned_running.push(DockItem {
                         id,
-                        label: first.exe_name.clone(),
+                        label,
                         kind: DockItemKind::RunningApp {
                             exe_path: first.exe_path.clone(),
                         },
@@ -691,7 +1016,8 @@ impl DockModel {
         }
 
         if !unpinned_running.is_empty() {
-            if !new_items.is_empty() {
+            // Never two lines side by side after a user-placed separator.
+            if new_items.last().is_some_and(|item| !item.is_separator()) {
                 new_items.push(Self::make_separator("sep:running"));
             }
             new_items.extend(unpinned_running);
@@ -722,7 +1048,7 @@ impl DockModel {
             let has_right_section = self.config.dock.show_calendar_tile
                 || !minimized_list.is_empty()
                 || self.config.dock.show_recycle_bin;
-            if has_right_section && !new_items.is_empty() {
+            if has_right_section && new_items.last().is_some_and(|item| !item.is_separator()) {
                 new_items.push(Self::make_separator("sep:right"));
             }
 
@@ -788,9 +1114,10 @@ impl DockModel {
             || prev_sig.iter().zip(new_items.iter()).any(|(old, cur)| {
                 old.0 != cur.id
                     || old.1 != cur.label
-                    || old.2 != cur.is_running()
-                    || old.3 != cur.is_active()
-                    || old.4 != cur.windows.len()
+                    || old.2 != cur.icon_key
+                    || old.3 != cur.is_running()
+                    || old.4 != cur.is_active()
+                    || old.5 != cur.windows.len()
             });
 
         self.items = new_items;
@@ -838,6 +1165,7 @@ impl DockModel {
                 path,
                 args: String::new(),
                 icon_path: None,
+                aumid: None,
             },
             None,
         );
@@ -846,8 +1174,7 @@ impl DockModel {
     /// Pins an app (from Desktop drag-drop, Launchpad, or context menu) at an optional index.
     /// Returns `Some(pinned_index)` if newly inserted (or moved), `None` if already pinned at the same spot.
     pub fn pin_app_entry(&mut self, entry: PinnedApp, insert_at: Option<usize>) -> Option<usize> {
-        let key = pinned_identity_key(&entry);
-        if key.is_empty() {
+        if entry.is_separator() || pinned_identity_key(&entry).is_empty() {
             return None;
         }
         if let Some(existing_idx) = self
@@ -855,8 +1182,20 @@ impl DockModel {
             .dock
             .pinned_apps
             .iter()
-            .position(|p| !p.is_separator() && pinned_identity_key(p) == key)
+            .position(|p| pinned_entries_match(p, &entry))
         {
+            // Enrich legacy bare `.exe` pins in place when a shortcut supplies AUMID / custom icon.
+            let mut upgraded = false;
+            if let Some(existing) = self.config.dock.pinned_apps.get_mut(existing_idx) {
+                if existing.aumid.is_none() && entry.aumid.is_some() {
+                    existing.aumid = entry.aumid.clone();
+                    upgraded = true;
+                }
+                if existing.icon_path.is_none() && entry.icon_path.is_some() {
+                    existing.icon_path = entry.icon_path.clone();
+                    upgraded = true;
+                }
+            }
             if let Some(target_idx) = insert_at {
                 let clamped = target_idx.min(self.config.dock.pinned_apps.len().saturating_sub(1));
                 if clamped != existing_idx {
@@ -866,6 +1205,10 @@ impl DockModel {
                     let _ = self.config.save();
                     return Some(clamped);
                 }
+            }
+            if upgraded {
+                #[cfg(not(test))]
+                let _ = self.config.save();
             }
             return None;
         }
@@ -925,7 +1268,7 @@ impl DockModel {
         for (i, item) in self.items.iter().enumerate() {
             if matches!(item.kind, DockItemKind::UserSeparator { .. })
                 && (x - item.layout_cx).abs() <= 10.0
-                && y >= item.layout_bottom - self.config.dock.icon_size - 8.0
+                && y >= item.layout_bottom - self.fit().icon_size - 8.0
                 && y <= item.layout_bottom + 10.0
             {
                 return Some(i);
@@ -937,7 +1280,7 @@ impl DockModel {
     /// Returns the horizontal DIP coordinate for the glowing insertion indicator during drag-and-drop.
     pub fn drop_indicator_x(&self) -> Option<f32> {
         let x_dip = self.drop_hover_x?;
-        let spacing = self.config.dock.icon_spacing;
+        let spacing = self.fit().icon_spacing;
         let pinned_items: Vec<&DockItem> = self
             .items
             .iter()
@@ -965,29 +1308,31 @@ impl DockModel {
                 return Some(it.layout_cx - it.layout_size * 0.5 - spacing * 0.5);
             }
         }
-        let last = pinned_items.last().unwrap();
+        let Some(last) = pinned_items.last() else {
+            return Some(x_dip);
+        };
         Some(last.layout_cx + last.layout_size * 0.5 + spacing * 0.5)
     }
 
     pub fn unpin_app(&mut self, path: &str) {
-        self.unpin_app_entry(path, "");
+        self.unpin_app_entry(path, "", None);
     }
 
-    pub fn unpin_app_entry(&mut self, path: &str, args: &str) {
+    pub fn unpin_app_entry(&mut self, path: &str, args: &str, aumid: Option<&str>) {
         let probe = PinnedApp {
             name: String::new(),
             path: path.to_string(),
             args: args.to_string(),
             icon_path: None,
+            aumid: aumid.map(|s| s.to_string()),
         };
-        let target_key = pinned_identity_key(&probe);
-        if target_key.is_empty() {
+        if pinned_identity_key(&probe).is_empty() {
             return;
         }
         self.config
             .dock
             .pinned_apps
-            .retain(|p| p.is_separator() || pinned_identity_key(p) != target_key);
+            .retain(|p| p.is_separator() || !pinned_entries_match(p, &probe));
         #[cfg(not(test))]
         let _ = self.config.save();
     }
@@ -1093,9 +1438,23 @@ impl DockModel {
         canvas_width: f32,
         canvas_height: f32,
     ) -> (bool, DockLayoutMetrics) {
+        let (still_animating, _content_animating, metrics) =
+            self.update_and_layout_detailed(dt, canvas_width, canvas_height);
+        (still_animating, metrics)
+    }
+
+    /// Steps all Dock springs and returns `(still_animating, content_animating, metrics)` so the
+    /// host can skip D2D rasterization on pure vertical auto-hide `visible_slide` frames.
+    pub fn update_and_layout_detailed(
+        &mut self,
+        dt: f32,
+        canvas_width: f32,
+        canvas_height: f32,
+    ) -> (bool, bool, DockLayoutMetrics) {
         let cfg = &self.config.dock;
-        let base_size = cfg.icon_size;
-        let max_size = cfg.max_icon_size.max(base_size);
+        let fit = self.fit();
+        let base_size = fit.icon_size;
+        let max_size = fit.max_icon_size;
         let anim_cfg = &self.config.animations;
         let motion = glass_gfx::global_motion();
         let anim_off = !anim_cfg.enabled || !motion.enabled;
@@ -1105,8 +1464,8 @@ impl DockModel {
         } else {
             max_size
         };
-        let range = cfg.magnification_range.max(1.0);
-        let spacing = cfg.icon_spacing;
+        let range = fit.magnification_range;
+        let spacing = fit.icon_spacing;
         let pad_x = cfg.padding_x;
         let pad_y = cfg.padding_y;
 
@@ -1119,57 +1478,138 @@ impl DockModel {
 
         let resting_start_x = (canvas_width - resting_total) * 0.5;
         let mut cursor_x = resting_start_x;
-        let active_mx = self.drop_hover_x.or(self.mouse_x);
-
-        for item in &mut self.items {
-            if item.is_separator() {
-                cursor_x += 14.0 + spacing;
-                continue;
+        let mut wave_moving = false;
+        self.wave_x = match (self.drop_hover_x.or(self.mouse_x), self.wave_x) {
+            (Some(to), Some(from)) if !(anim_off || reduced) => {
+                let next = from + (to - from) * (1.0 - (-dt / WAVE_SMOOTH_SECS).exp());
+                if (to - next).abs() > 0.02 {
+                    wave_moving = true;
+                    Some(next)
+                } else {
+                    Some(to)
+                }
             }
+            (to, _) => to,
+        };
+        let active_mx = self.wave_x;
+        // Smooth entry/exit magnification envelope (`SPRING_SNAPPY`, 100% interruptible) so
+        // first cursor entry into the Dock edge never snaps in 1 frame.
+        if !self.menu_locked {
+            // The Dock opens up gently and lets go fast.
+            self.hover_envelope.config = if active_mx.is_some() {
+                glass_gfx::space_spring(true)
+            } else {
+                glass_gfx::snappy_spring(true)
+            };
+            self.hover_envelope
+                .set_target(if active_mx.is_some() { 1.0 } else { 0.0 });
+        }
+        let mag_dt = dt;
+        let mut content_animating = wave_moving;
+        if anim_off || reduced {
+            self.hover_envelope.snap(self.hover_envelope.target);
+        } else if self.hover_envelope.step(mag_dt) {
+            content_animating = true;
+        }
+        let env = self.hover_envelope.value.clamp(0.0, 1.0);
 
-            let rest_cx = cursor_x + base_size * 0.5;
-            cursor_x += base_size + spacing;
+        if !self.menu_locked {
+            for item in &mut self.items {
+                if item.is_separator() {
+                    cursor_x += 14.0 + spacing;
+                    continue;
+                }
 
-            if let Some(mx) = active_mx {
-                let dist = (mx - rest_cx).abs();
-                if dist < range {
-                    let factor = 0.5 * (1.0 + (std::f32::consts::PI * dist / range).cos());
-                    let target = base_size + (eff_max - base_size) * factor;
-                    item.size_spring.set_target(target);
+                let rest_cx = cursor_x + base_size * 0.5;
+                // Blend resting center with current live center so wide Docks stay locked to cursor.
+                let ref_cx = if item.layout_cx > 0.0 {
+                    rest_cx * 0.55 + item.layout_cx * 0.45
+                } else {
+                    rest_cx
+                };
+                cursor_x += base_size + spacing;
+
+                if let Some(mx) = active_mx {
+                    let dist = (mx - ref_cx).abs();
+                    if dist < range {
+                        let factor = 0.5 * (1.0 + (std::f32::consts::PI * dist / range).cos());
+                        let target = base_size + (eff_max - base_size) * factor * env;
+                        item.size_spring.set_target(target);
+                    } else {
+                        item.size_spring.set_target(base_size);
+                    }
                 } else {
                     item.size_spring.set_target(base_size);
                 }
-            } else {
-                item.size_spring.set_target(base_size);
             }
         }
 
-        let eff_dt = dt
-            * anim_cfg
-                .effective_intensity()
-                .min(motion.intensity.max(0.25));
-        let mut animating = false;
+        // While the cursor is over the Dock the wave must not trail it: the envelope already eases
+        // the entry, so sizes converge on their targets as it opens (1:1 once fully open). Leaving
+        // is left to the size springs.
+        let follow = if !self.menu_locked && active_mx.is_some() {
+            env.powi(FOLLOW_POWER)
+        } else {
+            0.0
+        };
+
+        // Apply `animations.intensity` only once (`visible_slide` already uses `scaled_dock_hide`).
         for item in &mut self.items {
             if !item.is_separator() {
                 if anim_off {
                     item.size_spring.snap(item.size_spring.target);
                     item.bounce_spring.snap(item.bounce_spring.target);
                 } else {
-                    if item.size_spring.step(eff_dt) {
-                        animating = true;
+                    let before = item.size_spring.value;
+                    let moving = item.size_spring.step(dt);
+                    if follow > 0.0 {
+                        let size = &mut item.size_spring;
+                        size.value += (size.target - size.value) * follow;
+                        size.velocity *= 1.0 - follow;
+                    }
+                    // The second term keeps frames coming until the layout feedback settles.
+                    if moving || (item.size_spring.value - before).abs() > 0.01 {
+                        content_animating = true;
                     }
                     if reduced {
                         item.bounce_spring.snap(0.0);
-                    } else if item.bounce_spring.step(eff_dt) {
-                        animating = true;
+                    } else if item.bounce_spring.step(dt) {
+                        content_animating = true;
                     }
                 }
             }
         }
+        let mut slide_moving = false;
         if anim_off {
             self.visible_slide.snap(self.visible_slide.target);
-        } else if self.visible_slide.step(eff_dt) {
-            animating = true;
+        } else if self.visible_slide.step(dt) {
+            slide_moving = true;
+        }
+        let calm_prism = SpringConfig::POINTER_LIGHT;
+        let calm_prism_x = SpringConfig::POINTER_LIGHT_X;
+        if let Some(mx) = active_mx {
+            if self.last_prism_x.is_none() || self.cursor_prism.value <= 0.02 {
+                self.cursor_prism_x.snap(mx);
+            }
+            self.last_prism_x = Some(mx);
+            self.cursor_prism_x.config = calm_prism_x;
+            self.cursor_prism_x.set_target(mx);
+            self.cursor_prism.config = calm_prism;
+            self.cursor_prism.set_target(1.0);
+        } else {
+            self.cursor_prism.config = calm_prism;
+            self.cursor_prism.set_target(0.0);
+        }
+        if anim_off || reduced {
+            self.cursor_prism.snap(self.cursor_prism.target);
+            self.cursor_prism_x.snap(self.cursor_prism_x.target);
+        } else {
+            if self.cursor_prism.step(dt) {
+                content_animating = true;
+            }
+            if self.cursor_prism.value > 0.005 && self.cursor_prism_x.step(dt) {
+                content_animating = true;
+            }
         }
 
         let content_width: f32 = self
@@ -1221,19 +1661,28 @@ impl DockModel {
 
         self.hovered_index = new_hovered;
         if let Some(idx) = new_hovered {
-            self.tooltip_index = Some(idx);
-            self.tooltip_alpha.set_target(1.0);
+            if !self.menu_locked {
+                self.tooltip_index = Some(idx);
+                self.tooltip_alpha.config = glass_gfx::popover_spring(true);
+                self.tooltip_alpha.set_target(1.0);
+            } else {
+                self.tooltip_alpha.config = glass_gfx::popover_spring(false);
+                self.tooltip_alpha.set_target(0.0);
+            }
         } else {
+            self.tooltip_alpha.config = glass_gfx::popover_spring(false);
             self.tooltip_alpha.set_target(0.0);
         }
         if anim_off {
             self.tooltip_alpha.snap(self.tooltip_alpha.target);
-        } else if self.tooltip_alpha.step(eff_dt) {
-            animating = true;
+        } else if self.tooltip_alpha.step(dt) {
+            content_animating = true;
         }
 
+        let still_animating = content_animating || slide_moving;
         (
-            animating,
+            still_animating,
+            content_animating,
             DockLayoutMetrics {
                 pill_left,
                 pill_top,
@@ -1243,43 +1692,90 @@ impl DockModel {
         )
     }
 
+    /// Unified hitbox matching live magnified icon centers with zero inter-icon dead zones.
     pub fn hit_test_icon(&self, x: f32, y: f32) -> Option<usize> {
+        let half_gap = self.fit().icon_spacing * 0.55;
+        let mut best: Option<(usize, f32)> = None;
         for (i, item) in self.items.iter().enumerate() {
             if item.is_separator() {
                 continue;
             }
-            let half = item.layout_size * 0.5;
-            let left = item.layout_cx - half - 2.0;
-            let right = item.layout_cx + half + 2.0;
-            let top = item.layout_bottom - item.layout_size - 4.0;
-            let bottom = item.layout_bottom + 10.0;
+            let half = item.layout_size * 0.5 + half_gap;
+            let left = item.layout_cx - half;
+            let right = item.layout_cx + half;
+            let top = item.layout_bottom - item.layout_size - 6.0;
+            let bottom = item.layout_bottom + 12.0;
             if x >= left && x <= right && y >= top && y <= bottom {
-                return Some(i);
+                let d = (x - item.layout_cx).abs();
+                if best.map(|(_, bd)| d < bd).unwrap_or(true) {
+                    best = Some((i, d));
+                }
             }
         }
-        None
+        best.map(|(idx, _)| idx)
+    }
+
+    /// Measures that keep the whole Dock on its screen, with the wave under the pointer included.
+    pub fn fit(&self) -> DockFit {
+        let cfg = &self.config.dock;
+        let separators = self.items.iter().filter(|it| it.is_separator()).count();
+        let icons = (self.items.len() - separators) as f32;
+        let gaps = self.items.len().saturating_sub(1) as f32;
+        let max_icon_size = cfg.max_icon_size.max(cfg.icon_size);
+        let range = cfg.magnification_range.max(1.0);
+
+        // Everything that shrinks with the icons, and what keeps its size.
+        let scaled = icons * cfg.icon_size
+            + gaps * cfg.icon_spacing
+            + Self::wave_growth(cfg.icon_size, max_icon_size, cfg.icon_spacing, range);
+        let fixed = separators as f32 * SEPARATOR_WIDTH + cfg.padding_x * 2.0;
+        let scale = if scaled + fixed <= self.available_width {
+            1.0
+        } else {
+            ((self.available_width - fixed) / scaled.max(1.0)).clamp(MIN_FIT_SCALE, 1.0)
+        };
+        DockFit {
+            icon_size: cfg.icon_size * scale,
+            max_icon_size: max_icon_size * scale,
+            icon_spacing: cfg.icon_spacing * scale,
+            magnification_range: range * scale,
+            padding_y: cfg.padding_y,
+            bottom_margin: cfg.bottom_margin,
+        }
+    }
+
+    /// How much wider the magnified icons make the Dock. The wave is a raised cosine, so its area is
+    /// its height times half its width.
+    fn wave_growth(icon_size: f32, max_icon_size: f32, spacing: f32, range: f32) -> f32 {
+        (max_icon_size - icon_size) * (range / (icon_size + spacing).max(1.0) + 1.0)
     }
 
     pub fn resting_pill_width(&self) -> f32 {
-        let cfg = &self.config.dock;
+        let fit = self.fit();
         let content: f32 = self
             .items
             .iter()
             .map(|it| {
                 if it.is_separator() {
-                    14.0
+                    SEPARATOR_WIDTH
                 } else {
-                    cfg.icon_size
+                    fit.icon_size
                 }
             })
             .sum::<f32>()
-            + cfg.icon_spacing * (self.items.len().saturating_sub(1) as f32);
-        (content + cfg.padding_x * 2.0).max(80.0)
+            + fit.icon_spacing * (self.items.len().saturating_sub(1) as f32);
+        (content + self.config.dock.padding_x * 2.0).max(80.0)
     }
 
     pub fn max_possible_pill_width(&self) -> f32 {
-        let cfg = &self.config.dock;
-        self.resting_pill_width() + (cfg.max_icon_size - cfg.icon_size) * 2.6 + 28.0
+        let fit = self.fit();
+        let wave = Self::wave_growth(
+            fit.icon_size,
+            fit.max_icon_size,
+            fit.icon_spacing,
+            fit.magnification_range,
+        );
+        self.resting_pill_width() + wave + 28.0
     }
 }
 
@@ -1296,6 +1792,7 @@ mod tests {
                 path: r"C:\Windows\explorer.exe".into(),
                 args: String::new(),
                 icon_path: None,
+                aumid: None,
             },
             PinnedApp::separator(),
             PinnedApp {
@@ -1303,6 +1800,7 @@ mod tests {
                 path: r"C:\Windows\System32\notepad.exe".into(),
                 args: String::new(),
                 icon_path: None,
+                aumid: None,
             },
         ];
         let mut model = DockModel::new(cfg);
@@ -1336,7 +1834,8 @@ mod tests {
                 is_minimized: i < 8,
                 is_active: i == 10,
                 aumid: String::new(),
-                parent_exe_path: String::new(),
+                relaunch_command: String::new(),
+                relaunch_display_name: String::new(),
             });
         }
         model.sync_windows(&live);
@@ -1368,12 +1867,14 @@ mod tests {
                 path: r"C:\Windows\explorer.exe".into(),
                 args: String::new(),
                 icon_path: None,
+                aumid: None,
             },
             PinnedApp {
                 name: "Notepad".into(),
                 path: r"C:\Windows\System32\notepad.exe".into(),
                 args: String::new(),
                 icon_path: None,
+                aumid: None,
             },
         ];
         let mut model = DockModel::new(cfg);
@@ -1385,6 +1886,7 @@ mod tests {
                 path: r"C:\Windows\System32\calc.exe".into(),
                 args: String::new(),
                 icon_path: None,
+                aumid: None,
             },
             Some(1),
         );
@@ -1399,6 +1901,7 @@ mod tests {
                 path: r"C:\Windows\System32\calc.exe".into(),
                 args: String::new(),
                 icon_path: None,
+                aumid: None,
             },
             Some(1),
         );
@@ -1419,7 +1922,8 @@ mod tests {
             is_minimized: false,
             is_active: true,
             aumid: String::new(),
-            parent_exe_path: String::new(),
+            relaunch_command: String::new(),
+            relaunch_display_name: String::new(),
         };
         let w_b = WindowInfo {
             hwnd: 2,
@@ -1429,7 +1933,8 @@ mod tests {
             is_minimized: false,
             is_active: false,
             aumid: String::new(),
-            parent_exe_path: String::new(),
+            relaunch_command: String::new(),
+            relaunch_display_name: String::new(),
         };
         assert!(model.sync_windows(&[w_a.clone(), w_b.clone()]));
         let order_before: Vec<String> = model
@@ -1438,7 +1943,10 @@ mod tests {
             .filter(|i| i.id.starts_with("run:"))
             .map(|i| i.id.clone())
             .collect();
-        assert_eq!(order_before, vec!["run:alpha.exe", "run:beta.exe"]);
+        assert_eq!(
+            order_before,
+            vec![r"run:exe:c:\apps\alpha.exe", r"run:exe:c:\apps\beta.exe"]
+        );
 
         // Same windows in reversed Z-order -> visual order must remain identical & return no diff!
         let changed = model.sync_windows(&[w_b, w_a]);
@@ -1470,7 +1978,8 @@ mod tests {
                     is_minimized: true,
                     is_active: false,
                     aumid: String::new(),
-                    parent_exe_path: String::new(),
+                    relaunch_command: String::new(),
+                    relaunch_display_name: String::new(),
                 },
                 WindowInfo {
                     hwnd: 202,
@@ -1480,7 +1989,8 @@ mod tests {
                     is_minimized: false,
                     is_active: false,
                     aumid: String::new(),
-                    parent_exe_path: String::new(),
+                    relaunch_command: String::new(),
+                    relaunch_display_name: String::new(),
                 },
             ],
             size_spring: Spring::new(54.0, SpringConfig::MACOS_MAGNIFY),
@@ -1509,6 +2019,7 @@ mod tests {
                 path: r"C:\Apps\msedge.exe".into(),
                 args: String::new(),
                 icon_path: None,
+                aumid: None,
             },
             PinnedApp::separator(),
             PinnedApp {
@@ -1516,12 +2027,14 @@ mod tests {
                 path: r"C:\Apps\steam.exe".into(),
                 args: String::new(),
                 icon_path: None,
+                aumid: None,
             },
             PinnedApp {
                 name: "Spotify".into(),
                 path: r"C:\Apps\spotify.exe".into(),
                 args: String::new(),
                 icon_path: None,
+                aumid: None,
             },
         ];
         let mut model = DockModel::new(cfg);
@@ -1533,7 +2046,8 @@ mod tests {
             is_minimized: false,
             is_active: true,
             aumid: String::new(),
-            parent_exe_path: String::new(),
+            relaunch_command: String::new(),
+            relaunch_display_name: String::new(),
         }]);
 
         let steam_item_idx = model
@@ -1580,12 +2094,14 @@ mod tests {
                 path: r"C:\Apps\edge.exe".into(),
                 args: String::new(),
                 icon_path: None,
+                aumid: None,
             },
             PinnedApp {
                 name: "Steam".into(),
                 path: r"C:\Apps\steam.exe".into(),
                 args: String::new(),
                 icon_path: None,
+                aumid: None,
             },
         ];
         let mut model = DockModel::new(cfg);
@@ -1637,24 +2153,28 @@ mod tests {
                 path: r"C:\Users\u\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Telegram Desktop\Telegram.lnk".into(),
                 args: String::new(),
                 icon_path: None,
+                aumid: None,
             },
             PinnedApp {
                 name: "Antigravity".into(),
                 path: r"shell:AppsFolder\Google.Antigravity_abc!Antigravity.App".into(),
                 args: String::new(),
                 icon_path: None,
+                aumid: None,
             },
             PinnedApp {
                 name: "Discord".into(),
                 path: r"C:\Users\u\AppData\Local\Discord\Update.exe".into(),
                 args: "--processStart Discord.exe".into(),
                 icon_path: None,
+                aumid: None,
             },
             PinnedApp {
                 name: "Code".into(),
                 path: r"C:\Apps\Code.exe".into(),
                 args: String::new(),
                 icon_path: None,
+                aumid: None,
             },
         ];
         let mut model = DockModel::new(cfg);
@@ -1667,7 +2187,8 @@ mod tests {
                 is_minimized: false,
                 is_active: false,
                 aumid: String::new(),
-                parent_exe_path: String::new(),
+                relaunch_command: String::new(),
+                relaunch_display_name: String::new(),
             },
             WindowInfo {
                 hwnd: 2,
@@ -1677,7 +2198,8 @@ mod tests {
                 is_minimized: false,
                 is_active: true,
                 aumid: String::new(),
-                parent_exe_path: String::new(),
+                relaunch_command: String::new(),
+                relaunch_display_name: String::new(),
             },
             WindowInfo {
                 hwnd: 3,
@@ -1687,7 +2209,8 @@ mod tests {
                 is_minimized: false,
                 is_active: false,
                 aumid: String::new(),
-                parent_exe_path: String::new(),
+                relaunch_command: String::new(),
+                relaunch_display_name: String::new(),
             },
             // Must NOT merge with pinned Code.exe!
             WindowInfo {
@@ -1698,7 +2221,8 @@ mod tests {
                 is_minimized: false,
                 is_active: false,
                 aumid: String::new(),
-                parent_exe_path: String::new(),
+                relaunch_command: String::new(),
+                relaunch_display_name: String::new(),
             },
         ];
         model.sync_windows(&live);
@@ -1747,7 +2271,8 @@ mod tests {
             is_minimized: false,
             is_active: true,
             aumid: String::new(),
-            parent_exe_path: String::new(),
+            relaunch_command: String::new(),
+            relaunch_display_name: String::new(),
         }]);
         assert_eq!(model.items.len(), 1);
         assert!(matches!(
@@ -1768,19 +2293,21 @@ mod tests {
             path: r"C:\Users\u\AppData\Local\Discord\Update.exe".into(),
             args: r#"--processStart "Discord.exe""#.into(),
             icon_path: None,
+            aumid: None,
         };
         let slack = PinnedApp {
             name: "Slack".into(),
             path: r"C:\Users\u\AppData\Local\Slack\Update.exe".into(),
             args: "--processStart Slack.exe".into(),
             icon_path: None,
+            aumid: None,
         };
         assert_eq!(model.pin_app_entry(discord.clone(), None), Some(0));
         assert_eq!(model.pin_app_entry(slack.clone(), None), Some(1));
         assert_eq!(model.config.dock.pinned_apps.len(), 2);
 
         // Unpinning Discord must leave Slack intact!
-        model.unpin_app_entry(&discord.path, &discord.args);
+        model.unpin_app_entry(&discord.path, &discord.args, discord.aumid.as_deref());
         assert_eq!(model.config.dock.pinned_apps.len(), 1);
         assert_eq!(model.config.dock.pinned_apps[0].name, "Slack");
     }
@@ -1799,6 +2326,7 @@ mod tests {
                 path: r"shell:AppsFolder\Vendor.Barcode_123!Barcode.App".into(),
                 args: String::new(),
                 icon_path: Some(r"C:\Windows\explorer.exe".into()),
+                aumid: None,
             },
             // Exact pin for Code.exe
             PinnedApp {
@@ -1806,6 +2334,7 @@ mod tests {
                 path: r"C:\Apps\Code.exe".into(),
                 args: String::new(),
                 icon_path: None,
+                aumid: None,
             },
         ];
         let mut model = DockModel::new(cfg);
@@ -1817,7 +2346,8 @@ mod tests {
             is_minimized: false,
             is_active: true,
             aumid: String::new(),
-            parent_exe_path: String::new(),
+            relaunch_command: String::new(),
+            relaunch_display_name: String::new(),
         }]);
         let barcode = model.items.iter().find(|i| i.label == "Barcode").unwrap();
         let code = model.items.iter().find(|i| i.label == "Code").unwrap();
@@ -1833,6 +2363,7 @@ mod tests {
             path: r"C:\Program Files (x86)\Steam\steam.exe".into(),
             args: String::new(),
             icon_path: None,
+            aumid: None,
         }];
         let mut model = DockModel::new(cfg);
         model.sync_windows(&[WindowInfo {
@@ -1843,7 +2374,8 @@ mod tests {
             is_minimized: false,
             is_active: true,
             aumid: String::new(),
-            parent_exe_path: r"C:\Program Files (x86)\Steam\steam.exe".into(),
+            relaunch_command: String::new(),
+            relaunch_display_name: String::new(),
         }]);
         let steam = model.items.iter().find(|i| i.label == "Steam").unwrap();
         assert_eq!(steam.windows.len(), 1);
@@ -1852,7 +2384,7 @@ mod tests {
             .iter()
             .all(|i| !matches!(i.kind, DockItemKind::RunningApp { .. })));
 
-        // Install-subtree containment also works even if parent_exe_path is empty.
+        // Explicit `RelaunchCommand` matches cleanly without needing any helper heuristic.
         model.sync_windows(&[WindowInfo {
             hwnd: 202,
             title: "Steam".into(),
@@ -1861,7 +2393,8 @@ mod tests {
             is_minimized: false,
             is_active: true,
             aumid: String::new(),
-            parent_exe_path: String::new(),
+            relaunch_command: r#""C:\Program Files (x86)\Steam\steam.exe" -silent"#.into(),
+            relaunch_display_name: String::new(),
         }]);
         let steam2 = model.items.iter().find(|i| i.label == "Steam").unwrap();
         assert_eq!(steam2.windows.len(), 1);
@@ -1875,6 +2408,7 @@ mod tests {
             path: r"C:\Windows\System32\notepad.exe".into(),
             args: String::new(),
             icon_path: None,
+            aumid: None,
         }];
         let mut model = DockModel::new(cfg);
         model.sync_windows(&[WindowInfo {
@@ -1885,7 +2419,8 @@ mod tests {
             is_minimized: false,
             is_active: true,
             aumid: String::new(),
-            parent_exe_path: String::new(),
+            relaunch_command: String::new(),
+            relaunch_display_name: String::new(),
         }]);
         let notepad = model.items.iter().find(|i| i.label == "Notepad").unwrap();
         assert!(notepad.windows.is_empty());
@@ -1907,6 +2442,7 @@ mod tests {
             path: r"shell:AppsFolder\Vendor.CustomApp_1234567890abc!App".into(),
             args: String::new(),
             icon_path: None,
+            aumid: None,
         }];
         let mut model = DockModel::new(cfg);
         model.sync_windows(&[WindowInfo {
@@ -1917,7 +2453,8 @@ mod tests {
             is_minimized: false,
             is_active: true,
             aumid: "Vendor.CustomApp_1234567890abc!App".into(),
-            parent_exe_path: String::new(),
+            relaunch_command: String::new(),
+            relaunch_display_name: String::new(),
         }]);
         let app = model.items.iter().find(|i| i.label == "My App").unwrap();
         assert_eq!(app.windows.len(), 1);
@@ -1925,5 +2462,588 @@ mod tests {
             .items
             .iter()
             .all(|i| !matches!(i.kind, DockItemKind::RunningApp { .. })));
+    }
+
+    #[test]
+    fn pinned_steam_never_absorbs_steam_games_non_steam_games_or_other_launchers() {
+        let mut cfg = AppConfig::default();
+        cfg.dock.show_start_button = false;
+        cfg.dock.show_launchpad_button = false;
+        cfg.dock.show_search_button = false;
+        cfg.dock.show_right_section = false;
+        cfg.dock.pinned_apps = vec![PinnedApp {
+            name: "Steam".into(),
+            path: r"C:\Program Files (x86)\Steam\steam.exe".into(),
+            args: String::new(),
+            icon_path: None,
+            aumid: None,
+        }];
+        let mut model = DockModel::new(cfg);
+
+        // Steam closed to tray; CS2 launched by Steam and living inside Steam\steamapps\common.
+        let cs2 = WindowInfo {
+            hwnd: 501,
+            title: "Counter-Strike 2".into(),
+            exe_path: r"C:\Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe".into(),
+            exe_name: "cs2".into(),
+            is_minimized: false,
+            is_active: true,
+            aumid: String::new(),
+            relaunch_command: String::new(),
+            relaunch_display_name: String::new(),
+        };
+        let non_steam = WindowInfo {
+            hwnd: 502,
+            title: "Indie Game".into(),
+            exe_path: r"D:\Games\IndieGame\indie.exe".into(),
+            exe_name: "indie".into(),
+            is_minimized: false,
+            is_active: false,
+            aumid: String::new(),
+            relaunch_command: String::new(),
+            relaunch_display_name: String::new(),
+        };
+        let ubisoft = WindowInfo {
+            hwnd: 503,
+            title: "Ubisoft Connect".into(),
+            exe_path: r"C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\upc.exe".into(),
+            exe_name: "upc".into(),
+            is_minimized: false,
+            is_active: false,
+            aumid: String::new(),
+            relaunch_command: String::new(),
+            relaunch_display_name: String::new(),
+        };
+        model.sync_windows(&[cs2.clone(), non_steam.clone(), ubisoft.clone()]);
+
+        let steam = model.items.iter().find(|i| i.label == "Steam").unwrap();
+        assert!(steam.windows.is_empty());
+        let running: Vec<&str> = model
+            .items
+            .iter()
+            .filter(|i| matches!(i.kind, DockItemKind::RunningApp { .. }))
+            .map(|i| i.label.as_str())
+            .collect();
+        assert_eq!(running, vec!["cs2", "indie", "upc"]);
+
+        // Once Steam UI (`steamwebhelper.exe`) opens too, Steam claims only itself and CS2 stays separate.
+        let steam_ui = WindowInfo {
+            hwnd: 504,
+            title: "Steam".into(),
+            exe_path: r"C:\Program Files (x86)\Steam\bin\cef\cef.win7x64\steamwebhelper.exe".into(),
+            exe_name: "steamwebhelper".into(),
+            is_minimized: false,
+            is_active: false,
+            aumid: String::new(),
+            relaunch_command: String::new(),
+            relaunch_display_name: String::new(),
+        };
+        model.sync_windows(&[steam_ui, cs2, non_steam, ubisoft]);
+
+        let steam_open = model.items.iter().find(|i| i.label == "Steam").unwrap();
+        assert_eq!(steam_open.windows.len(), 1);
+        assert_eq!(steam_open.windows[0].hwnd, 504);
+        let running_after: Vec<&str> = model
+            .items
+            .iter()
+            .filter(|i| matches!(i.kind, DockItemKind::RunningApp { .. }))
+            .map(|i| i.label.as_str())
+            .collect();
+        assert_eq!(running_after, vec!["cs2", "indie", "upc"]);
+    }
+
+    #[test]
+    fn steam_game_shortcut_args_do_not_collide_with_or_claim_steam() {
+        let mut cfg = AppConfig::default();
+        cfg.dock.show_start_button = false;
+        cfg.dock.show_launchpad_button = false;
+        cfg.dock.show_search_button = false;
+        cfg.dock.show_right_section = false;
+        let steam_pin = PinnedApp {
+            name: "Steam".into(),
+            path: r"C:\Program Files (x86)\Steam\steam.exe".into(),
+            args: String::new(),
+            icon_path: None,
+            aumid: None,
+        };
+        let cs2_shortcut = PinnedApp {
+            name: "Counter-Strike 2".into(),
+            path: r"C:\Program Files (x86)\Steam\steam.exe".into(),
+            args: "-applaunch 730".into(),
+            icon_path: Some(r"C:\Program Files (x86)\Steam\steam\games\cs2.ico".into()),
+            aumid: None,
+        };
+        assert_ne!(
+            pinned_identity_key(&steam_pin),
+            pinned_identity_key(&cs2_shortcut)
+        );
+
+        cfg.dock.pinned_apps = vec![cs2_shortcut, steam_pin];
+        let mut model = DockModel::new(cfg);
+        model.sync_windows(&[WindowInfo {
+            hwnd: 601,
+            title: "Steam".into(),
+            exe_path: r"C:\Program Files (x86)\Steam\bin\cef\cef.win7x64\steamwebhelper.exe".into(),
+            exe_name: "steamwebhelper".into(),
+            is_minimized: false,
+            is_active: true,
+            aumid: String::new(),
+            relaunch_command: String::new(),
+            relaunch_display_name: String::new(),
+        }]);
+        let cs2 = model
+            .items
+            .iter()
+            .find(|i| i.label == "Counter-Strike 2")
+            .unwrap();
+        let steam = model.items.iter().find(|i| i.label == "Steam").unwrap();
+        assert!(cs2.windows.is_empty());
+        assert_eq!(steam.windows.len(), 1);
+    }
+
+    #[test]
+    fn shell_aumid_and_relaunch_command_separate_pwas_and_games_universally() {
+        let mut cfg = AppConfig::default();
+        cfg.dock.show_start_button = false;
+        cfg.dock.show_launchpad_button = false;
+        cfg.dock.show_search_button = false;
+        cfg.dock.show_right_section = false;
+        cfg.dock.pinned_apps = vec![
+            PinnedApp {
+                name: "Microsoft Edge".into(),
+                path: r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".into(),
+                args: String::new(),
+                icon_path: None,
+                aumid: Some("MSEdge".into()),
+            },
+            PinnedApp {
+                name: "YouTube".into(),
+                path: r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".into(),
+                args: "--app-id=yt123".into(),
+                icon_path: None,
+                aumid: Some("MSEdge._crx_yt123".into()),
+            },
+            PinnedApp {
+                name: "Discord".into(),
+                path: r"C:\Users\u\AppData\Local\Discord\Update.exe".into(),
+                args: "--processStart Discord.exe".into(),
+                icon_path: None,
+                aumid: Some("com.squirrel.Discord.Discord".into()),
+            },
+            PinnedApp {
+                name: "Suite App".into(),
+                path: r"D:\Portable\Suite\launcher.exe".into(),
+                args: String::new(),
+                icon_path: None,
+                aumid: None,
+            },
+        ];
+        let mut model = DockModel::new(cfg);
+        model.sync_windows(&[
+            WindowInfo {
+                hwnd: 801,
+                title: "Edge".into(),
+                exe_path: r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".into(),
+                exe_name: "msedge".into(),
+                is_minimized: false,
+                is_active: false,
+                aumid: "MSEdge".into(),
+                relaunch_command: r#""C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe""#.into(),
+                relaunch_display_name: String::new(),
+            },
+            WindowInfo {
+                hwnd: 802,
+                title: "YouTube".into(),
+                exe_path: r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".into(),
+                exe_name: "msedge".into(),
+                is_minimized: false,
+                is_active: true,
+                aumid: "MSEdge._crx_yt123".into(),
+                relaunch_command: r#""C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --app-id=yt123"#.into(),
+                relaunch_display_name: "YouTube".into(),
+            },
+            WindowInfo {
+                hwnd: 803,
+                title: "Spotify Web".into(),
+                exe_path: r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".into(),
+                exe_name: "msedge".into(),
+                is_minimized: false,
+                is_active: false,
+                aumid: "MSEdge._crx_sp456".into(),
+                relaunch_command: r#""C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --app-id=sp456"#.into(),
+                relaunch_display_name: "Spotify Web".into(),
+            },
+            WindowInfo {
+                hwnd: 804,
+                title: "Discord".into(),
+                exe_path: r"C:\Users\u\AppData\Local\Discord\app-1.0.9999\Discord.exe".into(),
+                exe_name: "Discord".into(),
+                is_minimized: false,
+                is_active: false,
+                aumid: "com.squirrel.Discord.Discord".into(),
+                relaunch_command: r#""C:\Users\u\AppData\Local\Discord\Update.exe" --processStart Discord.exe"#.into(),
+                relaunch_display_name: "Discord".into(),
+            },
+            // Another tool inside a subdirectory of a portable suite MUST NOT merge into Suite App!
+            WindowInfo {
+                hwnd: 805,
+                title: "Subtool".into(),
+                exe_path: r"D:\Portable\Suite\tools\other_tool.exe".into(),
+                exe_name: "other_tool".into(),
+                is_minimized: false,
+                is_active: false,
+                aumid: String::new(),
+                relaunch_command: String::new(),
+                relaunch_display_name: String::new(),
+            },
+        ]);
+
+        let edge = model
+            .items
+            .iter()
+            .find(|i| i.label == "Microsoft Edge")
+            .unwrap();
+        let yt = model.items.iter().find(|i| i.label == "YouTube").unwrap();
+        let dc = model.items.iter().find(|i| i.label == "Discord").unwrap();
+        let suite = model.items.iter().find(|i| i.label == "Suite App").unwrap();
+        assert_eq!(edge.windows[0].hwnd, 801);
+        assert_eq!(yt.windows[0].hwnd, 802);
+        assert_eq!(dc.windows[0].hwnd, 804);
+        assert!(suite.windows.is_empty());
+
+        let running: Vec<&str> = model
+            .items
+            .iter()
+            .filter(|i| matches!(i.kind, DockItemKind::RunningApp { .. }))
+            .map(|i| i.label.as_str())
+            .collect();
+        assert_eq!(running, vec!["Spotify Web", "other_tool"]);
+
+        // Canonical pinning preserves UWP `shell:AppsFolder\<AUMID>` and PWA `RelaunchCommand`.
+        let uwp_win = WindowInfo {
+            hwnd: 901,
+            title: "Calculator".into(),
+            exe_path: r"C:\Program Files\WindowsApps\Microsoft.WindowsCalculator_8wekyb3d8bbwe\CalculatorApp.exe".into(),
+            exe_name: "CalculatorApp".into(),
+            is_minimized: false,
+            is_active: false,
+            aumid: "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App".into(),
+            relaunch_command: String::new(),
+            relaunch_display_name: "Calculator".into(),
+        };
+        let (lbl, icon, pin) = resolve_canonical_window_app(&uwp_win);
+        assert_eq!(lbl, "Calculator");
+        assert_eq!(
+            icon,
+            r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
+        );
+        assert_eq!(
+            pin.path,
+            r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
+        );
+        assert_eq!(
+            pin.aumid.as_deref(),
+            Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")
+        );
+    }
+
+    #[test]
+    fn epic_keeps_helper_merged_and_game_separate_without_parent_hacks() {
+        let mut cfg = AppConfig::default();
+        cfg.dock.show_start_button = false;
+        cfg.dock.show_launchpad_button = false;
+        cfg.dock.show_search_button = false;
+        cfg.dock.show_right_section = false;
+        cfg.dock.pinned_apps = vec![
+            PinnedApp {
+                name: "Epic Games".into(),
+                path: r"C:\Program Files (x86)\Epic Games\Launcher\Portal\Binaries\Win64\EpicGamesLauncher.exe".into(),
+                args: String::new(),
+                icon_path: None,
+                aumid: None,
+            },
+            PinnedApp {
+                name: "Playnite".into(),
+                path: r"C:\Apps\Playnite\Playnite.DesktopApp.exe".into(),
+                args: String::new(),
+                icon_path: None,
+                aumid: None,
+            },
+        ];
+        let mut model = DockModel::new(cfg);
+        model.sync_windows(&[
+            WindowInfo {
+                hwnd: 701,
+                title: "Epic Games Launcher".into(),
+                exe_path: r"C:\Program Files (x86)\Epic Games\Launcher\Engine\Binaries\Win64\EpicWebHelper.exe".into(),
+                exe_name: "EpicWebHelper".into(),
+                is_minimized: false,
+                is_active: false,
+                aumid: String::new(),
+                relaunch_command: String::new(),
+                relaunch_display_name: String::new(),
+            },
+            WindowInfo {
+                hwnd: 702,
+                title: "Fortnite".into(),
+                exe_path: r"C:\Program Files\Epic Games\Fortnite\FortniteGame\Binaries\Win64\FortniteClient-Win64-Shipping.exe".into(),
+                exe_name: "FortniteClient-Win64-Shipping".into(),
+                is_minimized: false,
+                is_active: true,
+                aumid: String::new(),
+                relaunch_command: String::new(),
+                relaunch_display_name: String::new(),
+            },
+            WindowInfo {
+                hwnd: 703,
+                title: "Hades".into(),
+                exe_path: r"D:\SteamLibrary\steamapps\common\Hades\x64\Hades.exe".into(),
+                exe_name: "Hades".into(),
+                is_minimized: false,
+                is_active: false,
+                aumid: String::new(),
+                relaunch_command: String::new(),
+                relaunch_display_name: String::new(),
+            },
+        ]);
+        let epic = model
+            .items
+            .iter()
+            .find(|i| i.label == "Epic Games")
+            .unwrap();
+        let playnite = model.items.iter().find(|i| i.label == "Playnite").unwrap();
+        assert_eq!(epic.windows.len(), 1);
+        assert_eq!(epic.windows[0].hwnd, 701);
+        assert!(playnite.windows.is_empty());
+        let running: Vec<&str> = model
+            .items
+            .iter()
+            .filter(|i| matches!(i.kind, DockItemKind::RunningApp { .. }))
+            .map(|i| i.label.as_str())
+            .collect();
+        assert_eq!(running, vec!["FortniteClient-Win64-Shipping", "Hades"]);
+    }
+
+    #[test]
+    fn legacy_exe_pin_and_lnk_aumid_pin_deduplicate_upgrade_and_unpin_cleanly() {
+        let mut cfg = AppConfig::default();
+        cfg.dock.pinned_apps = vec![PinnedApp {
+            name: "Steam".into(),
+            path: r"C:\Program Files (x86)\Steam\steam.exe".into(),
+            args: String::new(),
+            icon_path: None,
+            aumid: None,
+        }];
+        let mut model = DockModel::new(cfg);
+
+        // Dropping `Steam.lnk` (which carries `Valve.Steam.Client` + `.lnk` icon) onto Dock
+        // must NOT create a duplicate Steam pin — it upgrades the existing pin in place!
+        let dropped_lnk = PinnedApp {
+            name: "Steam".into(),
+            path: r"C:\Program Files (x86)\Steam\steam.exe".into(),
+            args: String::new(),
+            icon_path: Some(
+                r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Steam\Steam.lnk".into(),
+            ),
+            aumid: Some("Valve.Steam.Client".into()),
+        };
+        assert_eq!(model.pin_app_entry(dropped_lnk.clone(), None), None);
+        assert_eq!(model.config.dock.pinned_apps.len(), 1);
+        assert_eq!(
+            model.config.dock.pinned_apps[0].aumid.as_deref(),
+            Some("Valve.Steam.Client")
+        );
+
+        // Launchpad key list includes `.exe`, `.lnk` icon_path, and `shell:AppsFolder\<AUMID>`.
+        let lp_keys = collect_dock_pinned_launchpad_keys(&model.config.dock.pinned_apps);
+        assert!(lp_keys.iter().any(|k| k.ends_with("Steam.lnk")));
+        assert!(lp_keys
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case("shell:AppsFolder\\valve.steam.client")));
+
+        // Conversely, unpinning via a bare `.exe` probe OR via the `.lnk` AUMID probe removes it.
+        model.unpin_app_entry(r"C:\Program Files (x86)\Steam\steam.exe", "", None);
+        assert!(model.config.dock.pinned_apps.is_empty());
+
+        // Scoped game shortcut (`-applaunch 730`) still stays distinct from `Steam`!
+        let steam_bare = PinnedApp {
+            name: "Steam".into(),
+            path: r"C:\Program Files (x86)\Steam\steam.exe".into(),
+            args: String::new(),
+            icon_path: None,
+            aumid: None,
+        };
+        let cs2_pin = PinnedApp {
+            name: "Counter-Strike 2".into(),
+            path: r"C:\Program Files (x86)\Steam\steam.exe".into(),
+            args: "-applaunch 730".into(),
+            icon_path: None,
+            aumid: None,
+        };
+        assert!(!pinned_entries_match(&steam_bare, &cs2_pin));
+    }
+
+    #[test]
+    fn dock_wave_follows_the_cursor_without_lag_once_hover_is_open() {
+        let mut cfg = AppConfig::default();
+        cfg.animations.enabled = true;
+        cfg.animations.reduced_motion = false;
+        let mut model = DockModel::new(cfg);
+        model.mouse_x = Some(400.0);
+        for _ in 0..120 {
+            model.update_and_layout(0.016, 800.0, 120.0);
+        }
+        model.mouse_x = Some(460.0);
+        model.update_and_layout(0.016, 800.0, 120.0);
+        let mut icons = 0;
+        for item in model.items.iter().filter(|it| !it.is_separator()) {
+            icons += 1;
+            assert!((item.size_spring.value - item.size_spring.target).abs() < 0.05);
+        }
+        assert!(icons > 0);
+    }
+
+    #[test]
+    fn a_full_dock_shrinks_until_every_icon_is_on_the_screen() {
+        for (count, range) in [(45, 140.0), (60, 140.0), (60, 280.0), (90, 280.0)] {
+            let mut cfg = AppConfig::default();
+            cfg.dock.icon_size = 48.0;
+            cfg.dock.max_icon_size = 76.0;
+            cfg.dock.magnification_range = range;
+            cfg.animations.enabled = true;
+            cfg.animations.reduced_motion = false;
+            let mut model = DockModel::new(cfg);
+            let template = model
+                .items
+                .iter()
+                .find(|it| !it.is_separator())
+                .cloned()
+                .expect("the default Dock has icons");
+            model.items = vec![template; count];
+            model.available_width = 2544.0;
+            assert!(model.fit().icon_size < 48.0, "{count} icons need less room");
+            let width = model.max_possible_pill_width().min(2544.0);
+            for at in [0.02, 0.25, 0.5, 0.75, 0.98] {
+                model.mouse_x = Some(width * at);
+                for _ in 0..240 {
+                    model.update_and_layout(0.008, width, 120.0);
+                }
+                let first = &model.items[0];
+                let last = &model.items[count - 1];
+                assert!(
+                    first.layout_cx - first.layout_size * 0.5 >= -0.5,
+                    "{count} icons, range {range}, pointer {at}: left {}",
+                    first.layout_cx - first.layout_size * 0.5
+                );
+                assert!(last.layout_cx + last.layout_size * 0.5 <= width + 0.5);
+            }
+        }
+    }
+
+    #[test]
+    fn a_dock_that_fits_keeps_its_size() {
+        let mut model = DockModel::new(AppConfig::default());
+        model.available_width = 2544.0;
+        let fit = model.fit();
+        assert_eq!(fit.icon_size, model.config.dock.icon_size);
+        assert_eq!(fit.icon_spacing, model.config.dock.icon_spacing);
+    }
+
+    #[test]
+    fn dock_hover_envelope_eases_smoothly_and_is_interruptible() {
+        let mut cfg = AppConfig::default();
+        cfg.dock.icon_size = 48.0;
+        cfg.dock.max_icon_size = 76.0;
+        cfg.animations.enabled = true;
+        cfg.animations.reduced_motion = false;
+        let mut model = DockModel::new(cfg);
+        model.mouse_x = Some(400.0);
+        let (anim1, _) = model.update_and_layout(0.016, 800.0, 120.0);
+        assert!(anim1);
+        assert!(model.hover_envelope.value > 0.0);
+        assert!(
+            model.hover_envelope.value < 0.85,
+            "first frame must ease smoothly instead of snapping to 1.0"
+        );
+        let mid = model.hover_envelope.value;
+        // Interrupt mid-entry by leaving the Dock edge: target flips immediately to 0.0 and
+        // momentum reverses smoothly back toward 0.0 without snapping.
+        model.mouse_x = None;
+        for _ in 0..8 {
+            model.update_and_layout(0.016, 800.0, 120.0);
+        }
+        assert_eq!(model.hover_envelope.target, 0.0);
+        assert!(
+            model.hover_envelope.value < mid,
+            "expected interrupted spring to reverse back below {mid}, got {}",
+            model.hover_envelope.value
+        );
+    }
+
+    #[test]
+    fn dock_hitbox_has_no_dead_zone_between_adjacent_icons() {
+        let mut cfg = AppConfig::default();
+        cfg.dock.icon_size = 48.0;
+        cfg.dock.max_icon_size = 76.0;
+        cfg.dock.icon_spacing = 8.0;
+        let mut model = DockModel::new(cfg);
+        model.update_and_layout(0.016, 900.0, 120.0);
+        let pair = model
+            .items
+            .windows(2)
+            .enumerate()
+            .find(|(_, w)| !w[0].is_separator() && !w[1].is_separator());
+        if let Some((idx, w)) = pair {
+            let mid_x = (w[0].layout_cx + w[1].layout_cx) * 0.5;
+            let mid_y = w[0].layout_bottom - w[0].layout_size * 0.5;
+            let hit = model.hit_test_icon(mid_x, mid_y);
+            assert!(
+                hit == Some(idx) || hit == Some(idx + 1),
+                "expected no dead zone between adjacent icons"
+            );
+        }
+    }
+
+    #[test]
+    fn dock_hide_spring_respects_intensity_without_double_scaling() {
+        let mut cfg = AppConfig::default();
+        cfg.animations.enabled = true;
+        cfg.animations.intensity = 0.5;
+        let model = DockModel::new(cfg);
+        let expected = SpringConfig::scaled_dock_hide(
+            model.config.dock.slide_speed * model.config.animations.effective_intensity(),
+            false,
+        );
+        assert!((model.visible_slide.config.stiffness - expected.stiffness).abs() < 0.01);
+    }
+
+    #[test]
+    fn update_and_layout_detailed_distinguishes_pure_slide_from_content_anim() {
+        let mut cfg = AppConfig::default();
+        cfg.animations.enabled = true;
+        cfg.animations.reduced_motion = false;
+        let mut model = DockModel::new(cfg);
+        // Settle initial resting layout.
+        let _ = model.update_and_layout_detailed(0.016, 1200.0, 140.0);
+
+        // Pure vertical auto-hide slide must report `(true, false, _)` so GPU TranslateY handles it.
+        model.visible_slide.snap(0.0);
+        model.visible_slide.set_target(80.0);
+        let (still, content, _) = model.update_and_layout_detailed(0.008, 1200.0, 140.0);
+        assert!(still, "visible_slide step must keep animating=true");
+        assert!(
+            !content,
+            "pure visible_slide step must report content_animating=false"
+        );
+
+        // Hover magnification must report `(true, true, _)` so D2D redraws icon sizes.
+        model.visible_slide.snap(80.0);
+        model.set_mouse_position(Some(600.0));
+        let (still2, content2, _) = model.update_and_layout_detailed(0.008, 1200.0, 140.0);
+        assert!(still2);
+        assert!(
+            content2,
+            "hover magnification step must report content_animating=true"
+        );
     }
 }

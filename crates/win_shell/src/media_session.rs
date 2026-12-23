@@ -15,7 +15,7 @@ use windows::Media::Control::{
     CurrentSessionChangedEventArgs, GlobalSystemMediaTransportControlsSession,
     GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus, MediaPropertiesChangedEventArgs,
-    PlaybackInfoChangedEventArgs, SessionsChangedEventArgs,
+    PlaybackInfoChangedEventArgs, SessionsChangedEventArgs, TimelinePropertiesChangedEventArgs,
 };
 use windows::Media::MediaPlaybackAutoRepeatMode;
 use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
@@ -32,9 +32,7 @@ use windows::Win32::Media::Audio::{
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 use windows::Win32::UI::Shell::SHCreateMemStream;
-use windows::Win32::UI::WindowsAndMessaging::{
-    IsIconic, PostMessageW, SetForegroundWindow, ShowWindow, SW_RESTORE,
-};
+use windows::Win32::UI::WindowsAndMessaging::{IsIconic, PostMessageW};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MediaRepeatMode {
@@ -51,10 +49,12 @@ pub enum MediaControlCmd {
     Previous,
     ToggleShuffle,
     CycleRepeat,
+    SetShuffle(bool),
+    SetRepeat(MediaRepeatMode),
 }
 
 /// Snapshot of a system media track (via Windows WinRT SMTC).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MediaTrackInfo {
     pub title: String,
     pub artist: String,
@@ -63,10 +63,102 @@ pub struct MediaTrackInfo {
     pub source_app: String,
     pub position_secs: u32,
     pub duration_secs: u32,
+    pub is_live: bool,
+    pub playback_rate_x100: u16,
+    pub play_pause_enabled: bool,
+    pub prev_enabled: bool,
+    pub next_enabled: bool,
+    pub seek_enabled: bool,
     pub shuffle_supported: bool,
     pub is_shuffle: bool,
     pub repeat_supported: bool,
     pub repeat_mode: MediaRepeatMode,
+}
+
+impl Default for MediaTrackInfo {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            artist: String::new(),
+            album: String::new(),
+            is_playing: false,
+            source_app: String::new(),
+            position_secs: 0,
+            duration_secs: 0,
+            is_live: false,
+            playback_rate_x100: 100,
+            play_pause_enabled: true,
+            prev_enabled: true,
+            next_enabled: true,
+            seek_enabled: false,
+            shuffle_supported: false,
+            is_shuffle: false,
+            repeat_supported: false,
+            repeat_mode: MediaRepeatMode::None,
+        }
+    }
+}
+
+/// Formats a media timestamp as `M:SS` (or `H:MM:SS` for tracks >= 1 hour).
+pub fn format_media_duration(secs: u32) -> String {
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
+    }
+}
+
+/// Pure classifier returning `(position_secs, duration_secs, is_live)` from SMTC timeline ticks
+/// (100ns units). Treats zero/inverted/sentinel durations (`>= 24h * 7`) and non-seekable live windows
+/// as live streams instead of showing broken `0:00 / 0:00`.
+#[allow(clippy::too_many_arguments)]
+pub fn classify_live_stream_and_duration(
+    pos_100ns: i64,
+    start_100ns: i64,
+    end_100ns: i64,
+    min_seek_100ns: i64,
+    max_seek_100ns: i64,
+    is_playing: bool,
+    delta_100ns: i64,
+    playback_rate_x100: u16,
+) -> (u32, u32, bool) {
+    const MAX_VOD_100NS: i64 = 7 * 24 * 3600 * 10_000_000;
+    let base = start_100ns.max(0);
+    let raw_span = end_100ns.saturating_sub(base);
+    let invalid_end = end_100ns <= base || raw_span <= 0 || raw_span > MAX_VOD_100NS;
+    let non_seekable_live = max_seek_100ns > 0 && max_seek_100ns <= min_seek_100ns;
+    if invalid_end || (raw_span <= 10_000_000 && non_seekable_live) {
+        return (0, 0, true);
+    }
+    let mut adj_pos = pos_100ns.saturating_sub(base).max(0);
+    if is_playing && delta_100ns > 0 && delta_100ns < 12 * 3600 * 10_000_000 {
+        let rate_num = (playback_rate_x100.clamp(25, 400)) as i128;
+        let scaled = ((delta_100ns as i128) * rate_num / 100) as i64;
+        adj_pos = adj_pos.saturating_add(scaled.max(0));
+    }
+    adj_pos = adj_pos.min(raw_span);
+    (
+        (adj_pos / 10_000_000).clamp(0, u32::MAX as i64) as u32,
+        (raw_span / 10_000_000).clamp(0, u32::MAX as i64) as u32,
+        false,
+    )
+}
+
+/// Returns `true` only when no explicit SMTC session matched (WASAPI-only fallback), preventing
+/// a rejected transport command (e.g. disabled Next on a live stream) from hijacking another app.
+#[inline]
+pub const fn should_fallback_to_global_media_key(smtc_session_matched: bool) -> bool {
+    !smtc_session_matched
+}
+
+/// Rejects zero-area or decompression-bomb thumbnail headers before allocating WIC scaler buffers.
+#[inline]
+pub const fn validate_thumbnail_dimensions(src_w: u32, src_h: u32) -> bool {
+    const MAX_THUMB_DIM: u32 = 4096;
+    src_w > 1 && src_h > 1 && src_w <= MAX_THUMB_DIM && src_h <= MAX_THUMB_DIM
 }
 
 /// Decoded premultiplied BGRA8 album/video thumbnail `(width, height, bgra_bytes)`.
@@ -267,7 +359,7 @@ pub static KNOWN_MEDIA_APPS: &[MediaAppProfile] = &[
         display_name: "Plexamp",
         kind: MediaAppKind::DedicatedAudio,
         exe_stems: &["plexamp", "plex", "plexhtpc"],
-        aumid_tokens: &["plexamp", "plex"],
+        aumid_tokens: &["plexamp", "plexhtpc", "plex."],
         idle_titles: &["plexamp", "plex"],
         title_suffixes: &[" - Plexamp", " - Plex"],
         artist_dash_title: true,
@@ -460,7 +552,12 @@ pub static KNOWN_MEDIA_APPS: &[MediaAppProfile] = &[
         id: "potplayer",
         display_name: "PotPlayer",
         kind: MediaAppKind::DedicatedVideo,
-        exe_stems: &["potplayermini64", "potplayermini", "potplayer"],
+        exe_stems: &[
+            "potplayermini64",
+            "potplayermini",
+            "potplayer64",
+            "potplayer",
+        ],
         aumid_tokens: &["potplayer"],
         idle_titles: &["potplayer"],
         title_suffixes: &[" - PotPlayer"],
@@ -582,7 +679,7 @@ pub static KNOWN_MEDIA_APPS: &[MediaAppProfile] = &[
         display_name: "Microsoft Edge",
         kind: MediaAppKind::Browser,
         exe_stems: &["msedge"],
-        aumid_tokens: &["msedge", "microsoft.microsoftedge", "edge"],
+        aumid_tokens: &["msedge", "microsoft.microsoftedge"],
         idle_titles: &["new tab", "новая вкладка", "нова вкладка", "microsoft edge"],
         title_suffixes: &[" - Personal - Microsoft\u{200B} Edge", " - Microsoft Edge"],
         artist_dash_title: false,
@@ -680,7 +777,7 @@ pub static KNOWN_MEDIA_APPS: &[MediaAppProfile] = &[
         id: "yandex",
         display_name: "Yandex Browser",
         kind: MediaAppKind::Browser,
-        exe_stems: &["yandex", "browser"],
+        exe_stems: &["yandex"],
         aumid_tokens: &["yandex"],
         idle_titles: &["яндекс браузер", "yandex browser"],
         title_suffixes: &[" — Яндекс Браузер", " - Yandex Browser"],
@@ -711,7 +808,13 @@ pub static KNOWN_MEDIA_APPS: &[MediaAppProfile] = &[
         id: "discord",
         display_name: "Discord",
         kind: MediaAppKind::Messenger,
-        exe_stems: &["discord", "vesktop", "armcord"],
+        exe_stems: &[
+            "discord",
+            "discordptb",
+            "discordcanary",
+            "vesktop",
+            "armcord",
+        ],
         aumid_tokens: &["discord", "vesktop", "armcord"],
         idle_titles: &["discord", "vesktop"],
         title_suffixes: &[" - Discord"],
@@ -740,11 +843,12 @@ pub fn find_media_app_by_source(source_app: &str) -> Option<&'static MediaAppPro
     if clean.is_empty() {
         return None;
     }
-    // 1. Exact stem match first (prevents short tokens from mis-matching exact stems)
-    let stem = clean
+    // 1. Exact stem match first (strip `package!` prefix and directory path before matching)
+    let after_bang = clean.rsplit('!').next().unwrap_or(clean);
+    let stem = after_bang
         .rsplit(['\\', '/'])
         .next()
-        .unwrap_or(clean)
+        .unwrap_or(after_bang)
         .trim_end_matches(".exe")
         .trim_end_matches(".EXE")
         .to_ascii_lowercase();
@@ -788,13 +892,23 @@ impl MediaTrackInfo {
             return profile.display_name.into();
         }
         if !self.source_app.is_empty() {
-            self.source_app
-                .trim_end_matches(".exe")
-                .trim_end_matches(".EXE")
-                .split('!')
-                .next()
-                .unwrap_or(&self.source_app)
-                .to_string()
+            let trimmed = self.source_app.trim();
+            let base = trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed);
+            let no_bang = base.split('!').next().unwrap_or(base);
+            let no_exe = no_bang.trim_end_matches(".exe").trim_end_matches(".EXE");
+            let stripped = match no_exe.rsplit_once('_') {
+                Some((prefix, suffix))
+                    if suffix.len() == 13 && suffix.bytes().all(|b| b.is_ascii_alphanumeric()) =>
+                {
+                    prefix
+                }
+                _ => no_exe,
+            };
+            if !stripped.is_empty() {
+                stripped.to_string()
+            } else {
+                "Media Player".into()
+            }
         } else {
             "Media Player".into()
         }
@@ -830,7 +944,7 @@ fn decode_smtc_thumbnail(
     }
     let reader = DataReader::CreateDataReader(&stream).ok()?;
     let loaded = reader.LoadAsync(size as u32).ok()?.get().ok()? as usize;
-    if loaded == 0 {
+    if loaded == 0 || loaded != size {
         return None;
     }
     let mut raw_bytes = vec![0u8; loaded];
@@ -848,7 +962,7 @@ fn decode_smtc_thumbnail(
         let mut src_w = 0u32;
         let mut src_h = 0u32;
         frame.GetSize(&mut src_w, &mut src_h).ok()?;
-        if src_w == 0 || src_h == 0 {
+        if !validate_thumbnail_dimensions(src_w, src_h) {
             return None;
         }
 
@@ -879,6 +993,10 @@ fn decode_smtc_thumbnail(
         converter
             .CopyPixels(std::ptr::null(), stride, &mut pixels)
             .ok()?;
+        let any_opaque = pixels.as_chunks::<4>().0.iter().any(|px| px[3] > 8);
+        if !any_opaque {
+            return None;
+        }
         Some((dst_w, dst_h, pixels))
     }
 }
@@ -1092,6 +1210,26 @@ fn extract_session_info(
     }
     let is_playing = status == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
     let controls = playback.Controls().ok();
+    let play_pause_enabled = controls
+        .as_ref()
+        .map(|c| {
+            c.IsPlayPauseToggleEnabled().unwrap_or(false)
+                || c.IsPlayEnabled().unwrap_or(false)
+                || c.IsPauseEnabled().unwrap_or(false)
+        })
+        .unwrap_or(true);
+    let prev_enabled = controls
+        .as_ref()
+        .and_then(|c| c.IsPreviousEnabled().ok())
+        .unwrap_or(true);
+    let next_enabled = controls
+        .as_ref()
+        .and_then(|c| c.IsNextEnabled().ok())
+        .unwrap_or(true);
+    let seek_enabled_raw = controls
+        .as_ref()
+        .and_then(|c| c.IsPlaybackPositionEnabled().ok())
+        .unwrap_or(false);
     let shuffle_supported = controls
         .as_ref()
         .and_then(|c| c.IsShuffleEnabled().ok())
@@ -1100,6 +1238,13 @@ fn extract_session_info(
         .as_ref()
         .and_then(|c| c.IsRepeatEnabled().ok())
         .unwrap_or(false);
+    let playback_rate_x100 = playback
+        .PlaybackRate()
+        .ok()
+        .and_then(|r| r.Value().ok())
+        .filter(|r| r.is_finite() && *r > 0.0)
+        .map(|r| (r * 100.0).round().clamp(25.0, 400.0) as u16)
+        .unwrap_or(100);
     let is_shuffle = playback
         .IsShuffleActive()
         .ok()
@@ -1126,7 +1271,22 @@ fn extract_session_info(
         .and_then(|p| p.Artist().ok())
         .map(|s| s.to_string())
         .unwrap_or_default();
-    let album = props
+    if artist.trim().is_empty() {
+        artist = props
+            .as_ref()
+            .and_then(|p| p.AlbumArtist().ok())
+            .map(|s| s.to_string())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                props
+                    .as_ref()
+                    .and_then(|p| p.Subtitle().ok())
+                    .map(|s| s.to_string())
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .unwrap_or_default();
+    }
+    let mut album = props
         .as_ref()
         .and_then(|p| p.AlbumTitle().ok())
         .map(|s| s.to_string())
@@ -1143,9 +1303,9 @@ fn extract_session_info(
 
     if title.trim().is_empty() {
         if !album.trim().is_empty() {
-            title = album.clone();
+            title = std::mem::take(&mut album);
         } else if !artist.trim().is_empty() {
-            title = artist.clone();
+            title = std::mem::take(&mut artist);
         } else if is_playing {
             let wins = enumerate_app_windows();
             if let Some(w) = resolve_media_fallback_window(&source_app, &wins) {
@@ -1175,33 +1335,39 @@ fn extract_session_info(
         return None;
     }
 
-    let (position_secs, duration_secs) = session
+    let (position_secs, duration_secs, is_live) = session
         .GetTimelineProperties()
         .ok()
         .map(|tl| {
-            let mut pos_100ns = tl.Position().map(|t| t.Duration).unwrap_or(0).max(0);
-            let end_100ns = tl.EndTime().map(|t| t.Duration).unwrap_or(0).max(0);
-            // Windows SMTC often freezes `Position()` between seeks/pauses and exposes `LastUpdatedTime`
-            // (Windows FILETIME 100ns ticks). Extrapolate live elapsed time when actively playing!
-            if is_playing && end_100ns > 0 {
-                if let Ok(last_upd) = tl.LastUpdatedTime() {
-                    if last_upd.UniversalTime > 0 {
-                        let ft: FILETIME = unsafe { GetSystemTimeAsFileTime() };
-                        let now_100ns =
-                            ((ft.dwHighDateTime as i64) << 32) | (ft.dwLowDateTime as u32 as i64);
-                        let delta = now_100ns.saturating_sub(last_upd.UniversalTime);
-                        if delta > 0 && delta < 12 * 3600 * 10_000_000 {
-                            pos_100ns = pos_100ns.saturating_add(delta).min(end_100ns);
-                        }
-                    }
-                }
-            }
-            (
-                (pos_100ns / 10_000_000).clamp(0, u32::MAX as i64) as u32,
-                (end_100ns / 10_000_000).clamp(0, u32::MAX as i64) as u32,
+            let pos_100ns = tl.Position().map(|t| t.Duration).unwrap_or(0);
+            let start_100ns = tl.StartTime().map(|t| t.Duration).unwrap_or(0);
+            let end_100ns = tl.EndTime().map(|t| t.Duration).unwrap_or(0);
+            let min_seek_100ns = tl.MinSeekTime().map(|t| t.Duration).unwrap_or(0);
+            let max_seek_100ns = tl.MaxSeekTime().map(|t| t.Duration).unwrap_or(0);
+            let delta_100ns = tl
+                .LastUpdatedTime()
+                .ok()
+                .filter(|lu| lu.UniversalTime > 0)
+                .map(|lu| {
+                    let ft: FILETIME = unsafe { GetSystemTimeAsFileTime() };
+                    let now_100ns =
+                        ((ft.dwHighDateTime as i64) << 32) | (ft.dwLowDateTime as u32 as i64);
+                    now_100ns.saturating_sub(lu.UniversalTime)
+                })
+                .unwrap_or(0);
+            classify_live_stream_and_duration(
+                pos_100ns,
+                start_100ns,
+                end_100ns,
+                min_seek_100ns,
+                max_seek_100ns,
+                is_playing,
+                delta_100ns,
+                playback_rate_x100,
             )
         })
-        .unwrap_or((0, 0));
+        .unwrap_or((0, 0, is_playing));
+    let seek_enabled = seek_enabled_raw && !is_live && duration_secs > 0;
 
     let thumbnail = if include_thumbnail {
         let max_px = MEDIA_ARTWORK_MAX_PX.load(Ordering::Relaxed);
@@ -1222,6 +1388,12 @@ fn extract_session_info(
             source_app,
             position_secs,
             duration_secs,
+            is_live,
+            playback_rate_x100,
+            play_pause_enabled,
+            prev_enabled,
+            next_enabled,
+            seek_enabled,
             shuffle_supported,
             is_shuffle,
             repeat_supported,
@@ -1303,6 +1475,7 @@ fn query_smtc_current(
 
     let mut best: Option<(u8, MediaTrackInfo)> = None;
     let mut smtc_sources: Vec<String> = Vec::new();
+    let mut cur_queried = false;
     if let Ok(sessions) = manager.GetSessions() {
         let count = sessions.Size().unwrap_or(0).min(24);
         for i in 0..count {
@@ -1311,6 +1484,9 @@ fn query_smtc_current(
                     smtc_sources.push(item.info.source_app.clone());
                     let is_cur = !cur_source.is_empty()
                         && item.info.source_app.eq_ignore_ascii_case(&cur_source);
+                    if is_cur {
+                        cur_queried = true;
+                    }
                     let rank = rank_media_session_priority(item.info.is_playing, is_cur);
                     if best.as_ref().map(|(r, _)| rank < *r).unwrap_or(true) {
                         best = Some((rank, item.info));
@@ -1319,12 +1495,14 @@ fn query_smtc_current(
             }
         }
     }
-    if let Some(cs) = cur_sess {
-        if let Some(item) = extract_session_info(&cs, false) {
-            smtc_sources.push(item.info.source_app.clone());
-            let rank = rank_media_session_priority(item.info.is_playing, true);
-            if best.as_ref().map(|(r, _)| rank < *r).unwrap_or(true) {
-                best = Some((rank, item.info));
+    if !cur_queried {
+        if let Some(cs) = cur_sess {
+            if let Some(item) = extract_session_info(&cs, false) {
+                smtc_sources.push(item.info.source_app.clone());
+                let rank = rank_media_session_priority(item.info.is_playing, true);
+                if best.as_ref().map(|(r, _)| rank < *r).unwrap_or(true) {
+                    best = Some((rank, item.info));
+                }
             }
         }
     }
@@ -1359,29 +1537,49 @@ pub fn query_all_media_sessions_with_artwork() -> Vec<MediaSessionItem> {
                 .map(|s| s.to_string())
                 .unwrap_or_default();
 
+            let mut candidates: Vec<(
+                u8,
+                GlobalSystemMediaTransportControlsSession,
+                MediaTrackInfo,
+            )> = Vec::new();
             if let Ok(sessions) = mgr.GetSessions() {
                 let count = sessions.Size().unwrap_or(0).min(24);
                 for i in 0..count {
                     if let Ok(sess) = sessions.GetAt(i) {
-                        if let Some(item) = extract_session_info(&sess, true) {
-                            out.push(item);
+                        if let Some(item) = extract_session_info(&sess, false) {
+                            let is_cur = !cur_source.is_empty()
+                                && item.info.source_app.eq_ignore_ascii_case(&cur_source);
+                            let rank = rank_media_session_priority(item.info.is_playing, is_cur);
+                            candidates.push((rank, sess, item.info));
                         }
                     }
                 }
             }
             if let Some(cs) = cur_sess {
-                if let Some(item) = extract_session_info(&cs, true) {
-                    let dup = out.iter().any(|existing| {
+                if let Some(item) = extract_session_info(&cs, false) {
+                    let dup = candidates.iter().any(|(_, _, existing)| {
                         existing
-                            .info
                             .source_app
                             .eq_ignore_ascii_case(&item.info.source_app)
-                            && existing.info.title == item.info.title
+                            && existing.title == item.info.title
                     });
                     if !dup {
-                        out.push(item);
+                        let rank = rank_media_session_priority(item.info.is_playing, true);
+                        candidates.push((rank, cs, item.info));
                     }
                 }
+            }
+            candidates.sort_by_key(|(rank, _, _)| *rank);
+            let max_sessions = MEDIA_MAX_SESSIONS.load(Ordering::Relaxed);
+            for (_, sess, info) in candidates.into_iter().take(max_sessions) {
+                let max_px = MEDIA_ARTWORK_MAX_PX.load(Ordering::Relaxed);
+                let thumbnail = sess
+                    .TryGetMediaPropertiesAsync()
+                    .ok()
+                    .and_then(|op| op.get().ok())
+                    .and_then(|p| p.Thumbnail().ok())
+                    .and_then(|tref| decode_smtc_thumbnail(&tref, max_px));
+                out.push(MediaSessionItem { info, thumbnail });
             }
         }
 
@@ -1407,7 +1605,11 @@ pub fn query_all_media_sessions_with_artwork() -> Vec<MediaSessionItem> {
 /// (used by Sound Flyout, Media Banner & Widgets for instant load).
 pub fn query_primary_media_with_artwork() -> Option<MediaSessionItem> {
     run_media_mta(|| {
-        let mut best: Option<(u8, GlobalSystemMediaTransportControlsSession)> = None;
+        let mut best: Option<(
+            u8,
+            GlobalSystemMediaTransportControlsSession,
+            MediaTrackInfo,
+        )> = None;
         let mut smtc_sources: Vec<String> = Vec::new();
         if let Some(mgr) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
             .ok()
@@ -1429,8 +1631,8 @@ pub fn query_primary_media_with_artwork() -> Option<MediaSessionItem> {
                             let is_cur = !cur_source.is_empty()
                                 && item.info.source_app.eq_ignore_ascii_case(&cur_source);
                             let rank = rank_media_session_priority(item.info.is_playing, is_cur);
-                            if best.as_ref().map(|(r, _)| rank < *r).unwrap_or(true) {
-                                best = Some((rank, sess));
+                            if best.as_ref().map(|(r, _, _)| rank < *r).unwrap_or(true) {
+                                best = Some((rank, sess, item.info));
                             }
                         }
                     }
@@ -1440,13 +1642,13 @@ pub fn query_primary_media_with_artwork() -> Option<MediaSessionItem> {
                 if let Some(item) = extract_session_info(&cs, false) {
                     smtc_sources.push(item.info.source_app.clone());
                     let rank = rank_media_session_priority(item.info.is_playing, true);
-                    if best.as_ref().map(|(r, _)| rank < *r).unwrap_or(true) {
-                        best = Some((rank, cs));
+                    if best.as_ref().map(|(r, _, _)| rank < *r).unwrap_or(true) {
+                        best = Some((rank, cs, item.info));
                     }
                 }
             }
         }
-        let has_playing_smtc = best.as_ref().map(|(r, _)| *r <= 1).unwrap_or(false);
+        let has_playing_smtc = best.as_ref().map(|(r, _, _)| *r <= 1).unwrap_or(false);
         if !has_playing_smtc {
             if let Some(fb) = query_wasapi_media_fallback(&smtc_sources)
                 .into_iter()
@@ -1455,13 +1657,43 @@ pub fn query_primary_media_with_artwork() -> Option<MediaSessionItem> {
                 return Some(fb);
             }
         }
-        best.and_then(|(_, sess)| extract_session_info(&sess, true))
+        best.map(|(_, sess, info)| {
+            let max_px = MEDIA_ARTWORK_MAX_PX.load(Ordering::Relaxed);
+            let thumbnail = sess
+                .TryGetMediaPropertiesAsync()
+                .ok()
+                .and_then(|op| op.get().ok())
+                .and_then(|p| p.Thumbnail().ok())
+                .and_then(|tref| decode_smtc_thumbnail(&tref, max_px));
+            MediaSessionItem { info, thumbnail }
+        })
     })
     .flatten()
 }
 
+type MediaCmdPayload = (
+    String,
+    MediaControlCmd,
+    Option<Box<dyn FnOnce(bool) + Send>>,
+);
 static MEDIA_SEEK_WORKER: OnceLock<glass_core::LatestValueWorker<(String, u32)>> = OnceLock::new();
-static MEDIA_CMD_TX: OnceLock<Mutex<Sender<(String, MediaControlCmd)>>> = OnceLock::new();
+static MEDIA_CMD_TX: OnceLock<Mutex<Sender<MediaCmdPayload>>> = OnceLock::new();
+static ACTIVE_MEDIA_WAKE: OnceLock<
+    Mutex<Option<std::sync::Weak<(Mutex<MediaWakeState>, Condvar)>>>,
+> = OnceLock::new();
+
+/// Wakes the currently active `MediaSessionService` monitor (if running) so SMTC changes
+/// propagate immediately to TopBar, Glass Island, and Control Center with zero polling.
+pub fn poke_active_media_session_monitor() {
+    let weak = ACTIVE_MEDIA_WAKE
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    if let Some(arc) = weak.and_then(|w| w.upgrade()) {
+        signal_media_wake(&arc);
+    }
+}
 
 fn execute_seek_with_manager(
     mgr: &GlobalSystemMediaTransportControlsSessionManager,
@@ -1473,6 +1705,7 @@ fn execute_seek_with_manager(
     if !target.is_empty() {
         if let Ok(sessions) = mgr.GetSessions() {
             let count = sessions.Size().unwrap_or(0).min(24);
+            let mut fallback_match = None;
             for i in 0..count {
                 if let Ok(sess) = sessions.GetAt(i) {
                     let sid = sess
@@ -1481,10 +1714,25 @@ fn execute_seek_with_manager(
                         .map(|s| s.to_string())
                         .unwrap_or_default();
                     if media_source_matches(&sid, target) {
-                        chosen = Some(sess);
-                        break;
+                        let playing = sess
+                            .GetPlaybackInfo()
+                            .ok()
+                            .and_then(|p| p.PlaybackStatus().ok())
+                            == Some(
+                                GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing,
+                            );
+                        if playing {
+                            chosen = Some(sess);
+                            break;
+                        }
+                        if fallback_match.is_none() {
+                            fallback_match = Some(sess);
+                        }
                     }
                 }
+            }
+            if chosen.is_none() {
+                chosen = fallback_match;
             }
         }
     }
@@ -1493,7 +1741,7 @@ fn execute_seek_with_manager(
     }
     if let Some(sess) = chosen {
         if let Ok(op) = sess.TryChangePlaybackPositionAsync(ticks_100ns) {
-            return op.get().is_ok();
+            return op.get().unwrap_or(false);
         }
     }
     false
@@ -1558,12 +1806,14 @@ pub fn seek_media_session(source_app: &str, position_secs: u32) {
     worker.submit((source_app.to_string(), position_secs));
 }
 
-/// Sends a media transport command (`TogglePlayPause`, `Next`, `Previous`, `ToggleShuffle`, `CycleRepeat`)
-/// directly to a specific SMTC session by `source_app`, falling back to global media keys if not found.
-pub fn control_media_session(source_app: &str, cmd: MediaControlCmd) {
+/// Sends a media transport command directly to a specific SMTC session by `source_app`,
+/// falling back to global media keys for play/pause/next/prev if not found.
+/// Returns `true` when the target session accepted the command.
+pub fn control_media_session_with_result(source_app: &str, cmd: MediaControlCmd) -> bool {
     let target = source_app.to_string();
     let handled = run_media_mta(move || {
         let mut ok = false;
+        let mut smtc_matched = false;
         if let Some(mgr) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
             .ok()
             .and_then(|op| op.get().ok())
@@ -1572,6 +1822,7 @@ pub fn control_media_session(source_app: &str, cmd: MediaControlCmd) {
             if !target.is_empty() {
                 if let Ok(sessions) = mgr.GetSessions() {
                     let count = sessions.Size().unwrap_or(0).min(24);
+                    let mut fallback_match = None;
                     for i in 0..count {
                         if let Ok(sess) = sessions.GetAt(i) {
                             let sid = sess
@@ -1580,10 +1831,23 @@ pub fn control_media_session(source_app: &str, cmd: MediaControlCmd) {
                                 .map(|s| s.to_string())
                                 .unwrap_or_default();
                             if media_source_matches(&sid, &target) {
-                                chosen = Some(sess);
-                                break;
+                                let playing = sess
+                                    .GetPlaybackInfo()
+                                    .ok()
+                                    .and_then(|p| p.PlaybackStatus().ok())
+                                    == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+                                if playing {
+                                    chosen = Some(sess);
+                                    break;
+                                }
+                                if fallback_match.is_none() {
+                                    fallback_match = Some(sess);
+                                }
                             }
                         }
+                    }
+                    if chosen.is_none() {
+                        chosen = fallback_match;
                     }
                 }
             }
@@ -1591,6 +1855,7 @@ pub fn control_media_session(source_app: &str, cmd: MediaControlCmd) {
                 chosen = mgr.GetCurrentSession().ok();
             }
             if let Some(sess) = chosen {
+                smtc_matched = true;
                 ok = match cmd {
                     MediaControlCmd::TogglePlayPause => sess
                         .TryTogglePlayPauseAsync()
@@ -1607,6 +1872,22 @@ pub fn control_media_session(source_app: &str, cmd: MediaControlCmd) {
                         .ok()
                         .and_then(|op| op.get().ok())
                         .unwrap_or(false),
+                    MediaControlCmd::SetShuffle(enable) => sess
+                        .TryChangeShuffleActiveAsync(enable)
+                        .ok()
+                        .and_then(|op| op.get().ok())
+                        .unwrap_or(false),
+                    MediaControlCmd::SetRepeat(mode) => {
+                        let next = match mode {
+                            MediaRepeatMode::None => MediaPlaybackAutoRepeatMode::None,
+                            MediaRepeatMode::List => MediaPlaybackAutoRepeatMode::List,
+                            MediaRepeatMode::Track => MediaPlaybackAutoRepeatMode::Track,
+                        };
+                        sess.TryChangeAutoRepeatModeAsync(next)
+                            .ok()
+                            .and_then(|op| op.get().ok())
+                            .unwrap_or(false)
+                    }
                     MediaControlCmd::ToggleShuffle => {
                         let cur = sess
                             .GetPlaybackInfo()
@@ -1640,37 +1921,68 @@ pub fn control_media_session(source_app: &str, cmd: MediaControlCmd) {
                 };
             }
         }
-        ok
+        (ok, smtc_matched)
     })
-    .unwrap_or(false);
+    .unwrap_or((false, false));
 
-    if !handled {
+    if !handled.0 && should_fallback_to_global_media_key(handled.1) {
         match cmd {
-            MediaControlCmd::TogglePlayPause => media_play_pause(),
-            MediaControlCmd::Next => media_next(),
-            MediaControlCmd::Previous => media_prev(),
-            MediaControlCmd::ToggleShuffle | MediaControlCmd::CycleRepeat => {}
+            MediaControlCmd::TogglePlayPause => {
+                media_play_pause();
+                return true;
+            }
+            MediaControlCmd::Next => {
+                media_next();
+                return true;
+            }
+            MediaControlCmd::Previous => {
+                media_prev();
+                return true;
+            }
+            MediaControlCmd::ToggleShuffle
+            | MediaControlCmd::CycleRepeat
+            | MediaControlCmd::SetShuffle(_)
+            | MediaControlCmd::SetRepeat(_) => {}
         }
     }
+    handled.0
 }
 
-/// Non-blocking fire-and-forget media transport command dispatched on a single persistent worker.
-pub fn control_media_session_async(source_app: &str, cmd: MediaControlCmd) {
+/// Sends a media transport command (`TogglePlayPause`, `Next`, `Previous`, `ToggleShuffle`, `CycleRepeat`).
+pub fn control_media_session(source_app: &str, cmd: MediaControlCmd) {
+    let _ = control_media_session_with_result(source_app, cmd);
+}
+
+/// Non-blocking media transport command dispatched on a single persistent worker, with optional
+/// completion callback receiving the WinRT success boolean.
+pub fn control_media_session_async_notify(
+    source_app: &str,
+    cmd: MediaControlCmd,
+    on_done: Option<Box<dyn FnOnce(bool) + Send>>,
+) {
     let tx_lock = MEDIA_CMD_TX.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<(String, MediaControlCmd)>();
+        let (tx, rx) = mpsc::channel::<MediaCmdPayload>();
         let _ = thread::Builder::new()
             .name("glass-media-cmd".into())
             .spawn(move || {
                 let _com = ComApartmentGuard::init_mta().ok();
-                while let Ok((target, c)) = rx.recv() {
-                    control_media_session(&target, c);
+                while let Ok((target, c, cb)) = rx.recv() {
+                    let ok = control_media_session_with_result(&target, c);
+                    if let Some(f) = cb {
+                        f(ok);
+                    }
                 }
             });
         Mutex::new(tx)
     });
     if let Ok(tx) = tx_lock.lock() {
-        let _ = tx.send((source_app.to_string(), cmd));
+        let _ = tx.send((source_app.to_string(), cmd, on_done));
     }
+}
+
+/// Non-blocking fire-and-forget media transport command dispatched on a single persistent worker.
+pub fn control_media_session_async(source_app: &str, cmd: MediaControlCmd) {
+    control_media_session_async_notify(source_app, cmd, None);
 }
 
 /// Computes match score between an SMTC `(source_app, track_title)` and a candidate window `(exe_path, title)`.
@@ -1771,9 +2083,9 @@ pub fn focus_media_source_window(source_app: &str, track_title: &str) -> bool {
         unsafe {
             let h = HWND(hwnd_val as *mut _);
             if IsIconic(h).as_bool() {
-                let _ = ShowWindow(h, SW_RESTORE);
+                crate::window_control::restore_window(h);
             }
-            let _ = SetForegroundWindow(h);
+            crate::window_control::bring_to_front(h);
         }
         return true;
     }
@@ -1796,6 +2108,12 @@ pub fn track_metadata_changed(
                 || a.is_playing != b.is_playing
                 || a.source_app != b.source_app
                 || a.duration_secs != b.duration_secs
+                || a.is_live != b.is_live
+                || a.playback_rate_x100 != b.playback_rate_x100
+                || a.play_pause_enabled != b.play_pause_enabled
+                || a.prev_enabled != b.prev_enabled
+                || a.next_enabled != b.next_enabled
+                || a.seek_enabled != b.seek_enabled
                 || a.shuffle_supported != b.shuffle_supported
                 || a.is_shuffle != b.is_shuffle
                 || a.repeat_supported != b.repeat_supported
@@ -1848,6 +2166,7 @@ struct TrackedSessionSub {
     session: GlobalSystemMediaTransportControlsSession,
     props_token: Option<EventRegistrationToken>,
     playback_token: Option<EventRegistrationToken>,
+    timeline_token: Option<EventRegistrationToken>,
 }
 
 impl TrackedSessionSub {
@@ -1857,6 +2176,9 @@ impl TrackedSessionSub {
         }
         if let Some(tok) = self.playback_token {
             let _ = self.session.RemovePlaybackInfoChanged(tok);
+        }
+        if let Some(tok) = self.timeline_token {
+            let _ = self.session.RemoveTimelinePropertiesChanged(tok);
         }
     }
 }
@@ -1890,11 +2212,24 @@ fn subscribe_session_events(
             Ok(())
         }))
         .ok();
+    let w3 = Arc::clone(wake_pair);
+    let timeline_token = session
+        .TimelinePropertiesChanged(&TypedEventHandler::<
+            GlobalSystemMediaTransportControlsSession,
+            TimelinePropertiesChangedEventArgs,
+        >::new(move |_, _| {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                signal_media_wake(&w3);
+            }));
+            Ok(())
+        }))
+        .ok();
     TrackedSessionSub {
         _source_id: source_id,
         session,
         props_token,
         playback_token,
+        timeline_token,
     }
 }
 
@@ -1919,6 +2254,9 @@ impl MediaSessionService {
             }),
             Condvar::new(),
         ));
+        if let Ok(mut slot) = ACTIVE_MEDIA_WAKE.get_or_init(|| Mutex::new(None)).lock() {
+            *slot = Some(Arc::downgrade(&wake_pair));
+        }
         let cur_bg = Arc::clone(&current);
         let wake_bg = Arc::clone(&wake_pair);
 
@@ -2133,6 +2471,15 @@ impl MediaSessionService {
 
 impl Drop for MediaSessionService {
     fn drop(&mut self) {
+        if let Ok(mut slot) = ACTIVE_MEDIA_WAKE.get_or_init(|| Mutex::new(None)).lock() {
+            if slot
+                .as_ref()
+                .map(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(&self.wake_pair)))
+                .unwrap_or(false)
+            {
+                *slot = None;
+            }
+        }
         if let Ok(mut g) = self.wake_pair.0.lock() {
             g.stopped = true;
             self.wake_pair.1.notify_all();
@@ -2358,6 +2705,62 @@ mod tests {
         assert_eq!(
             parse_fallback_window_title("potplayermini64", "Episode 01.mp4 - PotPlayer"),
             Some(("Episode 01.mp4".into(), String::new()))
+        );
+    }
+
+    #[test]
+    fn media_live_duration_capabilities_and_aumid_hardening() {
+        assert_eq!(format_media_duration(0), "0:00");
+        assert_eq!(format_media_duration(65), "1:05");
+        assert_eq!(format_media_duration(3600), "1:00:00");
+        assert_eq!(format_media_duration(4503), "1:15:03");
+
+        assert_eq!(
+            classify_live_stream_and_duration(0, 0, 0, 0, 0, true, 50_000_000, 100),
+            (0, 0, true)
+        );
+        assert_eq!(
+            classify_live_stream_and_duration(100, 500, 500, 0, 0, false, 0, 100),
+            (0, 0, true)
+        );
+        assert_eq!(
+            classify_live_stream_and_duration(
+                20 * 10_000_000,
+                10 * 10_000_000,
+                130 * 10_000_000,
+                10 * 10_000_000,
+                130 * 10_000_000,
+                true,
+                10 * 10_000_000,
+                150
+            ),
+            (25, 120, false)
+        );
+
+        assert!(!should_fallback_to_global_media_key(true));
+        assert!(should_fallback_to_global_media_key(false));
+        assert!(validate_thumbnail_dimensions(128, 128));
+        assert!(!validate_thumbnail_dimensions(1, 1));
+        assert!(!validate_thumbnail_dimensions(8192, 8192));
+
+        assert!(find_media_app_by_source("knowledge.exe").is_none());
+        assert!(find_media_app_by_source("mybrowser.exe").is_none());
+        assert!(find_media_app_by_source("perplexity.exe").is_none());
+        assert_eq!(
+            find_media_app_by_source("potplayer64.exe").map(|p| p.id),
+            Some("potplayer")
+        );
+        assert_eq!(
+            find_media_app_by_source("discordptb.exe").map(|p| p.id),
+            Some("discord")
+        );
+        let custom = MediaTrackInfo {
+            source_app: "C:\\Tools\\MyPlayer_8wekyb3d8bbwe!App".into(),
+            ..Default::default()
+        };
+        assert_eq!(custom.pretty_source_app(), "MyPlayer");
+        assert!(
+            rank_media_session_priority(true, false) < rank_media_session_priority(false, true)
         );
     }
 }

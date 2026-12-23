@@ -1,9 +1,10 @@
-use glass_core::{Spring, ThemeConfig, UiLang};
+use glass_core::{concentric_radius, Spring, SurfaceRole, ThemeConfig, UiLang, R_POPOVER};
 use glass_gfx::{
-    clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged, draw_specular_rim,
-    draw_vec_lock, draw_vec_moon, draw_vec_power, draw_vec_restart_arrow, draw_vec_sign_out,
-    force_foreground_window, monitor_from_cursor, monitor_from_point, ActiveModalGuard,
-    DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, PopupAlignX, PopupAlignY, TextAlign,
+    clamp_popup_rect_in_work_area, color_from_rgba, color_with_alpha, dpi_from_wm_dpichanged,
+    draw_specular_rim, draw_tile_plate, draw_vec_lock, draw_vec_moon, draw_vec_power,
+    draw_vec_restart_arrow, draw_vec_sign_out, monitor_from_cursor, monitor_from_point,
+    os_backdrop_tier, ActiveModalGuard, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow,
+    OsBackdropTier, PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign,
 };
 use glass_win_shell::{execute_hibernate, execute_sign_out, is_hibernate_supported, WinXAction};
 use std::cell::RefCell;
@@ -21,15 +22,14 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT,
-    VK_SPACE, VK_TAB, VK_UP,
+    VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, LoadCursorW, PeekMessageW,
-    PostQuitMessage, RegisterClassExW, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage,
-    WaitMessage, HMENU, HWND_TOPMOST, IDC_ARROW, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WNDCLASSEXW,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW, RegisterClassExW, SetWindowPos,
+    SetWindowTextW, HMENU, HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +88,7 @@ impl PowerChoice {
 }
 
 struct PowerMenuState {
+    comp_blur: Option<RoundedBlurBackdrop>,
     backdrop: Option<GlassBackdropWindow>,
     surface: GfxSurface,
     tokens: DesignTokens,
@@ -131,13 +132,54 @@ fn build_power_items(can_hibernate: bool) -> Vec<PowerChoice> {
     v
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PowerEscAction {
+    CancelConfirm,
+    Close,
+}
+
+fn power_escape_action(armed: bool) -> PowerEscAction {
+    if armed {
+        PowerEscAction::CancelConfirm
+    } else {
+        PowerEscAction::Close
+    }
+}
+
+fn next_power_focus_idx(
+    current: Option<usize>,
+    count: usize,
+    vk: u16,
+    shift: bool,
+    rtl: bool,
+) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    let next_key = if rtl { VK_LEFT.0 } else { VK_RIGHT.0 };
+    let prev_key = if rtl { VK_RIGHT.0 } else { VK_LEFT.0 };
+    if vk == next_key || (vk == VK_TAB.0 && !shift) || vk == VK_DOWN.0 {
+        Some(match current {
+            Some(i) => (i + 1) % count,
+            None => 0,
+        })
+    } else if vk == prev_key || (vk == VK_TAB.0 && shift) || vk == VK_UP.0 {
+        Some(match current {
+            Some(i) => (i + count - 1) % count,
+            None => count - 1,
+        })
+    } else {
+        current
+    }
+}
+
 fn layout_power_cards(items_len: usize, rtl: bool) -> (f32, f32, Vec<D2D_RECT_F>) {
     let cols = 3usize;
     let rows = items_len.div_ceil(cols).max(1);
-    let pad = 16.0_f32;
+    let pad = 12.0_f32;
     let gap = 10.0_f32;
     let card_w = 104.0_f32;
-    let card_h = 88.0_f32;
+    let card_h = 84.0_f32;
     let header_h = 34.0_f32;
 
     let w = pad * 2.0 + card_w * cols as f32 + gap * (cols as f32 - 1.0);
@@ -176,6 +218,20 @@ fn rect_hit(r: D2D_RECT_F, x: f32, y: f32) -> bool {
     x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
 }
 
+/// Computes concentric radii `(outer, pad, tile)` for the Power popup anchored at
+/// `R_POPOVER = 24 DIP`, `pad = 12 DIP`, `tile = 12 DIP` at `1.0×` scale.
+pub fn compute_power_menu_radii(radius_scale: f32) -> (f32, f32, f32) {
+    let s = if radius_scale.is_finite() {
+        radius_scale.clamp(0.35, 1.35)
+    } else {
+        1.0
+    };
+    let outer = (R_POPOVER * s).clamp(6.0, R_POPOVER * 1.35);
+    let pad = 12.0_f32;
+    let tile = concentric_radius(outer, pad);
+    (outer, pad, tile)
+}
+
 impl PowerMenuState {
     fn mark_animating(&mut self) {
         if !self.animating {
@@ -184,18 +240,14 @@ impl PowerMenuState {
         self.animating = true;
     }
 
+    fn shell_radius_dip(&self) -> f32 {
+        compute_power_menu_radii(self.tokens.radii.scale).0
+    }
+
     fn request_close(&mut self) {
         if !self.closing {
             self.closing = true;
-            if !self.tokens.motion.enabled {
-                self.closed = true;
-                self.animating = false;
-                if let Some(ref bd) = self.backdrop {
-                    bd.hide();
-                }
-                return;
-            }
-            self.open_spring.config = self.tokens.motion.close_spring;
+            self.open_spring.config = glass_gfx::popover_spring(false);
             self.open_spring.set_target(0.0);
             self.mark_animating();
         }
@@ -224,11 +276,11 @@ impl PowerMenuState {
 
     fn step_frame(&mut self) {
         let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0002, 0.02);
+        let dt = glass_gfx::FrameClock::clamp_dt((now - self.last_frame).as_secs_f32());
         self.last_frame = now;
 
         let motion = self.tokens.motion;
-        let mut still = motion.step_spring(&mut self.open_spring, dt);
+        let mut still = motion.step_presence(&mut self.open_spring, dt);
         let t = self.open_spring.value.clamp(0.0, 1.0);
         if self.closing && t <= 0.04 {
             self.closed = true;
@@ -257,8 +309,11 @@ impl PowerMenuState {
             }
         }
 
-        if let Some(ref bd) = self.backdrop {
-            if self.closing && t <= 0.25 {
+        if self.closing && t <= 0.25 {
+            if let Some(ref mut cb) = self.comp_blur {
+                cb.set_visible(false);
+            }
+            if let Some(ref bd) = self.backdrop {
                 bd.hide();
             }
         }
@@ -271,7 +326,7 @@ impl PowerMenuState {
         let ctx = &self.surface.d2d_ctx;
         let t = &self.tokens;
         let a = self.open_spring.value.clamp(0.0, 1.0);
-        let scale = 0.94 + 0.06 * a;
+        let scale = t.motion.enter_scale(glass_gfx::WINDOW_ENTER_SCALE, a);
         let cx_all = self.w_dip * 0.5;
         let cy_all = self.h_dip * 0.5;
         let ts = t.text_scale.clamp(0.85, 1.35);
@@ -289,19 +344,36 @@ impl PowerMenuState {
                     M31: 0.0,
                     M32: 0.0,
                 }
-                * Matrix3x2::translation(cx_all, cy_all + (1.0 - a) * -8.0);
+                * Matrix3x2::translation(
+                    cx_all,
+                    cy_all
+                        + (1.0 - self.tokens.motion.travel(a))
+                            * -glass_gfx::POPOVER_ENTER_SLIDE_DIP,
+                );
             ctx.SetTransform(&xf);
 
-            let top_c = color_with_alpha(t.surface_elevated, a);
-            let bot_c = color_with_alpha(t.surface_glass, a);
-            let tile_hairline_c = color_with_alpha(t.border, 0.65 * a);
-            let text_c = color_with_alpha(t.text, 0.98 * a);
+            let (shell_rad, _pad_dip, tile_rad) = compute_power_menu_radii(t.radii.scale);
+            let density = ((t.effects.glass_opacity - 0.15) / 0.80).clamp(0.0, 1.0);
+            let shell_fill_c = if t.effects.high_contrast {
+                t.bg_primary
+            } else if !t.effects.blur_enabled {
+                color_with_alpha(t.popover_bg, 0.98)
+            } else {
+                // A shell popover: in light it stays as clear as the Dock, unlike window sheets.
+                let role = if t.dark {
+                    SurfaceRole::ModalSheet
+                } else {
+                    SurfaceRole::FloatingPopover
+                };
+                color_from_rgba(role.base_rgba(t.dark, t.glass_preset, density), None)
+            };
+            let text_c = color_with_alpha(t.text, 0.96 * a);
             let danger_c = color_with_alpha(t.danger, a);
             let accent_c = color_with_alpha(t.accent, a);
 
             let Ok(bg_b) = self
                 .surface
-                .get_or_create_vertical_gradient(top_c, bot_c, 0.0, self.h_dip)
+                .get_or_create_brush(color_with_alpha(shell_fill_c, shell_fill_c.a * a))
             else {
                 ctx.SetTransform(&Matrix3x2::identity());
                 let _ = frame.finish_immediate(&self.surface);
@@ -310,13 +382,17 @@ impl PowerMenuState {
             let (Ok(text_b), Ok(font_hdr), Ok(font_lbl)) = (
                 self.surface.get_or_create_brush(text_c),
                 self.surface.create_font_ex(
-                    13.0 * ts,
+                    glass_core::T_BODY * ts,
                     FontWeight::SemiBold,
                     TextAlign::Leading,
                     rtl,
                 ),
-                self.surface
-                    .create_font_ex(11.6 * ts, FontWeight::Medium, TextAlign::Center, rtl),
+                self.surface.create_font_ex(
+                    glass_core::T_SECONDARY * ts,
+                    FontWeight::Medium,
+                    TextAlign::Center,
+                    rtl,
+                ),
             ) else {
                 ctx.SetTransform(&Matrix3x2::identity());
                 let _ = frame.finish_immediate(&self.surface);
@@ -331,30 +407,48 @@ impl PowerMenuState {
             };
             let outer_rr = D2D1_ROUNDED_RECT {
                 rect: outer_rect,
-                radiusX: t.radius_window,
-                radiusY: t.radius_window,
+                radiusX: shell_rad,
+                radiusY: shell_rad,
             };
             ctx.FillRoundedRectangle(&outer_rr, &bg_b);
-            draw_specular_rim(&self.surface, outer_rect, t.radius_window, t, 0.72 * a);
+            draw_specular_rim(&self.surface, outer_rect, shell_rad, t, 0.85 * a);
 
-            // Header title + Power glyph
-            let icon_cx = if rtl { self.w_dip - 26.0 } else { 26.0 };
-            let _ = draw_vec_power(&self.surface, icon_cx, 29.0, 14.0, accent_c);
+            // Header title + circular accent Power badge (Card 3B)
+            let icon_cx = if rtl { self.w_dip - 22.0 } else { 22.0 };
+            if let Ok(hdr_badge_b) = self.surface.get_or_create_brush(D2D1_COLOR_F {
+                r: accent_c.r,
+                g: accent_c.g,
+                b: accent_c.b,
+                a: 0.20 * a,
+            }) {
+                ctx.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F {
+                            x: icon_cx,
+                            y: 24.0,
+                        },
+                        radiusX: t.radii.control,
+                        radiusY: t.radii.control,
+                    },
+                    &hdr_badge_b,
+                );
+            }
+            let _ = draw_vec_power(&self.surface, icon_cx, 24.0, 12.0, accent_c);
             let hdr_txt = self.lang.t("power.title");
             let hw: Vec<u16> = hdr_txt.encode_utf16().collect();
             let hdr_rect = if rtl {
                 D2D_RECT_F {
-                    left: 18.0,
-                    top: 18.0,
-                    right: self.w_dip - 40.0,
-                    bottom: 40.0,
+                    left: 14.0,
+                    top: 13.0,
+                    right: self.w_dip - 38.0,
+                    bottom: 35.0,
                 }
             } else {
                 D2D_RECT_F {
-                    left: 40.0,
-                    top: 18.0,
-                    right: self.w_dip - 18.0,
-                    bottom: 40.0,
+                    left: 38.0,
+                    top: 13.0,
+                    right: self.w_dip - 14.0,
+                    bottom: 35.0,
                 }
             };
             ctx.DrawText(
@@ -366,12 +460,12 @@ impl PowerMenuState {
                 DWRITE_MEASURING_MODE_NATURAL,
             );
 
-            // Action cards
+            // Single-layer 3x2 action tiles (`pad 12 -> 12 DIP` concentric tiles)
             for (idx, (&choice, &raw_r)) in self.items.iter().zip(self.rects.iter()).enumerate() {
                 let hov = self.hover_anims.get(idx).copied().unwrap_or(0.0);
                 let is_armed = self.armed.map(|(ai, _)| ai == idx).unwrap_or(false);
                 let is_pressed = self.pressed == Some(idx);
-                let lift = -2.2 * hov + if is_pressed { 1.5 } else { 0.0 };
+                let lift = -1.6 * hov + if is_pressed { 1.2 } else { 0.0 };
                 let r = D2D_RECT_F {
                     left: raw_r.left,
                     top: raw_r.top + lift,
@@ -380,93 +474,101 @@ impl PowerMenuState {
                 };
                 let rr = D2D1_ROUNDED_RECT {
                     rect: r,
-                    radiusX: 11.0,
-                    radiusY: 11.0,
+                    radiusX: tile_rad,
+                    radiusY: tile_rad,
                 };
 
                 let fill_c = if is_armed {
-                    if choice.is_danger() {
+                    Some(if choice.is_danger() {
                         D2D1_COLOR_F {
                             r: t.danger.r,
                             g: t.danger.g,
                             b: t.danger.b,
-                            a: 0.88 * a,
+                            a: 0.90 * a,
                         }
                     } else {
                         D2D1_COLOR_F {
                             r: t.accent.r,
                             g: t.accent.g,
                             b: t.accent.b,
-                            a: 0.86 * a,
+                            a: 0.92 * a,
+                        }
+                    })
+                } else if choice.is_danger() {
+                    Some(D2D1_COLOR_F {
+                        r: t.danger.r,
+                        g: t.danger.g,
+                        b: t.danger.b,
+                        a: (0.16 + 0.12 * hov) * a,
+                    })
+                } else {
+                    None
+                };
+                match fill_c {
+                    Some(color) => {
+                        if let Ok(fb) = self.surface.get_or_create_brush(color) {
+                            ctx.FillRoundedRectangle(&rr, &fb);
                         }
                     }
-                } else if choice.is_danger() {
-                    D2D1_COLOR_F {
-                        r: t.danger.r,
-                        g: t.danger.g,
-                        b: t.danger.b,
-                        a: (0.10 + 0.14 * hov) * a,
-                    }
-                } else {
-                    D2D1_COLOR_F {
-                        r: t.card.r + (t.card_hover.r - t.card.r) * hov,
-                        g: t.card.g + (t.card_hover.g - t.card.g) * hov,
-                        b: t.card.b + (t.card_hover.b - t.card.b) * hov,
-                        a: (t.card.a + (t.card_hover.a - t.card.a) * hov) * a,
-                    }
-                };
-                if let Ok(fb) = self.surface.get_or_create_brush(fill_c) {
-                    ctx.FillRoundedRectangle(&rr, &fb);
+                    None => draw_tile_plate(&self.surface, r, tile_rad, t, hov, a),
                 }
-                let card_border = if is_armed {
-                    D2D1_COLOR_F {
-                        r: 1.0,
-                        g: 1.0,
-                        b: 1.0,
-                        a: 0.28 * a,
+                if self.kb_idx == Some(idx) {
+                    let ring_rr = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: r.left - 2.0,
+                            top: r.top - 2.0,
+                            right: r.right + 2.0,
+                            bottom: r.bottom + 2.0,
+                        },
+                        radiusX: tile_rad + 2.0,
+                        radiusY: tile_rad + 2.0,
+                    };
+                    if let Ok(kb_b) = self
+                        .surface
+                        .get_or_create_brush(color_with_alpha(accent_c, 0.75 * a))
+                    {
+                        ctx.DrawRoundedRectangle(&ring_rr, &kb_b, 2.0, None);
                     }
-                } else if choice.is_danger() {
-                    D2D1_COLOR_F {
-                        r: t.danger.r,
-                        g: t.danger.g,
-                        b: t.danger.b,
-                        a: (0.20 + 0.24 * hov) * a,
-                    }
-                } else if hov > 0.05 {
-                    color_with_alpha(t.specular_top, (0.55 + 0.35 * hov) * a)
-                } else {
-                    tile_hairline_c
-                };
-                if let Ok(bb) = self.surface.get_or_create_brush(card_border) {
-                    ctx.DrawRoundedRectangle(&rr, &bb, if is_armed { 1.0 } else { 0.75 }, None);
                 }
 
-                // Icon circle badge
+                // Crisp circular monochrome icon badge (28x28 DIP)
                 let icx = (r.left + r.right) * 0.5;
-                let icy = r.top + 32.0;
+                let icy = r.top + 30.0;
                 let badge_c = if is_armed {
                     D2D1_COLOR_F {
                         r: 1.0,
                         g: 1.0,
                         b: 1.0,
-                        a: 0.22 * a,
+                        a: 0.20 * a,
                     }
                 } else if choice.is_danger() {
                     D2D1_COLOR_F {
                         r: t.danger.r,
                         g: t.danger.g,
                         b: t.danger.b,
-                        a: 0.22 * a,
+                        a: 0.25 * a,
+                    }
+                } else if t.dark {
+                    D2D1_COLOR_F {
+                        r: 1.0,
+                        g: 1.0,
+                        b: 1.0,
+                        a: (0.10 + 0.06 * hov) * a,
                     }
                 } else {
-                    color_with_alpha(t.surface_hover, (0.75 + 0.25 * hov) * a)
+                    D2D1_COLOR_F {
+                        r: 12.0 / 255.0,
+                        g: 14.0 / 255.0,
+                        b: 18.0 / 255.0,
+                        a: (0.07 + 0.05 * hov) * a,
+                    }
                 };
                 if let Ok(bg_circle) = self.surface.get_or_create_brush(badge_c) {
                     ctx.FillEllipse(
                         &D2D1_ELLIPSE {
                             point: D2D_POINT_2F { x: icx, y: icy },
-                            radiusX: 18.0,
-                            radiusY: 18.0,
+                            radiusX: 14.0,
+                            radiusY: 14.0,
                         },
                         &bg_circle,
                     );
@@ -487,36 +589,40 @@ impl PowerMenuState {
 
                 match choice {
                     PowerChoice::Lock => {
-                        let _ = draw_vec_lock(&self.surface, icx, icy, 17.0, fg_c);
+                        let _ = draw_vec_lock(&self.surface, icx, icy, 13.5, fg_c);
                     }
                     PowerChoice::Sleep => {
-                        let _ = draw_vec_moon(&self.surface, icx, icy, 16.5, fg_c);
+                        let _ = draw_vec_moon(&self.surface, icx, icy, 13.0, fg_c);
                     }
                     PowerChoice::Hibernate => {
-                        // Crisp double-moon/pause-sleep glyph
-                        let _ = draw_vec_moon(&self.surface, icx - 1.5, icy, 15.5, fg_c);
-                        if let Ok(dot_b) = self.surface.get_or_create_brush(fg_c) {
-                            ctx.FillEllipse(
-                                &D2D1_ELLIPSE {
-                                    point: D2D_POINT_2F {
-                                        x: icx + 6.5,
-                                        y: icy - 5.5,
-                                    },
-                                    radiusX: 2.0,
-                                    radiusY: 2.0,
-                                },
-                                &dot_b,
+                        let _ = draw_vec_moon(&self.surface, icx - 1.2, icy + 0.5, 12.0, fg_c);
+                        if let Ok(sb) = self.surface.get_or_create_brush(fg_c) {
+                            let sx = icx + 4.8;
+                            let sy = icy - 4.2;
+                            ctx.DrawLine(
+                                D2D_POINT_2F { x: sx - 2.0, y: sy },
+                                D2D_POINT_2F { x: sx + 2.0, y: sy },
+                                &sb,
+                                1.3,
+                                Some(self.surface.round_stroke_style()),
+                            );
+                            ctx.DrawLine(
+                                D2D_POINT_2F { x: sx, y: sy - 2.0 },
+                                D2D_POINT_2F { x: sx, y: sy + 2.0 },
+                                &sb,
+                                1.3,
+                                Some(self.surface.round_stroke_style()),
                             );
                         }
                     }
                     PowerChoice::SignOut => {
-                        let _ = draw_vec_sign_out(&self.surface, icx, icy, 16.5, fg_c);
+                        let _ = draw_vec_sign_out(&self.surface, icx, icy, 13.0, fg_c);
                     }
                     PowerChoice::Restart => {
-                        let _ = draw_vec_restart_arrow(&self.surface, icx, icy, 16.5, fg_c);
+                        let _ = draw_vec_restart_arrow(&self.surface, icx, icy, 13.0, fg_c);
                     }
                     PowerChoice::ShutDown => {
-                        let _ = draw_vec_power(&self.surface, icx, icy, 17.5, fg_c);
+                        let _ = draw_vec_power(&self.surface, icx, icy, 13.5, fg_c);
                     }
                 }
 
@@ -532,9 +638,9 @@ impl PowerMenuState {
                         &font_lbl,
                         &D2D_RECT_F {
                             left: r.left + 4.0,
-                            top: r.bottom - 28.0,
+                            top: r.bottom - 29.0,
                             right: r.right - 4.0,
-                            bottom: r.bottom - 6.0,
+                            bottom: r.bottom - 10.0,
                         },
                         &lb,
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -542,30 +648,56 @@ impl PowerMenuState {
                     );
                 }
 
-                // Smooth countdown bar when armed for confirmation
+                // Symmetrically inset 4 DIP concentric white countdown progress bar (`left/right 12 DIP, bottom 6 DIP`)
                 if let Some((ai, armed_at)) = self.armed {
                     if ai == idx {
                         let rem = (1.0 - armed_at.elapsed().as_secs_f32() / 4.0).clamp(0.0, 1.0);
-                        let bar_w = (r.right - r.left - 16.0) * rem;
-                        if let Ok(pb) = self.surface.get_or_create_brush(D2D1_COLOR_F {
+                        let bar_left = r.left + 12.0;
+                        let bar_right = (r.right - 12.0).max(bar_left + 1.0);
+                        let bar_bot = r.bottom - 6.0;
+                        let bar_top = bar_bot - 4.0;
+                        if let Ok(trk_b) = self.surface.get_or_create_brush(D2D1_COLOR_F {
                             r: 1.0,
                             g: 1.0,
                             b: 1.0,
-                            a: 0.72 * a,
+                            a: 0.25 * a,
                         }) {
                             ctx.FillRoundedRectangle(
                                 &D2D1_ROUNDED_RECT {
                                     rect: D2D_RECT_F {
-                                        left: r.left + 8.0,
-                                        top: r.bottom - 5.0,
-                                        right: r.left + 8.0 + bar_w,
-                                        bottom: r.bottom - 2.5,
+                                        left: bar_left,
+                                        top: bar_top,
+                                        right: bar_right,
+                                        bottom: bar_bot,
                                     },
-                                    radiusX: 1.2,
-                                    radiusY: 1.2,
+                                    radiusX: 2.0,
+                                    radiusY: 2.0,
                                 },
-                                &pb,
+                                &trk_b,
                             );
+                        }
+                        let bar_w = (bar_right - bar_left) * rem;
+                        if bar_w > 0.5 {
+                            if let Ok(pb) = self.surface.get_or_create_brush(D2D1_COLOR_F {
+                                r: 1.0,
+                                g: 1.0,
+                                b: 1.0,
+                                a: 0.95 * a,
+                            }) {
+                                ctx.FillRoundedRectangle(
+                                    &D2D1_ROUNDED_RECT {
+                                        rect: D2D_RECT_F {
+                                            left: bar_left,
+                                            top: bar_top,
+                                            right: bar_left + bar_w,
+                                            bottom: bar_bot,
+                                        },
+                                        radiusX: 2.0,
+                                        radiusY: 2.0,
+                                    },
+                                    &pb,
+                                );
+                            }
                         }
                     }
                 }
@@ -590,7 +722,32 @@ unsafe extern "system" fn power_wnd_proc(
 }
 
 unsafe fn power_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if glass_gfx::is_user_input(msg)
+        && POWER_ST.with(|cell| {
+            cell.try_borrow()
+                .is_ok_and(|st| st.as_ref().is_some_and(|st| st.closing || st.closed))
+        })
+    {
+        return glass_gfx::ignore_input_while_closing(msg);
+    }
     match msg {
+        windows::Win32::UI::WindowsAndMessaging::WM_MOUSEACTIVATE
+            if glass_gfx::is_quiet_popup(hwnd) =>
+        {
+            LRESULT(windows::Win32::UI::WindowsAndMessaging::MA_NOACTIVATE as isize)
+        }
+        glass_gfx::WM_APP_GFX_DEVICE_LOST => {
+            POWER_ST.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        if st.surface.recover_from_device_loss(hwnd, "power_menu") {
+                            st.render();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
         WM_MOUSEMOVE => {
             let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
             let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
@@ -643,8 +800,26 @@ unsafe fn power_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                             st.dpi = new_dpi;
                             let w_px = (st.w_dip * new_dpi / 96.0).round().max(1.0) as i32;
                             let h_px = (st.h_dip * new_dpi / 96.0).round().max(1.0) as i32;
-                            let rad_px = (st.tokens.radius_window * new_dpi / 96.0).round() as i32;
-                            if let Some(ref bd) = st.backdrop {
+                            let rad_px = (st.shell_radius_dip() * new_dpi / 96.0).round();
+                            if let Some(ref mut cb) = st.comp_blur {
+                                let _ = SetWindowPos(
+                                    hwnd,
+                                    HWND::default(),
+                                    r.left,
+                                    r.top,
+                                    w_px,
+                                    h_px,
+                                    SWP_NOZORDER | SWP_NOACTIVATE,
+                                );
+                                cb.set_dark(st.tokens.dark);
+                                cb.update_pill(
+                                    0.0,
+                                    0.0,
+                                    w_px.max(1) as f32,
+                                    h_px.max(1) as f32,
+                                    rad_px,
+                                );
+                            } else if let Some(ref bd) = st.backdrop {
                                 bd.sync_pair_rounded(
                                     hwnd,
                                     HWND_TOPMOST,
@@ -652,7 +827,7 @@ unsafe fn power_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                                     r.top,
                                     w_px,
                                     h_px,
-                                    rad_px,
+                                    rad_px as i32,
                                     SWP_NOZORDER | SWP_NOACTIVATE,
                                     true,
                                 );
@@ -712,34 +887,29 @@ unsafe fn power_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         }
         WM_KEYDOWN => {
             let vk = wparam.0 as u16;
+            let shift_held = glass_gfx::is_key_down(VK_SHIFT.0);
             POWER_ST.with(|c| {
                 if let Ok(mut g) = c.try_borrow_mut() {
                     if let Some(st) = g.as_mut() {
                         let n = st.items.len();
                         let rtl = st.lang.is_rtl();
-                        let next_key = if rtl { VK_LEFT.0 } else { VK_RIGHT.0 };
-                        let prev_key = if rtl { VK_RIGHT.0 } else { VK_LEFT.0 };
                         if vk == VK_ESCAPE.0 {
-                            st.request_close();
-                        } else if vk == next_key || vk == VK_TAB.0 || vk == VK_DOWN.0 {
-                            if n > 0 {
-                                st.kb_idx = Some(match st.kb_idx {
-                                    Some(i) => (i + 1) % n,
-                                    None => 0,
-                                });
-                                st.mark_animating();
-                            }
-                        } else if vk == prev_key || vk == VK_UP.0 {
-                            if n > 0 {
-                                st.kb_idx = Some(match st.kb_idx {
-                                    Some(i) => (i + n - 1) % n,
-                                    None => n - 1,
-                                });
-                                st.mark_animating();
+                            match power_escape_action(st.armed.is_some()) {
+                                PowerEscAction::CancelConfirm => {
+                                    st.armed = None;
+                                    st.render();
+                                }
+                                PowerEscAction::Close => st.request_close(),
                             }
                         } else if vk == VK_RETURN.0 || vk == VK_SPACE.0 {
                             if let Some(idx) = st.kb_idx.or(st.hovered) {
                                 st.trigger_index(idx);
+                            }
+                        } else {
+                            let next = next_power_focus_idx(st.kb_idx, n, vk, shift_held, rtl);
+                            if next != st.kb_idx {
+                                st.kb_idx = next;
+                                st.mark_animating();
                             }
                         }
                     }
@@ -783,9 +953,9 @@ pub fn show_power_menu(
     anchor_y_px: Option<i32>,
     lang: UiLang,
     theme: &ThemeConfig,
-) {
+) -> bool {
     if POWER_OPEN.swap(true, Ordering::SeqCst) {
-        return;
+        return false;
     }
     struct Guard;
     impl Drop for Guard {
@@ -797,11 +967,10 @@ pub fn show_power_menu(
 
     let items = build_power_items(is_hibernate_supported());
     let (w_dip, h_dip, rects) = layout_power_cards(items.len(), lang.is_rtl());
-    let tokens = DesignTokens::from_theme(theme);
 
     let chosen = unsafe {
         let Ok(hinstance) = GetModuleHandleW(None) else {
-            return;
+            return false;
         };
         POWER_REG.with(|reg| {
             if !*reg.borrow() {
@@ -832,7 +1001,7 @@ pub fn show_power_menu(
             hinstance,
             None,
         ) else {
-            return;
+            return false;
         };
 
         let mon = match (anchor_x_px, anchor_y_px) {
@@ -853,7 +1022,12 @@ pub fn show_power_menu(
                 work,
                 margin_px,
                 PopupAlignX::AlignLeftToAnchor,
-                PopupAlignY::BelowAnchor,
+                // A button near the bottom edge keeps its menu above it.
+                if ay > (work.top + work.bottom) / 2 {
+                    PopupAlignY::AboveAnchor
+                } else {
+                    PopupAlignY::BelowAnchor
+                },
             ),
             _ => clamp_popup_rect_in_work_area(
                 0,
@@ -867,26 +1041,35 @@ pub fn show_power_menu(
             ),
         };
 
-        let backdrop = GlassBackdropWindow::new_with_blur(tokens.dark, tokens.effects.blur_enabled);
+        // Read while the window is still hidden: ink and glass follow what lies under it.
+        let tokens = DesignTokens::sampled(theme, x_px, y_px, w_px, h_px);
+        let want_blur = tokens.effects.blur_enabled && !tokens.effects.high_contrast;
+        let comp_blur = if want_blur && os_backdrop_tier() == OsBackdropTier::Win11RoundedBlur {
+            RoundedBlurBackdrop::new(hwnd, SurfaceRole::ModalSheet.blur_dip()).ok()
+        } else {
+            None
+        };
+        let backdrop = if comp_blur.is_none() {
+            GlassBackdropWindow::new_with_blur(tokens.dark, tokens.effects.blur_enabled)
+        } else {
+            None
+        };
         let Ok(surface) = GfxSurface::new(hwnd, w_px.max(1) as u32, h_px.max(1) as u32, dpi) else {
+            drop(comp_blur);
             if let Some(ref bd) = backdrop {
                 bd.hide();
             }
             let _ = DestroyWindow(hwnd);
-            return;
+            return false;
         };
 
-        let motion_on = tokens.motion.enabled;
-        let mut open_spring = Spring::new(0.0, tokens.motion.open_spring);
-        if motion_on {
-            open_spring.set_target(1.0);
-        } else {
-            open_spring.snap(1.0);
-        }
-        let rad_px = (tokens.radius_window * dpi / 96.0).round() as i32;
+        let mut open_spring = Spring::new(0.0, glass_gfx::popover_spring(true));
+        open_spring.set_target(1.0);
+        let rad_px = (compute_power_menu_radii(tokens.radii.scale).0 * dpi / 96.0).round();
         let hover_anims = vec![0.0_f32; items.len()];
 
         let st = PowerMenuState {
+            comp_blur,
             backdrop,
             surface,
             tokens,
@@ -904,7 +1087,7 @@ pub fn show_power_menu(
             open_spring,
             hover_anims,
             closing: false,
-            animating: motion_on,
+            animating: true,
             last_frame: Instant::now(),
             activated: false,
             opened_at: Instant::now(),
@@ -919,70 +1102,59 @@ pub fn show_power_menu(
         let _modal_guard = ActiveModalGuard::register_transient(hwnd);
 
         POWER_ST.with(|c| {
-            if let Some(ref st_ref) = *c.borrow() {
-                if let Some(ref bd) = st_ref.backdrop {
-                    bd.sync_pair_rounded(
-                        hwnd,
-                        HWND_TOPMOST,
-                        x_px,
-                        y_px,
-                        w_px,
-                        h_px,
-                        rad_px,
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                        true,
-                    );
-                } else {
-                    let _ = SetWindowPos(
-                        hwnd,
-                        HWND_TOPMOST,
-                        x_px,
-                        y_px,
-                        w_px,
-                        h_px,
-                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                    );
+            if let Ok(mut g) = c.try_borrow_mut() {
+                if let Some(st_ref) = g.as_mut() {
+                    if let Some(ref mut cb) = st_ref.comp_blur {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            HWND_TOPMOST,
+                            x_px,
+                            y_px,
+                            w_px,
+                            h_px,
+                            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        );
+                        cb.set_dark(tokens.dark);
+                        cb.update_pill(0.0, 0.0, w_px.max(1) as f32, h_px.max(1) as f32, rad_px);
+                    } else if let Some(ref bd) = st_ref.backdrop {
+                        bd.sync_pair_rounded(
+                            hwnd,
+                            HWND_TOPMOST,
+                            x_px,
+                            y_px,
+                            w_px,
+                            h_px,
+                            rad_px as i32,
+                            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                            true,
+                        );
+                    } else {
+                        let _ = SetWindowPos(
+                            hwnd,
+                            HWND_TOPMOST,
+                            x_px,
+                            y_px,
+                            w_px,
+                            h_px,
+                            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                        );
+                    }
                 }
             }
         });
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        force_foreground_window(hwnd);
+        let _quiet = glass_gfx::present_popup(hwnd);
 
-        let mut msg = MSG::default();
-        let mut quit_received = false;
-        loop {
-            let (closed, animating) = POWER_ST.with(|c| {
-                c.borrow()
-                    .as_ref()
-                    .map(|s| (s.closed, s.animating))
-                    .unwrap_or((true, false))
-            });
-            if closed {
-                break;
-            }
-            if animating {
-                while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
-                    if msg.message == WM_QUIT {
-                        PostQuitMessage(msg.wParam.0 as i32);
-                        quit_received = true;
-                        break;
-                    }
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                    let closed_now = POWER_ST.with(|c| {
-                        c.try_borrow()
-                            .ok()
-                            .and_then(|g| g.as_ref().map(|s| s.closed))
-                            .unwrap_or(true)
-                    });
-                    if closed_now {
-                        break;
-                    }
-                }
-                if quit_received {
-                    break;
-                }
-                let still = POWER_ST.with(|c| {
+        glass_gfx::run_modal_frame_loop(
+            || {
+                POWER_ST.with(|c| {
+                    c.try_borrow()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|s| (s.closed, s.animating)))
+                        .unwrap_or((true, false))
+                })
+            },
+            || {
+                POWER_ST.with(|c| {
                     if let Ok(mut g) = c.try_borrow_mut() {
                         if let Some(st) = g.as_mut() {
                             if !st.closed {
@@ -992,35 +1164,9 @@ pub fn show_power_menu(
                         }
                     }
                     false
-                });
-                if still {
-                    glass_gfx::wait_for_vblank_or_fallback();
-                }
-            } else {
-                let _ = WaitMessage();
-                while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
-                    if msg.message == WM_QUIT {
-                        PostQuitMessage(msg.wParam.0 as i32);
-                        quit_received = true;
-                        break;
-                    }
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                    let closed_now = POWER_ST.with(|c| {
-                        c.try_borrow()
-                            .ok()
-                            .and_then(|g| g.as_ref().map(|s| s.closed))
-                            .unwrap_or(true)
-                    });
-                    if closed_now {
-                        break;
-                    }
-                }
-                if quit_received {
-                    break;
-                }
-            }
-        }
+                })
+            },
+        );
 
         let res = POWER_ST.with(|c| c.borrow_mut().take().and_then(|s| s.chosen));
         drop(_modal_guard);
@@ -1032,6 +1178,7 @@ pub fn show_power_menu(
     if let Some(action) = chosen {
         action.execute();
     }
+    chosen.is_some()
 }
 
 #[cfg(test)]
@@ -1064,5 +1211,58 @@ mod tests {
         assert!(rtl[0].left > rtl[2].left);
         assert!((ltr[0].left - rtl[2].left).abs() < 0.01);
         assert!((ltr[2].left - rtl[0].left).abs() < 0.01);
+    }
+
+    #[test]
+    fn power_menu_shift_tab_cycles_backward_and_esc_cancels_confirm_first() {
+        // Tab moves forward; Shift+Tab cycles backward and wraps from 0 -> count-1.
+        assert_eq!(
+            next_power_focus_idx(None, 6, VK_TAB.0, false, false),
+            Some(0)
+        );
+        assert_eq!(
+            next_power_focus_idx(Some(0), 6, VK_TAB.0, false, false),
+            Some(1)
+        );
+        assert_eq!(
+            next_power_focus_idx(None, 6, VK_TAB.0, true, false),
+            Some(5)
+        );
+        assert_eq!(
+            next_power_focus_idx(Some(0), 6, VK_TAB.0, true, false),
+            Some(5)
+        );
+        assert_eq!(
+            next_power_focus_idx(Some(3), 6, VK_TAB.0, true, false),
+            Some(2)
+        );
+        // RTL still cycles Tab forward and Shift+Tab backward.
+        assert_eq!(
+            next_power_focus_idx(Some(2), 6, VK_TAB.0, true, true),
+            Some(1)
+        );
+        assert_eq!(
+            next_power_focus_idx(Some(0), 0, VK_TAB.0, true, false),
+            None
+        );
+
+        // First Esc cancels inline Confirm?; second Esc closes the Power dialog.
+        assert_eq!(power_escape_action(true), PowerEscAction::CancelConfirm);
+        assert_eq!(power_escape_action(false), PowerEscAction::Close);
+    }
+
+    #[test]
+    fn power_menu_radii_stay_concentric_across_corner_presets() {
+        let (outer, pad, tile) = compute_power_menu_radii(1.0);
+        assert!((outer - 24.0).abs() < 1e-4);
+        assert!((pad - 12.0).abs() < 1e-4);
+        assert!((tile - 12.0).abs() < 1e-4);
+
+        for s in [0.4_f32, 0.7, 1.0, 1.25] {
+            let (o, p, ti) = compute_power_menu_radii(s);
+            assert!((p - 12.0).abs() < 1e-4);
+            assert!(o >= ti && ti >= 4.0);
+            assert!((ti - concentric_radius(o, p)).abs() < 1e-4);
+        }
     }
 }

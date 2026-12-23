@@ -1,9 +1,9 @@
-use crate::toast::show_hud_toast_themed;
+use crate::toast::{emit_system_status, StatusEventKind, StatusNoticePayload};
 use crate::window_tools::copy_text_to_clipboard;
 use glass_core::{ThemeConfig, UiLang};
 use glass_gfx::{
-    force_foreground_window, monitor_from_cursor, ActiveModalGuard, DesignTokens, FontWeight,
-    GfxSurface, TextAlign,
+    color_with_alpha, draw_glass_surface, force_foreground_window, monitor_from_cursor,
+    ActiveModalGuard, DesignTokens, FontWeight, GfxSurface, GlassSurfaceLevel, TextAlign,
 };
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,7 +11,7 @@ use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
 };
 use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 use windows::Win32::Graphics::Gdi::{
@@ -148,6 +148,7 @@ impl ScreenSnapshot {
 }
 
 struct ColorPickerState {
+    lang: UiLang,
     surface: GfxSurface,
     f_hex: IDWriteTextFormat,
     f_rgb: IDWriteTextFormat,
@@ -161,6 +162,8 @@ struct ColorPickerState {
     rgb: (u8, u8, u8),
     cursor_px: POINT,
     copied_hex: Option<String>,
+    picked_rgb: Option<[u8; 3]>,
+    copy_on_pick: bool,
     closed: bool,
     destroyed: bool,
 }
@@ -202,26 +205,28 @@ impl ColorPickerState {
         let ctx = &self.surface.d2d_ctx;
         let (r, g, b) = self.rgb;
         let hex = format!("#{r:02X}{g:02X}{b:02X}");
-        let rgb_str = format!("RGB({r}, {g}, {b})");
 
-        let has_loupe = self.snapshot.is_some();
-        let card_w = if has_loupe { 246.0_f32 } else { 182.0_f32 };
-        let card_h = if has_loupe { 80.0_f32 } else { 58.0_f32 };
         let mx = (self.cursor_px.x - self.origin_x) as f32 * 96.0 / self.dpi;
         let my = (self.cursor_px.y - self.origin_y) as f32 * 96.0 / self.dpi;
         let sw_dip = self.screen_w as f32 * 96.0 / self.dpi;
         let sh_dip = self.screen_h as f32 * 96.0 / self.dpi;
 
-        let cx = if mx + 22.0 + card_w < sw_dip {
-            mx + 20.0
+        let loupe_diam = 88.0_f32;
+        let loupe_r = loupe_diam * 0.5;
+        let pill_w = 136.0_f32;
+        let pill_h = 30.0_f32;
+        let total_h = loupe_diam + 10.0 + pill_h;
+        let lcx = if mx + 22.0 + pill_w * 0.5 < sw_dip {
+            (mx + 20.0 + loupe_r).min(sw_dip - pill_w * 0.5 - 8.0)
         } else {
-            (mx - 20.0 - card_w).max(8.0)
+            (mx - 20.0 - loupe_r).max(pill_w * 0.5 + 8.0)
         };
-        let cy = if my + 22.0 + card_h < sh_dip {
-            my + 20.0
+        let ltop = if my + 20.0 + total_h < sh_dip {
+            my + 16.0
         } else {
-            (my - 20.0 - card_h).max(8.0)
+            (my - 16.0 - total_h).max(8.0)
         };
+        let lcy = ltop + loupe_r;
 
         let tokens = &self.tokens;
         let frame = self.surface.begin_frame_guard();
@@ -244,12 +249,6 @@ impl ColorPickerState {
                     &hit_b,
                 );
             }
-            let Ok(bg_b) = self.surface.get_or_create_brush(tokens.popover_bg) else {
-                return;
-            };
-            let Ok(rim_b) = self.surface.get_or_create_brush(tokens.border) else {
-                return;
-            };
             let Ok(sw_b) = self.surface.get_or_create_brush(D2D1_COLOR_F {
                 r: r as f32 / 255.0,
                 g: g as f32 / 255.0,
@@ -264,6 +263,14 @@ impl ColorPickerState {
             let Ok(sub_b) = self.surface.get_or_create_brush(tokens.muted) else {
                 return;
             };
+            let Ok(white_b) = self.surface.get_or_create_brush(D2D1_COLOR_F {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 0.96,
+            }) else {
+                return;
+            };
             let Ok(ring_b) = self.surface.get_or_create_brush(tokens.accent) else {
                 return;
             };
@@ -272,40 +279,58 @@ impl ColorPickerState {
             ctx.DrawEllipse(
                 &D2D1_ELLIPSE {
                     point: D2D_POINT_2F { x: mx, y: my },
-                    radiusX: 7.0,
-                    radiusY: 7.0,
+                    radiusX: tokens.radii.sm,
+                    radiusY: tokens.radii.sm,
                 },
                 &ring_b,
-                1.5,
+                1.4,
                 None,
             );
 
-            let card = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: cx,
-                    top: cy,
-                    right: cx + card_w,
-                    bottom: cy + card_h,
-                },
-                radiusX: tokens.radius_card,
-                radiusY: tokens.radius_card,
+            // Circular magnified glass loupe with crisp white center target square (Card 4F)
+            let loupe_ell = D2D1_ELLIPSE {
+                point: D2D_POINT_2F { x: lcx, y: lcy },
+                radiusX: loupe_r,
+                radiusY: loupe_r,
             };
-            ctx.FillRoundedRectangle(&card, &bg_b);
-            ctx.DrawRoundedRectangle(&card, &rim_b, 1.0, None);
-
-            let text_left = if let Some(ref snap) = self.snapshot {
-                // 9x9 zoomed pixel loupe (each pixel = 6.5 DIP => 58.5 DIP square)
+            if let Some(ref snap) = self.snapshot {
                 let grid = 9_i32;
                 let half = grid / 2;
-                let cell = 6.5_f32;
-                let loupe_sz = cell * grid as f32;
-                let lx0 = cx + 10.0;
-                let ly0 = cy + (card_h - loupe_sz) * 0.5;
+                let cell = loupe_diam / grid as f32;
+                let lx0 = lcx - loupe_r;
+                let ly0 = lcy - loupe_r;
+                let geo = self
+                    .surface
+                    .d2d_factory
+                    .CreateEllipseGeometry(&loupe_ell)
+                    .ok();
+                let mut pushed_params = if let Some(g) = geo {
+                    let geom: windows::Win32::Graphics::Direct2D::ID2D1Geometry = g.into();
+                    let params = D2D1_LAYER_PARAMETERS1 {
+                        contentBounds: D2D_RECT_F {
+                            left: lx0,
+                            top: ly0,
+                            right: lx0 + loupe_diam,
+                            bottom: ly0 + loupe_diam,
+                        },
+                        geometricMask: std::mem::ManuallyDrop::new(Some(geom)),
+                        maskAntialiasMode:
+                            windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                        maskTransform: windows::Foundation::Numerics::Matrix3x2::identity(),
+                        opacity: 1.0,
+                        opacityBrush: std::mem::ManuallyDrop::new(None),
+                        layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                    };
+                    ctx.PushLayer(&params, None);
+                    Some(params)
+                } else {
+                    None
+                };
                 for dy in -half..=half {
                     for dx in -half..=half {
                         let (pr, pg, pb) = snap
                             .sample_rgb(self.cursor_px.x + dx, self.cursor_px.y + dy)
-                            .unwrap_or((0, 0, 0));
+                            .unwrap_or((r, g, b));
                         if let Ok(pb_brush) = self.surface.get_or_create_brush(D2D1_COLOR_F {
                             r: pr as f32 / 255.0,
                             g: pg as f32 / 255.0,
@@ -318,96 +343,101 @@ impl ColorPickerState {
                                 &D2D_RECT_F {
                                     left: gx,
                                     top: gy,
-                                    right: gx + cell,
-                                    bottom: gy + cell,
+                                    right: gx + cell + 0.5,
+                                    bottom: gy + cell + 0.5,
                                 },
                                 &pb_brush,
                             );
                         }
                     }
                 }
-                // Highlight center sampled pixel cell
-                let cpx = lx0 + half as f32 * cell;
-                let cpy = ly0 + half as f32 * cell;
-                ctx.DrawRectangle(
-                    &D2D_RECT_F {
-                        left: cpx,
-                        top: cpy,
-                        right: cpx + cell,
-                        bottom: cpy + cell,
-                    },
-                    &ring_b,
-                    1.5,
-                    None,
-                );
-                // Loupe border
-                ctx.DrawRectangle(
-                    &D2D_RECT_F {
-                        left: lx0,
-                        top: ly0,
-                        right: lx0 + loupe_sz,
-                        bottom: ly0 + loupe_sz,
-                    },
-                    &rim_b,
-                    1.0,
-                    None,
-                );
-                // Compact color swatch strip next to loupe
-                let sw_x = lx0 + loupe_sz + 10.0;
-                let swatch = D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left: sw_x,
-                        top: cy + 12.0,
-                        right: sw_x + 22.0,
-                        bottom: cy + card_h - 12.0,
-                    },
-                    radiusX: 6.0,
-                    radiusY: 6.0,
-                };
-                ctx.FillRoundedRectangle(&swatch, &sw_b);
-                ctx.DrawRoundedRectangle(&swatch, &rim_b, 1.0, None);
-                sw_x + 30.0
+                if let Some(ref mut params) = pushed_params {
+                    ctx.PopLayer();
+                    std::mem::ManuallyDrop::drop(&mut params.geometricMask);
+                }
             } else {
-                // Live color swatch box
-                let swatch = D2D1_ROUNDED_RECT {
-                    rect: D2D_RECT_F {
-                        left: cx + 10.0,
-                        top: cy + 10.0,
-                        right: cx + 48.0,
-                        bottom: cy + 48.0,
-                    },
-                    radiusX: 8.0,
-                    radiusY: 8.0,
-                };
-                ctx.FillRoundedRectangle(&swatch, &sw_b);
-                ctx.DrawRoundedRectangle(&swatch, &rim_b, 1.0, None);
-                cx + 58.0
-            };
+                ctx.FillEllipse(&loupe_ell, &sw_b);
+            }
 
-            let text_top = cy + (card_h - 42.0) * 0.5;
+            // Crisp white center target square
+            let csq = 11.0;
+            ctx.DrawRectangle(
+                &D2D_RECT_F {
+                    left: lcx - csq * 0.5,
+                    top: lcy - csq * 0.5,
+                    right: lcx + csq * 0.5,
+                    bottom: lcy + csq * 0.5,
+                },
+                &white_b,
+                1.6,
+                None,
+            );
+            // Outer glass bezel ring
+            if let Ok(bezel_b) = self
+                .surface
+                .get_or_create_brush(color_with_alpha(tokens.specular_top, 0.72))
+            {
+                ctx.DrawEllipse(&loupe_ell, &bezel_b, 2.2, None);
+            }
+
+            // Attached Liquid Glass R_CAPSULE pill: color dot + mono #HEX + Copy
+            let prect = D2D_RECT_F {
+                left: lcx - pill_w * 0.5,
+                top: ltop + loupe_diam + 10.0,
+                right: lcx + pill_w * 0.5,
+                bottom: ltop + loupe_diam + 10.0 + pill_h,
+            };
+            draw_glass_surface(
+                &self.surface,
+                prect,
+                pill_h * 0.5,
+                GlassSurfaceLevel::Floating,
+                tokens,
+                1.0,
+            );
+            ctx.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: D2D_POINT_2F {
+                        x: prect.left + 16.0,
+                        y: (prect.top + prect.bottom) * 0.5,
+                    },
+                    radiusX: tokens.radii.sm,
+                    radiusY: tokens.radii.sm,
+                },
+                &sw_b,
+            );
+            let mono_f = self
+                .surface
+                .create_mono_font(
+                    glass_core::T_SECONDARY,
+                    FontWeight::SemiBold,
+                    TextAlign::Leading,
+                    false,
+                )
+                .ok();
             let hw: Vec<u16> = hex.encode_utf16().collect();
             ctx.DrawText(
                 &hw,
-                &self.f_hex,
+                mono_f.as_ref().unwrap_or(&self.f_hex),
                 &D2D_RECT_F {
-                    left: text_left,
-                    top: text_top,
-                    right: cx + card_w - 8.0,
-                    bottom: text_top + 22.0,
+                    left: prect.left + 28.0,
+                    top: prect.top,
+                    right: prect.right - 40.0,
+                    bottom: prect.bottom,
                 },
                 &txt_b,
                 D2D1_DRAW_TEXT_OPTIONS_NONE,
                 windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
             );
-            let rw: Vec<u16> = rgb_str.encode_utf16().collect();
+            let cw: Vec<u16> = self.lang.t("spot.tag_copy").encode_utf16().collect();
             ctx.DrawText(
-                &rw,
+                &cw,
                 &self.f_rgb,
                 &D2D_RECT_F {
-                    left: text_left,
-                    top: text_top + 22.0,
-                    right: cx + card_w - 8.0,
-                    bottom: text_top + 42.0,
+                    left: prect.right - 42.0,
+                    top: prect.top,
+                    right: prect.right - 10.0,
+                    bottom: prect.bottom,
                 },
                 &sub_b,
                 D2D1_DRAW_TEXT_OPTIONS_NONE,
@@ -437,6 +467,18 @@ pub(crate) fn should_redraw_cursor_move(prev: (i32, i32), next: (i32, i32)) -> b
 
 unsafe fn cp_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        glass_gfx::WM_APP_GFX_DEVICE_LOST => {
+            CP.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        if st.surface.recover_from_device_loss(hwnd, "color_picker") {
+                            st.render();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
         WM_SETCURSOR => {
             if let Ok(cur) = LoadCursorW(None, IDC_CROSS) {
                 let _ = SetCursor(cur);
@@ -465,9 +507,12 @@ unsafe fn cp_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         let (r, g, b) = st.rgb;
-                        let hex = format!("#{r:02X}{g:02X}{b:02X}");
-                        copy_text_to_clipboard(&hex);
-                        st.copied_hex = Some(hex);
+                        st.picked_rgb = Some([r, g, b]);
+                        if st.copy_on_pick {
+                            let hex = format!("#{r:02X}{g:02X}{b:02X}");
+                            copy_text_to_clipboard(&hex);
+                            st.copied_hex = Some(hex);
+                        }
                         st.closed = true;
                     }
                 }
@@ -499,9 +544,12 @@ unsafe fn cp_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                     if let Ok(mut guard) = c.try_borrow_mut() {
                         if let Some(st) = guard.as_mut() {
                             let (r, g, b) = st.rgb;
-                            let hex = format!("#{r:02X}{g:02X}{b:02X}");
-                            copy_text_to_clipboard(&hex);
-                            st.copied_hex = Some(hex);
+                            st.picked_rgb = Some([r, g, b]);
+                            if st.copy_on_pick {
+                                let hex = format!("#{r:02X}{g:02X}{b:02X}");
+                                copy_text_to_clipboard(&hex);
+                                st.copied_hex = Some(hex);
+                            }
                             st.closed = true;
                         }
                     }
@@ -545,9 +593,23 @@ pub fn show_color_picker(dark_mode: bool, lang: UiLang) {
 
 /// Interactive system-wide Color Picker styled with [`ThemeConfig`] design tokens.
 pub fn show_color_picker_themed(theme: &ThemeConfig, lang: UiLang) {
+    let _ = run_color_picker_inner(theme, lang, true);
+}
+
+/// Interactive eyedropper reusing the system Color Picker loupe without overwriting clipboard.
+/// Returns `Some([r, g, b])` when the user picks a pixel, or `None` on cancel.
+pub fn pick_screen_color_rgb_themed(theme: &ThemeConfig, lang: UiLang) -> Option<[u8; 3]> {
+    run_color_picker_inner(theme, lang, false)
+}
+
+fn run_color_picker_inner(
+    theme: &ThemeConfig,
+    lang: UiLang,
+    copy_on_pick: bool,
+) -> Option<[u8; 3]> {
     let tokens = DesignTokens::from_theme(theme);
     if CP_OPEN.swap(true, Ordering::SeqCst) {
-        return;
+        return None;
     }
     struct Guard;
     impl Drop for Guard {
@@ -559,7 +621,7 @@ pub fn show_color_picker_themed(theme: &ThemeConfig, lang: UiLang) {
 
     unsafe {
         let Ok(hinstance) = GetModuleHandleW(None) else {
-            return;
+            return None;
         };
         CP_REG.with(|r| {
             if !*r.borrow() {
@@ -601,7 +663,7 @@ pub fn show_color_picker_themed(theme: &ThemeConfig, lang: UiLang) {
             hinstance,
             None,
         ) else {
-            return;
+            return None;
         };
 
         let _ = SetWindowPos(
@@ -616,19 +678,29 @@ pub fn show_color_picker_themed(theme: &ThemeConfig, lang: UiLang) {
         let Ok(surface) = GfxSurface::new(hwnd, sw as u32, sh as u32, dpi) else {
             let _ = DestroyWindow(hwnd);
             glass_gfx::trim_gpu_memory();
-            return;
+            return None;
         };
 
         let ts = tokens.text_scale.clamp(0.8, 1.4);
         let rtl = lang.is_rtl();
         let (Ok(f_hex), Ok(f_rgb)) = (
-            surface.create_font_ex(14.5 * ts, FontWeight::Bold, TextAlign::Leading, rtl),
-            surface.create_font_ex(11.5 * ts, FontWeight::Regular, TextAlign::Leading, rtl),
+            surface.create_font_ex(
+                glass_core::T_TITLE * ts,
+                FontWeight::Bold,
+                TextAlign::Leading,
+                rtl,
+            ),
+            surface.create_font_ex(
+                glass_core::T_SECONDARY * ts,
+                FontWeight::Regular,
+                TextAlign::Leading,
+                rtl,
+            ),
         ) else {
             drop(surface);
             let _ = DestroyWindow(hwnd);
             glass_gfx::trim_gpu_memory();
-            return;
+            return None;
         };
 
         let mut pt = POINT::default();
@@ -638,6 +710,7 @@ pub fn show_color_picker_themed(theme: &ThemeConfig, lang: UiLang) {
             .and_then(|s| s.sample_rgb(pt.x, pt.y))
             .unwrap_or_else(|| sample_screen_rgb_fallback(pt));
         let st = ColorPickerState {
+            lang,
             surface,
             f_hex,
             f_rgb,
@@ -651,12 +724,14 @@ pub fn show_color_picker_themed(theme: &ThemeConfig, lang: UiLang) {
             rgb: initial_rgb,
             cursor_px: pt,
             copied_hex: None,
+            picked_rgb: None,
+            copy_on_pick,
             closed: false,
             destroyed: false,
         };
         st.render();
         CP.with(|c| *c.borrow_mut() = Some(st));
-        let _modal_guard = ActiveModalGuard::register(hwnd);
+        let _modal_guard = ActiveModalGuard::register_overlay(hwnd);
 
         let _ = ShowWindow(hwnd, SW_SHOW);
         force_foreground_window(hwnd);
@@ -684,22 +759,33 @@ pub fn show_color_picker_themed(theme: &ThemeConfig, lang: UiLang) {
             DispatchMessageW(&msg);
         }
 
-        let (copied, already_destroyed) = CP.with(|c| {
+        let (picked, copied, already_destroyed) = CP.with(|c| {
             c.try_borrow_mut()
                 .ok()
                 .and_then(|mut g| g.take())
-                .map(|s| (s.copied_hex, s.destroyed))
-                .unwrap_or((None, false))
+                .map(|s| (s.picked_rgb, s.copied_hex, s.destroyed))
+                .unwrap_or((None, None, false))
         });
         if !already_destroyed {
             let _ = DestroyWindow(hwnd);
         }
         glass_gfx::trim_gpu_memory();
 
-        if let Some(hex) = copied {
-            let prefix = lang.t("pt.color_copied");
-            show_hud_toast_themed(&format!("{prefix} {hex}"), theme);
+        if copy_on_pick {
+            if let Some(hex) = copied {
+                let prefix = lang.t("pt.color_copied");
+                let _ = emit_system_status(StatusNoticePayload {
+                    kind: StatusEventKind::Clipboard,
+                    title: prefix,
+                    subtitle: &hex,
+                    dwell_ms: 1_900,
+                    theme,
+                    rtl: lang.is_rtl(),
+                    suppressed: false,
+                });
+            }
         }
+        picked
     }
 }
 

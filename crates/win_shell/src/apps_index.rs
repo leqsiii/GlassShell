@@ -1,5 +1,8 @@
 use crate::com_guard::ComApartmentGuard;
-use crate::shortcut::resolve_lnk_shortcut;
+use crate::shortcut::{
+    extract_process_start_exe, has_scoping_launch_args, is_generic_launcher_exe_name,
+    resolve_lnk_shortcut_full,
+};
 use crate::system_ops::{sys32_exe, win_root_exe};
 use glass_core::paths;
 use std::collections::{HashMap, HashSet};
@@ -22,6 +25,9 @@ use windows::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_DWORD, REG_EXPAND_SZ,
     REG_SZ, REG_VALUE_TYPE,
 };
+use windows::Win32::System::Threading::{
+    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+};
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOLDERID_AppsFolder, FOLDERID_CommonPrograms, FOLDERID_CommonStartMenu,
     FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_PublicDesktop, FOLDERID_StartMenu,
@@ -35,6 +41,180 @@ pub struct InstalledApp {
     pub name: String,
     pub launch_path: String,
     pub icon_path: Option<String>,
+}
+
+/// Canonical Start Menu / Desktop shortcut identity used by Dock & TopBar for zero-hack
+/// Windows-native matching (AUMID, launch target, args, icon, and display name).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShortcutIdentity {
+    pub name: String,
+    pub lnk_path: String,
+    pub target_path: String,
+    pub args: String,
+    pub icon_path: Option<String>,
+    pub aumid: Option<String>,
+}
+
+#[derive(Default)]
+struct ShortcutIdentityIndex {
+    by_aumid: HashMap<String, ShortcutIdentity>,
+    by_exe_path: HashMap<String, ShortcutIdentity>,
+    by_squirrel_exe: HashMap<String, ShortcutIdentity>,
+}
+
+impl ShortcutIdentityIndex {
+    fn record(&mut self, entry: ShortcutIdentity, is_start_menu: bool) {
+        if let Some(ref aumid) = entry.aumid {
+            let key = aumid.trim().to_ascii_lowercase();
+            if !key.is_empty() && (is_start_menu || !self.by_aumid.contains_key(&key)) {
+                self.by_aumid.insert(key, entry.clone());
+            }
+        }
+        if let Some(sq_exe) = extract_process_start_exe(&entry.args) {
+            if is_start_menu || !self.by_squirrel_exe.contains_key(&sq_exe) {
+                self.by_squirrel_exe.insert(sq_exe, entry.clone());
+            }
+        }
+        if !entry.target_path.is_empty() && !has_scoping_launch_args(&entry.args) {
+            let norm = entry
+                .target_path
+                .trim()
+                .replace('/', "\\")
+                .to_ascii_lowercase();
+            if norm.ends_with(".exe") {
+                let fname = norm.rsplit('\\').next().unwrap_or(&norm);
+                if !is_generic_launcher_exe_name(fname)
+                    && (is_start_menu || !self.by_exe_path.contains_key(&norm))
+                {
+                    self.by_exe_path.insert(norm, entry);
+                }
+            }
+        }
+    }
+}
+
+static SHORTCUT_INDEX: Mutex<Option<ShortcutIdentityIndex>> = Mutex::new(None);
+
+/// Non-blocking in-memory lookup returning the Start Menu / Desktop shortcut metadata for `aumid`.
+pub fn lookup_shortcut_by_aumid(aumid: &str) -> Option<ShortcutIdentity> {
+    let key = aumid.trim().to_ascii_lowercase();
+    if key.is_empty() {
+        return None;
+    }
+    SHORTCUT_INDEX
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().and_then(|idx| idx.by_aumid.get(&key).cloned()))
+}
+
+/// Non-blocking in-memory lookup returning the unscoped Start Menu / Desktop shortcut metadata
+/// for an executable full path.
+pub fn lookup_shortcut_by_exe(exe_path: &str) -> Option<ShortcutIdentity> {
+    let norm = exe_path.trim().replace('/', "\\").to_ascii_lowercase();
+    if norm.is_empty() {
+        return None;
+    }
+    SHORTCUT_INDEX.lock().ok().and_then(|g| {
+        g.as_ref()
+            .and_then(|idx| idx.by_exe_path.get(&norm).cloned())
+    })
+}
+
+/// Non-blocking in-memory lookup returning the shortcut metadata for a Squirrel `--processStart`
+/// executable filename (e.g. `"discord.exe"`).
+pub fn lookup_shortcut_by_squirrel_exe(exe_name: &str) -> Option<ShortcutIdentity> {
+    let key = exe_name.trim().to_ascii_lowercase();
+    if key.is_empty() {
+        return None;
+    }
+    SHORTCUT_INDEX.lock().ok().and_then(|g| {
+        g.as_ref()
+            .and_then(|idx| idx.by_squirrel_exe.get(&key).cloned())
+    })
+}
+
+/// Resolves an installed app's Start Menu / Desktop `AppUserModelId` from its full `.exe` path
+/// without hitting disk on the UI thread.
+pub fn resolve_app_aumid_for_exe(exe_path: &str) -> Option<String> {
+    lookup_shortcut_by_exe(exe_path).and_then(|s| s.aumid)
+}
+
+#[cfg(not(test))]
+const MAX_EXE_DISPLAY_NAME_CACHE: usize = 256;
+static EXE_DISPLAY_NAME_CACHE: Mutex<Option<HashMap<String, Option<String>>>> = Mutex::new(None);
+#[cfg(not(test))]
+static EXE_DISPLAY_NAME_WORKER: std::sync::OnceLock<std::sync::mpsc::SyncSender<String>> =
+    std::sync::OnceLock::new();
+
+#[cfg(not(test))]
+fn exe_display_name_sender() -> &'static std::sync::mpsc::SyncSender<String> {
+    EXE_DISPLAY_NAME_WORKER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<String>(64);
+        let _ = std::thread::Builder::new()
+            .name("glass-exe-meta".into())
+            .spawn(move || {
+                while let Ok(raw_path) = rx.recv() {
+                    let norm = raw_path.trim().replace('/', "\\").to_ascii_lowercase();
+                    let p = Path::new(&raw_path);
+                    let resolved = if p.is_file() {
+                        read_exe_display_name(p)
+                    } else {
+                        None
+                    };
+                    let mut changed = false;
+                    if let Ok(mut guard) = EXE_DISPLAY_NAME_CACHE.lock() {
+                        let map = guard.get_or_insert_with(|| HashMap::with_capacity(64));
+                        if map.len() >= MAX_EXE_DISPLAY_NAME_CACHE && !map.contains_key(&norm) {
+                            map.clear();
+                        }
+                        if resolved.is_some() {
+                            changed = true;
+                        }
+                        map.insert(norm, resolved);
+                    }
+                    if changed {
+                        notify_waiters();
+                    }
+                }
+            });
+        tx
+    })
+}
+
+/// Non-blocking UI-safe lookup of an executable's Win32 `FileDescription` / `ProductName`.
+/// Returns immediately from memory; on a cold miss (outside unit tests), queues a single
+/// background lookup on `glass-exe-meta` and notifies registered waiters once resolved.
+pub fn lookup_cached_exe_display_name(exe_path: &str) -> Option<String> {
+    let trimmed = exe_path.trim();
+    if trimmed.is_empty() || crate::icons::is_blocked_icon_path_lexical(trimmed) {
+        return None;
+    }
+    let norm = trimmed.replace('/', "\\").to_ascii_lowercase();
+    if !norm.ends_with(".exe") {
+        return None;
+    }
+    if let Ok(mut guard) = EXE_DISPLAY_NAME_CACHE.lock() {
+        let map = guard.get_or_insert_with(|| HashMap::with_capacity(64));
+        if let Some(cached) = map.get(&norm) {
+            return cached.clone();
+        }
+        #[cfg(not(test))]
+        {
+            if map.len() >= MAX_EXE_DISPLAY_NAME_CACHE {
+                map.clear();
+            }
+            // Insert provisional `None` so rapid window refreshes never enqueue duplicate reads.
+            map.insert(norm, None);
+            let _ = exe_display_name_sender().try_send(trimmed.to_string());
+        }
+    }
+    None
+}
+
+pub(crate) fn clear_exe_display_name_cache() {
+    if let Ok(mut guard) = EXE_DISPLAY_NAME_CACHE.lock() {
+        *guard = None;
+    }
 }
 
 struct AppsCacheState {
@@ -584,12 +764,25 @@ fn read_exe_display_name(exe_path: &Path) -> Option<String> {
                         // SAFETY: `p_addr..p_addr+avail` lies strictly within `buf`.
                         let raw = std::slice::from_raw_parts(val_ptr as *const u8, avail);
                         let s = read_unaligned_utf16_bytes(raw).trim().to_string();
-                        if !s.is_empty()
-                            && !s.eq_ignore_ascii_case("TODO: <File description>")
-                            && !s.eq_ignore_ascii_case("Application")
-                            && !s.eq_ignore_ascii_case("Launcher")
+                        let clean = s
+                            .strip_suffix(".exe")
+                            .or_else(|| s.strip_suffix(".EXE"))
+                            .map(str::trim)
+                            .unwrap_or(s.as_str());
+                        if !clean.is_empty()
+                            && !clean.eq_ignore_ascii_case("TODO: <File description>")
+                            && !clean.eq_ignore_ascii_case("Application")
+                            && !clean.eq_ignore_ascii_case("Launcher")
+                            && !clean.eq_ignore_ascii_case("BootstrapPackagedGame")
                         {
-                            return Some(s);
+                            // If FileDescription was just the raw exe filename, keep looking so
+                            // ProductName (e.g. "Counter-Strike 2") wins when present.
+                            if field == "FileDescription"
+                                && (s.ends_with(".exe") || s.ends_with(".EXE"))
+                            {
+                                continue;
+                            }
+                            return Some(clean.to_string());
                         }
                     }
                 }
@@ -603,6 +796,14 @@ struct AppCollector {
     seen_names: HashSet<String>,
     seen_targets: HashSet<String>,
     apps: Vec<InstalledApp>,
+}
+
+/// `true` for a file inside an installed Store package. Windows denies reading its icon, and
+/// `AppsFolder` lists the same app under its own id, so such a path must not take its name.
+/// The aliases in the user's own `Microsoft\WindowsApps` folder are ordinary entries.
+fn is_store_package_file(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.contains(r"\windowsapps\") && !lower.contains(r"\microsoft\windowsapps\")
 }
 
 impl AppCollector {
@@ -637,6 +838,9 @@ impl AppCollector {
         }
         let lower_name = trimmed.to_lowercase();
         if is_clutter_name(&lower_name) {
+            return;
+        }
+        if is_store_package_file(launch_trimmed) {
             return;
         }
         let launch_key = Self::normalize_key(launch_trimmed);
@@ -698,19 +902,45 @@ fn push_unique_dir(dirs: &mut Vec<PathBuf>, seen_dirs: &mut HashSet<String>, dir
 fn scan_shortcut_dir_recursive(
     dir: &Path,
     depth: usize,
+    max_depth: usize,
     include_exes: bool,
+    is_start_menu: bool,
     collector: &mut AppCollector,
+    shortcut_idx: &mut ShortcutIdentityIndex,
 ) {
-    if depth > 8 {
+    if depth > max_depth {
         return;
     }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
-    for entry in entries.flatten() {
+    for entry in entries.flatten().take(512) {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        // Never follow NTFS junctions or symlinks when scanning shortcuts.
+        if ft.is_symlink() {
+            continue;
+        }
         let path = entry.path();
-        if path.is_dir() {
-            scan_shortcut_dir_recursive(&path, depth + 1, include_exes && depth < 2, collector);
+        if ft.is_dir() {
+            if depth < max_depth {
+                let is_hidden_dot = entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with('.'));
+                if !is_hidden_dot {
+                    scan_shortcut_dir_recursive(
+                        &path,
+                        depth + 1,
+                        max_depth,
+                        include_exes && depth < 2,
+                        is_start_menu,
+                        collector,
+                        shortcut_idx,
+                    );
+                }
+            }
             continue;
         }
         let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
@@ -727,10 +957,10 @@ fn scan_shortcut_dir_recursive(
 
         if ext.eq_ignore_ascii_case("lnk") {
             let path_str = path.to_string_lossy().to_string();
-            let resolved = resolve_lnk_shortcut(&path_str);
+            let resolved = resolve_lnk_shortcut_full(&path_str);
             let target_opt = resolved
                 .as_ref()
-                .map(|(t, _, _)| t.as_str())
+                .map(|m| m.target.as_str())
                 .filter(|t| !t.is_empty() && Path::new(t).exists());
             if let Some(t) = target_opt {
                 let t_lower = t.to_lowercase();
@@ -747,7 +977,23 @@ fn scan_shortcut_dir_recursive(
                     }
                 }
             }
-            let icon_opt = resolved.as_ref().and_then(|(_, _, ic)| ic.clone());
+            let icon_opt = resolved.as_ref().and_then(|m| m.icon_path.clone());
+            if let Some(ref meta) = resolved {
+                let target_owned = target_opt.unwrap_or("").to_string();
+                if !target_owned.is_empty() || meta.aumid.is_some() {
+                    shortcut_idx.record(
+                        ShortcutIdentity {
+                            name: trimmed.to_string(),
+                            lnk_path: path_str.clone(),
+                            target_path: target_owned,
+                            args: meta.args.clone(),
+                            icon_path: icon_opt.clone(),
+                            aumid: meta.aumid.clone(),
+                        },
+                        is_start_menu,
+                    );
+                }
+            }
             collector.add_app(trimmed.to_string(), path_str, target_opt, icon_opt);
         } else if ext.eq_ignore_ascii_case("url") || ext.eq_ignore_ascii_case("appref-ms") {
             let path_str = path.to_string_lossy().to_string();
@@ -1232,11 +1478,14 @@ fn scan_program_dirs(collector: &mut AppCollector) {
         let Ok(dirs) = fs::read_dir(&root) else {
             continue;
         };
-        for entry in dirs.flatten() {
-            let dir = entry.path();
-            if !dir.is_dir() {
+        for entry in dirs.flatten().take(512) {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() || !ft.is_dir() {
                 continue;
             }
+            let dir = entry.path();
             let folder_name = dir
                 .file_name()
                 .and_then(|s| s.to_str())
@@ -1406,14 +1655,18 @@ fn collect_shortcut_directories() -> (Vec<PathBuf>, Vec<PathBuf>) {
 
 fn run_phased_scan(publish_phase1: bool) -> Vec<InstalledApp> {
     let mut collector = AppCollector::new();
+    let mut shortcut_idx = ShortcutIdentityIndex::default();
 
     // Phase 1: Start Menu, Desktop (including OneDrive-redirected), Registry App Paths & Uninstall.
     let (start_dirs, desktop_dirs) = collect_shortcut_directories();
     for dir in start_dirs {
-        scan_shortcut_dir_recursive(&dir, 0, false, &mut collector);
+        scan_shortcut_dir_recursive(&dir, 0, 4, false, true, &mut collector, &mut shortcut_idx);
     }
     for dir in desktop_dirs {
-        scan_shortcut_dir_recursive(&dir, 0, true, &mut collector);
+        scan_shortcut_dir_recursive(&dir, 0, 0, true, false, &mut collector, &mut shortcut_idx);
+    }
+    if let Ok(mut guard) = SHORTCUT_INDEX.lock() {
+        *guard = Some(shortcut_idx);
     }
     scan_registry_app_paths(HKEY_CURRENT_USER, &mut collector);
     scan_registry_app_paths(HKEY_LOCAL_MACHINE, &mut collector);
@@ -1520,6 +1773,11 @@ fn spawn_single_flight_scan() {
                 }
             }
             let _guard = ScanGuard;
+            // SAFETY: Lowers priority of this dedicated background indexing worker so UI frames
+            // and interactive shell work stay responsive.
+            unsafe {
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+            }
             let _com = ComApartmentGuard::ensure_sta();
             let _ = run_phased_scan(true);
         });
@@ -1586,6 +1844,24 @@ pub fn scan_installed_apps() -> Vec<InstalledApp> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_store_app_is_listed_by_its_id_and_not_by_its_package_file() {
+        let mut c = AppCollector::new();
+        let file = r"C:\Program Files\WindowsApps\Contoso.App_1.0_x64__123\app\App.exe";
+        c.add_app("App".into(), file.into(), Some(file), None);
+        c.add_app(
+            "App".into(),
+            r"shell:AppsFolder\Contoso.App_123!App".into(),
+            None,
+            None,
+        );
+        let alias = r"C:\Users\u\AppData\Local\Microsoft\WindowsApps\wt.exe";
+        c.add_app("Terminal".into(), alias.into(), Some(alias), None);
+        let apps = c.snapshot_sorted();
+        let paths: Vec<&str> = apps.iter().map(|a| a.launch_path.as_str()).collect();
+        assert_eq!(paths, [r"shell:AppsFolder\Contoso.App_123!App", alias]);
+    }
 
     #[test]
     fn disk_cache_roundtrip_escapes_special_chars() {
@@ -1711,5 +1987,71 @@ mod tests {
         }
         no_nul.push(0x77);
         assert_eq!(read_unaligned_utf16_bytes(&no_nul[1..]), "OK");
+    }
+
+    #[test]
+    fn desktop_shortcut_scan_does_not_recurse_into_subdirectories() {
+        let base = std::env::temp_dir().join(format!(
+            "glassshell_apps_scan_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let nested = base.join("project").join("target");
+        fs::create_dir_all(&nested).expect("create nested dirs");
+        let top_url = base.join("TopApp.url");
+        let nested_url = nested.join("NestedApp.url");
+        fs::write(
+            &top_url,
+            "[InternetShortcut]\r\nURL=https://example.com\r\n",
+        )
+        .expect("write top url");
+        fs::write(
+            &nested_url,
+            "[InternetShortcut]\r\nURL=https://example.com\r\n",
+        )
+        .expect("write nested url");
+
+        let mut desktop_collector = AppCollector::new();
+        let mut desktop_idx = ShortcutIdentityIndex::default();
+        scan_shortcut_dir_recursive(
+            &base,
+            0,
+            0,
+            true,
+            false,
+            &mut desktop_collector,
+            &mut desktop_idx,
+        );
+        let desktop_names: Vec<&str> = desktop_collector
+            .apps
+            .iter()
+            .map(|a| a.name.as_str())
+            .collect();
+        assert!(desktop_names.contains(&"TopApp"));
+        assert!(!desktop_names.contains(&"NestedApp"));
+
+        let mut start_collector = AppCollector::new();
+        let mut start_idx = ShortcutIdentityIndex::default();
+        scan_shortcut_dir_recursive(
+            &base,
+            0,
+            4,
+            false,
+            true,
+            &mut start_collector,
+            &mut start_idx,
+        );
+        let start_names: Vec<&str> = start_collector
+            .apps
+            .iter()
+            .map(|a| a.name.as_str())
+            .collect();
+        assert!(start_names.contains(&"TopApp"));
+        assert!(start_names.contains(&"NestedApp"));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

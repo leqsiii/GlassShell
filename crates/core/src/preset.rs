@@ -71,6 +71,7 @@ pub struct FirstRunPresetSelection {
     pub show_bluetooth: bool,
     pub show_keyboard_layout: bool,
     pub glass_island_enabled: bool,
+    pub autostart: bool,
     pub perf_profile: PerformanceProfile,
 }
 
@@ -85,6 +86,7 @@ impl FirstRunPresetSelection {
             show_bluetooth: input.has_bluetooth,
             show_keyboard_layout: input.keyboard_layout_count >= 2,
             glass_island_enabled: false,
+            autostart: true,
             perf_profile: input.recommended_perf_profile(),
         }
     }
@@ -104,6 +106,7 @@ pub fn apply_first_run_preset(
         cfg.general.spotlight_enabled = true;
     }
     cfg.topbar.glass_island_enabled = sel.glass_island_enabled;
+    cfg.general.autostart = sel.autostart;
     cfg.topbar.show_battery = sel.show_battery;
     cfg.topbar.show_bluetooth = sel.show_bluetooth;
     cfg.topbar.show_keyboard_layout = sel.show_keyboard_layout;

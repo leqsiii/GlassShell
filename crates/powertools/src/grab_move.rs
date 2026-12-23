@@ -204,8 +204,13 @@ pub fn set_grab_move_enabled(enabled: bool) {
             unsafe {
                 let hinst: windows::Win32::Foundation::HINSTANCE =
                     GetModuleHandleW(None).map(Into::into).unwrap_or_default();
-                if let Ok(h) = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_ll_proc), hinst, 0) {
-                    *hook = h;
+                match SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_ll_proc), hinst, 0) {
+                    Ok(h) => *hook = h,
+                    Err(e) => glass_core::logging::log_msg(
+                        glass_core::LogLevel::Error,
+                        "grab_move",
+                        &format!("Mouse hook was not installed, Grab & Move is off: {e}"),
+                    ),
                 }
             }
         } else if !enabled && !hook.is_invalid() {

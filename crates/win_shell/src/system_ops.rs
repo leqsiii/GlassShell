@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use windows::core::{s, w, GUID, PCWSTR};
 use windows::Win32::Devices::Display::{
     DisplayConfigGetDeviceInfo, DisplayConfigSetDeviceInfo, GetDisplayConfigBufferSizes,
@@ -26,34 +27,35 @@ use windows::Win32::Foundation::{
     FreeLibrary, GlobalFree, LocalFree, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS,
     HANDLE, HLOCAL, HWND, LPARAM, NTSTATUS, POINT, WPARAM,
 };
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE,
 };
 use windows::Win32::Graphics::Gdi::{
-    ChangeDisplaySettingsExW, EnumDisplaySettingsW, GetSysColor, MonitorFromPoint,
-    CDS_UPDATEREGISTRY, COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT,
-    COLOR_HIGHLIGHTTEXT, COLOR_HOTLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT, DEVMODEW,
-    DISP_CHANGE_SUCCESSFUL, DM_BITSPERPEL, DM_DISPLAYFREQUENCY, DM_PELSHEIGHT, DM_PELSWIDTH,
-    ENUM_CURRENT_SETTINGS, ENUM_DISPLAY_SETTINGS_MODE, MONITOR_DEFAULTTOPRIMARY, SYS_COLOR_INDEX,
+    EnumDisplaySettingsW, GetSysColor, MonitorFromPoint, COLOR_BTNFACE, COLOR_BTNTEXT,
+    COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_HOTLIGHT, COLOR_WINDOW,
+    COLOR_WINDOWTEXT, DEVMODEW, ENUM_CURRENT_SETTINGS, MONITOR_DEFAULTTOPRIMARY, SYS_COLOR_INDEX,
 };
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     eCapture, eCommunications, eConsole, eMultimedia, eRender, IMMDevice, IMMDeviceEnumerator,
-    MMDeviceEnumerator,
+    MMDeviceEnumerator, PlaySoundW, SND_ALIAS, SND_ASYNC, SND_NODEFAULT,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::LibraryLoader::{
     GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Memory::{
+    GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+};
 use windows::Win32::System::Power::{
     CallNtPowerInformation, GetSystemPowerStatus, IsPwrHibernateAllowed, PowerEnumerate,
-    PowerGetActiveScheme, PowerReadDCValueIndex, PowerReadFriendlyName, PowerSetActiveScheme,
-    PowerWriteACValueIndex, PowerWriteDCValueIndex, RegisterPowerSettingNotification,
-    SetSuspendState, SetThreadExecutionState, SystemBatteryState,
+    PowerGetActiveScheme, PowerReadACValueIndex, PowerReadDCValueIndex, PowerReadFriendlyName,
+    PowerSetActiveScheme, PowerWriteACValueIndex, PowerWriteDCValueIndex,
+    RegisterPowerSettingNotification, SetSuspendState, SetThreadExecutionState, SystemBatteryState,
     UnregisterPowerSettingNotification, ACCESS_SCHEME, ES_CONTINUOUS, ES_DISPLAY_REQUIRED,
     ES_SYSTEM_REQUIRED, HPOWERNOTIFY, SYSTEM_BATTERY_STATE, SYSTEM_POWER_STATUS,
 };
@@ -86,20 +88,23 @@ use windows::Win32::UI::Controls::Dialogs::{
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyboardLayout, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_CONTROL, VK_D, VK_ESCAPE, VK_LEFT, VK_LWIN,
-    VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_N, VK_OEM_PERIOD,
-    VK_P, VK_RETURN, VK_RIGHT, VK_S, VK_SHIFT, VK_SPACE,
+    GetAsyncKeyState, GetKeyboardLayout, MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD,
+    KEYBDINPUT, KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LBUTTON,
+    VK_LEFT, VK_LWIN, VK_MEDIA_NEXT_TRACK, VK_MEDIA_PLAY_PAUSE, VK_MEDIA_PREV_TRACK, VK_MENU, VK_N,
+    VK_OEM_PERIOD, VK_P, VK_RBUTTON, VK_RETURN, VK_RIGHT, VK_RWIN, VK_S, VK_SHIFT, VK_SPACE,
 };
 use windows::Win32::UI::Shell::{
     FOLDERID_Recent, SHEmptyRecycleBinW, SHGetKnownFolderPath, ShellExecuteW, KF_FLAG_DEFAULT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, FindWindowW, GetAncestor, GetForegroundWindow, GetWindowThreadProcessId,
-    IsIconic, IsWindow, PostMessageW, SendNotifyMessageW, SetForegroundWindow, ShowWindow,
-    SystemParametersInfoW, GA_ROOT, HWND_BROADCAST, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE,
-    SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SPI_SETHIGHCONTRAST, SW_RESTORE,
-    SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_CLOSE, WM_SETTINGCHANGE,
+    BringWindowToTop, FindWindowW, GetAncestor, GetForegroundWindow, GetTopWindow, GetWindow,
+    GetWindowLongPtrW, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, PostMessageW, SendNotifyMessageW, SetWindowPos, SystemParametersInfoW,
+    GA_ROOT, GWL_EXSTYLE, GW_HWNDNEXT, HWND_BROADCAST, HWND_NOTOPMOST, HWND_TOPMOST,
+    SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST,
+    SPI_SETHIGHCONTRAST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_SHOWNORMAL,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_CLOSE, WM_SETTINGCHANGE, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 
 const RUN_SUBKEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
@@ -185,7 +190,8 @@ fn shell_exec(verb: &str, file: &str, params: &str) {
     }
 }
 
-fn send_key_chord(mod_key: VIRTUAL_KEY, key: VIRTUAL_KEY) {
+/// Returns `false` when Windows did not take the whole chord.
+fn send_key_chord(mod_key: VIRTUAL_KEY, key: VIRTUAL_KEY) -> bool {
     let inputs = [
         INPUT {
             r#type: INPUT_KEYBOARD,
@@ -226,8 +232,101 @@ fn send_key_chord(mod_key: VIRTUAL_KEY, key: VIRTUAL_KEY) {
             },
         },
     ];
+    // SAFETY: `inputs` is a valid array of keyboard events.
+    let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+    sent as usize == inputs.len()
+}
+
+/// How long a closing GlassShell popup may keep the foreground before we take it back.
+const PANEL_FOCUS_TIMEOUT: Duration = Duration::from_millis(900);
+/// The foreground must stay on the user's window this long: a closing popup can still move it.
+const PANEL_FOCUS_SETTLE: Duration = Duration::from_millis(90);
+const PANEL_POLL: Duration = Duration::from_millis(15);
+
+/// Emoji and clipboard panels belong to the focused window and close as soon as it loses focus.
+/// The command comes from our own popup, so the shortcut is sent from a short-lived thread, once
+/// that popup is gone, focus is back in the user's app and no key or mouse button is held.
+fn open_input_panel(key: VIRTUAL_KEY) {
+    static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+    spawn_single_flight(&IN_FLIGHT, "glass-input-panel", move || {
+        let started = Instant::now();
+        let mut settled_since: Option<Instant> = None;
+        while started.elapsed() < PANEL_FOCUS_TIMEOUT {
+            if foreground_is_ours() {
+                settled_since = None;
+                if started.elapsed() >= PANEL_FOCUS_SETTLE {
+                    if let Some(app) = topmost_app_window() {
+                        focus_target_root(app);
+                    }
+                }
+            } else if modifier_or_button_down() {
+                settled_since = None;
+            } else if settled_since.get_or_insert_with(Instant::now).elapsed() >= PANEL_FOCUS_SETTLE
+            {
+                break;
+            }
+            std::thread::sleep(PANEL_POLL);
+        }
+        if !send_key_chord(VK_LWIN, key) {
+            glass_core::logging::log_msg(
+                glass_core::config::LogLevel::Warn,
+                "input-panel",
+                &format!("Win+{:#04x} was not accepted by Windows", key.0),
+            );
+        }
+    });
+}
+
+/// `true` when no window, or one of our own, has the foreground.
+fn foreground_is_ours() -> bool {
+    // SAFETY: plain queries; a window that dies in between only yields pid 0.
     unsafe {
-        let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+        let fg = GetForegroundWindow();
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut pid));
+        pid == 0 || pid == std::process::id()
+    }
+}
+
+fn modifier_or_button_down() -> bool {
+    [
+        VK_LWIN, VK_RWIN, VK_CONTROL, VK_SHIFT, VK_MENU, VK_LBUTTON, VK_RBUTTON,
+    ]
+    .iter()
+    // SAFETY: reads the asynchronous key state only.
+    .any(|vk| unsafe { GetAsyncKeyState(vk.0 as i32) } < 0)
+}
+
+/// The highest visible, titled, non-tool window of another process.
+fn topmost_app_window() -> Option<isize> {
+    // SAFETY: walks the z-order with validated handles; the step limit bounds the loop if the
+    // order changes underneath.
+    unsafe {
+        let mut hwnd = GetTopWindow(None).ok()?;
+        for _ in 0..4096 {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            let mut cloaked = 0u32;
+            let cloak_known = DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED,
+                (&mut cloaked as *mut u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            )
+            .is_ok();
+            if pid != std::process::id()
+                && IsWindowVisible(hwnd).as_bool()
+                && !IsIconic(hwnd).as_bool()
+                && ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) == 0
+                && !(cloak_known && cloaked != 0)
+                && GetWindowTextLengthW(hwnd) > 0
+            {
+                return Some(hwnd.0 as isize);
+            }
+            hwnd = GetWindow(hwnd, GW_HWNDNEXT).ok()?;
+        }
+        None
     }
 }
 
@@ -337,7 +436,7 @@ fn focus_target_root(target_hwnd: isize) {
                 h
             };
             if IsIconic(target).as_bool() {
-                let _ = ShowWindow(target, SW_RESTORE);
+                crate::window_control::restore_window(target);
             }
             let cur_fg = GetForegroundWindow();
             let cur_tid = GetCurrentThreadId();
@@ -355,7 +454,7 @@ fn focus_target_root(target_hwnd: isize) {
                 && target_tid != fg_tid
                 && AttachThreadInput(cur_tid, target_tid, true).as_bool();
             let _ = BringWindowToTop(target);
-            let _ = SetForegroundWindow(target);
+            crate::window_control::bring_to_front(target);
             if attach_tgt {
                 let _ = AttachThreadInput(cur_tid, target_tid, false);
             }
@@ -416,9 +515,48 @@ pub fn focus_and_send_shortcut(target_hwnd: isize, ctrl: bool, shift: bool, alt:
     }
 }
 
-/// Empties the Windows Recycle Bin with standard confirmation/progress UI.
+/// Starts emptying the Recycle Bin (standard Windows confirmation/progress UI) on its own STA
+/// thread, so the shell keeps running. Returns `false` if one is already open or the thread failed.
 pub fn empty_recycle_bin() -> bool {
-    unsafe { SHEmptyRecycleBinW(HWND::default(), PCWSTR::null(), 0).is_ok() }
+    static IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+    spawn_single_flight(&IN_FLIGHT, "glass-recycle-bin", || {
+        let _com = ComApartmentGuard::ensure_sta();
+        // SAFETY: no owner window, null root path means all drives.
+        let result = unsafe { SHEmptyRecycleBinW(HWND::default(), PCWSTR::null(), 0) };
+        if let Err(e) = result {
+            // Also returned for "already empty" and for a cancelled dialog.
+            glass_core::logging::log_msg(
+                glass_core::config::LogLevel::Warn,
+                "recycle-bin",
+                &format!("SHEmptyRecycleBinW: {e}"),
+            );
+        }
+    })
+}
+
+/// Runs `job` on a new thread unless the previous one guarded by `flag` is still running.
+fn spawn_single_flight(
+    flag: &'static AtomicBool,
+    name: &str,
+    job: impl FnOnce() + Send + 'static,
+) -> bool {
+    struct Release(&'static AtomicBool);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.0.store(false, std::sync::atomic::Ordering::Release);
+        }
+    }
+    if flag.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return false;
+    }
+    let release = Release(flag);
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let _release = release;
+            job();
+        })
+        .is_ok()
 }
 
 /// Current multi-display projection topology reported by Windows Display Configuration.
@@ -841,6 +979,68 @@ pub enum WinXAction {
     DisplaySettings,
 }
 
+/// Locates Windows Terminal (`wt.exe`) if installed for the current user without hardcoding paths.
+pub fn find_windows_terminal_exe() -> Option<String> {
+    let local_app_data = std::env::var_os("LOCALAPPDATA")?;
+    let wt_path = PathBuf::from(local_app_data)
+        .join("Microsoft")
+        .join("WindowsApps")
+        .join("wt.exe");
+    if wt_path.is_file() {
+        return Some(wt_path.to_string_lossy().into_owned());
+    }
+    None
+}
+
+/// Returns whether a window currently carries `WS_EX_TOPMOST`.
+pub fn is_window_topmost(hwnd_raw: isize) -> bool {
+    if hwnd_raw == 0 {
+        return false;
+    }
+    unsafe {
+        let hwnd = HWND(hwnd_raw as *mut _);
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        (ex & WS_EX_TOPMOST.0) != 0
+    }
+}
+
+/// Toggles `WS_EX_TOPMOST` on an external window using `SWP_ASYNCWINDOWPOS`.
+/// Returns `Some(new_is_topmost)` if applied, or `None` if skipped (null/self HWND or failure).
+pub fn toggle_window_topmost(hwnd_raw: isize) -> Option<bool> {
+    if hwnd_raw == 0 {
+        return None;
+    }
+    unsafe {
+        let hwnd = HWND(hwnd_raw as *mut _);
+        if !IsWindow(hwnd).as_bool() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == std::process::id() {
+            return None;
+        }
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        let was_top = (ex & WS_EX_TOPMOST.0) != 0;
+        let target = if was_top {
+            HWND_NOTOPMOST
+        } else {
+            HWND_TOPMOST
+        };
+        SetWindowPos(
+            hwnd,
+            target,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+        )
+        .ok()?;
+        Some(!was_top)
+    }
+}
+
 impl WinXAction {
     pub fn execute(self) {
         match self {
@@ -855,18 +1055,28 @@ impl WinXAction {
             Self::NetworkConnections => shell_exec("open", &sys32_exe("control.exe"), "ncpa.cpl"),
             Self::DiskManagement => shell_exec("open", &sys32_exe("mmc.exe"), "diskmgmt.msc"),
             Self::ComputerManagement => shell_exec("open", &sys32_exe("mmc.exe"), "compmgmt.msc"),
-            Self::PowerShell => shell_exec("open", &pwsh_51_exe(), ""),
-            Self::PowerShellAdmin => shell_exec("runas", &pwsh_51_exe(), ""),
+            Self::PowerShell => {
+                let term = find_windows_terminal_exe().unwrap_or_else(pwsh_51_exe);
+                shell_exec("open", &term, "")
+            }
+            Self::PowerShellAdmin => {
+                let term = find_windows_terminal_exe().unwrap_or_else(pwsh_51_exe);
+                shell_exec("runas", &term, "")
+            }
             Self::TaskManager => shell_exec("open", &sys32_exe("taskmgr.exe"), ""),
             Self::ControlPanel => shell_exec("open", &sys32_exe("control.exe"), ""),
             Self::FileExplorer => shell_exec("open", &win_root_exe("explorer.exe"), ""),
-            Self::Search => send_key_chord(VK_LWIN, VK_S),
+            Self::Search => {
+                send_key_chord(VK_LWIN, VK_S);
+            }
             Self::RunDialog => shell_exec(
                 "open",
                 &win_root_exe("explorer.exe"),
                 "Shell:::{2559a1f3-21d7-11d4-bdaf-00c04f60b9f0}",
             ),
-            Self::ShowDesktop => send_key_chord(VK_LWIN, VK_D),
+            Self::ShowDesktop => {
+                let _ = crate::windows_tracker::force_toggle_show_desktop();
+            }
             Self::LockScreen => unsafe {
                 let _ = LockWorkStation();
             },
@@ -899,8 +1109,9 @@ pub fn switch_keyboard_layout() {
     send_key_chord(VK_LWIN, VK_SPACE);
 }
 
+/// Opens the Windows emoji panel (`Win+.`) for the window the user was working in.
 pub fn open_emoji_picker() {
-    send_key_chord(VK_LWIN, VK_OEM_PERIOD);
+    open_input_panel(VK_OEM_PERIOD);
 }
 
 pub fn open_osk() {
@@ -964,7 +1175,7 @@ pub fn open_snipping_tool() {
 
 /// Opens Windows Clipboard History via `Win+V`.
 pub fn open_clipboard_history() {
-    send_key_chord(VK_LWIN, VIRTUAL_KEY(b'V' as u16));
+    open_input_panel(VIRTUAL_KEY(b'V' as u16));
 }
 
 /// Focuses `target_hwnd` and snaps it to the left half of the screen via `Win+Left`.
@@ -1389,21 +1600,35 @@ fn set_night_light_enabled_locked(desired_on: bool) -> Option<bool> {
 
 /// Sets Windows Night Light ON/OFF directly in CloudStore registry. Returns `Some(new_state)` on success.
 pub fn set_night_light_enabled(desired_on: bool) -> Option<bool> {
-    let _guard = NIGHT_LIGHT_LOCK.lock().ok();
-    set_night_light_enabled_locked(desired_on)
+    let res = {
+        let _guard = NIGHT_LIGHT_LOCK.lock().ok();
+        set_night_light_enabled_locked(desired_on)
+    }?;
+    if res {
+        let (_, k) = get_night_light_strength();
+        let _ = apply_live_night_light_warmth(true, k);
+    } else {
+        restore_all_display_gamma_ramps();
+    }
+    Some(res)
 }
 
 /// Toggles Windows Night Light directly in CloudStore registry. Returns `Some(new_state)` on success.
 pub fn toggle_night_light() -> Option<bool> {
-    let _guard = NIGHT_LIGHT_LOCK.lock().ok();
-    let buf = read_cloudstore_data(NIGHT_LIGHT_STATE_SUBKEY)
-        .unwrap_or_else(default_night_light_state_blob);
-    let (updated, next_state) = toggle_night_light_blob(&buf)?;
-    if write_cloudstore_data(NIGHT_LIGHT_STATE_SUBKEY, &updated) {
-        Some(next_state)
-    } else {
-        None
-    }
+    let next_state = {
+        let _guard = NIGHT_LIGHT_LOCK.lock().ok();
+        let buf = read_cloudstore_data(NIGHT_LIGHT_STATE_SUBKEY)
+            .unwrap_or_else(default_night_light_state_blob);
+        let (updated, next_state) = toggle_night_light_blob(&buf)?;
+        if write_cloudstore_data(NIGHT_LIGHT_STATE_SUBKEY, &updated) {
+            Some(next_state)
+        } else {
+            None
+        }
+    }?;
+    let (_, kelvin) = get_night_light_strength();
+    let _ = apply_live_night_light_warmth(next_state, kelvin);
+    Some(next_state)
 }
 
 /// Reads Windows Night Light strength (`0.0`..=`1.0`) and Kelvin temperature (`1200..=6500`).
@@ -1420,11 +1645,40 @@ pub fn set_night_light_strength(strength: f32) -> bool {
     set_night_light_strength_live(strength, false)
 }
 
+static LAST_CLOUDSTORE_NL_FLUSH: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
 /// Updates Windows Night Light strength (`0.0`..=`1.0`) atomically in CloudStore `settings`,
-/// optionally enabling Night Light immediately so the warmth change is visible live on screen.
+/// optionally enabling Night Light immediately and applying a live reversible gamma-ramp warmth
+/// so color temperature changes appear instantaneously even when Windows CloudStore lags.
 pub fn set_night_light_strength_live(strength: f32, ensure_enabled: bool) -> bool {
-    let _guard = NIGHT_LIGHT_LOCK.lock().ok();
     let kelvin = night_light_strength_to_kelvin(strength);
+    let _ = apply_live_night_light_warmth(ensure_enabled || kelvin < 6450, kelvin);
+    // Debounce CloudStore registry writes (~45 ms) while gamma ramp stays instantaneous.
+    let skip_reg = if !ensure_enabled {
+        if let Ok(mut last) = LAST_CLOUDSTORE_NL_FLUSH.lock() {
+            let now = std::time::Instant::now();
+            if last
+                .map(|t| now.duration_since(t) < std::time::Duration::from_millis(45))
+                .unwrap_or(false)
+            {
+                true
+            } else {
+                *last = Some(now);
+                false
+            }
+        } else {
+            false
+        }
+    } else {
+        if let Ok(mut last) = LAST_CLOUDSTORE_NL_FLUSH.lock() {
+            *last = Some(std::time::Instant::now());
+        }
+        false
+    };
+    if skip_reg {
+        return true;
+    }
+    let _guard = NIGHT_LIGHT_LOCK.lock().ok();
     let updated = match read_cloudstore_data(NIGHT_LIGHT_SETTINGS_SUBKEY) {
         Some(buf) => match patch_night_light_kelvin_blob(&buf, kelvin) {
             Some(v) => v,
@@ -1442,6 +1696,306 @@ pub fn set_night_light_strength_live(strength: f32, ensure_enabled: bool) -> boo
         }
     }
     wrote_settings
+}
+
+type GammaRamp = [[u16; 256]; 3];
+/// Values in one gamma ramp: red, green and blue, 256 each.
+pub(crate) const GAMMA_RAMP_LEN: usize = 3 * 256;
+type GetDeviceGammaRampFn =
+    unsafe extern "system" fn(windows::Win32::Graphics::Gdi::HDC, *mut GammaRamp) -> i32;
+type SetDeviceGammaRampFn =
+    unsafe extern "system" fn(windows::Win32::Graphics::Gdi::HDC, *const GammaRamp) -> i32;
+
+struct GammaApi {
+    get: GetDeviceGammaRampFn,
+    set: SetDeviceGammaRampFn,
+}
+
+static GAMMA_API: OnceLock<Option<GammaApi>> = OnceLock::new();
+static GAMMA_STATE: Mutex<GammaManager> = Mutex::new(GammaManager {
+    originals: Vec::new(),
+    active: false,
+});
+
+struct GammaManager {
+    originals: Vec<(String, GammaRamp)>,
+    active: bool,
+}
+
+struct OwnedDisplayDc(windows::Win32::Graphics::Gdi::HDC);
+impl Drop for OwnedDisplayDc {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: `self.0` was created via `CreateDCW` and is owned exclusively by this guard.
+            unsafe {
+                let _ = windows::Win32::Graphics::Gdi::DeleteDC(self.0);
+            }
+        }
+    }
+}
+
+fn load_gamma_api() -> Option<&'static GammaApi> {
+    GAMMA_API
+        .get_or_init(|| unsafe {
+            let hmod = GetModuleHandleW(w!("gdi32.dll")).ok().or_else(|| {
+                LoadLibraryExW(w!("gdi32.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()
+            })?;
+            let get_p = GetProcAddress(hmod, s!("GetDeviceGammaRamp"))?;
+            let set_p = GetProcAddress(hmod, s!("SetDeviceGammaRamp"))?;
+            // SAFETY: Verified gdi32.dll exports with matching stdcall ABI signatures.
+            Some(GammaApi {
+                get: std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    GetDeviceGammaRampFn,
+                >(get_p),
+                set: std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    SetDeviceGammaRampFn,
+                >(set_p),
+            })
+        })
+        .as_ref()
+}
+
+fn identity_gamma_ramp() -> GammaRamp {
+    let mut ramp = [[0u16; 256]; 3];
+    for i in 0..256 {
+        let v = (i as u32 * 257) as u16;
+        ramp[0][i] = v;
+        ramp[1][i] = v;
+        ramp[2][i] = v;
+    }
+    ramp
+}
+
+/// Converts a color temperature (`1200..=6500` K) to normalized `(r, g, b)` gains.
+/// Returns exact `(1.0, 1.0, 1.0)` at `6500K`.
+pub fn kelvin_to_rgb_gain(kelvin: u32) -> (f32, f32, f32) {
+    let k = kelvin.clamp(NIGHT_LIGHT_MIN_KELVIN, NIGHT_LIGHT_MAX_KELVIN) as f32;
+    if k >= 6499.0 {
+        return (1.0, 1.0, 1.0);
+    }
+    let t = (k / 100.0).clamp(10.0, 66.0);
+    let r = 1.0_f32;
+    let g = ((99.470_8 * t.ln() - 161.119_57) / 255.0).clamp(0.28, 1.0);
+    let b = if t <= 19.0 {
+        0.0
+    } else {
+        ((138.517_73 * (t - 10.0).ln() - 305.044_8) / 255.0).clamp(0.0, 1.0)
+    };
+    // Subtle blend toward linear 6500K endpoint so 6400K->6500K has zero visual step.
+    let edge = ((6500.0 - k) / 400.0).clamp(0.0, 1.0);
+    (r, 1.0 + (g - 1.0) * edge, 1.0 + (b - 1.0) * edge)
+}
+
+/// Applies `(r, g, b)` gains to a base 256-entry gamma ramp while guaranteeing monotonicity.
+pub fn compose_gamma_ramp(base: &GammaRamp, gains: (f32, f32, f32)) -> GammaRamp {
+    let gs = [
+        gains.0.clamp(0.0, 1.0),
+        gains.1.clamp(0.0, 1.0),
+        gains.2.clamp(0.0, 1.0),
+    ];
+    let mut out = [[0u16; 256]; 3];
+    for ch in 0..3 {
+        let mut prev = 0u16;
+        for i in 0..256 {
+            let scaled = (base[ch][i] as f32 * gs[ch]).round().clamp(0.0, 65535.0) as u16;
+            let mono = scaled.max(prev);
+            out[ch][i] = mono;
+            prev = mono;
+        }
+    }
+    out
+}
+
+unsafe extern "system" fn collect_gamma_monitor_names_proc(
+    hmon: windows::Win32::Graphics::Gdi::HMONITOR,
+    _hdc: windows::Win32::Graphics::Gdi::HDC,
+    _rc: *mut windows::Win32::Foundation::RECT,
+    lparam: LPARAM,
+) -> windows::Win32::Foundation::BOOL {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if lparam.0 != 0 && !hmon.is_invalid() {
+            let mut info = windows::Win32::Graphics::Gdi::MONITORINFOEXW::default();
+            info.monitorInfo.cbSize =
+                std::mem::size_of::<windows::Win32::Graphics::Gdi::MONITORINFOEXW>() as u32;
+            if windows::Win32::Graphics::Gdi::GetMonitorInfoW(
+                hmon,
+                &mut info as *mut _ as *mut windows::Win32::Graphics::Gdi::MONITORINFO,
+            )
+            .as_bool()
+            {
+                let end = info
+                    .szDevice
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(info.szDevice.len());
+                let name = String::from_utf16_lossy(&info.szDevice[..end]);
+                if !name.is_empty() {
+                    // SAFETY: `lparam` points to stack-owned `Vec<String>` in `active_display_device_names`.
+                    let names = &mut *(lparam.0 as *mut Vec<String>);
+                    if !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+                        names.push(name);
+                    }
+                }
+            }
+        }
+        windows::Win32::Foundation::BOOL(1)
+    }))
+    .unwrap_or(windows::Win32::Foundation::BOOL(0))
+}
+
+fn active_display_device_names() -> Vec<String> {
+    let mut names = Vec::new();
+    unsafe {
+        let _ = windows::Win32::Graphics::Gdi::EnumDisplayMonitors(
+            windows::Win32::Graphics::Gdi::HDC::default(),
+            None,
+            Some(collect_gamma_monitor_names_proc),
+            LPARAM(&mut names as *mut Vec<String> as isize),
+        );
+    }
+    names
+}
+
+fn open_display_dc(device_name: &str) -> Option<OwnedDisplayDc> {
+    let wide: Vec<u16> = OsStr::new(device_name)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `wide` is null-terminated and lives across `CreateDCW`.
+    let hdc = unsafe {
+        windows::Win32::Graphics::Gdi::CreateDCW(w!("DISPLAY"), PCWSTR(wide.as_ptr()), None, None)
+    };
+    if hdc.is_invalid() {
+        None
+    } else {
+        Some(OwnedDisplayDc(hdc))
+    }
+}
+
+/// Applies real-time reversible display gamma warmth across all active monitors.
+/// Restores original display gamma ramps when `enable == false` or `kelvin >= 6450`.
+pub fn apply_live_night_light_warmth(enable: bool, kelvin: u32) -> bool {
+    if !enable || kelvin >= 6450 {
+        restore_all_display_gamma_ramps();
+        return true;
+    }
+    let Some(api) = load_gamma_api() else {
+        return false;
+    };
+    let gains = kelvin_to_rgb_gain(kelvin);
+    let devices = active_display_device_names();
+    if devices.is_empty() {
+        return false;
+    }
+    let Ok(mut mgr) = GAMMA_STATE.lock() else {
+        return false;
+    };
+    let mut any_ok = false;
+    let known = mgr.originals.len();
+    for dev in devices {
+        let Some(dc) = open_display_dc(&dev) else {
+            continue;
+        };
+        let base = if let Some((_, saved)) = mgr
+            .originals
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(&dev))
+        {
+            *saved
+        } else {
+            let mut captured = identity_gamma_ramp();
+            // SAFETY: Valid display DC and properly aligned stack `GammaRamp`.
+            let got = unsafe { (api.get)(dc.0, &mut captured) };
+            let saved = if got != 0 {
+                captured
+            } else {
+                identity_gamma_ramp()
+            };
+            mgr.originals.push((dev.clone(), saved));
+            saved
+        };
+        let target = compose_gamma_ramp(&base, gains);
+        // SAFETY: Valid display DC and properly aligned stack `GammaRamp`.
+        if unsafe { (api.set)(dc.0, &target) } != 0 {
+            any_ok = true;
+            mgr.active = true;
+        }
+    }
+    let to_save = (mgr.originals.len() != known).then(|| {
+        mgr.originals
+            .iter()
+            .map(|(dev, ramp)| (dev.clone(), ramp.concat()))
+            .collect::<Vec<_>>()
+    });
+    drop(mgr);
+    if let Some(ramps) = to_save {
+        crate::watchdog::update_recovery_gamma_ramps(ramps);
+    }
+    any_ok
+}
+
+/// Writes ramps saved in a recovery file. Used after a crash, when `GAMMA_STATE` is empty.
+pub(crate) fn write_display_gamma_ramps(ramps: &[(String, Vec<u16>)]) {
+    if ramps.is_empty() {
+        return;
+    }
+    let Some(api) = load_gamma_api() else {
+        glass_core::logging::log_msg(
+            glass_core::LogLevel::Warn,
+            "night_light",
+            "Gamma API is missing",
+        );
+        return;
+    };
+    for (dev, values) in ramps {
+        if values.len() != GAMMA_RAMP_LEN {
+            continue;
+        }
+        let mut ramp = identity_gamma_ramp();
+        for (i, value) in values.iter().enumerate() {
+            ramp[i / 256][i % 256] = *value;
+        }
+        // SAFETY: Valid display DC and properly aligned stack `GammaRamp`.
+        let ok = open_display_dc(dev).is_some_and(|dc| unsafe { (api.set)(dc.0, &ramp) } != 0);
+        if !ok {
+            glass_core::logging::log_msg(
+                glass_core::LogLevel::Warn,
+                "night_light",
+                &format!("Gamma of {dev} was not restored"),
+            );
+        }
+    }
+}
+
+/// Restores all saved original display gamma ramps immediately (safe for panic/exit/emergency hooks).
+pub fn restore_all_display_gamma_ramps() {
+    let saved = {
+        // Also runs in the panic hook, where this thread may already hold the lock.
+        let mut mgr = match GAMMA_STATE.try_lock() {
+            Ok(mgr) => mgr,
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return,
+        };
+        if !mgr.active && mgr.originals.is_empty() {
+            return;
+        }
+        mgr.active = false;
+        std::mem::take(&mut mgr.originals)
+    };
+    let Some(api) = load_gamma_api() else {
+        return;
+    };
+    for (dev, ramp) in saved {
+        if let Some(dc) = open_display_dc(&dev) {
+            // SAFETY: Valid display DC and properly aligned stack `GammaRamp`.
+            unsafe {
+                let _ = (api.set)(dc.0, &ramp);
+            }
+        }
+    }
+    crate::watchdog::update_recovery_gamma_ramps(Vec::new());
 }
 
 fn find_primary_display_path_index(
@@ -1569,28 +2123,11 @@ pub fn set_primary_hdr_enabled(enabled: bool) -> bool {
 pub struct DisplayModeInfo {
     pub width: u32,
     pub height: u32,
-    pub hz: u32,
     pub scale_pct: u32,
 }
 
-/// Sorts ascending, deduplicates, and collapses fractional duplicate pairs `n` & `n+1`
-/// where `n` is in `[59, 119, 143, 239]` (dropping `n` unless `active_hz == n`).
-pub fn normalize_refresh_rates(raw: &[u32], active_hz: u32) -> Vec<u32> {
-    let mut rates = raw.to_vec();
-    rates.sort_unstable();
-    rates.dedup();
-    const FRACTIONAL_BASES: [u32; 4] = [59, 119, 143, 239];
-    let snapshot = rates.clone();
-    rates.retain(|&hz| {
-        !(FRACTIONAL_BASES.contains(&hz)
-            && snapshot.binary_search(&(hz + 1)).is_ok()
-            && active_hz != hz)
-    });
-    rates
-}
-
-/// Queries primary display resolution, refresh rate (Hz), DPI scaling %, and supported refresh rates.
-pub fn get_current_display_info() -> (DisplayModeInfo, Vec<u32>) {
+/// Primary display resolution and DPI scaling %.
+pub fn get_current_display_info() -> DisplayModeInfo {
     unsafe {
         let mut cur = DEVMODEW {
             dmSize: std::mem::size_of::<DEVMODEW>() as u16,
@@ -1609,73 +2146,17 @@ pub fn get_current_display_info() -> (DisplayModeInfo, Vec<u32>) {
         };
         let scale_pct = ((dpi as f32 / 96.0) * 100.0).round() as u32;
         if !EnumDisplaySettingsW(PCWSTR::null(), ENUM_CURRENT_SETTINGS, &mut cur).as_bool() {
-            return (
-                DisplayModeInfo {
-                    width: 0,
-                    height: 0,
-                    hz: 60,
-                    scale_pct: scale_pct.max(100),
-                },
-                Vec::new(),
-            );
+            return DisplayModeInfo {
+                width: 0,
+                height: 0,
+                scale_pct: scale_pct.max(100),
+            };
         }
-        let info = DisplayModeInfo {
+        DisplayModeInfo {
             width: cur.dmPelsWidth,
             height: cur.dmPelsHeight,
-            hz: cur.dmDisplayFrequency,
             scale_pct: scale_pct.max(100),
-        };
-        let mut raw_rates: Vec<u32> = Vec::new();
-        let mut idx = 0u32;
-        loop {
-            let mut dm = DEVMODEW {
-                dmSize: std::mem::size_of::<DEVMODEW>() as u16,
-                ..Default::default()
-            };
-            if !EnumDisplaySettingsW(PCWSTR::null(), ENUM_DISPLAY_SETTINGS_MODE(idx), &mut dm)
-                .as_bool()
-            {
-                break;
-            }
-            if dm.dmPelsWidth == info.width
-                && dm.dmPelsHeight == info.height
-                && dm.dmBitsPerPel == cur.dmBitsPerPel
-                && dm.dmDisplayFrequency >= 24
-            {
-                raw_rates.push(dm.dmDisplayFrequency);
-            }
-            idx += 1;
-            if idx > 2048 {
-                break;
-            }
         }
-        let rates = normalize_refresh_rates(&raw_rates, info.hz);
-        (info, rates)
-    }
-}
-
-/// Switches the primary display refresh rate (`hz`) at the current resolution.
-pub fn set_display_refresh_rate(hz: u32) -> bool {
-    if hz < 24 {
-        return false;
-    }
-    unsafe {
-        let mut dm = DEVMODEW {
-            dmSize: std::mem::size_of::<DEVMODEW>() as u16,
-            ..Default::default()
-        };
-        if !EnumDisplaySettingsW(PCWSTR::null(), ENUM_CURRENT_SETTINGS, &mut dm).as_bool() {
-            return false;
-        }
-        dm.dmDisplayFrequency = hz;
-        dm.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL | DM_DISPLAYFREQUENCY;
-        ChangeDisplaySettingsExW(
-            PCWSTR::null(),
-            Some(&dm),
-            HWND::default(),
-            CDS_UPDATEREGISTRY,
-            None,
-        ) == DISP_CHANGE_SUCCESSFUL
     }
 }
 
@@ -2267,6 +2748,17 @@ pub fn is_autostart_enabled() -> bool {
     matches!(diagnose_autostart_status(), AutostartStatus::Enabled)
 }
 
+/// Run-key command. The data folder flags go last, quoted for `CommandLineToArgvW`.
+fn autostart_command_line(exe: &Path, storage_args: &[String]) -> String {
+    let mut line = format!("\"{}\" --autostart", exe.display());
+    for arg in storage_args {
+        // Backslashes before the closing quote must be doubled (`D:\` would escape it).
+        let tail = arg.len() - arg.trim_end_matches('\\').len();
+        line.push_str(&format!(" \"{arg}{}\"", "\\".repeat(tail)));
+    }
+    line
+}
+
 pub fn set_autostart(enabled: bool) -> Result<(), String> {
     let exe_opt = if enabled {
         Some(std::env::current_exe().map_err(|e| e.to_string())?)
@@ -2280,7 +2772,8 @@ pub fn set_autostart(enabled: bool) -> Result<(), String> {
             .map_err(|e| format!("RegOpenKeyExW failed: {e}"))?;
 
         let result = if let Some(exe) = exe_opt {
-            let cmdline = format!("\"{}\" --autostart", exe.display());
+            let cmdline =
+                autostart_command_line(&exe, &glass_core::paths::current_paths().storage_args());
             let wide = to_wide(&cmdline);
             let bytes = std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
             RegSetValueExW(hkey, RUN_VALUE_NAME, 0, REG_SZ, Some(bytes))
@@ -2343,6 +2836,63 @@ fn write_reg_sz(hkey: HKEY, name: Option<PCWSTR>, value: &str) -> Result<(), Str
 /// Returns `true` when the per-user HKCU Desktop right-click menu entry for GlassShell Settings
 /// exists and points to a `glass_shell.exe --open-settings` command.
 pub fn is_desktop_context_menu_enabled() -> bool {
+    desktop_context_menu_command().is_some()
+}
+
+/// For the switch in Settings: an entry of another copy counts as off, so switching it on takes the
+/// entry over. The same as `is_autostart_enabled`.
+pub fn is_desktop_context_menu_ours() -> bool {
+    is_desktop_context_menu_enabled() && desktop_context_menu_other_copy().is_none()
+}
+
+/// The program that a registered desktop menu command starts.
+fn desktop_menu_exe(command: &str) -> Option<PathBuf> {
+    parse_autostart_exe_path(command)
+}
+
+/// Points the autostart and desktop menu entries at this copy when the one they start is gone, for
+/// example after the portable folder was moved. An entry of another copy that still exists is left
+/// alone: which of the two starts is for the user to choose. Returns the repaired entries.
+pub fn repair_dead_startup_entries() -> Vec<&'static str> {
+    let mut repaired = Vec::new();
+    // A run with its own data folder is a guest: it must not take over the system entries.
+    if matches!(
+        glass_core::paths::current_paths().mode,
+        glass_core::paths::StorageMode::CustomDataDir { .. }
+    ) {
+        return repaired;
+    }
+    let mut note = |name: &'static str, result: Result<(), String>| match result {
+        Ok(()) => repaired.push(name),
+        Err(e) => glass_core::logging::log_msg(
+            glass_core::LogLevel::Warn,
+            "startup",
+            &format!("{name}: cannot repair the entry: {e}"),
+        ),
+    };
+    // Only the path is dead: an autostart that the user switched off in Task Manager stays off.
+    if matches!(diagnose_autostart_status(), AutostartStatus::PathMissing(_))
+        && read_startup_approved_enabled()
+    {
+        note("autostart", set_autostart(true));
+    }
+    let menu_is_dead = desktop_context_menu_command()
+        .and_then(|command| desktop_menu_exe(&command))
+        .is_some_and(|exe| !exe.exists());
+    if menu_is_dead {
+        note("desktop_menu", set_desktop_context_menu_enabled(true));
+    }
+    repaired
+}
+
+/// The registered command when it starts a GlassShell other than this one.
+pub fn desktop_context_menu_other_copy() -> Option<String> {
+    let registered = desktop_context_menu_command()?;
+    let current = format_desktop_context_menu_command(&std::env::current_exe().ok()?);
+    (!registered.eq_ignore_ascii_case(&current)).then_some(registered)
+}
+
+fn desktop_context_menu_command() -> Option<String> {
     // SAFETY: Read-only HKCU probe; handle always released by `OwnedRegKey`.
     unsafe {
         let mut hkey = HKEY::default();
@@ -2355,7 +2905,7 @@ pub fn is_desktop_context_menu_enabled() -> bool {
         )
         .is_err()
         {
-            return false;
+            return None;
         }
         let _guard = OwnedRegKey(hkey);
         let mut buf = vec![0u16; 520];
@@ -2370,12 +2920,13 @@ pub fn is_desktop_context_menu_enabled() -> bool {
         )
         .is_ok();
         if !ok || sz < 2 {
-            return false;
+            return None;
         }
         let end = (sz as usize / 2).min(buf.len());
         let val = String::from_utf16_lossy(&buf[..end]);
         let trimmed = val.trim_matches('\0');
-        is_owned_autostart_value(trimmed) && trimmed.contains("--open-settings")
+        (is_owned_autostart_value(trimmed) && trimmed.contains("--open-settings"))
+            .then(|| trimmed.to_string())
     }
 }
 
@@ -2500,9 +3051,6 @@ pub struct UninstallReport {
 }
 
 pub fn clean_uninstall(delete_exe: bool) -> UninstallReport {
-    if glass_core::paths::data_dir().join("identity").exists() {
-        let _ = crate::notification_bridge::unregister_sparse_package_identity();
-    }
     let rep = perform_safe_cleanup(
         &CleanupOptions {
             clear_cache: true,
@@ -3055,6 +3603,115 @@ fn remove_dir_best_effort_inner(
     all_ok
 }
 
+/// Folders GlassShell creates inside its data folder, children before parents.
+const OWNED_DATA_SUBDIRS: &[&str] = &[
+    "Config",
+    "Backups",
+    "Logs",
+    "Cache",
+    "clips",
+    "Updates",
+    "Wallpapers/Custom",
+    "Wallpapers",
+    "Themes",
+    "Profiles",
+];
+
+/// Whether `name` in the data subfolder `dir` ("" is the root) is something GlassShell writes.
+fn is_owned_data_entry(dir: &str, name: &str, is_dir: bool) -> bool {
+    let n = name.to_ascii_lowercase();
+    if is_dir {
+        return match dir {
+            "Cache" => matches!(n.as_str(), "wallpaper_fx" | "wallpaper_thumbs"),
+            "Backups" => n.starts_with("legacy-appdata"),
+            "Updates" => matches!(n.as_str(), "staging" | "rollback"),
+            _ => false,
+        };
+    }
+    match dir {
+        "" => {
+            matches!(
+                n.as_str(),
+                "clipboard.dat"
+                    | "clipboard.dat.tmp"
+                    | "spaces.toml"
+                    | "spaces.tmp"
+                    | "spaces.corrupt.toml"
+            ) || n.starts_with(".glass_write_test_")
+                || n.starts_with("glass_shell_recovery_")
+                || n.starts_with("clipboard.unreadable-")
+        }
+        "Config" => {
+            n.starts_with("config.") && (n.ends_with(".toml") || n.ends_with(".toml.tmp"))
+                || n.starts_with("topbar_modules.")
+                || matches!(n.as_str(), "update_history.toml" | "spaces.toml")
+        }
+        "Backups" => {
+            glass_core::backup::parse_glass_backup_ts(name).is_some()
+                || n == "glassshell-registry-backup.reg"
+        }
+        "Logs" => n.starts_with("glass_shell.log"),
+        "Cache" => n.starts_with("apps_index.v") || n == "battery-report.html",
+        "clips" => n.ends_with(".bin"),
+        "Updates" => {
+            n.starts_with("glassshell-") && (n.ends_with(".zip") || n.ends_with(".zip.part"))
+        }
+        _ => false,
+    }
+}
+
+/// Cleans `target`, which is `root` or a folder inside it, when the user chose `root` with
+/// `--data-dir`. The folder may hold other files, so only entries GlassShell writes are removed,
+/// then folders left empty. Returns `true` if `target` is gone.
+fn remove_owned_data(
+    root: &Path,
+    target: &Path,
+    bytes_freed: &mut u64,
+    failures: &mut Vec<String>,
+) -> bool {
+    for sub in OWNED_DATA_SUBDIRS.iter().copied().chain([""]) {
+        let dir = if sub.is_empty() {
+            root.to_path_buf()
+        } else {
+            root.join(sub)
+        };
+        if !dir.starts_with(target) {
+            continue;
+        }
+        // A linked folder leads outside the data folder: leave it alone.
+        match fs::symlink_metadata(&dir) {
+            Ok(m) if m.is_dir() && !is_symlink_or_junction(&m) => {}
+            _ => continue,
+        }
+        let entries = match fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(e) => {
+                failures.push(format!("{}: {e}", dir.display()));
+                continue;
+            }
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let name = entry.file_name();
+            if !is_symlink_or_junction(&meta)
+                && is_owned_data_entry(sub, &name.to_string_lossy(), meta.is_dir())
+            {
+                remove_dir_best_effort(&path, bytes_freed, failures);
+            }
+        }
+        let is_empty = fs::read_dir(&dir).is_ok_and(|mut rd| rd.next().is_none());
+        if is_empty {
+            if let Err(e) = fs::remove_dir(&dir) {
+                failures.push(format!("{}: {e}", dir.display()));
+            }
+        }
+    }
+    !target.exists()
+}
+
 fn build_self_delete_command(exe: &Path, pid: u32) -> Command {
     let mut cmd = Command::new(pwsh_51_exe());
     cmd.env("GLASS_SELF_EXE", exe)
@@ -3103,7 +3760,13 @@ fn perform_safe_cleanup_internal(
                 Ok(()) => rep
                     .preserved_items
                     .push(format!("Backup exported: {}", dest.display())),
-                Err(e) => rep.failures.push(format!("Backup export failed: {e}")),
+                Err(e) => {
+                    rep.failures.push(format!("Backup export failed: {e}"));
+                    // The user asked for a copy first: without it, delete nothing.
+                    if opts.remove_config_and_data {
+                        return rep;
+                    }
+                }
             }
         }
     }
@@ -3248,7 +3911,23 @@ fn perform_safe_cleanup_internal(
             continue;
         }
         let mut freed_here = 0u64;
-        if remove_dir_best_effort(&dir, &mut freed_here, &mut rep.failures) {
+        let user_chosen_root = match &paths.mode {
+            glass_core::paths::StorageMode::CustomDataDir { root } if dir.starts_with(root) => {
+                Some(root)
+            }
+            _ => None,
+        };
+        let removed = match user_chosen_root {
+            Some(root) => remove_owned_data(root, &dir, &mut freed_here, &mut rep.failures),
+            None => remove_dir_best_effort(&dir, &mut freed_here, &mut rep.failures),
+        };
+        if user_chosen_root.is_some() && !removed {
+            rep.preserved_items.push(format!(
+                "Files not created by GlassShell were kept: {}",
+                dir.display()
+            ));
+        }
+        if removed {
             rep.bytes_freed = rep.bytes_freed.saturating_add(freed_here);
             rep.removed_items
                 .push(format!("{label}: {}", dir.display()));
@@ -3293,7 +3972,7 @@ fn perform_safe_cleanup_internal(
 
 // --- Native Backup Export / Import File Dialogs ---
 
-pub fn pick_export_zip_path(owner: HWND, default_name: &str) -> Option<PathBuf> {
+pub fn pick_export_zip_path(owner: HWND, default_name: &str, title: &str) -> Option<PathBuf> {
     unsafe {
         let mut buf = vec![0u16; 520];
         let def = to_wide(default_name);
@@ -3304,7 +3983,7 @@ pub fn pick_export_zip_path(owner: HWND, default_name: &str) -> Option<PathBuf> 
             .encode_utf16()
             .collect();
         let def_ext = to_wide("zip");
-        let title = to_wide("Export GlassShell Archive");
+        let title = to_wide(title);
 
         let mut ofn = OPENFILENAMEW {
             lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
@@ -3327,14 +4006,14 @@ pub fn pick_export_zip_path(owner: HWND, default_name: &str) -> Option<PathBuf> 
     }
 }
 
-pub fn pick_import_backup_path(owner: HWND) -> Option<PathBuf> {
+pub fn pick_import_backup_path(owner: HWND, title: &str) -> Option<PathBuf> {
     unsafe {
         let mut buf = vec![0u16; 520];
         let filter: Vec<u16> =
             "GlassShell Backup (*.zip;*.toml)\0*.zip;*.toml\0All Files (*.*)\0*.*\0\0"
                 .encode_utf16()
                 .collect();
-        let title = to_wide("Import GlassShell Backup");
+        let title = to_wide(title);
 
         let mut ofn = OPENFILENAMEW {
             lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
@@ -3423,14 +4102,14 @@ pub fn pick_import_config_path(owner: HWND) -> Option<PathBuf> {
 
 /// Opens the native Windows file picker for selecting an application executable or shortcut
 /// (e.g. Spotify.exe, Discord.exe, Telegram.exe) to add to Control Center or Dock.
-pub fn pick_executable_path(owner: HWND) -> Option<PathBuf> {
+pub fn pick_executable_path(owner: HWND, title: &str) -> Option<PathBuf> {
     unsafe {
         let mut buf = vec![0u16; 1024];
         let filter: Vec<u16> =
             "Applications (*.exe;*.lnk;*.bat;*.cmd)\0*.exe;*.lnk;*.bat;*.cmd\0All Files (*.*)\0*.*\0\0"
                 .encode_utf16()
                 .collect();
-        let title = to_wide("Select Application");
+        let title = to_wide(title);
 
         let mut ofn = OPENFILENAMEW {
             lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
@@ -3456,14 +4135,14 @@ pub fn pick_executable_path(owner: HWND) -> Option<PathBuf> {
 
 /// Opens the native Windows file picker for selecting a local photo (JPG/PNG/BMP/WebP/GIF)
 /// for the desktop Photos widget.
-pub fn pick_image_path(owner: HWND) -> Option<PathBuf> {
+pub fn pick_image_path(owner: HWND, title: &str) -> Option<PathBuf> {
     unsafe {
         let mut buf = vec![0u16; 1024];
         let filter: Vec<u16> =
             "Images (*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.gif)\0*.jpg;*.jpeg;*.png;*.bmp;*.webp;*.gif\0All Files (*.*)\0*.*\0\0"
                 .encode_utf16()
                 .collect();
-        let title = to_wide("Select Photo");
+        let title = to_wide(title);
 
         let mut ofn = OPENFILENAMEW {
             lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
@@ -3546,6 +4225,14 @@ pub fn get_keyboard_layout_code() -> String {
     }
 }
 
+/// Pure battery presence check from Win32 `SYSTEM_POWER_STATUS` fields:
+/// checks bitmask `(battery_flag & 128) == 0` (bit 7 = "No system battery"),
+/// rejects `255` ("Unknown status"), and requires `life_percent <= 100`.
+#[inline]
+pub fn is_battery_present(battery_flag: u8, life_percent: u8) -> bool {
+    battery_flag != 255 && (battery_flag & 128) == 0 && life_percent <= 100
+}
+
 /// Returns `Some((percent, is_charging))` if the system has a battery, or `None` on desktop PCs without battery.
 pub fn get_battery_info() -> Option<(u8, bool)> {
     get_battery_status_full().map(|(pct, charging, _)| (pct, charging))
@@ -3555,13 +4242,12 @@ pub fn get_battery_info() -> Option<(u8, bool)> {
 pub fn get_battery_status_full() -> Option<(u8, bool, bool)> {
     unsafe {
         let mut status = SYSTEM_POWER_STATUS::default();
-        if GetSystemPowerStatus(&mut status).is_ok() {
-            // 128 = no system battery, 255 = unknown
-            if status.BatteryFlag != 128 && status.BatteryLifePercent <= 100 {
-                let charging = status.ACLineStatus == 1 || (status.BatteryFlag & 8) != 0;
-                let saver = (status.SystemStatusFlag & 1) != 0;
-                return Some((status.BatteryLifePercent, charging, saver));
-            }
+        if GetSystemPowerStatus(&mut status).is_ok()
+            && is_battery_present(status.BatteryFlag, status.BatteryLifePercent)
+        {
+            let charging = status.ACLineStatus == 1 || (status.BatteryFlag & 8) != 0;
+            let saver = (status.SystemStatusFlag & 1) != 0;
+            return Some((status.BatteryLifePercent, charging, saver));
         }
         None
     }
@@ -3601,7 +4287,6 @@ pub enum BatteryRecommendation {
     ShortenSleepTimeout,
     SetEnergySaverThreshold,
     LowerBrightness,
-    LowerRefreshRate,
     EnableDarkMode,
 }
 
@@ -3610,8 +4295,6 @@ pub fn evaluate_battery_recommendations(
     details: &BatteryDetails,
     energy_saver: bool,
     brightness: Option<f32>,
-    display_hz: u32,
-    supports_60hz: bool,
     windows_dark_mode: bool,
 ) -> Vec<BatteryRecommendation> {
     let mut recs = Vec::new();
@@ -3634,9 +4317,6 @@ pub fn evaluate_battery_recommendations(
     if brightness.map(|b| b > 0.75).unwrap_or(false) {
         recs.push(BatteryRecommendation::LowerBrightness);
     }
-    if display_hz > 60 && supports_60hz {
-        recs.push(BatteryRecommendation::LowerRefreshRate);
-    }
     if !windows_dark_mode {
         recs.push(BatteryRecommendation::EnableDarkMode);
     }
@@ -3651,7 +4331,6 @@ pub fn apply_battery_recommendation(rec: BatteryRecommendation) -> bool {
         BatteryRecommendation::ShortenScreenTimeout => set_screen_timeout_dc_minutes(3),
         BatteryRecommendation::ShortenSleepTimeout => set_sleep_timeout_dc_minutes(5),
         BatteryRecommendation::SetEnergySaverThreshold => set_battery_saver_threshold(20),
-        BatteryRecommendation::LowerRefreshRate => set_display_refresh_rate(60),
         BatteryRecommendation::EnableDarkMode => set_windows_dark_theme_enabled(true),
         BatteryRecommendation::LowerBrightness => false,
     }
@@ -3671,6 +4350,7 @@ const GUID_SUB_SLEEP: GUID = GUID::from_u128(0x238c9fa8_0aad_41ed_83f4_97be242c8
 const GUID_STANDBYIDLE: GUID = GUID::from_u128(0x29f6c1db_86da_48c5_9fdb_f2b67b1f44da);
 const GUID_SUB_ENERGYSAVER: GUID = GUID::from_u128(0xde830923_a562_41af_a086_e3a2c6bad2da);
 const GUID_ESBATTTHRESHOLD: GUID = GUID::from_u128(0xe69653ca_cf7f_4f05_aa73_cb833fa90ad4);
+const GUID_ESPOLICY: GUID = GUID::from_u128(0x5c5bb349_ad29_4ee2_9d0b_2b25270f7a81);
 
 const SCHEME_POWER_SAVER: &str = "a1841308-3541-4fab-bc81-f71556f20b4a";
 const SCHEME_BALANCED: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
@@ -3714,6 +4394,25 @@ fn query_native_dc_value(subgroup: &GUID, setting: &GUID) -> Option<u32> {
     }
 }
 
+fn query_native_ac_value(subgroup: &GUID, setting: &GUID) -> Option<u32> {
+    unsafe {
+        let active = native_active_power_scheme()?;
+        let mut val: u32 = 0;
+        let rc = PowerReadACValueIndex(
+            HKEY::default(),
+            Some(&active),
+            Some(subgroup),
+            Some(setting),
+            &mut val,
+        );
+        if rc == ERROR_SUCCESS {
+            Some(val)
+        } else {
+            None
+        }
+    }
+}
+
 fn write_native_dc_value(subgroup: &GUID, setting: &GUID, val: u32) -> bool {
     unsafe {
         let Some(active) = native_active_power_scheme() else {
@@ -3743,65 +4442,169 @@ fn write_native_ac_value(subgroup: &GUID, setting: &GUID, val: u32) -> bool {
 }
 
 static SAVED_ES_THRESHOLD: AtomicU8 = AtomicU8::new(20);
+static SAVED_ES_AC_POLICY: AtomicU8 = AtomicU8::new(0);
 
-/// Immediately enables or disables Windows Energy Saver (both battery threshold & power mode).
-pub fn toggle_energy_saver(enable: bool) -> bool {
+/// Result of attempting to toggle Windows Energy Saver (handling AC-only desktops honestly).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnergySaverToggleOutcome {
+    Enabled,
+    Disabled,
+    AcOnlyUnsupported,
+    Failed,
+}
+
+fn powercfg_set_ac_setting(subgroup: &str, setting: &str, val: &str) -> bool {
+    let ok = Command::new(sys32_exe("powercfg.exe"))
+        .args(["/setacvalueindex", "SCHEME_CURRENT", subgroup, setting, val])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if ok {
+        let _ = Command::new(sys32_exe("powercfg.exe"))
+            .args(["/setactive", "SCHEME_CURRENT"])
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .status();
+    }
+    ok
+}
+
+fn powercfg_set_dc_setting(subgroup: &str, setting: &str, val: &str) -> bool {
+    let ok = Command::new(sys32_exe("powercfg.exe"))
+        .args(["/setdcvalueindex", "SCHEME_CURRENT", subgroup, setting, val])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if ok {
+        let _ = Command::new(sys32_exe("powercfg.exe"))
+            .args(["/setactive", "SCHEME_CURRENT"])
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .status();
+    }
+    ok
+}
+
+/// Immediately enables or disables Windows Energy Saver (DC/AC threshold, policy, overlay, EcoQoS)
+/// and returns an honest outcome reflecting whether the host OS honored the transition.
+pub fn toggle_energy_saver_detailed(enable: bool) -> EnergySaverToggleOutcome {
+    let mut status = SYSTEM_POWER_STATUS::default();
+    let st_ok = unsafe { GetSystemPowerStatus(&mut status).is_ok() };
+    let has_battery = st_ok && is_battery_present(status.BatteryFlag, status.BatteryLifePercent);
+    let ac_online = st_ok && status.ACLineStatus == 1;
+
     let threshold: u8 = if enable {
         if let Some(cur) = query_native_dc_value(&GUID_SUB_ENERGYSAVER, &GUID_ESBATTTHRESHOLD) {
             if cur < 100 {
                 SAVED_ES_THRESHOLD.store(cur as u8, Ordering::Relaxed);
             }
         }
+        if let Some(pol) = query_native_ac_value(&GUID_SUB_ENERGYSAVER, &GUID_ESPOLICY) {
+            SAVED_ES_AC_POLICY.store((pol.min(1)) as u8, Ordering::Relaxed);
+        }
         100
     } else {
         SAVED_ES_THRESHOLD.load(Ordering::Relaxed).min(99)
     };
+    let policy_ac: u32 = if enable {
+        1
+    } else {
+        SAVED_ES_AC_POLICY.load(Ordering::Relaxed).min(1) as u32
+    };
+    let policy_dc: u32 = if enable { 1 } else { 0 };
+    let thr_str = threshold.to_string();
+    let pol_ac_str = policy_ac.to_string();
+    let pol_dc_str = policy_dc.to_string();
+
     let ok_dc = set_battery_saver_threshold(threshold);
-    let ok_ac = if write_native_ac_value(
+    let ok_ac = write_native_ac_value(
         &GUID_SUB_ENERGYSAVER,
         &GUID_ESBATTTHRESHOLD,
         threshold as u32,
-    ) {
-        true
+    ) || powercfg_set_ac_setting("SUB_ENERGYSAVER", "ESBATTTHRESHOLD", &thr_str);
+    let ok_pol_ac = write_native_ac_value(&GUID_SUB_ENERGYSAVER, &GUID_ESPOLICY, policy_ac)
+        || powercfg_set_ac_setting("SUB_ENERGYSAVER", "ESPOLICY", &pol_ac_str);
+    let ok_pol_dc = write_native_dc_value(&GUID_SUB_ENERGYSAVER, &GUID_ESPOLICY, policy_dc)
+        || powercfg_set_dc_setting("SUB_ENERGYSAVER", "ESPOLICY", &pol_dc_str);
+
+    // Attempt Win10/11 overlay scheme cleanly (never mutating or breaking OEM power plans).
+    let overlay_guid = if enable {
+        OVERLAY_BETTER_BATTERY
     } else {
-        let val = threshold.to_string();
-        Command::new(sys32_exe("powercfg.exe"))
-            .args([
-                "/setacvalueindex",
-                "SCHEME_CURRENT",
-                "SUB_ENERGYSAVER",
-                "ESBATTTHRESHOLD",
-                &val,
-            ])
-            .creation_flags(CREATE_NO_WINDOW.0)
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
+        OVERLAY_BALANCED
     };
-    let ok_mode = set_power_mode(if enable {
-        PowerMode::PowerSaver
+    let ok_overlay = unsafe {
+        if let Ok(lib) = LoadLibraryExW(w!("powrprof.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) {
+            type SetOverlayFn = unsafe extern "system" fn(*const GUID) -> u32;
+            let ok = if let Some(proc) = GetProcAddress(lib, s!("PowerSetActiveOverlayScheme")) {
+                let func: SetOverlayFn = std::mem::transmute(proc);
+                func(&overlay_guid) == 0
+            } else {
+                false
+            };
+            let _ = FreeLibrary(lib);
+            ok
+        } else {
+            false
+        }
+    };
+    let _ = set_process_eco_qos(enable);
+    suppress_self_triggered_power_toasts(4_500);
+
+    let effective_now = is_energy_saver_effective();
+    let any_wrote = ok_dc || ok_ac || ok_pol_ac || ok_pol_dc || ok_overlay;
+    if !has_battery && ac_online && effective_now != enable {
+        return EnergySaverToggleOutcome::AcOnlyUnsupported;
+    }
+    if any_wrote || effective_now == enable {
+        if enable {
+            EnergySaverToggleOutcome::Enabled
+        } else {
+            EnergySaverToggleOutcome::Disabled
+        }
     } else {
-        PowerMode::Balanced
-    });
-    ok_dc || ok_ac || ok_mode
+        EnergySaverToggleOutcome::Failed
+    }
 }
 
-/// Returns `true` if Windows Energy Saver is active via system status, active power mode, or 100% threshold.
+/// Immediately enables or disables Windows Energy Saver (both battery threshold & power mode).
+pub fn toggle_energy_saver(enable: bool) -> bool {
+    matches!(
+        toggle_energy_saver_detailed(enable),
+        EnergySaverToggleOutcome::Enabled | EnergySaverToggleOutcome::Disabled
+    )
+}
+
+/// Returns `true` if Windows Energy Saver is active via system status, active power mode, or active source settings.
 pub fn is_energy_saver_effective() -> bool {
+    let mut ac_online = false;
     unsafe {
         let mut status = SYSTEM_POWER_STATUS::default();
-        if GetSystemPowerStatus(&mut status).is_ok() && (status.SystemStatusFlag & 1) != 0 {
-            return true;
+        if GetSystemPowerStatus(&mut status).is_ok() {
+            if (status.SystemStatusFlag & 1) != 0 {
+                return true;
+            }
+            ac_online = status.ACLineStatus == 1;
         }
     }
     if get_active_power_mode() == PowerMode::PowerSaver {
         return true;
     }
-    query_native_dc_value(&GUID_SUB_ENERGYSAVER, &GUID_ESBATTTHRESHOLD) == Some(100)
+    if ac_online {
+        let thr = query_native_ac_value(&GUID_SUB_ENERGYSAVER, &GUID_ESBATTTHRESHOLD);
+        let pol = query_native_ac_value(&GUID_SUB_ENERGYSAVER, &GUID_ESPOLICY);
+        thr == Some(100) && pol == Some(1)
+    } else {
+        query_native_dc_value(&GUID_SUB_ENERGYSAVER, &GUID_ESBATTTHRESHOLD) == Some(100)
+    }
 }
 
 /// Windows `GUID_POWER_SAVING_STATUS` (`{E00958C0-C213-4ACE-AC77-FECCED2EEEA5}`).
 pub const GUID_POWER_SAVING_STATUS: GUID = GUID::from_u128(0xE00958C0_C213_4ACE_AC77_FECCED2EEEA5);
+/// Windows `GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS` (`{02731015-4510-4526-99E6-E5A17EBD1AEA}`).
+/// Delivers zero-polling internal panel brightness percentages (`0..=100`) on `WM_POWERBROADCAST`.
+pub const GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS: GUID =
+    GUID::from_u128(0x02731015_4510_4526_99E6_E5A17EBD1AEA);
 
 /// Display power state delivered by `GUID_CONSOLE_DISPLAY_STATE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3862,6 +4665,10 @@ impl PowerSettingNotifyGuard {
 
     pub fn register_acdc_power_source(hwnd: HWND) -> Option<Self> {
         Self::register_guid(hwnd, &GUID_ACDC_POWER_SOURCE)
+    }
+
+    pub fn register_monitor_brightness(hwnd: HWND) -> Option<Self> {
+        Self::register_guid(hwnd, &GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS)
     }
 }
 
@@ -3964,6 +4771,12 @@ pub fn parse_display_state_broadcast(wparam: usize, lparam: isize) -> Option<Dis
         2 => Some(DisplayPowerState::Dimmed),
         _ => None,
     }
+}
+
+/// Parses a `WM_POWERBROADCAST` message for `GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS` (`0..=100`).
+pub fn parse_monitor_brightness_broadcast(wparam: usize, lparam: isize) -> Option<u8> {
+    let raw = parse_power_broadcast_value(wparam, lparam, &GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS)?;
+    Some(raw.min(100) as u8)
 }
 
 /// Parses a `WM_POWERBROADCAST` message for `GUID_ACDC_POWER_SOURCE`.
@@ -4172,7 +4985,7 @@ pub fn set_battery_saver_threshold(percent: u8) -> bool {
 pub fn get_battery_details() -> BatteryDetails {
     let mut status = SYSTEM_POWER_STATUS::default();
     let ok = unsafe { GetSystemPowerStatus(&mut status).is_ok() };
-    let present = ok && status.BatteryFlag != 128 && status.BatteryLifePercent <= 100;
+    let present = ok && is_battery_present(status.BatteryFlag, status.BatteryLifePercent);
     let percent = if present {
         status.BatteryLifePercent
     } else {
@@ -4412,8 +5225,13 @@ pub fn get_master_volume() -> Option<(f32, bool)> {
 
 pub fn set_master_volume(level: f32) {
     let clamped = level.clamp(0.0, 1.0);
+    let pct = (clamped * 100.0).round() as u8;
+    crate::hardware_events::note_local_volume_change(pct, false);
     let _ = with_default_audio_endpoint(|endpoint| unsafe {
-        let _ = endpoint.SetMasterVolumeLevelScalar(clamped, std::ptr::null());
+        let _ = endpoint.SetMasterVolumeLevelScalar(
+            clamped,
+            &crate::hardware_events::GLASSSHELL_AUDIO_EVENT_CTX,
+        );
         Some(())
     });
 }
@@ -4421,10 +5239,96 @@ pub fn set_master_volume(level: f32) {
 pub fn toggle_master_mute() {
     let _ = with_default_audio_endpoint(|endpoint| unsafe {
         if let Ok(muted) = endpoint.GetMute() {
-            let _ = endpoint.SetMute(!muted.as_bool(), std::ptr::null());
+            let next = !muted.as_bool();
+            let pct = endpoint
+                .GetMasterVolumeLevelScalar()
+                .map(|v| (v.clamp(0.0, 1.0) * 100.0).round() as u8)
+                .unwrap_or(0);
+            crate::hardware_events::note_local_volume_change(pct, next);
+            let _ = endpoint.SetMute(next, &crate::hardware_events::GLASSSHELL_AUDIO_EVENT_CTX);
         }
         Some(())
     });
+}
+
+/// A key that changes the output volume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VolumeKey {
+    Up,
+    Down,
+    Mute,
+}
+
+/// Percent per key press, the same as in Windows.
+const VOLUME_KEY_STEP: u8 = 2;
+
+/// What a volume key makes of `(percent, muted)`. The keys walk an even grid and "up" also brings
+/// the sound back, like in Windows.
+fn volume_after_key(pct: u8, muted: bool, key: VolumeKey) -> (u8, bool) {
+    let step = VOLUME_KEY_STEP;
+    let pct = pct.min(100);
+    match key {
+        VolumeKey::Up => ((pct / step * step + step).min(100), false),
+        VolumeKey::Down => (pct.div_ceil(step).saturating_sub(1) * step, muted),
+        VolumeKey::Mute => (pct, !muted),
+    }
+}
+
+/// Does what the key asks for. Returns the new state, `None` when there is no output device.
+pub fn press_volume_key(key: VolumeKey) -> Option<(u8, bool)> {
+    with_default_audio_endpoint(|endpoint| {
+        // SAFETY: calls on a live endpoint with a context that outlives them.
+        unsafe {
+            let own = &crate::hardware_events::GLASSSHELL_AUDIO_EVENT_CTX;
+            let level = endpoint.GetMasterVolumeLevelScalar().ok()?;
+            let was = (
+                (level.clamp(0.0, 1.0) * 100.0).round() as u8,
+                endpoint.GetMute().ok()?.as_bool(),
+            );
+            let next = volume_after_key(was.0, was.1, key);
+            crate::hardware_events::note_local_volume_change(next.0, next.1);
+            if next.0 != was.0 {
+                endpoint
+                    .SetMasterVolumeLevelScalar(f32::from(next.0) / 100.0, own)
+                    .ok()?;
+            }
+            if next.1 != was.1 {
+                endpoint.SetMute(next.1, own).ok()?;
+            }
+            Some(next)
+        }
+    })
+}
+
+#[cfg(test)]
+mod startup_entry_tests {
+    use super::{desktop_menu_exe, format_desktop_context_menu_command};
+    use std::path::Path;
+
+    #[test]
+    fn the_program_of_a_desktop_menu_command_is_found_again() {
+        let exe = Path::new(r"C:\Tools\Glass Shell\glass_shell.exe");
+        let command = format_desktop_context_menu_command(exe);
+        assert_eq!(desktop_menu_exe(&command).as_deref(), Some(exe));
+    }
+}
+
+#[cfg(test)]
+mod volume_key_tests {
+    use super::{volume_after_key, VolumeKey};
+
+    #[test]
+    fn volume_keys_step_like_windows() {
+        assert_eq!(volume_after_key(52, false, VolumeKey::Up), (54, false));
+        assert_eq!(volume_after_key(52, false, VolumeKey::Down), (50, false));
+        assert_eq!(volume_after_key(53, false, VolumeKey::Up), (54, false));
+        assert_eq!(volume_after_key(53, false, VolumeKey::Down), (52, false));
+        assert_eq!(volume_after_key(100, false, VolumeKey::Up), (100, false));
+        assert_eq!(volume_after_key(0, false, VolumeKey::Down), (0, false));
+        assert_eq!(volume_after_key(40, true, VolumeKey::Up), (42, false));
+        assert_eq!(volume_after_key(40, true, VolumeKey::Down), (38, true));
+        assert_eq!(volume_after_key(40, false, VolumeKey::Mute), (40, true));
+    }
 }
 
 fn with_default_mic_endpoint<T>(f: impl Fn(&IAudioEndpointVolume) -> Option<T>) -> Option<T> {
@@ -4438,13 +5342,32 @@ fn with_default_mic_endpoint<T>(f: impl Fn(&IAudioEndpointVolume) -> Option<T>) 
     )
 }
 
+/// Non-blocking cached mirror of the default microphone mute state (`0 = unknown, 1 = live, 2 = muted`).
+static CACHED_MIC_MUTED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Returns the last known microphone mute state without touching COM (safe on UI render paths).
+pub fn cached_mic_muted() -> Option<bool> {
+    match CACHED_MIC_MUTED.load(std::sync::atomic::Ordering::Acquire) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}
+
 /// Reads default microphone input volume (`0.0..=1.0`, `is_muted`) via Core Audio `eCapture`.
 pub fn get_master_mic_volume() -> Option<(f32, bool)> {
-    with_default_mic_endpoint(|endpoint| unsafe {
+    let res = with_default_mic_endpoint(|endpoint| unsafe {
         let level = endpoint.GetMasterVolumeLevelScalar().ok()?;
         let muted = endpoint.GetMute().ok()?.as_bool();
         Some((level.clamp(0.0, 1.0), muted))
-    })
+    });
+    if let Some((_, muted)) = res {
+        CACHED_MIC_MUTED.store(
+            if muted { 2 } else { 1 },
+            std::sync::atomic::Ordering::Release,
+        );
+    }
+    res
 }
 
 pub fn set_master_mic_volume(level: f32) {
@@ -4453,18 +5376,44 @@ pub fn set_master_mic_volume(level: f32) {
         let _ = endpoint.SetMasterVolumeLevelScalar(clamped, std::ptr::null());
         if clamped > 0.001 {
             let _ = endpoint.SetMute(false, std::ptr::null());
+            CACHED_MIC_MUTED.store(1, std::sync::atomic::Ordering::Release);
         }
         Some(())
     });
 }
 
-pub fn toggle_master_mic_mute() {
-    let _ = with_default_mic_endpoint(|endpoint| unsafe {
-        if let Ok(muted) = endpoint.GetMute() {
-            let _ = endpoint.SetMute(!muted.as_bool(), std::ptr::null());
-        }
+/// Sets default microphone mute explicitly and updates [`cached_mic_muted`].
+pub fn set_master_mic_mute(muted: bool) -> bool {
+    let ok = with_default_mic_endpoint(|endpoint| unsafe {
+        endpoint.SetMute(muted, std::ptr::null()).ok()?;
         Some(())
+    })
+    .is_some();
+    if ok {
+        CACHED_MIC_MUTED.store(
+            if muted { 2 } else { 1 },
+            std::sync::atomic::Ordering::Release,
+        );
+    }
+    ok
+}
+
+/// Toggles default microphone mute and returns the new muted state (`Some(true)` = muted).
+pub fn toggle_master_mic_mute_returning() -> Option<bool> {
+    let next = with_default_mic_endpoint(|endpoint| unsafe {
+        let muted = endpoint.GetMute().ok()?.as_bool();
+        let target = !muted;
+        endpoint.SetMute(target, std::ptr::null()).ok()?;
+        Some(target)
     });
+    if let Some(m) = next {
+        CACHED_MIC_MUTED.store(if m { 2 } else { 1 }, std::sync::atomic::Ordering::Release);
+    }
+    next
+}
+
+pub fn toggle_master_mic_mute() {
+    let _ = toggle_master_mic_mute_returning();
 }
 
 /// Local date/time parts using Win32 `GetLocalTime` (zero external time crate).
@@ -4576,6 +5525,96 @@ impl LocalDateTime {
     }
 }
 
+/// Weekday and date in the interface language, e.g. "Tuesday, December 22" or "Вторник, 22 декабря".
+/// Windows supplies the word order and the grammatical case. `None` if it lacks the locale.
+pub fn localized_weekday_date(
+    year: u16,
+    month: u16,
+    day: u16,
+    lang: glass_core::UiLang,
+) -> Option<String> {
+    use windows::Win32::Globalization::{
+        GetDateFormatEx, GetLocaleInfoEx, ENUM_DATE_FORMATS_FLAGS, LOCALE_SMONTHDAY,
+    };
+    let locale: Vec<u16> = lang.code().encode_utf16().chain(Some(0)).collect();
+    let st = windows::Win32::Foundation::SYSTEMTIME {
+        wYear: year,
+        wMonth: month,
+        wDay: day,
+        ..Default::default()
+    };
+    let fetch = |fmt: windows::core::PCWSTR| {
+        let mut buf = [0u16; 96];
+        let n = unsafe {
+            GetDateFormatEx(
+                windows::core::PCWSTR(locale.as_ptr()),
+                ENUM_DATE_FORMATS_FLAGS(0),
+                Some(&st),
+                fmt,
+                Some(&mut buf),
+                windows::core::PCWSTR::null(),
+            )
+        };
+        (n > 1).then(|| String::from_utf16_lossy(&buf[..n as usize - 1]))
+    };
+    let weekday = fetch(windows::core::w!("dddd"))?;
+    // The locale's own "month day" pattern: right order and grammatical case. (`DATE_MONTHDAY`
+    // would do the same, but Windows rejects that flag with ERROR_INVALID_FLAGS.)
+    let mut pattern = [0u16; 80];
+    let n = unsafe {
+        GetLocaleInfoEx(
+            windows::core::PCWSTR(locale.as_ptr()),
+            LOCALE_SMONTHDAY,
+            Some(&mut pattern),
+        )
+    };
+    if n <= 1 {
+        return None;
+    }
+    let date = fetch(windows::core::PCWSTR(pattern.as_ptr()))?;
+    let mut chars = weekday.chars();
+    let first: String = chars.next()?.to_uppercase().collect();
+    Some(format!("{first}{}, {date}", chars.as_str()))
+}
+
+/// One value of a locale (`None`: the user's regional format).
+fn locale_info(locale: Option<&str>, what: u32) -> Option<String> {
+    let name: Option<Vec<u16>> = locale.map(|l| l.encode_utf16().chain(Some(0)).collect());
+    let ptr = name.as_ref().map_or(windows::core::PCWSTR::null(), |n| {
+        windows::core::PCWSTR(n.as_ptr())
+    });
+    let mut buf = [0u16; 80];
+    // SAFETY: `ptr` is null or a NUL-terminated string that outlives the call.
+    let n = unsafe { windows::Win32::Globalization::GetLocaleInfoEx(ptr, what, Some(&mut buf)) };
+    (n > 1).then(|| String::from_utf16_lossy(&buf[..n as usize - 1]))
+}
+
+/// First day of the week from the Windows regional format: 0 = Monday … 6 = Sunday.
+pub fn region_first_weekday() -> u32 {
+    locale_info(None, windows::Win32::Globalization::LOCALE_IFIRSTDAYOFWEEK)
+        .and_then(|v| v.parse().ok())
+        .filter(|d| *d < 7)
+        .unwrap_or(0)
+}
+
+/// Whether the Windows regional format uses the 24-hour clock.
+pub fn region_uses_24h() -> bool {
+    locale_info(None, windows::Win32::Globalization::LOCALE_ITIME).as_deref() != Some("0")
+}
+
+/// Shortest weekday names of the interface language, Monday first.
+pub fn localized_short_weekdays(lang: glass_core::UiLang) -> [String; 7] {
+    const FALLBACK: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+    std::array::from_fn(|i| {
+        let day = windows::Win32::Globalization::LOCALE_SSHORTESTDAYNAME1 + i as u32;
+        let name = locale_info(Some(lang.code()), day).unwrap_or_else(|| FALLBACK[i].into());
+        let mut ch = name.chars();
+        ch.next()
+            .map(|c| c.to_uppercase().chain(ch).collect())
+            .unwrap_or_default()
+    })
+}
+
 pub fn localized_month_name(month: u16, lang: glass_core::UiLang) -> &'static str {
     let idx = (month as usize).saturating_sub(1).min(11);
     match lang {
@@ -4645,27 +5684,6 @@ pub fn execute_sign_out() -> bool {
     unsafe { ExitWindowsEx(EWX_LOGOFF, SHUTDOWN_REASON(0)).is_ok() }
 }
 
-/// Checks dynamically whether the current process has Windows Package Identity
-/// required for `UserNotificationListener`. Unpackaged Win32 builds return `false`.
-pub fn is_user_notification_listener_available() -> bool {
-    unsafe {
-        let Ok(hmod) = GetModuleHandleW(w!("kernel32.dll")) else {
-            return false;
-        };
-        let proc = GetProcAddress(hmod, s!("GetCurrentPackageFullName"));
-        if let Some(p) = proc {
-            type FnPkg = unsafe extern "system" fn(*mut u32, *mut u16) -> i32;
-            let f: FnPkg = std::mem::transmute(p);
-            let mut len = 0u32;
-            let rc = f(&mut len, std::ptr::null_mut());
-            // APPMODEL_ERROR_NO_PACKAGE = 15700; ERROR_INSUFFICIENT_BUFFER = 122 means packaged
-            rc == 122
-        } else {
-            false
-        }
-    }
-}
-
 pub fn open_notifications_settings() {
     shell_exec("open", "ms-settings:notifications", "");
 }
@@ -4726,11 +5744,17 @@ pub fn list_recent_items(limit: usize) -> Vec<RecentItem> {
         candidates.push((mtime, stem, p));
     }
     candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
-    for (_, name, path) in candidates.into_iter().take(limit) {
-        items.push(RecentItem {
-            name,
-            path: path.to_string_lossy().to_string(),
-        });
+    for (_, name, path) in candidates {
+        if items.len() >= limit {
+            break;
+        }
+        let path = path.to_string_lossy().to_string();
+        // Windows also puts links to app addresses here ("ms-screenclip:"). They are not files.
+        let is_file_link = crate::shortcut::resolve_lnk_shortcut_full(&path)
+            .is_none_or(|link| !link.target.is_empty());
+        if is_file_link {
+            items.push(RecentItem { name, path });
+        }
     }
     items
 }
@@ -4745,41 +5769,84 @@ pub fn open_recent_item(path: &str) {
 /// Required for DirectComposition flip-model alpha, WinRT GSMTC media sessions, and Per-Monitor DPI v2.
 pub const MIN_SUPPORTED_WINDOWS_BUILD: u32 = 17763;
 
-/// Reads the real OS build number from `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\CurrentBuildNumber`
-/// (unaffected by manifest compatibility shims).
-pub fn get_windows_build_number() -> u32 {
+#[repr(C)]
+struct RtlOsVersionInfoW {
+    dw_os_version_info_size: u32,
+    dw_major_version: u32,
+    dw_minor_version: u32,
+    dw_build_number: u32,
+    dw_platform_id: u32,
+    sz_csd_version: [u16; 128],
+}
+
+type RtlGetVersionFn = unsafe extern "system" fn(*mut RtlOsVersionInfoW) -> i32;
+
+static CACHED_OS_BUILD: OnceLock<u32> = OnceLock::new();
+
+fn read_os_build_via_rtl_get_version() -> Option<u32> {
+    // SAFETY: `ntdll.dll` is always mapped in every Windows process; `RtlGetVersion` writes into
+    // our initialized `RtlOsVersionInfoW` struct of exact matching `dw_os_version_info_size`.
     unsafe {
-        let mut hkey = HKEY::default();
-        if RegOpenKeyExW(
-            HKEY_LOCAL_MACHINE,
-            w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"),
-            0,
-            KEY_READ,
-            &mut hkey,
-        )
-        .is_err()
-        {
-            return 0;
-        }
-        let mut buf = [0u16; 64];
-        let mut byte_len = (buf.len() * 2) as u32;
-        let ok = RegQueryValueExW(
-            hkey,
-            w!("CurrentBuildNumber"),
-            None,
-            None,
-            Some(buf.as_mut_ptr() as *mut u8),
-            Some(&mut byte_len),
-        )
-        .is_ok();
-        let _ = RegCloseKey(hkey);
-        if ok && byte_len >= 2 {
-            let chars = (byte_len as usize / 2).min(buf.len());
-            let s = String::from_utf16_lossy(&buf[..chars]);
-            return s.trim_matches('\0').trim().parse::<u32>().unwrap_or(0);
+        let ntdll = GetModuleHandleW(w!("ntdll.dll")).ok()?;
+        let proc = GetProcAddress(ntdll, s!("RtlGetVersion"))?;
+        let rtl_get_version: RtlGetVersionFn = std::mem::transmute(proc);
+        let mut info = RtlOsVersionInfoW {
+            dw_os_version_info_size: std::mem::size_of::<RtlOsVersionInfoW>() as u32,
+            dw_major_version: 0,
+            dw_minor_version: 0,
+            dw_build_number: 0,
+            dw_platform_id: 0,
+            sz_csd_version: [0u16; 128],
+        };
+        if rtl_get_version(&mut info) == 0 && info.dw_build_number > 0 {
+            Some(info.dw_build_number)
+        } else {
+            None
         }
     }
-    0
+}
+
+/// Reads the real OS build number via `ntdll!RtlGetVersion` (cached, unaffected by manifest
+/// compatibility shims), matching `glass_gfx::windows_build_number()`. Falls back to
+/// `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\CurrentBuildNumber` only if `RtlGetVersion` fails.
+pub fn get_windows_build_number() -> u32 {
+    *CACHED_OS_BUILD.get_or_init(|| {
+        if let Some(build) = read_os_build_via_rtl_get_version() {
+            return build;
+        }
+        unsafe {
+            let mut hkey = HKEY::default();
+            if RegOpenKeyExW(
+                HKEY_LOCAL_MACHINE,
+                w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"),
+                0,
+                KEY_READ,
+                &mut hkey,
+            )
+            .is_err()
+            {
+                return 0;
+            }
+            let mut buf = [0u16; 64];
+            let mut byte_len = (buf.len() * 2) as u32;
+            let ok = RegQueryValueExW(
+                hkey,
+                w!("CurrentBuildNumber"),
+                None,
+                None,
+                Some(buf.as_mut_ptr() as *mut u8),
+                Some(&mut byte_len),
+            )
+            .is_ok();
+            let _ = RegCloseKey(hkey);
+            if ok && byte_len >= 2 {
+                let chars = (byte_len as usize / 2).min(buf.len());
+                let s = String::from_utf16_lossy(&buf[..chars]);
+                return s.trim_matches('\0').trim().parse::<u32>().unwrap_or(0);
+            }
+        }
+        0
+    })
 }
 
 /// System hardware & OS specifications for the macOS-style "About This PC" window.
@@ -4797,7 +5864,7 @@ pub struct SystemSpecs {
     pub os_build: String,
 }
 
-fn read_reg_string(root: HKEY, subkey: PCWSTR, value: PCWSTR) -> Option<String> {
+pub(crate) fn read_reg_string(root: HKEY, subkey: PCWSTR, value: PCWSTR) -> Option<String> {
     unsafe {
         let mut hkey = HKEY::default();
         if RegOpenKeyExW(root, subkey, 0, KEY_READ, &mut hkey).is_err() {
@@ -4834,7 +5901,7 @@ fn read_reg_string(root: HKEY, subkey: PCWSTR, value: PCWSTR) -> Option<String> 
     }
 }
 
-fn read_reg_dword(root: HKEY, subkey: PCWSTR, value: PCWSTR) -> Option<u32> {
+pub(crate) fn read_reg_dword(root: HKEY, subkey: PCWSTR, value: PCWSTR) -> Option<u32> {
     unsafe {
         let mut hkey = HKEY::default();
         if RegOpenKeyExW(root, subkey, 0, KEY_READ, &mut hkey).is_err() {
@@ -5011,7 +6078,7 @@ pub fn get_system_specs() -> SystemSpecs {
     if cpu_mhz > 0 {
         cpu_detail_parts.push(format!("{:.2} GHz", cpu_mhz as f64 / 1000.0));
     }
-    let processor_detail = cpu_detail_parts.join("  •  ");
+    let processor_detail = cpu_detail_parts.join(" · ");
 
     // Graphics via DXGI (skipping software renderers & duplicates; sort discrete GPU first)
     let mut gpu_entries: Vec<(usize, String)> = Vec::new();
@@ -5047,9 +6114,9 @@ pub fn get_system_specs() -> SystemSpecs {
                     if !name.is_empty() {
                         let ded = desc.DedicatedVideoMemory;
                         let formatted = if ded >= 512 * 1024 * 1024 {
-                            format!("{name}  •  {} VRAM", format_vram(ded))
+                            format!("{name} · {} VRAM", format_vram(ded))
                         } else if ded > 0 {
-                            format!("{name}  •  Integrated")
+                            format!("{name} · Integrated")
                         } else {
                             name
                         };
@@ -5119,16 +6186,12 @@ pub fn get_system_specs() -> SystemSpecs {
         (None, Some(ty)) => mem_parts.push(ty.to_string()),
         (None, None) => {}
     }
-    let memory = mem_parts.join("  •  ");
+    let memory = mem_parts.join(" · ");
 
-    // Primary display resolution & refresh rate
-    let (disp, _) = get_current_display_info();
+    // Primary display resolution
+    let disp = get_current_display_info();
     let display = if disp.width > 0 && disp.height > 0 {
-        if disp.hz > 0 {
-            format!("{} × {}  •  {} Hz", disp.width, disp.height, disp.hz)
-        } else {
-            format!("{} × {}", disp.width, disp.height)
-        }
+        format!("{} × {}", disp.width, disp.height)
     } else {
         String::new()
     };
@@ -5199,6 +6262,121 @@ pub fn copy_text_to_clipboard(text: &str) -> bool {
     }
 }
 
+/// Reads plain UTF-16 text from the Windows clipboard, bounded by `GlobalSize` and `max_chars`.
+pub fn read_text_from_clipboard(max_chars: usize) -> Option<String> {
+    const CF_UNICODETEXT: u32 = 13;
+    if max_chars == 0 {
+        return Some(String::new());
+    }
+    // SAFETY: Balanced OpenClipboard/CloseClipboard and GlobalLock/GlobalUnlock calls;
+    // reads are bounded strictly by GlobalSize(hmem) and copied into an aligned Vec<u16>.
+    unsafe {
+        if OpenClipboard(HWND::default()).is_err() {
+            return None;
+        }
+        let result = (|| -> Option<String> {
+            let handle = GetClipboardData(CF_UNICODETEXT).ok()?;
+            let hmem = windows::Win32::Foundation::HGLOBAL(handle.0);
+            let byte_len = GlobalSize(hmem);
+            if byte_len < 2 {
+                return None;
+            }
+            let max_u16 = (byte_len / 2).min(max_chars.saturating_mul(2).saturating_add(1));
+            let ptr = GlobalLock(hmem);
+            if ptr.is_null() {
+                return None;
+            }
+            let mut buf = vec![0u16; max_u16];
+            std::ptr::copy_nonoverlapping(
+                ptr as *const u8,
+                buf.as_mut_ptr() as *mut u8,
+                max_u16 * 2,
+            );
+            let _ = GlobalUnlock(hmem);
+            let end = buf.iter().position(|&u| u == 0).unwrap_or(buf.len());
+            let decoded = String::from_utf16_lossy(&buf[..end]);
+            let trimmed: String = decoded.chars().take(max_chars).collect();
+            Some(trimmed)
+        })();
+        let _ = CloseClipboard();
+        result
+    }
+}
+
+static SELF_POWER_TOAST_SUPPRESS_UNTIL_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+static LAST_NOTIF_SOUND_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static NOTIF_SOUND_EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
+
+fn monotonic_ms() -> u64 {
+    NOTIF_SOUND_EPOCH
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64
+        + 1
+}
+
+/// Arms a temporary suppression window so Windows' duplicate "Energy saver is on/off"
+/// native toast triggered by GlassShell's own toggle is silently dismissed.
+pub fn suppress_self_triggered_power_toasts(duration_ms: u64) {
+    let until = monotonic_ms().saturating_add(duration_ms);
+    SELF_POWER_TOAST_SUPPRESS_UNTIL_MS.store(until, Ordering::Release);
+}
+
+/// Returns `true` while GlassShell is suppressing self-triggered native power/battery toasts.
+pub fn is_self_triggered_power_toast_active() -> bool {
+    let until = SELF_POWER_TOAST_SUPPRESS_UNTIL_MS.load(Ordering::Acquire);
+    until > 0 && monotonic_ms() <= until
+}
+
+/// Matches Windows "Power & Battery / Energy saver" native toast payloads across locales.
+pub fn is_self_triggered_power_toast(app_name: &str, title: &str, body: &str) -> bool {
+    let combined = format!("{app_name}\n{title}\n{body}").to_lowercase();
+    const MARKERS: &[&str] = &[
+        "energy saver",
+        "battery saver",
+        "power & battery",
+        "power and battery",
+        "экономия энергии",
+        "экономия заряда",
+        "питание и батарея",
+        "энергосбережен",
+        "заощадження енергії",
+        "живлення та акумулятор",
+        "економія заряду",
+        "energiesparmodus",
+        "économie d'énergie",
+        "ahorro de energía",
+    ];
+    MARKERS.iter().any(|m| combined.contains(m))
+}
+
+/// Plays the native Windows notification chime (`Notification.Default`) rate-limited to prevent
+/// double-chimes, honoring user setting, Focus/DND, and per-monitor Game Silence.
+pub fn play_windows_notification_sound(sounds_enabled: bool, is_dnd: bool, is_game_silence: bool) {
+    if !sounds_enabled || is_dnd || is_game_silence {
+        return;
+    }
+    let now = monotonic_ms();
+    let prev = LAST_NOTIF_SOUND_MS.load(Ordering::Acquire);
+    if prev > 0 && now.saturating_sub(prev) < 350 {
+        return;
+    }
+    if LAST_NOTIF_SOUND_MS
+        .compare_exchange(prev, now, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        // SAFETY: `PlaySoundW` accepts a static UTF-16 alias literal with `SND_ALIAS | SND_ASYNC`.
+        unsafe {
+            let _ = PlaySoundW(
+                w!("Notification.Default"),
+                None,
+                SND_ALIAS | SND_ASYNC | SND_NODEFAULT,
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5244,6 +6422,29 @@ Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)
         assert_eq!(plans[1].name, "Acer");
         assert!(!plans[1].is_active);
         assert_eq!(plans[2].guid, "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c");
+    }
+
+    #[test]
+    fn night_light_gamma_ramp_identity_and_monotonic() {
+        assert_eq!(kelvin_to_rgb_gain(6500), (1.0, 1.0, 1.0));
+        let (rw, gw, bw) = kelvin_to_rgb_gain(2700);
+        assert!((rw - 1.0).abs() < 1e-4);
+        assert!(gw < 0.85 && gw > 0.45);
+        assert!(bw < gw);
+
+        let base = identity_gamma_ramp();
+        assert_eq!(compose_gamma_ramp(&base, (1.0, 1.0, 1.0)), base);
+
+        let warm = compose_gamma_ramp(&base, (rw, gw, bw));
+        for (ch, chan) in warm.iter().enumerate() {
+            for i in 1..256 {
+                assert!(
+                    chan[i] >= chan[i - 1],
+                    "non-monotonic ramp at ch={ch} i={i}"
+                );
+            }
+            assert!(chan[255] > 0);
+        }
     }
 
     #[test]
@@ -5365,22 +6566,6 @@ Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)
     }
 
     #[test]
-    fn normalizes_fractional_refresh_rates_preserving_high_hz() {
-        let raw = [60, 59, 144, 143, 120, 119, 240, 239, 120, 60, 165, 360];
-        assert_eq!(
-            normalize_refresh_rates(&raw, 144),
-            vec![60, 120, 144, 165, 240, 360]
-        );
-        // Preserves 59Hz if it is the currently active refresh rate.
-        assert_eq!(
-            normalize_refresh_rates(&[59, 60, 143, 144], 59),
-            vec![59, 60, 144]
-        );
-        // Preserves 59Hz if 60Hz is not present as a pair.
-        assert_eq!(normalize_refresh_rates(&[59, 144], 144), vec![59, 144]);
-    }
-
-    #[test]
     fn shutdown_audio_thread_locals_is_safe_and_idempotent() {
         shutdown_audio_thread_locals();
         shutdown_audio_thread_locals();
@@ -5434,6 +6619,84 @@ Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)
         assert!(!p.logs_dir().exists());
         assert!(rep.bytes_freed >= 13);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn autostart_command_line_keeps_data_dir() {
+        let exe = Path::new(r"C:\My Tools\glass_shell.exe");
+        assert_eq!(
+            autostart_command_line(exe, &[]),
+            r#""C:\My Tools\glass_shell.exe" --autostart"#
+        );
+        let line = autostart_command_line(exe, &["--data-dir".into(), r"D:\".into()]);
+        assert_eq!(
+            line,
+            r#""C:\My Tools\glass_shell.exe" --autostart "--data-dir" "D:\\""#
+        );
+        assert_eq!(parse_autostart_exe_path(&line).as_deref(), Some(exe));
+        assert!(is_owned_autostart_value(&line));
+    }
+
+    #[test]
+    fn complete_cleanup_keeps_foreign_files_in_user_chosen_data_dir() {
+        let base = std::env::temp_dir().join(format!("glass_cleanup_own_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let root = base.join("Documents");
+        let p = glass_core::paths::ResolvedPaths {
+            mode: glass_core::paths::StorageMode::CustomDataDir { root: root.clone() },
+            exe_dir: base.join("exe"),
+            data_dir: root.clone(),
+            cache_dir: root.join("Cache"),
+            updates_dir: root.join("Updates"),
+            portable_dir_readonly: true,
+            marker_present: false,
+        };
+        let ours = [
+            "spaces.toml",
+            "Config/config.toml",
+            "Config/config.bak.toml",
+            "Config/topbar_modules.json",
+            "Backups/GlassShell-v1.0.0-auto-100.zip",
+            "Logs/glass_shell.log",
+            "Cache/wallpaper_fx/a.jpg",
+            "clips/7.bin",
+            "Updates/staging/glass_shell.exe",
+        ];
+        let foreign = [
+            "thesis.docx",
+            "Photos/cat.jpg",
+            "Backups/family.zip",
+            "Logs/diary.log",
+            "Wallpapers/Custom/sea.jpg",
+        ];
+        for rel in ours.iter().chain(&foreign) {
+            let f = root.join(rel);
+            fs::create_dir_all(f.parent().unwrap()).unwrap();
+            fs::write(f, b"x").unwrap();
+        }
+
+        let rep = perform_safe_cleanup_internal(
+            &CleanupOptions {
+                remove_config_and_data: true,
+                ..Default::default()
+            },
+            None,
+            &p,
+            false,
+            None,
+        );
+
+        assert!(rep.failures.is_empty(), "failures: {:?}", rep.failures);
+        for rel in ours {
+            assert!(!root.join(rel).exists(), "{rel} must be removed");
+        }
+        for rel in foreign {
+            assert!(root.join(rel).exists(), "{rel} must be kept");
+        }
+        assert!(!p.config_dir().exists() && !p.cache_dir.exists());
+        assert!(rep.preserved_items.iter().any(|s| s.contains("kept")));
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]
@@ -5533,10 +6796,10 @@ Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)
         fs::create_dir_all(p.logs_dir()).unwrap();
         fs::create_dir_all(&p.cache_dir).unwrap();
         fs::write(p.config_path(), "schema_version = 3\n").unwrap();
-        fs::write(p.cache_dir.join("temp.dat"), b"abcdef").unwrap();
-        let unlocked_log = p.logs_dir().join("old.log");
+        fs::write(p.cache_dir.join("apps_index.v1.tsv"), b"abcdef").unwrap();
+        let unlocked_log = p.logs_dir().join("glass_shell.log.1");
         fs::write(&unlocked_log, b"old log").unwrap();
-        let locked_log = p.logs_dir().join("locked.log");
+        let locked_log = p.logs_dir().join("glass_shell.log");
         fs::write(&locked_log, b"locked log").unwrap();
 
         // Hold an exclusive Windows file handle (share_mode = 0) so remove_file fails gracefully
@@ -5620,7 +6883,6 @@ Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)
             noon.format_topbar_configured(glass_core::UiLang::En, false, false, false),
             "12:05 PM"
         );
-        assert!(!is_user_notification_listener_available());
     }
 
     #[test]
@@ -5851,5 +7113,58 @@ Power Scheme GUID: 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (High performance)
             format_desktop_context_menu_icon(exe),
             "\"C:\\My Apps\\Glass Shell\\glass_shell.exe\",0"
         );
+    }
+
+    #[test]
+    fn battery_presence_uses_bitmask_and_rejects_unknown_flag() {
+        assert!(is_battery_present(0, 80));
+        assert!(is_battery_present(1, 95));
+        assert!(is_battery_present(2, 20));
+        assert!(is_battery_present(4, 5));
+        assert!(is_battery_present(8, 50)); // charging
+        assert!(is_battery_present(9, 100)); // high + charging
+        assert!(!is_battery_present(128, 100)); // no system battery
+        assert!(!is_battery_present(128 | 8, 50)); // bit 7 set alongside charging flag
+        assert!(!is_battery_present(255, 50)); // unknown battery flag
+        assert!(!is_battery_present(1, 101)); // invalid percentage
+        assert!(!is_battery_present(1, 255)); // unknown percentage
+    }
+
+    #[test]
+    fn single_flight_runs_one_job_at_a_time_off_the_caller_thread() {
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let (done, finished) = std::sync::mpsc::channel();
+        let caller = std::thread::current().id();
+        assert!(spawn_single_flight(&FLAG, "test-a", move || {
+            let _ = wait.recv();
+            let _ = done.send(std::thread::current().id());
+        }));
+        assert!(!spawn_single_flight(&FLAG, "test-b", || {}));
+        release.send(()).expect("worker alive");
+        assert_ne!(finished.recv().expect("job ran"), caller);
+        for _ in 0..200 {
+            if !FLAG.load(std::sync::atomic::Ordering::Acquire) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(spawn_single_flight(&FLAG, "test-c", || {}));
+    }
+}
+
+#[cfg(test)]
+mod localized_date_tests {
+    #[test]
+    fn weekday_names_follow_the_language() {
+        let ru = super::localized_short_weekdays(glass_core::UiLang::Ru);
+        assert_eq!(ru, ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]);
+        assert!(super::region_first_weekday() < 7);
+    }
+
+    #[test]
+    fn russian_date_uses_the_genitive_month() {
+        let d = super::localized_weekday_date(2026, 12, 22, glass_core::UiLang::Ru);
+        assert_eq!(d.as_deref(), Some("Вторник, 22 декабря"));
     }
 }

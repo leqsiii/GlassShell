@@ -614,7 +614,7 @@ impl CameraActivityService {
                             let handles = [se.raw()];
                             // SAFETY: `se.raw()` is a valid owned Win32 event handle.
                             let wait_res =
-                                unsafe { WaitForMultipleObjects(&handles, false, 60_000) };
+                                unsafe { WaitForMultipleObjects(&handles, false, u32::MAX) };
                             if wait_res == WAIT_OBJECT_0 {
                                 break;
                             }
@@ -1146,6 +1146,47 @@ pub const fn compute_mic_poll_timeout_ms(mic_active: bool, reg_watch_armed: bool
     }
 }
 
+/// Extended backoff gating the 2.5s timer when an active session stays unchanged while
+/// `RegNotifyChangeKeyValue` is armed. Once idle is confirmed (`unchanged_streak >= 1`) with
+/// `reg_watch_armed`, sleeps `u32::MAX` (`INFINITE`) in kernel until a registry or wake event fires.
+pub const fn compute_mic_poll_timeout_gated_ms(
+    mic_active: bool,
+    reg_watch_armed: bool,
+    unchanged_streak: u32,
+) -> u32 {
+    if !mic_active {
+        if reg_watch_armed && unchanged_streak >= 1 {
+            u32::MAX
+        } else {
+            compute_mic_poll_timeout_ms(false, reg_watch_armed)
+        }
+    } else if reg_watch_armed && unchanged_streak >= 3 {
+        10_000
+    } else {
+        2_500
+    }
+}
+
+static MIC_MONITOR_SUSPENDED: AtomicBool = AtomicBool::new(false);
+static MIC_WAKE_EVENT: std::sync::OnceLock<Option<OwnedEventHandle>> = std::sync::OnceLock::new();
+
+fn mic_wake_event() -> Option<&'static OwnedEventHandle> {
+    MIC_WAKE_EVENT
+        .get_or_init(|| OwnedEventHandle::create(false))
+        .as_ref()
+}
+
+/// Suspends or resumes background microphone registry/WASAPI checks (used during session lock,
+/// display-off, and fullscreen games for strictly 0% background CPU/COM load).
+pub fn set_mic_monitor_suspended(suspended: bool) {
+    let prev = MIC_MONITOR_SUSPENDED.swap(suspended, Ordering::AcqRel);
+    if prev != suspended {
+        if let Some(ev) = mic_wake_event() {
+            ev.signal();
+        }
+    }
+}
+
 fn query_microphone_usage_with_enumerator(
     enumerator: &mut Option<IMMDeviceEnumerator>,
 ) -> MicrophoneUsageState {
@@ -1297,9 +1338,33 @@ impl MicrophoneActivityService {
                 let mut reg_armed = false;
 
                 let mut last = MicrophoneUsageState::default();
+                let mut unchanged_streak: u32 = 0;
+                let wake_ev = mic_wake_event();
                 while !stop_bg.load(Ordering::Acquire) {
+                    if MIC_MONITOR_SUSPENDED.load(Ordering::Acquire) {
+                        if let Some(ref se) = stop_ev_bg {
+                            let wait_res = if let Some(we) = wake_ev {
+                                let handles = [se.raw(), we.raw()];
+                                // SAFETY: Both handles are valid owned Win32 event handles.
+                                unsafe { WaitForMultipleObjects(&handles, false, u32::MAX) }
+                            } else {
+                                let handles = [se.raw()];
+                                // SAFETY: `se.raw()` is a valid owned Win32 event handle.
+                                unsafe { WaitForMultipleObjects(&handles, false, 60_000) }
+                            };
+                            if wait_res == WAIT_OBJECT_0 {
+                                break;
+                            }
+                        } else {
+                            thread::sleep(std::time::Duration::from_millis(1_000));
+                        }
+                        unchanged_streak = 0;
+                        continue;
+                    }
+
                     let next = query_microphone_usage_with_enumerator(&mut enumerator);
                     if next != last {
+                        unchanged_streak = 0;
                         last = next.clone();
                         if let Ok(mut g) = cur_bg.lock() {
                             *g = next;
@@ -1314,6 +1379,8 @@ impl MicrophoneActivityService {
                                 );
                             }
                         }
+                    } else {
+                        unchanged_streak = unchanged_streak.saturating_add(1);
                     }
 
                     if stop_bg.load(Ordering::Acquire) {
@@ -1335,28 +1402,41 @@ impl MicrophoneActivityService {
                         }
                     }
 
-                    let timeout_ms = compute_mic_poll_timeout_ms(last.active, reg_armed);
+                    let timeout_ms =
+                        compute_mic_poll_timeout_gated_ms(last.active, reg_armed, unchanged_streak);
                     if let Some(ref se) = stop_ev_bg {
-                        let wait_res = if reg_armed {
+                        let mut handles = [HANDLE::default(); 3];
+                        handles[0] = se.raw();
+                        let mut count = 1usize;
+                        let reg_slot = if reg_armed {
                             if let Some(ref re) = reg_event {
-                                let handles = [se.raw(), re.raw()];
-                                unsafe { WaitForMultipleObjects(&handles, false, timeout_ms) }
+                                let idx = count;
+                                handles[count] = re.raw();
+                                count += 1;
+                                Some(idx as u32)
                             } else {
-                                let handles = [se.raw()];
-                                unsafe { WaitForMultipleObjects(&handles, false, timeout_ms) }
+                                None
                             }
                         } else {
-                            let handles = [se.raw()];
-                            unsafe { WaitForMultipleObjects(&handles, false, timeout_ms) }
+                            None
                         };
+                        if let Some(we) = wake_ev {
+                            handles[count] = we.raw();
+                            count += 1;
+                        }
+                        // SAFETY: `handles[..count]` holds valid open Win32 event handles.
+                        let wait_res =
+                            unsafe { WaitForMultipleObjects(&handles[..count], false, timeout_ms) };
                         if wait_res == WAIT_OBJECT_0 {
                             break;
                         }
-                        if wait_res.0 == WAIT_OBJECT_0.0 + 1 {
+                        if Some(wait_res.0 - WAIT_OBJECT_0.0) == reg_slot {
                             reg_armed = false;
+                            unchanged_streak = 0;
                         }
                     } else {
-                        thread::sleep(std::time::Duration::from_millis(timeout_ms as u64));
+                        let fallback_ms = timeout_ms.min(60_000) as u64;
+                        thread::sleep(std::time::Duration::from_millis(fallback_ms));
                     }
                 }
                 drop(camera_mf_guard);
@@ -1483,6 +1563,13 @@ mod tests {
         assert_eq!(compute_mic_poll_timeout_ms(true, false), 2_500);
         assert_eq!(compute_mic_poll_timeout_ms(false, true), 30_000);
         assert_eq!(compute_mic_poll_timeout_ms(false, false), 5_000);
+        assert_eq!(compute_mic_poll_timeout_gated_ms(true, true, 0), 2_500);
+        assert_eq!(compute_mic_poll_timeout_gated_ms(true, true, 2), 2_500);
+        assert_eq!(compute_mic_poll_timeout_gated_ms(true, true, 3), 10_000);
+        assert_eq!(compute_mic_poll_timeout_gated_ms(true, false, 10), 2_500);
+        assert_eq!(compute_mic_poll_timeout_gated_ms(false, true, 0), 30_000);
+        assert_eq!(compute_mic_poll_timeout_gated_ms(false, true, 1), u32::MAX);
+        assert_eq!(compute_mic_poll_timeout_gated_ms(false, false, 5), 5_000);
     }
 
     #[test]

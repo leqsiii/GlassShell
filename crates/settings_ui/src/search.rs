@@ -35,7 +35,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
     },
     SearchEntry {
         id: "general.portable",
-        tab: SettingsTab::General,
+        tab: SettingsTab::FootprintCleanup,
         title_key: "set.portable_mode_title",
         fallback_title: None,
         desc_key: "set.storage_mode",
@@ -50,12 +50,28 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         keywords: "autostart startup login boot windows hkcu автозапуск запуск",
     },
     SearchEntry {
-        id: "general.watchdog",
+        id: "general.requirements",
         tab: SettingsTab::General,
+        title_key: "req.title",
+        fallback_title: None,
+        desc_key: "req.search_desc",
+        keywords: "requirements monitor display screen search transparency animation требования монитор экран поиск прозрачность анимации",
+    },
+    SearchEntry {
+        id: "general.displays",
+        tab: SettingsTab::Displays,
+        title_key: "disp.title",
+        fallback_title: None,
+        desc_key: "disp.one",
+        keywords: "display monitor screen split topbar dock монитор экран разделить панель",
+    },
+    SearchEntry {
+        id: "general.watchdog",
+        tab: SettingsTab::FootprintCleanup,
         title_key: "set.watchdog_title",
         fallback_title: None,
         desc_key: "set.watchdog_desc",
-        keywords: "watchdog recovery taskbar restore наглядач відновлення",
+        keywords: "watchdog recovery taskbar restore наглядач відновлення сторож",
     },
     SearchEntry {
         id: "general.spotlight",
@@ -74,6 +90,14 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         keywords: "launchpad apps grid drawer програми лаунчпад",
     },
     SearchEntry {
+        id: "general.win_key_menu",
+        tab: SettingsTab::General,
+        title_key: "start.win_key",
+        fallback_title: None,
+        desc_key: "start.win_key_desc",
+        keywords: "win key start menu launchpad super windows logo пуск клавиша win меню лаунчпад",
+    },
+    SearchEntry {
         id: "general.confirm_destructive",
         tab: SettingsTab::General,
         title_key: "set.confirm_destructive",
@@ -87,23 +111,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         title_key: "set.widgets_enable",
         fallback_title: None,
         desc_key: "set.widgets_enable_desc",
-        keywords: "widgets desktop clock calendar weather battery notes photos notifications віджети виджеты",
-    },
-    SearchEntry {
-        id: "general.widgets_locked",
-        tab: SettingsTab::General,
-        title_key: "widgets.lock_positions",
-        fallback_title: None,
-        desc_key: "set.widgets_lock_desc",
-        keywords: "widgets lock pin position drag віджети виджеты",
-    },
-    SearchEntry {
-        id: "general.widgets_hide_fs",
-        tab: SettingsTab::General,
-        title_key: "widgets.hide_fullscreen",
-        fallback_title: None,
-        desc_key: "set.widgets_hide_fs_desc",
-        keywords: "widgets fullscreen game hide віджети виджеты",
+        keywords: "widgets desktop clock calendar weather battery notes photos notifications gallery віджети виджеты",
     },
     SearchEntry {
         id: "general.reset_defaults",
@@ -184,15 +192,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         title_key: "dock_cfg.auto_hide",
         fallback_title: None,
         desc_key: "dock_cfg.auto_hide_desc",
-        keywords: "dock autohide hide auto автоприховування",
-    },
-    SearchEntry {
-        id: "dock.auto_hide_max",
-        tab: SettingsTab::Dock,
-        title_key: "dock_cfg.hide_maximized",
-        fallback_title: None,
-        desc_key: "dock_cfg.hide_maximized_desc",
-        keywords: "dock maximized window overlap розгорнуте вікно",
+        keywords: "dock visibility always show maximized autohide hide auto автоприховування автоскрытие",
     },
     SearchEntry {
         id: "dock.always_desktop",
@@ -252,7 +252,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
     },
     SearchEntry {
         id: "dock.monitor",
-        tab: SettingsTab::Dock,
+        tab: SettingsTab::Displays,
         title_key: "dock_cfg.monitor",
         fallback_title: None,
         desc_key: "dock_cfg.monitor_desc",
@@ -354,15 +354,15 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         title_key: "tb_cfg.adaptive_color",
         fallback_title: None,
         desc_key: "tb_cfg.adaptive_color_desc",
-        keywords: "adaptive color bar wallpaper адаптивний колір",
+        keywords: "top bar style adaptive glass solid seamless color bar wallpaper адаптивний колір скло",
     },
     SearchEntry {
-        id: "topbar.adaptive_solid",
+        id: "topbar.adaptive_preserve_bright_dark",
         tab: SettingsTab::TopBar,
-        title_key: "tb_cfg.adaptive_solid",
+        title_key: "tb_cfg.adaptive_preserve_bright_dark",
         fallback_title: None,
-        desc_key: "tb_cfg.adaptive_solid_desc",
-        keywords: "adaptive solid glass скло",
+        desc_key: "tb_cfg.adaptive_preserve_bright_dark_desc",
+        keywords: "dark mode vivid bright pink chameleon edge graphite top bar темний режим яскравий хамелеон",
     },
     SearchEntry {
         id: "topbar.reserve_workarea",
@@ -413,6 +413,22 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         keywords: "global menu file edit view меню",
     },
     SearchEntry {
+        id: "media.player_viz",
+        tab: SettingsTab::Appearance,
+        title_key: "media.player_viz",
+        fallback_title: None,
+        desc_key: "media.player_viz_desc",
+        keywords: "audio visualizer sound wave spectrum equalizer active player music эквалайзер аудиовизуализатор визуализатор звуковая волна плеер музыка аудіовізуалізатор еквалайзер хвиля плеєр музика",
+    },
+    SearchEntry {
+        id: "media.standalone_viz",
+        tab: SettingsTab::TopBar,
+        title_key: "media.standalone_viz",
+        fallback_title: None,
+        desc_key: "media.standalone_viz_desc",
+        keywords: "standalone audio visualizer module sound wave equalizer topbar эквалайзер отдельный модуль визуализатор волна верхняя панель окремий модуль візуалізатор еквалайзер",
+    },
+    SearchEntry {
         id: "topbar.height",
         tab: SettingsTab::TopBar,
         title_key: "tb_cfg.height",
@@ -429,8 +445,16 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         keywords: "weather forecast city temperature open-meteo погода город місто температура",
     },
     SearchEntry {
-        id: "topbar.monitor",
+        id: "topbar.weather_fahrenheit",
         tab: SettingsTab::TopBar,
+        title_key: "tb_cfg.weather_unit",
+        fallback_title: None,
+        desc_key: "tb_cfg.weather_title",
+        keywords: "fahrenheit celsius temperature unit погода температура фаренгейт цельсий",
+    },
+    SearchEntry {
+        id: "topbar.monitor",
+        tab: SettingsTab::Displays,
         title_key: "tb_cfg.monitor",
         fallback_title: None,
         desc_key: "tb_cfg.monitor_desc",
@@ -439,11 +463,139 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
     },
     SearchEntry {
         id: "island.enable",
-        tab: SettingsTab::TopBar,
+        tab: SettingsTab::Island,
         title_key: "island.enable",
         fallback_title: None,
         desc_key: "island.enable_desc",
         keywords: "glass island dynamic island pill notch media уведомления островок айленд",
+    },
+    SearchEntry {
+        id: "island.mode",
+        tab: SettingsTab::Island,
+        title_key: "island.mode",
+        fallback_title: None,
+        desc_key: "island.enable_desc",
+        keywords: "glass island standalone top bottom notch островок отдельно снизу сверху режим",
+    },
+    SearchEntry {
+        id: "island.screen",
+        tab: SettingsTab::Displays,
+        title_key: "island.screen",
+        fallback_title: None,
+        desc_key: "island.enable_desc",
+        keywords: "glass island monitor screen display островок монитор экран",
+    },
+    SearchEntry {
+        id: "island.click_only",
+        tab: SettingsTab::Island,
+        title_key: "island.click_only",
+        fallback_title: None,
+        desc_key: "island.click_only_desc",
+        keywords: "glass island click hover expand клик наведение развернуть островок",
+    },
+    SearchEntry {
+        id: "island.offset_y",
+        tab: SettingsTab::Island,
+        title_key: "island.offset_y",
+        fallback_title: None,
+        desc_key: "island.offset_y_desc",
+        keywords: "glass island offset margin vertical edge отступ островок край",
+    },
+    SearchEntry {
+        id: "island.scale",
+        tab: SettingsTab::Island,
+        title_key: "island.scale",
+        fallback_title: None,
+        desc_key: "island.scale_desc",
+        keywords: "glass island scale size zoom размер масштаб островок",
+    },
+    SearchEntry {
+        id: "island.show_media",
+        tab: SettingsTab::Island,
+        title_key: "island.show_media",
+        fallback_title: None,
+        desc_key: "island.enable_desc",
+        keywords: "glass island media music player visualizer музыка плеер островок",
+    },
+    SearchEntry {
+        id: "island.show_notifs",
+        tab: SettingsTab::Island,
+        title_key: "island.show_notifs",
+        fallback_title: None,
+        desc_key: "island.enable_desc",
+        keywords: "glass island notifications toast уведомления островок",
+    },
+    SearchEntry {
+        id: "island.show_layout",
+        tab: SettingsTab::Island,
+        title_key: "island.show_layout",
+        fallback_title: None,
+        desc_key: "island.enable_desc",
+        keywords: "glass island keyboard layout flash раскладка язык островок",
+    },
+    SearchEntry {
+        id: "island.show_timers",
+        tab: SettingsTab::Island,
+        title_key: "island.show_timers",
+        fallback_title: None,
+        desc_key: "island.enable_desc",
+        keywords: "glass island timer stopwatch таймер секундомер островок",
+    },
+    SearchEntry {
+        id: "island.show_privacy",
+        tab: SettingsTab::Island,
+        title_key: "island.show_privacy",
+        fallback_title: None,
+        desc_key: "island.enable_desc",
+        keywords: "glass island camera microphone privacy камера микрофон приватность островок",
+    },
+    SearchEntry {
+        id: "island.show_transfers",
+        tab: SettingsTab::Island,
+        title_key: "island.show_transfers",
+        fallback_title: None,
+        desc_key: "island.enable_desc",
+        keywords: "glass island download copy file transfer progress загрузка копирование прогресс файлы островок",
+    },
+    SearchEntry {
+        id: "island.show_devices",
+        tab: SettingsTab::Island,
+        title_key: "island.show_devices",
+        fallback_title: None,
+        desc_key: "island.enable_desc",
+        keywords: "glass island bluetooth headphones battery charging power наушники заряд батарея блютуз островок",
+    },
+    SearchEntry {
+        id: "island.show_shelf",
+        tab: SettingsTab::Island,
+        title_key: "island.show_shelf",
+        fallback_title: None,
+        desc_key: "island.enable_desc",
+        keywords: "glass island shelf drag drop buffer files полка буфер перетаскивание файлы островок",
+    },
+    SearchEntry {
+        id: "media.visualizer_beat_border",
+        tab: SettingsTab::Appearance,
+        title_key: "media.visualizer_beat_border",
+        fallback_title: None,
+        desc_key: "media.visualizer_beat_border_desc",
+        keywords: "visualizer beat border glow rim pulse music обводка бит свечение визуализатор плеер",
+    },
+    SearchEntry {
+        id: "media.beat_rim_intensity",
+        tab: SettingsTab::Appearance,
+        title_key: "media.beat_rim_intensity",
+        fallback_title: None,
+        desc_key: "media.visualizer_beat_border_desc",
+        keywords: "beat rim intensity subtle medium strong glow свечение интенсивность мягкий средний сильный",
+    },
+    SearchEntry {
+        id: "dock.visualizer_beat_border",
+        tab: SettingsTab::Dock,
+        title_key: "dock.visualizer_beat_border",
+        fallback_title: None,
+        desc_key: "dock.visualizer_beat_border_desc",
+        keywords: "dock beat border visualizer glow music рамка док ритм подсветка",
     },
     SearchEntry {
         id: "spaces.title",
@@ -468,7 +620,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         title_key: "app_cfg.theme_mode",
         fallback_title: None,
         desc_key: "tab.appearance_desc",
-        keywords: "theme dark light system mode тема темна світла системна",
+        keywords: "theme dark light system schedule mode auto расписание розклад тема темна світла системна",
     },
     SearchEntry {
         id: "app.accent_color",
@@ -476,7 +628,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         title_key: "app_cfg.accent_color",
         fallback_title: None,
         desc_key: "tab.appearance_desc",
-        keywords: "accent color swatch blue cyan emerald violet rose amber акцент колір",
+        keywords: "accent color swatch rgb hsl hex custom color editor blue cyan emerald violet rose amber акцент колір цвет",
     },
     SearchEntry {
         id: "app.density",
@@ -492,7 +644,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         title_key: "app_cfg.blur",
         fallback_title: None,
         desc_key: "app_cfg.blur_desc",
-        keywords: "acrylic blur glass backdrop розмиття акрил",
+        keywords: "acrylic blur glass backdrop clear balanced tinted preset блюр размытие розмиття акрил",
     },
     SearchEntry {
         id: "app.opacity",
@@ -540,7 +692,88 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         title_key: "app_cfg.text_scale",
         fallback_title: None,
         desc_key: "app_cfg.text_scale_desc",
-        keywords: "text scale font size масштаб тексту шрифт",
+        keywords: "text scale dpi font size scaling масштаб тексту шрифт",
+    },
+    // Wallpaper Studio
+    SearchEntry {
+        id: "wp.mode",
+        tab: SettingsTab::Wallpaper,
+        title_key: "wp.mode",
+        fallback_title: None,
+        desc_key: "tab.wallpaper_desc",
+        keywords: "wallpaper background solid color slideshow обои фон шпалери слайдшоу",
+    },
+    SearchEntry {
+        id: "wp.fit",
+        tab: SettingsTab::Wallpaper,
+        title_key: "wp.fit",
+        fallback_title: None,
+        desc_key: "tab.wallpaper_desc",
+        keywords: "wallpaper fit fill stretch tile center span положение заполнение обои",
+    },
+    SearchEntry {
+        id: "wp.monitor",
+        tab: SettingsTab::Wallpaper,
+        title_key: "wp.monitor",
+        fallback_title: None,
+        desc_key: "wp.monitor_desc",
+        keywords: "wallpaper monitor display multi-monitor монитор обои дисплей",
+    },
+    SearchEntry {
+        id: "wp.dim_pct",
+        tab: SettingsTab::Wallpaper,
+        title_key: "wp.dim_pct",
+        fallback_title: None,
+        desc_key: "wp.dim_pct_desc",
+        keywords: "wallpaper dim vignette dark readability затемнение виньетка обои",
+    },
+    SearchEntry {
+        id: "wp.blur_pct",
+        tab: SettingsTab::Wallpaper,
+        title_key: "wp.blur_pct",
+        fallback_title: None,
+        desc_key: "wp.blur_pct_desc",
+        keywords: "wallpaper blur focus gaussian размытие блюр обои",
+    },
+    SearchEntry {
+        id: "wp.auto_accent",
+        tab: SettingsTab::Wallpaper,
+        title_key: "wp.auto_accent",
+        fallback_title: None,
+        desc_key: "wp.auto_accent_desc",
+        keywords: "wallpaper extract accent color match day night акцент цвет обои",
+    },
+    SearchEntry {
+        id: "wp.slideshow_interval",
+        tab: SettingsTab::Wallpaper,
+        title_key: "wp.slideshow_interval",
+        fallback_title: None,
+        desc_key: "wp.sec_slideshow",
+        keywords: "slideshow interval minutes timer слайдшоу обои таймер",
+    },
+    SearchEntry {
+        id: "wp.slideshow_shuffle",
+        tab: SettingsTab::Wallpaper,
+        title_key: "wp.slideshow_shuffle",
+        fallback_title: None,
+        desc_key: "wp.slideshow_shuffle_desc",
+        keywords: "slideshow shuffle random слайдшоу перемешать обои",
+    },
+    SearchEntry {
+        id: "wp.slideshow_pause_on_battery",
+        tab: SettingsTab::Wallpaper,
+        title_key: "wp.slideshow_battery",
+        fallback_title: None,
+        desc_key: "wp.slideshow_battery_desc",
+        keywords: "slideshow battery saver pause слайдшоу батарея",
+    },
+    SearchEntry {
+        id: "wp.clear_fx_cache",
+        tab: SettingsTab::Wallpaper,
+        title_key: "wp.clear_fx_cache",
+        fallback_title: None,
+        desc_key: "wp.clear_fx_cache_desc",
+        keywords: "wallpaper cache clear fx thumbnails кеш обои очистить",
     },
     // Animations
     SearchEntry {
@@ -601,14 +834,6 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         keywords: "gpu hardware acceleration direct3d warp прискорення",
     },
     SearchEntry {
-        id: "perf.pause_hidden",
-        tab: SettingsTab::Performance,
-        title_key: "perf.pause_hidden",
-        fallback_title: None,
-        desc_key: "perf.pause_hidden_desc",
-        keywords: "pause hidden rendering memory економія",
-    },
-    SearchEntry {
         id: "perf.cache_limit",
         tab: SettingsTab::Performance,
         title_key: "perf.cache_limit",
@@ -659,7 +884,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
     },
     SearchEntry {
         id: "bat.show_topbar",
-        tab: SettingsTab::Battery,
+        tab: SettingsTab::TopBar,
         title_key: "bat.show_topbar",
         fallback_title: None,
         desc_key: "bat.show_topbar_desc",
@@ -667,7 +892,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
     },
     SearchEntry {
         id: "bat.display_mode",
-        tab: SettingsTab::Battery,
+        tab: SettingsTab::TopBar,
         title_key: "bat.display_mode",
         fallback_title: None,
         desc_key: "bat.display_mode_desc",
@@ -675,7 +900,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
     },
     SearchEntry {
         id: "bat.colorize",
-        tab: SettingsTab::Battery,
+        tab: SettingsTab::TopBar,
         title_key: "bat.colorize",
         fallback_title: None,
         desc_key: "bat.colorize_desc",
@@ -704,7 +929,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         title_key: "pt_cfg.awake_title",
         fallback_title: None,
         desc_key: "pt_cfg.awake_desc",
-        keywords: "powertools awake keep screen не спати",
+        keywords: "powertools keep awake awake prevent sleep screen не спати не спать",
     },
     SearchEntry {
         id: "pt.color_picker",
@@ -795,6 +1020,14 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         keywords: "powertools center window auto center align middle screen центр окна центрувати вікно",
     },
     SearchEntry {
+        id: "pt.alt_tab",
+        tab: SettingsTab::PowerTools,
+        title_key: "pt_cfg.alt_tab_title",
+        fallback_title: None,
+        desc_key: "pt_cfg.alt_tab_desc",
+        keywords: "powertools alt tab switcher desktop live preview grid переключатель окон перемикач вікон",
+    },
+    SearchEntry {
         id: "pt.clear_clipboard",
         tab: SettingsTab::PowerTools,
         title_key: "spot.cmd_clear_clipboard",
@@ -869,7 +1102,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
     },
     SearchEntry {
         id: "priv.log_level",
-        tab: SettingsTab::NotificationsPrivacy,
+        tab: SettingsTab::FootprintCleanup,
         title_key: "priv.log_level",
         fallback_title: None,
         desc_key: "tab.notifications_desc",
@@ -877,7 +1110,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
     },
     SearchEntry {
         id: "priv.diag_mode",
-        tab: SettingsTab::NotificationsPrivacy,
+        tab: SettingsTab::FootprintCleanup,
         title_key: "priv.diag_mode",
         fallback_title: None,
         desc_key: "priv.diag_mode_desc",
@@ -885,7 +1118,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
     },
     SearchEntry {
         id: "priv.export_diag",
-        tab: SettingsTab::NotificationsPrivacy,
+        tab: SettingsTab::FootprintCleanup,
         title_key: "priv.export_diag",
         fallback_title: None,
         desc_key: "tab.notifications_desc",
@@ -1187,11 +1420,56 @@ mod tests {
 
         let ar = search_settings("البطارية", UiLang::Ar);
         assert!(ar.iter().any(|m| m.entry.tab == SettingsTab::Battery));
+
+        let ru_viz = search_settings("визуализатор", UiLang::Ru);
+        assert!(ru_viz.iter().any(|m| m.entry.id == "media.player_viz"));
+        assert!(ru_viz.iter().any(|m| m.entry.id == "media.standalone_viz"));
+
+        let ru_eq_alias = search_settings("эквалайзер", UiLang::Ru);
+        assert!(ru_eq_alias.iter().any(|m| m.entry.id == "media.player_viz"));
+        assert!(ru_eq_alias
+            .iter()
+            .any(|m| m.entry.id == "media.standalone_viz"));
+    }
+
+    #[test]
+    fn ctrl_f_en_ru_hotkey_aliases_resolve_correctly() {
+        let rgb = search_settings("rgb", UiLang::En);
+        assert!(rgb.iter().any(|m| m.entry.id == "app.accent_color"));
+
+        let dpi = search_settings("dpi", UiLang::En);
+        assert!(dpi.iter().any(|m| m.entry.id == "app.text_scale"));
+
+        let ru_blur = search_settings("блюр", UiLang::Ru);
+        assert!(ru_blur.iter().any(|m| m.entry.id == "app.blur"));
+
+        let alt_space = search_settings("alt+space", UiLang::En);
+        assert!(alt_space.iter().any(|m| m.entry.id == "general.spotlight"));
+
+        let keep_awake = search_settings("keep awake", UiLang::En);
+        assert!(keep_awake.iter().any(|m| m.entry.id == "pt.awake"));
+
+        let ru_wp = search_settings("обои", UiLang::Ru);
+        assert!(ru_wp.iter().any(|m| m.entry.tab == SettingsTab::Wallpaper));
+
+        let ru_ss = search_settings("слайдшоу", UiLang::Ru);
+        assert!(ru_ss.iter().any(|m| m.entry.id == "wp.slideshow_interval"));
+
+        let en_wp = search_settings("wallpaper", UiLang::En);
+        assert!(en_wp.iter().any(|m| m.entry.tab == SettingsTab::Wallpaper));
+
+        let dn = search_settings("day night", UiLang::En);
+        assert!(dn.iter().any(|m| m.entry.tab == SettingsTab::Wallpaper));
     }
 
     #[test]
     fn every_search_entry_id_matches_real_control_in_tabs_and_valid_i18n_keys() {
-        let tabs_src = include_str!("tabs.rs");
+        let tabs_src = concat!(
+            include_str!("tabs.rs"),
+            include_str!("tabs/minis.rs"),
+            include_str!("tabs/shell_pages.rs"),
+            include_str!("tabs/system_pages.rs"),
+        );
         let search_src = include_str!("search.rs");
         let broken_key = concat!("wifi.", "open_network");
         assert!(

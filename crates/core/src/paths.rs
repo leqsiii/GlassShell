@@ -28,6 +28,32 @@ impl ResolvedPaths {
         matches!(self.mode, StorageMode::Portable { .. })
     }
 
+    /// Command-line flags that make another GlassShell process use this same data folder.
+    pub fn storage_args(&self) -> Vec<String> {
+        let legacy_cfg = || Self::legacy_appdata_dir().join("config.toml").exists();
+        match &self.mode {
+            StorageMode::CustomDataDir { root } => {
+                // The new process may start in another working directory.
+                let abs = std::path::absolute(root).unwrap_or_else(|_| root.clone());
+                vec!["--data-dir".into(), abs.to_string_lossy().into_owned()]
+            }
+            // Only `--portable` keeps a legacy AppData config from taking over.
+            StorageMode::Portable { .. } if !self.marker_present && legacy_cfg() => {
+                vec!["--portable".into()]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Translation key of the storage mode, for text the user sees.
+    pub fn mode_label_key(&self) -> &'static str {
+        match &self.mode {
+            StorageMode::Portable { .. } => "set.mode_portable",
+            StorageMode::CustomDataDir { .. } => "set.mode_custom",
+            StorageMode::AppDataFallback { .. } => "set.mode_appdata",
+        }
+    }
+
     pub fn mode_label(&self) -> &'static str {
         match &self.mode {
             StorageMode::Portable { .. } => "Portable",
@@ -68,6 +94,15 @@ impl ResolvedPaths {
         self.config_dir().join("config.toml")
     }
 
+    pub fn spaces_path(&self) -> PathBuf {
+        self.data_dir.join("spaces.toml")
+    }
+
+    /// Where earlier migrations put `spaces.toml`; read only when `spaces_path` is missing.
+    pub fn misplaced_spaces_path(&self) -> PathBuf {
+        self.config_dir().join("spaces.toml")
+    }
+
     pub fn topbar_modules_path(&self) -> PathBuf {
         self.config_dir().join("topbar_modules.json")
     }
@@ -98,6 +133,47 @@ impl ResolvedPaths {
 
     pub fn clipboard_images_dir(&self) -> PathBuf {
         self.data_dir.join("clips")
+    }
+
+    pub fn bundled_wallpapers_dir(&self) -> PathBuf {
+        let beside_exe = self.exe_dir.join("Wallpapers");
+        if beside_exe.is_dir() {
+            return beside_exe;
+        }
+        // When running directly from Cargo's `target/<profile>` directory during development,
+        // locate the repo's `assets/wallpapers` folder relative to the executable without
+        // embedding any hardcoded personal path.
+        if let Some(parent) = self.exe_dir.parent() {
+            if parent
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("target"))
+            {
+                if let Some(repo_root) = parent.parent() {
+                    let dev_dir = repo_root.join("assets").join("wallpapers");
+                    if dev_dir.is_dir() {
+                        return dev_dir;
+                    }
+                }
+            }
+        }
+        beside_exe
+    }
+
+    pub fn wallpapers_data_dir(&self) -> PathBuf {
+        self.data_dir.join("Wallpapers")
+    }
+
+    pub fn custom_wallpapers_dir(&self) -> PathBuf {
+        self.wallpapers_data_dir().join("Custom")
+    }
+
+    pub fn wallpaper_thumbs_cache_dir(&self) -> PathBuf {
+        self.cache_dir.join("wallpaper_thumbs")
+    }
+
+    pub fn wallpaper_fx_cache_dir(&self) -> PathBuf {
+        self.cache_dir.join("wallpaper_fx")
     }
 
     pub fn marker_file_path(&self) -> PathBuf {
@@ -317,6 +393,26 @@ pub fn updates_dir() -> PathBuf {
     current_paths().updates_dir
 }
 
+pub fn bundled_wallpapers_dir() -> PathBuf {
+    current_paths().bundled_wallpapers_dir()
+}
+
+pub fn wallpapers_data_dir() -> PathBuf {
+    current_paths().wallpapers_data_dir()
+}
+
+pub fn custom_wallpapers_dir() -> PathBuf {
+    current_paths().custom_wallpapers_dir()
+}
+
+pub fn wallpaper_thumbs_cache_dir() -> PathBuf {
+    current_paths().wallpaper_thumbs_cache_dir()
+}
+
+pub fn wallpaper_fx_cache_dir() -> PathBuf {
+    current_paths().wallpaper_fx_cache_dir()
+}
+
 pub fn config_path() -> PathBuf {
     let p = current_paths();
     let new_path = p.config_path();
@@ -453,7 +549,11 @@ pub fn redact_sensitive_text(input: &str) -> String {
             && bytes[i + 3..i + 9].eq_ignore_ascii_case(b"users\\")
         {
             let name_start = i + 9;
-            if let Some(rel_end) = out[name_start..].find('\\') {
+            // The name also ends at a quote, a line break or the end of the text.
+            let rel_end = out[name_start..]
+                .find(['\\', '"', '\r', '\n'])
+                .unwrap_or(out.len() - name_start);
+            if rel_end > 0 {
                 result.push_str(&out[i..name_start]);
                 result.push_str("<USER>");
                 i = name_start + rel_end;
@@ -483,6 +583,314 @@ pub fn redact_sensitive_text(input: &str) -> String {
         }
     }
     result
+}
+
+/// Summary returned after migrating and cleaning up a legacy `%APPDATA%\GlassShell` folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LegacyMigrationReport {
+    pub copied_files: usize,
+    pub skipped_existing: usize,
+    /// Legacy files that differ from an existing portable file, kept under
+    /// `Backups/legacy-appdata` instead of being discarded.
+    pub kept_conflicts: usize,
+    pub imported_config: bool,
+    pub verified_bytes: u64,
+    pub removed_legacy_dir: bool,
+}
+
+fn dir_regular_bytes_no_follow(dir: &Path, depth: usize) -> (usize, u64) {
+    if depth > 12 {
+        return (0, 0);
+    }
+    let Ok(rd) = fs::read_dir(dir) else {
+        return (0, 0);
+    };
+    let mut files = 0usize;
+    let mut bytes = 0u64;
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_file() {
+            files += 1;
+            bytes = bytes.saturating_add(meta.len());
+        } else if meta.is_dir() {
+            let (cf, cb) = dir_regular_bytes_no_follow(&path, depth + 1);
+            files += cf;
+            bytes = bytes.saturating_add(cb);
+        }
+    }
+    (files, bytes)
+}
+
+fn canonical_or_normalized(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Checks whether a given legacy directory is a real, non-symlink folder distinct from
+/// `portable_data_dir` containing at least one regular file to migrate.
+pub fn has_migratable_legacy_dir(
+    legacy_dir: &Path,
+    portable_data_dir: &Path,
+) -> Option<(PathBuf, u64)> {
+    let meta = fs::symlink_metadata(legacy_dir).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return None;
+    }
+    let leg_canon = canonical_or_normalized(legacy_dir);
+    let port_canon = canonical_or_normalized(portable_data_dir);
+    if leg_canon == port_canon {
+        return None;
+    }
+    let (file_count, total_bytes) = dir_regular_bytes_no_follow(legacy_dir, 0);
+    if file_count == 0 {
+        return None;
+    }
+    Some((legacy_dir.to_path_buf(), total_bytes))
+}
+
+/// Checks whether `%APPDATA%\GlassShell` exists alongside a portable `Data/` folder
+/// and contains files eligible for one-time migration & cleanup.
+pub fn has_migratable_legacy_appdata(portable_data_dir: &Path) -> Option<(PathBuf, u64)> {
+    let legacy = ResolvedPaths::legacy_appdata_dir();
+    has_migratable_legacy_dir(&legacy, portable_data_dir)
+}
+
+fn copy_file_atomic_if_missing(src: &Path, dst: &Path) -> Result<Option<u64>, String> {
+    if dst.exists() {
+        return Ok(None);
+    }
+    let meta =
+        fs::symlink_metadata(src).map_err(|e| format!("Failed to stat {}: {e}", src.display()))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Ok(None);
+    }
+    let expected_len = meta.len();
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
+    }
+    let tmp_name = format!(
+        ".{}.migrate.{}.tmp",
+        dst.file_name().and_then(|s| s.to_str()).unwrap_or("file"),
+        std::process::id()
+    );
+    let tmp = dst.with_file_name(tmp_name);
+    fs::copy(src, &tmp)
+        .map_err(|e| format!("Failed to copy {} -> {}: {e}", src.display(), tmp.display()))?;
+    let tmp_len = fs::metadata(&tmp)
+        .map_err(|e| format!("Failed to verify {}: {e}", tmp.display()))?
+        .len();
+    if tmp_len != expected_len {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!(
+            "Size mismatch copying {}: expected {expected_len}, got {tmp_len}",
+            src.display()
+        ));
+    }
+    fs::rename(&tmp, dst).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Failed to commit {}: {e}", dst.display())
+    })?;
+    let dst_len = fs::metadata(dst)
+        .map_err(|e| format!("Failed to verify committed {}: {e}", dst.display()))?
+        .len();
+    if dst_len != expected_len {
+        return Err(format!(
+            "Post-rename size mismatch for {}: expected {expected_len}, got {dst_len}",
+            dst.display()
+        ));
+    }
+    Ok(Some(expected_len))
+}
+
+const LEGACY_CONFLICTS_DIR: &str = "legacy-appdata";
+
+/// Relative paths of every regular file under `root`. Links are not followed. Any folder that
+/// cannot be read is an error: the caller deletes the tree and must know all of its contents.
+fn collect_files_no_follow(root: &Path) -> Result<Vec<PathBuf>, String> {
+    fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) -> Result<(), String> {
+        if depth > 12 {
+            return Err("Legacy directory nesting exceeded safety limit".into());
+        }
+        let fail = |e: std::io::Error| format!("Failed to read {}: {e}", dir.display());
+        for entry in fs::read_dir(dir).map_err(fail)? {
+            let path = entry.map_err(fail)?.path();
+            let meta = fs::symlink_metadata(&path)
+                .map_err(|e| format!("Failed to stat {}: {e}", path.display()))?;
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                walk(root, &path, depth + 1, out)?;
+            } else if let Ok(rel) = path.strip_prefix(root) {
+                out.push(rel.to_path_buf());
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(root, root, 0, &mut out)?;
+    out.sort();
+    Ok(out)
+}
+
+/// Where a legacy file belongs in the portable `Data` folder. `None`: it can be regenerated.
+fn migration_target(rel: &Path) -> Option<PathBuf> {
+    let key = rel
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    match key.as_str() {
+        "config.toml" => return Some(Path::new("Config").join("config.toml")),
+        "topbar_modules.json" => return Some(Path::new("Config").join("topbar_modules.json")),
+        "config/spaces.toml" => return Some(PathBuf::from("spaces.toml")),
+        _ => {}
+    }
+    match key.split_once('/') {
+        Some(("cache" | "logs" | "updates", _)) => None,
+        _ => Some(rel.to_path_buf()),
+    }
+}
+
+fn same_file_content(a: &Path, b: &Path) -> Result<bool, String> {
+    let len = |p: &Path| {
+        fs::metadata(p)
+            .map(|m| m.len())
+            .map_err(|e| format!("Failed to stat {}: {e}", p.display()))
+    };
+    if len(a)? != len(b)? {
+        return Ok(false);
+    }
+    let read = |p: &Path| fs::read(p).map_err(|e| format!("Failed to read {}: {e}", p.display()));
+    Ok(read(a)? == read(b)?)
+}
+
+/// Keeps a legacy file whose portable counterpart has other content.
+fn keep_conflicting_file(src: &Path, rel: &Path, data_dir: &Path) -> Result<(), String> {
+    let base = data_dir.join("Backups");
+    for n in 1..100 {
+        let dir = if n == 1 {
+            base.join(LEGACY_CONFLICTS_DIR)
+        } else {
+            base.join(format!("{LEGACY_CONFLICTS_DIR}-{n}"))
+        };
+        let dst = dir.join(rel);
+        if copy_file_atomic_if_missing(src, &dst)?.is_some() || same_file_content(src, &dst)? {
+            return Ok(());
+        }
+    }
+    Err(format!("No free place to keep {}", src.display()))
+}
+
+/// Replaces the `from` folder prefix of an absolute path with `to` (ASCII case-insensitive).
+pub fn rebase_path_prefix(raw: &str, from: &Path, to: &Path) -> Option<String> {
+    let normalized = raw.replace('/', "\\");
+    let from = from.to_string_lossy().replace('/', "\\");
+    let from = from.trim_end_matches('\\');
+    let head = normalized.get(..from.len())?;
+    let rest = &normalized[from.len()..];
+    if from.is_empty() || !head.eq_ignore_ascii_case(from) {
+        return None;
+    }
+    if !rest.is_empty() && !rest.starts_with('\\') {
+        return None;
+    }
+    let to = to.to_string_lossy();
+    Some(format!("{}{rest}", to.trim_end_matches('\\')))
+}
+
+fn remove_dir_no_follow(dir: &Path, depth: usize) -> Result<(), String> {
+    if depth > 12 {
+        return Err("Legacy directory nesting exceeded safety limit".into());
+    }
+    let rd = fs::read_dir(dir).map_err(|e| format!("Failed to read {}: {e}", dir.display()))?;
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            // Unlink symlink/junction without descending into its target.
+            if fs::remove_file(&path).is_err() {
+                let _ = fs::remove_dir(&path);
+            }
+        } else if meta.is_dir() {
+            remove_dir_no_follow(&path, depth + 1)?;
+        } else {
+            fs::remove_file(&path)
+                .map_err(|e| format!("Failed to remove {}: {e}", path.display()))?;
+        }
+    }
+    fs::remove_dir(dir).map_err(|e| format!("Failed to remove {}: {e}", dir.display()))
+}
+
+/// Copies every user file from `legacy_dir` (`%APPDATA%\GlassShell`) into `portable_data_dir`,
+/// then removes `legacy_dir` without following symlinks or NTFS junctions. Only `Cache`, `Logs`
+/// and `Updates` are dropped. A file that differs from an existing portable one is kept under
+/// `Backups/legacy-appdata`. Any read or copy error aborts before anything is removed.
+/// Callers must then point saved paths at the new folder (`AppConfig::rebase_paths`).
+pub fn migrate_and_cleanup_legacy_appdata(
+    legacy_dir: &Path,
+    portable_data_dir: &Path,
+) -> Result<LegacyMigrationReport, String> {
+    let meta =
+        fs::symlink_metadata(legacy_dir).map_err(|e| format!("Legacy folder inaccessible: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err("Refusing to migrate symlink or non-directory legacy path".into());
+    }
+    let is_glass_name = legacy_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.eq_ignore_ascii_case(APP_NAME))
+        .unwrap_or(false);
+    if !is_glass_name {
+        return Err("Refusing to clean up a directory not named GlassShell".into());
+    }
+    if canonical_or_normalized(legacy_dir) == canonical_or_normalized(portable_data_dir) {
+        return Err("Legacy directory matches active portable Data directory".into());
+    }
+
+    let mut report = LegacyMigrationReport::default();
+    let files = collect_files_no_follow(legacy_dir)?;
+    let mut planned: Vec<(&PathBuf, PathBuf)> = files
+        .iter()
+        .filter_map(|rel| migration_target(rel).map(|dst| (rel, dst)))
+        .collect();
+    // A file already in its current location is newer than an old copy that maps onto it.
+    planned.sort_by_key(|(rel, dst)| *rel != dst);
+
+    for (rel, rel_dst) in planned {
+        let sp = legacy_dir.join(rel);
+        let dp = portable_data_dir.join(&rel_dst);
+        match copy_file_atomic_if_missing(&sp, &dp)? {
+            Some(len) => {
+                report.copied_files += 1;
+                report.verified_bytes = report.verified_bytes.saturating_add(len);
+                if rel_dst == Path::new("Config").join("config.toml") {
+                    report.imported_config = true;
+                }
+            }
+            None => {
+                report.skipped_existing += 1;
+                if !same_file_content(&sp, &dp)? {
+                    keep_conflicting_file(&sp, rel, portable_data_dir)?;
+                    report.kept_conflicts += 1;
+                }
+            }
+        }
+    }
+
+    if collect_files_no_follow(legacy_dir)? != files {
+        return Err("Legacy folder changed during migration; nothing was removed".into());
+    }
+    remove_dir_no_follow(legacy_dir, 0)?;
+    report.removed_legacy_dir = !legacy_dir.exists();
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -545,6 +953,15 @@ mod tests {
         assert!(!red.contains("1234567890abcdef"));
         assert!(red.contains(r"C:\Users\<USER>\Documents"));
         assert!(red.contains("ghp_<REDACTED>"));
+        for raw in [
+            r"cannot write to C:\Users\Olena",
+            "folder \"C:\\Users\\Olena\" is locked",
+            "C:\\Users\\Olena\nnext line C:\\Windows",
+        ] {
+            let red = redact_sensitive_text(raw);
+            assert!(!red.contains("Olena"), "{red}");
+        }
+        assert!(redact_sensitive_text("C:\\Users\\Olena\nnext").ends_with("\nnext"));
     }
 
     #[test]
@@ -583,6 +1000,13 @@ mod tests {
             }
         );
         assert_eq!(custom_res.data_dir, custom);
+        assert_eq!(
+            custom_res.storage_args(),
+            [
+                "--data-dir".to_string(),
+                custom.to_string_lossy().into_owned()
+            ]
+        );
         assert_eq!(custom_res.updates_dir, custom.join("Updates"));
         assert!(custom_res.portable_dir_readonly);
 
@@ -611,5 +1035,118 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_appdata_migration_copies_missing_preserves_existing_and_cleans_up() {
+        let root = std::env::temp_dir().join(format!("glass_legacy_mig_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let legacy = root.join("GlassShell");
+        let portable = root.join("PortableData");
+        fs::create_dir_all(legacy.join("Backups")).unwrap();
+        fs::create_dir_all(legacy.join("Themes")).unwrap();
+        fs::create_dir_all(portable.join("Config")).unwrap();
+
+        fs::write(legacy.join("config.toml"), b"legacy_cfg = true\n").unwrap();
+        fs::write(legacy.join("spaces.toml"), b"spaces_v1 = 1\n").unwrap();
+        fs::write(legacy.join("Backups").join("old.zip"), b"ZIPDATA123").unwrap();
+        fs::write(legacy.join("Themes").join("rose.toml"), b"accent = 'rose'").unwrap();
+        // Existing portable config must NOT be overwritten.
+        fs::write(
+            portable.join("Config").join("config.toml"),
+            b"portable_cfg = true\n",
+        )
+        .unwrap();
+
+        let (found_dir, found_bytes) =
+            has_migratable_legacy_dir(&legacy, &portable).expect("should detect legacy dir");
+        assert_eq!(found_dir, legacy);
+        assert!(found_bytes > 0);
+
+        // Equal directory & wrong folder name must be rejected.
+        assert!(has_migratable_legacy_dir(&portable, &portable).is_none());
+        assert!(migrate_and_cleanup_legacy_appdata(&portable, &root.join("Other")).is_err());
+
+        let rep = migrate_and_cleanup_legacy_appdata(&legacy, &portable)
+            .expect("migration should succeed");
+        assert!(rep.removed_legacy_dir);
+        assert!(!legacy.exists());
+        assert!(!rep.imported_config);
+        assert_eq!(rep.copied_files, 3);
+        assert_eq!(
+            fs::read(portable.join("Config").join("config.toml")).unwrap(),
+            b"portable_cfg = true\n"
+        );
+        assert_eq!(
+            fs::read(portable.join("spaces.toml")).unwrap(),
+            b"spaces_v1 = 1\n"
+        );
+        // The older config is kept, not discarded.
+        assert_eq!(rep.kept_conflicts, 1);
+        assert_eq!(
+            fs::read(portable.join(r"Backups\legacy-appdata\config.toml")).unwrap(),
+            b"legacy_cfg = true\n"
+        );
+        assert_eq!(
+            fs::read(portable.join("Backups").join("old.zip")).unwrap(),
+            b"ZIPDATA123"
+        );
+        assert_eq!(
+            fs::read(portable.join("Themes").join("rose.toml")).unwrap(),
+            b"accent = 'rose'"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_migration_keeps_wallpapers_and_unknown_files() {
+        let root = std::env::temp_dir().join(format!("glass_legacy_all_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let legacy = root.join("GlassShell");
+        let portable = root.join("Data");
+        for (rel, body) in [
+            (r"Wallpapers\Custom\sea.jpg", "sea"),
+            (r"Notes\mine.txt", "note"),
+            ("config.toml", "old"),
+            (r"Config\config.toml", "current"),
+            (r"Config\spaces.toml", "stray"),
+            ("spaces.toml", "live"),
+            (r"Logs\glass_shell.log", "log"),
+        ] {
+            let p = legacy.join(rel);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, body).unwrap();
+        }
+
+        let rep = migrate_and_cleanup_legacy_appdata(&legacy, &portable).unwrap();
+        assert!(rep.removed_legacy_dir && rep.imported_config);
+        let read = |rel: &str| fs::read_to_string(portable.join(rel)).unwrap();
+        assert_eq!(read(r"Wallpapers\Custom\sea.jpg"), "sea");
+        assert_eq!(read(r"Notes\mine.txt"), "note");
+        assert_eq!(read(r"Config\config.toml"), "current");
+        assert_eq!(read("spaces.toml"), "live");
+        assert_eq!(read(r"Backups\legacy-appdata\config.toml"), "old");
+        assert_eq!(read(r"Backups\legacy-appdata\Config\spaces.toml"), "stray");
+        assert!(!portable.join("Logs").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rebase_path_prefix_matches_whole_folders_only() {
+        let from = Path::new(r"C:\Users\Оля\AppData\Roaming\GlassShell");
+        let to = Path::new(r"D:\Apps\Data");
+        let rebase = |s: &str| rebase_path_prefix(s, from, to);
+        assert_eq!(
+            rebase(r"c:\users\Оля\appdata\Roaming\GlassShell\Wallpapers\a.jpg").as_deref(),
+            Some(r"D:\Apps\Data\Wallpapers\a.jpg")
+        );
+        assert_eq!(
+            rebase(r"C:\Users\Оля\AppData\Roaming\GlassShell2\a.jpg"),
+            None
+        );
+        assert_eq!(rebase(r"C:\Pictures\a.jpg"), None);
+        assert_eq!(rebase(""), None);
     }
 }

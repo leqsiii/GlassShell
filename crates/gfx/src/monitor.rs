@@ -11,8 +11,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, GetSystemMetrics, MONITORINFOF_PRIMARY, SM_CXSCREEN,
-    SM_CYSCREEN,
+    GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect, SendMessageW, ShowWindow,
+    MONITORINFOF_PRIMARY, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, WM_DPICHANGED,
 };
 
 /// Physical display geometry and effective DPI for a single monitor.
@@ -120,6 +120,80 @@ pub fn monitor_from_cursor() -> MonitorBounds {
         return monitor_from_window(fg);
     }
     primary_fallback_bounds()
+}
+
+/// Free space kept between a dialog and the edges of the work area, in physical pixels.
+const DIALOG_EDGE_PX: i32 = 16;
+
+/// The DPI a `w_dip × h_dip` dialog is drawn at on a monitor: the monitor's own, lowered just
+/// enough for the whole dialog to fit its work area. Everything is vector-drawn from this one
+/// value, so a smaller screen gets a smaller dialog that stays sharp, never a clipped one.
+pub fn fit_dpi(dpi: f32, w_dip: f32, h_dip: f32, work: RECT) -> f32 {
+    let room = |from: i32, to: i32| (to - from - DIALOG_EDGE_PX * 2).max(1) as f32;
+    let wide = room(work.left, work.right) * 96.0 / w_dip.max(1.0);
+    let tall = room(work.top, work.bottom) * 96.0 / h_dip.max(1.0);
+    dpi.min(wide).min(tall).max(48.0)
+}
+
+/// For `WM_DPICHANGED`: the fitted DPI and the window rect that goes with it, inside the work
+/// area of the monitor the suggested rect is on.
+pub fn fit_dpi_change(dpi: f32, suggested: RECT, w_dip: f32, h_dip: f32) -> (f32, RECT) {
+    let work = monitor_from_point(POINT {
+        x: (suggested.left + suggested.right) / 2,
+        y: (suggested.top + suggested.bottom) / 2,
+    })
+    .work_rect;
+    let dpi = fit_dpi(dpi, w_dip, h_dip, work);
+    let w = (w_dip * dpi / 96.0).round().max(1.0) as i32;
+    let h = (h_dip * dpi / 96.0).round().max(1.0) as i32;
+    let left = suggested.left.min(work.right - w).max(work.left);
+    let top = suggested.top.min(work.bottom - h).max(work.top);
+    (
+        dpi,
+        RECT {
+            left,
+            top,
+            right: left + w,
+            bottom: top + h,
+        },
+    )
+}
+
+/// Takes a closing dialog off the screen in one step, before its surface and blur are released.
+/// Releasing them first leaves the blur visible on its own for a few frames.
+pub fn hide_before_teardown(hwnd: HWND) {
+    // SAFETY: hiding is valid for any window handle, a destroyed one included.
+    unsafe {
+        // The return value is the previous visibility, not an error.
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
+/// Re-fits an open dialog after it was dragged or the screens changed. A move between two
+/// monitors of the same scale sends no `WM_DPICHANGED`, so this sends one when the fit differs.
+///
+/// # Safety
+/// `hwnd` must be a window of the calling thread, and no dialog state may be borrowed: the
+/// window procedure runs before this returns.
+pub unsafe fn refit_dialog(hwnd: HWND, w_dip: f32, h_dip: f32, current_dpi: f32) {
+    let mut rect = RECT::default();
+    if GetWindowRect(hwnd, &mut rect).is_err() {
+        return;
+    }
+    let mon = monitor_from_point(POINT {
+        x: (rect.left + rect.right) / 2,
+        y: (rect.top + rect.bottom) / 2,
+    });
+    if (fit_dpi(mon.dpi, w_dip, h_dip, mon.work_rect) - current_dpi).abs() < 0.5 {
+        return;
+    }
+    let dpi = mon.dpi.round() as usize;
+    SendMessageW(
+        hwnd,
+        WM_DPICHANGED,
+        WPARAM(dpi | (dpi << 16)),
+        LPARAM(std::ptr::addr_of!(rect) as isize),
+    );
 }
 
 /// Extracts `(new_dpi, suggested_rect)` from a `WM_DPICHANGED` message.
@@ -331,5 +405,24 @@ mod tests {
         assert!(x2 + w2 <= work_768p.right - margin_200);
         assert!(y2 >= work_768p.top + margin_200);
         assert!(y2 + h2 <= work_768p.bottom - margin_200);
+    }
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::*;
+
+    #[test]
+    fn a_dialog_shrinks_only_when_the_screen_is_too_small() {
+        let screen = |w, h| RECT {
+            left: 0,
+            top: 0,
+            right: w,
+            bottom: h,
+        };
+        assert_eq!(fit_dpi(144.0, 548.0, 552.0, screen(2560, 1400)), 144.0);
+        let dpi = fit_dpi(144.0, 548.0, 552.0, screen(1366, 728));
+        assert!(dpi < 144.0);
+        assert!(552.0 * dpi / 96.0 <= 728.0 - 32.0 + 0.5);
     }
 }

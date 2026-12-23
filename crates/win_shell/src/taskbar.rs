@@ -1,3 +1,5 @@
+use glass_core::logging::log_msg;
+use glass_core::LogLevel;
 use std::sync::atomic::{AtomicBool, AtomicI8, AtomicIsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -140,9 +142,11 @@ pub fn compute_taskbar_autohide_state(current_state: usize, enable_autohide: boo
 }
 
 fn get_explorer_taskbar_autohide_state() -> (usize, bool) {
+    let tray_hwnd = find_real_explorer_tray_hwnd().unwrap_or_default();
     unsafe {
         let mut abd = APPBARDATA {
             cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+            hWnd: tray_hwnd,
             ..Default::default()
         };
         let state = SHAppBarMessage(ABM_GETSTATE, &mut abd);
@@ -151,6 +155,7 @@ fn get_explorer_taskbar_autohide_state() -> (usize, bool) {
 }
 
 fn set_explorer_taskbar_autohide(enable: bool) {
+    let tray_hwnd = find_real_explorer_tray_hwnd().unwrap_or_default();
     let (cur, is_on) = get_explorer_taskbar_autohide_state();
     if is_on == enable {
         return;
@@ -159,6 +164,7 @@ fn set_explorer_taskbar_autohide(enable: bool) {
     unsafe {
         let mut abd = APPBARDATA {
             cbSize: std::mem::size_of::<APPBARDATA>() as u32,
+            hWnd: tray_hwnd,
             lParam: LPARAM(next as isize),
             ..Default::default()
         };
@@ -189,6 +195,27 @@ fn capture_and_enable_taskbar_autohide() -> Option<bool> {
         set_explorer_taskbar_autohide(true);
     }
     Some(orig)
+}
+
+/// Turns auto-hide back on when something else (Windows Settings, another program) turned it off
+/// while the taskbar is hidden. Without it Explorer keeps reserving its strip and answers every
+/// work area we set with its own. The outside choice is what gets restored on exit.
+pub(crate) fn keep_taskbar_autohide() {
+    if !is_taskbar_hidden() || ORIGINAL_TASKBAR_AUTOHIDE.load(Ordering::SeqCst) == -1 {
+        return;
+    }
+    let (_, is_on) = get_explorer_taskbar_autohide_state();
+    if is_on {
+        return;
+    }
+    log_msg(
+        LogLevel::Info,
+        "taskbar",
+        "Taskbar auto-hide was turned off from outside, turning it on until GlassShell exits",
+    );
+    ORIGINAL_TASKBAR_AUTOHIDE.store(0, Ordering::SeqCst);
+    crate::watchdog::update_recovery_taskbar_autohide(false);
+    set_explorer_taskbar_autohide(true);
 }
 
 fn restore_captured_taskbar_autohide() {
@@ -507,16 +534,21 @@ impl Drop for TaskbarGuard {
 }
 
 pub fn hide_taskbar() {
+    if crate::watchdog::watchdog_spawn_failed() {
+        return;
+    }
     reset_enforce_throttle();
-    TASKBAR_HIDDEN.store(true, Ordering::SeqCst);
+    // Capture original multi-monitor WorkAreas BEFORE enabling ABS_AUTOHIDE or hiding taskbars.
+    crate::appbar::capture_all_original_monitor_work_areas();
     if let Some(hwnd) = find_real_explorer_tray_hwnd() {
         capture_original_shell_state(hwnd);
     }
-    // Switch Explorer taskbar to ABS_AUTOHIDE so Windows releases the dead 40-48 px bottom strip
-    // while keeping the taskbar hidden with SW_HIDE + empty HRGN (original state is restored on
-    // exit, panic, session end, or watchdog crash recovery).
+    TASKBAR_HIDDEN.store(true, Ordering::SeqCst);
+    // Switch Explorer taskbar to ABS_AUTOHIDE and immediately sync managed WorkAreas so Windows 10/11
+    // releases the dead 40-48 px bottom strip across all monitors when Dock is Auto-Hide.
     let _ = capture_and_enable_taskbar_autohide();
     for_each_real_explorer_taskbar_hwnd(|hwnd| hide_single_taskbar_hwnd(hwnd, false));
+    crate::appbar::sync_managed_monitor_work_areas();
 }
 
 /// Re-applies empty region clipping and async hiding if Explorer re-shows or unclips
@@ -596,6 +628,9 @@ pub fn emergency_restore_shell() {
     }));
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         crate::appbar::restore_all_monitor_work_areas();
+    }));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::system_ops::restore_all_display_gamma_ramps();
     }));
 }
 

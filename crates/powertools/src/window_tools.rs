@@ -1,4 +1,6 @@
-use crate::toast::show_hud_toast;
+use crate::toast::{
+    current_routing_snapshot, emit_system_status, StatusEventKind, StatusNoticePayload,
+};
 use glass_core::UiLang;
 use glass_win_shell::{
     enumerate_app_windows, is_hwnd_eligible_for_placement, is_shell_system_window_class,
@@ -21,8 +23,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsIconic,
-    IsWindow, IsWindowVisible, IsZoomed, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_NOTOPMOST,
-    HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SW_RESTORE, WS_EX_TOPMOST,
+    IsWindow, IsWindowVisible, IsZoomed, SetWindowPos, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_TOPMOST,
 };
 
 const CF_UNICODETEXT_ID: u32 = 13;
@@ -115,15 +117,32 @@ pub fn toggle_always_on_top(dark_mode: bool, lang: UiLang) {
         let ex = GetWindowLongPtrW(fg, GWL_EXSTYLE) as u32;
         let is_top = (ex & WS_EX_TOPMOST.0) != 0;
         let target = if is_top { HWND_NOTOPMOST } else { HWND_TOPMOST };
-        if SetWindowPos(fg, target, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE).is_ok() {
-            show_hud_toast(
-                if is_top {
+        if SetWindowPos(
+            fg,
+            target,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+        )
+        .is_ok()
+        {
+            let (_, _, _, rtl, _, mut theme) = current_routing_snapshot();
+            theme.dark_mode = dark_mode;
+            let _ = emit_system_status(StatusNoticePayload {
+                kind: StatusEventKind::WindowAction,
+                title: if is_top {
                     lang.t("pt.aot_unpinned")
                 } else {
                     lang.t("pt.aot_pinned")
                 },
-                dark_mode,
-            );
+                subtitle: "",
+                dwell_ms: 1_900,
+                theme: &theme,
+                rtl,
+                suppressed: false,
+            });
         }
     }
 }
@@ -209,7 +228,17 @@ pub fn cycle_same_app_windows(dark_mode: bool, lang: UiLang) {
     };
 
     if same_app.len() <= 1 {
-        show_hud_toast(lang.t("pt.hopper_single"), dark_mode);
+        let (_, _, _, rtl, _, mut theme) = current_routing_snapshot();
+        theme.dark_mode = dark_mode;
+        let _ = emit_system_status(StatusNoticePayload {
+            kind: StatusEventKind::WindowAction,
+            title: lang.t("pt.hopper_single"),
+            subtitle: "",
+            dwell_ms: 1_900,
+            theme: &theme,
+            rtl,
+            suppressed: false,
+        });
         return;
     }
 
@@ -226,28 +255,64 @@ pub fn cycle_same_app_windows(dark_mode: bool, lang: UiLang) {
     unsafe {
         let hwnd = HWND(next.hwnd as *mut _);
         if IsIconic(hwnd).as_bool() {
-            let _ = ShowWindow(hwnd, SW_RESTORE);
+            glass_win_shell::window_control::restore_window(hwnd);
         }
         glass_gfx::force_foreground_window(hwnd);
     }
     let short: String = next.title.chars().take(28).collect();
-    show_hud_toast(&format!("Window Hopper: {short}"), dark_mode);
+    let (_, _, _, rtl, _, mut theme) = current_routing_snapshot();
+    theme.dark_mode = dark_mode;
+    let _ = emit_system_status(StatusNoticePayload {
+        kind: StatusEventKind::WindowAction,
+        title: "Window Hopper",
+        subtitle: &short,
+        dwell_ms: 1_900,
+        theme: &theme,
+        rtl,
+        suppressed: false,
+    });
 }
 
 /// 4. Plain Text Paste (`Win + Ctrl + Alt + V`): strips all rich formatting from clipboard and pastes plain text.
 pub fn paste_plain_text(dark_mode: bool, lang: UiLang) {
+    let (_, _, _, rtl, _, mut theme) = current_routing_snapshot();
+    theme.dark_mode = dark_mode;
     let Some(plain) = read_text_from_clipboard() else {
-        show_hud_toast(lang.t("pt.plain_paste_empty"), dark_mode);
+        let _ = emit_system_status(StatusNoticePayload {
+            kind: StatusEventKind::Clipboard,
+            title: lang.t("pt.plain_paste_empty"),
+            subtitle: "",
+            dwell_ms: 1_900,
+            theme: &theme,
+            rtl,
+            suppressed: false,
+        });
         return;
     };
     if plain.is_empty() {
-        show_hud_toast(lang.t("pt.plain_paste_empty"), dark_mode);
+        let _ = emit_system_status(StatusNoticePayload {
+            kind: StatusEventKind::Clipboard,
+            title: lang.t("pt.plain_paste_empty"),
+            subtitle: "",
+            dwell_ms: 1_900,
+            theme: &theme,
+            rtl,
+            suppressed: false,
+        });
         return;
     }
     if !copy_text_to_clipboard(&plain) {
         return;
     }
-    show_hud_toast(lang.t("pt.plain_paste_done"), dark_mode);
+    let _ = emit_system_status(StatusNoticePayload {
+        kind: StatusEventKind::Clipboard,
+        title: lang.t("pt.plain_paste_done"),
+        subtitle: "",
+        dwell_ms: 1_900,
+        theme: &theme,
+        rtl,
+        suppressed: false,
+    });
 
     // Wait briefly off the UI thread for the user to release physical Win/Alt/V keys from the
     // Win+Ctrl+Alt+V chord so the target app receives a clean Ctrl+V (never Win+Alt+Ctrl+V).
@@ -410,7 +475,17 @@ pub fn snap_active_window(zone: SnapZone, dark_mode: bool, lang: UiLang) {
     };
 
     glass_win_shell::trigger_haptic(glass_win_shell::HapticCue::Snap);
-    show_hud_toast(zone.label(lang), dark_mode);
+    let (_, _, _, rtl, _, mut theme) = current_routing_snapshot();
+    theme.dark_mode = dark_mode;
+    let _ = emit_system_status(StatusNoticePayload {
+        kind: StatusEventKind::WindowAction,
+        title: zone.label(lang),
+        subtitle: "",
+        dwell_ms: 1_750,
+        theme: &theme,
+        rtl,
+        suppressed: false,
+    });
     let my_gen = SNAP_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
     let _ = std::thread::Builder::new()
         .name("glass-snap-window".into())
@@ -538,7 +613,17 @@ pub fn center_active_window(dark_mode: bool, lang: UiLang) {
     };
 
     glass_win_shell::trigger_haptic(glass_win_shell::HapticCue::Snap);
-    show_hud_toast(lang.t("pt.window_centered"), dark_mode);
+    let (_, _, _, rtl, _, mut theme) = current_routing_snapshot();
+    theme.dark_mode = dark_mode;
+    let _ = emit_system_status(StatusNoticePayload {
+        kind: StatusEventKind::WindowAction,
+        title: lang.t("pt.window_centered"),
+        subtitle: "",
+        dwell_ms: 1_750,
+        theme: &theme,
+        rtl,
+        suppressed: false,
+    });
     if is_already_centered(vis_rect, target, 1) {
         return;
     }

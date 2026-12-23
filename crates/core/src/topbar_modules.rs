@@ -181,7 +181,7 @@ impl TopBarModuleId {
             "logo" => Some(Self::Logo),
             "active_app" => Some(Self::ActiveApp),
             "media_player" => Some(Self::MediaPlayer),
-            "audio_equalizer" => Some(Self::AudioEqualizer),
+            "audio_equalizer" | "audio_visualizer" => Some(Self::AudioEqualizer),
             "system_tray" => Some(Self::SystemTray),
             "microphone" => Some(Self::Microphone),
             "keep_awake" => Some(Self::KeepAwake),
@@ -468,6 +468,27 @@ impl TopBarModulesConfig {
         self.save_to_path_atomic(&path, Some(&bak))
     }
 
+    fn screen_path(index: usize) -> std::path::PathBuf {
+        paths::current_paths()
+            .config_dir()
+            .join(format!("topbar_modules.screen{}.json", index + 1))
+    }
+
+    /// The layout of one screen's bar. `None` is the main bar; a screen that was never edited
+    /// starts as a copy of it.
+    pub fn load_for_screen(screen: Option<usize>) -> Self {
+        screen
+            .and_then(|index| Self::load_from_path(&Self::screen_path(index)).ok())
+            .map_or_else(Self::load_or_create, |(cfg, _)| cfg)
+    }
+
+    pub fn save_for_screen(&self, screen: Option<usize>) -> Result<(), String> {
+        match screen {
+            Some(index) => self.save_to_path_atomic(&Self::screen_path(index), None),
+            None => self.save_atomic(),
+        }
+    }
+
     pub fn load_or_create() -> Self {
         let p = paths::current_paths();
         let path = p.topbar_modules_path();
@@ -483,6 +504,11 @@ impl TopBarModulesConfig {
                 Err(_) => {
                     let corrupt = path.with_extension("corrupt.json");
                     let _ = fs::copy(&path, &corrupt);
+                    if let Ok((cfg, _)) = Self::load_from_path(&bak) {
+                        // `None`: the damaged file must not replace the good backup.
+                        let _ = cfg.save_to_path_atomic(&path, None);
+                        return cfg;
+                    }
                 }
             }
         }

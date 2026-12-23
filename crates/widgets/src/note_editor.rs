@@ -1,9 +1,10 @@
+use glass_core::widgets::{WidgetNote, MAX_NOTES};
 use glass_core::{Spring, ThemeConfig, UiLang};
 use glass_gfx::{
-    clamp_popup_rect_in_work_area, color_with_alpha, contrasting_text_on, dpi_from_wm_dpichanged,
-    draw_liquid_glass_card, draw_specular_rim, force_foreground_window, is_windows_11_or_newer,
-    monitor_from_cursor, monitor_from_point, ActiveModalGuard, DesignTokens, FontWeight,
-    GfxSurface, GlassBackdropWindow, PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign,
+    clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged,
+    force_foreground_window, is_windows_11_or_newer, monitor_from_cursor, monitor_from_point,
+    ActiveModalGuard, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, PopupAlignX,
+    PopupAlignY, RoundedBlurBackdrop, TextAlign,
 };
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,7 +12,7 @@ use std::time::Instant;
 use windows::core::w;
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Brush, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ROUNDED_RECT,
 };
@@ -23,27 +24,31 @@ use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_A,
-    VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_RETURN, VK_TAB, VK_V,
+    VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_N, VK_RETURN, VK_TAB, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetWindowRect,
-    LoadCursorW, PeekMessageW, PostQuitMessage, RegisterClassExW, SetCursor, SetWindowPos,
-    SetWindowTextW, ShowWindow, TranslateMessage, WaitMessage, HMENU, HTCLIENT, HWND_TOPMOST,
-    IDC_ARROW, IDC_SIZEALL, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_SHOW, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_QUIT, WM_SETCURSOR,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetWindowRect, LoadCursorW,
+    RegisterClassExW, SetCursor, SetWindowPos, SetWindowTextW, ShowWindow, HMENU, HTCLIENT,
+    HWND_TOPMOST, IDC_ARROW, IDC_SIZEALL, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SW_SHOW, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_EXITSIZEMOVE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETCURSOR,
     WM_WINDOWPOSCHANGED, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_POPUP,
 };
 
-const EDITOR_W: f32 = 396.0;
-const EDITOR_H: f32 = 304.0;
+const EDITOR_W: f32 = 560.0;
+const EDITOR_H: f32 = 320.0;
+const LIST_W: f32 = 156.0;
+const LIST_TOP: f32 = 50.0;
+const ROW_H: f32 = 28.0;
 const MAX_TITLE_CHARS: usize = 64;
 const MAX_BODY_CHARS: usize = 1200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NoteHit {
-    CloseBtn,
+    Note(usize),
+    Delete(usize),
+    AddNote,
     TitleBox,
     BodyBox,
     CancelBtn,
@@ -67,6 +72,9 @@ struct NoteEditorState {
     y_px: i32,
     w_px: i32,
     h_px: i32,
+    /// Every note of the widget; the selected one is edited in `title`/`body`.
+    notes: Vec<WidgetNote>,
+    selected: usize,
     title: String,
     body: String,
     focus_body: bool,
@@ -94,66 +102,65 @@ thread_local! {
 }
 static NOTE_EDITOR_OPEN: AtomicBool = AtomicBool::new(false);
 
-fn close_btn_rect() -> D2D_RECT_F {
-    D2D_RECT_F {
-        left: EDITOR_W - 42.0,
-        top: 14.0,
-        right: EDITOR_W - 16.0,
-        bottom: 40.0,
+/// Left edge of the note list; it sits on the right in right-to-left languages.
+fn list_left(rtl: bool) -> f32 {
+    if rtl {
+        EDITOR_W - 14.0 - LIST_W
+    } else {
+        14.0
     }
 }
 
-fn title_rect() -> D2D_RECT_F {
+fn row_rect(row: usize, rtl: bool) -> D2D_RECT_F {
+    let top = LIST_TOP + row as f32 * ROW_H;
     D2D_RECT_F {
-        left: 18.0,
+        left: list_left(rtl),
+        top,
+        right: list_left(rtl) + LIST_W,
+        bottom: top + ROW_H - 2.0,
+    }
+}
+
+fn delete_rect(row: usize, rtl: bool) -> D2D_RECT_F {
+    let r = row_rect(row, rtl);
+    let left = if rtl { r.left + 2.0 } else { r.right - 26.0 };
+    D2D_RECT_F {
+        left,
+        right: left + 24.0,
+        ..r
+    }
+}
+
+fn title_rect(rtl: bool) -> D2D_RECT_F {
+    let left = if rtl { 18.0 } else { LIST_W + 26.0 };
+    D2D_RECT_F {
+        left,
         top: 50.0,
-        right: EDITOR_W - 18.0,
+        right: left + EDITOR_W - LIST_W - 44.0,
         bottom: 84.0,
     }
 }
 
-fn body_rect() -> D2D_RECT_F {
+fn body_rect(rtl: bool) -> D2D_RECT_F {
     D2D_RECT_F {
-        left: 18.0,
         top: 94.0,
-        right: EDITOR_W - 18.0,
-        bottom: EDITOR_H - 58.0,
+        bottom: EDITOR_H - 18.0,
+        ..title_rect(rtl)
     }
 }
 
-fn cancel_rect() -> D2D_RECT_F {
-    D2D_RECT_F {
-        left: EDITOR_W - 186.0,
-        top: EDITOR_H - 44.0,
-        right: EDITOR_W - 106.0,
-        bottom: EDITOR_H - 14.0,
-    }
-}
-
-fn save_rect() -> D2D_RECT_F {
-    D2D_RECT_F {
-        left: EDITOR_W - 98.0,
-        top: EDITOR_H - 44.0,
-        right: EDITOR_W - 18.0,
-        bottom: EDITOR_H - 14.0,
-    }
+/// What the list shows for a note: its title, else its first line.
+fn note_label(title: &str, body: &str) -> Option<String> {
+    let line = if title.trim().is_empty() {
+        body.lines().map(str::trim).find(|l| !l.is_empty())?
+    } else {
+        title.trim()
+    };
+    Some(line.to_string())
 }
 
 fn contains(r: D2D_RECT_F, x: f32, y: f32) -> bool {
     x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
-}
-
-fn scale_rect(r: D2D_RECT_F, factor: f32) -> D2D_RECT_F {
-    let cx = (r.left + r.right) * 0.5;
-    let cy = (r.top + r.bottom) * 0.5;
-    let hw = (r.right - r.left) * 0.5 * factor;
-    let hh = (r.bottom - r.top) * 0.5 * factor;
-    D2D_RECT_F {
-        left: cx - hw,
-        top: cy - hh,
-        right: cx + hw,
-        bottom: cy + hh,
-    }
 }
 
 /// Safely reads UTF-16 text from the Windows clipboard, bounded by `GlobalSize` and `max_chars`.
@@ -194,22 +201,176 @@ fn read_clipboard_text_bounded(max_chars: usize) -> Option<String> {
 
 impl NoteEditorState {
     fn hit_test(&self, x: f32, y: f32) -> Option<NoteHit> {
-        if contains(close_btn_rect(), x, y) {
-            return Some(NoteHit::CloseBtn);
-        }
-        if contains(title_rect(), x, y) {
-            return Some(NoteHit::TitleBox);
-        }
-        if contains(body_rect(), x, y) {
-            return Some(NoteHit::BodyBox);
-        }
-        if contains(cancel_rect(), x, y) {
+        let (cancel_r, save_r) = glass_gfx::dialog_nav_rects(EDITOR_W, self.lang.is_rtl());
+        if contains(cancel_r, x, y) {
             return Some(NoteHit::CancelBtn);
         }
-        if contains(save_rect(), x, y) {
+        if contains(save_r, x, y) {
             return Some(NoteHit::SaveBtn);
         }
+        let rtl = self.lang.is_rtl();
+        for row in 0..self.notes.len() {
+            if row == self.selected && self.notes.len() > 1 && contains(delete_rect(row, rtl), x, y)
+            {
+                return Some(NoteHit::Delete(row));
+            }
+            if contains(row_rect(row, rtl), x, y) {
+                return Some(NoteHit::Note(row));
+            }
+        }
+        if self.notes.len() < MAX_NOTES && contains(row_rect(self.notes.len(), rtl), x, y) {
+            return Some(NoteHit::AddNote);
+        }
+        if contains(title_rect(rtl), x, y) {
+            return Some(NoteHit::TitleBox);
+        }
+        if contains(body_rect(rtl), x, y) {
+            return Some(NoteHit::BodyBox);
+        }
         None
+    }
+
+    /// Writes the edited text back into its slot.
+    fn keep(&mut self) {
+        if let Some(note) = self.notes.get_mut(self.selected) {
+            note.title.clone_from(&self.title);
+            note.text.clone_from(&self.body);
+        }
+    }
+
+    fn open_note(&mut self, row: usize) {
+        self.selected = row.min(self.notes.len().saturating_sub(1));
+        if let Some(note) = self.notes.get(self.selected) {
+            self.title.clone_from(&note.title);
+            self.body.clone_from(&note.text);
+        }
+        self.select_all = false;
+    }
+
+    fn select_note(&mut self, row: usize) {
+        self.keep();
+        self.open_note(row);
+        self.focus_body = true;
+    }
+
+    fn add_note(&mut self) {
+        if self.notes.len() < MAX_NOTES {
+            self.keep();
+            self.notes.push(WidgetNote::default());
+            self.open_note(self.notes.len() - 1);
+            self.focus_body = false;
+        }
+    }
+
+    fn delete_note(&mut self, row: usize) {
+        if self.notes.len() > 1 && row < self.notes.len() {
+            self.keep();
+            self.notes.remove(row);
+            self.open_note(row);
+        }
+    }
+
+    /// The list of notes beside the editor, with "New Note" under the last one.
+    fn draw_list(&self, rtl: bool, alpha: f32) -> Option<()> {
+        let t = &self.tokens;
+        let align = if rtl {
+            TextAlign::Trailing
+        } else {
+            TextAlign::Leading
+        };
+        let font = self
+            .surface
+            .create_font_ex(glass_core::T_BODY, FontWeight::Regular, align, rtl)
+            .ok()?;
+        let brush = |c| {
+            self.surface
+                .get_or_create_brush(color_with_alpha(c, alpha))
+                .ok()
+        };
+        let (text, muted, accent, idle) = (
+            brush(t.text)?,
+            brush(t.text_secondary)?,
+            brush(t.accent)?,
+            brush(t.surface_idle)?,
+        );
+        let ctx = &self.surface.d2d_ctx;
+        let inset = |r: D2D_RECT_F, end: f32| D2D_RECT_F {
+            left: r.left + if rtl { end } else { 10.0 },
+            top: r.top + 3.0,
+            right: r.right - if rtl { 10.0 } else { end },
+            bottom: r.bottom,
+        };
+        let fill = |r: D2D_RECT_F| {
+            // SAFETY: called between BeginDraw and EndDraw of this surface.
+            unsafe {
+                ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: r,
+                        radiusX: t.radii.control,
+                        radiusY: t.radii.control,
+                    },
+                    &idle,
+                );
+            }
+        };
+        for (row, note) in self.notes.iter().enumerate() {
+            let selected = row == self.selected;
+            let r = row_rect(row, rtl);
+            if selected || self.hovered == Some(NoteHit::Note(row)) {
+                fill(r);
+            }
+            let label = if selected {
+                note_label(&self.title, &self.body)
+            } else {
+                note_label(&note.title, &note.text)
+            };
+            let deletable = selected && self.notes.len() > 1;
+            self.surface.draw_text_wrapped_ellipsis(
+                label
+                    .as_deref()
+                    .unwrap_or_else(|| self.lang.t("widgets.notes_new")),
+                &font,
+                inset(r, if deletable { 28.0 } else { 8.0 }),
+                if selected { &text } else { &muted },
+            );
+            if deletable {
+                let hot = self.hovered == Some(NoteHit::Delete(row));
+                let r = delete_rect(row, rtl);
+                let _ = glass_gfx::draw_vec_close_x(
+                    &self.surface,
+                    (r.left + r.right) * 0.5,
+                    (r.top + r.bottom) * 0.5,
+                    12.0,
+                    glass_gfx::brush_ink(if hot { &text } else { &muted }),
+                );
+            }
+        }
+        if self.notes.len() < MAX_NOTES {
+            let r = row_rect(self.notes.len(), rtl);
+            if self.hovered == Some(NoteHit::AddNote) {
+                fill(r);
+            }
+            let plus_x = if rtl { r.right - 14.0 } else { r.left + 14.0 };
+            let _ = glass_gfx::draw_vec_plus(
+                &self.surface,
+                plus_x,
+                (r.top + r.bottom) * 0.5,
+                13.0,
+                glass_gfx::brush_ink(&accent),
+            );
+            let label = inset(r, 8.0);
+            self.surface.draw_text_wrapped_ellipsis(
+                self.lang.t("widgets.notes_new"),
+                &font,
+                D2D_RECT_F {
+                    left: label.left + if rtl { 0.0 } else { 16.0 },
+                    right: label.right - if rtl { 16.0 } else { 0.0 },
+                    ..label
+                },
+                &accent,
+            );
+        }
+        Some(())
     }
 
     fn kick_anim(&mut self) {
@@ -225,14 +386,8 @@ impl NoteEditorState {
         }
         self.saved = save;
         self.closing = true;
-        if !self.tokens.motion.enabled {
-            self.closed = true;
-            self.animating = false;
-            return;
-        }
-        self.open_spring.config = self.tokens.motion.close_spring;
-        self.open_spring.set_target(0.0);
-        self.kick_anim();
+        self.closed = true;
+        self.animating = false;
     }
 
     fn sync_backdrop(&mut self, show: bool) {
@@ -240,6 +395,7 @@ impl NoteEditorState {
         match &mut self.backdrop {
             NoteBackdrop::Win11(bd) => {
                 if show && self.tokens.effects.blur_enabled {
+                    bd.set_dark(self.tokens.dark);
                     bd.update_pill(0.0, 0.0, self.w_px as f32, self.h_px as f32, rad_px);
                 } else {
                     bd.set_visible(false);
@@ -268,7 +424,7 @@ impl NoteEditorState {
 
     fn step_frame(&mut self) {
         let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f32().clamp(0.0002, 0.05);
+        let dt = glass_gfx::FrameClock::clamp_dt((now - self.last_frame).as_secs_f32());
         self.last_frame = now;
         let m = self.tokens.motion;
         let a1 = m.step_spring(&mut self.open_spring, dt);
@@ -287,7 +443,6 @@ impl NoteEditorState {
         let t = &self.tokens;
         let rtl = self.lang.is_rtl();
         let open_t = self.open_spring.value.clamp(0.0, 1.0);
-        let press_scale = self.press_spring.value.clamp(0.94, 1.0);
 
         let frame = self.surface.begin_frame_guard();
         let draw_res = (|| -> Option<()> {
@@ -307,81 +462,25 @@ impl NoteEditorState {
                 };
                 ctx.SetTransform(&root_mat);
 
-                let full = D2D_RECT_F {
-                    left: 0.5,
-                    top: 0.5,
-                    right: EDITOR_W - 0.5,
-                    bottom: EDITOR_H - 0.5,
-                };
-                draw_liquid_glass_card(
-                    &self.surface,
-                    full,
-                    t.radius_window,
-                    t,
-                    self.dragging,
-                    false,
-                    open_t,
-                );
-
-                // Adaptive frost scrim for crisp readability over vivid wallpapers
-                let scrim_col = if t.dark {
-                    D2D1_COLOR_F {
-                        r: 0.07,
-                        g: 0.08,
-                        b: 0.12,
-                        a: 0.46 * open_t,
-                    }
-                } else {
-                    D2D1_COLOR_F {
-                        r: 0.97,
-                        g: 0.98,
-                        b: 1.0,
-                        a: 0.52 * open_t,
-                    }
-                };
-                if let Ok(scrim_b) = self.surface.get_or_create_brush(scrim_col) {
-                    ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: full,
-                            radiusX: t.radius_window,
-                            radiusY: t.radius_window,
-                        },
-                        &scrim_b,
-                    );
-                }
-                draw_specular_rim(&self.surface, full, t.radius_window, t, 0.85 * open_t);
-
-                // Top-center drag pill
-                if let Ok(gb) = self.surface.get_or_create_brush(color_with_alpha(
-                    t.text_secondary,
-                    if self.dragging { 0.72 } else { 0.38 } * open_t,
-                )) {
-                    ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left: EDITOR_W * 0.5 - 18.0,
-                                top: 6.0,
-                                right: EDITOR_W * 0.5 + 18.0,
-                                bottom: 9.5,
-                            },
-                            radiusX: 1.75,
-                            radiusY: 1.75,
-                        },
-                        &gb,
-                    );
-                }
+                glass_gfx::draw_dialog_frame(&self.surface, EDITOR_W, EDITOR_H, t, open_t);
 
                 let f_title = self
                     .surface
-                    .create_font_ex(14.5, FontWeight::SemiBold, TextAlign::Leading, rtl)
+                    .create_font_ex(
+                        glass_core::T_TITLE,
+                        FontWeight::SemiBold,
+                        TextAlign::Leading,
+                        rtl,
+                    )
                     .ok()?;
                 let f_body = self
                     .surface
-                    .create_font_ex(13.0, FontWeight::Regular, TextAlign::Leading, rtl)
-                    .ok()?;
-                let f_btn = self
-                    .surface
-                    .create_font_ex(12.5, FontWeight::SemiBold, TextAlign::Center, rtl)
+                    .create_font_ex(
+                        glass_core::T_BODY,
+                        FontWeight::Regular,
+                        TextAlign::Leading,
+                        rtl,
+                    )
                     .ok()?;
 
                 let tb = self
@@ -401,62 +500,31 @@ impl NoteEditorState {
                     .get_or_create_brush(color_with_alpha(t.surface_idle, open_t))
                     .ok()?;
 
-                let hdr: Vec<u16> = self
-                    .lang
-                    .t("widgets.notes_edit_title")
-                    .encode_utf16()
-                    .collect();
-                ctx.DrawText(
-                    &hdr,
-                    &f_title,
-                    &D2D_RECT_F {
-                        left: 18.0,
-                        top: 16.0,
-                        right: EDITOR_W - 50.0,
-                        bottom: 42.0,
-                    },
-                    &tb,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
+                glass_gfx::draw_dialog_nav(
+                    &self.surface,
+                    EDITOR_W,
+                    self.lang.t("widgets.kind_notes"),
+                    Some((
+                        self.lang.t("common.cancel"),
+                        self.hovered == Some(NoteHit::CancelBtn),
+                    )),
+                    Some((
+                        self.lang.t("common.save"),
+                        self.hovered == Some(NoteHit::SaveBtn),
+                    )),
+                    rtl,
+                    t,
+                    open_t,
                 );
 
-                // Circular close button
-                let cl_r = if self.pressed == Some(NoteHit::CloseBtn) {
-                    scale_rect(close_btn_rect(), press_scale)
-                } else {
-                    close_btn_rect()
-                };
-                let cl_hov = self.hovered == Some(NoteHit::CloseBtn);
-                if let Ok(cb) = self.surface.get_or_create_brush(if cl_hov {
-                    color_with_alpha(t.surface_hover, 0.96 * open_t)
-                } else {
-                    color_with_alpha(t.pill_glass_bg, 0.72 * open_t)
-                }) {
-                    ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: cl_r,
-                            radiusX: 13.0,
-                            radiusY: 13.0,
-                        },
-                        &cb,
-                    );
-                }
-                let xw: Vec<u16> = "×".encode_utf16().collect();
-                ctx.DrawText(
-                    &xw,
-                    &f_btn,
-                    &cl_r,
-                    if cl_hov { &tb } else { &sb },
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
+                self.draw_list(rtl, open_t)?;
 
                 // Title input box
-                let tr = title_rect();
+                let tr = title_rect(rtl);
                 let tr_rr = D2D1_ROUNDED_RECT {
                     rect: tr,
-                    radiusX: 10.0,
-                    radiusY: 10.0,
+                    radiusX: t.radii.control,
+                    radiusY: t.radii.control,
                 };
                 ctx.FillRoundedRectangle(&tr_rr, &ib);
                 if !self.focus_body && self.select_all && !self.title.is_empty() {
@@ -472,7 +540,7 @@ impl NoteEditorState {
                 }
                 let title_empty = self.title.is_empty();
                 let title_disp = if title_empty && self.focus_body {
-                    self.lang.t("widgets.kind_notes").to_string()
+                    self.lang.t("widgets.notes_new").to_string()
                 } else if !self.focus_body {
                     if title_empty {
                         "|".to_string()
@@ -502,7 +570,7 @@ impl NoteEditorState {
                 );
 
                 // Body input box
-                let br = body_rect();
+                let br = body_rect(rtl);
                 let br_rr = D2D1_ROUNDED_RECT {
                     rect: br,
                     radiusX: t.radii.card,
@@ -549,72 +617,6 @@ impl NoteEditorState {
                     &base_brush,
                 );
 
-                // Cancel button
-                let cr = if self.pressed == Some(NoteHit::CancelBtn) {
-                    scale_rect(cancel_rect(), press_scale)
-                } else {
-                    cancel_rect()
-                };
-                let cr_rr = D2D1_ROUNDED_RECT {
-                    rect: cr,
-                    radiusX: t.radii.control,
-                    radiusY: t.radii.control,
-                };
-                if let Ok(cb) =
-                    self.surface
-                        .get_or_create_brush(if self.hovered == Some(NoteHit::CancelBtn) {
-                            color_with_alpha(t.surface_hover, open_t)
-                        } else {
-                            color_with_alpha(t.pill_glass_bg, open_t)
-                        })
-                {
-                    ctx.FillRoundedRectangle(&cr_rr, &cb);
-                }
-                draw_specular_rim(&self.surface, cr, t.radii.control, t, 0.75 * open_t);
-                let cw: Vec<u16> = self.lang.t("common.cancel").encode_utf16().collect();
-                ctx.DrawText(
-                    &cw,
-                    &f_btn,
-                    &cr,
-                    &sb,
-                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-
-                // Save button
-                let sr = if self.pressed == Some(NoteHit::SaveBtn) {
-                    scale_rect(save_rect(), press_scale)
-                } else {
-                    save_rect()
-                };
-                let sr_rr = D2D1_ROUNDED_RECT {
-                    rect: sr,
-                    radiusX: t.radii.control,
-                    radiusY: t.radii.control,
-                };
-                let save_col = if self.hovered == Some(NoteHit::SaveBtn) {
-                    color_with_alpha(t.accent, open_t)
-                } else {
-                    color_with_alpha(t.accent, 0.90 * open_t)
-                };
-                if let Ok(sb_acc) = self.surface.get_or_create_brush(save_col) {
-                    ctx.FillRoundedRectangle(&sr_rr, &sb_acc);
-                }
-                if let Ok(on_acc) = self
-                    .surface
-                    .get_or_create_brush(color_with_alpha(contrasting_text_on(t.accent), open_t))
-                {
-                    let sw: Vec<u16> = self.lang.t("common.save").encode_utf16().collect();
-                    ctx.DrawText(
-                        &sw,
-                        &f_btn,
-                        &sr,
-                        &on_acc,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-                }
-
                 ctx.SetTransform(&Matrix3x2::identity());
             }
             Some(())
@@ -623,6 +625,43 @@ impl NoteEditorState {
         if let Err(e) = frame.finish_immediate(&self.surface) {
             let _ = self.surface.recover_after_error(self.hwnd, e.code().0);
         }
+    }
+}
+
+/// Brings the dialog in, or takes it away, blur and content together.
+fn fade(hwnd: HWND, opening: bool) {
+    glass_gfx::fade_dialog(hwnd, opening, |frame| {
+        NOTE_EDITOR.with(|c| {
+            // Let go before the next message is pumped.
+            if let Some(s) = c.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
+                let (blur, win10) = match &mut s.backdrop {
+                    NoteBackdrop::Win11(b) => (Some(b), None),
+                    NoteBackdrop::Win10(b) => (None, Some(&*b)),
+                    NoteBackdrop::None => (None, None),
+                };
+                frame(glass_gfx::DialogLayers {
+                    surface: Some(&mut s.surface),
+                    blur,
+                    win10,
+                    animate: s.tokens.motion.enabled,
+                });
+            }
+        });
+    });
+}
+
+/// Fits the dialog again for the monitor it is on now.
+///
+/// # Safety
+/// `hwnd` is this dialog's window and its state must not be borrowed.
+unsafe fn refit(hwnd: HWND) {
+    let size = NOTE_EDITOR.with(|c| {
+        c.try_borrow()
+            .ok()
+            .and_then(|g| g.as_ref().map(|s| (EDITOR_W, EDITOR_H, s.dpi)))
+    });
+    if let Some((w, h, dpi)) = size {
+        glass_gfx::refit_dialog(hwnd, w, h, dpi);
     }
 }
 
@@ -639,6 +678,14 @@ unsafe extern "system" fn note_editor_proc(
 }
 
 unsafe fn note_editor_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if glass_gfx::is_user_input(msg)
+        && NOTE_EDITOR.with(|cell| {
+            cell.try_borrow()
+                .is_ok_and(|st| st.as_ref().is_some_and(|st| st.closing || st.closed))
+        })
+    {
+        return glass_gfx::ignore_input_while_closing(msg);
+    }
     match msg {
         WM_SETCURSOR => {
             if (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
@@ -654,11 +701,17 @@ unsafe fn note_editor_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
+        WM_DISPLAYCHANGE | WM_EXITSIZEMOVE => {
+            refit(hwnd);
+            LRESULT(0)
+        }
         WM_DPICHANGED => {
             if let Some((new_dpi, r)) = dpi_from_wm_dpichanged(wparam, lparam) {
                 NOTE_EDITOR.with(|c| {
                     if let Ok(mut g) = c.try_borrow_mut() {
                         if let Some(st) = g.as_mut() {
+                            let (new_dpi, r) =
+                                glass_gfx::fit_dpi_change(new_dpi, r, EDITOR_W, EDITOR_H);
                             st.dpi = new_dpi;
                             st.x_px = r.left;
                             st.y_px = r.top;
@@ -801,10 +854,8 @@ unsafe fn note_editor_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                         let y = y_px as f32 * 96.0 / st.dpi;
                         if let Some(hit) = st.hit_test(x, y) {
                             st.pressed = Some(hit);
-                            if matches!(
-                                hit,
-                                NoteHit::CloseBtn | NoteHit::CancelBtn | NoteHit::SaveBtn
-                            ) && st.tokens.motion.enabled
+                            if matches!(hit, NoteHit::CancelBtn | NoteHit::SaveBtn)
+                                && st.tokens.motion.enabled
                             {
                                 st.press_spring.set_target(0.95);
                                 st.kick_anim();
@@ -874,6 +925,18 @@ unsafe fn note_editor_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                         let y = y_px as f32 * 96.0 / st.dpi;
                         if let Some(hit) = st.hit_test(x, y).filter(|&h| pressed == Some(h)) {
                             match hit {
+                                NoteHit::Note(row) => {
+                                    st.select_note(row);
+                                    st.render();
+                                }
+                                NoteHit::Delete(row) => {
+                                    st.delete_note(row);
+                                    st.render();
+                                }
+                                NoteHit::AddNote => {
+                                    st.add_note();
+                                    st.render();
+                                }
                                 NoteHit::TitleBox => {
                                     st.focus_body = false;
                                     st.select_all = false;
@@ -884,7 +947,7 @@ unsafe fn note_editor_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                                     st.select_all = false;
                                     st.render();
                                 }
-                                NoteHit::CloseBtn | NoteHit::CancelBtn => {
+                                NoteHit::CancelBtn => {
                                     st.request_close(false);
                                 }
                                 NoteHit::SaveBtn => {
@@ -913,6 +976,9 @@ unsafe fn note_editor_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                         } else if vk == VK_TAB.0 {
                             st.focus_body = !st.focus_body;
                             st.select_all = false;
+                            st.render();
+                        } else if ctrl && vk == VK_N.0 {
+                            st.add_note();
                             st.render();
                         } else if ctrl && vk == VK_A.0 {
                             st.select_all = true;
@@ -1067,13 +1133,13 @@ unsafe fn note_editor_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
 }
 
 /// Opens a draggable, spring-animated native Liquid Glass Note Editor modal and returns
-/// `Some((title, body))` when saved.
+/// `Some((notes, shown))` when saved.
 pub fn show_note_editor(
-    initial_title: &str,
-    initial_body: &str,
+    notes: Vec<WidgetNote>,
+    current: usize,
     lang: UiLang,
     theme: &ThemeConfig,
-) -> Option<(String, String)> {
+) -> Option<(Vec<WidgetNote>, usize)> {
     if NOTE_EDITOR_OPEN.swap(true, Ordering::SeqCst) {
         return None;
     }
@@ -1098,22 +1164,25 @@ pub fn show_note_editor(
     unsafe {
         let hinst = GetModuleHandleW(None).ok()?;
         NOTE_EDITOR_REG.with(|reg| {
-            if !*reg.borrow() {
-                let wc = WNDCLASSEXW {
-                    cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-                    lpfnWndProc: Some(note_editor_proc),
-                    hInstance: hinst.into(),
-                    hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-                    lpszClassName: w!("GlassShellWidgetNoteEditor"),
-                    ..Default::default()
-                };
-                RegisterClassExW(&wc);
-                *reg.borrow_mut() = true;
+            if let Ok(mut r) = reg.try_borrow_mut() {
+                if !*r {
+                    let wc = WNDCLASSEXW {
+                        cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                        lpfnWndProc: Some(note_editor_proc),
+                        hInstance: hinst.into(),
+                        hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                        lpszClassName: w!("GlassShellWidgetNoteEditor"),
+                        ..Default::default()
+                    };
+                    if RegisterClassExW(&wc) != 0 {
+                        *r = true;
+                    }
+                }
             }
         });
 
         let mon = monitor_from_cursor();
-        let dpi = mon.dpi;
+        let dpi = glass_gfx::fit_dpi(mon.dpi, EDITOR_W, EDITOR_H, mon.work_rect);
         let w_px = (EDITOR_W * dpi / 96.0).round() as i32;
         let h_px = (EDITOR_H * dpi / 96.0).round() as i32;
         let cx = (mon.work_rect.left + mon.work_rect.right) / 2;
@@ -1162,6 +1231,7 @@ pub fn show_note_editor(
         } else {
             NoteBackdrop::None
         };
+        glass_gfx::cloak_dialog(hwnd, true);
         let Ok(surface) = GfxSurface::new(hwnd, w_px.max(1) as u32, h_px.max(1) as u32, dpi) else {
             drop(backdrop);
             let _ = DestroyWindow(hwnd);
@@ -1170,13 +1240,16 @@ pub fn show_note_editor(
 
         let motion_on = tokens.motion.enabled;
         let mut open_spring = Spring::new(0.0, tokens.motion.open_spring);
-        if motion_on {
-            open_spring.set_target(1.0);
-        } else {
-            open_spring.snap(1.0);
-        }
+        open_spring.snap(1.0);
         let press_spring = Spring::new(1.0, tokens.motion.snappy_spring);
 
+        let mut book = notes;
+        book.truncate(MAX_NOTES);
+        if book.is_empty() {
+            book.push(WidgetNote::default());
+        }
+        let current = current.min(book.len() - 1);
+        let shown = book[current].clone();
         let mut st = NoteEditorState {
             hwnd,
             surface,
@@ -1188,8 +1261,10 @@ pub fn show_note_editor(
             y_px,
             w_px,
             h_px,
-            title: initial_title.to_string(),
-            body: initial_body.to_string(),
+            notes: book,
+            selected: current,
+            title: shown.title,
+            body: shown.text,
             focus_body: true,
             select_all: false,
             suppress_next_enter: false,
@@ -1210,39 +1285,30 @@ pub fn show_note_editor(
         };
         st.sync_backdrop(true);
         st.render();
-        NOTE_EDITOR.with(|c| *c.borrow_mut() = Some(st));
-        let _modal = ActiveModalGuard::register_transient(hwnd);
+        NOTE_EDITOR.with(|c| {
+            if let Ok(mut g) = c.try_borrow_mut() {
+                *g = Some(st);
+            }
+        });
+        let mut _modal = ActiveModalGuard::register_transient(hwnd);
+        _modal.keep_open_on_system_switch();
         let _ = SetWindowTextW(hwnd, w!("GlassShell Note Editor"));
         let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
         let _ = ShowWindow(hwnd, SW_SHOW);
         force_foreground_window(hwnd);
+        fade(hwnd, true);
 
-        let mut msg = MSG::default();
-        let mut quit_received = false;
-        loop {
-            let (closed, animating) = NOTE_EDITOR.with(|c| {
-                c.try_borrow()
-                    .ok()
-                    .and_then(|g| g.as_ref().map(|s| (s.closed, s.animating)))
-                    .unwrap_or((true, false))
-            });
-            if closed {
-                break;
-            }
-            if animating {
-                while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
-                    if msg.message == WM_QUIT {
-                        PostQuitMessage(msg.wParam.0 as i32);
-                        quit_received = true;
-                        break;
-                    }
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-                if quit_received {
-                    break;
-                }
-                let still = NOTE_EDITOR.with(|c| {
+        glass_gfx::run_modal_frame_loop(
+            || {
+                NOTE_EDITOR.with(|c| {
+                    c.try_borrow()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|s| (s.closed, s.animating)))
+                        .unwrap_or((true, false))
+                })
+            },
+            || {
+                NOTE_EDITOR.with(|c| {
                     if let Ok(mut g) = c.try_borrow_mut() {
                         if let Some(st) = g.as_mut() {
                             if !st.closed {
@@ -1252,31 +1318,25 @@ pub fn show_note_editor(
                         }
                     }
                     false
-                });
-                if still {
-                    glass_gfx::wait_for_vblank_or_fallback();
-                }
-            } else {
-                let _ = WaitMessage();
-                while PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE).as_bool() {
-                    if msg.message == WM_QUIT {
-                        PostQuitMessage(msg.wParam.0 as i32);
-                        quit_received = true;
-                        break;
-                    }
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-                if quit_received {
-                    break;
-                }
-            }
-        }
+                })
+            },
+        );
 
+        fade(hwnd, false);
         let (res, already_destroyed) = NOTE_EDITOR.with(|c| {
-            c.borrow_mut()
-                .take()
-                .map(|s| (s.saved.then_some((s.title, s.body)), s.destroyed))
+            c.try_borrow_mut()
+                .ok()
+                .and_then(|mut g| g.take())
+                .map(|mut s| {
+                    let destroyed = s.destroyed;
+                    (
+                        s.saved.then(|| {
+                            s.keep();
+                            (std::mem::take(&mut s.notes), s.selected)
+                        }),
+                        destroyed,
+                    )
+                })
                 .unwrap_or((None, false))
         });
         drop(_modal);

@@ -1,7 +1,9 @@
+pub mod alt_tab;
 pub mod color_picker;
 pub mod display_ddc;
 pub mod glass_island;
 pub mod grab_move;
+mod input_hooks;
 pub mod layout_indicator;
 pub mod notif_banner;
 pub mod quick_look;
@@ -9,32 +11,63 @@ pub mod screen_ruler;
 pub mod spaces_editor;
 pub mod spaces_snap;
 pub mod toast;
+pub mod win_key_hook;
 pub mod window_tools;
+mod wmi_brightness;
 
-pub use color_picker::{show_color_picker, show_color_picker_themed};
-pub use display_ddc::{
-    get_ddc_brightness, get_ddc_brightness_state, invalidate_brightness_cache, set_ddc_brightness,
-    set_power_display_ddc_enabled, BrightnessState,
+pub use alt_tab::{
+    compute_grid_dims, destroy_alt_tab_switcher, reset_alt_tab_pending_open,
+    set_alt_tab_fullscreen_suppressed, set_alt_tab_switcher_enabled, show_alt_tab_switcher,
+    AltTabAction, AltTabOutcome, AltTabState, SwitcherEntry, WM_APP_ALT_TAB_OPEN,
 };
+pub use color_picker::{pick_screen_color_rgb_themed, show_color_picker, show_color_picker_themed};
+pub use display_ddc::{
+    get_ddc_brightness, get_ddc_brightness_state, invalidate_brightness_cache,
+    list_display_brightness_infos, register_brightness_probe_listener, set_ddc_brightness,
+    set_display_brightness_for_monitor, set_power_display_ddc_enabled, BrightnessState,
+    DisplayBrightnessInfo,
+};
+pub use glass_core::SemanticBadgeTone;
 pub use glass_island::{
-    apply_glass_island_config, destroy_glass_island, drain_glass_island_events,
-    get_glass_island_timer_snapshot, glass_island_flash_layout, glass_island_set_fullscreen_hidden,
-    glass_island_show_notification, glass_island_show_toast, glass_island_top_clearance,
-    glass_island_update_media, is_glass_island_animating, is_glass_island_enabled,
-    register_glass_island_topbar_hwnd, set_glass_island_notification_callback,
-    set_glass_island_timer_snapshot, set_glass_island_top_clearance, set_glass_island_wake_hwnd,
-    step_glass_island_frame, IslandEvent, IslandTimerSnapshot, WM_APP_ISLAND_EVENT,
+    apply_glass_island_config, current_glass_island_config, destroy_glass_island,
+    dispatch_glass_island_timer_command, drain_glass_island_events,
+    fire_glass_island_notification_click, get_glass_island_bt_devices_snapshot,
+    get_glass_island_timer_snapshot, get_glass_island_transfer_snapshot, glass_island_clock_24h,
+    glass_island_dock_clearance, glass_island_flash_layout, glass_island_notify_bluetooth,
+    glass_island_notify_level, glass_island_notify_power, glass_island_set_fullscreen_hidden,
+    glass_island_shelf_add_paths, glass_island_shelf_clear, glass_island_shelf_items,
+    glass_island_shelf_remove, glass_island_show_notification, glass_island_show_toast,
+    glass_island_top_clearance, glass_island_update_media, glass_island_update_media_info,
+    is_glass_island_animating, is_glass_island_enabled, latest_glass_island_media,
+    register_glass_island_standalone_hwnd, register_glass_island_topbar_hwnd,
+    retracted_island_transform, sanitize_layout_tag, set_glass_island_bt_devices_snapshot,
+    set_glass_island_config_snapshot, set_glass_island_dock_clearance,
+    set_glass_island_notification_callback, set_glass_island_standalone_active,
+    set_glass_island_timer_command_callback, set_glass_island_timer_snapshot,
+    set_glass_island_top_clearance, set_glass_island_transfer_snapshot, set_glass_island_wake_hwnd,
+    step_glass_island_frame, IslandBluetoothCard, IslandEvent, IslandLevelCard, IslandNote,
+    IslandNoteQueue, IslandPowerCard, IslandPriority, IslandPriorityQueue, IslandShelfItem,
+    IslandTimerCommand, IslandTimerSnapshot, IslandTransferSnapshot, TopEdgeDwellState,
+    ISLAND_SHELF_MAX_ITEMS, TOP_EDGE_DWELL_MS, TOP_EDGE_ZONE_DIP, WM_APP_ISLAND_EVENT,
 };
 pub use grab_move::set_grab_move_enabled;
+pub use input_hooks::{reinstall_input_hooks, shutdown_input_hooks};
 pub use layout_indicator::{
-    apply_layout_indicator_config, destroy_layout_indicator, report_banner_obstacle,
-    schedule_layout_check, set_layout_indicator_fullscreen_hidden, BannerObstacleSource,
+    apply_layout_indicator_config, destroy_layout_indicator, is_layout_indicator_animating,
+    report_banner_obstacle, schedule_layout_check, set_layout_change_callback,
+    set_layout_indicator_fullscreen_hidden, step_layout_indicator_frame, BannerObstacleSource,
     LayoutIndicatorConfig, WM_APP_CHECK_LAYOUT, WM_APP_LAYOUT_OBSTACLES,
 };
 pub use notif_banner::{
-    destroy_notification_banners, set_notification_banner_callbacks,
-    set_notification_banner_fullscreen_hidden, show_notification_banner,
-    update_notification_banner_style,
+    align_card_x, apply_generation_guard, banner_surface_and_ink, clear_app_notification_banners,
+    compute_status_pill_width_dip, destroy_notification_banners, dismiss_action_offer_banner,
+    dropped_invalid_banner_count, handle_banner_display_change, handle_banner_session_lock,
+    is_notification_banners_animating, is_valid_card_click, resolve_status_semantic_tone,
+    set_notification_banner_callbacks, set_notification_banner_click_info_callback,
+    set_notification_banner_fullscreen_hidden, show_action_offer_banner, show_notification_banner,
+    show_notification_banner_ex, show_status_banner, step_notification_banners_frame,
+    update_notification_banner_style, validate_card_payload, ActionOfferRequest, BannerClickInfo,
+    BannerPayload, CooldownPoolState, StatusBannerRequest,
 };
 pub use quick_look::{
     close_quick_look, destroy_quick_look, handle_quick_look_ready, handle_quick_look_space_trigger,
@@ -50,7 +83,43 @@ pub use spaces_snap::{
     spaces_snap_on_drag_start, sync_spaces_snap_config,
 };
 pub use toast::{
-    destroy_hud_toast, show_hud_toast, show_hud_toast_themed, show_update_toast_themed,
+    current_routing_context, default_status_dwell_ms, destroy_hud_toast, emit_bluetooth_status,
+    emit_level_status, emit_power_status, emit_system_status, emit_system_status_with_tone,
+    is_hud_toast_animating, resolve_notification_route, set_notification_routing_config,
+    set_overlay_wake_hwnd, show_hud_toast, show_hud_toast_themed, show_update_offer_toast_themed,
+    show_update_toast_themed, step_hud_toast_frame, wake_overlay_frame_clock, NotificationChannel,
+    NotificationRouteTarget, RoutingContext, StatusEventKind, StatusNoticePayload,
+};
+
+/// Returns `true` ONLY while any powertools overlay (Glass Banners, Layout Indicator, or
+/// bottom-center HUD fallback pill) has an active animation. Disarms completely -> 0% idle CPU.
+pub fn is_overlays_animating() -> bool {
+    is_notification_banners_animating()
+        || is_layout_indicator_animating()
+        || is_hud_toast_animating()
+        || quick_look::is_quick_look_morphing()
+}
+
+/// Steps all active powertools overlays by one display-synced frame.
+pub fn step_overlays_frame() -> bool {
+    let mut still = false;
+    if is_notification_banners_animating() {
+        still |= step_notification_banners_frame();
+    }
+    if is_layout_indicator_animating() {
+        still |= step_layout_indicator_frame();
+    }
+    if is_hud_toast_animating() {
+        still |= step_hud_toast_frame();
+    }
+    still |= quick_look::step_quick_look_frame();
+    still
+}
+pub use win_key_hook::{
+    cancel_pending_win_key_tap, destroy_win_key_hook, eval_win_key_event,
+    set_win_key_fullscreen_suppressed, set_win_key_menu_enabled, set_win_key_session_locked,
+    set_win_p_enabled, WinKeyAction, WinKeyEventInput, WinKeyState, WM_APP_WIN_KEY_MENU,
+    WM_APP_WIN_P,
 };
 pub use window_tools::{
     center_active_window, cycle_same_app_windows, forget_centered_window, is_awake_enabled,
@@ -60,11 +129,10 @@ pub use window_tools::{
 };
 
 use glass_core::{PowerToolsConfig, ThemeConfig, UiLang};
-use std::cell::RefCell;
 use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, RegisterHotKey, SendInput, UnregisterHotKey, HOT_KEY_MODIFIERS, INPUT,
     INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
@@ -73,9 +141,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_RWIN, VK_T, VK_UP, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, IsWindow, PostMessageW, SetWindowsHookExW, UnhookWindowsHookEx, HHOOK,
-    KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, LLKHF_INJECTED, WH_KEYBOARD_LL, WM_APP, WM_KEYDOWN, WM_KEYUP,
-    WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, IsWindow, PostMessageW, HHOOK, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, LLKHF_INJECTED,
+    WM_APP, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 /// Custom window message posted asynchronously when the fallback keyboard hook matches a
@@ -151,7 +218,7 @@ fn is_held_key_active(held: Option<(u32, Instant)>, vk: u32, now: Instant) -> bo
 /// Emits an unassigned virtual key (`0xE8`) down+up so releasing `Win` never pops the Windows
 /// Start Menu and releasing `Alt` never focuses the foreground app's menu bar after our hook
 /// swallows a chord. Marked `LLKHF_INJECTED` by Windows so `pt_kb_ll_proc` ignores it.
-unsafe fn send_modifier_menu_mask() {
+pub(crate) unsafe fn send_modifier_menu_mask() {
     let mask_vk = VIRTUAL_KEY(0xE8);
     let inputs = [
         INPUT {
@@ -182,11 +249,9 @@ unsafe fn vk_is_down(vk: VIRTUAL_KEY) -> bool {
     (GetAsyncKeyState(vk.0 as i32) as u16 & 0x8000) != 0
 }
 
-thread_local! {
-    static PT_KB_HOOK: RefCell<HHOOK> = RefCell::new(HHOOK::default());
-    static PT_FALLBACK_KEYS: RefCell<Vec<FallbackHotkey>> = const { RefCell::new(Vec::new()) };
-    static PT_HELD_KEY: RefCell<Option<(u32, Instant)>> = const { RefCell::new(None) };
-}
+// Written by the UI thread, read by the hook thread (`try_lock` there: never block input).
+static PT_FALLBACK_KEYS: Mutex<Vec<FallbackHotkey>> = Mutex::new(Vec::new());
+static PT_HELD_KEY: Mutex<Option<(u32, Instant)>> = Mutex::new(None);
 static PT_TARGET_HWND: AtomicIsize = AtomicIsize::new(0);
 
 unsafe extern "system" fn pt_kb_ll_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -198,20 +263,17 @@ unsafe extern "system" fn pt_kb_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 let vk = info.vkCode;
                 let sc = info.scanCode;
                 if msg == WM_KEYUP || msg == WM_SYSKEYUP {
-                    PT_HELD_KEY.with(|h| {
-                        if let Ok(mut g) = h.try_borrow_mut() {
-                            if g.map(|(held_vk, _)| held_vk == vk).unwrap_or(false) {
-                                *g = None;
-                            }
+                    if let Ok(mut g) = PT_HELD_KEY.try_lock() {
+                        if g.map(|(held_vk, _)| held_vk == vk).unwrap_or(false) {
+                            *g = None;
                         }
-                    });
+                    }
                 } else if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
                     let now = Instant::now();
-                    let already_held = PT_HELD_KEY.with(|h| {
-                        h.try_borrow()
-                            .map(|g| is_held_key_active(*g, vk, now))
-                            .unwrap_or(false)
-                    });
+                    let already_held = PT_HELD_KEY
+                        .try_lock()
+                        .map(|g| is_held_key_active(*g, vk, now))
+                        .unwrap_or(false);
                     if !already_held {
                         let win = vk_is_down(VK_LWIN) || vk_is_down(VK_RWIN);
                         let lctrl = vk_is_down(VK_LCONTROL);
@@ -231,19 +293,16 @@ unsafe extern "system" fn pt_kb_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
                             alt,
                             shift,
                         };
-                        let matched = PT_FALLBACK_KEYS.with(|cell| {
-                            let Ok(list) = cell.try_borrow() else {
-                                return None;
-                            };
-                            match_fallback_hotkey(&list, vk, sc, mods)
-                        });
+                        let matched = PT_FALLBACK_KEYS
+                            .try_lock()
+                            .ok()
+                            .and_then(|list| match_fallback_hotkey(&list, vk, sc, mods));
 
                         if let Some(hk) = matched {
-                            PT_HELD_KEY.with(|h| {
-                                if let Ok(mut g) = h.try_borrow_mut() {
-                                    *g = Some((vk, now));
-                                }
-                            });
+                            win_key_hook::cancel_pending_win_key_tap();
+                            if let Ok(mut g) = PT_HELD_KEY.try_lock() {
+                                *g = Some((vk, now));
+                            }
                             if hk.need_win || hk.need_alt {
                                 send_modifier_menu_mask();
                             }
@@ -273,35 +332,14 @@ unsafe extern "system" fn pt_kb_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
 fn sync_fallback_keyboard_hook(target_hwnd: HWND, entries: Vec<FallbackHotkey>) {
     PT_TARGET_HWND.store(target_hwnd.0 as isize, Ordering::Release);
     let need_hook = !entries.is_empty() && !target_hwnd.0.is_null();
-    PT_FALLBACK_KEYS.with(|cell| {
-        if let Ok(mut g) = cell.try_borrow_mut() {
-            *g = entries;
-        }
-    });
-    PT_HELD_KEY.with(|h| {
-        if let Ok(mut g) = h.try_borrow_mut() {
-            *g = None;
-        }
-    });
-    PT_KB_HOOK.with(|cell| {
-        let Ok(mut hook) = cell.try_borrow_mut() else {
-            return;
-        };
-        if need_hook && hook.is_invalid() {
-            unsafe {
-                let hinst: windows::Win32::Foundation::HINSTANCE =
-                    GetModuleHandleW(None).map(Into::into).unwrap_or_default();
-                if let Ok(h) = SetWindowsHookExW(WH_KEYBOARD_LL, Some(pt_kb_ll_proc), hinst, 0) {
-                    *hook = h;
-                }
-            }
-        } else if !need_hook && !hook.is_invalid() {
-            unsafe {
-                let _ = UnhookWindowsHookEx(*hook);
-            }
-            *hook = HHOOK::default();
-        }
-    });
+    *PT_FALLBACK_KEYS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = entries;
+    *PT_HELD_KEY.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    input_hooks::set(
+        input_hooks::Slot::Fallback,
+        need_hook.then_some(pt_kb_ll_proc as input_hooks::HookProc),
+    );
 }
 
 /// Manages all optional PowerTools modules.
@@ -400,6 +438,9 @@ impl PowerToolsManager {
 
         // 3.7 Optional Center Window auto-centering tracker (0 overhead when OFF)
         set_center_window_enabled(cfg.center_window);
+
+        // 3.8 Opt-in custom Alt+Tab live DWM window switcher (default OFF -> zero hooks!)
+        set_alt_tab_switcher_enabled(cfg.alt_tab_switcher, self.target_hwnd);
 
         // 4. Hotkey-driven utilities (registered ONLY when enabled!)
         if cfg.always_on_top {
@@ -559,6 +600,7 @@ impl Drop for PowerToolsManager {
         set_awake_enabled(false);
         set_grab_move_enabled(false);
         set_center_window_enabled(false);
+        destroy_alt_tab_switcher();
         glass_win_shell::set_clipboard_history_enabled(false);
         destroy_quick_look();
         destroy_hud_toast();

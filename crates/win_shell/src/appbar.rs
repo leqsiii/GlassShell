@@ -1,5 +1,9 @@
+use glass_core::logging::log_msg;
+use glass_core::LogLevel;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, MonitorFromRect, HDC, HMONITOR, MONITORINFO,
     MONITOR_DEFAULTTONEAREST,
@@ -9,8 +13,9 @@ use windows::Win32::UI::Shell::{
     SHAppBarMessage, ABE_BOTTOM, ABE_TOP, ABM_NEW, ABM_QUERYPOS, ABM_REMOVE, ABM_SETPOS, APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SystemParametersInfoW, MONITORINFOF_PRIMARY, SM_CXSCREEN, SM_CYSCREEN,
-    SPIF_SENDCHANGE, SPI_SETWORKAREA,
+    EnumWindows, GetClassNameW, GetSystemMetrics, GetWindowThreadProcessId, SendNotifyMessageW,
+    SystemParametersInfoW, MONITORINFOF_PRIMARY, SM_CXSCREEN, SM_CYSCREEN, SPIF_SENDCHANGE,
+    SPI_SETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WM_SETTINGCHANGE,
 };
 
 /// Physical display descriptor used for multi-monitor TopBar orchestration.
@@ -43,8 +48,61 @@ pub fn array_to_rect(a: [i32; 4]) -> RECT {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ManagedAppBarEntry {
+    hwnd: isize,
+    edge: u32,
+    monitor_rect: [i32; 4],
+    height_px: i32,
+}
+
 static MONITOR_WORK_AREA_SNAPSHOTS: OnceLock<Mutex<Vec<MonitorWorkAreaSnapshot>>> = OnceLock::new();
 static REGISTERED_APPBAR_HWNDS: OnceLock<Mutex<Vec<isize>>> = OnceLock::new();
+static MANAGED_APPBAR_ENTRIES: OnceLock<Mutex<Vec<ManagedAppBarEntry>>> = OnceLock::new();
+static APPLYING_MANAGED_WORK_AREA: AtomicBool = AtomicBool::new(false);
+static WORK_AREA_BURST: Mutex<WorkAreaBurst> = Mutex::new(WorkAreaBurst::new());
+
+const WORK_AREA_BURST_MS: u64 = 10_000;
+/// More corrections than a start, a monitor change or a Dock mode change needs.
+const WORK_AREA_BURST_LIMIT: u32 = 12;
+
+#[derive(Debug, PartialEq, Eq)]
+enum BurstStep {
+    Go,
+    /// The first correction over the limit.
+    Stop,
+    Skip,
+}
+
+/// Counts work area corrections. Each one is answered by a `WM_SETTINGCHANGE`, so a program that
+/// keeps setting its own work area would otherwise hold the UI thread in an endless exchange.
+struct WorkAreaBurst {
+    start: Option<Instant>,
+    count: u32,
+}
+
+impl WorkAreaBurst {
+    const fn new() -> Self {
+        Self {
+            start: None,
+            count: 0,
+        }
+    }
+
+    fn step(&mut self, now: Instant) -> BurstStep {
+        let window = Duration::from_millis(WORK_AREA_BURST_MS);
+        if self.start.is_none_or(|s| now.duration_since(s) >= window) {
+            self.start = Some(now);
+            self.count = 0;
+        }
+        self.count = self.count.saturating_add(1);
+        match self.count {
+            0..=WORK_AREA_BURST_LIMIT => BurstStep::Go,
+            n if n == WORK_AREA_BURST_LIMIT + 1 => BurstStep::Stop,
+            _ => BurstStep::Skip,
+        }
+    }
+}
 
 fn snapshot_store() -> &'static Mutex<Vec<MonitorWorkAreaSnapshot>> {
     MONITOR_WORK_AREA_SNAPSHOTS.get_or_init(|| Mutex::new(Vec::new()))
@@ -52,6 +110,16 @@ fn snapshot_store() -> &'static Mutex<Vec<MonitorWorkAreaSnapshot>> {
 
 fn appbar_hwnd_store() -> &'static Mutex<Vec<isize>> {
     REGISTERED_APPBAR_HWNDS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn managed_entries_store() -> &'static Mutex<Vec<ManagedAppBarEntry>> {
+    MANAGED_APPBAR_ENTRIES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Returns `true` while GlassShell itself is updating `SPI_SETWORKAREA` so `WM_SETTINGCHANGE`
+/// listeners do not re-enter redundant full-shell config syncs.
+pub fn is_applying_managed_work_area() -> bool {
+    APPLYING_MANAGED_WORK_AREA.load(Ordering::Acquire)
 }
 
 fn lock_recover_try<T>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
@@ -120,6 +188,213 @@ pub fn resolve_restorable_monitor_work_areas(
     (work_areas, primary_restored)
 }
 
+/// Captures original pre-GlassShell WorkArea snapshots across ALL attached monitors before
+/// taskbar hiding or AppBar registration modifies any monitor's `rcWork`.
+pub fn capture_all_original_monitor_work_areas() {
+    let monitors = enumerate_monitors();
+    if monitors.is_empty() {
+        return;
+    }
+    let updated: Option<Vec<MonitorWorkAreaSnapshot>> =
+        snapshot_store().lock().ok().and_then(|mut g| {
+            let mut any = false;
+            for mon in &monitors {
+                let snap = MonitorWorkAreaSnapshot {
+                    monitor_rect: rect_to_array(mon.rect),
+                    work_area: rect_to_array(mon.work_rect),
+                };
+                if record_snapshot_into(&mut g, snap) {
+                    any = true;
+                }
+            }
+            if any {
+                Some(g.clone())
+            } else {
+                None
+            }
+        });
+    if let Some(all) = updated {
+        crate::watchdog::update_recovery_monitor_work_areas(&all);
+    }
+}
+
+/// Computes the exact expected WorkArea for a monitor when Explorer's taskbar is hidden by GlassShell:
+/// - `top_reserved_px`: height of pinned TopBar on this monitor (`0` if disabled or non-reserving).
+/// - `bottom_reserved_px`: exact resting height of pinned Dock on this monitor (`0` when Dock is
+///   Auto-Hide, Hide-over-Maximized, disabled, or placed on another monitor).
+pub fn compute_expected_monitor_work_area(
+    monitor_rect: RECT,
+    top_reserved_px: i32,
+    bottom_reserved_px: i32,
+) -> RECT {
+    let mon_h = (monitor_rect.bottom - monitor_rect.top).max(120);
+    let max_total_reserve = (mon_h - 120).max(0);
+    let top_px = top_reserved_px.max(0).min(max_total_reserve);
+    let bot_px = bottom_reserved_px
+        .max(0)
+        .min((max_total_reserve - top_px).max(0));
+    RECT {
+        left: monitor_rect.left,
+        top: monitor_rect.top + top_px,
+        right: monitor_rect.right,
+        bottom: monitor_rect.bottom - bot_px,
+    }
+}
+
+fn upsert_managed_appbar_entry(hwnd: HWND, edge: u32, monitor_rect: RECT, height_px: i32) {
+    let raw = hwnd.0 as isize;
+    if raw == 0 {
+        return;
+    }
+    let mr = rect_to_array(monitor_rect);
+    if let Ok(mut g) = managed_entries_store().lock() {
+        if let Some(existing) = g.iter_mut().find(|e| e.hwnd == raw) {
+            existing.edge = edge;
+            existing.monitor_rect = mr;
+            existing.height_px = height_px.max(0);
+        } else {
+            g.push(ManagedAppBarEntry {
+                hwnd: raw,
+                edge,
+                monitor_rect: mr,
+                height_px: height_px.max(0),
+            });
+        }
+    }
+}
+
+fn remove_managed_appbar_entry(hwnd: HWND) {
+    let raw = hwnd.0 as isize;
+    if raw == 0 {
+        return;
+    }
+    if let Some(mut g) = lock_recover_try(managed_entries_store()) {
+        g.retain(|e| e.hwnd != raw);
+    }
+}
+
+/// Synchronizes OS WorkAreas (`SPI_SETWORKAREA`) across all attached monitors whenever GlassShell
+/// hides the Windows taskbar. Reclaims Windows 11's ghost 48 px bottom strip when Dock is
+/// Auto-Hide / Hide-over-Maximized (`bottom_reserved == 0`) and reserves the exact Dock bar height
+/// (never `48 + dock_h`) when Dock is pinned (`Always Show`).
+pub fn sync_managed_monitor_work_areas() {
+    if !crate::taskbar::is_taskbar_hidden() {
+        return;
+    }
+    if APPLYING_MANAGED_WORK_AREA.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    struct ResetFlag;
+    impl Drop for ResetFlag {
+        fn drop(&mut self) {
+            APPLYING_MANAGED_WORK_AREA.store(false, Ordering::Release);
+        }
+    }
+    let _guard = ResetFlag;
+
+    let entries: Vec<ManagedAppBarEntry> = managed_entries_store()
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let monitors = enumerate_monitors();
+    let mut corrections = Vec::new();
+    for mon in monitors {
+        let mr = rect_to_array(mon.rect);
+        let mut top_px = 0i32;
+        let mut bot_px = 0i32;
+        for e in &entries {
+            if e.monitor_rect == mr {
+                if e.edge == ABE_TOP {
+                    top_px = top_px.max(e.height_px);
+                } else if e.edge == ABE_BOTTOM {
+                    bot_px = bot_px.max(e.height_px);
+                }
+            }
+        }
+        let expected = compute_expected_monitor_work_area(mon.rect, top_px, bot_px);
+        if mon.work_rect != expected
+            && crate::taskbar::is_valid_monitor_work_area(expected, mon.rect)
+        {
+            corrections.push(expected);
+        }
+    }
+    if corrections.is_empty() {
+        return;
+    }
+    let step = WORK_AREA_BURST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .step(Instant::now());
+    match step {
+        BurstStep::Go => {}
+        BurstStep::Stop => {
+            log_msg(
+                LogLevel::Warn,
+                "appbar",
+                "Another program keeps changing the work area, corrections are paused",
+            );
+            return;
+        }
+        BurstStep::Skip => return,
+    }
+    crate::taskbar::keep_taskbar_autohide();
+    for mut expected in corrections {
+        // SAFETY: `expected` is a validated stack `RECT` inside its monitor.
+        let set = unsafe {
+            SystemParametersInfoW(
+                SPI_SETWORKAREA,
+                0,
+                Some(&mut expected as *mut _ as *mut _),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+        };
+        if let Err(e) = set {
+            log_msg(
+                LogLevel::Warn,
+                "appbar",
+                &format!("Work area was not set: {e}"),
+            );
+        }
+    }
+    announce_work_area();
+}
+
+/// Tells the other programs about the new work area, as `SPIF_SENDCHANGE` would, with two
+/// differences. The Explorer taskbar is left out: it answers with its own work area, which does
+/// not count our bars, and the two would correct each other for ever. And nothing waits: the
+/// broadcast of Windows holds the UI thread until every window has answered, for half a second.
+fn announce_work_area() {
+    unsafe extern "system" fn tell(hwnd: HWND, _: LPARAM) -> BOOL {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let mut class = [0u16; 64];
+        let len = GetClassNameW(hwnd, &mut class).max(0) as usize;
+        if pid != std::process::id() && !is_taskbar_class(&String::from_utf16_lossy(&class[..len]))
+        {
+            // A window may be gone by now or belong to an elevated program: not an error.
+            let _ = SendNotifyMessageW(
+                hwnd,
+                WM_SETTINGCHANGE,
+                WPARAM(SPI_SETWORKAREA.0 as usize),
+                LPARAM(0),
+            );
+        }
+        BOOL(1)
+    }
+    // SAFETY: the callback uses only the handle it gets and its own stack, and cannot panic.
+    if let Err(e) = unsafe { EnumWindows(Some(tell), LPARAM(0)) } {
+        log_msg(
+            LogLevel::Warn,
+            "appbar",
+            &format!("New work area was not announced: {e}"),
+        );
+    }
+}
+
+fn is_taskbar_class(class: &str) -> bool {
+    matches!(class, "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+}
+
 fn capture_monitor_work_area_for_rect(target_rect: RECT) {
     let mut mi = MONITORINFO {
         cbSize: std::mem::size_of::<MONITORINFO>() as u32,
@@ -173,6 +448,9 @@ fn untrack_registered_appbar_hwnd(hwnd: HWND) {
 
 /// Unregisters all tracked GlassShell AppBars immediately (safe in panic hooks and session end).
 pub fn unregister_all_appbars() {
+    if let Some(mut entries) = lock_recover_try(managed_entries_store()) {
+        entries.clear();
+    }
     let hwnds: Vec<isize> = lock_recover_try(appbar_hwnd_store())
         .map(|mut g| std::mem::take(&mut *g))
         .unwrap_or_default();
@@ -364,15 +642,19 @@ impl TopAppBarGuard {
             SHAppBarMessage(ABM_QUERYPOS, &mut abd);
             abd.rc.left = monitor_rect.left;
             abd.rc.right = monitor_rect.right;
-            abd.rc.bottom = abd.rc.top + h;
+            abd.rc.top = monitor_rect.top;
+            abd.rc.bottom = monitor_rect.top + h;
             SHAppBarMessage(ABM_SETPOS, &mut abd);
             self.last_monitor_rect = Some(monitor_rect);
+            upsert_managed_appbar_entry(self.hwnd, ABE_TOP, monitor_rect, h);
         }
         crate::taskbar::enforce_taskbar_hidden();
+        sync_managed_monitor_work_areas();
     }
 
     pub fn unregister(&mut self) {
         if self.registered {
+            remove_managed_appbar_entry(self.hwnd);
             unsafe {
                 let mut abd = APPBARDATA {
                     cbSize: std::mem::size_of::<APPBARDATA>() as u32,
@@ -384,6 +666,7 @@ impl TopAppBarGuard {
             untrack_registered_appbar_hwnd(self.hwnd);
             self.registered = false;
             self.last_monitor_rect = None;
+            sync_managed_monitor_work_areas();
         }
     }
 }
@@ -446,18 +729,24 @@ impl BottomAppBarGuard {
                 track_registered_appbar_hwnd(self.hwnd);
             }
             SHAppBarMessage(ABM_QUERYPOS, &mut abd);
+            // Anchor strictly to `monitor_rect.bottom` so Explorer's hidden taskbar thickness
+            // is NEVER stacked underneath `BottomAppBarGuard`.
             abd.rc.left = monitor_rect.left;
             abd.rc.right = monitor_rect.right;
-            abd.rc.top = abd.rc.bottom - h;
+            abd.rc.bottom = monitor_rect.bottom;
+            abd.rc.top = monitor_rect.bottom - h;
             SHAppBarMessage(ABM_SETPOS, &mut abd);
             self.last_monitor_rect = Some(monitor_rect);
             self.last_height_px = h;
+            upsert_managed_appbar_entry(self.hwnd, ABE_BOTTOM, monitor_rect, h);
         }
         crate::taskbar::enforce_taskbar_hidden();
+        sync_managed_monitor_work_areas();
     }
 
     pub fn unregister(&mut self) {
         if self.registered {
+            remove_managed_appbar_entry(self.hwnd);
             unsafe {
                 let mut abd = APPBARDATA {
                     cbSize: std::mem::size_of::<APPBARDATA>() as u32,
@@ -470,6 +759,7 @@ impl BottomAppBarGuard {
             self.registered = false;
             self.last_monitor_rect = None;
             self.last_height_px = 0;
+            sync_managed_monitor_work_areas();
         }
     }
 }
@@ -491,6 +781,19 @@ mod tests {
         assert!(monitors[0].width() >= 320);
         assert!(monitors[0].height() >= 200);
         assert!(monitors[0].dpi >= 96);
+    }
+
+    #[test]
+    fn work_area_corrections_stop_in_an_endless_exchange_and_resume_later() {
+        let mut burst = WorkAreaBurst::new();
+        let t = Instant::now();
+        for _ in 0..WORK_AREA_BURST_LIMIT {
+            assert_eq!(burst.step(t), BurstStep::Go);
+        }
+        assert_eq!(burst.step(t), BurstStep::Stop, "logged once");
+        assert_eq!(burst.step(t), BurstStep::Skip);
+        let later = t + Duration::from_millis(WORK_AREA_BURST_MS);
+        assert_eq!(burst.step(later), BurstStep::Go);
     }
 
     #[test]
@@ -568,5 +871,38 @@ mod tests {
             resolve_restorable_monitor_work_areas(&saved, &changed_topology);
         assert!(!primary_ok2);
         assert_eq!(rects2, vec![[-1920, 0, 0, 1040]]);
+    }
+
+    #[test]
+    fn expected_work_area_reclaims_bottom_strip_on_autohide_and_reserves_exact_bar_when_pinned() {
+        let mon = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        // Auto-hide Dock (`bottom_reserved_px = 0`) + 28 px TopBar -> zero reserved space at bottom!
+        let autohide_wa = compute_expected_monitor_work_area(mon, 28, 0);
+        assert_eq!(
+            autohide_wa,
+            RECT {
+                left: 0,
+                top: 28,
+                right: 1920,
+                bottom: 1080
+            }
+        );
+
+        // Pinned Dock (`bottom_reserved_px = 70`) + 28 px TopBar -> reserves exact 70 px (never 48 + 70)!
+        let pinned_wa = compute_expected_monitor_work_area(mon, 28, 70);
+        assert_eq!(
+            pinned_wa,
+            RECT {
+                left: 0,
+                top: 28,
+                right: 1920,
+                bottom: 1010
+            }
+        );
     }
 }

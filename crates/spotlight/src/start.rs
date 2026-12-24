@@ -174,6 +174,16 @@ fn tab_label_width(label: &str) -> f32 {
     (label.chars().count() as f32 * 6.9 + 30.0).max(TAB_MIN_W)
 }
 
+/// Clamped scroll target and bounce impulse; `None` when the content fits.
+fn plan_scroll(max: f32, current: f32, delta: f32, bounce: f32) -> Option<(f32, f32)> {
+    if max <= 0.0 {
+        return None;
+    }
+    let wanted = current + delta;
+    let target = wanted.clamp(0.0, max);
+    Some((target, (wanted - target) * bounce))
+}
+
 #[derive(Debug, Clone)]
 struct TabGeom {
     rect: D2D_RECT_F,
@@ -1115,17 +1125,24 @@ impl StartState {
             }
             View::Search => return,
         };
-        let max = content;
-        let wanted = self.scroll_spring.target + delta;
-        self.scroll_spring.set_target(wanted.clamp(0.0, max));
+        let Some((target, impulse)) =
+            plan_scroll(content, self.scroll_spring.target, delta, SCROLL_BOUNCE)
+        else {
+            if self.scroll_spring.target != 0.0 || self.scroll != 0.0 {
+                self.scroll_spring.snap(0.0);
+                self.scroll = 0.0;
+                self.request_icons();
+            }
+            return;
+        };
+        self.scroll_spring.set_target(target);
         if !self.tokens.motion.enabled {
             self.scroll_spring.snap(self.scroll_spring.target);
             self.scroll = self.scroll_spring.value;
             self.request_icons();
         } else {
             // Pushing past an end gives a short elastic bounce.
-            self.scroll_spring
-                .impulse((wanted - self.scroll_spring.target) * SCROLL_BOUNCE);
+            self.scroll_spring.impulse(impulse);
         }
     }
 
@@ -3909,5 +3926,19 @@ mod tests {
     fn tab_label_width_has_floor_and_scales_with_text() {
         assert_eq!(tab_label_width(""), TAB_MIN_W);
         assert!(tab_label_width("Long tab") > tab_label_width("Tab"));
+    }
+
+    #[test]
+    fn scroll_plan_skips_bounce_when_content_fits() {
+        assert_eq!(plan_scroll(0.0, 0.0, 66.0, 0.2), None);
+        assert_eq!(plan_scroll(-4.0, 0.0, -66.0, 0.2), None);
+    }
+
+    #[test]
+    fn scroll_plan_clamps_and_bounces_past_ends() {
+        assert_eq!(plan_scroll(100.0, 0.0, 66.0, 0.2), Some((66.0, 0.0)));
+        let (target, impulse) = plan_scroll(100.0, 90.0, 66.0, 0.2).unwrap();
+        assert_eq!(target, 100.0);
+        assert!((impulse - 11.2).abs() < 0.001);
     }
 }

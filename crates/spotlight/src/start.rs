@@ -329,6 +329,7 @@ struct StartState {
     closed: bool,
     animating: bool,
     last_frame: Instant,
+    applied_pose: Option<(f32, f32, f32)>,
     activated: bool,
     opened_at: Instant,
     prev_fg: HWND,
@@ -803,7 +804,12 @@ impl StartState {
 
     /// Moves content and glass together, growing out of the bottom edge next to the Dock.
     fn apply_pose(&mut self) {
-        let (scale, offset, opacity) = self.pose();
+        let pose = self.pose();
+        if self.applied_pose == Some(pose) {
+            return;
+        }
+        self.applied_pose = Some(pose);
+        let (scale, offset, opacity) = pose;
         let k = self.dpi / 96.0;
         let (w, h) = (self.w_px as f32, self.height * k);
         let offset_px = offset * k;
@@ -1669,9 +1675,9 @@ impl StartState {
         }
     }
 
-    /// Redraws after input and lets the springs run from the new targets.
+    /// Retargets hover springs and wakes the frame loop without a blocking paint.
     fn refresh(&mut self) {
-        self.render();
+        self.sync_pill();
         self.kick();
     }
 
@@ -2005,6 +2011,7 @@ fn create_state(
             closed: false,
             animating,
             last_frame: Instant::now(),
+            applied_pose: None,
             activated: false,
             opened_at: Instant::now(),
             prev_fg,

@@ -33,7 +33,7 @@ Evaluated once on startup and updated strictly on `WM_DEVICECHANGE`, `WM_DISPLAY
 ## 3. Win32 Window Flags, Focus & Hit-Test Contract (Zero Click Barriers)
 - **L1 Desktop Widgets**: `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP`; cached rounded `SetWindowRgn` (+2px pad, safe `DeleteObject`); activates only on `Notes`/`Calculator` click; anchored against `Win+D`.
 - **L2 Shell Chrome (`Top Bar`, `Dock`, `Island`)**: `WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP`, `MA_NOACTIVATE`; dynamic `SetWindowRgn` tracks exact visible pill + magnified Dock icon bounds.
-- **L3 Popovers & Color Editor**: `MA_NOACTIVATE` (activates only on text input click); dynamic `SetWindowRgn`; temporary `WH_MOUSE_LL` installed **ONLY** while an L3 popover is open (immediately unhooked on close).
+- **L3 Popovers & Color Editor**: `MA_NOACTIVATE` (activates only on text input click); dynamic `SetWindowRgn`; temporary `WH_MOUSE_LL` on the dedicated `glass-mouse-hook` thread installed **ONLY** while an L3 popover is open (immediately unhooked on close).
 - **L4 Command Overlays**: Active foreground + keyboard on cursor's monitor; restores prior HWND on `Esc`/`Enter`.
 - **L5 Utility Windows & 10 Modal Sheets**: Chrome-less DComp window; child modal disables parent (`EnableWindow(parent, FALSE)`) + `45%` scrim.
 - **L6 Click-Through HUDs**: `WS_EX_TRANSPARENT | WS_EX_NOACTIVATE`; interactive Toasts remove `WS_EX_TRANSPARENT` strictly inside exact card `SetWindowRgn` on hover.

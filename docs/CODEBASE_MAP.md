@@ -59,6 +59,7 @@ Versions: `windows 0.58`, `windows-core 0.58`, edition 2021. Release: `lto = "th
 | Operation workers | `cc-ops-worker`, `brightness-worker`, `wp-bg/thumbs/hero/apply/import`, `quicklook-load/ocr`, `bt-probe`, `wifi-probe`, `spaces-restore/snap` |
 | Unnamed `std::thread::spawn` | weather (`topbar/weather_flyout.rs`, `widgets/manager.rs`), async flyout updates (`topbar/flyouts.rs`), update check (`app/main.rs`), settings actions |
 | `glass-input-hooks` | all low-level keyboard hooks (`powertools/src/input_hooks.rs`), while at least one is needed |
+| `glass-mouse-hook` | `WH_MOUSE_LL` outside-click hook for transient modals (`gfx/popover.rs`), while at least one modal is open |
 
 Results return to the UI thread through `PostMessageW(WM_APP_*)`.
 

@@ -186,6 +186,13 @@ fn edge_cursor(edge: ResizeEdge) -> PCWSTR {
 fn tab_label_width(label: &str) -> f32 {
     (label.chars().count() as f32 * 6.9 + 30.0).max(TAB_MIN_W)
 }
+fn visible_group_label(name: &str, number: usize, fallback: &str) -> String {
+    if name.trim().is_empty() {
+        format!("{fallback} {number}")
+    } else {
+        name.to_string()
+    }
+}
 
 /// Columns that fit the pinned/tab grid; 3 at minimum width, 5 at the default 720 DIP, 8 at max width.
 fn grid_cols_for_width(full_w: f32) -> usize {
@@ -958,7 +965,7 @@ impl StartState {
         let mut x = PAD;
         let mut row_y = strip_top;
         for (i, group) in page.groups.iter().enumerate() {
-            let w = tab_label_width(&group.name).min(full_w);
+            let w = tab_label_width(&self.group_name(i, &group.name)).min(full_w);
             if x > PAD && x + w > PAD + full_w {
                 x = PAD;
                 row_y += TAB_ROW;
@@ -2489,22 +2496,18 @@ impl StartState {
             );
             let label = match &self_rename {
                 Some(rn) if rn.group_id == group.id => rn.buffer.clone(),
-                _ => group.name.clone(),
+                _ => self.group_name(tab.index, &group.name),
             };
-            if !label.is_empty() {
-                self.text(
-                    &label,
-                    glass_core::T_SECONDARY,
-                    FontWeight::Medium,
-                    TextAlign::Center,
-                    label_rect,
-                    if hovered {
-                        self.tokens.text
-                    } else {
-                        self.tokens.text_secondary
-                    },
-                );
-            }
+            self.tab_label(
+                &label,
+                FontWeight::Medium,
+                label_rect,
+                if hovered {
+                    self.tokens.text
+                } else {
+                    self.tokens.text_secondary
+                },
+            );
             if let Some(rn) = &self_rename {
                 if rn.group_id == group.id {
                     let cx = self.caret_x(
@@ -2600,18 +2603,9 @@ impl StartState {
                 );
                 let label = match &self_rename {
                     Some(rn) if rn.group_id == group.id => rn.buffer.clone(),
-                    _ => group.name.clone(),
+                    _ => self.group_name(index, &group.name),
                 };
-                if !label.is_empty() {
-                    self.text(
-                        &label,
-                        glass_core::T_SECONDARY,
-                        FontWeight::SemiBold,
-                        TextAlign::Center,
-                        label_rect,
-                        self.tokens.text,
-                    );
-                }
+                self.tab_label(&label, FontWeight::SemiBold, label_rect, self.tokens.text);
                 if let Some(rn) = &self_rename {
                     if rn.group_id == group.id {
                         let cx = self.caret_x(
@@ -3338,19 +3332,43 @@ impl StartState {
         }
     }
 
+    fn group_name(&self, index: usize, stored: &str) -> String {
+        visible_group_label(stored, index + 1, self.lang.t("sm.group_label"))
+    }
+
+    fn tab_label(&self, label: &str, weight: FontWeight, rect: D2D_RECT_F, color: D2D1_COLOR_F) {
+        if label.is_empty() {
+            return;
+        }
+        let Ok(font) = self.surface.create_font_ex(
+            glass_core::T_SECONDARY,
+            weight,
+            TextAlign::Center,
+            self.lang.is_rtl(),
+        ) else {
+            return;
+        };
+        let Ok(brush) = self.surface.get_or_create_brush(color) else {
+            return;
+        };
+        self.surface
+            .draw_text_single_line_centered_ellipsis(label, &font, rect, &brush);
+    }
+
     fn begin_rename_group(&mut self, group_id: &str) {
-        let Some(group) = self
-            .prefs
-            .active_page()
+        let page = self.prefs.active_page();
+        let Some((index, group)) = page
             .groups
             .iter()
-            .find(|g| g.id == group_id)
+            .enumerate()
+            .find(|(_, g)| g.id == group_id)
         else {
             return;
         };
+        let name = self.group_name(index, &group.name);
         self.rename_page = None;
         self.last_title_click = None;
-        self.rename_group = Some(RenameState::new(group_id.to_string(), group.name.clone()));
+        self.rename_group = Some(RenameState::new(group_id.to_string(), name));
         self.kick();
     }
 
@@ -5166,6 +5184,12 @@ mod tests {
         assert!(!click_keeps_search_focus(Some(Target::Link(0))));
         assert!(!click_keeps_search_focus(Some(Target::TabApp(0, 0))));
         assert!(!click_keeps_search_focus(None));
+    }
+    #[test]
+    fn unnamed_tab_groups_get_numbered_default_label() {
+        assert_eq!(visible_group_label("", 1, "Tab"), "Tab 1");
+        assert_eq!(visible_group_label("   ", 2, "Pestaña"), "Pestaña 2");
+        assert_eq!(visible_group_label("Dock", 3, "Tab"), "Dock");
     }
     #[test]
     fn reorder_preview_moves_item_and_shifts_between() {

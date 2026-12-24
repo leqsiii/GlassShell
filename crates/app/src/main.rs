@@ -4083,6 +4083,7 @@ fn main() {
                                 lang,
                                 &config.general.start_pinned_apps,
                                 fallback_pins,
+                                &config.start_menu,
                                 glass_topbar::show_power_menu,
                                 // Only the screen with the Dock has to leave room for it.
                                 if glass_dock::window::dock_monitor_rect(&config.dock)
@@ -4097,13 +4098,14 @@ fn main() {
                                     0.0
                                 },
                             );
-                            if let Some(pins) = res.updated_pins {
-                                config.general.start_pinned_apps = pins;
+                            if let Some((width, height)) = res.updated_size {
+                                config.start_menu.width = width;
+                                config.start_menu.height = height;
                                 if let Err(e) = config.save() {
                                     log_msg(
                                         LogLevel::Error,
                                         "start",
-                                        &format!("Cannot save Start pins: {e}"),
+                                        &format!("Cannot save Start Menu size: {e}"),
                                     );
                                 }
                             }

@@ -7,17 +7,23 @@ use crate::overlay::{
     SpotIconWorker, SpotRawIcon, WM_APP_SPOT_ICON_READY,
 };
 use glass_core::logging::log_msg;
-use glass_core::{LogLevel, Spring, SurfaceRole, ThemeConfig, UiLang, R_POPOVER};
+use glass_core::{
+    LogLevel, Spring, StartMenuConfig, StartMenuGroupApp, StartMenuPrefs, SurfaceRole, ThemeConfig,
+    UiLang, MAX_START_MENU_GROUPS, MAX_START_MENU_GROUP_NAME_CHARS, MAX_START_MENU_PAGES,
+    R_POPOVER, START_MENU_MAX_HEIGHT, START_MENU_MAX_WIDTH, START_MENU_MIN_HEIGHT,
+    START_MENU_MIN_WIDTH,
+};
 use glass_gfx::motion::{
     bezier_enter, CARD_ENTER_SLIDE_DIP, POPOVER_ENTER_SCALE, REDUCED_MOTION_FADE_MS, SCROLL_BOUNCE,
     STAGGER_MS,
 };
 use glass_gfx::{
-    draw_glass_surface, draw_search_field, draw_specular_rim, draw_tile_plate, draw_vec_gear,
-    draw_vec_search, force_foreground_window, monitor_from_cursor, os_backdrop_tier,
-    show_glass_popover_themed_rtl, ActiveModalGuard, ControlState, DesignTokens, FontWeight,
-    GfxSurface, GlassBackdropWindow, GlassSurfaceLevel, IconBitmap, OsBackdropTier, PopoverAnchor,
-    PopoverEntry, RoundedBlurBackdrop, TextAlign, HAIRLINE_DARK, HAIRLINE_LIGHT,
+    color_with_alpha, draw_glass_surface, draw_search_field, draw_specular_rim, draw_tile_plate,
+    draw_vec_chevron_left, draw_vec_chevron_right, draw_vec_gear, draw_vec_search,
+    force_foreground_window, monitor_from_cursor, os_backdrop_tier, show_glass_popover_themed_rtl,
+    ActiveModalGuard, ControlState, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow,
+    GlassSurfaceLevel, IconBitmap, OsBackdropTier, PopoverAnchor, PopoverEntry,
+    RoundedBlurBackdrop, TextAlign, HAIRLINE_DARK, HAIRLINE_LIGHT,
 };
 use glass_win_shell::file_search::{
     list_settings_tasks, open_settings_task, parent_folder, FileHit, FolderScan, SearchIndex,
@@ -37,7 +43,7 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
-use windows::core::w;
+use windows::core::{w, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
@@ -45,19 +51,20 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
     D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_ROUNDED_RECT,
 };
-use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_APPS, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT,
-    VK_SHIFT, VK_TAB, VK_UP,
+    GetKeyState, ReleaseCapture, SetCapture, VK_APPS, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE,
+    VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, IsWindow, LoadCursorW,
-    PostMessageW, RegisterClassExW, SetWindowPos, ShowWindow, HMENU, HWND_TOPMOST, IDC_ARROW,
-    SWP_SHOWWINDOW, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetForegroundWindow, IsWindow,
+    LoadCursorW, PostMessageW, RegisterClassExW, SetCursor, SetWindowPos, ShowWindow, HMENU,
+    HWND_TOPMOST, IDC_ARROW, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, SWP_NOACTIVATE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED,
+    WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WNDCLASSEXW,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WM_APP_START_DATA: u32 = WM_APP + 63;
@@ -88,6 +95,158 @@ const RECENT_ROW_H: f32 = 44.0;
 const LIST_W: f32 = 270.0;
 /// The tile radius of the Power menu.
 const R_ITEM: f32 = R_POPOVER - 12.0;
+/// Tabs/pages layout.
+const TAB_H: f32 = 30.0;
+const TAB_ROW: f32 = 34.0;
+const TAB_GAP: f32 = 6.0;
+const TAB_MIN_W: f32 = 40.0;
+const TAB_BODY_R: f32 = 10.0;
+const PAGER_BAND: f32 = 32.0;
+const RESIZE_ZONE: f32 = 7.0;
+const RESIZE_SLOP: f32 = 2.0;
+const DRAG_THRESHOLD: f32 = 4.0;
+const TOAST_MS: u128 = 2200;
+
+pub const START_MENU_DEFAULT_WIDTH: f32 = WIDTH;
+pub const START_MENU_DEFAULT_HEIGHT: f32 = HEIGHT;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResizeEdge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl ResizeEdge {
+    fn has_left(self) -> bool {
+        matches!(self, Self::Left | Self::TopLeft | Self::BottomLeft)
+    }
+    fn has_right(self) -> bool {
+        matches!(self, Self::Right | Self::TopRight | Self::BottomRight)
+    }
+    fn has_top(self) -> bool {
+        matches!(self, Self::Top | Self::TopLeft | Self::TopRight)
+    }
+    fn has_bottom(self) -> bool {
+        matches!(self, Self::Bottom | Self::BottomLeft | Self::BottomRight)
+    }
+}
+
+fn resize_edge_at(width: f32, height: f32, x: f32, y: f32, locked: bool) -> Option<ResizeEdge> {
+    if locked {
+        return None;
+    }
+    if x < -RESIZE_SLOP || x > width + RESIZE_SLOP || y < -RESIZE_SLOP || y > height + RESIZE_SLOP {
+        return None;
+    }
+    let left = x <= RESIZE_ZONE;
+    let right = x >= width - RESIZE_ZONE;
+    let top = y <= RESIZE_ZONE;
+    let bottom = y >= height - RESIZE_ZONE;
+    match (left, right, top, bottom) {
+        (true, _, true, _) => Some(ResizeEdge::TopLeft),
+        (_, true, true, _) => Some(ResizeEdge::TopRight),
+        (true, _, _, true) => Some(ResizeEdge::BottomLeft),
+        (_, true, _, true) => Some(ResizeEdge::BottomRight),
+        (true, _, _, _) => Some(ResizeEdge::Left),
+        (_, true, _, _) => Some(ResizeEdge::Right),
+        (_, _, true, _) => Some(ResizeEdge::Top),
+        (_, _, _, true) => Some(ResizeEdge::Bottom),
+        _ => None,
+    }
+}
+
+fn edge_cursor(edge: ResizeEdge) -> PCWSTR {
+    match edge {
+        ResizeEdge::Left | ResizeEdge::Right => IDC_SIZEWE,
+        ResizeEdge::Top | ResizeEdge::Bottom => IDC_SIZENS,
+        ResizeEdge::TopLeft | ResizeEdge::BottomRight => IDC_SIZENWSE,
+        ResizeEdge::TopRight | ResizeEdge::BottomLeft => IDC_SIZENESW,
+    }
+}
+
+fn tab_label_width(label: &str) -> f32 {
+    (label.chars().count() as f32 * 6.9 + 30.0).max(TAB_MIN_W)
+}
+
+#[derive(Debug, Clone)]
+struct TabGeom {
+    rect: D2D_RECT_F,
+    index: usize,
+}
+
+#[derive(Debug, Clone)]
+struct TabTileGeom {
+    rect: D2D_RECT_F,
+    group: usize,
+    app: usize,
+}
+
+#[derive(Debug, Clone)]
+struct TabLayout {
+    tabs: Vec<TabGeom>,
+    add: Option<D2D_RECT_F>,
+    body: D2D_RECT_F,
+    tiles: Vec<TabTileGeom>,
+    bottom: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppSource {
+    Pinned,
+    Tab(usize, usize),
+}
+
+#[derive(Debug, Clone)]
+struct DragApp {
+    launch_path: String,
+    name: String,
+    source: AppSource,
+    start_x: f32,
+    start_y: f32,
+    x: f32,
+    y: f32,
+    active: bool,
+}
+
+#[derive(Debug, Clone)]
+struct DragTab {
+    group_id: String,
+    name: String,
+    start_x: f32,
+    start_y: f32,
+    x: f32,
+    y: f32,
+    active: bool,
+    insert_slot: usize,
+}
+
+#[derive(Debug, Clone)]
+enum DragState {
+    App(DragApp),
+    Tab(DragTab),
+}
+
+#[derive(Debug, Clone)]
+struct RenameState {
+    group_id: String,
+    buffer: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ResizeDrag {
+    edge: ResizeEdge,
+    start_cursor_px: (i32, i32),
+    start_rect_px: (i32, i32, i32, i32),
+    dpi: f32,
+    inset_px: i32,
+    work_px: (i32, i32, i32, i32),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartOutcome {
@@ -97,8 +256,8 @@ pub enum StartOutcome {
 
 pub struct StartResult {
     pub outcome: StartOutcome,
-    /// Set when the user pinned or unpinned something.
-    pub updated_pins: Option<Vec<String>>,
+    /// New width/height (DIPs) when the user resized the Start Menu.
+    pub updated_size: Option<(f32, f32)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,6 +330,12 @@ enum Target {
     /// A row of the side column.
     Link(usize),
     Power,
+    Tab(usize),
+    TabAdd,
+    TabApp(usize, usize),
+    PagePrev,
+    PageNext,
+    PageDot(usize),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -276,19 +441,23 @@ struct StartState {
     show_power: PowerMenuFn,
     lang: UiLang,
     dpi: f32,
+    width: f32,
     height: f32,
     x_px: i32,
     y_px: i32,
     w_px: i32,
     h_px: i32,
+    work_px: (i32, i32, i32, i32),
+    inset_px: i32,
 
     view: View,
     query: String,
     apps: Vec<InstalledApp>,
     apps_rev: u64,
-    pins: Vec<String>,
-    pins_changed: bool,
-    fallback_pins: Vec<String>,
+    prefs: StartMenuPrefs,
+    prefs_changed: bool,
+    size_locked: bool,
+    size_changed: bool,
     recent: Vec<RecentItem>,
     recent_loaded: bool,
     index_off: bool,
@@ -325,6 +494,10 @@ struct StartState {
     pressed: Option<Target>,
     press: Spring,
     scroll_spring: Spring,
+    rename_group: Option<RenameState>,
+    drag: Option<DragState>,
+    resize_drag: Option<ResizeDrag>,
+    toast: Option<(String, Instant)>,
     closing: bool,
     closed: bool,
     animating: bool,
@@ -359,50 +532,78 @@ fn contains(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
 }
 
 impl StartState {
+    fn main_w(&self) -> f32 {
+        (self.width - SIDE_W).max(1.0)
+    }
+
+    fn list_w(&self) -> f32 {
+        LIST_W.min(((self.main_w() - PAD * 2.0 - 12.0) * 0.58).max(140.0))
+    }
+
     fn footer_top(&self) -> f32 {
         self.height - PAD
     }
 
-    fn links(&self) -> Vec<Link> {
-        let mut out: Vec<Link> = self.links.iter().cloned().map(Link::Shell).collect();
-        out.push(Link::WindowsSettings);
-        out.push(Link::GlassShell);
-        out
+    fn pager_visible(&self) -> bool {
+        self.view == View::Home && self.prefs.pages.len() > 1
     }
 
-    fn activate_link(&mut self, index: usize) {
-        match self.links().get(index) {
-            Some(Link::GlassShell) => self.outcome = StartOutcome::OpenSettings,
-            Some(link) => self.pending = Some(Pending::Link(link.clone())),
-            None => return,
+    fn content_bottom(&self) -> f32 {
+        if self.pager_visible() {
+            self.footer_top() - PAGER_BAND
+        } else {
+            self.footer_top()
         }
-        self.request_close();
+    }
+
+    fn active_group_index(&self) -> Option<usize> {
+        let page = self.prefs.active_page();
+        if page.groups.is_empty() {
+            None
+        } else {
+            Some(
+                page.groups
+                    .iter()
+                    .position(|g| g.id == page.active_group)
+                    .unwrap_or(0),
+            )
+        }
+    }
+
+    fn entry_for_path(&self, path: &str, fallback_name: &str) -> Entry {
+        match self
+            .apps
+            .iter()
+            .find(|a| a.launch_path.eq_ignore_ascii_case(path))
+        {
+            Some(a) => Entry::App(a.clone()),
+            None => Entry::App(InstalledApp {
+                name: fallback_name.to_string(),
+                launch_path: path.to_string(),
+                icon_path: None,
+            }),
+        }
     }
 
     fn pinned_apps(&self) -> Vec<InstalledApp> {
-        let paths = if self.pins.is_empty() {
-            &self.fallback_pins
-        } else {
-            &self.pins
-        };
-        let mut found: Vec<InstalledApp> = paths
+        self.prefs
+            .active_page()
+            .pinned
             .iter()
-            .filter_map(|p| {
-                self.apps
-                    .iter()
-                    .find(|a| a.launch_path.eq_ignore_ascii_case(p))
-                    .cloned()
+            .map(|p| match self.entry_for_path(&p.launch_path, &p.name) {
+                Entry::App(a) => a,
+                _ => unreachable!(),
             })
-            .collect();
-        if found.is_empty() {
-            found = self.apps.clone();
-        }
-        found.truncate(COLS * PIN_ROWS);
-        found
+            .collect()
     }
 
     fn is_pinned(&self, path: &str) -> bool {
-        self.pins.iter().any(|p| p.eq_ignore_ascii_case(path))
+        self.prefs.is_pinned(path)
+    }
+
+    fn show_toast(&mut self, text: impl Into<String>) {
+        self.toast = Some((text.into(), Instant::now()));
+        self.kick();
     }
 
     fn rebuild(&mut self) {
@@ -426,8 +627,8 @@ impl StartState {
             }
             View::Search => self.rebuild_search(),
         }
-        // Drop what would fall below the footer; the list of all apps scrolls instead.
-        if self.view != View::AllApps {
+        // Search drops what would fall below the footer; Home and AllApps scroll instead.
+        if self.view == View::Search {
             let keep = (0..self.entries.len())
                 .take_while(|&i| {
                     self.entry_rect(i)
@@ -438,6 +639,22 @@ impl StartState {
         }
         self.selected = self.selected.min(self.entries.len().saturating_sub(1));
         self.request_icons();
+    }
+
+    fn links(&self) -> Vec<Link> {
+        let mut out: Vec<Link> = self.links.iter().cloned().map(Link::Shell).collect();
+        out.push(Link::WindowsSettings);
+        out.push(Link::GlassShell);
+        out
+    }
+
+    fn activate_link(&mut self, index: usize) {
+        match self.links().get(index) {
+            Some(Link::GlassShell) => self.outcome = StartOutcome::OpenSettings,
+            Some(link) => self.pending = Some(Pending::Link(link.clone())),
+            None => return,
+        }
+        self.request_close();
     }
 
     fn rebuild_search(&mut self) {
@@ -512,16 +729,176 @@ impl StartState {
         self.rebuild();
     }
 
+    fn pinned_row_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|(s, _)| *s == Section::Pinned)
+            .count()
+            .div_ceil(COLS)
+    }
+
+    fn tab_layout(&self) -> Option<TabLayout> {
+        let page = self.prefs.active_page();
+        if page.groups.is_empty() {
+            return None;
+        }
+        let full_w = self.main_w() - PAD * 2.0;
+        let mut strip_top = BODY_Y + self.pinned_row_count() as f32 * CELL_H;
+        strip_top += 12.0;
+        let mut tabs = Vec::new();
+        let mut x = PAD;
+        let mut row_y = strip_top;
+        for (i, group) in page.groups.iter().enumerate() {
+            let w = tab_label_width(&group.name).min(full_w);
+            if x > PAD && x + w > PAD + full_w {
+                x = PAD;
+                row_y += TAB_ROW;
+            }
+            tabs.push(TabGeom {
+                rect: rect(x, row_y + 4.0, w, TAB_H),
+                index: i,
+            });
+            x += w + TAB_GAP;
+        }
+        if x + 24.0 > PAD + full_w && x > PAD {
+            x = PAD;
+            row_y += TAB_ROW;
+        }
+        let add = Some(rect(x, row_y + 5.0, 24.0, 24.0));
+        let body_top = row_y + TAB_ROW;
+        let active_idx = self
+            .active_group_index()
+            .unwrap_or(0)
+            .min(page.groups.len() - 1);
+        let active_group = &page.groups[active_idx];
+        let rows = active_group.apps.len().div_ceil(COLS).max(1);
+        let pad_x = 8.0;
+        let gap = 4.0;
+        let tile_w = ((full_w - pad_x * 2.0 - gap * (COLS as f32 - 1.0)) / COLS as f32).max(1.0);
+        let body_h = 12.0 + rows as f32 * CELL_H + 10.0;
+        let body = rect(PAD, body_top, full_w, body_h);
+        let mut tiles = Vec::new();
+        for (ai, _) in active_group.apps.iter().enumerate() {
+            let col = ai % COLS;
+            let row = ai / COLS;
+            tiles.push(TabTileGeom {
+                rect: rect(
+                    body.left + pad_x + col as f32 * (tile_w + gap),
+                    body.top + 12.0 + row as f32 * CELL_H,
+                    tile_w,
+                    CELL_H,
+                ),
+                group: active_idx,
+                app: ai,
+            });
+        }
+        Some(TabLayout {
+            tabs,
+            add,
+            body,
+            tiles,
+            bottom: body.bottom,
+        })
+    }
+
+    fn home_tabs_bottom(&self) -> f32 {
+        match self.tab_layout() {
+            Some(l) => l.bottom,
+            None => BODY_Y + self.pinned_row_count() as f32 * CELL_H,
+        }
+    }
+
+    fn recent_header_top(&self) -> f32 {
+        self.home_tabs_bottom() + 8.0
+    }
+
+    fn recent_entries_top(&self) -> f32 {
+        self.recent_header_top() + HEADER_H + 4.0
+    }
+
+    fn home_content_height(&self) -> f32 {
+        let recent_count = self
+            .entries
+            .iter()
+            .filter(|(s, _)| *s == Section::Recent)
+            .count();
+        let bottom = if recent_count > 0 {
+            self.recent_entries_top() + recent_count.div_ceil(2) as f32 * RECENT_ROW_H
+        } else if self.recent_loaded {
+            self.recent_header_top() + HEADER_H * 2.0 + 8.0
+        } else {
+            self.home_tabs_bottom()
+        };
+        (bottom - BODY_Y + 8.0).max(0.0)
+    }
+
+    fn tab_at(&self, x: f32, y: f32) -> Option<usize> {
+        let layout = self.tab_layout()?;
+        let y = y + self.scroll;
+        layout
+            .tabs
+            .iter()
+            .find(|t| contains(&t.rect, x, y))
+            .map(|t| t.index)
+    }
+
+    fn tab_body_at(&self, x: f32, y: f32) -> bool {
+        let Some(layout) = self.tab_layout() else {
+            return false;
+        };
+        contains(&layout.body, x, y + self.scroll)
+    }
+
+    fn tab_insert_slot(&self, x: f32, y: f32) -> usize {
+        let Some(layout) = self.tab_layout() else {
+            return 0;
+        };
+        let y = y + self.scroll;
+        let tabs = &layout.tabs;
+        if tabs.is_empty() {
+            return 0;
+        }
+        let mut chosen_start = 0;
+        let mut chosen_end = 0;
+        let mut best = f32::INFINITY;
+        let mut i = 0;
+        while i < tabs.len() {
+            let row_cy = (tabs[i].rect.top + tabs[i].rect.bottom) * 0.5;
+            let dist = (y - row_cy).abs();
+            if dist < best {
+                best = dist;
+                chosen_start = i;
+                let mut j = i;
+                while j + 1 < tabs.len() && (tabs[j + 1].rect.top - tabs[i].rect.top).abs() < 1.0 {
+                    j += 1;
+                }
+                chosen_end = j;
+            }
+            let row_top = tabs[i].rect.top;
+            let mut j = i;
+            while j + 1 < tabs.len() && (tabs[j + 1].rect.top - row_top).abs() < 1.0 {
+                j += 1;
+            }
+            i = j + 1;
+        }
+        for (offset, tab) in tabs[chosen_start..=chosen_end].iter().enumerate() {
+            if x < (tab.rect.left + tab.rect.right) * 0.5 {
+                return chosen_start + offset;
+            }
+        }
+        chosen_end + 1
+    }
+
     /// Left-to-right layout; `mirror` flips it for right-to-left languages.
     fn entry_rect(&self, i: usize) -> Option<D2D_RECT_F> {
         let (section, _) = self.entries.get(i)?;
-        let full_w = MAIN_W - PAD * 2.0;
+        let full_w = self.main_w() - PAD * 2.0;
         Some(match section {
             Section::Pinned => {
                 let cw = full_w / COLS as f32;
                 rect(
                     PAD + (i % COLS) as f32 * cw,
-                    BODY_Y + (i / COLS) as f32 * CELL_H,
+                    BODY_Y + (i / COLS) as f32 * CELL_H - self.scroll,
                     cw,
                     CELL_H,
                 )
@@ -532,7 +909,7 @@ impl StartState {
                     .filter(|(s, _)| *s == Section::Pinned)
                     .count();
                 let n = i - pinned;
-                let top = BODY_Y + pinned.div_ceil(COLS) as f32 * CELL_H + HEADER_H + 12.0;
+                let top = self.recent_entries_top() - self.scroll;
                 let cw = full_w / 2.0;
                 rect(
                     PAD + (n % 2) as f32 * cw,
@@ -550,7 +927,7 @@ impl StartState {
                 rect(
                     PAD,
                     HEADER_Y + headers as f32 * HEADER_H + i as f32 * ROW_H,
-                    LIST_W,
+                    self.list_w(),
                     ROW_H,
                 )
             }
@@ -560,8 +937,8 @@ impl StartState {
     fn mirror(&self, r: D2D_RECT_F) -> D2D_RECT_F {
         if self.lang.is_rtl() {
             D2D_RECT_F {
-                left: WIDTH - r.right,
-                right: WIDTH - r.left,
+                left: self.width - r.right,
+                right: self.width - r.left,
                 ..r
             }
         } else {
@@ -597,17 +974,21 @@ impl StartState {
         };
         if action == Action::Pin {
             if let Entry::App(a) = entry {
-                if self.is_pinned(&a.launch_path) {
-                    self.pins
-                        .retain(|p| !p.eq_ignore_ascii_case(&a.launch_path));
-                } else {
-                    // The first pin keeps what was on screen.
-                    if self.pins.is_empty() {
-                        self.pins = self.fallback_pins.clone();
+                let app = StartMenuGroupApp {
+                    name: a.name.clone(),
+                    launch_path: a.launch_path.clone(),
+                };
+                match self.prefs.toggle_pin(&app) {
+                    Ok(true) => {
+                        self.prefs_changed = true;
+                        self.show_toast(self.lang.t("sm.pinned_toast"));
                     }
-                    self.pins.push(a.launch_path);
+                    Ok(false) => {
+                        self.prefs_changed = true;
+                        self.show_toast(self.lang.t("sm.unpinned_toast"));
+                    }
+                    Err(_) => self.show_toast(self.lang.t("sm.group_full")),
                 }
-                self.pins_changed = true;
                 self.rebuild();
             }
             return;
@@ -617,16 +998,33 @@ impl StartState {
     }
 
     fn request_icons(&mut self) {
-        let wanted: Vec<(String, Option<String>)> = self
+        let mut wanted: Vec<(String, Option<String>)> = self
             .entries
             .iter()
             .enumerate()
             .filter(|(i, _)| {
                 self.entry_rect(*i)
-                    .is_some_and(|r| r.bottom >= BODY_Y - ROW_H && r.top <= self.footer_top())
+                    .is_some_and(|r| r.bottom >= BODY_Y - ROW_H && r.top <= self.content_bottom())
             })
             .filter_map(|(_, (_, e))| e.icon_source())
-            .chain(self.links.iter().map(|l| (l.id.clone(), None)))
+            .collect();
+        if let Some(layout) = self.tab_layout() {
+            if let Some(active) = self.active_group_index() {
+                if let Some(group) = self.prefs.active_page().groups.get(active) {
+                    for tile in &layout.tiles {
+                        if let Some(app) = group.apps.get(tile.app) {
+                            let r = shifted(tile.rect, -self.scroll);
+                            if r.bottom >= BODY_Y && r.top <= self.content_bottom() {
+                                wanted.push((app.launch_path.clone(), None));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        wanted.extend(self.links.iter().map(|l| (l.id.clone(), None)));
+        let wanted: Vec<(String, Option<String>)> = wanted
+            .into_iter()
             .filter(|(key, _)| !self.icons.contains_key(key) && !self.in_flight.contains(key))
             .collect();
         if wanted.is_empty() {
@@ -707,11 +1105,17 @@ impl StartState {
     }
 
     fn scroll_by(&mut self, delta: f32) {
-        if self.view != View::AllApps {
-            return;
-        }
-        let content = self.entries.len() as f32 * ROW_H;
-        let max = (content - (self.footer_top() - BODY_Y)).max(0.0);
+        let content = match self.view {
+            View::Home => {
+                let viewport = (self.content_bottom() - BODY_Y).max(1.0);
+                (self.home_content_height() - viewport).max(0.0)
+            }
+            View::AllApps => {
+                (self.entries.len() as f32 * ROW_H - (self.footer_top() - BODY_Y)).max(0.0)
+            }
+            View::Search => return,
+        };
+        let max = content;
         let wanted = self.scroll_spring.target + delta;
         self.scroll_spring.set_target(wanted.clamp(0.0, max));
         if !self.tokens.motion.enabled {
@@ -899,6 +1303,10 @@ impl StartState {
         if view == self.view {
             return;
         }
+        self.scroll = 0.0;
+        self.scroll_spring.snap(0.0);
+        self.rename_group = None;
+        self.drag = None;
         // The list of all apps is "further in": it comes from the side the button points to.
         let side = if self.lang.is_rtl() {
             -CARD_ENTER_SLIDE_DIP
@@ -923,7 +1331,7 @@ impl StartState {
 
     fn link_rect(&self, i: usize) -> D2D_RECT_F {
         self.mirror(rect(
-            MAIN_W + 8.0,
+            self.main_w() + 8.0,
             LINKS_Y + i as f32 * LINK_H,
             SIDE_W - 16.0,
             LINK_H,
@@ -976,7 +1384,7 @@ impl StartState {
             rect(x, top, w, h),
         );
         if in_list {
-            let clip = rect(0.0, BODY_Y, WIDTH, self.footer_top() - BODY_Y);
+            let clip = rect(0.0, BODY_Y, self.width, self.footer_top() - BODY_Y);
             unsafe {
                 self.surface
                     .d2d_ctx
@@ -1059,10 +1467,17 @@ impl StartState {
             content = true;
         }
 
+        let toast_active = self
+            .toast
+            .as_ref()
+            .is_some_and(|(_, started)| started.elapsed().as_millis() < TOAST_MS);
+        if !toast_active {
+            self.toast = None;
+        }
         // Also on the step that settles a spring: that position still has to be drawn.
         self.render();
         self.apply_pose();
-        self.animating = opening || content;
+        self.animating = opening || content || toast_active;
     }
 
     fn text(
@@ -1176,7 +1591,7 @@ impl StartState {
         // The guard borrows the context, not the state, so hit rects can be recorded.
         let frame = self.surface.begin_frame_guard();
         self.hits.clear();
-        let panel = rect(0.5, 0.5, WIDTH - 1.0, self.height - 1.0);
+        let panel = rect(0.5, 0.5, self.width - 1.0, self.height - 1.0);
         if self.tokens.dark {
             draw_glass_surface(
                 &self.surface,
@@ -1204,7 +1619,12 @@ impl StartState {
             self.view_from.0 * (1.0 - arrived),
             self.view_from.1 * (1.0 - arrived),
         );
-        let main = self.mirror(rect(0.0, HEADER_Y - 4.0, MAIN_W, self.height - HEADER_Y));
+        let main = self.mirror(rect(
+            0.0,
+            HEADER_Y - 4.0,
+            self.main_w(),
+            self.height - HEADER_Y,
+        ));
         unsafe {
             self.surface
                 .d2d_ctx
@@ -1222,13 +1642,15 @@ impl StartState {
             self.surface.d2d_ctx.SetTransform(&Matrix3x2::identity());
         }
         self.draw_side();
+        self.draw_toast();
+        self.draw_drag_overlay();
         if let Err(e) = frame.finish_immediate(&self.surface) {
             log_msg(LogLevel::Warn, "start", &format!("Cannot present: {e}"));
         }
     }
 
     fn search_field(&mut self) {
-        let field = self.mirror(rect(PAD, PAD, MAIN_W - PAD * 2.0, SEARCH_H));
+        let field = self.mirror(rect(PAD, PAD, self.main_w() - PAD * 2.0, SEARCH_H));
         let state = ControlState {
             hovered: self.hover == Some(Target::Clear),
             ..ControlState::normal()
@@ -1323,8 +1745,262 @@ impl StartState {
         self.hits.push((shown, Target::Entry(i)));
     }
 
+    fn stroke_round(&self, r: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F, width: f32) {
+        if let Ok(brush) = self.surface.get_or_create_brush(color) {
+            let rounded = D2D1_ROUNDED_RECT {
+                rect: r,
+                radiusX: radius,
+                radiusY: radius,
+            };
+            unsafe {
+                self.surface
+                    .d2d_ctx
+                    .DrawRoundedRectangle(&rounded, &brush, width, None);
+            }
+        }
+    }
+
+    fn draw_tab_layout(&mut self, layout: &TabLayout) {
+        let scroll = self.scroll;
+        let active = self.active_group_index();
+        let page = self.prefs.active_page().clone();
+        let self_rename = self.rename_group.clone();
+        let drag_tab_target = self.drag_tab_target();
+        let drag_body_target = self.drag_body_target();
+        for tab in &layout.tabs {
+            let Some(group) = page.groups.get(tab.index) else {
+                continue;
+            };
+            let r = self.mirror(shifted(tab.rect, -scroll));
+            let is_active = active == Some(tab.index);
+            let hovered = self.hover == Some(Target::Tab(tab.index));
+            let drop_target = drag_tab_target == Some(tab.index);
+            let (fill_a, text_a) = if is_active {
+                (0.30, 0.98)
+            } else if hovered {
+                (0.24, 0.95)
+            } else {
+                (0.14, 0.82)
+            };
+            self.fill(
+                rect(
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    (r.bottom - r.top - 3.0).max(1.0),
+                ),
+                8.0,
+                color_with_alpha(self.tokens.accent, fill_a),
+            );
+            self.stroke_round(
+                rect(
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    (r.bottom - r.top - 3.0).max(1.0),
+                ),
+                8.0,
+                if drop_target {
+                    color_with_alpha(self.tokens.accent, 0.95)
+                } else {
+                    self.tokens.border
+                },
+                if drop_target { 1.5 } else { 1.0 },
+            );
+            let label = match &self_rename {
+                Some(rn) if rn.group_id == group.id => format!("{}|", rn.buffer),
+                _ => group.name.clone(),
+            };
+            if !label.is_empty() {
+                self.text(
+                    &label,
+                    glass_core::T_SECONDARY,
+                    if is_active || hovered {
+                        FontWeight::SemiBold
+                    } else {
+                        FontWeight::Medium
+                    },
+                    TextAlign::Center,
+                    rect(r.left + 4.0, r.top + 4.0, r.right - r.left - 8.0, 18.0),
+                    color_with_alpha(self.tokens.text, text_a),
+                );
+            }
+            self.hits.push((r, Target::Tab(tab.index)));
+        }
+        if let Some(add) = layout.add {
+            let r = self.mirror(shifted(add, -scroll));
+            let hovered = self.hover == Some(Target::TabAdd);
+            self.fill(
+                r,
+                7.0,
+                color_with_alpha(self.tokens.accent, if hovered { 0.28 } else { 0.12 }),
+            );
+            self.stroke_round(r, 7.0, self.tokens.border, 1.0);
+            self.text(
+                "+",
+                glass_core::T_BODY,
+                FontWeight::SemiBold,
+                TextAlign::Center,
+                rect(r.left, r.top + 2.0, r.right - r.left, 18.0),
+                color_with_alpha(self.tokens.text, if hovered { 1.0 } else { 0.82 }),
+            );
+            self.hits.push((r, Target::TabAdd));
+        }
+        let body = self.mirror(shifted(layout.body, -scroll));
+        self.fill(
+            body,
+            TAB_BODY_R,
+            color_with_alpha(
+                self.tokens.accent,
+                if drag_body_target { 0.14 } else { 0.08 },
+            ),
+        );
+        self.stroke_round(
+            body,
+            TAB_BODY_R,
+            if drag_body_target {
+                color_with_alpha(self.tokens.accent, 0.95)
+            } else {
+                self.tokens.border
+            },
+            if drag_body_target { 1.5 } else { 1.0 },
+        );
+        if layout.tiles.is_empty() {
+            let active_apps = active
+                .and_then(|i| page.groups.get(i))
+                .map(|g| g.apps.len())
+                .unwrap_or(0);
+            if active_apps == 0 {
+                self.text(
+                    self.lang.t("sm.group_empty"),
+                    glass_core::T_CAPTION,
+                    FontWeight::Regular,
+                    TextAlign::Center,
+                    rect(
+                        body.left + 8.0,
+                        body.top + 30.0,
+                        body.right - body.left - 16.0,
+                        18.0,
+                    ),
+                    self.tokens.muted,
+                );
+            }
+        }
+        for tile in &layout.tiles {
+            let Some(group) = page.groups.get(tile.group) else {
+                continue;
+            };
+            let Some(app) = group.apps.get(tile.app) else {
+                continue;
+            };
+            let entry = self.entry_for_path(&app.launch_path, &app.name);
+            let r = self.mirror(shifted(tile.rect, -scroll));
+            let cell = rect(r.left, r.top, r.right - r.left, r.bottom - r.top);
+            let cx = (cell.left + cell.right) * 0.5;
+            let target = Target::TabApp(tile.group, tile.app);
+            let icon_r = rect(cx - 18.0, cell.top + 12.0, 36.0, 36.0);
+            self.icon(&entry, self.pressed_rect(target, icon_r));
+            self.text(
+                &entry.name(self.lang),
+                glass_core::T_CAPTION,
+                FontWeight::Regular,
+                TextAlign::Center,
+                rect(
+                    cell.left + 6.0,
+                    cell.top + 58.0,
+                    cell.right - cell.left - 12.0,
+                    18.0,
+                ),
+                self.tokens.text,
+            );
+            self.hits.push((cell, target));
+        }
+    }
+
+    fn draw_pager(&mut self) {
+        if !self.pager_visible() {
+            return;
+        }
+        let pages = self.prefs.pages.len();
+        let current = self.prefs.active_page_index();
+        let cx = self.main_w() * 0.5;
+        let cy = self.footer_top() - 14.0;
+        let compact = pages > 7;
+        let half = if compact {
+            64.0
+        } else {
+            (pages.saturating_sub(1) as f32) * 7.0
+        };
+        let prev = rect(cx - half - 30.0, cy - 11.0, 22.0, 22.0);
+        let next = rect(cx + half + 8.0, cy - 11.0, 22.0, 22.0);
+        for (target, r, hovered) in [
+            (Target::PagePrev, prev, self.hover == Some(Target::PagePrev)),
+            (Target::PageNext, next, self.hover == Some(Target::PageNext)),
+        ] {
+            if hovered {
+                self.fill(r, 6.0, color_with_alpha(self.tokens.text, 0.07));
+            }
+            let color = color_with_alpha(self.tokens.text, if hovered { 1.0 } else { 0.55 });
+            let center_x = (r.left + r.right) * 0.5;
+            let center_y = (r.top + r.bottom) * 0.5;
+            let drawn = if target == Target::PagePrev {
+                draw_vec_chevron_left(&self.surface, center_x, center_y, 14.0, color)
+            } else {
+                draw_vec_chevron_right(&self.surface, center_x, center_y, 14.0, color)
+            };
+            if let Err(e) = drawn {
+                log_msg(
+                    LogLevel::Warn,
+                    "start",
+                    &format!("Cannot draw pager arrow: {e}"),
+                );
+            }
+            self.hits.push((r, target));
+        }
+        if compact {
+            let label = format!(
+                "{} {} / {}",
+                self.lang.t("sm.page_label"),
+                current + 1,
+                pages
+            );
+            self.text(
+                &label,
+                glass_core::T_SECONDARY,
+                FontWeight::Medium,
+                TextAlign::Center,
+                rect(cx - 48.0, cy - 9.0, 96.0, 18.0),
+                color_with_alpha(self.tokens.text, 0.88),
+            );
+        } else {
+            for i in 0..pages {
+                let dx = cx + (i as f32 - (pages - 1) as f32 * 0.5) * 14.0;
+                let hovered = self.hover == Some(Target::PageDot(i));
+                let active = i == current;
+                let radius = if active { 4.5 } else { 3.0 };
+                let color = color_with_alpha(
+                    self.tokens.text,
+                    if active {
+                        1.0
+                    } else if hovered {
+                        0.70
+                    } else {
+                        0.36
+                    },
+                );
+                self.fill(
+                    rect(dx - radius, cy - radius, radius * 2.0, radius * 2.0),
+                    radius,
+                    color,
+                );
+                self.hits
+                    .push((rect(dx - 9.0, cy - 9.0, 18.0, 18.0), Target::PageDot(i)));
+            }
+        }
+    }
+
     fn draw_home(&mut self) {
-        let full_w = MAIN_W - PAD * 2.0;
+        let full_w = self.main_w() - PAD * 2.0;
         self.header(
             self.section_title(Section::Pinned),
             PAD,
@@ -1332,19 +2008,29 @@ impl StartState {
             full_w - 140.0,
         );
         self.button(
-            rect(MAIN_W - PAD - 132.0, HEADER_Y - 2.0, 132.0, 28.0),
+            rect(self.main_w() - PAD - 132.0, HEADER_Y - 2.0, 132.0, 28.0),
             self.lang.t("start.all_apps"),
             Target::ViewToggle,
         );
-        if self.apps.is_empty() {
+        if self.apps.is_empty() && self.entries.is_empty() {
             self.note(
                 self.lang.t("common.loading"),
                 rect(PAD, BODY_Y + 8.0, full_w, HEADER_H),
             );
         }
+        let viewport_bottom = self.content_bottom();
+        let clip = self.mirror(rect(0.0, BODY_Y, self.main_w(), viewport_bottom - BODY_Y));
+        unsafe {
+            self.surface
+                .d2d_ctx
+                .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
+        let first_hit = self.hits.len();
+        if let Some(layout) = self.tab_layout() {
+            self.draw_tab_layout(&layout);
+        }
         if self.recent_loaded && self.recent.is_empty() {
-            let pinned = self.entries.len().div_ceil(COLS);
-            let top = BODY_Y + pinned as f32 * CELL_H + 8.0;
+            let top = self.recent_header_top() - self.scroll;
             self.header(self.section_title(Section::Recent), PAD, top, full_w);
             self.note(
                 self.lang.t("logo.no_recent"),
@@ -1356,6 +2042,9 @@ impl StartState {
             let Some(r) = self.entry_rect(i) else {
                 continue;
             };
+            if r.bottom <= BODY_Y || r.top >= viewport_bottom {
+                continue;
+            }
             match self.entries[i].0 {
                 Section::Pinned => {
                     let Some((_, entry)) = self.entries.get(i).cloned() else {
@@ -1394,7 +2083,7 @@ impl StartState {
                         self.header(
                             self.section_title(Section::Recent),
                             PAD,
-                            r.top - HEADER_H - 4.0,
+                            self.recent_header_top() - self.scroll,
                             full_w,
                         );
                     }
@@ -1406,10 +2095,19 @@ impl StartState {
                 }
             }
         }
+        unsafe {
+            self.surface.d2d_ctx.PopAxisAlignedClip();
+        }
+        let bottom = viewport_bottom;
+        for (r, _) in &mut self.hits[first_hit..] {
+            r.top = r.top.max(BODY_Y);
+            r.bottom = r.bottom.min(bottom);
+        }
+        self.draw_pager();
     }
 
     fn draw_all_apps(&mut self) {
-        let full_w = MAIN_W - PAD * 2.0;
+        let full_w = self.main_w() - PAD * 2.0;
         self.header(
             self.section_title(Section::AllApps),
             PAD,
@@ -1417,11 +2115,11 @@ impl StartState {
             full_w - 140.0,
         );
         self.button(
-            rect(MAIN_W - PAD - 132.0, HEADER_Y - 2.0, 132.0, 28.0),
+            rect(self.main_w() - PAD - 132.0, HEADER_Y - 2.0, 132.0, 28.0),
             self.lang.t("start.back"),
             Target::ViewToggle,
         );
-        let clip = self.mirror(rect(0.0, BODY_Y, MAIN_W, self.footer_top() - BODY_Y));
+        let clip = self.mirror(rect(0.0, BODY_Y, self.main_w(), self.footer_top() - BODY_Y));
         unsafe {
             self.surface
                 .d2d_ctx
@@ -1454,7 +2152,12 @@ impl StartState {
             let section = self.entries[i].0;
             if last != Some(section) {
                 last = Some(section);
-                self.header(self.section_title(section), PAD, r.top - HEADER_H, LIST_W);
+                self.header(
+                    self.section_title(section),
+                    PAD,
+                    r.top - HEADER_H,
+                    self.list_w(),
+                );
             }
             let detail = match &self.entries[i].1 {
                 Entry::File(f) => Some(parent_folder(&f.path)),
@@ -1473,13 +2176,13 @@ impl StartState {
             {
                 self.note(
                     self.lang.t("start.index_off"),
-                    rect(PAD, r.bottom + 4.0, LIST_W, HEADER_H),
+                    rect(PAD, r.bottom + 4.0, self.list_w(), HEADER_H),
                 );
             }
         }
 
-        let pane_x = PAD + LIST_W + 12.0;
-        let pane_w = MAIN_W - PAD - pane_x;
+        let pane_x = PAD + self.list_w() + 12.0;
+        let pane_w = (self.main_w() - PAD - pane_x).max(60.0);
         let pane = rect(pane_x, HEADER_Y, pane_w, self.footer_top() - HEADER_Y - 8.0);
         self.chip(self.mirror(pane), R_ITEM);
         let Some((section, entry)) = self.entries.get(self.selected).cloned() else {
@@ -1531,7 +2234,7 @@ impl StartState {
     }
 
     fn draw_side(&mut self) {
-        let edge = self.mirror(rect(MAIN_W, 0.0, SIDE_W, self.height));
+        let edge = self.mirror(rect(self.main_w(), 0.0, SIDE_W, self.height));
         let line_x = if self.lang.is_rtl() {
             edge.right
         } else {
@@ -1549,7 +2252,12 @@ impl StartState {
 
         let user = std::env::var("USERNAME").unwrap_or_default();
         self.draw_avatar(
-            self.mirror(rect(MAIN_W + (SIDE_W - AVATAR) * 0.5, PAD, AVATAR, AVATAR)),
+            self.mirror(rect(
+                self.main_w() + (SIDE_W - AVATAR) * 0.5,
+                PAD,
+                AVATAR,
+                AVATAR,
+            )),
             &user,
         );
         self.text(
@@ -1557,7 +2265,12 @@ impl StartState {
             glass_core::T_TITLE,
             FontWeight::SemiBold,
             TextAlign::Center,
-            self.mirror(rect(MAIN_W + 8.0, PAD + AVATAR + 12.0, SIDE_W - 16.0, 22.0)),
+            self.mirror(rect(
+                self.main_w() + 8.0,
+                PAD + AVATAR + 12.0,
+                SIDE_W - 16.0,
+                22.0,
+            )),
             self.tokens.text,
         );
 
@@ -1575,7 +2288,7 @@ impl StartState {
                 Link::WindowsSettings => self.lang.t("settings.title").to_string(),
                 Link::GlassShell => "GlassShell".to_string(),
             };
-            let icon_x = MAIN_W + 16.0;
+            let icon_x = self.main_w() + 16.0;
             let icon_r = self.pressed_rect(
                 Target::Link(i),
                 self.mirror(rect(icon_x, r.top + 8.0, 18.0, 18.0)),
@@ -1615,7 +2328,7 @@ impl StartState {
 
         self.button(
             rect(
-                MAIN_W + 16.0,
+                self.main_w() + 16.0,
                 self.height - PAD - POWER_H,
                 SIDE_W - 32.0,
                 POWER_H,
@@ -1681,6 +2394,499 @@ impl StartState {
         }
     }
 
+    fn commit_rename(&mut self) {
+        let Some(rn) = self.rename_group.take() else {
+            return;
+        };
+        if self.prefs.set_group_name(&rn.group_id, &rn.buffer) {
+            self.prefs_changed = true;
+            self.rebuild();
+        }
+    }
+
+    fn begin_rename_group(&mut self, group_id: &str) {
+        let Some(group) = self
+            .prefs
+            .active_page()
+            .groups
+            .iter()
+            .find(|g| g.id == group_id)
+        else {
+            return;
+        };
+        self.rename_group = Some(RenameState {
+            group_id: group_id.to_string(),
+            buffer: group.name.clone(),
+        });
+        self.kick();
+    }
+
+    fn select_tab(&mut self, index: usize) {
+        let Some(id) = self
+            .prefs
+            .active_page()
+            .groups
+            .get(index)
+            .map(|g| g.id.clone())
+        else {
+            return;
+        };
+        if self.prefs.active_page().active_group != id {
+            self.prefs.active_page_mut().active_group = id;
+            self.prefs_changed = true;
+            self.rebuild();
+        }
+    }
+
+    fn add_tab_group(&mut self) {
+        if self.prefs.active_page().groups.len() >= MAX_START_MENU_GROUPS {
+            self.show_toast(self.lang.t("sm.max_tabs"));
+            return;
+        }
+        if let Some(id) = self.prefs.add_empty_group() {
+            self.prefs_changed = true;
+            self.rebuild();
+            self.begin_rename_group(&id);
+        }
+    }
+
+    fn delete_tab_group(&mut self, index: usize) {
+        let Some(id) = self
+            .prefs
+            .active_page()
+            .groups
+            .get(index)
+            .map(|g| g.id.clone())
+        else {
+            return;
+        };
+        if self.prefs.remove_group(&id) {
+            self.prefs_changed = true;
+            self.rebuild();
+        }
+    }
+
+    fn add_page_action(&mut self) {
+        if self.prefs.pages.len() >= MAX_START_MENU_PAGES {
+            self.show_toast(self.lang.t("sm.max_pages"));
+            return;
+        }
+        if self.prefs.add_page().is_some() {
+            self.prefs_changed = true;
+            self.scroll = 0.0;
+            self.scroll_spring.snap(0.0);
+            self.rebuild();
+        }
+    }
+
+    fn delete_page_action(&mut self) {
+        if self.prefs.remove_active_page() {
+            self.prefs_changed = true;
+            self.scroll = 0.0;
+            self.scroll_spring.snap(0.0);
+            self.rebuild();
+        }
+    }
+
+    fn switch_page(&mut self, delta: i32) {
+        let pages = self.prefs.pages.len();
+        if pages <= 1 {
+            return;
+        }
+        let current = self.prefs.active_page_index();
+        let next = (current as i32 + delta).rem_euclid(pages as i32) as usize;
+        self.set_page_index(next);
+    }
+
+    fn set_page_index(&mut self, index: usize) {
+        let Some(id) = self.prefs.pages.get(index).map(|p| p.id.clone()) else {
+            return;
+        };
+        if self.prefs.set_active_page(&id) {
+            self.prefs_changed = true;
+            self.scroll = 0.0;
+            self.scroll_spring.snap(0.0);
+            self.rename_group = None;
+            self.rebuild();
+        }
+    }
+
+    fn drag_tab_target(&self) -> Option<usize> {
+        match &self.drag {
+            Some(DragState::App(d)) if d.active => self.tab_at(d.x, d.y),
+            _ => None,
+        }
+    }
+
+    fn drag_body_target(&self) -> bool {
+        match &self.drag {
+            Some(DragState::App(d)) if d.active => self.tab_body_at(d.x, d.y),
+            _ => false,
+        }
+    }
+
+    fn drag_update(&mut self, x: f32, y: f32) -> bool {
+        let Some(drag) = self.drag.as_mut() else {
+            return false;
+        };
+        match drag {
+            DragState::App(d) => {
+                d.x = x;
+                d.y = y;
+                if !d.active {
+                    let dist = ((x - d.start_x).powi(2) + (y - d.start_y).powi(2)).sqrt();
+                    if dist >= DRAG_THRESHOLD {
+                        d.active = true;
+                    }
+                }
+            }
+            DragState::Tab(t) => {
+                t.x = x;
+                t.y = y;
+                if !t.active {
+                    let dist = ((x - t.start_x).powi(2) + (y - t.start_y).powi(2)).sqrt();
+                    if dist >= DRAG_THRESHOLD {
+                        t.active = true;
+                    }
+                }
+            }
+        }
+        let tab_active = matches!(&self.drag, Some(DragState::Tab(t)) if t.active);
+        if tab_active {
+            let slot = self.tab_insert_slot(x, y);
+            if let Some(DragState::Tab(t)) = self.drag.as_mut() {
+                t.insert_slot = slot;
+            }
+        }
+        true
+    }
+
+    fn activate_tab_app(&mut self, group: usize, app: usize) {
+        let Some(app) = self
+            .prefs
+            .active_page()
+            .groups
+            .get(group)
+            .and_then(|g| g.apps.get(app))
+            .cloned()
+        else {
+            return;
+        };
+        let entry = self.entry_for_path(&app.launch_path, &app.name);
+        self.pending = Some(Pending::Run(entry, Action::Open));
+        self.request_close();
+    }
+
+    fn finish_drag_drop(&mut self, drag: DragState, x: f32, y: f32) {
+        match drag {
+            DragState::App(d) if d.active => {
+                let page = self.prefs.active_page().clone();
+                if let Some(target_idx) = self.tab_at(x, y) {
+                    let Some(target) = page.groups.get(target_idx) else {
+                        return;
+                    };
+                    let changed = match d.source {
+                        AppSource::Pinned => {
+                            self.prefs.move_pinned_to_group(&d.launch_path, &target.id)
+                        }
+                        AppSource::Tab(from, _) => {
+                            if from == target_idx {
+                                false
+                            } else {
+                                let from_id = page
+                                    .groups
+                                    .get(from)
+                                    .map(|g| g.id.clone())
+                                    .unwrap_or_default();
+                                self.prefs.move_group_app_to_group(
+                                    &from_id,
+                                    &d.launch_path,
+                                    &target.id,
+                                )
+                            }
+                        }
+                    };
+                    if changed {
+                        self.prefs_changed = true;
+                        self.rebuild();
+                    } else if !matches!(d.source, AppSource::Tab(from, _) if from == target_idx) {
+                        self.show_toast(self.lang.t("sm.group_full"));
+                    }
+                } else if self.tab_body_at(x, y) {
+                    if let Some(active) = self.active_group_index() {
+                        let Some(target) = page.groups.get(active) else {
+                            return;
+                        };
+                        let changed = match d.source {
+                            AppSource::Pinned => {
+                                self.prefs.move_pinned_to_group(&d.launch_path, &target.id)
+                            }
+                            AppSource::Tab(from, _) if from != active => {
+                                let from_id = page
+                                    .groups
+                                    .get(from)
+                                    .map(|g| g.id.clone())
+                                    .unwrap_or_default();
+                                self.prefs.move_group_app_to_group(
+                                    &from_id,
+                                    &d.launch_path,
+                                    &target.id,
+                                )
+                            }
+                            AppSource::Tab(_, _) => false,
+                        };
+                        if changed {
+                            self.prefs_changed = true;
+                            self.rebuild();
+                        } else if !matches!(d.source, AppSource::Tab(from, _) if from == active) {
+                            self.show_toast(self.lang.t("sm.group_full"));
+                        }
+                    }
+                }
+            }
+            DragState::Tab(t) if t.active => {
+                let slot = self.tab_insert_slot(x, y);
+                let from = self
+                    .prefs
+                    .active_page()
+                    .groups
+                    .iter()
+                    .position(|g| g.id == t.group_id);
+                if let Some(from) = from {
+                    let target = if slot > from { slot - 1 } else { slot };
+                    if self.prefs.reorder_group(&t.group_id, target) {
+                        self.prefs_changed = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn begin_resize(&mut self, hwnd: HWND, edge: ResizeEdge) -> bool {
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_err() {
+            return false;
+        }
+        let panel_h_px = ((self.height * self.dpi / 96.0).round() as i32).max(1);
+        self.resize_drag = Some(ResizeDrag {
+            edge,
+            start_cursor_px: (pt.x, pt.y),
+            start_rect_px: (self.x_px, self.y_px, self.w_px, panel_h_px),
+            dpi: self.dpi,
+            inset_px: self.inset_px,
+            work_px: self.work_px,
+        });
+        self.drag = None;
+        self.pressed = None;
+        self.hover = None;
+        self.rename_group = None;
+        unsafe {
+            let _ = SetCapture(hwnd);
+        }
+        true
+    }
+
+    fn handle_resize_move(&mut self, hwnd: HWND) {
+        let Some(drag) = self.resize_drag else {
+            return;
+        };
+        let mut pt = POINT::default();
+        if unsafe { GetCursorPos(&mut pt) }.is_err() {
+            return;
+        }
+        let dx = pt.x - drag.start_cursor_px.0;
+        let dy = pt.y - drag.start_cursor_px.1;
+        let (sx, sy, sw, sh) = drag.start_rect_px;
+        let mut left = sx;
+        let mut top = sy;
+        let mut right = sx + sw;
+        let mut bottom = sy + sh;
+        if drag.edge.has_left() {
+            left = sx + dx;
+        }
+        if drag.edge.has_right() {
+            right = sx + sw + dx;
+        }
+        if drag.edge.has_top() {
+            top = sy + dy;
+        }
+        if drag.edge.has_bottom() {
+            bottom = sy + sh + dy;
+        }
+        let scale = drag.dpi / 96.0;
+        let (wl, wt, wr, wb) = drag.work_px;
+        let margin_px = (12.0 * scale).round() as i32;
+        let bottom_limit = wb - drag.inset_px - margin_px;
+        let cap_w = ((START_MENU_MAX_WIDTH * scale).round() as i32).max(1);
+        let cap_h = ((START_MENU_MAX_HEIGHT * scale).round() as i32).max(1);
+        let min_w = ((START_MENU_MIN_WIDTH * scale).round() as i32).min(cap_w);
+        let min_h = ((START_MENU_MIN_HEIGHT * scale).round() as i32).min(cap_h);
+        if drag.edge.has_left() {
+            left = left.clamp(right - cap_w, right - min_w).max(wl);
+        } else if drag.edge.has_right() {
+            right = right.clamp(left + min_w, left + cap_w).min(wr);
+        }
+        if drag.edge.has_top() {
+            top = top.clamp(bottom - cap_h, bottom - min_h).max(wt);
+        } else if drag.edge.has_bottom() {
+            bottom = bottom
+                .clamp(top + min_h, top + cap_h)
+                .min(bottom_limit)
+                .max(top + min_h);
+        }
+        let new_w = (right - left).max(1);
+        let panel_h = (bottom - top).max(1);
+        let panel_h_px = ((self.height * scale).round() as i32).max(1);
+        if new_w == self.w_px && panel_h == panel_h_px && left == self.x_px && top == self.y_px {
+            return;
+        }
+        let slide_px = (CARD_ENTER_SLIDE_DIP * scale).round() as i32;
+        self.x_px = left;
+        self.y_px = top;
+        self.w_px = new_w;
+        self.width = new_w as f32 * 96.0 / drag.dpi;
+        self.height = panel_h as f32 * 96.0 / drag.dpi;
+        self.h_px = panel_h + slide_px;
+        self.size_changed = true;
+        self.applied_pose = None;
+        if let Err(e) = self
+            .surface
+            .resize(new_w.max(1) as u32, self.h_px.max(1) as u32, self.dpi)
+        {
+            log_msg(LogLevel::Warn, "start", &format!("Cannot resize: {e}"));
+        }
+        if let Err(e) = unsafe {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                left,
+                top,
+                new_w,
+                self.h_px,
+                SWP_NOACTIVATE | SWP_NOZORDER,
+            )
+        } {
+            log_msg(LogLevel::Warn, "start", &format!("Cannot place: {e}"));
+        }
+        let max_scroll = (self.home_content_height() - (self.content_bottom() - BODY_Y)).max(0.0);
+        if self.scroll_spring.target > max_scroll {
+            self.scroll_spring.set_target(max_scroll);
+        }
+        self.render();
+        self.apply_pose();
+    }
+
+    fn finish_resize(&mut self) {
+        if self.resize_drag.take().is_some() {
+            self.pressed = None;
+            self.hover = None;
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
+    }
+
+    fn draw_toast(&self) {
+        let Some((text, started)) = &self.toast else {
+            return;
+        };
+        let elapsed = started.elapsed().as_millis();
+        if elapsed >= TOAST_MS {
+            return;
+        }
+        let fade = ((TOAST_MS - elapsed) as f32 / 220.0).clamp(0.0, 1.0);
+        let w =
+            (text.chars().count() as f32 * 6.6 + 36.0).clamp(80.0, (self.width - 32.0).max(80.0));
+        let h = 36.0;
+        let r = rect((self.width - w) * 0.5, self.height - 24.0 - h, w, h);
+        self.fill(
+            self.mirror(r),
+            h * 0.5,
+            color_with_alpha(self.tokens.pill_glass_bg, 0.92 * fade),
+        );
+        self.stroke_round(
+            self.mirror(r),
+            h * 0.5,
+            color_with_alpha(self.tokens.border, fade),
+            1.0,
+        );
+        self.text(
+            text,
+            glass_core::T_BODY,
+            FontWeight::Regular,
+            TextAlign::Center,
+            self.mirror(rect(
+                r.left + 12.0,
+                r.top + 7.0,
+                r.right - r.left - 24.0,
+                20.0,
+            )),
+            color_with_alpha(self.tokens.text, fade),
+        );
+    }
+
+    fn draw_drag_overlay(&self) {
+        let Some(drag) = &self.drag else {
+            return;
+        };
+        match drag {
+            DragState::App(d) if d.active => {
+                let entry = self.entry_for_path(&d.launch_path, &d.name);
+                let gx = (d.x - 38.0).clamp(4.0, (self.width - 80.0).max(4.0));
+                let gy = (d.y - 58.0).clamp(4.0, (self.height - 92.0).max(4.0));
+                let r = self.mirror(rect(gx, gy, 76.0, 88.0));
+                self.fill(r, 12.0, color_with_alpha(self.tokens.pill_glass_bg, 0.95));
+                self.stroke_round(r, 12.0, self.tokens.border, 1.0);
+                let cx = (r.left + r.right) * 0.5;
+                self.icon(&entry, rect(cx - 19.0, r.top + 10.0, 38.0, 38.0));
+                self.text(
+                    &entry.name(self.lang),
+                    glass_core::T_CAPTION,
+                    FontWeight::Regular,
+                    TextAlign::Center,
+                    rect(r.left + 4.0, r.top + 54.0, r.right - r.left - 8.0, 24.0),
+                    self.tokens.text,
+                );
+            }
+            DragState::Tab(t) if t.active => {
+                if let Some(layout) = self.tab_layout() {
+                    let tabs = &layout.tabs;
+                    if !tabs.is_empty() {
+                        let slot = t.insert_slot.min(tabs.len());
+                        let (x, top, h) = if slot < tabs.len() {
+                            let r = shifted(tabs[slot].rect, -self.scroll);
+                            (r.left - 3.5, r.top, r.bottom - r.top)
+                        } else {
+                            let r = shifted(tabs[tabs.len() - 1].rect, -self.scroll);
+                            (r.right + 2.0, r.top, r.bottom - r.top)
+                        };
+                        self.fill(
+                            self.mirror(rect(x, top, 2.5, h)),
+                            1.25,
+                            color_with_alpha(self.tokens.accent, 0.9),
+                        );
+                    }
+                }
+                let w = tab_label_width(&t.name).min((self.width - 16.0).max(40.0));
+                let gx = (t.x - w * 0.5).clamp(4.0, (self.width - w - 4.0).max(4.0));
+                let gy = (t.y - 32.0).clamp(4.0, (self.height - 32.0).max(4.0));
+                let r = self.mirror(rect(gx, gy, w, 26.0));
+                self.fill(r, 8.0, color_with_alpha(self.tokens.pill_glass_bg, 0.96));
+                self.stroke_round(r, 8.0, self.tokens.border, 1.0);
+                self.text(
+                    &t.name,
+                    glass_core::T_SECONDARY,
+                    FontWeight::Medium,
+                    TextAlign::Center,
+                    rect(r.left + 4.0, r.top + 4.0, r.right - r.left - 8.0, 18.0),
+                    self.tokens.text,
+                );
+            }
+            _ => {}
+        }
+    }
+
     /// Retargets hover springs and wakes the frame loop without a blocking paint.
     /// Under a popup of ours only the popup's loop runs, so the panel is painted here.
     fn refresh(&mut self) {
@@ -1733,19 +2939,21 @@ pub fn close_start_if_open() -> bool {
     .is_some()
 }
 
-/// Opens the Start menu and runs it until it closes. `fallback_pins` are shown until the user
-/// pins something of their own.
+/// Opens the Start menu and runs it until it closes. `fallback_pins` seed the base page when no
+/// Start Menu preferences file exists and `pins` is empty.
+#[allow(clippy::too_many_arguments)]
 pub fn show_start(
     theme: &ThemeConfig,
     lang: UiLang,
     pins: &[String],
     fallback_pins: Vec<String>,
+    start_menu: &StartMenuConfig,
     show_power: PowerMenuFn,
     dock_inset_dip: f32,
 ) -> StartResult {
     let none = || StartResult {
         outcome: StartOutcome::None,
-        updated_pins: None,
+        updated_size: None,
     };
     if START_OPEN.swap(true, Ordering::SeqCst) {
         return none();
@@ -1758,7 +2966,13 @@ pub fn show_start(
     }
     let _guard = Guard;
 
-    let Some(state) = create_state(theme, lang, pins, fallback_pins, show_power, dock_inset_dip)
+    let initial_pins: Vec<String> = if pins.is_empty() {
+        fallback_pins
+    } else {
+        pins.to_vec()
+    };
+    let prefs = StartMenuPrefs::load_or_create_with_pins(&initial_pins);
+    let Some(state) = create_state(theme, lang, prefs, start_menu, show_power, dock_inset_dip)
     else {
         return none();
     };
@@ -1796,10 +3010,19 @@ pub fn show_start(
         return none();
     };
     state.alive.store(false, Ordering::Relaxed);
+    if state.prefs_changed {
+        if let Err(e) = state.prefs.save_atomic() {
+            log_msg(
+                LogLevel::Error,
+                "start",
+                &format!("Cannot save Start Menu preferences: {e}"),
+            );
+        }
+    }
     let pending = state.pending.take();
     let result = StartResult {
         outcome: state.outcome,
-        updated_pins: state.pins_changed.then(|| state.pins.clone()),
+        updated_size: state.size_changed.then_some((state.width, state.height)),
     };
     let restore =
         (pending.is_none() && state.outcome == StartOutcome::None).then_some(state.prev_fg);
@@ -1858,22 +3081,28 @@ fn run_entry(entry: Entry, action: Action) {
 fn create_state(
     theme: &ThemeConfig,
     lang: UiLang,
-    pins: &[String],
-    fallback_pins: Vec<String>,
+    prefs: StartMenuPrefs,
+    start_menu: &StartMenuConfig,
     show_power: PowerMenuFn,
     dock_inset_dip: f32,
 ) -> Option<StartState> {
     let mon = monitor_from_cursor();
     let work = mon.work_rect;
     let inset = (dock_inset_dip * mon.dpi / 96.0).round() as i32;
+    let req_w = start_menu
+        .width
+        .clamp(START_MENU_MIN_WIDTH, START_MENU_MAX_WIDTH);
+    let req_h = start_menu
+        .height
+        .clamp(START_MENU_MIN_HEIGHT, START_MENU_MAX_HEIGHT);
     // A screen too small for the panel gets all of it at a smaller scale, not a cut one.
-    let fit_w = (work.right - work.left) as f32 * 96.0 / WIDTH;
+    let fit_w = (work.right - work.left) as f32 * 96.0 / req_w;
     let fit_h = (work.bottom - work.top - inset) as f32 * 96.0 / MIN_HEIGHT;
     let dpi = mon.dpi.min(fit_w).min(fit_h).max(48.0);
     let px = |dip: f32| (dip * dpi / 96.0).round() as i32;
     let margin = px(12.0);
-    let w_px = px(WIDTH).min(work.right - work.left);
-    let panel_h_px = px(HEIGHT)
+    let w_px = px(req_w).min(work.right - work.left);
+    let panel_h_px = px(req_h)
         .min(work.bottom - work.top - inset - margin * 2)
         .max(1);
     let h_px = panel_h_px + px(CARD_ENTER_SLIDE_DIP);
@@ -1977,18 +3206,22 @@ fn create_state(
             show_power,
             lang,
             dpi,
+            width: w_px as f32 * 96.0 / dpi,
             height: panel_h_px as f32 * 96.0 / dpi,
             x_px,
             y_px,
             w_px,
             h_px,
+            work_px: (work.left, work.top, work.right, work.bottom),
+            inset_px: inset,
             view: View::Home,
             query: String::new(),
             apps,
             apps_rev,
-            pins: pins.to_vec(),
-            pins_changed: false,
-            fallback_pins,
+            prefs,
+            prefs_changed: false,
+            size_locked: start_menu.size_locked,
+            size_changed: false,
             recent: Vec::new(),
             recent_loaded: false,
             index_off: false,
@@ -2018,6 +3251,10 @@ fn create_state(
             pressed: None,
             press: Spring::new(1.0, snappy),
             scroll_spring: Spring::new(0.0, snappy),
+            rename_group: None,
+            drag: None,
+            resize_drag: None,
+            toast: None,
             closing: false,
             closed: false,
             animating,
@@ -2130,6 +3367,90 @@ fn context_menu(hwnd: HWND, index: usize, x_px: i32, y_px: i32) {
     });
 }
 
+fn tab_menu(hwnd: HWND, x_px: i32, y_px: i32, group_idx: usize) {
+    let Some(lang) = with_state(|st| {
+        st.commit_rename();
+        st.lang
+    }) else {
+        return;
+    };
+    let entries = vec![
+        PopoverEntry::Item {
+            id: 1,
+            label: lang.t("sm.rename_tab").into(),
+            danger: false,
+        },
+        PopoverEntry::Separator,
+        PopoverEntry::Item {
+            id: 2,
+            label: lang.t("sm.delete_tab").into(),
+            danger: true,
+        },
+    ];
+    let Some(chosen) = popup(hwnd, x_px, y_px, entries) else {
+        return;
+    };
+    with_state(|st| {
+        match chosen {
+            1 => {
+                if let Some(id) = st
+                    .prefs
+                    .active_page()
+                    .groups
+                    .get(group_idx)
+                    .map(|g| g.id.clone())
+                {
+                    st.begin_rename_group(&id);
+                }
+            }
+            2 => st.delete_tab_group(group_idx),
+            _ => {}
+        }
+        st.refresh();
+    });
+}
+
+fn home_menu(hwnd: HWND, x_px: i32, y_px: i32) {
+    let Some((lang, can_delete)) = with_state(|st| {
+        st.commit_rename();
+        (st.lang, st.prefs.pages.len() > 1)
+    }) else {
+        return;
+    };
+    let mut entries = vec![
+        PopoverEntry::Item {
+            id: 1,
+            label: lang.t("sm.add_tab_group").into(),
+            danger: false,
+        },
+        PopoverEntry::Item {
+            id: 2,
+            label: lang.t("sm.add_page").into(),
+            danger: false,
+        },
+    ];
+    if can_delete {
+        entries.push(PopoverEntry::Separator);
+        entries.push(PopoverEntry::Item {
+            id: 3,
+            label: lang.t("sm.delete_page").into(),
+            danger: true,
+        });
+    }
+    let Some(chosen) = popup(hwnd, x_px, y_px, entries) else {
+        return;
+    };
+    with_state(|st| {
+        match chosen {
+            1 => st.add_tab_group(),
+            2 => st.add_page_action(),
+            3 => st.delete_page_action(),
+            _ => {}
+        }
+        st.refresh();
+    });
+}
+
 fn point_of(lparam: LPARAM) -> (i32, i32) {
     (
         (lparam.0 & 0xFFFF) as i16 as i32,
@@ -2195,6 +3516,13 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         WM_CHAR => {
             if let Some(c) = char::from_u32(wparam.0 as u32).filter(|c| !c.is_control()) {
                 with_state(|st| {
+                    if let Some(rn) = st.rename_group.as_mut() {
+                        if rn.buffer.chars().count() < MAX_START_MENU_GROUP_NAME_CHARS {
+                            rn.buffer.push(c);
+                        }
+                        st.kick();
+                        return;
+                    }
                     if st.query.chars().count() < 128 {
                         st.query.push(c);
                         st.query_changed();
@@ -2229,6 +3557,20 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         WM_KEYDOWN => {
             let vk = wparam.0 as u16;
             with_state(|st| {
+                if st.rename_group.is_some() {
+                    match vk {
+                        v if v == VK_RETURN.0 => st.commit_rename(),
+                        v if v == VK_ESCAPE.0 => st.rename_group = None,
+                        v if v == VK_BACK.0 => {
+                            if let Some(rn) = st.rename_group.as_mut() {
+                                rn.buffer.pop();
+                            }
+                        }
+                        _ => {}
+                    }
+                    st.refresh();
+                    return;
+                }
                 if vk == VK_TAB.0 {
                     st.side_focus = match st.side_focus {
                         Some(_) => None,
@@ -2278,9 +3620,28 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             });
         }
         WM_MOUSEMOVE => {
-            let (x, y) = point_of(lparam);
+            let (x_px, y_px) = point_of(lparam);
             with_state(|st| {
-                let target = st.target_at(x, y);
+                if st.resize_drag.is_some() {
+                    st.handle_resize_move(hwnd);
+                    return;
+                }
+                let x = x_px as f32 * 96.0 / st.dpi;
+                let y = y_px as f32 * 96.0 / st.dpi;
+                if st.drag.is_some() {
+                    st.drag_update(x, y);
+                    st.refresh();
+                    return;
+                }
+                let cursor = resize_edge_at(st.width, st.height, x, y, st.size_locked)
+                    .map(edge_cursor)
+                    .unwrap_or(IDC_ARROW);
+                unsafe {
+                    if let Ok(cur) = LoadCursorW(None, cursor) {
+                        let _ = SetCursor(cur);
+                    }
+                }
+                let target = st.target_at(x_px, y_px);
                 if target != st.hover {
                     st.hover = target;
                     // In the results the selection moves by click or arrows only, so the action
@@ -2304,23 +3665,132 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         WM_MOUSEWHEEL => {
             let notches = ((wparam.0 >> 16) & 0xFFFF) as i16 as f32 / 120.0;
             with_state(|st| {
-                st.scroll_by(-notches * ROW_H * 2.0);
+                let mut over_pager = false;
+                if st.pager_visible() {
+                    let mut pt = POINT::default();
+                    if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                        let _ = unsafe { ScreenToClient(hwnd, &mut pt) };
+                        let y = pt.y as f32 * 96.0 / st.dpi;
+                        over_pager = y >= st.footer_top() - PAGER_BAND && y <= st.footer_top();
+                    }
+                }
+                if over_pager {
+                    st.switch_page(if notches > 0.0 { -1 } else { 1 });
+                } else {
+                    let step = if st.view == View::Home {
+                        RECENT_ROW_H * 1.5
+                    } else {
+                        ROW_H * 2.0
+                    };
+                    st.scroll_by(-notches * step);
+                }
                 st.refresh();
             });
         }
         WM_LBUTTONDOWN => {
-            let (x, y) = point_of(lparam);
+            let (x_px, y_px) = point_of(lparam);
             with_state(|st| {
-                st.pressed = st.target_at(x, y);
+                st.commit_rename();
+                let x = x_px as f32 * 96.0 / st.dpi;
+                let y = y_px as f32 * 96.0 / st.dpi;
+                if st.view == View::Home {
+                    if let Some(edge) = resize_edge_at(st.width, st.height, x, y, st.size_locked) {
+                        if st.begin_resize(hwnd, edge) {
+                            return;
+                        }
+                    }
+                }
+                let target = st.target_at(x_px, y_px);
+                st.pressed = target;
                 st.press.set_target(st.tokens.motion.press_scale);
+                if st.view == View::Home {
+                    let start_drag = match target {
+                        Some(Target::Entry(i)) => match st.entries.get(i).cloned() {
+                            Some((Section::Pinned, Entry::App(a))) => {
+                                Some(DragState::App(DragApp {
+                                    launch_path: a.launch_path,
+                                    name: a.name,
+                                    source: AppSource::Pinned,
+                                    start_x: x,
+                                    start_y: y,
+                                    x,
+                                    y,
+                                    active: false,
+                                }))
+                            }
+                            _ => None,
+                        },
+                        Some(Target::TabApp(g, ai)) => st
+                            .prefs
+                            .active_page()
+                            .groups
+                            .get(g)
+                            .and_then(|gr| gr.apps.get(ai))
+                            .cloned()
+                            .map(|a| {
+                                DragState::App(DragApp {
+                                    launch_path: a.launch_path,
+                                    name: a.name,
+                                    source: AppSource::Tab(g, ai),
+                                    start_x: x,
+                                    start_y: y,
+                                    x,
+                                    y,
+                                    active: false,
+                                })
+                            }),
+                        Some(Target::Tab(idx)) => {
+                            st.prefs.active_page().groups.get(idx).cloned().map(|g| {
+                                DragState::Tab(DragTab {
+                                    group_id: g.id,
+                                    name: g.name,
+                                    start_x: x,
+                                    start_y: y,
+                                    x,
+                                    y,
+                                    active: false,
+                                    insert_slot: idx,
+                                })
+                            })
+                        }
+                        _ => None,
+                    };
+                    if let Some(drag) = start_drag {
+                        st.drag = Some(drag);
+                        unsafe {
+                            let _ = SetCapture(hwnd);
+                        }
+                    }
+                }
                 st.refresh();
             });
         }
         WM_LBUTTONUP => {
-            let (x, y) = point_of(lparam);
+            let (x_px, y_px) = point_of(lparam);
             let power = with_state(|st| {
+                if st.resize_drag.is_some() {
+                    st.finish_resize();
+                    st.refresh();
+                    return false;
+                }
+                let x = x_px as f32 * 96.0 / st.dpi;
+                let y = y_px as f32 * 96.0 / st.dpi;
+                if let Some(drag) = st.drag.take() {
+                    let active = match &drag {
+                        DragState::App(d) => d.active,
+                        DragState::Tab(t) => t.active,
+                    };
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    if active {
+                        st.finish_drag_drop(drag, x, y);
+                        st.refresh();
+                        return false;
+                    }
+                }
                 st.press.set_target(1.0);
-                match st.target_at(x, y) {
+                match st.target_at(x_px, y_px) {
                     Some(Target::Entry(i)) => {
                         st.selected = i;
                         st.activate(i, Action::Open);
@@ -2340,19 +3810,32 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                     }
                     Some(Target::Link(i)) => st.activate_link(i),
                     Some(Target::Power) => return true,
+                    Some(Target::Tab(i)) => st.select_tab(i),
+                    Some(Target::TabAdd) => st.add_tab_group(),
+                    Some(Target::TabApp(g, a)) => st.activate_tab_app(g, a),
+                    Some(Target::PagePrev) => st.switch_page(-1),
+                    Some(Target::PageNext) => st.switch_page(1),
+                    Some(Target::PageDot(i)) => st.set_page_index(i),
                     None => {}
                 }
                 st.refresh();
                 false
             });
             if power == Some(true) {
-                power_menu(hwnd, x, y);
+                power_menu(hwnd, x_px, y_px);
             }
         }
+        WM_CAPTURECHANGED => {
+            with_state(|st| {
+                st.drag = None;
+                st.resize_drag = None;
+            });
+        }
         WM_RBUTTONUP => {
-            let (x, y) = point_of(lparam);
+            let (x_px, y_px) = point_of(lparam);
             let target = with_state(|st| {
-                let target = st.target_at(x, y);
+                st.commit_rename();
+                let target = st.target_at(x_px, y_px);
                 if let Some(Target::Entry(i)) = target {
                     st.selected = i;
                     st.focus_visible = true;
@@ -2361,10 +3844,16 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 target
             })
             .flatten();
+            let is_home = with_state(|st| st.view == View::Home).unwrap_or(false);
             match target {
-                Some(Target::Entry(i)) => context_menu(hwnd, i, x, y),
-                Some(Target::Link(i)) => link_menu(hwnd, i, x, y),
-                Some(Target::Power) => power_menu(hwnd, x, y),
+                Some(Target::Entry(i)) => context_menu(hwnd, i, x_px, y_px),
+                Some(Target::Link(i)) => link_menu(hwnd, i, x_px, y_px),
+                Some(Target::Power) => power_menu(hwnd, x_px, y_px),
+                Some(Target::Tab(i)) => tab_menu(hwnd, x_px, y_px, i),
+                Some(Target::PagePrev) | Some(Target::PageNext) | Some(Target::PageDot(_)) => {
+                    home_menu(hwnd, x_px, y_px)
+                }
+                None if is_home => home_menu(hwnd, x_px, y_px),
                 _ => {}
             }
         }
@@ -2392,4 +3881,33 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
     }
     LRESULT(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resize_edges_match_corners_and_honor_lock() {
+        assert_eq!(
+            resize_edge_at(720.0, 680.0, 3.0, 3.0, false),
+            Some(ResizeEdge::TopLeft)
+        );
+        assert_eq!(
+            resize_edge_at(720.0, 680.0, 717.0, 360.0, false),
+            Some(ResizeEdge::Right)
+        );
+        assert_eq!(
+            resize_edge_at(720.0, 680.0, 360.0, 678.0, false),
+            Some(ResizeEdge::Bottom)
+        );
+        assert_eq!(resize_edge_at(720.0, 680.0, 360.0, 200.0, false), None);
+        assert_eq!(resize_edge_at(720.0, 680.0, 3.0, 3.0, true), None);
+    }
+
+    #[test]
+    fn tab_label_width_has_floor_and_scales_with_text() {
+        assert_eq!(tab_label_width(""), TAB_MIN_W);
+        assert!(tab_label_width("Long tab") > tab_label_width("Tab"));
+    }
 }

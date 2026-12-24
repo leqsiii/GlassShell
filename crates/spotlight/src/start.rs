@@ -46,10 +46,14 @@ use std::time::Instant;
 use windows::core::{w, PCWSTR};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
+use windows::Win32::Graphics::Direct2D::Common::{
+    D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
+    D2D1_FIGURE_END_OPEN, D2D1_FILL_MODE_WINDING, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_F,
+};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_ROUNDED_RECT,
+    ID2D1Brush, ID2D1PathGeometry, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT,
+    D2D1_ARC_SIZE_SMALL, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LAYER_OPTIONS1_NONE,
+    D2D1_LAYER_PARAMETERS1, D2D1_ROUNDED_RECT, D2D1_SWEEP_DIRECTION_CLOCKWISE,
 };
 use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -1811,92 +1815,79 @@ impl StartState {
         self.fill(rect(r.left, r.bottom - rad, w, rad), 0.0, color);
     }
 
-    /// Square top corners, rounded bottom corners, single fill pass for the tab body.
-    fn fill_bottom_rounded(&self, r: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F) {
+    /// Rounded-rect path with per-corner radii (TL, TR, BR, BL). `cut_top` leaves the top
+    /// border open between its two x coordinates so the connected tab hides the seam.
+    fn rounded_tab_path(
+        &self,
+        r: D2D_RECT_F,
+        radii: [f32; 4],
+        cut_top: Option<(f32, f32)>,
+    ) -> Option<ID2D1PathGeometry> {
         let w = r.right - r.left;
         let h = r.bottom - r.top;
         if w <= 0.0 || h <= 0.0 {
-            return;
+            return None;
         }
-        let rad = radius.min(w * 0.5).min(h * 0.5);
-        if h <= rad {
-            self.fill(r, rad, color);
-            return;
-        }
-        let clip = rect(r.left, r.top + rad, w, h - rad);
+        let max_r = (w * 0.5).min(h * 0.5);
+        let [tl, tr, br, bl] = radii.map(|v| v.clamp(0.0, max_r));
+        let point = |x: f32, y: f32| D2D_POINT_2F { x, y };
+        let arc = |p: D2D_POINT_2F, rad: f32| D2D1_ARC_SEGMENT {
+            point: p,
+            size: D2D_SIZE_F {
+                width: rad,
+                height: rad,
+            },
+            rotationAngle: 0.0,
+            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+            arcSize: D2D1_ARC_SIZE_SMALL,
+        };
         unsafe {
-            self.surface
-                .d2d_ctx
-                .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        }
-        self.fill(r, rad, color);
-        unsafe {
-            self.surface.d2d_ctx.PopAxisAlignedClip();
-        }
-        self.fill(rect(r.left, r.top, w, rad), 0.0, color);
-    }
-
-    fn stroke_tab_body(
-        &self,
-        body: D2D_RECT_F,
-        radius: f32,
-        color: D2D1_COLOR_F,
-        width: f32,
-        gap: Option<(f32, f32)>,
-    ) {
-        let w = body.right - body.left;
-        let h = body.bottom - body.top;
-        if w <= 0.0 || h <= 0.0 {
-            return;
-        }
-        let rad = radius.min(w * 0.5).min(h * 0.5);
-        let half = width * 0.5;
-        if h > rad {
-            let clip = rect(
-                body.left - width,
-                body.top + rad,
-                w + width * 2.0,
-                h - rad + width,
-            );
-            unsafe {
-                self.surface
-                    .d2d_ctx
-                    .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            }
-            self.stroke_round(body, rad, color, width);
-            unsafe {
-                self.surface.d2d_ctx.PopAxisAlignedClip();
-            }
-        } else {
-            self.stroke_round(body, rad, color, width);
-        }
-        let side_h = rad + half + 0.5;
-        self.fill(
-            rect(body.left - half, body.top - half, width, side_h),
-            0.0,
-            color,
-        );
-        self.fill(
-            rect(body.right - half, body.top - half, width, side_h),
-            0.0,
-            color,
-        );
-        let y = body.top - half;
-        match gap {
-            Some((a, b)) => {
-                let left_w = (a - (body.left - half)).max(0.0);
-                if a > body.left + 0.5 && left_w > 0.0 {
-                    self.fill(rect(body.left - half, y, left_w, width), 0.0, color);
+            let factory = self.surface.d2d_ctx.GetFactory().ok()?;
+            let geometry = factory.CreatePathGeometry().ok()?;
+            let sink = geometry.Open().ok()?;
+            sink.SetFillMode(D2D1_FILL_MODE_WINDING);
+            let (start, begin) = match cut_top {
+                None => (point(r.left + tl, r.top), D2D1_FIGURE_BEGIN_FILLED),
+                Some((a, b)) => {
+                    let a = a.clamp(r.left + tl, r.right - tr);
+                    let b = b.clamp(a, r.right - tr);
+                    (point(b, r.top), D2D1_FIGURE_BEGIN_HOLLOW)
                 }
-                let right_start = b.min(body.right + half);
-                let right_w = ((body.right + half) - right_start).max(0.0);
-                if b < body.right - 0.5 && right_w > 0.0 {
-                    self.fill(rect(right_start, y, right_w, width), 0.0, color);
+            };
+            sink.BeginFigure(start, begin);
+            sink.AddLine(point(r.right - tr, r.top));
+            if tr > 0.0 {
+                let seg = arc(point(r.right, r.top + tr), tr);
+                sink.AddArc(&seg);
+            }
+            sink.AddLine(point(r.right, r.bottom - br));
+            if br > 0.0 {
+                let seg = arc(point(r.right - br, r.bottom), br);
+                sink.AddArc(&seg);
+            }
+            sink.AddLine(point(r.left + bl, r.bottom));
+            if bl > 0.0 {
+                let seg = arc(point(r.left, r.bottom - bl), bl);
+                sink.AddArc(&seg);
+            }
+            sink.AddLine(point(r.left, r.top + tl));
+            if tl > 0.0 {
+                let seg = arc(point(r.left + tl, r.top), tl);
+                sink.AddArc(&seg);
+            }
+            match cut_top {
+                None => sink.EndFigure(D2D1_FIGURE_END_CLOSED),
+                Some((a, _)) => {
+                    let a = a.clamp(r.left + tl, r.right - tr);
+                    if a > r.left + tl {
+                        sink.AddLine(point(a, r.top));
+                    }
+                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
                 }
             }
-            None => {
-                self.fill(rect(body.left - half, y, w + width, width), 0.0, color);
-            }
+            sink.Close().ok()?;
+            drop(sink);
+            Some(geometry)
         }
     }
 
@@ -2421,8 +2412,30 @@ impl StartState {
         };
         let body_border_w = if drag_body_target { 1.5 } else { 1.0 };
         let gap = active_tab.map(|(r, _)| (r.left, r.right));
-        self.fill_bottom_rounded(body, TAB_BODY_R, body_color);
-        self.stroke_tab_body(body, TAB_BODY_R, body_border, body_border_w, gap);
+        let top_left = if gap.is_some_and(|(a, _)| a <= body.left + 0.5) {
+            0.0
+        } else {
+            TAB_BODY_R
+        };
+        let body_radii = [top_left, TAB_BODY_R, TAB_BODY_R, TAB_BODY_R];
+        if let Some(geometry) = self.rounded_tab_path(body, body_radii, None) {
+            if let Ok(brush) = self.surface.get_or_create_brush(body_color) {
+                unsafe {
+                    self.surface
+                        .d2d_ctx
+                        .FillGeometry(&geometry, &brush, None::<&ID2D1Brush>);
+                }
+            }
+        }
+        if let Some(geometry) = self.rounded_tab_path(body, body_radii, gap) {
+            if let Ok(brush) = self.surface.get_or_create_brush(body_border) {
+                unsafe {
+                    self.surface
+                        .d2d_ctx
+                        .DrawGeometry(&geometry, &brush, body_border_w, None);
+                }
+            }
+        }
         if let Some((r, index)) = active_tab {
             let active_rect = rect(r.left, r.top, r.right - r.left, (body.top - r.top).max(1.0));
             self.fill_top_rounded(active_rect, 8.0, body_color);

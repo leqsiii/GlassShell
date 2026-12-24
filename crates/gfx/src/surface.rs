@@ -43,7 +43,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_LIGHT, DWRITE_FONT_WEIGHT_MEDIUM,
     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_PARAGRAPH_ALIGNMENT, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
     DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWRITE_READING_DIRECTION_RIGHT_TO_LEFT,
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
     DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
@@ -2183,6 +2183,39 @@ impl GfxSurface {
         rect: D2D_RECT_F,
         brush: &ID2D1Brush,
     ) {
+        self.draw_text_wrapped_ellipsis_aligned(
+            text,
+            font,
+            rect,
+            brush,
+            DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+        );
+    }
+
+    pub fn draw_text_wrapped_centered_ellipsis(
+        &self,
+        text: &str,
+        font: &IDWriteTextFormat,
+        rect: D2D_RECT_F,
+        brush: &ID2D1Brush,
+    ) {
+        self.draw_text_wrapped_ellipsis_aligned(
+            text,
+            font,
+            rect,
+            brush,
+            DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        );
+    }
+
+    fn draw_text_wrapped_ellipsis_aligned(
+        &self,
+        text: &str,
+        font: &IDWriteTextFormat,
+        rect: D2D_RECT_F,
+        brush: &ID2D1Brush,
+        align: DWRITE_PARAGRAPH_ALIGNMENT,
+    ) {
         if text.is_empty() {
             return;
         }
@@ -2195,7 +2228,7 @@ impl GfxSurface {
                 .CreateTextLayout(&wide, font, max_w, max_h)
             {
                 let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-                let _ = layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                let _ = layout.SetParagraphAlignment(align);
                 if let Some(sign) = self.get_or_create_trimming_sign(font) {
                     let trimming = DWRITE_TRIMMING {
                         granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,

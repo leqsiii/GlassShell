@@ -2110,8 +2110,37 @@ impl StartState {
         }
     }
 
+    fn grid_label(&self, text: &str, cell: D2D_RECT_F) {
+        let label = rect(
+            cell.left + 6.0,
+            cell.top + 51.0,
+            (cell.right - cell.left - 12.0).max(1.0),
+            32.0,
+        );
+        if let Ok(brush) = self.surface.get_or_create_brush(self.tokens.text) {
+            if let Ok(font) = self.surface.create_font_ex(
+                glass_core::T_CAPTION,
+                FontWeight::Regular,
+                TextAlign::Center,
+                self.lang.is_rtl(),
+            ) {
+                self.surface
+                    .draw_text_wrapped_centered_ellipsis(text, &font, label, &brush);
+            }
+        }
+    }
+
     fn search_field_rect(&self) -> D2D_RECT_F {
         self.mirror(rect(PAD, PAD, self.main_w() - PAD * 2.0, SEARCH_H))
+    }
+
+    fn page_title_text_rect(&self, header_w: f32) -> D2D_RECT_F {
+        self.mirror(rect(
+            PAD + 8.0,
+            HEADER_Y,
+            (header_w - 16.0).max(1.0),
+            HEADER_H,
+        ))
     }
 
     fn set_query_cursor_from_x(&mut self, x: f32) {
@@ -2129,12 +2158,7 @@ impl StartState {
 
     fn set_page_title_cursor_from_x(&mut self, x: f32) {
         let header_w = (self.main_w() - PAD * 2.0) - 140.0;
-        let text_rect = self.mirror(rect(
-            PAD + 8.0,
-            HEADER_Y,
-            (header_w - 16.0).max(1.0),
-            HEADER_H,
-        ));
+        let text_rect = self.page_title_text_rect(header_w);
         let Some(rn) = self.rename_page.as_ref() else {
             return;
         };
@@ -2509,21 +2533,12 @@ impl StartState {
             let cell = rect(r.left, r.top, r.right - r.left, r.bottom - r.top);
             let cx = (cell.left + cell.right) * 0.5;
             let target = Target::TabApp(tile.group, tile.app);
+            if self.hover == Some(target) {
+                self.wash(self.pressed_rect(target, cell), 1.0);
+            }
             let icon_r = rect(cx - 18.0, cell.top + 12.0, 36.0, 36.0);
             self.icon(&entry, self.pressed_rect(target, icon_r));
-            self.text(
-                &entry.name(self.lang),
-                glass_core::T_CAPTION,
-                FontWeight::Regular,
-                TextAlign::Center,
-                rect(
-                    cell.left + 6.0,
-                    cell.top + 58.0,
-                    cell.right - cell.left - 12.0,
-                    18.0,
-                ),
-                self.tokens.text,
-            );
+            self.grid_label(&entry.name(self.lang), cell);
             self.hits.push((cell, target));
         }
     }
@@ -2625,12 +2640,7 @@ impl StartState {
                 color_with_alpha(self.tokens.text, 0.22),
                 1.0,
             );
-            let text_rect = self.mirror(rect(
-                PAD + 8.0,
-                HEADER_Y,
-                (header_w - 16.0).max(1.0),
-                HEADER_H,
-            ));
+            let text_rect = self.page_title_text_rect(header_w);
             if let Some(rn) = &self.rename_page {
                 if !rn.buffer.is_empty() {
                     self.text(
@@ -2639,7 +2649,7 @@ impl StartState {
                         FontWeight::SemiBold,
                         TextAlign::Leading,
                         text_rect,
-                        self.tokens.text,
+                        self.tokens.text_secondary,
                     );
                 }
                 let cx = self.caret_x(
@@ -2654,7 +2664,14 @@ impl StartState {
             }
         } else {
             let title = self.page_title();
-            self.header(&title, PAD, HEADER_Y, header_w);
+            self.text(
+                &title,
+                glass_core::T_SECONDARY,
+                FontWeight::SemiBold,
+                TextAlign::Leading,
+                self.page_title_text_rect(header_w),
+                self.tokens.text_secondary,
+            );
         }
         self.hits.push((
             self.mirror(rect(PAD, HEADER_Y, header_w, HEADER_H)),
@@ -2715,19 +2732,7 @@ impl StartState {
                             rect(cx - 18.0, cell.top + 12.0, 36.0, 36.0),
                         ),
                     );
-                    self.text(
-                        &entry.name(self.lang),
-                        glass_core::T_CAPTION,
-                        FontWeight::Regular,
-                        TextAlign::Center,
-                        rect(
-                            cell.left + 6.0,
-                            cell.top + 58.0,
-                            cell.right - cell.left - 12.0,
-                            18.0,
-                        ),
-                        self.tokens.text,
-                    );
+                    self.grid_label(&entry.name(self.lang), cell);
                     self.hits.push((shown, Target::Entry(i)));
                 }
                 _ => {

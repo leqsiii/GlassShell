@@ -8,14 +8,13 @@ use crate::overlay::{
 };
 use glass_core::logging::log_msg;
 use glass_core::{
-    LogLevel, Spring, StartMenuConfig, StartMenuGroupApp, StartMenuPrefs, SurfaceRole, ThemeConfig,
-    UiLang, MAX_START_MENU_GROUPS, MAX_START_MENU_GROUP_NAME_CHARS, MAX_START_MENU_PAGES,
-    R_POPOVER, START_MENU_MAX_HEIGHT, START_MENU_MAX_WIDTH, START_MENU_MIN_HEIGHT,
-    START_MENU_MIN_WIDTH,
+    LogLevel, Spring, StartMenuConfig, StartMenuGroupApp, StartMenuPrefs, StartMenuTabTone,
+    SurfaceRole, ThemeConfig, UiLang, MAX_START_MENU_GROUPS, MAX_START_MENU_GROUP_NAME_CHARS,
+    MAX_START_MENU_PAGES, MAX_START_MENU_PAGE_NAME_CHARS, R_POPOVER, START_MENU_MAX_HEIGHT,
+    START_MENU_MAX_WIDTH, START_MENU_MIN_HEIGHT, START_MENU_MIN_WIDTH,
 };
 use glass_gfx::motion::{
-    bezier_enter, CARD_ENTER_SLIDE_DIP, POPOVER_ENTER_SCALE, REDUCED_MOTION_FADE_MS, SCROLL_BOUNCE,
-    STAGGER_MS,
+    bezier_enter, CARD_ENTER_SLIDE_DIP, POPOVER_ENTER_SCALE, REDUCED_MOTION_FADE_MS, STAGGER_MS,
 };
 use glass_gfx::{
     color_with_alpha, draw_glass_surface, draw_search_field, draw_specular_rim, draw_tile_plate,
@@ -89,7 +88,7 @@ const LINK_H: f32 = 34.0;
 const POWER_R: f32 = 17.0;
 const POWER_GLYPH: f32 = 14.0;
 const POWER_BAND: f32 = POWER_R * 2.0 + 8.0;
-const GRID_MIN_CELL_W: f32 = 88.0;
+const GRID_MIN_CELL_W: f32 = 94.0;
 const GRID_GAP_X: f32 = 4.0;
 const GRID_MIN_COLS: usize = 3;
 const GRID_MAX_COLS: usize = 8;
@@ -191,6 +190,49 @@ fn grid_cols_for_width(full_w: f32) -> usize {
         .clamp(GRID_MIN_COLS, GRID_MAX_COLS)
 }
 
+/// Clamped scroll target; `None` when the content fits.
+fn plan_scroll(max: f32, current: f32, delta: f32) -> Option<f32> {
+    if max <= 0.0 {
+        return None;
+    }
+    Some((current + delta).clamp(0.0, max))
+}
+
+#[derive(Clone, Copy)]
+struct TabTonePalette {
+    fill: D2D1_COLOR_F,
+    float_fill: D2D1_COLOR_F,
+    hover_fill: D2D1_COLOR_F,
+    border: D2D1_COLOR_F,
+    active_text: D2D1_COLOR_F,
+    inactive_text: D2D1_COLOR_F,
+    hover_text: D2D1_COLOR_F,
+}
+
+fn tab_tone_palette(tone: StartMenuTabTone) -> TabTonePalette {
+    let c = |r: f32, g: f32, b: f32, a: f32| D2D1_COLOR_F { r, g, b, a };
+    match tone {
+        StartMenuTabTone::Dark => TabTonePalette {
+            fill: c(0.13, 0.14, 0.165, 0.72),
+            float_fill: c(0.22, 0.23, 0.265, 0.52),
+            hover_fill: c(0.26, 0.275, 0.315, 0.64),
+            border: c(1.0, 1.0, 1.0, 0.14),
+            active_text: c(0.94, 0.95, 0.97, 0.98),
+            inactive_text: c(0.88, 0.90, 0.93, 0.84),
+            hover_text: c(0.97, 0.98, 1.0, 0.96),
+        },
+        StartMenuTabTone::Light => TabTonePalette {
+            fill: c(0.875, 0.885, 0.905, 0.76),
+            float_fill: c(0.80, 0.815, 0.845, 0.55),
+            hover_fill: c(0.88, 0.89, 0.915, 0.68),
+            border: c(0.09, 0.10, 0.13, 0.13),
+            active_text: c(0.10, 0.11, 0.14, 0.96),
+            inactive_text: c(0.18, 0.20, 0.24, 0.84),
+            hover_text: c(0.08, 0.09, 0.12, 0.97),
+        },
+    }
+}
+
 /// Returns `(thumb_top, thumb_height)` when `content_h` overflows `visible_h`.
 fn scrollbar_thumb(
     visible_top: f32,
@@ -206,16 +248,6 @@ fn scrollbar_thumb(
         (visible_h * visible_h / content_h).clamp(SCROLLBAR_MIN_THUMB.min(visible_h), visible_h);
     let t = (scroll / max_scroll).clamp(0.0, 1.0);
     Some((visible_top + (visible_h - thumb_h) * t, thumb_h))
-}
-
-/// Clamped scroll target and bounce impulse; `None` when the content fits.
-fn plan_scroll(max: f32, current: f32, delta: f32, bounce: f32) -> Option<(f32, f32)> {
-    if max <= 0.0 {
-        return None;
-    }
-    let wanted = current + delta;
-    let target = wanted.clamp(0.0, max);
-    Some((target, (wanted - target) * bounce))
 }
 
 #[derive(Debug, Clone)]
@@ -380,6 +412,7 @@ enum Target {
     PagePrev,
     PageNext,
     PageDot(usize),
+    PageTitle,
     Scrollbar,
 }
 
@@ -541,6 +574,9 @@ struct StartState {
     scroll_spring: Spring,
     scrollbar_drag: Option<f32>,
     show_recent: bool,
+    tabs_tone: StartMenuTabTone,
+    rename_page: Option<RenameState>,
+    last_title_click: Option<Instant>,
     rename_group: Option<RenameState>,
     drag: Option<DragState>,
     resize_drag: Option<ResizeDrag>,
@@ -826,9 +862,7 @@ impl StartState {
         let active_group = &page.groups[active_idx];
         let cols = self.grid_cols();
         let rows = active_group.apps.len().div_ceil(cols).max(1);
-        let pad_x = 8.0;
-        let gap = 4.0;
-        let tile_w = ((full_w - pad_x * 2.0 - gap * (cols as f32 - 1.0)) / cols as f32).max(1.0);
+        let tile_w = (full_w / cols as f32).max(1.0);
         let body_h = 12.0 + rows as f32 * CELL_H + 10.0;
         let body = rect(PAD, body_top, full_w, body_h);
         let mut tiles = Vec::new();
@@ -837,7 +871,7 @@ impl StartState {
             let row = ai / cols;
             tiles.push(TabTileGeom {
                 rect: rect(
-                    body.left + pad_x + col as f32 * (tile_w + gap),
+                    body.left + col as f32 * tile_w,
                     body.top + 12.0 + row as f32 * CELL_H,
                     tile_w,
                     CELL_H,
@@ -1174,7 +1208,7 @@ impl StartState {
         let content_h = self.entries.len() as f32 * ROW_H;
         let max = self.all_apps_scroll_max();
         let (top, thumb_h) = scrollbar_thumb(BODY_Y, visible_h, content_h, self.scroll, max)?;
-        let x = PAD + self.list_w() - 5.0;
+        let x = self.main_w() - 7.0;
         let hit = self.mirror(rect(x - SCROLLBAR_W * 0.5, top, SCROLLBAR_W, thumb_h));
         Some((hit, thumb_h, max))
     }
@@ -1189,7 +1223,7 @@ impl StartState {
         if scrollbar_thumb(BODY_Y, visible_h, content_h, self.scroll, max).is_none() {
             return false;
         }
-        let x_center = PAD + self.list_w() - 5.0;
+        let x_center = self.main_w() - 7.0;
         let x_center = if self.lang.is_rtl() {
             self.width - x_center
         } else {
@@ -1266,9 +1300,7 @@ impl StartState {
             }
             View::Search => return,
         };
-        let Some((target, impulse)) =
-            plan_scroll(content, self.scroll_spring.target, delta, SCROLL_BOUNCE)
-        else {
+        let Some(target) = plan_scroll(content, self.scroll_spring.target, delta) else {
             if self.scroll_spring.target != 0.0 || self.scroll != 0.0 {
                 self.scroll_spring.snap(0.0);
                 self.scroll = 0.0;
@@ -1281,9 +1313,6 @@ impl StartState {
             self.scroll_spring.snap(self.scroll_spring.target);
             self.scroll = self.scroll_spring.value;
             self.request_icons();
-        } else {
-            // Pushing past an end gives a short elastic bounce.
-            self.scroll_spring.impulse(impulse);
         }
     }
 
@@ -1332,6 +1361,8 @@ impl StartState {
         if self.closing {
             return;
         }
+        self.commit_rename();
+        self.commit_page_rename();
         self.closing = true;
         if self.tokens.motion.enabled || self.tokens.motion.reduced_motion {
             self.open_spring.config = self.tokens.motion.popover_preset(false);
@@ -1485,6 +1516,8 @@ impl StartState {
         self.scroll = 0.0;
         self.scroll_spring.snap(0.0);
         self.rename_group = None;
+        self.commit_page_rename();
+        self.last_title_click = None;
         self.drag = None;
         // The list of all apps is "further in": it comes from the side the button points to.
         let side = if self.lang.is_rtl() {
@@ -1555,7 +1588,7 @@ impl StartState {
             return;
         }
         let [x, y, w, h] = [0, 1, 2, 3].map(|i| self.pill[i].value);
-        let in_list = self.view == View::AllApps && self.side_focus.is_none();
+        let in_list = matches!(self.view, View::Home | View::AllApps) && self.side_focus.is_none();
         let top = if in_list { y - self.scroll } else { y };
         let r = self.pressed_rect(
             self.side_focus
@@ -1563,7 +1596,12 @@ impl StartState {
             rect(x, top, w, h),
         );
         if in_list {
-            let clip = rect(0.0, BODY_Y, self.width, self.footer_top() - BODY_Y);
+            let bottom = if self.view == View::Home {
+                self.content_bottom()
+            } else {
+                self.footer_top()
+            };
+            let clip = self.mirror(rect(0.0, BODY_Y, self.main_w(), (bottom - BODY_Y).max(0.0)));
             unsafe {
                 self.surface
                     .d2d_ctx
@@ -1687,6 +1725,23 @@ impl StartState {
             unsafe {
                 self.surface.d2d_ctx.FillRoundedRectangle(&rounded, &brush);
             }
+        }
+    }
+
+    /// Rounded top corners, square bottom, for the tab connected to its body.
+    fn fill_top_rounded(&self, r: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F) {
+        self.fill(r, radius, color);
+        if r.bottom - r.top > radius {
+            self.fill(
+                rect(
+                    r.left,
+                    r.top + radius,
+                    r.right - r.left,
+                    r.bottom - r.top - radius,
+                ),
+                0.0,
+                color,
+            );
         }
     }
 
@@ -1951,62 +2006,60 @@ impl StartState {
         let self_rename = self.rename_group.clone();
         let drag_tab_target = self.drag_tab_target();
         let drag_body_target = self.drag_body_target();
+        let tone = tab_tone_palette(self.tabs_tone);
+        let mut active_tab: Option<(D2D_RECT_F, String, usize)> = None;
         for tab in &layout.tabs {
             let Some(group) = page.groups.get(tab.index) else {
                 continue;
             };
             let r = self.mirror(shifted(tab.rect, -scroll));
-            let is_active = active == Some(tab.index);
-            let hovered = self.hover == Some(Target::Tab(tab.index));
-            let drop_target = drag_tab_target == Some(tab.index);
-            let (fill_a, text_a) = if is_active {
-                (0.30, 0.98)
-            } else if hovered {
-                (0.24, 0.95)
-            } else {
-                (0.14, 0.82)
-            };
-            self.fill(
-                rect(
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    (r.bottom - r.top - 3.0).max(1.0),
-                ),
-                8.0,
-                color_with_alpha(self.tokens.accent, fill_a),
-            );
-            self.stroke_round(
-                rect(
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    (r.bottom - r.top - 3.0).max(1.0),
-                ),
-                8.0,
-                if drop_target {
-                    color_with_alpha(self.tokens.accent, 0.95)
-                } else {
-                    self.tokens.border
-                },
-                if drop_target { 1.5 } else { 1.0 },
-            );
             let label = match &self_rename {
                 Some(rn) if rn.group_id == group.id => format!("{}|", rn.buffer),
                 _ => group.name.clone(),
             };
+            if active == Some(tab.index) {
+                active_tab = Some((r, label, tab.index));
+                continue;
+            }
+            let hovered = self.hover == Some(Target::Tab(tab.index));
+            let drop_target = drag_tab_target == Some(tab.index);
+            let pill = rect(
+                r.left,
+                r.top,
+                r.right - r.left,
+                (r.bottom - r.top - 3.0).max(1.0),
+            );
+            self.fill(
+                pill,
+                8.0,
+                if hovered {
+                    tone.hover_fill
+                } else {
+                    tone.float_fill
+                },
+            );
+            self.stroke_round(
+                pill,
+                8.0,
+                if drop_target {
+                    color_with_alpha(self.tokens.accent, 0.95)
+                } else {
+                    tone.border
+                },
+                if drop_target { 1.5 } else { 1.0 },
+            );
             if !label.is_empty() {
                 self.text(
                     &label,
                     glass_core::T_SECONDARY,
-                    if is_active || hovered {
-                        FontWeight::SemiBold
-                    } else {
-                        FontWeight::Medium
-                    },
+                    FontWeight::Medium,
                     TextAlign::Center,
                     rect(r.left + 4.0, r.top + 4.0, r.right - r.left - 8.0, 18.0),
-                    color_with_alpha(self.tokens.text, text_a),
+                    if hovered {
+                        tone.hover_text
+                    } else {
+                        tone.inactive_text
+                    },
                 );
             }
             self.hits.push((r, Target::Tab(tab.index)));
@@ -2017,38 +2070,58 @@ impl StartState {
             self.fill(
                 r,
                 7.0,
-                color_with_alpha(self.tokens.accent, if hovered { 0.28 } else { 0.12 }),
+                if hovered {
+                    tone.hover_fill
+                } else {
+                    tone.float_fill
+                },
             );
-            self.stroke_round(r, 7.0, self.tokens.border, 1.0);
+            self.stroke_round(r, 7.0, tone.border, 1.0);
             self.text(
                 "+",
                 glass_core::T_BODY,
                 FontWeight::SemiBold,
                 TextAlign::Center,
                 rect(r.left, r.top + 2.0, r.right - r.left, 18.0),
-                color_with_alpha(self.tokens.text, if hovered { 1.0 } else { 0.82 }),
+                if hovered {
+                    tone.hover_text
+                } else {
+                    tone.inactive_text
+                },
             );
             self.hits.push((r, Target::TabAdd));
         }
         let body = self.mirror(shifted(layout.body, -scroll));
-        self.fill(
-            body,
-            TAB_BODY_R,
-            color_with_alpha(
-                self.tokens.accent,
-                if drag_body_target { 0.14 } else { 0.08 },
-            ),
-        );
+        self.fill(body, TAB_BODY_R, tone.fill);
         self.stroke_round(
             body,
             TAB_BODY_R,
             if drag_body_target {
                 color_with_alpha(self.tokens.accent, 0.95)
             } else {
-                self.tokens.border
+                tone.border
             },
             if drag_body_target { 1.5 } else { 1.0 },
         );
+        if let Some((r, label, index)) = active_tab {
+            let h = (body.top + 1.0 - r.top).max(1.0);
+            self.fill_top_rounded(rect(r.left, r.top, r.right - r.left, h), 8.0, tone.fill);
+            // Extra passes over the seam hide the body border under the connected tab.
+            let seam = rect(r.left, body.top - 1.0, r.right - r.left, 2.0);
+            self.fill(seam, 0.0, tone.fill);
+            self.fill(seam, 0.0, tone.fill);
+            if !label.is_empty() {
+                self.text(
+                    &label,
+                    glass_core::T_SECONDARY,
+                    FontWeight::SemiBold,
+                    TextAlign::Center,
+                    rect(r.left + 4.0, r.top + 4.0, r.right - r.left - 8.0, 18.0),
+                    tone.active_text,
+                );
+            }
+            self.hits.push((r, Target::Tab(index)));
+        }
         if layout.tiles.is_empty() {
             let active_apps = active
                 .and_then(|i| page.groups.get(i))
@@ -2066,7 +2139,7 @@ impl StartState {
                         body.right - body.left - 16.0,
                         18.0,
                     ),
-                    self.tokens.muted,
+                    tone.inactive_text,
                 );
             }
         }
@@ -2095,7 +2168,7 @@ impl StartState {
                     cell.right - cell.left - 12.0,
                     18.0,
                 ),
-                self.tokens.text,
+                tone.active_text,
             );
             self.hits.push((cell, target));
         }
@@ -2185,12 +2258,30 @@ impl StartState {
 
     fn draw_home(&mut self) {
         let full_w = self.main_w() - PAD * 2.0;
-        self.header(
-            self.section_title(Section::Pinned),
-            PAD,
-            HEADER_Y,
-            full_w - 140.0,
-        );
+        let header_w = full_w - 140.0;
+        let title = if let Some(rn) = &self.rename_page {
+            format!("{}|", rn.buffer)
+        } else {
+            self.page_title()
+        };
+        if self.rename_page.is_some() {
+            self.fill(
+                rect(PAD, HEADER_Y, header_w, HEADER_H),
+                6.0,
+                color_with_alpha(self.tokens.text, 0.07),
+            );
+            self.stroke_round(
+                rect(PAD, HEADER_Y, header_w, HEADER_H),
+                6.0,
+                color_with_alpha(self.tokens.text, 0.22),
+                1.0,
+            );
+        }
+        self.header(&title, PAD, HEADER_Y, header_w);
+        self.hits.push((
+            self.mirror(rect(PAD, HEADER_Y, header_w, HEADER_H)),
+            Target::PageTitle,
+        ));
         self.button(
             rect(self.main_w() - PAD - 132.0, HEADER_Y - 2.0, 132.0, 28.0),
             self.lang.t("start.all_apps"),
@@ -2612,6 +2703,55 @@ impl StartState {
         }
     }
 
+    fn page_title(&self) -> String {
+        let page = self.prefs.active_page();
+        if page.name.is_empty() {
+            self.lang.t("start.pinned").to_string()
+        } else {
+            page.name.clone()
+        }
+    }
+
+    fn begin_rename_page(&mut self) {
+        let page = self.prefs.active_page();
+        self.rename_group = None;
+        self.rename_page = Some(RenameState {
+            group_id: page.id.clone(),
+            buffer: page.name.clone(),
+        });
+        self.kick();
+    }
+
+    fn commit_page_rename(&mut self) {
+        let Some(rn) = self.rename_page.take() else {
+            return;
+        };
+        let clean =
+            glass_core::sanitize_start_menu_name(&rn.buffer, MAX_START_MENU_PAGE_NAME_CHARS);
+        let stored = if clean == self.lang.t("start.pinned") {
+            ""
+        } else {
+            rn.buffer.as_str()
+        };
+        let before = self
+            .prefs
+            .pages
+            .iter()
+            .find(|p| p.id == rn.group_id)
+            .map(|p| p.name.clone());
+        if self.prefs.set_page_name(&rn.group_id, stored) {
+            let after = self
+                .prefs
+                .pages
+                .iter()
+                .find(|p| p.id == rn.group_id)
+                .map(|p| p.name.clone());
+            if before != after {
+                self.prefs_changed = true;
+            }
+        }
+    }
+
     fn begin_rename_group(&mut self, group_id: &str) {
         let Some(group) = self
             .prefs
@@ -2622,6 +2762,8 @@ impl StartState {
         else {
             return;
         };
+        self.rename_page = None;
+        self.last_title_click = None;
         self.rename_group = Some(RenameState {
             group_id: group_id.to_string(),
             buffer: group.name.clone(),
@@ -2715,6 +2857,8 @@ impl StartState {
             self.scroll = 0.0;
             self.scroll_spring.snap(0.0);
             self.rename_group = None;
+            self.rename_page = None;
+            self.last_title_click = None;
             self.rebuild();
         }
     }
@@ -3436,6 +3580,7 @@ fn create_state(
             prefs_changed: false,
             size_locked: start_menu.size_locked,
             show_recent: start_menu.show_recent,
+            tabs_tone: start_menu.tabs_tone,
             size_changed: false,
             recent: Vec::new(),
             recent_loaded: false,
@@ -3467,6 +3612,8 @@ fn create_state(
             press: Spring::new(1.0, snappy),
             scroll_spring: Spring::new(0.0, snappy),
             scrollbar_drag: None,
+            rename_page: None,
+            last_title_click: None,
             rename_group: None,
             drag: None,
             resize_drag: None,
@@ -3732,6 +3879,13 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         WM_CHAR => {
             if let Some(c) = char::from_u32(wparam.0 as u32).filter(|c| !c.is_control()) {
                 with_state(|st| {
+                    if let Some(rn) = st.rename_page.as_mut() {
+                        if rn.buffer.chars().count() < MAX_START_MENU_PAGE_NAME_CHARS {
+                            rn.buffer.push(c);
+                        }
+                        st.kick();
+                        return;
+                    }
                     if let Some(rn) = st.rename_group.as_mut() {
                         if rn.buffer.chars().count() < MAX_START_MENU_GROUP_NAME_CHARS {
                             rn.buffer.push(c);
@@ -3773,6 +3927,20 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         WM_KEYDOWN => {
             let vk = wparam.0 as u16;
             with_state(|st| {
+                if st.rename_page.is_some() {
+                    match vk {
+                        v if v == VK_RETURN.0 => st.commit_page_rename(),
+                        v if v == VK_ESCAPE.0 => st.rename_page = None,
+                        v if v == VK_BACK.0 => {
+                            if let Some(rn) = st.rename_page.as_mut() {
+                                rn.buffer.pop();
+                            }
+                        }
+                        _ => {}
+                    }
+                    st.refresh();
+                    return;
+                }
                 if st.rename_group.is_some() {
                     match vk {
                         v if v == VK_RETURN.0 => st.commit_rename(),
@@ -3915,6 +4083,9 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 st.commit_rename();
                 let x = x_px as f32 * 96.0 / st.dpi;
                 let y = y_px as f32 * 96.0 / st.dpi;
+                if st.target_at(x_px, y_px) != Some(Target::PageTitle) {
+                    st.commit_page_rename();
+                }
                 if st.view == View::Home {
                     if let Some(edge) = resize_edge_at(st.width, st.height, x, y, st.size_locked) {
                         if st.begin_resize(hwnd, edge) {
@@ -4028,7 +4199,11 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                     }
                 }
                 st.press.set_target(1.0);
-                match st.target_at(x_px, y_px) {
+                let target = st.target_at(x_px, y_px);
+                if target != Some(Target::PageTitle) {
+                    st.last_title_click = None;
+                }
+                match target {
                     Some(Target::Scrollbar) => {}
                     Some(Target::Entry(i)) => {
                         st.selected = i;
@@ -4055,7 +4230,17 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                     Some(Target::PagePrev) => st.switch_page(-1),
                     Some(Target::PageNext) => st.switch_page(1),
                     Some(Target::PageDot(i)) => st.set_page_index(i),
-                    None => {}
+                    Some(Target::PageTitle) if st.rename_page.is_none() => {
+                        let now = Instant::now();
+                        let double = st
+                            .last_title_click
+                            .is_some_and(|t| now.duration_since(t).as_millis() <= 450);
+                        st.last_title_click = if double { None } else { Some(now) };
+                        if double {
+                            st.begin_rename_page();
+                        }
+                    }
+                    _ => {}
                 }
                 st.refresh();
                 false
@@ -4075,6 +4260,7 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             let (x_px, y_px) = point_of(lparam);
             let target = with_state(|st| {
                 st.commit_rename();
+                st.commit_page_rename();
                 let target = st.target_at(x_px, y_px);
                 if let Some(Target::Entry(i)) = target {
                     st.selected = i;
@@ -4090,9 +4276,10 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 Some(Target::Link(i)) => link_menu(hwnd, i, x_px, y_px),
                 Some(Target::Power) => power_menu(hwnd, x_px, y_px),
                 Some(Target::Tab(i)) => tab_menu(hwnd, x_px, y_px, i),
-                Some(Target::PagePrev) | Some(Target::PageNext) | Some(Target::PageDot(_)) => {
-                    home_menu(hwnd, x_px, y_px)
-                }
+                Some(Target::PagePrev)
+                | Some(Target::PageNext)
+                | Some(Target::PageDot(_))
+                | Some(Target::PageTitle) => home_menu(hwnd, x_px, y_px),
                 None if is_home => home_menu(hwnd, x_px, y_px),
                 _ => {}
             }
@@ -4152,21 +4339,26 @@ mod tests {
     }
 
     #[test]
-    fn scroll_plan_skips_bounce_when_content_fits() {
-        assert_eq!(plan_scroll(0.0, 0.0, 66.0, 0.2), None);
-        assert_eq!(plan_scroll(-4.0, 0.0, -66.0, 0.2), None);
+    fn scroll_plan_clamps_without_bounce_past_ends() {
+        assert_eq!(plan_scroll(0.0, 0.0, 66.0), None);
+        assert_eq!(plan_scroll(-4.0, 0.0, -66.0), None);
+        assert_eq!(plan_scroll(100.0, 0.0, 66.0), Some(66.0));
+        assert_eq!(plan_scroll(100.0, 90.0, 66.0), Some(100.0));
+        assert_eq!(plan_scroll(100.0, 10.0, -66.0), Some(0.0));
     }
-
     #[test]
     fn grid_columns_scale_with_width_and_clamp() {
-        assert_eq!(grid_cols_for_width(0.0), 3);
-        assert_eq!(grid_cols_for_width(f32::NAN), 3);
-        assert_eq!(grid_cols_for_width(288.0), 3);
-        assert_eq!(grid_cols_for_width(488.0), 5);
-        assert_eq!(grid_cols_for_width(1168.0), 8);
-        assert_eq!(grid_cols_for_width(5000.0), 8);
+        // Content width = width - side column - horizontal padding.
+        assert_eq!(grid_cols_for_width(0.0), GRID_MIN_COLS);
+        assert_eq!(grid_cols_for_width(f32::NAN), GRID_MIN_COLS);
+        assert_eq!(grid_cols_for_width(600.0 - SIDE_W - PAD * 2.0), 3);
+        assert_eq!(grid_cols_for_width(720.0 - SIDE_W - PAD * 2.0), 5);
+        assert_eq!(
+            grid_cols_for_width(1400.0 - SIDE_W - PAD * 2.0),
+            GRID_MAX_COLS
+        );
+        assert_eq!(grid_cols_for_width(5000.0), GRID_MAX_COLS);
     }
-
     #[test]
     fn scrollbar_thumb_reflects_overflow_and_position() {
         assert_eq!(scrollbar_thumb(100.0, 400.0, 400.0, 0.0, 0.0), None);
@@ -4177,13 +4369,5 @@ mod tests {
         assert!((top_end - 300.0).abs() < 0.001);
         let (_, small) = scrollbar_thumb(100.0, 400.0, 10_000.0, 0.0, 9_600.0).unwrap();
         assert!((small - SCROLLBAR_MIN_THUMB).abs() < 0.001);
-    }
-
-    #[test]
-    fn scroll_plan_clamps_and_bounces_past_ends() {
-        assert_eq!(plan_scroll(100.0, 0.0, 66.0, 0.2), Some((66.0, 0.0)));
-        let (target, impulse) = plan_scroll(100.0, 90.0, 66.0, 0.2).unwrap();
-        assert_eq!(target, 100.0);
-        assert!((impulse - 11.2).abs() < 0.001);
     }
 }

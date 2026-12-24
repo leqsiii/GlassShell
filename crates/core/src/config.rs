@@ -895,8 +895,19 @@ pub struct MediaConfig {
     pub show_track_toast: bool,
     #[serde(default)]
     pub show_in_topbar: bool,
-    #[serde(default = "default_true")]
+    /// The sound wave in the opened player of the Top Bar.
+    #[serde(default)]
     pub visualizer_in_player: bool,
+    /// The small wave next to the track name in the Top Bar.
+    #[serde(default)]
+    pub visualizer_in_topbar: bool,
+    #[serde(default = "default_true")]
+    pub visualizer_in_island: bool,
+    #[serde(default = "default_true")]
+    pub visualizer_in_widget: bool,
+    /// The wave in the "now playing" banner.
+    #[serde(default)]
+    pub visualizer_in_banner: bool,
     /// Pulses the outer glass rim of the Media Flyout, Glass Island, and Media Widget on beats.
     #[serde(default = "default_true")]
     pub visualizer_beat_border: bool,
@@ -913,7 +924,11 @@ impl Default for MediaConfig {
         Self {
             show_track_toast: true,
             show_in_topbar: false,
-            visualizer_in_player: true,
+            visualizer_in_player: false,
+            visualizer_in_topbar: false,
+            visualizer_in_island: true,
+            visualizer_in_widget: true,
+            visualizer_in_banner: false,
             visualizer_beat_border: true,
             beat_rim_intensity: BeatRimIntensity::Medium,
             visualizer_palette: VisualizerPalette::AlbumArt,
@@ -1016,6 +1031,10 @@ pub struct GeneralConfig {
     pub launchpad_enabled: bool,
     #[serde(default)]
     pub confirm_destructive_actions: bool,
+    /// Switches the keyboard layout ourselves when Windows missed its own shortcut.
+    /// Off by default: it needs a keyboard hook.
+    #[serde(default)]
+    pub layout_switch_assist: bool,
     #[serde(default)]
     pub launchpad_pinned_apps: Vec<String>,
     /// Pinned in the GlassShell Start menu; empty means "show the Launchpad and Dock pins".
@@ -1652,6 +1671,9 @@ pub struct TopBarConfig {
     pub glass_island: GlassIslandConfig,
     #[serde(default = "default_true")]
     pub show_desktop_strip: bool,
+    /// The light on the bar that follows the cursor.
+    #[serde(default = "default_true")]
+    pub cursor_light: bool,
     #[serde(default = "default_true")]
     pub clock_24h: bool,
     #[serde(default)]
@@ -1990,6 +2012,7 @@ impl Default for GeneralConfig {
             spotlight_enabled: true,
             launchpad_enabled: true,
             confirm_destructive_actions: true,
+            layout_switch_assist: false,
             launchpad_pinned_apps: Vec::new(),
             start_pinned_apps: Vec::new(),
             win_key_target: WinKeyTarget::default(),
@@ -2076,6 +2099,7 @@ impl Default for TopBarConfig {
             glass_island_enabled: false,
             glass_island: GlassIslandConfig::default(),
             show_desktop_strip: true,
+            cursor_light: true,
             clock_24h: true,
             clock_show_seconds: false,
             clock_show_date: true,
@@ -2677,6 +2701,25 @@ impl AppConfig {
         let mut cfg = toml::from_str::<AppConfig>(contents).map_err(|e| e.to_string())?;
         let exe_dir = paths::current_paths().exe_dir;
         cfg.expand_paths_after_load(Some(&exe_dir));
+
+        // Up to 1.1.0 one switch covered every place: a place without its own key keeps that choice.
+        if let Some(media) = raw_val
+            .get("media")
+            .and_then(|v| v.as_table())
+            .filter(|media| media.contains_key("visualizer_in_player"))
+        {
+            let shared = cfg.media.visualizer_in_player;
+            for (key, place) in [
+                ("visualizer_in_topbar", &mut cfg.media.visualizer_in_topbar),
+                ("visualizer_in_island", &mut cfg.media.visualizer_in_island),
+                ("visualizer_in_widget", &mut cfg.media.visualizer_in_widget),
+                ("visualizer_in_banner", &mut cfg.media.visualizer_in_banner),
+            ] {
+                if !media.contains_key(key) {
+                    *place = shared;
+                }
+            }
+        }
 
         let mut migration = None;
         if raw_version < CONFIG_SCHEMA_VERSION {
@@ -3311,6 +3354,49 @@ intensity = nan
             Some(("Львів", "Львівська область, Україна")),
             "uk",
         ));
+    }
+
+    #[test]
+    fn layout_switch_assist_is_off_until_the_user_turns_it_on() {
+        let parse = |toml: &str| AppConfig::parse_and_migrate(toml, None).expect("parses").0;
+        assert!(!AppConfig::default().general.layout_switch_assist);
+        assert!(
+            !parse("[topbar]\nenabled = true\n")
+                .general
+                .layout_switch_assist
+        );
+    }
+
+    #[test]
+    fn visualizer_places_inherit_the_old_shared_switch() {
+        let parse = |toml: &str| {
+            AppConfig::parse_and_migrate(toml, None)
+                .expect("parses")
+                .0
+                .media
+        };
+
+        let off = parse("[media]\nvisualizer_in_player = false\n");
+        assert!(!off.visualizer_in_topbar && !off.visualizer_in_island);
+        assert!(!off.visualizer_in_widget && !off.visualizer_in_banner);
+
+        let mixed = parse("[media]\nvisualizer_in_player = false\nvisualizer_in_widget = true\n");
+        assert!(mixed.visualizer_in_widget && !mixed.visualizer_in_island);
+
+        let on = parse("[media]\nvisualizer_in_player = true\n");
+        assert!(on.visualizer_in_topbar && on.visualizer_in_banner);
+
+        // Without the old key: on only in Glass Island and the widget.
+        for fresh in [
+            "[topbar]\nenabled = true\n",
+            "[media]\nshow_in_topbar = false\n",
+        ] {
+            let media = parse(fresh);
+            assert_eq!(media, MediaConfig::default());
+            assert!(media.visualizer_in_island && media.visualizer_in_widget);
+            assert!(!media.visualizer_in_player && !media.visualizer_in_topbar);
+            assert!(!media.visualizer_in_banner);
+        }
     }
 
     #[test]

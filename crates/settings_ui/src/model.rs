@@ -296,6 +296,7 @@ pub fn reset_section_to_defaults(
             cfg.general.win_key_opens_menu = def.general.win_key_opens_menu;
             cfg.general.win_key_target = def.general.win_key_target;
             cfg.general.confirm_destructive_actions = def.general.confirm_destructive_actions;
+            cfg.general.layout_switch_assist = def.general.layout_switch_assist;
             cfg.widgets.enabled = def.widgets.enabled;
             cfg.widgets.locked = def.widgets.locked;
             cfg.widgets.hide_in_fullscreen = def.widgets.hide_in_fullscreen;
@@ -357,6 +358,10 @@ pub fn reset_section_to_defaults(
             cfg.media.visualizer_palette = def.media.visualizer_palette;
             cfg.media.visualizer_duo = def.media.visualizer_duo;
             cfg.media.visualizer_in_player = def.media.visualizer_in_player;
+            cfg.media.visualizer_in_topbar = def.media.visualizer_in_topbar;
+            cfg.media.visualizer_in_island = def.media.visualizer_in_island;
+            cfg.media.visualizer_in_widget = def.media.visualizer_in_widget;
+            cfg.media.visualizer_in_banner = def.media.visualizer_in_banner;
         }
         SettingsTab::Wallpaper => {
             let prev_wp = cfg.wallpaper.previous_windows_wallpaper.clone();
@@ -684,6 +689,7 @@ pub enum ControlAction {
     /// `None` leaves the key to Windows.
     SetWinKeyTarget(Option<WinKeyTarget>),
     ToggleConfirmDestructive,
+    ToggleLayoutSwitchAssist,
     ToggleWidgetsEnabled,
     ToggleWidgetsLocked,
     ToggleWidgetsHideFullscreen,
@@ -725,11 +731,16 @@ pub enum ControlAction {
     ToggleBluetoothIcon,
     ToggleMicrophoneIcon,
     ToggleDesktopStrip,
+    ToggleCursorLight,
     ToggleAdaptivePreserveBrightDark,
     ReplayAnimationPreview,
     ToggleMediaInTopBar,
     ToggleMediaToast,
     TogglePlayerVisualizer,
+    ToggleTopbarVisualizer,
+    ToggleIslandVisualizer,
+    ToggleWidgetVisualizer,
+    ToggleBannerVisualizer,
     ToggleVisualizerBeatBorder,
     SetBeatRimIntensity(BeatRimIntensity),
     ToggleDockBeatBorder,

@@ -16,6 +16,7 @@ pub mod global_menu;
 pub mod haptics;
 pub mod hardware_events;
 pub mod icons;
+pub mod keyboard_layout;
 pub mod media_session;
 pub mod microphone;
 mod net_guard;
@@ -307,13 +308,13 @@ pub use windows_tracker::{
     is_window_minimized, launch_app, list_hidden_tray_windows, monitor_device_name_for_hmonitor,
     open_paths_with_app, reclaim_topmost, restore_all_hidden_tray_windows,
     restore_and_focus_window, restore_window_from_tray, should_demote_previous_topmost_window,
-    should_force_min_include_window, should_strip_external_hide, show_desktop_from_hwnd,
-    show_desktop_native, switch_window_from_alt_tab, terminate_app_process,
+    should_force_min_include_window, should_strip_external_hide, show_desktop_during_drag,
+    show_desktop_from_hwnd, show_desktop_native, switch_window_from_alt_tab, terminate_app_process,
     window_rect_covers_target, yield_topmost_to_foreground, ActivityDecision, AutoPauseDebouncer,
     DesktopAttachMode, DesktopHostInfo, HiddenTrayApp, MonitorOcclusionTarget, OcclusionMode,
     OcclusionProbeSnapshot, OcclusionSystemProbe, OcclusionWindowSample, PauseStateMachine,
     PerMonitorOcclusionEngine, PowerPauseSample, WindowInfo, WindowsOcclusionProbe,
-    AUTO_PAUSE_DEBOUNCE,
+    AUTO_PAUSE_DEBOUNCE, DRAG_HOVER_ACTIVATE_MS,
 };
 
 pub use wpn_sqlite::{

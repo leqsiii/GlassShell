@@ -97,7 +97,8 @@ thread_local! {
     static BANNER: RefCell<Option<MediaBanner>> = const { RefCell::new(None) };
 }
 
-static BANNER_VIZ_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static BANNER_VIZ_ENABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// Pure suppression predicate (`DESIGN.md` §8 rule 9): suppresses duplicate track-change
 /// banners when fullscreen-hidden OR when Glass Island is enabled and actively showing media.

@@ -12,7 +12,7 @@ pub(super) fn render_general(p: &mut PageCtx, controls: &mut Vec<HitControl>, y:
     render_language(p, controls, y);
 
     section_heading(p, y, t("set.sec_startup"));
-    let mut g = InsetGroup::begin(p, *y, th * 2.0);
+    let mut g = InsetGroup::begin(p, *y, th * 3.0);
     group_toggle_row(
         &mut g,
         p,
@@ -33,6 +33,17 @@ pub(super) fn render_general(p: &mut PageCtx, controls: &mut Vec<HitControl>, y:
         "",
         cfg.general.confirm_destructive_actions,
         ControlAction::ToggleConfirmDestructive,
+        controls,
+    );
+    group_toggle_row(
+        &mut g,
+        p,
+        y,
+        "general.layout_assist",
+        t("set.layout_assist"),
+        t("set.layout_assist_desc"),
+        cfg.general.layout_switch_assist,
+        ControlAction::ToggleLayoutSwitchAssist,
         controls,
     );
     g.end(p, y);

@@ -15,7 +15,7 @@
 //! - iOS Dynamic Island spring morph (`IOS_ISLAND_MORPH`): morphs width, height, corner radius
 //!   (`18 -> 22 -> 24`), content alpha, and subtle scale (`0.95 -> 1.0`), 100% interruptible.
 //! - Strictly 0% idle CPU: no polling loops, one-shot minute-aligned clock tick while visible,
-//!   one-shot revert deadline timer, and `36 ms` EQ timer ONLY when playing + `visualizer_in_player`
+//!   one-shot revert deadline timer, and `36 ms` EQ timer ONLY when playing + `visualizer_in_island`
 //!   + visible + `!reduced_motion` + `!suspended` + `!fullscreen_hidden`.
 //! - Safe teardown: drops `shelf_icons`, `art_bitmap`, `GfxSurface` & `StandaloneBackdrop`,
 //!   calls `RevokeDragDrop`, then `DestroyWindow`, clears `register_glass_island_standalone_hwnd(0)`,
@@ -728,7 +728,7 @@ impl StandaloneState {
             && self.media.as_ref().map(|m| m.has_track()).unwrap_or(false);
         if show_m {
             w = 192.0;
-            if self.config.media.visualizer_in_player {
+            if self.config.media.visualizer_in_island {
                 w += 18.0;
             }
         }
@@ -757,7 +757,7 @@ impl StandaloneState {
             IslandView::Expanded => match self.active_tab {
                 IslandTab::Home => {
                     if has_media {
-                        let h = if self.config.media.visualizer_in_player {
+                        let h = if self.config.media.visualizer_in_island {
                             292.0
                         } else {
                             252.0
@@ -1065,7 +1065,7 @@ impl StandaloneState {
                 .unwrap_or(false);
         self.visible
             && playing
-            && (self.config.media.visualizer_in_player || self.config.media.visualizer_beat_border)
+            && (self.config.media.visualizer_in_island || self.config.media.visualizer_beat_border)
             && self.tokens.motion.enabled
     }
 
@@ -1631,7 +1631,7 @@ impl StandaloneState {
     }
 
     fn step_eq(&mut self, _dt: f32) -> bool {
-        let want_wave = self.config.media.visualizer_in_player;
+        let want_wave = self.config.media.visualizer_in_island;
         let want_beat = self.config.media.visualizer_beat_border;
         if (!want_wave && !want_beat) || !self.island_cfg.show_media {
             return false;
@@ -2381,7 +2381,7 @@ impl StandaloneState {
                             viz_start,
                         );
                         x += 30.0;
-                        let viz_w = if self.config.media.visualizer_in_player {
+                        let viz_w = if self.config.media.visualizer_in_island {
                             26.0
                         } else {
                             0.0
@@ -2455,7 +2455,7 @@ impl StandaloneState {
                                 rx += 28.0;
                             }
                         }
-                        if self.config.media.visualizer_in_player && rx + 20.0 <= right_limit {
+                        if self.config.media.visualizer_in_island && rx + 20.0 <= right_limit {
                             let wave_r = D2D_RECT_F {
                                 left: rx,
                                 top: cy - 7.0,
@@ -3114,7 +3114,7 @@ impl StandaloneState {
                                         },
                                         HitAction::FocusMediaApp,
                                     ));
-                                    let viz_off = if self.config.media.visualizer_in_player {
+                                    let viz_off = if self.config.media.visualizer_in_island {
                                         let sr = D2D_RECT_F {
                                             left: body_r.left,
                                             top: y + art_sz + 4.0,

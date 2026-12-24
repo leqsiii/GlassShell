@@ -9,19 +9,23 @@
 //! - Notification-zone anchoring & live banner dodging: rests at the exact notification zone
 //!   (`TopRight`, `TopCenter`, or `BottomCenter`) and smoothly spring-glides out of the way
 //!   whenever a Notification Banner or Media Banner is visible, gliding back once it dismisses.
-//! - Hook discipline: installs `WH_KEYBOARD_LL` ONLY when `flash_enabled == true`.
-//!   Disabled => 0 hooks, 0 timers, 0 HWNDs, 0 RAM.
+//! - Hook discipline: installs `WH_KEYBOARD_LL` ONLY for the flash or the switch assist.
+//!   Both off => 0 hooks, 0 timers, 0 HWNDs, 0 RAM.
+//! - Switch assist (`switch_assist`): after the layout shortcut chosen in Windows it checks that
+//!   the layout changed and asks for the switch itself when Windows missed it.
 //! - Routing: when `glass_island_enabled` is true, layout switch flashes route straight into
 //!   Glass Island instead of spawning a separate flash pill.
 
 use crate::glass_island::glass_island_flash_layout;
 use crate::input_hooks;
+use crate::layout_chord::{self, ChordKey, ChordStep, ChordTracker};
 use crate::toast::{
     current_routing_context, emit_system_status, resolve_notification_route,
     wake_overlay_frame_clock, NotificationChannel, NotificationRouteTarget, StatusEventKind,
     StatusNoticePayload,
 };
-use glass_core::{NotificationBannerPosition, SemanticBadgeTone, Spring, ThemeConfig};
+use glass_core::logging::log_msg;
+use glass_core::{LogLevel, NotificationBannerPosition, SemanticBadgeTone, Spring, ThemeConfig};
 use glass_gfx::{
     color_with_alpha, dpi_from_wm_dpichanged, draw_specular_rim, draw_vec_keyboard,
     floating_card_palette, is_windows_11_or_newer, monitor_from_cursor, monitor_from_window,
@@ -29,7 +33,11 @@ use glass_gfx::{
     GlassBackdropWindow, RoundedBlurBackdrop, TextAlign, REDUCED_MOTION_FADE_MS,
 };
 use glass_win_shell::get_keyboard_layout_code;
-use std::cell::RefCell;
+use glass_win_shell::keyboard_layout::{
+    foreground_input_target, hides_its_layout, next_keyboard_layout, request_keyboard_layout,
+    InputTarget, LayoutChord, LayoutHotkeys,
+};
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -55,10 +63,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub const WM_APP_CHECK_LAYOUT: u32 = WM_APP + 246;
 /// Async notification posted when an active Notification banner, Media banner, or Floating Island changes bounds.
 pub const WM_APP_LAYOUT_OBSTACLES: u32 = WM_APP + 248;
+/// Posted from the low-level hook with a finished layout shortcut: `pack_chord` and the layout
+/// (`HKL`) that was active before it.
+const WM_APP_LAYOUT_CHORD: u32 = WM_APP + 257;
 
 const TIMER_LAYOUT_HIDE: usize = 531;
 const TIMER_LAYOUT_DEBOUNCE: usize = 532;
 const TIMER_LAYOUT_COOLDOWN: usize = 533;
+const TIMER_LAYOUT_ASSIST: usize = 534;
+/// The first request goes to the focused control, the second to its window.
+const ASSIST_ATTEMPTS: u8 = 2;
+/// Scan code of the key left of `1`; its virtual key depends on the layout.
+const GRAVE_SCAN_CODE: u32 = 0x29;
 const FLASH_DURATION_MS: u32 = 1_350;
 const DEBOUNCE_DELAY_MS: u32 = 90;
 const LAYOUT_COOLDOWN_MS: u32 = 12_000;
@@ -80,6 +96,8 @@ pub enum BannerObstacleSource {
 #[derive(Debug, Clone)]
 pub struct LayoutIndicatorConfig {
     pub flash_enabled: bool,
+    /// Repeats the switch when Windows missed its layout shortcut.
+    pub switch_assist: bool,
     /// When `true`, flashes the click-through pill above fullscreen apps, Launchpad, and games.
     pub show_over_fullscreen: bool,
     pub hide_fullscreen: bool,
@@ -114,6 +132,9 @@ struct LayoutIndicatorHost {
 static LAYOUT_TARGET_HWND: AtomicIsize = AtomicIsize::new(0);
 static LAYOUT_HOOK_ENABLED: AtomicBool = AtomicBool::new(false);
 static WIN_SPACE_ARMED: AtomicBool = AtomicBool::new(false);
+static LAYOUT_ASSIST_ENABLED: AtomicBool = AtomicBool::new(false);
+/// Window that had the focus when the shortcut went down; written before its message is posted.
+static CHORD_WINDOW: AtomicIsize = AtomicIsize::new(0);
 static BANNER_OBSTACLES: Mutex<[Option<RECT>; 3]> = Mutex::new([None, None, None]);
 static LAYOUT_CHANGE_CB: Mutex<Option<Box<dyn Fn() + Send + Sync>>> = Mutex::new(None);
 
@@ -128,6 +149,11 @@ pub fn set_layout_change_callback(cb: Option<Box<dyn Fn() + Send + Sync>>) {
 thread_local! {
     static LAYOUT_HOST: RefCell<Option<LayoutIndicatorHost>> = const { RefCell::new(None) };
     static LAYOUT_CLASS_REG: RefCell<bool> = const { RefCell::new(false) };
+    /// Hook thread: the shortcut being pressed and where it started.
+    static CHORD: Cell<(ChordTracker, Option<InputTarget>)> =
+        const { Cell::new((ChordTracker::new(), None)) };
+    /// UI thread: the switch waiting for its check.
+    static PENDING_SWITCH: Cell<Option<PendingSwitch>> = const { Cell::new(None) };
 }
 
 /// Reports the live screen bounds of an active banner so the layout pill smoothly dodges it.
@@ -356,6 +382,134 @@ fn is_layout_chord_vk(vk: u16) -> bool {
         || vk == VK_SPACE.0
 }
 
+/// A shortcut whose effect is checked once Windows had time to act on it.
+#[derive(Debug, Clone, Copy)]
+struct PendingSwitch {
+    window: isize,
+    before: isize,
+    chord: LayoutChord,
+    backward: bool,
+    target: Option<isize>,
+    attempts: u8,
+}
+
+fn pack_chord(chord: layout_chord::Chord) -> usize {
+    let kind = match chord.kind {
+        LayoutChord::LeftAltShift => 0,
+        LayoutChord::CtrlShift => 1,
+        LayoutChord::Grave => 2,
+    };
+    kind << 1 | usize::from(chord.backward)
+}
+
+fn unpack_chord(raw: usize) -> Option<layout_chord::Chord> {
+    let kind = match raw >> 1 {
+        0 => LayoutChord::LeftAltShift,
+        1 => LayoutChord::CtrlShift,
+        2 => LayoutChord::Grave,
+        _ => return None,
+    };
+    Some(layout_chord::Chord {
+        kind,
+        backward: raw & 1 != 0,
+    })
+}
+
+const MODIFIER_KEYS: [(VIRTUAL_KEY, u8); 8] = [
+    (VK_LSHIFT, layout_chord::SHIFT_L),
+    (VK_RSHIFT, layout_chord::SHIFT_R),
+    (VK_LMENU, layout_chord::ALT_L),
+    (VK_RMENU, layout_chord::ALT_R),
+    (VK_LCONTROL, layout_chord::CTRL_L),
+    (VK_RCONTROL, layout_chord::CTRL_R),
+    (VK_LWIN, layout_chord::WIN),
+    (VK_RWIN, layout_chord::WIN),
+];
+
+/// Hook thread: reports a finished layout shortcut to the UI thread. Never swallows a key.
+unsafe fn track_layout_chord(info: &KBDLLHOOKSTRUCT, down: bool) {
+    let modifier = MODIFIER_KEYS
+        .iter()
+        .find(|(vk, _)| u32::from(vk.0) == info.vkCode);
+    let key = match modifier {
+        Some(&(_, bit)) => ChordKey::Modifier(bit),
+        None if info.scanCode == GRAVE_SCAN_CODE => ChordKey::Grave,
+        None => ChordKey::Other,
+    };
+    // The async state does not hold this event yet.
+    let held = MODIFIER_KEYS
+        .iter()
+        .filter(|(vk, _)| vk_down(*vk))
+        .fold(0, |held, (_, bit)| held | bit);
+    let (mut tracker, mut start) = CHORD.get();
+    let step = tracker.on_key(key, down, held);
+    match step {
+        ChordStep::None => {}
+        ChordStep::Armed => start = foreground_input_target(),
+        ChordStep::Done(chord) => {
+            let raw = LAYOUT_TARGET_HWND.load(Ordering::Acquire);
+            if let Some(from) = start.take().filter(|_| raw != 0) {
+                CHORD_WINDOW.store(from.window, Ordering::Release);
+                // Fails only while the feature is being switched off.
+                let _ = PostMessageW(
+                    HWND(raw as *mut _),
+                    WM_APP_LAYOUT_CHORD,
+                    WPARAM(pack_chord(chord)),
+                    LPARAM(from.hkl),
+                );
+            }
+        }
+    }
+    CHORD.set((tracker, start));
+}
+
+/// Did the layout change after the shortcut? If not, asks for the layout Windows should have
+/// picked. The request names a layout, so a late switch by Windows ends at the same one.
+fn check_pending_switch(coord_hwnd: HWND) {
+    let Some(mut pending) = PENDING_SWITCH.take() else {
+        return;
+    };
+    let Some(now) = foreground_input_target() else {
+        return;
+    };
+    if now.window != pending.window || now.hkl != pending.before || hides_its_layout(now.window) {
+        return;
+    }
+    if pending.target.is_none() {
+        pending.target = LayoutHotkeys::read()
+            .step_for(pending.chord)
+            .and_then(|step| next_keyboard_layout(pending.before, step, pending.backward));
+    }
+    let Some(target) = pending.target else {
+        return;
+    };
+    let warn = |text: &str| log_msg(LogLevel::Warn, "layout", text);
+    if pending.attempts >= ASSIST_ATTEMPTS {
+        warn("The window in use did not accept the layout switch");
+        return;
+    }
+    let to = if pending.attempts == 0 {
+        now.focus
+    } else {
+        now.window
+    };
+    if let Err(e) = request_keyboard_layout(to, target) {
+        warn(&format!(
+            "Cannot switch the layout of the window in use: {e}"
+        ));
+        return;
+    }
+    pending.attempts += 1;
+    PENDING_SWITCH.set(Some(pending));
+    // SAFETY: `coord_hwnd` is our live window on this thread.
+    unsafe {
+        if SetTimer(coord_hwnd, TIMER_LAYOUT_ASSIST, DEBOUNCE_DELAY_MS, None) == 0 {
+            warn("No timer for the second layout check");
+        }
+        let _ = SetTimer(coord_hwnd, TIMER_LAYOUT_DEBOUNCE, DEBOUNCE_DELAY_MS, None);
+    }
+}
+
 unsafe extern "system" fn layout_kb_ll_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         if code >= 0 && lparam.0 != 0 && LAYOUT_HOOK_ENABLED.load(Ordering::Relaxed) {
@@ -365,6 +519,9 @@ unsafe extern "system" fn layout_kb_ll_proc(code: i32, wparam: WPARAM, lparam: L
             if is_down || is_up {
                 let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
                 if (info.flags.0 & LLKHF_INJECTED.0) == 0 {
+                    if LAYOUT_ASSIST_ENABLED.load(Ordering::Relaxed) {
+                        track_layout_chord(info, is_down);
+                    }
                     let vk = info.vkCode as u16;
                     if is_layout_chord_vk(vk) {
                         if is_down {
@@ -436,6 +593,20 @@ unsafe extern "system" fn layout_wnd_proc(
                 let _ = SetTimer(hwnd, TIMER_LAYOUT_DEBOUNCE, DEBOUNCE_DELAY_MS, None);
                 LRESULT(0)
             }
+            WM_APP_LAYOUT_CHORD => {
+                PENDING_SWITCH.set(unpack_chord(wparam.0).map(|chord| PendingSwitch {
+                    window: CHORD_WINDOW.load(Ordering::Acquire),
+                    before: lparam.0,
+                    chord: chord.kind,
+                    backward: chord.backward,
+                    target: None,
+                    attempts: 0,
+                }));
+                if SetTimer(hwnd, TIMER_LAYOUT_ASSIST, DEBOUNCE_DELAY_MS, None) == 0 {
+                    log_msg(LogLevel::Warn, "layout", "No timer for the layout check");
+                }
+                LRESULT(0)
+            }
             WM_APP_LAYOUT_OBSTACLES => {
                 LAYOUT_HOST.with(|c| {
                     if let Ok(mut g) = c.try_borrow_mut() {
@@ -466,6 +637,10 @@ unsafe extern "system" fn layout_wnd_proc(
                     TIMER_LAYOUT_DEBOUNCE => {
                         let _ = KillTimer(hwnd, TIMER_LAYOUT_DEBOUNCE);
                         poll_and_update_layout_inner();
+                    }
+                    TIMER_LAYOUT_ASSIST => {
+                        let _ = KillTimer(hwnd, TIMER_LAYOUT_ASSIST);
+                        check_pending_switch(hwnd);
                     }
                     TIMER_LAYOUT_HIDE => {
                         let _ = KillTimer(hwnd, TIMER_LAYOUT_HIDE);
@@ -1001,7 +1176,8 @@ impl LayoutIndicatorHost {
     }
 
     fn sync_hook(&mut self) {
-        let want = self.cfg.flash_enabled;
+        let want = self.cfg.flash_enabled || self.cfg.switch_assist;
+        LAYOUT_ASSIST_ENABLED.store(self.cfg.switch_assist, Ordering::Release);
         LAYOUT_HOOK_ENABLED.store(want, Ordering::Release);
         if !want {
             WIN_SPACE_ARMED.store(false, Ordering::Relaxed);
@@ -1136,7 +1312,7 @@ pub fn step_layout_indicator_frame() -> bool {
 
 /// Applies layout indicator settings (creates or tears down the hook and badge immediately).
 pub fn apply_layout_indicator_config(cfg: LayoutIndicatorConfig) {
-    if !cfg.flash_enabled {
+    if !cfg.flash_enabled && !cfg.switch_assist {
         destroy_layout_indicator();
         return;
     }
@@ -1248,6 +1424,8 @@ pub fn set_layout_indicator_fullscreen_hidden(hidden: bool) {
 /// Cleanly removes the keyboard hook, releases GPU surfaces, and destroys owned HWNDs.
 pub fn destroy_layout_indicator() {
     LAYOUT_HOOK_ENABLED.store(false, Ordering::Release);
+    LAYOUT_ASSIST_ENABLED.store(false, Ordering::Release);
+    PENDING_SWITCH.set(None);
     WIN_SPACE_ARMED.store(false, Ordering::Relaxed);
     LAYOUT_TARGET_HWND.store(0, Ordering::Release);
     input_hooks::set(input_hooks::Slot::Layout, None);
@@ -1262,6 +1440,7 @@ pub fn destroy_layout_indicator() {
                     let _ = KillTimer(st.coord_hwnd, TIMER_LAYOUT_DEBOUNCE);
                     let _ = KillTimer(st.coord_hwnd, TIMER_LAYOUT_HIDE);
                     let _ = KillTimer(st.coord_hwnd, TIMER_LAYOUT_COOLDOWN);
+                    let _ = KillTimer(st.coord_hwnd, TIMER_LAYOUT_ASSIST);
                     if !st.pill_hwnd.0.is_null() && IsWindow(st.pill_hwnd).as_bool() {
                         let _ = DestroyWindow(st.pill_hwnd);
                     }
@@ -1284,6 +1463,7 @@ mod tests {
     fn test_cfg(flash_enabled: bool, show_over_fullscreen: bool) -> LayoutIndicatorConfig {
         LayoutIndicatorConfig {
             flash_enabled,
+            switch_assist: false,
             show_over_fullscreen,
             hide_fullscreen: true,
             glass_island_enabled: false,
@@ -1291,6 +1471,21 @@ mod tests {
             theme: ThemeConfig::default(),
             rtl: false,
         }
+    }
+
+    #[test]
+    fn a_chord_survives_the_message_to_the_ui_thread() {
+        for kind in [
+            LayoutChord::LeftAltShift,
+            LayoutChord::CtrlShift,
+            LayoutChord::Grave,
+        ] {
+            for backward in [false, true] {
+                let chord = layout_chord::Chord { kind, backward };
+                assert_eq!(unpack_chord(pack_chord(chord)), Some(chord));
+            }
+        }
+        assert_eq!(unpack_chord(usize::MAX), None);
     }
 
     #[test]

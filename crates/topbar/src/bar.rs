@@ -60,13 +60,13 @@ use glass_win_shell::{
     open_emoji_picker, open_recent_item, open_snipping_tool, open_user_folder,
     parse_energy_saver_broadcast, restore_all_hidden_tray_windows, sample_window_top_color,
     set_bluetooth_radio_enabled, set_default_audio_output_device, set_master_mic_volume,
-    set_master_volume, set_tray_maint_interval_ms, set_wifi_radio_enabled, snap_window_left,
-    snap_window_right, start_native_file_drag, toggle_master_mic_mute,
-    toggle_master_mic_mute_returning, toggle_master_mute, AudioVizFrame, GlobalMenuItem,
-    GlobalMenuService, LocalDateTime, MediaControlCmd, MediaSessionService, MediaTrackInfo,
-    MicrophoneActivityService, MicrophoneUsageState, MonitorDescriptor, PowerSettingNotifyGuard,
-    SystemTrayMirror, TopAppBarGuard, TopColorSample, TrayAppIcon, TrayIconKey, TrayMouseEvent,
-    WinXAction,
+    set_master_volume, set_tray_maint_interval_ms, set_wifi_radio_enabled,
+    show_desktop_during_drag, snap_window_left, snap_window_right, start_native_file_drag,
+    toggle_master_mic_mute, toggle_master_mic_mute_returning, toggle_master_mute, AudioVizFrame,
+    GlobalMenuItem, GlobalMenuService, LocalDateTime, MediaControlCmd, MediaSessionService,
+    MediaTrackInfo, MicrophoneActivityService, MicrophoneUsageState, MonitorDescriptor,
+    PowerSettingNotifyGuard, SystemTrayMirror, TopAppBarGuard, TopColorSample, TrayAppIcon,
+    TrayIconKey, TrayMouseEvent, WinXAction, DRAG_HOVER_ACTIVATE_MS,
 };
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -83,6 +83,7 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
 };
+use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{RegisterDragDrop, RevokeDragDrop};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -112,6 +113,8 @@ const TIMER_TELEMETRY_ID: usize = 42;
 const TIMER_ADAPTIVE_DEBOUNCE1_ID: usize = 43;
 const TIMER_ADAPTIVE_DEBOUNCE2_ID: usize = 44;
 const TIMER_NOTCH_REVERT_ID: usize = 46;
+/// One-shot: a dragged file rests on the *Show Desktop* corner.
+const TIMER_DRAG_DESKTOP_ID: usize = 47;
 const MAX_TOPBAR_TRAY_ICON_CACHE: usize = 128;
 /// One-shot settle delays after an OS event. The second outlasts window open and maximize
 /// animations and late first paints (Terminal, Chromium), which raise no further event.
@@ -953,6 +956,7 @@ struct TopBarState {
     last_fg_hwnd: isize,
     tracking_mouse: bool,
     hover_desktop_corner: bool,
+    drag_on_desktop_corner: bool,
     hovered_zone_bounds: Option<(f32, f32)>,
     hovered_zone_kind: Option<HitZoneKind>,
     pressed_zone_bounds: Option<(f32, f32)>,
@@ -1005,6 +1009,49 @@ struct TopBarState {
     springs_moved_last_frame: bool,
 }
 
+/// Width of the *Show Desktop* corner at the right end of the bar.
+fn desktop_corner_width_dip(height_dip: f32) -> f32 {
+    let s = (height_dip / 28.0).clamp(0.76, 1.75);
+    (7.0 * s).clamp(6.0, 11.0)
+}
+
+/// The corner is thin, and a dragged file hides it, so a drag gets three times the width.
+fn drag_is_on_desktop_corner(x_dip: f32, y_dip: f32, width_dip: f32, height_dip: f32) -> bool {
+    let left = width_dip - desktop_corner_width_dip(height_dip) * 3.0;
+    (left..=width_dip).contains(&x_dip) && (0.0..=height_dip).contains(&y_dip)
+}
+
+impl TopBarState {
+    /// Lights the corner up and starts or stops the wait before the windows are minimized.
+    fn set_drag_on_desktop_corner(&mut self, on: bool) {
+        if self.drag_on_desktop_corner == on {
+            return;
+        }
+        self.drag_on_desktop_corner = on;
+        // SAFETY: a timer of this thread's own window; killing a missing one is harmless.
+        unsafe {
+            if !on {
+                let _ = KillTimer(self.bar_hwnd, TIMER_DRAG_DESKTOP_ID);
+            } else if SetTimer(
+                self.bar_hwnd,
+                TIMER_DRAG_DESKTOP_ID,
+                DRAG_HOVER_ACTIVATE_MS,
+                None,
+            ) == 0
+            {
+                glass_core::logging::log_msg(
+                    glass_core::LogLevel::Warn,
+                    "topbar",
+                    "Show Desktop timer for a dragged file not started",
+                );
+            }
+        }
+        self.hover_desktop_corner = on;
+        self.mark_animating();
+        self.render();
+    }
+}
+
 struct NotchBarDropCb {
     hwnd: isize,
 }
@@ -1015,6 +1062,27 @@ impl NotchBarDropCb {
     }
 }
 impl IslandDropCallbacks for NotchBarDropCb {
+    fn on_drag_at(&self, screen_x: i32, screen_y: i32) {
+        self.on_own_bar(|st| {
+            let mut pt = POINT {
+                x: screen_x,
+                y: screen_y,
+            };
+            // SAFETY: the window belongs to this thread and `pt` is a valid local.
+            let on_bar = unsafe { ScreenToClient(st.bar_hwnd, &mut pt) }.as_bool();
+            let on_corner = on_bar
+                && st.config.topbar.show_desktop_strip
+                && !st.edit_mode
+                && drag_is_on_desktop_corner(
+                    pt.x as f32 * 96.0 / st.dpi,
+                    pt.y as f32 * 96.0 / st.dpi,
+                    st.width_dip,
+                    st.height_dip,
+                );
+            st.set_drag_on_desktop_corner(on_corner);
+        });
+    }
+
     fn on_drag_enter(&self, screen_x: i32, screen_y: i32) -> bool {
         self.on_own_bar(|st| {
             if !st.notch_mode_active() || !st.config.topbar.glass_island.show_shelf {
@@ -1057,6 +1125,7 @@ impl IslandDropCallbacks for NotchBarDropCb {
 
     fn on_drag_leave(&self) {
         self.on_own_bar(|st| {
+            st.set_drag_on_desktop_corner(false);
             if st.notch.set_drag_hover(false) && !st.animating {
                 st.render();
             }
@@ -2222,7 +2291,8 @@ impl TopBarState {
     /// so a fast mouse costs one repaint per refresh, not one per `WM_MOUSEMOVE`.
     fn aim_cursor_light(&mut self, x_dip: Option<f32>) {
         let shown = x_dip.filter(|_| {
-            glass_gfx::global_motion().enabled
+            self.config.topbar.cursor_light
+                && glass_gfx::global_motion().enabled
                 && !self.edit_mode
                 && self.config.theme.chromatic_edge != glass_core::ChromaticEdgeMode::Off
         });
@@ -2561,19 +2631,20 @@ impl TopBarState {
     }
 
     fn sync_audio_viz(&mut self) {
-        let player_viz_cfg = self.config.media.visualizer_in_player;
+        let bar_viz = self.config.media.visualizer_in_topbar;
+        let island_viz = self.config.media.visualizer_in_island;
         self.notch.beat_border_enabled = self.config.media.visualizer_beat_border;
         self.notch.beat_rim_intensity = self.config.media.beat_rim_intensity.multiplier();
         self.notch.visualizer_palette = self.config.media.visualizer_palette;
         self.notch.visualizer_duo = self.config.media.visualizer_duo;
-        if self.notch.visualizer_enabled != player_viz_cfg {
-            self.notch.visualizer_enabled = player_viz_cfg;
+        if self.notch.visualizer_enabled != island_viz {
+            self.notch.visualizer_enabled = island_viz;
             if self.notch.is_open_or_pending() {
                 self.notch.retarget();
                 self.mark_animating();
             }
         }
-        set_media_banner_visualizer_enabled(player_viz_cfg);
+        set_media_banner_visualizer_enabled(self.config.media.visualizer_in_banner);
 
         let playing = self
             .telemetry
@@ -2587,8 +2658,12 @@ impl TopBarState {
         let eq_shown = self
             .modules_cfg
             .is_visible(TopBarModuleId::AudioEqualizer, playing);
-        let player_viz_needed = player_viz_cfg && (self.notch_mode_active() || media_shown);
-        let any_viz_configured = player_viz_cfg
+        // The Island's rim pulses with the beat on its own switch, so it needs the sound as well.
+        let island_needs_sound = island_viz || self.config.media.visualizer_beat_border;
+        let player_viz_needed =
+            (bar_viz && media_shown) || (island_needs_sound && self.notch_mode_active());
+        let any_viz_configured = bar_viz
+            || island_needs_sound
             || self.modules_cfg.mode_of(TopBarModuleId::AudioEqualizer) != ModuleVisibility::Hidden;
         let want = (player_viz_needed || eq_shown)
             && self.config.topbar.enabled
@@ -4662,7 +4737,7 @@ impl TopBarState {
                             .is_visible(TopBarModuleId::MediaPlayer, media_active)
                             && media_active
                         {
-                            Some(if self.config.media.visualizer_in_player {
+                            Some(if self.config.media.visualizer_in_topbar {
                                 170.0 * s
                             } else {
                                 152.0 * s
@@ -5219,7 +5294,7 @@ impl TopBarState {
                                     } else {
                                         ctx.FillRoundedRectangle(&pill_rr, &pill_b);
                                     }
-                                    let show_inline_viz = self.config.media.visualizer_in_player;
+                                    let show_inline_viz = self.config.media.visualizer_in_topbar;
                                     let eq_reserve = if show_inline_viz { 26.0 * s } else { 0.0 };
                                     let line = track.display_line(22);
                                     let lw: Vec<u16> = line.encode_utf16().collect();
@@ -6329,7 +6404,7 @@ impl TopBarState {
                                         (cursor_x - min_right_x - 8.0 * s).max(0.0);
                                     let bw = 19.0 * s;
                                     let pw_btn = 20.5 * s;
-                                    let show_inline_viz = self.config.media.visualizer_in_player;
+                                    let show_inline_viz = self.config.media.visualizer_in_topbar;
                                     let eq_slot_w = if show_inline_viz { 26.0 * s } else { 0.0 };
                                     let btn_pad_r = 7.5 * s;
                                     let full_controls_w = 1.0 * s
@@ -11037,8 +11112,7 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                             }
                         }
 
-                        let s = (st.height_dip / 28.0).clamp(0.76, 1.75);
-                        let strip_w = (7.0 * s).clamp(6.0, 11.0);
+                        let strip_w = desktop_corner_width_dip(st.height_dip);
                         let over_corner =
                             st.config.topbar.show_desktop_strip && x_dip >= st.width_dip - strip_w;
                         let hovered_zone = if over_corner {
@@ -12348,6 +12422,17 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                         }
                     }
                 });
+            } else if wparam.0 == TIMER_DRAG_DESKTOP_ID {
+                let _ = KillTimer(hwnd, TIMER_DRAG_DESKTOP_ID);
+                let resting = with_bar(hwnd, |st| st.drag_on_desktop_corner && !st.suspended);
+                // Outside the borrow, and not inside the drag's own call into this window.
+                if resting == Some(true) {
+                    show_desktop_during_drag();
+                    with_bar(hwnd, |st| {
+                        st.refresh_telemetry(true, false);
+                        (st.callback)(TopBarAction::WindowsChanged);
+                    });
+                }
             } else if wparam.0 == TIMER_NOTCH_REVERT_ID {
                 let _ = KillTimer(hwnd, TIMER_NOTCH_REVERT_ID);
                 TOPBAR.with(|c| {
@@ -12583,6 +12668,7 @@ fn new_bar_state(
         last_fg_hwnd: 0,
         tracking_mouse: false,
         hover_desktop_corner: false,
+        drag_on_desktop_corner: false,
         hovered_zone_bounds: None,
         hovered_zone_kind: None,
         pressed_zone_bounds: None,
@@ -13210,6 +13296,7 @@ impl Drop for TopBarController {
             let _ = KillTimer(self.hwnd, TIMER_ADAPTIVE_DEBOUNCE1_ID);
             let _ = KillTimer(self.hwnd, TIMER_ADAPTIVE_DEBOUNCE2_ID);
             let _ = KillTimer(self.hwnd, TIMER_NOTCH_REVERT_ID);
+            let _ = KillTimer(self.hwnd, TIMER_DRAG_DESKTOP_ID);
         }
         TOPBAR.with(|c| {
             if let Ok(mut g) = c.try_borrow_mut() {
@@ -13775,5 +13862,17 @@ mod tests {
         // Narrow single-icon hover pills expand to at least pill_h so they never render as vertical eggs.
         let (nl, nr) = normalize_bar_pill_span(500.0, 514.0, 1920.0, 21.0);
         assert!((nr - nl) >= 21.0 - 0.01);
+    }
+
+    #[test]
+    fn dragged_file_reaches_the_desktop_corner() {
+        let (w, h) = (1920.0, 28.0);
+        // The last pixel of the screen, where a fast move ends, and a little to the left of it.
+        assert!(drag_is_on_desktop_corner(w - 0.5, 0.0, w, h));
+        assert!(drag_is_on_desktop_corner(w - 20.0, 14.0, w, h));
+        // The rest of the bar, below it and the screen to the right.
+        assert!(!drag_is_on_desktop_corner(w - 40.0, 14.0, w, h));
+        assert!(!drag_is_on_desktop_corner(w - 1.0, h + 1.0, w, h));
+        assert!(!drag_is_on_desktop_corner(w + 5.0, 14.0, w, h));
     }
 }

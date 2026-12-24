@@ -7,6 +7,10 @@ All notable changes to GlassShell are documented in this file.
 The portable version and the Microsoft Store version come from the same code and have the same number.
 
 ### Added
+- **Drag to the desktop:** hold a dragged file on the *Show Desktop* corner of the Top Bar and all windows are minimized, so the file can be dropped on the desktop. A click on the corner brings the windows back.
+- **Visualizer, place by place:** the opened player, the Top Bar, Glass Island, the Media widget and the track banners each have their own switch in *Appearance*. A new install has it on in Glass Island and the widget only; after an update every place keeps the old choice.
+- **Light Follows the Cursor** (*Top Bar*) switches off the light that moves under the mouse pointer.
+- **Reliable Layout Switching** (*General*, off by default): after the layout shortcut chosen in Windows (`Alt+Shift`, `Ctrl+Shift` or the grave key) GlassShell checks that the layout changed, and switches it itself when Windows missed the keys. Programs run as administrator and the classic console window are left to Windows.
 - **Microsoft Store package** (`packaging/msix`, `scripts/build-msix.ps1`, `glass_win_shell::package`): the same program in an MSIX. Data lives in the package folder, *Start with Windows* uses a startup task, and the Store installs updates. The first start explains that the Windows taskbar will be hidden, and closing that window changes nothing.
 - **Windows settings in the Store package:** the package keeps registry virtualization, so it does not write Windows' own switches. Transparency, Night light and the taskbar buttons open the page in Windows Settings. Auto-hide of the taskbar and the wallpaper work as before.
 - **Notifications in the Store package** come from `UserNotificationListener`, so they follow the notification access permission of Windows. The portable version works as before.

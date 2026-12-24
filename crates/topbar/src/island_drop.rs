@@ -86,6 +86,8 @@ fn extract_paths_from_data_object(data: &IDataObject) -> Vec<String> {
 }
 
 pub trait IslandDropCallbacks: 'static {
+    /// Any drag, with files or without, entered or moved over the window.
+    fn on_drag_at(&self, _screen_x: i32, _screen_y: i32) {}
     fn on_drag_enter(&self, screen_x: i32, screen_y: i32) -> bool;
     fn on_drag_over(&self, screen_x: i32, screen_y: i32) -> bool;
     fn on_drag_leave(&self);
@@ -121,6 +123,7 @@ impl IDropTarget_Impl for IslandDropTarget_Impl {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let has_files = pdataobj.map(data_object_has_hdrop).unwrap_or(false);
             self.has_files.set(has_files);
+            self.callbacks.on_drag_at(pt.x, pt.y);
             let accepted = has_files && self.callbacks.on_drag_enter(pt.x, pt.y);
             // SAFETY: OLE guarantees `pdweffect` is valid when non-null.
             unsafe {
@@ -144,6 +147,7 @@ impl IDropTarget_Impl for IslandDropTarget_Impl {
         pdweffect: *mut DROPEFFECT,
     ) -> Result<()> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.callbacks.on_drag_at(pt.x, pt.y);
             let accepted = self.has_files.get() && self.callbacks.on_drag_over(pt.x, pt.y);
             // SAFETY: OLE guarantees `pdweffect` is valid when non-null.
             unsafe {

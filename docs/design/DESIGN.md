@@ -136,7 +136,7 @@ Also in `gfx/src/theme.rs`: spacing `4/8/12/16/24`, icons `14/16/20`, row height
 ---
 
 ## 7. Core Shell Components & Settings Cleanup
-- **Chameleon Top Bar (`01`)**: Strictly borderless edge-to-edge; **`Top Bar Style`: `Glass | Adaptive Glass | Solid Seamless`**; `'Show Desktop' Corner Strip`; single seamless `Media Pill`.
+- **Chameleon Top Bar (`01`)**: Strictly borderless edge-to-edge; **`Top Bar Style`: `Glass | Adaptive Glass | Solid Seamless`**; `'Show Desktop' Corner Strip` (a dragged file resting on it minimizes all windows); single seamless `Media Pill`.
 - **Floating Dock (`09`, User Baseline)**: Real colorful native icons, parabolic magnification, running dots + active accent pill, Liquid Glass tooltip, cursor-tracked top prism rim.
 - **Traffic Lights (Windows Only)**: Resizable (`Settings`, `Quick Look`) = 3 active dots; Fixed-utility (`About This PC`, `Widget Gallery`, `Widget Inspector`) = 1 red + 2 dimmed glass dots.
 - **2 Sliders**: `Hero Spatial` (`36 DIP` flush-capsule white fill, icon left, `%` outside right) & `Compact Precision` (`6 DIP` track, `14 DIP` thumb).

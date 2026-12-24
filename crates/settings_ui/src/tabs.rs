@@ -247,6 +247,7 @@ fn title_is_enough(id: &str) -> bool {
             | "prev.compact"
             | "prev.media"
             | "topbar.corner_strip"
+            | "topbar.cursor_light"
             | "topbar.enable"
             | "topbar.global_menu"
             | "topbar.clock_24h"
@@ -2413,7 +2414,36 @@ fn render_appearance(
     let glow_on = cfg.media.visualizer_beat_border
         || p.st.highlighted_setting == Some("media.beat_rim_intensity");
     let music_segs = if glow_on { 2.0 } else { 1.0 };
-    let mut g4 = InsetGroup::begin(p, *y, th + th + labeled_seg_row_h(p.tokens) * music_segs);
+    let places = [
+        (
+            "media.player_viz",
+            cfg.media.visualizer_in_player,
+            ControlAction::TogglePlayerVisualizer,
+        ),
+        (
+            "media.viz_topbar",
+            cfg.media.visualizer_in_topbar,
+            ControlAction::ToggleTopbarVisualizer,
+        ),
+        (
+            "media.viz_island",
+            cfg.media.visualizer_in_island,
+            ControlAction::ToggleIslandVisualizer,
+        ),
+        (
+            "media.viz_widget",
+            cfg.media.visualizer_in_widget,
+            ControlAction::ToggleWidgetVisualizer,
+        ),
+        (
+            "media.viz_banner",
+            cfg.media.visualizer_in_banner,
+            ControlAction::ToggleBannerVisualizer,
+        ),
+    ];
+    let music_rows = 1.0 + places.len() as f32;
+    let music_h = th * music_rows + labeled_seg_row_h(p.tokens) * music_segs;
+    let mut g4 = InsetGroup::begin(p, *y, music_h);
     group_toggle_row(
         &mut g4,
         p,
@@ -2477,17 +2507,10 @@ fn render_appearance(
         ],
         controls,
     );
-    group_toggle_row(
-        &mut g4,
-        p,
-        y,
-        "media.player_viz",
-        p.lang.t("media.player_viz"),
-        "",
-        cfg.media.visualizer_in_player,
-        ControlAction::TogglePlayerVisualizer,
-        controls,
-    );
+    for (id, on, action) in places {
+        let title = p.lang.t(id);
+        group_toggle_row(&mut g4, p, y, id, title, "", on, action, controls);
+    }
     g4.end(p, y);
 
     let adv_open = p.st.advanced_geometry_open;

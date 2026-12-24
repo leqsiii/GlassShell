@@ -684,6 +684,13 @@ impl SettingsDraftManager {
         );
         push_bool!(
             SettingsTab::General,
+            "general.layout_assist",
+            "set.layout_assist",
+            old_c.general.layout_switch_assist,
+            new_c.general.layout_switch_assist,
+        );
+        push_bool!(
+            SettingsTab::General,
             "general.widgets_enabled",
             "set.widgets_enable",
             old_c.widgets.enabled,
@@ -1007,6 +1014,13 @@ impl SettingsDraftManager {
         );
         push_bool!(
             SettingsTab::TopBar,
+            "topbar.cursor_light",
+            "tb_cfg.cursor_light",
+            old_c.topbar.cursor_light,
+            new_c.topbar.cursor_light,
+        );
+        push_bool!(
+            SettingsTab::TopBar,
             "topbar.adaptive_color",
             "tb_cfg.adaptive_color",
             old_c.topbar.adaptive_color,
@@ -1175,6 +1189,34 @@ impl SettingsDraftManager {
             "media.player_viz",
             old_c.media.visualizer_in_player,
             new_c.media.visualizer_in_player,
+        );
+        push_bool!(
+            SettingsTab::Appearance,
+            "media.viz_topbar",
+            "media.viz_topbar",
+            old_c.media.visualizer_in_topbar,
+            new_c.media.visualizer_in_topbar,
+        );
+        push_bool!(
+            SettingsTab::Appearance,
+            "media.viz_island",
+            "media.viz_island",
+            old_c.media.visualizer_in_island,
+            new_c.media.visualizer_in_island,
+        );
+        push_bool!(
+            SettingsTab::Appearance,
+            "media.viz_widget",
+            "media.viz_widget",
+            old_c.media.visualizer_in_widget,
+            new_c.media.visualizer_in_widget,
+        );
+        push_bool!(
+            SettingsTab::Appearance,
+            "media.viz_banner",
+            "media.viz_banner",
+            old_c.media.visualizer_in_banner,
+            new_c.media.visualizer_in_banner,
         );
         push_bool!(
             SettingsTab::Appearance,

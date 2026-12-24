@@ -680,7 +680,9 @@ pub(super) fn render_topbar(
     section_heading(p, y, t("settings.topbar_style"));
     let style = TopBarStyle::from_config(tb);
     let adaptive = style != TopBarStyle::Glass;
-    let rows = if adaptive { 5.0 } else { 4.0 };
+    let light_can_show =
+        cfg.animations.enabled && cfg.theme.chromatic_edge != glass_core::ChromaticEdgeMode::Off;
+    let rows = 4.0 + f32::from(u8::from(adaptive)) + f32::from(u8::from(light_can_show));
     let mut g = InsetGroup::begin(p, *y, tiles_row_h() + th * rows);
     let items = [
         (t("tb.style_glass"), TopBarStyle::Glass),
@@ -758,6 +760,21 @@ pub(super) fn render_topbar(
         ControlAction::ToggleDesktopStrip,
         controls,
     );
+    if light_can_show {
+        group_toggle_row(
+            &mut g,
+            p,
+            y,
+            "topbar.cursor_light",
+            t("tb_cfg.cursor_light"),
+            t("tb_cfg.cursor_light_desc"),
+            tb.cursor_light,
+            ControlAction::ToggleCursorLight,
+            controls,
+        );
+    } else {
+        p.note_setting_y("topbar.cursor_light", *y);
+    }
     g.end(p, y);
 
     section_heading(p, y, t("set.sec_clock_weather"));

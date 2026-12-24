@@ -26,7 +26,7 @@ use glass_win_shell::{
     prewarm_installed_apps_async, resolve_dropped_path, restore_and_focus_window, restore_taskbar,
     terminate_app_process, toggle_window_topmost, trigger_haptic, BottomAppBarGuard, HapticCue,
     MonitorDescriptor, PowerSettingNotifyGuard, TaskbarGuard, WinXAction, WindowInfo,
-    VIZ_CLIENT_DOCK,
+    DRAG_HOVER_ACTIVATE_MS, VIZ_CLIENT_DOCK,
 };
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -73,7 +73,6 @@ const TIMER_BACKDROP_SETTLE_ID: usize = 93;
 /// Second half of the backdrop nudge: long enough for DWM to compose one frame in between.
 const BACKDROP_NUDGE_MS: u32 = 34;
 const TIMER_DRAG_ACTIVATE_ID: usize = 94;
-const DRAG_HOVER_ACTIVATE_MS: u32 = 380;
 
 static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
 

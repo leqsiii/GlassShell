@@ -1986,6 +1986,7 @@ fn apply_shell_config_diff(
         })));
         apply_layout_indicator_config(LayoutIndicatorConfig {
             flash_enabled: current.notifications.layout_flash_enabled,
+            switch_assist: current.general.layout_switch_assist,
             show_over_fullscreen: current.notifications.layout_always_on_top,
             hide_fullscreen: current.notifications.layout_hide_fullscreen,
             glass_island_enabled: island_active && current.topbar.glass_island.show_layout_flash,
@@ -3241,6 +3242,7 @@ fn main() {
         })));
         apply_layout_indicator_config(LayoutIndicatorConfig {
             flash_enabled: config.notifications.layout_flash_enabled,
+            switch_assist: config.general.layout_switch_assist,
             show_over_fullscreen: config.notifications.layout_always_on_top,
             hide_fullscreen: config.notifications.layout_hide_fullscreen,
             glass_island_enabled: island_active && config.topbar.glass_island.show_layout_flash,
@@ -4872,6 +4874,7 @@ fn main() {
                             })));
                             apply_layout_indicator_config(LayoutIndicatorConfig {
                                 flash_enabled: config.notifications.layout_flash_enabled,
+                                switch_assist: config.general.layout_switch_assist,
                                 show_over_fullscreen: config.notifications.layout_always_on_top,
                                 hide_fullscreen: config.notifications.layout_hide_fullscreen,
                                 glass_island_enabled: island_active

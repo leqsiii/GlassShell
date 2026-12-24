@@ -2032,6 +2032,44 @@ pub fn show_desktop_native() {
     show_desktop_from_hwnd(0);
 }
 
+/// How long a dragged file rests on a Dock icon or on the *Show Desktop* corner before it acts.
+pub const DRAG_HOVER_ACTIVATE_MS: u32 = 380;
+
+/// Minimizes every window while the user is dragging a file, so it can be dropped on the desktop.
+/// The next `force_toggle_show_desktop` brings the windows back.
+///
+/// Leaves the focus alone: `focus_desktop_shell` attaches input queues, which resets the state of
+/// the mouse button, and the drag would end as if the button had been released.
+pub fn show_desktop_during_drag() {
+    let mut ctx = ForceMinEnumCtx {
+        my_pid: std::process::id(),
+        targets: Vec::with_capacity(32),
+    };
+    // SAFETY: `ctx` outlives the synchronous enumeration; the windows are only asked to minimize,
+    // asynchronously, so a hung program cannot block the drag.
+    unsafe {
+        if let Err(e) = EnumWindows(
+            Some(force_min_enum_proc),
+            LPARAM(&mut ctx as *mut ForceMinEnumCtx as isize),
+        ) {
+            log_msg(
+                LogLevel::Warn,
+                "windows",
+                &format!("Show desktop during a drag: windows not listed: {e}"),
+            );
+        }
+        for &hwnd in &ctx.targets {
+            force_minimize_single_window(HWND(hwnd as *mut _));
+        }
+    }
+    // Nothing to minimize: keep the list of the last time.
+    if !ctx.targets.is_empty() {
+        *show_desktop_store()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = ctx.targets;
+    }
+}
+
 pub fn force_toggle_show_desktop() -> bool {
     unsafe {
         let my_pid = std::process::id();

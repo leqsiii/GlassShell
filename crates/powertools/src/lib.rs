@@ -4,6 +4,7 @@ pub mod display_ddc;
 pub mod glass_island;
 pub mod grab_move;
 mod input_hooks;
+mod layout_chord;
 pub mod layout_indicator;
 pub mod notif_banner;
 pub mod quick_look;

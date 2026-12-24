@@ -2840,6 +2840,11 @@ impl SettingsState {
                 }
                 self.on_draft_mutated();
             }
+            ControlAction::ToggleLayoutSwitchAssist => {
+                self.config.general.layout_switch_assist =
+                    !self.config.general.layout_switch_assist;
+                self.on_draft_mutated();
+            }
             ControlAction::ToggleConfirmDestructive => {
                 self.config.general.confirm_destructive_actions =
                     !self.config.general.confirm_destructive_actions;
@@ -3007,6 +3012,10 @@ impl SettingsState {
                 self.config.topbar.show_microphone = !self.config.topbar.show_microphone;
                 self.on_draft_mutated();
             }
+            ControlAction::ToggleCursorLight => {
+                self.config.topbar.cursor_light = !self.config.topbar.cursor_light;
+                self.on_draft_mutated();
+            }
             ControlAction::ToggleDesktopStrip => {
                 self.config.topbar.show_desktop_strip = !self.config.topbar.show_desktop_strip;
                 self.on_draft_mutated();
@@ -3028,6 +3037,22 @@ impl SettingsState {
             }
             ControlAction::TogglePlayerVisualizer => {
                 self.config.media.visualizer_in_player = !self.config.media.visualizer_in_player;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleTopbarVisualizer => {
+                self.config.media.visualizer_in_topbar = !self.config.media.visualizer_in_topbar;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleIslandVisualizer => {
+                self.config.media.visualizer_in_island = !self.config.media.visualizer_in_island;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleWidgetVisualizer => {
+                self.config.media.visualizer_in_widget = !self.config.media.visualizer_in_widget;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleBannerVisualizer => {
+                self.config.media.visualizer_in_banner = !self.config.media.visualizer_in_banner;
                 self.on_draft_mutated();
             }
             ControlAction::ToggleVisualizerBeatBorder => {

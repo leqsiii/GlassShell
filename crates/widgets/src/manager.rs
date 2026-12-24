@@ -1397,7 +1397,7 @@ impl WidgetsHost {
 
     fn wants_media_viz(&self) -> bool {
         self.config.widgets.enabled
-            && (self.config.media.visualizer_in_player || self.config.media.visualizer_beat_border)
+            && (self.config.media.visualizer_in_widget || self.config.media.visualizer_beat_border)
             && !self.power_paused
             && self.config.animations.enabled
             && !self.tokens.motion.reduced_motion
@@ -1574,7 +1574,7 @@ impl WidgetsHost {
             self.media_viz_bars = [MEDIA_VIZ_REST_BAR; 24];
             self.media_viz_pulse = 0.0;
             self.drop_media_layers();
-            if !self.config.media.visualizer_in_player {
+            if !self.config.media.visualizer_in_widget {
                 audio_viz_hibernate_if_unused();
             }
             if was_moving && !self.power_paused && self.is_visible() {
@@ -2249,7 +2249,7 @@ impl WidgetsHost {
             }
         }
 
-        let media_viz_enabled = self.config.media.visualizer_in_player
+        let media_viz_enabled = self.config.media.visualizer_in_widget
             && self.config.animations.enabled
             && !self.tokens.motion.reduced_motion
             && !glass_gfx::global_motion().reduced_motion;

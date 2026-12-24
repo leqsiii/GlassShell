@@ -485,6 +485,8 @@ enum Target {
     ViewToggle,
     /// The cross in the search field.
     Clear,
+    /// Avatar and user name: opens the account settings.
+    Account,
     /// A row of the side column.
     Link(usize),
     Power,
@@ -512,6 +514,7 @@ enum Link {
 enum Pending {
     Run(Entry, Action),
     Link(Link),
+    Account,
 }
 
 /// Shows the shell's Power menu at a screen point; true when an action was chosen.
@@ -844,6 +847,10 @@ impl StartState {
             Some(link) => self.pending = Some(Pending::Link(link.clone())),
             None => return,
         }
+        self.request_close();
+    }
+    fn activate_account(&mut self) {
+        self.pending = Some(Pending::Account);
         self.request_close();
     }
 
@@ -3032,6 +3039,15 @@ impl StartState {
             )),
             self.tokens.text,
         );
+        self.hits.push((
+            self.mirror(rect(
+                self.main_w() + 8.0,
+                PAD - 4.0,
+                SIDE_W - 16.0,
+                AVATAR + 12.0 + 22.0 + 8.0,
+            )),
+            Target::Account,
+        ));
 
         let links = self.links();
         for (i, link) in links.iter().enumerate() {
@@ -3881,6 +3897,7 @@ pub fn show_start(
         Some(Pending::Link(Link::Shell(t))) => open_settings_task(&t.id),
         Some(Pending::Link(Link::WindowsSettings)) => launch_app("ms-settings:", ""),
         Some(Pending::Link(Link::GlassShell)) | None => {}
+        Some(Pending::Account) => launch_app("ms-settings:yourinfo", ""),
     }
     result
 }
@@ -4776,6 +4793,7 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                         st.rebuild();
                     }
                     Some(Target::Link(i)) => st.activate_link(i),
+                    Some(Target::Account) => st.activate_account(),
                     Some(Target::Power) => return true,
                     Some(Target::Tab(i)) => st.select_tab(i),
                     Some(Target::TabAdd) => st.add_tab_group(),

@@ -360,6 +360,59 @@ impl StartMenuPrefs {
         true
     }
 
+    /// Moves a pinned app within the active page so it ends at `target_index`.
+    pub fn reorder_pinned(&mut self, launch_path: &str, target_index: usize) -> bool {
+        let path = sanitize_start_menu_launch_path(launch_path);
+        if path.is_empty() {
+            return false;
+        }
+        let pinned = &mut self.active_page_mut().pinned;
+        let Some(from) = pinned
+            .iter()
+            .position(|a| a.launch_path.eq_ignore_ascii_case(&path))
+        else {
+            return false;
+        };
+        let target = target_index.min(pinned.len().saturating_sub(1));
+        if from == target {
+            return false;
+        }
+        let app = pinned.remove(from);
+        pinned.insert(target, app);
+        true
+    }
+
+    /// Moves an app within the active page's group so it ends at `target_index`.
+    pub fn reorder_group_app(
+        &mut self,
+        group_id: &str,
+        launch_path: &str,
+        target_index: usize,
+    ) -> bool {
+        let path = sanitize_start_menu_launch_path(launch_path);
+        if path.is_empty() {
+            return false;
+        }
+        let page = self.active_page_mut();
+        let Some(group) = page.groups.iter_mut().find(|g| g.id == group_id) else {
+            return false;
+        };
+        let Some(from) = group
+            .apps
+            .iter()
+            .position(|a| a.launch_path.eq_ignore_ascii_case(&path))
+        else {
+            return false;
+        };
+        let target = target_index.min(group.apps.len().saturating_sub(1));
+        if from == target {
+            return false;
+        }
+        let app = group.apps.remove(from);
+        group.apps.insert(target, app);
+        true
+    }
+
     /// Moves a pinned app from the active page into the group with `group_id`.
     pub fn move_pinned_to_group(&mut self, launch_path: &str, group_id: &str) -> bool {
         let path = sanitize_start_menu_launch_path(launch_path);
@@ -907,6 +960,63 @@ mod tests {
         assert_eq!(ids, vec![a.clone(), b.clone(), c.clone()]);
         assert!(!prefs.reorder_group("missing", 0));
         assert!(!prefs.reorder_group(&a, 0));
+    }
+
+    #[test]
+    fn reorder_pinned_and_group_apps_preserves_others() {
+        let mut prefs = StartMenuPrefs::default();
+        let page = prefs.active_page_mut();
+        page.pinned = vec![
+            app("A", "C:\\a.exe"),
+            app("B", "C:\\b.exe"),
+            app("C", "C:\\c.exe"),
+        ];
+        assert!(prefs.reorder_pinned("C:\\c.exe", 0));
+        let names: Vec<&str> = prefs
+            .active_page()
+            .pinned
+            .iter()
+            .map(|a| a.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["C", "A", "B"]);
+        assert!(prefs.reorder_pinned("C:\\c.exe", 99));
+        let names: Vec<&str> = prefs
+            .active_page()
+            .pinned
+            .iter()
+            .map(|a| a.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["A", "B", "C"]);
+        assert!(!prefs.reorder_pinned("C:\\c.exe", 2));
+        assert!(!prefs.reorder_pinned("C:\\missing.exe", 0));
+
+        let g = prefs
+            .add_group(
+                "G",
+                vec![
+                    app("A", "C:\\a.exe"),
+                    app("B", "C:\\b.exe"),
+                    app("C", "C:\\c.exe"),
+                ],
+            )
+            .unwrap();
+        assert!(prefs.reorder_group_app(&g, "C:\\a.exe", 2));
+        let names: Vec<&str> = prefs.active_page().groups[0]
+            .apps
+            .iter()
+            .map(|a| a.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["B", "C", "A"]);
+        assert!(prefs.reorder_group_app(&g, "C:\\b.exe", 99));
+        let names: Vec<&str> = prefs.active_page().groups[0]
+            .apps
+            .iter()
+            .map(|a| a.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["C", "A", "B"]);
+        assert!(!prefs.reorder_group_app(&g, "C:\\b.exe", 2));
+        assert!(!prefs.reorder_group_app("missing", "C:\\b.exe", 0));
+        assert!(!prefs.reorder_group_app(&g, "C:\\missing.exe", 0));
     }
 
     #[test]

@@ -533,6 +533,9 @@ pub struct StartMenuConfig {
     pub height: f32,
     #[serde(default)]
     pub size_locked: bool,
+    /// Show the Recent files section on the Start Menu home view.
+    #[serde(default = "default_true")]
+    pub show_recent: bool,
 }
 
 impl Default for StartMenuConfig {
@@ -541,6 +544,7 @@ impl Default for StartMenuConfig {
             width: default_start_menu_width(),
             height: default_start_menu_height(),
             size_locked: false,
+            show_recent: true,
         }
     }
 }
@@ -2996,8 +3000,12 @@ mod tests {
         assert_eq!(def.width, 720.0);
         assert_eq!(def.height, 680.0);
         assert!(!def.size_locked);
+        assert!(def.show_recent);
         let parsed: AppConfig = toml::from_str("schema_version = 3\n").unwrap();
         assert_eq!(parsed.start_menu, def);
+        let hidden_recent: AppConfig =
+            toml::from_str("[start_menu]\nshow_recent = false\n").unwrap();
+        assert!(!hidden_recent.start_menu.show_recent);
         let mut clamped: AppConfig =
             toml::from_str("[start_menu]\nwidth = -50.0\nheight = 9999.0\nsize_locked = true\n")
                 .unwrap();

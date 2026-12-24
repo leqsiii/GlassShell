@@ -5,7 +5,7 @@ use glass_core::updater::{ReleaseInfo, UpdateCheckResult, UpdateHistoryEntry};
 use glass_core::WinKeyTarget;
 use glass_core::{
     AppConfig, BatteryDisplayMode, BeatRimIntensity, ChromaticEdgeMode, CornerPreset, DockConfig,
-    DockMonitorMode, GlassIslandMode, GlassPreset, LogLevel, ModuleVisibility,
+    DockGlintStyle, DockMonitorMode, GlassIslandMode, GlassPreset, LogLevel, ModuleVisibility,
     NotificationBannerPosition, PerformanceProfile, SpaceGridPreset, SpacesStore, SplitCenter,
     Spring, ThemeMode, TopBarConfig, TopBarModulesConfig, TopBarMonitorMode, UiDensity, UiLang,
     UpdateChannel, VisualizerPalette, WallpaperFit, WallpaperMode,
@@ -720,6 +720,7 @@ pub enum ControlAction {
     ToggleAutoHide,
     ToggleAutoHideMax,
     SetDockVisibility(DockVisibility),
+    SetDockGlint(DockGlintStyle),
     ToggleAlwaysOnDesktop,
     ToggleAutoHideFs,
     ToggleDockReserveWorkArea,
@@ -921,6 +922,7 @@ pub enum ControlAction {
     ReportBug,
     RequestFeature,
     OpenDiscussions,
+    OpenDonate,
 }
 
 #[derive(Debug, Clone)]

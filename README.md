@@ -17,6 +17,7 @@
 </p>
 
 <p align="center">
+  <a href="https://apps.microsoft.com/detail/9NSWXL6BFS6J"><b>Microsoft Store</b></a> ·
   <a href="https://github.com/leqsiii/GlassShell/releases"><b>Download</b></a> ·
   <a href="#a-quick-tour">Tour</a> ·
   <a href="#start-in-one-minute">Quick start</a> ·
@@ -89,7 +90,7 @@ Pinned apps, recent files, all apps, your folders and power in one glass panel, 
   <img src="docs/screenshots/dock.webp" width="100%" alt="The Dock with magnified icons and live previews of three windows">
 </p>
 
-Icons grow under the pointer, and a running app shows its real windows. Pin apps with drag and drop, set the size and the wave, or let the Dock hide when a window needs the space.
+Icons grow under the pointer, and a running app shows its real windows. Pin apps with drag and drop, set the size and the wave, or let the Dock hide when a window needs the space. The light that follows the pointer comes as Halo, Fade or Off.
 
 ### Search, apps and windows
 
@@ -99,8 +100,8 @@ Icons grow under the pointer, and a running app shows its real windows. Pin apps
     <td width="50%"><img src="docs/screenshots/launchpad.webp" alt="Launchpad"></td>
   </tr>
   <tr>
-    <td valign="top"><b>Spotlight</b>, <code>Alt + Space</code>. Apps, open windows, math, web search and clipboard history.</td>
-    <td valign="top"><b>Launchpad.</b> All your apps on one screen, with pages and live search.</td>
+    <td valign="top"><b>Spotlight</b>, <code>Alt + Space</code>. Apps, files, open windows, math, web search and clipboard history.</td>
+    <td valign="top"><b>Launchpad.</b> All your apps on one screen, with pages and a search that forgives typos. Hide the ones you never use.</td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/window-switcher.webp" alt="Glass window switcher"></td>
@@ -174,7 +175,11 @@ English, Українська, Русский, العربية, Deutsch, Françai
 
 ## Start in one minute
 
-1. Download `GlassShell-v1.1.1-Windows-x64-Portable.zip` from [Releases](https://github.com/leqsiii/GlassShell/releases).
+**Microsoft Store:** [get GlassShell](https://apps.microsoft.com/detail/9NSWXL6BFS6J). The Store signs the package and installs updates. A new version reaches the Store after Microsoft certifies it, so it can come a few days later than on GitHub.
+
+**Portable:**
+
+1. Download `GlassShell-v1.1.2-Windows-x64-Portable.zip` from [Releases](https://github.com/leqsiii/GlassShell/releases).
 2. Extract it into any folder you can write to, for example `D:\Apps\GlassShell\` or a USB stick.
 3. Run `glass_shell.exe`.
 
@@ -292,6 +297,10 @@ Windows 10 and 60 Hz screens are not tested yet, and other hardware can behave d
 The song in the screenshots is "Flow State" by [Punch Deck](https://soundcloud.com/punch-deck), CC BY 3.0. Weather data comes from [Open-Meteo](https://open-meteo.com).
 
 If you like GlassShell, a ⭐ helps other people find it.
+
+## Support the project
+
+GlassShell is free. If you want to help, donate to the [monobank jar](https://send.monobank.ua/jar/3DTgzTonB5) (card `4874 1000 3710 7441`). The money goes to a digital signature for the program, and what is left goes to further development. A donation unlocks nothing.
 
 ## License
 

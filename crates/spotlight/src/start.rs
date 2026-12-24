@@ -16,8 +16,8 @@ use glass_gfx::{
     draw_glass_surface, draw_search_field, draw_specular_rim, draw_tile_plate, draw_vec_gear,
     draw_vec_search, force_foreground_window, monitor_from_cursor, os_backdrop_tier,
     show_glass_popover_themed_rtl, ActiveModalGuard, ControlState, DesignTokens, FontWeight,
-    GfxSurface, GlassBackdropWindow, GlassSurfaceLevel, IconBitmap, OsBackdropTier, PopoverAnchor,
-    PopoverEntry, RoundedBlurBackdrop, TextAlign, HAIRLINE_DARK, HAIRLINE_LIGHT,
+    GfxSurface, GlassBackdropWindow, GlassSurfaceLevel, HoverFade, IconBitmap, OsBackdropTier,
+    PopoverAnchor, PopoverEntry, RoundedBlurBackdrop, TextAlign, HAIRLINE_DARK, HAIRLINE_LIGHT,
 };
 use glass_win_shell::file_search::{
     list_settings_tasks, open_settings_task, parent_folder, FileHit, FolderScan, SearchIndex,
@@ -317,9 +317,13 @@ struct StartState {
     /// 0 when a view has just been switched to, 1 once it has arrived.
     view_spring: Spring,
     view_from: (f32, f32),
-    /// The one highlight that glides between items: x, y, width, height.
+    /// The keyboard's highlight, which glides between items: x, y, width, height.
     pill: [Spring; 4],
     pill_alpha: Spring,
+    /// The mouse's highlight. It lights up in place, because a gliding one trails a fast pointer.
+    glow: HoverFade<Target>,
+    /// What is focused was pointed at, not reached with the keys.
+    by_pointer: bool,
     /// Home and the app list show no highlight until the mouse or the arrows ask for one.
     focus_visible: bool,
     pressed: Option<Target>,
@@ -329,6 +333,8 @@ struct StartState {
     closed: bool,
     animating: bool,
     last_frame: Instant,
+    /// What a gliding highlight leaves as it is, see [`PanelLayers`].
+    layers: Option<PanelLayers>,
     applied_pose: Option<(f32, f32, f32)>,
     activated: bool,
     opened_at: Instant,
@@ -358,7 +364,26 @@ fn contains(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
+/// The panel as two pictures, one below the highlight and one above it. While only the highlight
+/// moves, a frame is these two and the highlight, so it fits into one refresh of a 240 Hz screen.
+struct PanelLayers {
+    below: glass_gfx::FrameSnapshot,
+    above: glass_gfx::FrameSnapshot,
+    look: HoverLook,
+}
+
+/// What the pointer changes besides the highlight: the focus ring of the search field and the
+/// button under the pointer.
+type HoverLook = (bool, Option<Target>);
+
 impl StartState {
+    fn hover_look(&self) -> HoverLook {
+        let lit = self
+            .hover
+            .filter(|t| !matches!(t, Target::Entry(_) | Target::Link(_)));
+        (self.side_focus.is_none(), lit)
+    }
+
     fn footer_top(&self) -> f32 {
         self.height - PAD
     }
@@ -917,6 +942,7 @@ impl StartState {
         self.side_focus = None;
         self.focus_visible = false;
         self.pill_alpha.snap(0.0);
+        self.glow = HoverFade::default();
         self.scroll = 0.0;
         self.scroll_spring.snap(0.0);
     }
@@ -933,7 +959,10 @@ impl StartState {
     /// Aims the highlight at what is focused; it keeps its velocity when retargeted mid-flight.
     /// Its vertical position is kept in list coordinates so scrolling carries it along.
     fn sync_pill(&mut self) {
+        let pointed = self.pointed();
+        self.glow.follow(pointed, &self.tokens.motion);
         let target = match self.side_focus {
+            _ if pointed.is_some() => None,
             Some(i) => Some((self.link_rect(i), 0.0)),
             None if self.focus_visible || self.view == View::Search => self
                 .entry_rect(self.selected)
@@ -962,7 +991,55 @@ impl StartState {
         }
     }
 
+    /// The item the mouse highlights. In the results the highlight stays on the selection.
+    fn pointed(&self) -> Option<Target> {
+        if !self.by_pointer {
+            return None;
+        }
+        match self.side_focus {
+            Some(i) => Some(Target::Link(i)),
+            None => (self.focus_visible && self.view != View::Search)
+                .then_some(Target::Entry(self.selected)),
+        }
+    }
+
+    fn draw_glow(&self) {
+        let links = (0..self.links().len()).map(|i| (Target::Link(i), Some(self.link_rect(i))));
+        for (target, r) in links {
+            self.draw_glow_at(target, r);
+        }
+        if self.view == View::Search {
+            return;
+        }
+        let in_list = self.view == View::AllApps;
+        if in_list {
+            let clip = rect(0.0, BODY_Y, WIDTH, self.footer_top() - BODY_Y);
+            unsafe {
+                self.surface
+                    .d2d_ctx
+                    .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            }
+        }
+        for i in 0..self.entries.len() {
+            let r = self.entry_rect(i).map(|r| self.mirror(r));
+            self.draw_glow_at(Target::Entry(i), r);
+        }
+        if in_list {
+            unsafe {
+                self.surface.d2d_ctx.PopAxisAlignedClip();
+            }
+        }
+    }
+
+    fn draw_glow_at(&self, target: Target, r: Option<D2D_RECT_F>) {
+        let level = self.glow.level(target);
+        if let Some(r) = r.filter(|_| level > 0.0) {
+            self.wash(self.pressed_rect(target, r), level);
+        }
+    }
+
     fn draw_pill(&self) {
+        self.draw_glow();
         let alpha = self.pill_alpha.value.clamp(0.0, 1.0);
         if alpha <= 0.01 {
             return;
@@ -1046,10 +1123,6 @@ impl StartState {
 
         let mut content = self.cascading();
         content |= motion.step_spring(&mut self.view_spring, dt);
-        content |= motion.step_spring(&mut self.pill_alpha, dt);
-        for spring in &mut self.pill {
-            content |= motion.step_spring(spring, dt);
-        }
         content |= motion.step_spring(&mut self.press, dt);
         if motion.step_spring(&mut self.scroll_spring, dt)
             || self.scroll != self.scroll_spring.value
@@ -1058,9 +1131,20 @@ impl StartState {
             self.request_icons();
             content = true;
         }
+        // In the results a passing pointer also marks rows, so they are always painted whole.
+        let only_highlight = !content && self.view != View::Search;
+        content |= self.glow.is_moving();
+        content |= motion.step_spring(&mut self.pill_alpha, dt);
+        for spring in &mut self.pill {
+            content |= motion.step_spring(spring, dt);
+        }
 
         // Also on the step that settles a spring: that position still has to be drawn.
-        self.render();
+        if only_highlight {
+            self.render_highlight();
+        } else {
+            self.render();
+        }
         self.apply_pose();
         self.animating = opening || content;
     }
@@ -1171,11 +1255,68 @@ impl StartState {
         self.hits.push((r, target));
     }
 
+    /// Paints the whole panel.
     fn render(&mut self) {
+        self.layers = None;
         self.sync_pill();
         // The guard borrows the context, not the state, so hit rects can be recorded.
         let frame = self.surface.begin_frame_guard();
         self.hits.clear();
+        self.draw_below();
+        self.draw_pill();
+        self.draw_above();
+        self.finish(frame);
+    }
+
+    /// Paints a frame in which nothing but the highlight has moved.
+    fn render_highlight(&mut self) {
+        self.sync_pill();
+        let look = self.hover_look();
+        let frame = self.surface.begin_frame_guard();
+        let layers = self.layers.take().filter(|l| {
+            l.look == look
+                && self.surface.snapshot_is_current(&l.below)
+                && self.surface.snapshot_is_current(&l.above)
+        });
+        let layers = match layers.map_or_else(|| self.capture_layers(look), Ok) {
+            Ok(layers) => layers,
+            Err(e) => {
+                log_msg(LogLevel::Warn, "start", &format!("No panel layers: {e}"));
+                self.surface.clear_frame();
+                self.hits.clear();
+                self.draw_below();
+                self.draw_pill();
+                self.draw_above();
+                self.finish(frame);
+                return;
+            }
+        };
+        self.surface.draw_snapshot(&layers.below);
+        self.draw_pill();
+        self.surface.draw_snapshot_over(&layers.above);
+        self.layers = Some(layers);
+        self.finish(frame);
+    }
+
+    /// Paints both layers into the open frame, one after the other, and copies them.
+    fn capture_layers(&mut self, look: HoverLook) -> windows::core::Result<PanelLayers> {
+        self.hits.clear();
+        self.draw_below();
+        let below = self.surface.capture_frame(self.surface.height_px())?;
+        self.surface.clear_frame();
+        self.draw_above();
+        let above = self.surface.capture_frame(self.surface.height_px())?;
+        Ok(PanelLayers { below, above, look })
+    }
+
+    fn finish(&self, frame: glass_gfx::FrameGuard) {
+        if let Err(e) = frame.finish_immediate(&self.surface) {
+            log_msg(LogLevel::Warn, "start", &format!("Cannot present: {e}"));
+        }
+    }
+
+    /// The glass of the panel and the search field.
+    fn draw_below(&mut self) {
         let panel = rect(0.5, 0.5, WIDTH - 1.0, self.height - 1.0);
         if self.tokens.dark {
             draw_glass_surface(
@@ -1197,8 +1338,10 @@ impl StartState {
             draw_specular_rim(&self.surface, panel, R_POPOVER, &self.tokens, 1.0);
         }
         self.search_field();
-        self.draw_pill();
+    }
 
+    /// The lists, the buttons and the side column.
+    fn draw_above(&mut self) {
         let arrived = self.view_spring.value;
         let (dx, dy) = (
             self.view_from.0 * (1.0 - arrived),
@@ -1222,9 +1365,6 @@ impl StartState {
             self.surface.d2d_ctx.SetTransform(&Matrix3x2::identity());
         }
         self.draw_side();
-        if let Err(e) = frame.finish_immediate(&self.surface) {
-            log_msg(LogLevel::Warn, "start", &format!("Cannot present: {e}"));
-        }
     }
 
     fn search_field(&mut self) {
@@ -1684,6 +1824,12 @@ impl StartState {
     /// Retargets hover springs and wakes the frame loop without a blocking paint.
     /// Under a popup of ours only the popup's loop runs, so the panel is painted here.
     fn refresh(&mut self) {
+        self.layers = None;
+        self.refresh_highlight();
+    }
+
+    /// [`Self::refresh`] after a change that [`HoverLook`] and the highlight show in full.
+    fn refresh_highlight(&mut self) {
         if IN_POPUP.get() {
             self.render();
         } else {
@@ -2014,6 +2160,8 @@ fn create_state(
             view_from: (0.0, 0.0),
             pill: [Spring::new(0.0, snappy); 4],
             pill_alpha: Spring::new(0.0, snappy),
+            glow: HoverFade::default(),
+            by_pointer: false,
             focus_visible: false,
             pressed: None,
             press: Spring::new(1.0, snappy),
@@ -2022,6 +2170,7 @@ fn create_state(
             closed: false,
             animating,
             last_frame: Instant::now(),
+            layers: None,
             applied_pose: None,
             activated: false,
             opened_at: Instant::now(),
@@ -2229,6 +2378,17 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         WM_KEYDOWN => {
             let vk = wparam.0 as u16;
             with_state(|st| {
+                let moves_focus = [
+                    VK_TAB.0,
+                    VK_ESCAPE.0,
+                    VK_UP.0,
+                    VK_DOWN.0,
+                    VK_LEFT.0,
+                    VK_RIGHT.0,
+                ];
+                if moves_focus.contains(&vk) {
+                    st.by_pointer = false;
+                }
                 if vk == VK_TAB.0 {
                     st.side_focus = match st.side_focus {
                         Some(_) => None,
@@ -2283,6 +2443,7 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 let target = st.target_at(x, y);
                 if target != st.hover {
                     st.hover = target;
+                    st.by_pointer = true;
                     // In the results the selection moves by click or arrows only, so the action
                     // pane doesn't change under a passing pointer.
                     match target {
@@ -2297,7 +2458,7 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                             st.focus_visible = false;
                         }
                     }
-                    st.refresh();
+                    st.refresh_highlight();
                 }
             });
         }

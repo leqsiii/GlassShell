@@ -7,6 +7,9 @@ use glass_gfx::{
     FontWeight, GfxSurface, GlassBackdropWindow, GlassSurfaceLevel, IconBitmap, OsBackdropTier,
     PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign, HAIRLINE_DARK, HAIRLINE_LIGHT,
 };
+use glass_win_shell::file_search::{parent_folder, FileHit, FolderScan, SearchIndex};
+pub(crate) use glass_win_shell::fuzzy_app_score;
+use glass_win_shell::open_file_location;
 use glass_win_shell::{
     activate_or_toggle_window, clear_clipboard_history, copy_text_to_clipboard,
     enumerate_app_windows, extract_icon_for_app, extract_icon_from_hwnd,
@@ -18,6 +21,7 @@ use glass_win_shell::{
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
@@ -47,6 +51,60 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const WM_APP_SPOT_APPS_READY: u32 = WM_APP + 61;
+const WM_APP_SPOT_FILES_READY: u32 = WM_APP + 63;
+/// Rows kept for files when something matches, so programs cannot push them all out.
+const FILE_ROWS: usize = 4;
+
+/// The last answer of the file search: the query it was for and what it found.
+type FileInbox = Arc<Mutex<Option<(String, Vec<FileHit>)>>>;
+
+/// Windows Search, or the user's own folders when it does not answer. Newest query only; the
+/// thread ends when the panel drops the sender.
+fn start_file_worker(hwnd: isize, inbox: FileInbox) -> Option<Sender<String>> {
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let spawned = std::thread::Builder::new()
+        .name("glass-spot-files".into())
+        .spawn(move || {
+            // Declared first so COM outlives the index connection.
+            let _com = ComApartmentGuard::init_sta().ok();
+            let index = SearchIndex::open();
+            let mut scan: Option<FolderScan> = None;
+            while let Ok(mut query) = rx.recv() {
+                while let Ok(newer) = rx.try_recv() {
+                    query = newer;
+                }
+                let hits = match index {
+                    Some(ref index) => index.search(&query, FILE_ROWS),
+                    None => scan
+                        .get_or_insert_with(FolderScan::of_user_folders)
+                        .search(&query, FILE_ROWS),
+                };
+                if let Ok(mut slot) = inbox.lock() {
+                    *slot = Some((query, hits));
+                }
+                // Fails only when the panel has already closed.
+                let _ = unsafe {
+                    PostMessageW(
+                        HWND(hwnd as *mut _),
+                        WM_APP_SPOT_FILES_READY,
+                        WPARAM(0),
+                        LPARAM(0),
+                    )
+                };
+            }
+        });
+    match spawned {
+        Ok(_) => Some(tx),
+        Err(e) => {
+            glass_core::logging::log_msg(
+                glass_core::LogLevel::Error,
+                "spotlight",
+                &format!("Cannot start the file search: {e}"),
+            );
+            None
+        }
+    }
+}
 pub(crate) const WM_APP_SPOT_ICON_READY: u32 = WM_APP + 62;
 
 pub(crate) type SpotRawIcon = Option<(u32, u32, Vec<u8>)>;
@@ -276,6 +334,7 @@ impl SpotSystemCmd {
 
 #[derive(Debug, Clone)]
 enum SearchResult {
+    File(FileHit),
     Calc(String),
     Window(WindowInfo),
     App(InstalledApp),
@@ -316,6 +375,9 @@ struct SpotlightState {
     apps_rev: u64,
     windows: Vec<WindowInfo>,
     results: Vec<SearchResult>,
+    files: Vec<FileHit>,
+    file_inbox: FileInbox,
+    file_tx: Option<Sender<String>>,
     selected: usize,
     /// Command waiting for its second Enter or click, and when the first one came.
     armed: Option<(SpotSystemCmd, Instant)>,
@@ -357,7 +419,7 @@ pub fn set_spotlight_memory_budget(budget: MemoryBudget) {
 const INPUT_H: f32 = 54.0;
 const ROW_H: f32 = 38.0;
 const SECTION_HDR_H: f32 = 24.0;
-const MAX_RESULTS: usize = 7;
+const MAX_RESULTS: usize = 9;
 
 /// Pure helper computing the next `paused_until_unix` value when toggling the `Pause 5m` pill.
 pub fn toggle_clipboard_pause_5m(now_unix: u64, currently_paused: bool) -> Option<u64> {
@@ -390,6 +452,7 @@ fn spot_radius_dip(tokens: &DesignTokens) -> f32 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SpotSection {
+    Files,
     OpenWindows,
     Clipboard,
 }
@@ -398,6 +461,7 @@ fn row_section(res: &SearchResult) -> Option<SpotSection> {
     match res {
         SearchResult::Window(_) => Some(SpotSection::OpenWindows),
         SearchResult::Clipboard(_) => Some(SpotSection::Clipboard),
+        SearchResult::File(_) => Some(SpotSection::Files),
         _ => None,
     }
 }
@@ -498,43 +562,6 @@ fn matches_at_word_start(text: &str, ql: &str) -> bool {
     })
 }
 
-pub(crate) fn fuzzy_app_score(name: &str, ql: &str) -> Option<i32> {
-    let nl = name.to_lowercase();
-    if nl == ql {
-        return Some(1000);
-    }
-    if nl.starts_with(ql) {
-        return Some(800 - (nl.len().min(60) as i32));
-    }
-    if nl
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|w| w.starts_with(ql))
-    {
-        return Some(650 - (nl.len().min(60) as i32));
-    }
-    if let Some(pos) = nl.find(ql) {
-        return Some(450 - (pos.min(80) as i32) * 2 - (nl.len().min(60) as i32));
-    }
-    // Ordered character subsequence fallback
-    let mut q_chars = ql.chars();
-    let mut cur = q_chars.next()?;
-    let mut gaps = 0i32;
-    let mut started = false;
-    for ch in nl.chars() {
-        if ch == cur {
-            started = true;
-            if let Some(next) = q_chars.next() {
-                cur = next;
-            } else {
-                return Some((220 - gaps * 4).max(10));
-            }
-        } else if started {
-            gaps += 1;
-        }
-    }
-    None
-}
-
 impl SpotlightState {
     fn drain_ready_icons(&mut self) -> bool {
         let Some(ref worker) = self.icon_worker else {
@@ -569,6 +596,7 @@ impl SpotlightState {
                 .iter()
                 .filter_map(|res| match res {
                     SearchResult::App(app) => Some(app.launch_path.clone()),
+                    SearchResult::File(file) => Some(file.path.clone()),
                     SearchResult::Window(win) => Some(format!("win:{}", win.exe_path)),
                     SearchResult::Clipboard(entry) => match &entry.kind {
                         ClipboardEntryKind::Image { image_id, .. } => {
@@ -585,11 +613,18 @@ impl SpotlightState {
             }
         }
         for res in &self.results {
+            // A file gets its icon from the shell, the same way as a program.
+            let shell_item = match res {
+                SearchResult::App(app) => Some((&app.launch_path, app.icon_path.clone())),
+                SearchResult::File(file) => Some((&file.path, None)),
+                _ => None,
+            };
             match res {
-                SearchResult::App(app) => {
-                    if !self.icons.contains_key(&app.launch_path)
-                        && !self.in_flight_icons.contains(&app.launch_path)
-                    {
+                SearchResult::App(_) | SearchResult::File(_) => {
+                    let Some((path, icon_path)) = shell_item else {
+                        continue;
+                    };
+                    if !self.icons.contains_key(path) && !self.in_flight_icons.contains(path) {
                         let worker = self.icon_worker.get_or_insert_with(|| {
                             SpotIconWorker::start(
                                 self.hwnd.0 as isize,
@@ -599,15 +634,15 @@ impl SpotlightState {
                         if worker
                             .tx
                             .send(SpotIconJob {
-                                key: app.launch_path.clone(),
+                                key: path.clone(),
                                 kind: SpotIconJobKind::App {
-                                    launch_path: app.launch_path.clone(),
-                                    icon_path: app.icon_path.clone(),
+                                    launch_path: path.clone(),
+                                    icon_path,
                                 },
                             })
                             .is_ok()
                         {
-                            self.in_flight_icons.insert(app.launch_path.clone());
+                            self.in_flight_icons.insert(path.clone());
                         }
                     }
                 }
@@ -762,9 +797,17 @@ impl SpotlightState {
 
                 // Always reserve 1 slot for the web/URL search action
                 let app_cap = MAX_RESULTS.saturating_sub(1);
-                let free = app_cap.saturating_sub(self.results.len());
+                let free = app_cap.saturating_sub(self.results.len() + self.files.len());
                 self.results
                     .extend(scored.into_iter().take(free).map(|(_, _, res)| res));
+                let spare = app_cap.saturating_sub(self.results.len());
+                self.results.extend(
+                    self.files
+                        .iter()
+                        .take(spare)
+                        .cloned()
+                        .map(SearchResult::File),
+                );
 
                 // Optional Clipboard History matches appended only into spare slots (never displaces calc/windows/apps)
                 if is_clipboard_history_enabled() && self.results.len() < app_cap && ql.len() >= 2 {
@@ -785,6 +828,23 @@ impl SpotlightState {
             self.selected = 0;
         }
         self.ensure_visible_icons();
+    }
+
+    /// Asks for files for the text in the field. The answer comes as `WM_APP_SPOT_FILES_READY`.
+    fn search_files(&mut self) {
+        self.files.clear();
+        let q = self.query.trim();
+        if q.chars().count() < 2 {
+            return;
+        }
+        if self.file_tx.is_none() {
+            self.file_tx = start_file_worker(self.hwnd.0 as isize, Arc::clone(&self.file_inbox));
+        }
+        if let Some(tx) = &self.file_tx {
+            if tx.send(q.to_string()).is_err() {
+                self.file_tx = None;
+            }
+        }
     }
 
     fn select(&mut self, idx: usize) {
@@ -867,6 +927,16 @@ impl SpotlightState {
             }
             SearchResult::Clipboard(entry) => {
                 let _ = restore_clipboard_entry(entry.id);
+                self.closed = true;
+            }
+            SearchResult::File(file) => {
+                self.executed_action = true;
+                // SAFETY: reads the key state of the message being handled.
+                if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 {
+                    open_file_location(&file.path);
+                } else {
+                    launch_app(&file.path, "");
+                }
                 self.closed = true;
             }
             SearchResult::Web(q) => {
@@ -1284,6 +1354,7 @@ impl SpotlightState {
                         }
                         if let Some(ref sf) = sec_font {
                             let hdr_lbl = match sec {
+                                SpotSection::Files => self.lang.t("start.files").to_uppercase(),
                                 SpotSection::OpenWindows => {
                                     self.lang.t("spot.open_windows").to_uppercase()
                                 }
@@ -1467,8 +1538,13 @@ impl SpotlightState {
                     };
 
                     match res {
-                        SearchResult::App(app) => {
-                            if let Some(Some(bmp)) = self.icons.get(&app.launch_path) {
+                        SearchResult::App(_) | SearchResult::File(_) => {
+                            let key = match res {
+                                SearchResult::App(app) => Some(&app.launch_path),
+                                SearchResult::File(file) => Some(&file.path),
+                                _ => None,
+                            };
+                            if let Some(Some(bmp)) = key.and_then(|k| self.icons.get(k)) {
                                 let src = D2D_RECT_F {
                                     left: 0.0,
                                     top: 0.0,
@@ -1720,6 +1796,20 @@ impl SpotlightState {
                                     ),
                                 }
                             }
+                            SearchResult::File(file) => (
+                                if file.name.chars().count() > 54 {
+                                    format!("{}…", file.name.chars().take(52).collect::<String>())
+                                } else {
+                                    file.name.clone()
+                                },
+                                // Which of two files with one name: its folder.
+                                Path::new(&parent_folder(&file.path))
+                                    .file_name()
+                                    .map(|n| n.to_string_lossy().chars().take(24).collect())
+                                    .unwrap_or_default(),
+                                false,
+                                false,
+                            ),
                             SearchResult::Web(q) => (
                                 if looks_like_url(q) {
                                     format!("{}  {q}", self.lang.t("spot.open_url_prefix"))
@@ -1865,6 +1955,22 @@ unsafe fn spot_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             });
             LRESULT(0)
         }
+        WM_APP_SPOT_FILES_READY => {
+            SPOT.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        let found = st.file_inbox.lock().ok().and_then(|mut slot| slot.take());
+                        // An answer for an older text is dropped.
+                        if let Some((_, hits)) = found.filter(|(q, _)| q == st.query.trim()) {
+                            st.files = hits;
+                            st.rebuild_results();
+                            st.render();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
         WM_APP_SPOT_APPS_READY => {
             let (rev, fresh) = get_cached_installed_apps_with_rev();
             SPOT.with(|cell| {
@@ -1889,6 +1995,7 @@ unsafe fn spot_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                         if let Ok(mut guard) = cell.try_borrow_mut() {
                             if let Some(st) = guard.as_mut() {
                                 st.query.push(c);
+                                st.search_files();
                                 st.rebuild_results();
                                 st.render();
                             }
@@ -1912,6 +2019,7 @@ unsafe fn spot_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                             } else {
                                 st.query.pop();
                             }
+                            st.search_files();
                             st.rebuild_results();
                             st.render();
                         } else if vk == VK_DOWN.0 && !st.results.is_empty() {
@@ -2188,7 +2296,7 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
         });
 
         let width_dip = 620.0_f32;
-        let height_dip = INPUT_H + 24.0 + SECTION_HDR_H * 2.0 + (MAX_RESULTS as f32 * ROW_H);
+        let height_dip = INPUT_H + 24.0 + SECTION_HDR_H * 3.0 + (MAX_RESULTS as f32 * ROW_H);
         let mon = monitor_from_cursor();
         let dpi = mon.dpi;
         let raw_w_px = (width_dip * dpi / 96.0).round() as i32;
@@ -2359,6 +2467,9 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
             apps_rev,
             windows,
             results: Vec::new(),
+            files: Vec::new(),
+            file_inbox: FileInbox::default(),
+            file_tx: None,
             selected: 0,
             pause_pill_rect: None,
             hover_pause_pill: false,

@@ -9,11 +9,11 @@ use glass_core::{
 };
 use glass_gfx::{
     clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, draw_button, draw_dialog_frame,
-    draw_focus_ring, draw_semantic_badge, draw_vec_check, draw_vec_dock_glyph, draw_vec_file_doc,
-    draw_vec_keyboard, draw_vec_music_note, draw_vec_theme, draw_vec_widgets_grid,
-    is_device_loss_hr, monitor_from_cursor, os_backdrop_tier, ActiveModalGuard, ButtonVariant,
-    ControlState, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, OsBackdropTier,
-    PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign,
+    draw_focus_ring, draw_semantic_badge, draw_vec_check, draw_vec_coffee, draw_vec_dock_glyph,
+    draw_vec_file_doc, draw_vec_search, draw_vec_widgets_grid, is_device_loss_hr,
+    monitor_from_cursor, os_backdrop_tier, ActiveModalGuard, ButtonVariant, ControlState,
+    DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, OsBackdropTier, PopupAlignX,
+    PopupAlignY, RoundedBlurBackdrop, TextAlign,
 };
 use std::cell::RefCell;
 use windows::core::w;
@@ -283,11 +283,10 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
             let icon_cy = ry + row_h * 0.5;
             let icon_c = t.accent;
             let _ = match item.id {
-                "desktop_drag" => draw_vec_file_doc(surface, icon_cx, icon_cy, 24.0, icon_c, false),
-                "music_effects" => draw_vec_music_note(surface, icon_cx, icon_cy, 24.0, icon_c),
-                "dock_edge" => draw_vec_dock_glyph(surface, icon_cx, icon_cy, 24.0, icon_c),
-                "button_light" => draw_vec_theme(surface, icon_cx, icon_cy, 24.0, icon_c),
-                "layout_switch" => draw_vec_keyboard(surface, icon_cx, icon_cy, 24.0, icon_c),
+                "file_search" => draw_vec_file_doc(surface, icon_cx, icon_cy, 24.0, icon_c, false),
+                "smart_search" => draw_vec_search(surface, icon_cx, icon_cy, 24.0, icon_c),
+                "dock_glint" => draw_vec_dock_glyph(surface, icon_cx, icon_cy, 24.0, icon_c),
+                "support" => draw_vec_coffee(surface, icon_cx, icon_cy, 24.0, icon_c),
                 "since_1_1" => draw_vec_widgets_grid(surface, icon_cx, icon_cy, 24.0, icon_c),
                 _ => draw_vec_check(surface, icon_cx, icon_cy, 24.0, icon_c),
             };

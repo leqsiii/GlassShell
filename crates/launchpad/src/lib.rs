@@ -1,3 +1,4 @@
+use glass_core::config::GeneralConfig;
 use glass_core::{
     BoundedLruCache, GlassPreset, MemoryBudget, PerformanceConfig, Spring, ThemeConfig, UiLang,
 };
@@ -7,6 +8,7 @@ use glass_gfx::{
     ActiveModalGuard, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, IconBitmap,
     OsBackdropTier, PopoverAnchor, PopoverEntry, RoundedBlurBackdrop, TextAlign,
 };
+use glass_win_shell::fuzzy_app_score;
 use glass_win_shell::{
     extract_icon_for_app, get_cached_installed_apps_with_rev, is_apps_scan_in_progress,
     is_installed_apps_cache_fresh, launch_app, launch_app_as_admin, open_file_location,
@@ -380,6 +382,9 @@ pub enum LaunchpadOutcome {
 pub struct LaunchpadResult {
     pub dock_action: LaunchpadOutcome,
     pub updated_launchpad_pins: Option<Vec<String>>,
+    pub updated_hidden: Option<Vec<String>>,
+    /// Name in lower case of the program started from here.
+    pub launched: Option<String>,
 }
 
 const COLS: usize = 7;
@@ -391,6 +396,7 @@ const APP_ADMIN: usize = 2;
 const APP_LP_PIN_TOGGLE: usize = 3;
 const APP_PIN_TOGGLE: usize = 4;
 const APP_LOCATION: usize = 5;
+const APP_HIDE_TOGGLE: usize = 6;
 
 struct LpHost {
     hwnd: HWND,
@@ -406,6 +412,13 @@ struct CachedLaunchpadFonts {
 }
 
 struct LaunchpadState {
+    hidden: Vec<String>,
+    hidden_dirty: bool,
+    /// The grid lists the hidden programs, to bring one back.
+    show_hidden: bool,
+    launches: std::collections::BTreeMap<String, u32>,
+    /// Path of the program started from here.
+    launched: Option<String>,
     hwnd: HWND,
     comp_blur: Option<RoundedBlurBackdrop>,
     win10_backdrop: Option<GlassBackdropWindow>,
@@ -764,32 +777,53 @@ impl LaunchpadState {
         self.refilter();
     }
 
+    fn toggle_hidden(&mut self, name: &str) {
+        let lower = name.to_lowercase();
+        if let Some(pos) = self.hidden.iter().position(|h| *h == lower) {
+            self.hidden.remove(pos);
+        } else {
+            self.hidden.push(lower);
+        }
+        // Nothing left to bring back.
+        self.show_hidden &= !self.hidden.is_empty();
+        self.hidden_dirty = true;
+        self.refilter();
+    }
+
     fn refilter(&mut self) {
         if self.cached_labels_utf16.len() != self.apps.len() {
             self.rebuild_label_caches();
         }
         let ql = self.query.trim().to_lowercase();
-        let mut keys: Vec<(usize, Option<usize>, String)> = self
+        let mut keys: Vec<(usize, Option<usize>, String, i32)> = self
             .apps
             .iter()
             .enumerate()
             .filter_map(|(i, a)| {
                 let lower_name = a.name.to_lowercase();
-                if ql.is_empty() || lower_name.contains(&ql) {
-                    Some((i, self.lp_pin_rank(&a.launch_path), lower_name))
-                } else {
-                    None
+                if self.hidden.contains(&lower_name) != self.show_hidden {
+                    return None;
                 }
+                let score = if ql.is_empty() {
+                    0
+                } else {
+                    let used = self.launches.get(&lower_name).copied().unwrap_or(0);
+                    fuzzy_app_score(&a.name, &ql)? + used.min(20) as i32 * 10
+                };
+                Some((i, self.lp_pin_rank(&a.launch_path), lower_name, score))
             })
             .collect();
         // Pinned Launchpad apps always appear first in user's pin order (zero allocs inside comparator!).
-        keys.sort_by(|a, b| match (a.1, b.1) {
-            (Some(ra), Some(rb)) => ra.cmp(&rb),
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => a.2.cmp(&b.2),
+        // A search puts the best answer first; pins decide between equal ones.
+        keys.sort_by(|a, b| {
+            b.3.cmp(&a.3).then_with(|| match (a.1, b.1) {
+                (Some(ra), Some(rb)) => ra.cmp(&rb),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => a.2.cmp(&b.2),
+            })
         });
-        self.filtered = keys.into_iter().map(|(i, _, _)| i).collect();
+        self.filtered = keys.into_iter().map(|(i, ..)| i).collect();
         let pages = self.page_count();
         let max_p = pages.saturating_sub(1);
         if pages <= 1 || self.page > max_p {
@@ -2077,6 +2111,7 @@ fn handle_launchpad_rclick(x_px: i32, y_px: i32) {
                 app.launch_path.clone(),
                 st.is_lp_pinned(&app.launch_path),
                 st.is_pinned(&app.launch_path),
+                st.hidden.contains(&app.name.to_lowercase()),
             ))
         });
         if hit_app.is_some() {
@@ -2090,6 +2125,18 @@ fn handle_launchpad_rclick(x_px: i32, y_px: i32) {
                 hit_app,
             ));
         }
+        let empty = !st.is_in_search_area(xd, yd) && !st.is_in_dots_area(xd, yd);
+        if empty && !st.hidden.is_empty() {
+            st.menu_open = true;
+            return Some((
+                st.hwnd,
+                st.lang,
+                st.theme.clone(),
+                st.origin_x + x_px,
+                st.origin_y + y_px,
+                None,
+            ));
+        }
         // Right-clicking unused empty Launchpad background (outside tiles, search bar, and
         // pagination dots) smoothly dismisses Launchpad like macOS.
         if !st.is_in_search_area(xd, yd) && !st.is_in_dots_area(xd, yd) {
@@ -2098,15 +2145,11 @@ fn handle_launchpad_rclick(x_px: i32, y_px: i32) {
         None
     });
 
-    let Some((
-        lp_hwnd,
-        lang,
-        theme,
-        screen_x_px,
-        screen_y_px,
-        Some((name, path, is_lp_pinned, is_dock_pinned)),
-    )) = info
-    else {
+    let Some((lp_hwnd, lang, theme, screen_x_px, screen_y_px, hit_app)) = info else {
+        return;
+    };
+    let Some((name, path, is_lp_pinned, is_dock_pinned, is_hidden)) = hit_app else {
+        show_hidden_menu(lp_hwnd, lang, &theme, screen_x_px, screen_y_px);
         return;
     };
 
@@ -2147,6 +2190,13 @@ fn handle_launchpad_rclick(x_px: i32, y_px: i32) {
             label: lang.t("lp.open_location").into(),
             danger: false,
         },
+        PopoverEntry::Item {
+            id: APP_HIDE_TOGGLE,
+            label: lang
+                .t(if is_hidden { "lp.unhide" } else { "lp.hide" })
+                .into(),
+            danger: false,
+        },
     ];
 
     let choice = show_glass_popover_themed_rtl(
@@ -2163,11 +2213,17 @@ fn handle_launchpad_rclick(x_px: i32, y_px: i32) {
             if let Some(st) = guard.as_mut() {
                 st.menu_open = false;
                 match choice {
+                    Some(APP_HIDE_TOGGLE) => {
+                        st.toggle_hidden(&name);
+                        external_action = 4;
+                    }
                     Some(APP_OPEN) => {
+                        st.launched = Some(path.clone());
                         external_action = 1;
                         st.closed = true;
                     }
                     Some(APP_ADMIN) => {
+                        st.launched = Some(path.clone());
                         external_action = 2;
                         st.closed = true;
                     }
@@ -2217,6 +2273,54 @@ fn handle_launchpad_rclick(x_px: i32, y_px: i32) {
         }
         _ => {}
     }
+}
+
+/// Right click on the empty background while programs are hidden: list them, or go back.
+fn show_hidden_menu(lp_hwnd: HWND, lang: UiLang, theme: &ThemeConfig, x_px: i32, y_px: i32) {
+    let label = LP.with(|c| {
+        let guard = c.try_borrow().ok()?;
+        let st = guard.as_ref()?;
+        Some(if st.show_hidden {
+            lang.t("lp.show_all").to_string()
+        } else {
+            format!("{} ({})", lang.t("lp.show_hidden"), st.hidden.len())
+        })
+    });
+    let choice = label.and_then(|label| {
+        show_glass_popover_themed_rtl(
+            x_px,
+            y_px,
+            PopoverAnchor::BelowTopBar,
+            theme,
+            lang.is_rtl(),
+            vec![PopoverEntry::Item {
+                id: 1,
+                label,
+                danger: false,
+            }],
+        )
+    });
+    LP.with(|c| {
+        if let Ok(mut guard) = c.try_borrow_mut() {
+            if let Some(st) = guard.as_mut() {
+                st.menu_open = false;
+                if choice.is_some() {
+                    st.show_hidden = !st.show_hidden;
+                    st.page = 0;
+                    st.page_spring.snap(0.0);
+                    st.refilter();
+                }
+            }
+        }
+    });
+    force_foreground_window(lp_hwnd);
+    LP.with(|c| {
+        if let Ok(mut guard) = c.try_borrow_mut() {
+            if let Some(st) = guard.as_mut() {
+                st.render();
+            }
+        }
+    });
 }
 
 unsafe extern "system" fn lp_wnd_proc(
@@ -2677,6 +2781,7 @@ unsafe fn lp_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                             LaunchpadClickAction::LaunchSlot(slot) => {
                                 if let Some(&app_idx) = st.page_slice().get(slot) {
                                     launch_target = Some(st.apps[app_idx].launch_path.clone());
+                                    st.launched = launch_target.clone();
                                 }
                                 st.request_close();
                             }
@@ -2724,7 +2829,10 @@ unsafe fn lp_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         if vk == VK_ESCAPE.0 {
-                            if !st.query.is_empty() {
+                            if st.show_hidden && st.query.is_empty() {
+                                st.show_hidden = false;
+                                st.refilter();
+                            } else if !st.query.is_empty() {
                                 st.query.clear();
                                 st.search_focused = false;
                                 st.refilter();
@@ -2747,6 +2855,7 @@ unsafe fn lp_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                             let slot = st.key_slot.unwrap_or(0);
                             if let Some(&app) = st.page_slice().get(slot) {
                                 launch_app(&st.apps[app].launch_path, "");
+                                st.launched = Some(st.apps[app].launch_path.clone());
                                 st.request_close();
                             }
                         } else if vk == VK_NEXT.0 && st.page + 1 < st.page_count() {
@@ -2835,30 +2944,20 @@ unsafe fn lp_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
     }
 }
 
-pub fn show_launchpad(
-    dock_pinned_paths: &[String],
-    launchpad_pinned_paths: &[String],
-    lang: UiLang,
-    dark_mode: bool,
-) -> LaunchpadResult {
-    let theme = ThemeConfig {
-        dark_mode,
-        ..ThemeConfig::default()
-    };
-    show_launchpad_themed(dock_pinned_paths, launchpad_pinned_paths, lang, &theme)
-}
-
 pub fn show_launchpad_themed(
     dock_pinned_paths: &[String],
-    launchpad_pinned_paths: &[String],
+    general: &GeneralConfig,
     lang: UiLang,
     theme: &ThemeConfig,
 ) -> LaunchpadResult {
+    let launchpad_pinned_paths = general.launchpad_pinned_apps.as_slice();
     let tokens = DesignTokens::from_theme(theme);
     let dark_mode = tokens.dark;
     let empty_res = LaunchpadResult {
         dock_action: LaunchpadOutcome::None,
         updated_launchpad_pins: None,
+        updated_hidden: None,
+        launched: None,
     };
     if LP_OPEN.swap(true, Ordering::SeqCst) {
         return empty_res;
@@ -3049,6 +3148,11 @@ pub fn show_launchpad_themed(
             lp_pinned_order,
             lp_pinned_lower_ranks,
             lp_pins_dirty: false,
+            hidden: general.launchpad_hidden.clone(),
+            hidden_dirty: false,
+            show_hidden: false,
+            launches: general.launchpad_launches.clone(),
+            launched: None,
             icons,
             queued_icons: HashSet::new(),
             ram_ready_queue: VecDeque::new(),
@@ -3177,7 +3281,13 @@ pub fn show_launchpad_themed(
         loader_alive.store(false, Ordering::Release);
         let (result, host_back) = LP.with(|c| {
             if let Some(s) = c.try_borrow_mut().ok().and_then(|mut g| g.take()) {
+                let launched = s.launched.as_ref().and_then(|path| {
+                    let app = s.apps.iter().find(|a| a.launch_path == *path)?;
+                    Some(app.name.to_lowercase())
+                });
                 let res = LaunchpadResult {
+                    updated_hidden: s.hidden_dirty.then(|| s.hidden.clone()),
+                    launched,
                     dock_action: s.outcome,
                     updated_launchpad_pins: if s.lp_pins_dirty {
                         Some(s.lp_pinned_order)

@@ -7,17 +7,18 @@ use glass_core::design::{
     SHEEN_LIGHT_ALPHA, SHEEN_REACH_DIP, SHEEN_REACH_RATIO,
 };
 use glass_core::{
-    AccentPalette, AnimationConfig, ChromaticEdgeMode, GlassPreset, SemanticBadgeTone, SurfaceRole,
-    ThemeConfig, ThemeMode, DARK_BASE_RGB, HAIRLINE_DARK_ALPHA, HAIRLINE_LIGHT_ALPHA,
-    LIGHT_BASE_RGB, LIGHT_INK_RGB, ROSE_PINK_RGB, SPLIT_DARK_ALPHA, SPLIT_LIGHT_ALPHA,
+    AccentPalette, AnimationConfig, ChromaticEdgeMode, DockGlintStyle, GlassPreset,
+    SemanticBadgeTone, SurfaceRole, ThemeConfig, ThemeMode, DARK_BASE_RGB, HAIRLINE_DARK_ALPHA,
+    HAIRLINE_LIGHT_ALPHA, LIGHT_BASE_RGB, LIGHT_INK_RGB, ROSE_PINK_RGB, SPLIT_DARK_ALPHA,
+    SPLIT_LIGHT_ALPHA,
 };
 use std::sync::{Mutex, OnceLock};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D_POINT_2F, D2D_RECT_F,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_PRIMITIVE_BLEND_COPY,
-    D2D1_PRIMITIVE_BLEND_SOURCE_OVER, D2D1_ROUNDED_RECT,
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
+    D2D1_PRIMITIVE_BLEND_COPY, D2D1_PRIMITIVE_BLEND_SOURCE_OVER, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 
@@ -1978,10 +1979,10 @@ pub fn draw_cursor_light(
     }
 }
 
-/// Draws a localized `±55°` cursor-tracked specular/prism catchlight gliding along the top curved
-/// bevel of the Dock pill directly above the magnified icon peak (matching `docs/design/sheets_fixed/09.html`).
-/// Works cleanly in all `ChromaticEdgeMode` modes and uses a single cached gradient brush repositioned
-/// via `SetTransform` + `with_brush_opacity` (zero per-frame gradient LRU churn).
+/// Draws a localized `±55°` cursor-tracked catchlight on the Dock pill rim (matching
+/// `docs/design/sheets_fixed/09.html`): `Halo` wraps the full rim, `Fade` lets it dissolve
+/// downward and `Off` draws nothing. Works cleanly in all `ChromaticEdgeMode` modes and uses
+/// cached gradient brushes repositioned via `SetTransform` (zero per-frame gradient LRU churn).
 pub fn draw_dock_cursor_glint_rim(
     surface: &GfxSurface,
     rect: D2D_RECT_F,
@@ -1989,7 +1990,11 @@ pub fn draw_dock_cursor_glint_rim(
     cursor_x_dip: f32,
     tokens: &DesignTokens,
     intensity: f32,
+    style: DockGlintStyle,
 ) {
+    if style == DockGlintStyle::Off {
+        return;
+    }
     let k = intensity.clamp(0.0, 1.0);
     if k <= 0.004
         || tokens.effects.high_contrast
@@ -2161,12 +2166,6 @@ pub fn draw_dock_cursor_glint_rim(
         bottom: (rect.bottom - half).max(rect.top + half),
     };
     let r = (radius - half).clamp(0.0, ((rim_r.bottom - rim_r.top) * 0.5).max(0.0));
-    let clip_top = D2D_RECT_F {
-        left: rect.left - 2.0,
-        top: rect.top - 2.0,
-        right: rect.right + 2.0,
-        bottom: rect.top + (h * 0.58).max(16.0),
-    };
     let start = D2D_POINT_2F {
         x: -half_span,
         y: 0.0,
@@ -2175,30 +2174,89 @@ pub fn draw_dock_cursor_glint_rim(
         x: half_span,
         y: 0.0,
     };
+    let fade_mask = if style == DockGlintStyle::Fade {
+        let white = |a: f32| D2D1_COLOR_F {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a,
+        };
+        let stops = [
+            D2D1_GRADIENT_STOP {
+                position: 0.0,
+                color: white(1.0),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.35,
+                color: white(0.95),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 0.75,
+                color: white(0.35),
+            },
+            D2D1_GRADIENT_STOP {
+                position: 1.0,
+                color: white(0.0),
+            },
+        ];
+        surface
+            .get_or_create_multi_stop_gradient(
+                D2D_POINT_2F { x: 0.0, y: 0.0 },
+                D2D_POINT_2F { x: 0.0, y: 1.0 },
+                &stops,
+            )
+            .ok()
+    } else {
+        None
+    };
     if let Ok(grad) = surface.get_or_create_multi_stop_gradient(start, end, &stops) {
         let _op = GfxSurface::with_brush_opacity(&grad, k * if tokens.dark { 1.0 } else { 0.88 });
-        // SAFETY: Thread-confined UI context inside active frame; restores transform & clip immediately.
+        // SAFETY: Thread-confined UI context inside active frame; restores transform, layer and
+        // clip immediately, and releases the opacity-brush COM reference after PopLayer.
         unsafe {
             let mut prev_tf = windows::Foundation::Numerics::Matrix3x2::identity();
             grad.GetTransform(&mut prev_tf);
             grad.SetTransform(&windows::Foundation::Numerics::Matrix3x2::translation(
                 mx, rect.top,
             ));
-            surface.d2d_ctx.PushAxisAlignedClip(
-                &clip_top,
-                windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            );
-            surface.d2d_ctx.DrawRoundedRectangle(
-                &D2D1_ROUNDED_RECT {
-                    rect: rim_r,
-                    radiusX: r,
-                    radiusY: r,
-                },
-                &grad,
-                stroke_w,
-                None,
-            );
-            surface.d2d_ctx.PopAxisAlignedClip();
+            let shape = D2D1_ROUNDED_RECT {
+                rect: rim_r,
+                radiusX: r,
+                radiusY: r,
+            };
+            if let Some(mask) = fade_mask {
+                let mut prev_mask_tf = windows::Foundation::Numerics::Matrix3x2::identity();
+                mask.GetTransform(&mut prev_mask_tf);
+                mask.SetTransform(&windows::Foundation::Numerics::Matrix3x2 {
+                    M11: 1.0,
+                    M12: 0.0,
+                    M21: 0.0,
+                    M22: h,
+                    M31: 0.0,
+                    M32: rect.top,
+                });
+                let mut params = D2D1_LAYER_PARAMETERS1 {
+                    contentBounds: rect,
+                    geometricMask: std::mem::ManuallyDrop::new(None),
+                    maskAntialiasMode:
+                        windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform: windows::Foundation::Numerics::Matrix3x2::identity(),
+                    opacity: 1.0,
+                    opacityBrush: std::mem::ManuallyDrop::new(Some(mask.clone().into())),
+                    layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                };
+                surface.d2d_ctx.PushLayer(&params, None);
+                surface
+                    .d2d_ctx
+                    .DrawRoundedRectangle(&shape, &grad, stroke_w, None);
+                surface.d2d_ctx.PopLayer();
+                std::mem::ManuallyDrop::drop(&mut params.opacityBrush);
+                mask.SetTransform(&prev_mask_tf);
+            } else {
+                surface
+                    .d2d_ctx
+                    .DrawRoundedRectangle(&shape, &grad, stroke_w, None);
+            }
             grad.SetTransform(&prev_tf);
         }
     }

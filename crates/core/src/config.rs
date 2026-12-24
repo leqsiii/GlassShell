@@ -118,6 +118,16 @@ pub enum ChromaticEdgeMode {
     Prism,
 }
 
+/// Cursor-following catchlight along the Dock pill rim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DockGlintStyle {
+    Off,
+    #[default]
+    Halo,
+    Fade,
+}
+
 /// Color palette driving audio-reactive visualizers and beat rims (`DESIGN.md` §3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -1278,6 +1288,9 @@ pub struct DockConfig {
     pub preview_media_controls: bool,
     #[serde(default)]
     pub show_minimized_windows: bool,
+    /// Cursor catchlight drawn along the Dock pill rim.
+    #[serde(default)]
+    pub cursor_glint: DockGlintStyle,
     /// Opt-in beat-reactive outer border glow on the Dock pill while media plays (0% CPU at idle).
     #[serde(default)]
     pub visualizer_beat_border: bool,
@@ -2089,6 +2102,7 @@ impl Default for DockConfig {
             preview_hide_delay_ms: default_preview_hide_delay_ms(),
             preview_media_controls: true,
             show_minimized_windows: false,
+            cursor_glint: DockGlintStyle::Halo,
             visualizer_beat_border: false,
             pinned_apps: default_pinned_apps(),
         }
@@ -3527,6 +3541,25 @@ intensity = nan
         let mut shelf_changed = base.clone();
         shelf_changed.topbar.glass_island.show_shelf = false;
         assert!(base.diff(&shelf_changed).affects_glass_island());
+    }
+
+    #[test]
+    fn dock_cursor_glint_defaults_to_halo_and_round_trips() {
+        let legacy = "schema_version = 3\n[dock]\nicon_size = 48.0\n";
+        let (cfg, _) = AppConfig::parse_and_migrate(legacy, None).expect("parse legacy v3");
+        assert_eq!(cfg.dock.cursor_glint, DockGlintStyle::Halo);
+
+        for style in [
+            DockGlintStyle::Off,
+            DockGlintStyle::Halo,
+            DockGlintStyle::Fade,
+        ] {
+            let mut changed = cfg.clone();
+            changed.dock.cursor_glint = style;
+            let encoded = toml::to_string(&changed).expect("serialize config");
+            let (decoded, _) = AppConfig::parse_and_migrate(&encoded, None).expect("parse config");
+            assert_eq!(decoded.dock.cursor_glint, style);
+        }
     }
 
     #[test]

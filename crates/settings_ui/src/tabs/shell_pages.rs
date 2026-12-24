@@ -494,11 +494,36 @@ pub(super) fn render_dock(
             ControlAction::ToggleDockBeatBorder,
         ),
     ];
-    let mut g = InsetGroup::begin(p, *y, th * rows.len() as f32);
+    let mut g = InsetGroup::begin(p, *y, th * (rows.len() as f32 + 1.0));
     for (id, title, desc, on, action) in rows {
         let desc = if desc.is_empty() { "" } else { lang.t(desc) };
         group_toggle_row(&mut g, p, y, id, lang.t(title), desc, on, action, controls);
     }
+    group_segmented_row(
+        &mut g,
+        p,
+        y,
+        Some("dock.glint"),
+        Some(t("dock.glint_title")),
+        &[
+            (
+                t("common.off"),
+                dock.cursor_glint == DockGlintStyle::Off,
+                ControlAction::SetDockGlint(DockGlintStyle::Off),
+            ),
+            (
+                t("dock.glint_halo"),
+                dock.cursor_glint == DockGlintStyle::Halo,
+                ControlAction::SetDockGlint(DockGlintStyle::Halo),
+            ),
+            (
+                t("dock.glint_fade"),
+                dock.cursor_glint == DockGlintStyle::Fade,
+                ControlAction::SetDockGlint(DockGlintStyle::Fade),
+            ),
+        ],
+        controls,
+    );
     g.end(p, y);
 
     if dock.enabled {

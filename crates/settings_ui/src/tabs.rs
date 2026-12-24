@@ -18,10 +18,10 @@ use glass_core::{
 };
 use glass_core::{
     AppConfig, BatteryDisplayMode, BeatRimIntensity, ChromaticEdgeMode, CornerPreset,
-    DockMonitorMode, GlassIslandMode, GlassPreset, LogLevel, ModuleVisibility, PerformanceProfile,
-    SemanticBadgeTone, SpaceZoneRect, SurfaceRole, ThemeMode, TopBarModuleId, TopBarMonitorMode,
-    UiDensity, UiLang, UpdateChannel, VisualizerPalette, WallpaperFit, WallpaperMode,
-    CURRENT_HIGHLIGHTS, WALLPAPER_SLIDESHOW_INTERVALS,
+    DockGlintStyle, DockMonitorMode, GlassIslandMode, GlassPreset, LogLevel, ModuleVisibility,
+    PerformanceProfile, SemanticBadgeTone, SpaceZoneRect, SurfaceRole, ThemeMode, TopBarModuleId,
+    TopBarMonitorMode, UiDensity, UiLang, UpdateChannel, VisualizerPalette, WallpaperFit,
+    WallpaperMode, CURRENT_HIGHLIGHTS, WALLPAPER_SLIDESHOW_INTERVALS,
 };
 use glass_gfx::{
     color_with_alpha, draw_button, draw_dropdown, draw_empty_state, draw_focus_ring,

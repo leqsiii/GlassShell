@@ -2925,6 +2925,10 @@ impl SettingsState {
                 vis.apply_to_config(&mut self.config.dock);
                 self.on_draft_mutated();
             }
+            ControlAction::SetDockGlint(style) => {
+                self.config.dock.cursor_glint = style;
+                self.on_draft_mutated();
+            }
             ControlAction::SetTopBarStyle(style) => {
                 style.apply_to_config(&mut self.config.topbar);
                 self.on_draft_mutated();

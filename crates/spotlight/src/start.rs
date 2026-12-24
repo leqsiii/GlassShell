@@ -808,12 +808,12 @@ impl StartState {
         if self.applied_pose == Some(pose) {
             return;
         }
-        self.applied_pose = Some(pose);
         let (scale, offset, opacity) = pose;
         let k = self.dpi / 96.0;
         let (w, h) = (self.w_px as f32, self.height * k);
         let offset_px = offset * k;
-        if let Err(e) = self.surface.set_visual_transform_and_opacity(
+        // Only a pose that reached the window is remembered, so a failed one is tried again.
+        self.applied_pose = match self.surface.set_visual_transform_and_opacity(
             scale,
             scale,
             w * 0.5,
@@ -822,8 +822,12 @@ impl StartState {
             offset_px,
             opacity,
         ) {
-            log_msg(LogLevel::Warn, "start", &format!("Cannot animate: {e}"));
-        }
+            Ok(()) => Some(pose),
+            Err(e) => {
+                log_msg(LogLevel::Warn, "start", &format!("Cannot animate: {e}"));
+                None
+            }
+        };
         let (x0, y0) = (w * (1.0 - scale) * 0.5, h * (1.0 - scale) + offset_px);
         let radius = R_POPOVER * k * scale;
         if let Some(ref mut cb) = self.comp_blur {
@@ -871,6 +875,8 @@ impl StartState {
         } {
             log_msg(LogLevel::Warn, "start", &format!("Cannot show: {e}"));
         }
+        // The backdrop window has to be put behind the panel again now that it is on the screen.
+        self.applied_pose = None;
     }
 
     /// Entrance of one row of the home view: a short cascade from top to bottom.
@@ -1676,8 +1682,13 @@ impl StartState {
     }
 
     /// Retargets hover springs and wakes the frame loop without a blocking paint.
+    /// Under a popup of ours only the popup's loop runs, so the panel is painted here.
     fn refresh(&mut self) {
-        self.sync_pill();
+        if IN_POPUP.get() {
+            self.render();
+        } else {
+            self.sync_pill();
+        }
         self.kick();
     }
 
@@ -2023,7 +2034,11 @@ fn create_state(
 
 /// Shows a popup menu at a client point. Must be called with the state not borrowed.
 fn popup(hwnd: HWND, x_px: i32, y_px: i32, entries: Vec<PopoverEntry>) -> Option<usize> {
-    let (theme, rtl) = with_state(|s| (s.theme.clone(), s.lang.is_rtl()))?;
+    let (theme, rtl) = with_state(|s| {
+        // The frame loop stands still under the popup: show the selected row before it opens.
+        s.render();
+        (s.theme.clone(), s.lang.is_rtl())
+    })?;
     let mut point = POINT { x: x_px, y: y_px };
     if !unsafe { ClientToScreen(hwnd, &mut point) }.as_bool() {
         return None;
@@ -2043,7 +2058,10 @@ fn popup(hwnd: HWND, x_px: i32, y_px: i32, entries: Vec<PopoverEntry>) -> Option
 }
 
 fn power_menu(hwnd: HWND, x_px: i32, y_px: i32) {
-    let Some((show, lang, theme)) = with_state(|s| (s.show_power, s.lang, s.theme.clone())) else {
+    let Some((show, lang, theme)) = with_state(|s| {
+        s.render();
+        (s.show_power, s.lang, s.theme.clone())
+    }) else {
         return;
     };
     let mut point = POINT { x: x_px, y: y_px };
@@ -2144,6 +2162,7 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         glass_gfx::WM_APP_GFX_DEVICE_LOST => {
             with_state(|st| {
                 if st.surface.recover_from_device_loss(hwnd, "start") {
+                    st.applied_pose = None;
                     st.icons.clear();
                     st.request_icons();
                     st.refresh();

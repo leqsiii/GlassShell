@@ -46,13 +46,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor, SetForegroundWindow, SetTimer,
     SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx,
     WaitMessage, EVENT_SYSTEM_FOREGROUND, HHOOK, HMENU, HTCLIENT, HWND_TOPMOST, IDC_ARROW,
-    KBDLLHOOKSTRUCT, MA_NOACTIVATE, MSG, MSLLHOOKSTRUCT, PM_REMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SW_SHOW, SW_SHOWNOACTIVATE, WA_INACTIVE, WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY,
-    WM_DPICHANGED, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEFIRST, WM_MOUSELAST, WM_MOUSEMOVE, WM_QUIT,
-    WM_RBUTTONDOWN, WM_SETCURSOR, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    KBDLLHOOKSTRUCT, MA_NOACTIVATE, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PM_REMOVE, SWP_NOACTIVATE,
+    SWP_SHOWWINDOW, SW_SHOW, SW_SHOWNOACTIVATE, WA_INACTIVE, WH_KEYBOARD_LL, WH_MOUSE_LL,
+    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED,
+    WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_KEYFIRST, WM_KEYLAST, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MOUSEACTIVATE, WM_MOUSEFIRST, WM_MOUSELAST, WM_MOUSEMOVE,
+    WM_QUIT, WM_RBUTTONDOWN, WM_SETCURSOR, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetGUIThreadInfo, GetMessageW, PostThreadMessageW, GUITHREADINFO,
@@ -556,16 +556,107 @@ fn thread_capture_for_window(hwnd: HWND) -> HWND {
     }
 }
 
-struct MouseHookThreadState {
-    refs: usize,
+/// How long the UI thread waits for the hook thread to start.
+const MOUSE_HOOK_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+struct HookThread {
     tid: u32,
-    join: Option<std::thread::JoinHandle<()>>,
+    join: std::thread::JoinHandle<()>,
 }
 
-static MOUSE_HOOK_THREAD: Mutex<MouseHookThreadState> = Mutex::new(MouseHookThreadState {
+impl HookThread {
+    /// Runs `install` on its own thread and pumps messages there until `stop`, then runs `remove`.
+    /// `None` when the hook was not installed or the thread did not answer within `timeout`.
+    fn spawn(
+        timeout: std::time::Duration,
+        install: impl FnOnce() -> windows::core::Result<HHOOK> + Send + 'static,
+        remove: impl FnOnce(HHOOK) + Send + 'static,
+    ) -> Option<Self> {
+        // No buffer: `send` succeeds only if the UI thread really took the answer. A thread that
+        // comes too late gets an error and removes its hook, so nobody has to wait for it.
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Option<u32>>(0);
+        let join = std::thread::Builder::new()
+            .name("glass-mouse-hook".into())
+            .spawn(move || {
+                let mut msg = MSG::default();
+                // SAFETY: `msg` is a valid buffer. The call creates the message queue of this
+                // thread, so a `WM_QUIT` posted right after the answer cannot be lost.
+                unsafe {
+                    let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+                }
+                let hook = match install() {
+                    Ok(hook) => hook,
+                    Err(e) => {
+                        log_msg(
+                            LogLevel::Warn,
+                            "popover",
+                            &format!("WH_MOUSE_LL hook install failed: {e}"),
+                        );
+                        // Nobody listens any more after a timeout, which was logged there.
+                        let _ = tx.send(None);
+                        return;
+                    }
+                };
+                // SAFETY: `GetCurrentThreadId` has no preconditions.
+                if tx.send(Some(unsafe { GetCurrentThreadId() })).is_ok() {
+                    // SAFETY: `msg` is a valid buffer owned by this thread; the loop ends on
+                    // `WM_QUIT` (0) and on an error (-1).
+                    unsafe {
+                        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+                            let _ = TranslateMessage(&msg);
+                            DispatchMessageW(&msg);
+                        }
+                    }
+                }
+                remove(hook);
+            })
+            .map_err(|e| {
+                log_msg(
+                    LogLevel::Warn,
+                    "popover",
+                    &format!("glass-mouse-hook thread spawn failed: {e}"),
+                );
+            })
+            .ok()?;
+        match rx.recv_timeout(timeout) {
+            Ok(tid) => tid.map(|tid| Self { tid, join }),
+            Err(e) => {
+                log_msg(
+                    LogLevel::Warn,
+                    "popover",
+                    &format!("glass-mouse-hook did not become ready: {e}"),
+                );
+                None
+            }
+        }
+    }
+
+    fn stop(self) {
+        // SAFETY: `join` is still held, so the thread id has not been reused; the thread created
+        // its message queue before it reported the id.
+        if let Err(e) = unsafe { PostThreadMessageW(self.tid, WM_QUIT, WPARAM(0), LPARAM(0)) } {
+            // Without the message the thread may never end: leave it rather than hang the UI.
+            log_msg(
+                LogLevel::Warn,
+                "popover",
+                &format!("glass-mouse-hook WM_QUIT failed: {e}"),
+            );
+            return;
+        }
+        if self.join.join().is_err() {
+            log_msg(LogLevel::Error, "popover", "glass-mouse-hook panicked");
+        }
+    }
+}
+
+struct MouseHookState {
+    refs: usize,
+    thread: Option<HookThread>,
+}
+
+static MOUSE_HOOK: Mutex<MouseHookState> = Mutex::new(MouseHookState {
     refs: 0,
-    tid: 0,
-    join: None,
+    thread: None,
 });
 
 /// Dedicated-thread WH_MOUSE_LL owner. Keeping the hook off the UI thread means
@@ -574,74 +665,26 @@ struct TransientMouseHook;
 
 impl TransientMouseHook {
     fn install() -> Option<Self> {
-        let mut state = MOUSE_HOOK_THREAD.lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = MOUSE_HOOK.lock().unwrap_or_else(|e| e.into_inner());
         if state.refs == 0 {
-            let (tx, rx) = std::sync::mpsc::sync_channel::<Option<u32>>(1);
-            // SAFETY: the hook thread owns the message loop for its lifetime; the
-            // hook callback only uses atomics and thread-safe Win32 queries/posts.
-            let join = match std::thread::Builder::new()
-                .name("glass-mouse-hook".into())
-                .spawn(move || {
-                    // SAFETY: installing a global low-level mouse hook on this
-                    // thread, which immediately enters a GetMessage loop below.
-                    let hook = unsafe {
-                        SetWindowsHookExW(WH_MOUSE_LL, Some(outside_click_mouse_proc), None, 0)
-                    };
-                    match hook {
-                        Ok(hook) => {
-                            // SAFETY: `GetCurrentThreadId` is always valid.
-                            let tid = unsafe { GetCurrentThreadId() };
-                            let _ = tx.send(Some(tid));
-                            let mut msg = MSG::default();
-                            // SAFETY: `msg` is a valid MSG buffer; the loop ends on
-                            // WM_QUIT before unhooking the hook installed above.
-                            unsafe {
-                                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-                                    let _ = TranslateMessage(&msg);
-                                    DispatchMessageW(&msg);
-                                }
-                                let _ = UnhookWindowsHookEx(hook);
-                            }
-                        }
-                        Err(e) => {
-                            log_msg(
-                                LogLevel::Warn,
-                                "popover",
-                                &format!("WH_MOUSE_LL hook install failed: {e}"),
-                            );
-                            let _ = tx.send(None);
-                        }
+            state.thread = Some(HookThread::spawn(
+                MOUSE_HOOK_READY_TIMEOUT,
+                // SAFETY: the callback uses only atomics and thread-safe Win32 calls, and the
+                // thread that installs it pumps messages right after.
+                || unsafe {
+                    SetWindowsHookExW(WH_MOUSE_LL, Some(outside_click_mouse_proc), None, 0)
+                },
+                |hook| {
+                    // SAFETY: `hook` was installed by this thread and is removed once.
+                    if let Err(e) = unsafe { UnhookWindowsHookEx(hook) } {
+                        log_msg(
+                            LogLevel::Warn,
+                            "popover",
+                            &format!("WH_MOUSE_LL hook was not removed: {e}"),
+                        );
                     }
-                }) {
-                Ok(join) => join,
-                Err(e) => {
-                    log_msg(
-                        LogLevel::Warn,
-                        "popover",
-                        &format!("glass-mouse-hook thread spawn failed: {e}"),
-                    );
-                    return None;
-                }
-            };
-            match rx.recv_timeout(std::time::Duration::from_secs(2)) {
-                Ok(Some(tid)) => {
-                    state.tid = tid;
-                    state.join = Some(join);
-                }
-                Ok(None) => {
-                    let _ = join.join();
-                    return None;
-                }
-                Err(e) => {
-                    log_msg(
-                        LogLevel::Warn,
-                        "popover",
-                        &format!("glass-mouse-hook did not become ready: {e}"),
-                    );
-                    let _ = join.join();
-                    return None;
-                }
-            }
+                },
+            )?);
         }
         state.refs += 1;
         Some(Self)
@@ -650,26 +693,18 @@ impl TransientMouseHook {
 
 impl Drop for TransientMouseHook {
     fn drop(&mut self) {
-        let mut state = MOUSE_HOOK_THREAD.lock().unwrap_or_else(|e| e.into_inner());
-        state.refs = state.refs.saturating_sub(1);
-        if state.refs == 0 {
-            if state.tid != 0 {
-                // SAFETY: `state.tid` is a live thread id owned by this guard;
-                // posting WM_QUIT wakes its GetMessage loop to unhook and exit.
-                unsafe {
-                    if let Err(e) = PostThreadMessageW(state.tid, WM_QUIT, WPARAM(0), LPARAM(0)) {
-                        log_msg(
-                            LogLevel::Warn,
-                            "popover",
-                            &format!("glass-mouse-hook WM_QUIT failed: {e}"),
-                        );
-                    }
-                }
-                state.tid = 0;
+        let last = {
+            let mut state = MOUSE_HOOK.lock().unwrap_or_else(|e| e.into_inner());
+            state.refs = state.refs.saturating_sub(1);
+            if state.refs == 0 {
+                state.thread.take()
+            } else {
+                None
             }
-            if let Some(join) = state.join.take() {
-                let _ = join.join();
-            }
+        };
+        // The lock is released first: `stop` waits for the thread.
+        if let Some(thread) = last {
+            thread.stop();
         }
     }
 }
@@ -3544,5 +3579,54 @@ mod tests {
                 (1, up, 40, 40),
             ]
         );
+    }
+
+    const TEST_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+    #[test]
+    fn hook_thread_stops_and_removes_its_hook() {
+        let (removed_tx, removed) = std::sync::mpsc::channel();
+        let thread = HookThread::spawn(
+            TEST_WAIT,
+            || Ok(HHOOK::default()),
+            move |_| removed_tx.send(()).unwrap(),
+        )
+        .expect("the thread answers in time");
+        thread.stop();
+        assert!(removed.try_recv().is_ok(), "stop waits for the removal");
+    }
+
+    /// The UI thread must not wait for a thread that starts late, and that thread must not stay
+    /// behind with a hook of its own.
+    #[test]
+    fn late_hook_thread_is_abandoned_and_cleans_up() {
+        let (go_tx, go) = std::sync::mpsc::channel::<()>();
+        let (removed_tx, removed) = std::sync::mpsc::channel();
+        let thread = HookThread::spawn(
+            std::time::Duration::from_millis(10),
+            move || {
+                // Installed only after the caller has given up.
+                go.recv().unwrap();
+                Ok(HHOOK::default())
+            },
+            move |_| removed_tx.send(()).unwrap(),
+        );
+        assert!(thread.is_none());
+        go_tx.send(()).unwrap();
+        assert!(removed.recv_timeout(TEST_WAIT).is_ok());
+    }
+
+    #[test]
+    fn failed_hook_install_is_reported() {
+        let thread = HookThread::spawn(
+            TEST_WAIT,
+            || {
+                Err(windows::core::Error::from(
+                    windows::Win32::Foundation::E_FAIL,
+                ))
+            },
+            |_| panic!("there is nothing to remove"),
+        );
+        assert!(thread.is_none());
     }
 }

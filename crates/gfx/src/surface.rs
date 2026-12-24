@@ -851,6 +851,8 @@ pub struct GfxSurface {
     content_waits: Cell<bool>,
     last_present: Cell<Option<(u64, Instant)>>,
     pointer: Cell<Option<D2D_POINT_2F>>,
+    /// Where the last frame drew a glint; `None` when nothing on it follows the pointer.
+    glint_at: Cell<Option<D2D_POINT_2F>>,
     glow_brush: RefCell<Option<ID2D1RadialGradientBrush>>,
     swap_chain: IDXGISwapChain1,
     _dcomp_target: Option<IDCompositionTarget>,
@@ -922,6 +924,7 @@ impl GfxSurface {
             last_present: Cell::new(None),
             content_waits: Cell::new(false),
             pointer: Cell::new(None),
+            glint_at: Cell::new(None),
             glow_brush: RefCell::new(None),
             shared,
             swap_chain,
@@ -980,6 +983,7 @@ impl GfxSurface {
             last_present: Cell::new(None),
             content_waits: Cell::new(false),
             pointer: Cell::new(None),
+            glint_at: Cell::new(None),
             glow_brush: RefCell::new(None),
             shared,
             swap_chain,
@@ -1296,6 +1300,23 @@ impl GfxSurface {
 
     pub fn pointer(&self) -> Option<D2D_POINT_2F> {
         self.pointer.get()
+    }
+
+    /// Like [`Self::set_pointer`]. `true` when the last frame has a glint and the pointer went far
+    /// enough from it, so the window has to paint again.
+    #[must_use]
+    pub fn move_pointer(&self, pos: Option<(f32, f32)>) -> bool {
+        self.set_pointer(pos);
+        self.glint_is_behind()
+    }
+
+    /// `true` when the glint on screen is no longer where the pointer is.
+    pub fn glint_is_behind(&self) -> bool {
+        glint_is_stale(self.glint_at.get(), self.pointer.get())
+    }
+
+    pub(crate) fn note_glint(&self) {
+        self.glint_at.set(self.pointer.get());
     }
 
     /// Temporarily sets `ID2D1Brush::SetOpacity` on any cached D2D brush (solid, linear, or radial)
@@ -2229,6 +2250,7 @@ impl GfxSurface {
 
     pub fn begin_frame(&self) {
         self.wait_for_free_buffer();
+        self.glint_at.set(None);
         unsafe {
             self.d2d_ctx.BeginDraw();
             self.d2d_ctx.Clear(Some(&D2D1_COLOR_F {
@@ -2566,6 +2588,17 @@ impl Drop for FrameGuard {
     }
 }
 
+/// Pointer travel, in DIP, that is worth a new frame of a glint.
+const GLINT_STEP_DIP: f32 = 2.0;
+
+fn glint_is_stale(drawn: Option<D2D_POINT_2F>, pointer: Option<D2D_POINT_2F>) -> bool {
+    match (drawn, pointer) {
+        (Some(at), Some(p)) => (p.x - at.x).abs().max((p.y - at.y).abs()) >= GLINT_STEP_DIP,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -2579,6 +2612,15 @@ pub(crate) mod tests {
 
     pub(crate) static TEST_GFX_LOCK: Mutex<()> = Mutex::new(());
     static TEST_CLASS_REG: OnceLock<()> = OnceLock::new();
+
+    #[test]
+    fn only_a_visible_glint_asks_for_a_frame_when_the_pointer_moves() {
+        let at = |x, y| Some(D2D_POINT_2F { x, y });
+        assert!(!glint_is_stale(None, at(5.0, 5.0)));
+        assert!(!glint_is_stale(at(5.0, 5.0), at(6.0, 6.0)));
+        assert!(glint_is_stale(at(5.0, 5.0), at(5.0, 7.0)));
+        assert!(glint_is_stale(at(5.0, 5.0), None));
+    }
 
     #[test]
     fn a_second_frame_waits_only_within_the_same_refresh() {

@@ -358,7 +358,7 @@ pub(super) fn render_dock(
     section_heading(p, y, t("settings.dock_visibility"));
     let vis = DockVisibility::from_config(dock);
     let hides = vis != DockVisibility::AlwaysShow;
-    let rows = if hides { 5.0 } else { 2.0 };
+    let rows = if hides { 6.0 } else { 2.0 };
     let mut g = InsetGroup::begin(p, *y, tiles_row_h() + th * rows);
     let items = [
         (t("dock.vis_always"), DockVisibility::AlwaysShow),
@@ -387,6 +387,18 @@ pub(super) fn render_dock(
             ControlAction::ToggleAlwaysOnDesktop,
             controls,
         );
+        group_slider_row(
+            &mut g,
+            p,
+            y,
+            "dock.reveal_width",
+            t("dock_cfg.reveal_width"),
+            t("dock_cfg.reveal_width_desc"),
+            SliderKind::DockRevealWidth,
+            cfg,
+            bat,
+            sliders,
+        );
         for (id, title, kind) in [
             (
                 "dock.reveal_delay",
@@ -409,6 +421,7 @@ pub(super) fn render_dock(
     } else {
         for id in [
             "dock.always_desktop",
+            "dock.reveal_width",
             "dock.reveal_delay",
             "dock.auto_hide_delay",
             "dock.slide_speed",

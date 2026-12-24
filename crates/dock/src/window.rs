@@ -808,7 +808,7 @@ impl DockHostState {
             if mon.rect == self.monitor_rect {
                 continue;
             }
-            let width = (mon.width() as f32 * 0.85).round() as i32;
+            let (left, width) = cfg.reveal_strip_px(mon.rect.left, mon.width());
             // SAFETY: the class is registered before the host exists; the window is owned here.
             unsafe {
                 let Ok(module) = GetModuleHandleW(None) else {
@@ -819,7 +819,7 @@ impl DockHostState {
                     w!("GlassShellEdgeTrigger"),
                     w!(""),
                     WS_POPUP,
-                    mon.rect.left + (mon.width() - width) / 2,
+                    left,
                     mon.rect.bottom - 3,
                     width,
                     3,
@@ -1716,8 +1716,13 @@ impl DockHostState {
             }
         }
         let edge_pad_px = dip_to_px(6.0, self.dpi).max(4);
-        let in_bottom_edge = pt.x >= self.monitor_rect.left
-            && pt.x <= self.monitor_rect.right
+        let (edge_left, edge_width) = self
+            .model
+            .config
+            .dock
+            .reveal_strip_px(self.monitor_rect.left, self.screen_w_px);
+        let in_bottom_edge = pt.x >= edge_left
+            && pt.x <= edge_left + edge_width
             && pt.y >= self.monitor_rect.bottom - edge_pad_px
             && pt.y <= self.monitor_rect.bottom;
         let in_dock = if !self.dock_slid_hidden {
@@ -1753,8 +1758,11 @@ impl DockHostState {
     fn arm_edge_trigger(&mut self, show: bool) {
         unsafe {
             if show {
-                let trig_w = (self.screen_w_px as f32 * 0.85).round() as i32;
-                let trig_x = self.monitor_rect.left + (self.screen_w_px - trig_w) / 2;
+                let (trig_x, trig_w) = self
+                    .model
+                    .config
+                    .dock
+                    .reveal_strip_px(self.monitor_rect.left, self.screen_w_px);
                 let trig_h = 4;
                 let _ = SetWindowPos(
                     self.edge_trigger_hwnd,

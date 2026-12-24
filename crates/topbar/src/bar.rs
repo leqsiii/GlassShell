@@ -2633,7 +2633,7 @@ impl TopBarState {
     fn sync_audio_viz(&mut self) {
         let bar_viz = self.config.media.visualizer_in_topbar;
         let island_viz = self.config.media.visualizer_in_island;
-        self.notch.beat_border_enabled = self.config.media.visualizer_beat_border;
+        self.notch.beat_border_enabled = self.config.media.beat_border_in_island;
         self.notch.beat_rim_intensity = self.config.media.beat_rim_intensity.multiplier();
         self.notch.visualizer_palette = self.config.media.visualizer_palette;
         self.notch.visualizer_duo = self.config.media.visualizer_duo;
@@ -2659,7 +2659,7 @@ impl TopBarState {
             .modules_cfg
             .is_visible(TopBarModuleId::AudioEqualizer, playing);
         // The Island's rim pulses with the beat on its own switch, so it needs the sound as well.
-        let island_needs_sound = island_viz || self.config.media.visualizer_beat_border;
+        let island_needs_sound = island_viz || self.config.media.beat_border_in_island;
         let player_viz_needed =
             (bar_viz && media_shown) || (island_needs_sound && self.notch_mode_active());
         let any_viz_configured = bar_viz
@@ -10994,6 +10994,9 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                             };
                             let act_changed = next_act != st.notch.hover_action;
                             st.notch.hover_action = next_act;
+                            let on_card = in_notch && hover_target;
+                            let glint_moved =
+                                st.surface.move_pointer(on_card.then_some((x_dip, y_dip)));
                             if toggled && st.notch.hovered {
                                 st.trigger_notch_artwork_fetch();
                             }
@@ -11012,8 +11015,9 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                 } else {
                                     st.mark_animating();
                                 }
-                            } else if act_changed {
-                                st.render();
+                            } else if act_changed || glint_moved {
+                                // The frame loop paints once per refresh, however fast the mouse is.
+                                st.mark_animating();
                             }
                             if hover_target {
                                 return;
@@ -11263,6 +11267,9 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                     if let Some(st) = guard.as_mut() {
                         st.tracking_mouse = false;
                         st.aim_cursor_light(None);
+                        if st.surface.move_pointer(None) {
+                            st.mark_animating();
+                        }
                         if st.notch_mode_active() && st.notch.set_hovered(false) {
                             if st.notch.click_only_expand
                                 && matches!(st.notch.view, crate::notch_island::NotchView::Resting)

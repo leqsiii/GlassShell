@@ -206,7 +206,7 @@ fn show(name: &str) {
                 theme,
                 lang,
                 "GlassShell-backup-2026-12-22.zip",
-                "1.1.0",
+                glass_core::meta::APP_VERSION,
                 248_000,
                 glass_core::backup::BackupCategory::All,
             );
@@ -284,7 +284,10 @@ fn show(name: &str) {
         "note-editor" => {
             let _ = glass_widgets::note_editor::show_note_editor(
                 [
-                    ("Note", "GlassShell 1.1\n• Start menu\n• Multi-monitor"),
+                    (
+                        "Note",
+                        "GlassShell 1.1.1\n• Drag to the desktop\n• Dock trigger zone",
+                    ),
                     ("Shopping", "- [ ] Milk\n- [ ] Coffee"),
                     ("", "Call the service centre on Friday"),
                 ]

@@ -69,7 +69,7 @@ Never write a number for color, alpha, blur, radius, font size, spring or durati
 The user can change radius and text scale, so read them from `DesignTokens`, not from the constants. At most three levels of text on one surface. Numbers that change use tabular digits.
 
 ### Controls
-Use `crates/gfx/src/components.rs`, do not draw a private copy: `draw_button` with a `ButtonVariant` (`Primary` once, `Secondary`, `Ghost`, `Danger`), `draw_slider`, `draw_inset_group`, `draw_empty_state`, `draw_focus_ring`. Every control has rest, hover, pressed, focus and disabled. A width comes from the text, never from a number. Hit areas and drawing use the same rectangles.
+Use `crates/gfx/src/components.rs`, do not draw a private copy: `draw_button` with a `ButtonVariant` (`Primary` once, `Secondary`, `Ghost`, `Danger`), `draw_slider`, `draw_inset_group`, `draw_empty_state`, `draw_focus_ring`. A glass button with its own shape uses `ControlLight` (`draw_fill`, then the border, then `draw_glint`) with a level from `HoverFade`, so it answers the pointer like the Control Center tiles. The window calls `surface.move_pointer` on every mouse move and paints when it returns `true`. Every control has rest, hover, pressed, focus and disabled. A width comes from the text, never from a number. Hit areas and drawing use the same rectangles.
 
 ### Motion
 | What moves | Spring |

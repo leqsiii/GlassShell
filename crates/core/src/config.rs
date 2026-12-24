@@ -908,9 +908,13 @@ pub struct MediaConfig {
     /// The wave in the "now playing" banner.
     #[serde(default)]
     pub visualizer_in_banner: bool,
-    /// Pulses the outer glass rim of the Media Flyout, Glass Island, and Media Widget on beats.
+    /// Pulses the edge of the opened player in the Top Bar on beats.
     #[serde(default = "default_true")]
     pub visualizer_beat_border: bool,
+    #[serde(default = "default_true")]
+    pub beat_border_in_island: bool,
+    #[serde(default = "default_true")]
+    pub beat_border_in_widget: bool,
     #[serde(default)]
     pub beat_rim_intensity: BeatRimIntensity,
     #[serde(default)]
@@ -930,6 +934,8 @@ impl Default for MediaConfig {
             visualizer_in_widget: true,
             visualizer_in_banner: false,
             visualizer_beat_border: true,
+            beat_border_in_island: true,
+            beat_border_in_widget: true,
             beat_rim_intensity: BeatRimIntensity::Medium,
             visualizer_palette: VisualizerPalette::AlbumArt,
             visualizer_duo: None,
@@ -1237,6 +1243,9 @@ pub struct DockConfig {
     pub auto_hide_delay_ms: u32,
     #[serde(default = "default_reveal_delay_ms")]
     pub reveal_delay_ms: u32,
+    /// Part of the bottom edge, centered on each screen, that brings a hidden Dock back.
+    #[serde(default = "default_reveal_width_percent")]
+    pub reveal_width_percent: u32,
     #[serde(default = "default_true")]
     pub show_start_button: bool,
     #[serde(default = "default_true")]
@@ -1921,7 +1930,19 @@ fn default_auto_hide_delay_ms() -> u32 {
 /// Shortest reveal delay while the Dock follows the pointer, so passing by an edge doesn't drag it.
 pub const FOLLOW_REVEAL_DELAY_MIN_MS: u32 = 120;
 
+/// Narrowest strip of the bottom edge that still can be hit with ease.
+pub const REVEAL_WIDTH_MIN_PERCENT: u32 = 10;
+
 impl DockConfig {
+    /// The strip that brings a hidden Dock back on a screen: its left side and width in pixels.
+    pub fn reveal_strip_px(&self, screen_left: i32, screen_width: i32) -> (i32, i32) {
+        let percent = self
+            .reveal_width_percent
+            .clamp(REVEAL_WIDTH_MIN_PERCENT, 100);
+        let width = (i64::from(screen_width.max(1)) * i64::from(percent) / 100).max(1) as i32;
+        (screen_left + (screen_width - width) / 2, width)
+    }
+
     /// Shortest reveal delay that has an effect in the current monitor mode.
     pub fn reveal_delay_min_ms(&self) -> u32 {
         match self.monitor_mode {
@@ -1938,6 +1959,9 @@ impl DockConfig {
 
 fn default_reveal_delay_ms() -> u32 {
     40
+}
+fn default_reveal_width_percent() -> u32 {
+    85
 }
 fn default_preview_show_delay_ms() -> u32 {
     350
@@ -2048,6 +2072,7 @@ impl Default for DockConfig {
             slide_speed: default_slide_speed(),
             auto_hide_delay_ms: default_auto_hide_delay_ms(),
             reveal_delay_ms: default_reveal_delay_ms(),
+            reveal_width_percent: default_reveal_width_percent(),
             show_start_button: true,
             show_launchpad_button: true,
             show_search_button: true,
@@ -2362,6 +2387,10 @@ impl AppConfig {
             clamp_finite_f32(self.dock.slide_speed, 0.25, 3.0, default_slide_speed());
         self.dock.auto_hide_delay_ms = self.dock.auto_hide_delay_ms.clamp(0, 2000);
         self.dock.reveal_delay_ms = self.dock.reveal_delay_ms.clamp(0, 1000);
+        self.dock.reveal_width_percent = self
+            .dock
+            .reveal_width_percent
+            .clamp(REVEAL_WIDTH_MIN_PERCENT, 100);
         self.dock.preview_card_size = clamp_finite_f32(
             self.dock.preview_card_size,
             120.0,
@@ -2714,6 +2743,27 @@ impl AppConfig {
                 ("visualizer_in_island", &mut cfg.media.visualizer_in_island),
                 ("visualizer_in_widget", &mut cfg.media.visualizer_in_widget),
                 ("visualizer_in_banner", &mut cfg.media.visualizer_in_banner),
+            ] {
+                if !media.contains_key(key) {
+                    *place = shared;
+                }
+            }
+        }
+        if let Some(media) = raw_val
+            .get("media")
+            .and_then(|v| v.as_table())
+            .filter(|media| media.contains_key("visualizer_beat_border"))
+        {
+            let shared = cfg.media.visualizer_beat_border;
+            for (key, place) in [
+                (
+                    "beat_border_in_island",
+                    &mut cfg.media.beat_border_in_island,
+                ),
+                (
+                    "beat_border_in_widget",
+                    &mut cfg.media.beat_border_in_widget,
+                ),
             ] {
                 if !media.contains_key(key) {
                     *place = shared;
@@ -3397,6 +3447,39 @@ intensity = nan
             assert!(!media.visualizer_in_player && !media.visualizer_in_topbar);
             assert!(!media.visualizer_in_banner);
         }
+    }
+
+    #[test]
+    fn dock_reveal_strip_is_centered_on_every_screen() {
+        let mut dock = DockConfig::default();
+        assert_eq!(dock.reveal_strip_px(0, 2000), (150, 1700));
+        dock.reveal_width_percent = 100;
+        assert_eq!(dock.reveal_strip_px(-2560, 2560), (-2560, 2560));
+        dock.reveal_width_percent = 20;
+        assert_eq!(dock.reveal_strip_px(1920, 1000), (2320, 200));
+        // A hand-edited value never leaves the Dock without a way back.
+        dock.reveal_width_percent = 0;
+        assert_eq!(dock.reveal_strip_px(0, 1000), (450, 100));
+    }
+
+    #[test]
+    fn beat_glow_places_inherit_the_old_shared_switch() {
+        let parse = |toml: &str| {
+            AppConfig::parse_and_migrate(toml, None)
+                .expect("parses")
+                .0
+                .media
+        };
+        let off = parse("[media]\nvisualizer_beat_border = false\n");
+        assert!(!off.beat_border_in_island && !off.beat_border_in_widget);
+
+        let mixed = parse(
+            "[media]\nvisualizer_beat_border = false\nbeat_border_in_island = true\nbeat_border_in_widget = false\n",
+        );
+        assert!(mixed.beat_border_in_island && !mixed.beat_border_in_widget);
+
+        let fresh = parse("[media]\nshow_in_topbar = false\n");
+        assert!(fresh.beat_border_in_island && fresh.beat_border_in_widget);
     }
 
     #[test]

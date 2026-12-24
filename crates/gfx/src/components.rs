@@ -11,7 +11,9 @@ use crate::theme::{
     HAIRLINE_LIGHT,
 };
 use glass_core::design::LIGHT_PILL_ALPHA;
-use glass_core::{SemanticBadgeTone, SurfaceRole, VisualizerPalette, R_CAPSULE, R_KEYCAP};
+use glass_core::{
+    ChromaticEdgeMode, SemanticBadgeTone, SurfaceRole, VisualizerPalette, R_CAPSULE, R_KEYCAP,
+};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D_POINT_2F, D2D_RECT_F,
 };
@@ -322,8 +324,133 @@ pub fn draw_hover_glint(
     tokens: &DesignTokens,
     alpha: f32,
 ) {
-    if let Some(pt) = surface.pointer().filter(|_| !tokens.solid) {
-        draw_cursor_prism_rim(surface, rect, radius, pt, tokens, 0.88 * alpha);
+    if let Some(pt) = surface.pointer() {
+        draw_hover_glint_at(surface, rect, radius, pt, tokens, alpha);
+    }
+}
+
+/// [`draw_hover_glint`] for content that is drawn away from its place, such as a sliding page:
+/// `pt` is the pointer in the coordinates of `rect`.
+pub fn draw_hover_glint_at(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    radius: f32,
+    pt: D2D_POINT_2F,
+    tokens: &DesignTokens,
+    alpha: f32,
+) {
+    let hidden = tokens.solid
+        || tokens.effects.high_contrast
+        || tokens.chromatic_edge == ChromaticEdgeMode::Off
+        || alpha <= 0.0;
+    if hidden {
+        return;
+    }
+    // Under Reduced Motion the light stays where it appeared.
+    if tokens.motion.enabled {
+        surface.note_glint();
+    }
+    draw_cursor_prism_rim(surface, rect, radius, pt, tokens, 0.88 * alpha);
+}
+
+/// How a glass control answers the pointer, the same in every window: it lights up with
+/// [`crate::HoverFade`] and has a glint under the pointer; a press shades it and makes it smaller.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ControlLight {
+    /// How lit the control is, from `0.0` to `1.0`.
+    pub hover: f32,
+    pub pressed: bool,
+}
+
+impl ControlLight {
+    /// The place of the control: a pressed one is a little smaller.
+    pub fn rect(self, rect: D2D_RECT_F, tokens: &DesignTokens) -> D2D_RECT_F {
+        if !self.pressed || !tokens.motion.enabled {
+            return rect;
+        }
+        let inset = (1.0 - tokens.motion.press_scale) * 0.5;
+        let dx = (rect.right - rect.left) * inset;
+        let dy = (rect.bottom - rect.top) * inset;
+        D2D_RECT_F {
+            left: rect.left + dx,
+            top: rect.top + dy,
+            right: rect.right - dx,
+            bottom: rect.bottom - dy,
+        }
+    }
+
+    /// The fill between `idle` and `hovered`. A pressed control rests on its idle fill; one that
+    /// has no fill of its own keeps the hovered one.
+    pub fn fill(self, idle: D2D1_COLOR_F, hovered: D2D1_COLOR_F) -> D2D1_COLOR_F {
+        if idle.a <= 0.0 {
+            let k = if self.pressed { 1.0 } else { self.hover };
+            return color_with_alpha(hovered, k);
+        }
+        let k = if self.pressed { 0.0 } else { self.hover };
+        D2D1_COLOR_F {
+            r: idle.r + (hovered.r - idle.r) * k,
+            g: idle.g + (hovered.g - idle.g) * k,
+            b: idle.b + (hovered.b - idle.b) * k,
+            a: idle.a + (hovered.a - idle.a) * k,
+        }
+    }
+
+    /// Fills the control and returns the place it takes now. Its border goes on top, then
+    /// [`Self::draw_glint`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_fill(
+        self,
+        surface: &GfxSurface,
+        rect: D2D_RECT_F,
+        radius: f32,
+        idle: D2D1_COLOR_F,
+        hovered: D2D1_COLOR_F,
+        tokens: &DesignTokens,
+        alpha: f32,
+    ) -> D2D_RECT_F {
+        let rect = self.rect(rect, tokens);
+        let radius = radius.min((rect.bottom - rect.top) * 0.5);
+        let shape = D2D1_ROUNDED_RECT {
+            rect,
+            radiusX: radius,
+            radiusY: radius,
+        };
+        let paint = |color: D2D1_COLOR_F| {
+            if color.a <= 0.0 {
+                return;
+            }
+            if let Ok(brush) = surface.get_or_create_brush(color) {
+                // SAFETY: called between `BeginDraw` and `EndDraw` of this surface.
+                unsafe { surface.d2d_ctx.FillRoundedRectangle(&shape, &brush) };
+            }
+        };
+        if self.pressed && tokens.effects.high_contrast {
+            paint(color_with_alpha(tokens.control_pressed, alpha));
+        } else {
+            paint(color_with_alpha(self.fill(idle, hovered), alpha));
+            if self.pressed {
+                paint(tokens.press_shade(alpha));
+            }
+        }
+        rect
+    }
+
+    /// The light under the pointer; a pressed control has none, and so has one without the pointer.
+    pub fn draw_glint(
+        self,
+        surface: &GfxSurface,
+        rect: D2D_RECT_F,
+        radius: f32,
+        tokens: &DesignTokens,
+        alpha: f32,
+    ) {
+        let under_pointer = surface.pointer().is_some_and(|p| {
+            p.x >= rect.left && p.x <= rect.right && p.y >= rect.top && p.y <= rect.bottom
+        });
+        if !self.pressed && under_pointer {
+            let radius = radius.min((rect.bottom - rect.top) * 0.5);
+            draw_hover_glint(surface, rect, radius, tokens, self.hover * alpha);
+        }
     }
 }
 
@@ -4179,6 +4306,35 @@ pub fn draw_compact_precision_slider(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_control_lights_up_with_the_pointer_and_shrinks_when_pressed() {
+        let tokens = super::DesignTokens::from_theme(&Default::default());
+        let rect = super::D2D_RECT_F {
+            left: 0.0,
+            top: 0.0,
+            right: 100.0,
+            bottom: 50.0,
+        };
+        let clear = super::color_with_alpha(tokens.text, 0.0);
+        let lit = tokens.text;
+        let half = super::ControlLight {
+            hover: 0.5,
+            pressed: false,
+        };
+        assert_eq!(half.rect(rect, &tokens), rect);
+        assert!((half.fill(clear, lit).a - lit.a * 0.5).abs() < 1e-4);
+
+        let pressed = super::ControlLight {
+            hover: 1.0,
+            pressed: true,
+        };
+        let small = pressed.rect(rect, &tokens);
+        assert!(small.left >= 0.0 && small.right <= 100.0);
+        assert!((small.left - (100.0 - small.right)).abs() < 1e-3);
+        assert_eq!(pressed.fill(clear, lit).a, lit.a);
+        assert_eq!(pressed.fill(tokens.accent, lit), tokens.accent);
+    }
+
     use super::*;
     use crate::surface::shutdown_shared_gfx;
     use crate::surface::tests::{create_headless_test_hwnd, TEST_GFX_LOCK};

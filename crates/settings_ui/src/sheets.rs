@@ -507,7 +507,11 @@ unsafe extern "system" fn sheet_wnd_proc(
                                 .rev()
                                 .find(|(r, _)| pt_in(*r, x, y))
                                 .map(|(_, id)| *id);
-                            if next != st.hovered {
+                            let glint = st
+                                .surface
+                                .as_ref()
+                                .is_some_and(|s| s.move_pointer(Some((x, y))));
+                            if next != st.hovered || glint {
                                 st.hovered = next;
                                 st.render();
                             }
@@ -521,7 +525,8 @@ unsafe extern "system" fn sheet_wnd_proc(
                     if let Ok(mut g) = c.try_borrow_mut() {
                         if let Some(st) = g.as_mut() {
                             st.tracking = false;
-                            if st.hovered.take().is_some() {
+                            let glint = st.surface.as_ref().is_some_and(|s| s.move_pointer(None));
+                            if st.hovered.take().is_some() || glint {
                                 st.render();
                             }
                         }

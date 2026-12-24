@@ -2411,7 +2411,24 @@ fn render_appearance(
     g3.end(p, y);
 
     section_heading(p, y, p.lang.t("app.sec_music"));
-    let glow_on = cfg.media.visualizer_beat_border
+    let glows = [
+        (
+            "media.visualizer_beat_border",
+            cfg.media.visualizer_beat_border,
+            ControlAction::ToggleVisualizerBeatBorder,
+        ),
+        (
+            "media.beat_glow_island",
+            cfg.media.beat_border_in_island,
+            ControlAction::ToggleIslandBeatGlow,
+        ),
+        (
+            "media.beat_glow_widget",
+            cfg.media.beat_border_in_widget,
+            ControlAction::ToggleWidgetBeatGlow,
+        ),
+    ];
+    let glow_on = glows.iter().any(|glow| glow.1)
         || p.st.highlighted_setting == Some("media.beat_rim_intensity");
     let music_segs = if glow_on { 2.0 } else { 1.0 };
     let places = [
@@ -2441,20 +2458,14 @@ fn render_appearance(
             ControlAction::ToggleBannerVisualizer,
         ),
     ];
-    let music_rows = 1.0 + places.len() as f32;
+    let music_rows = (glows.len() + places.len()) as f32;
     let music_h = th * music_rows + labeled_seg_row_h(p.tokens) * music_segs;
     let mut g4 = InsetGroup::begin(p, *y, music_h);
-    group_toggle_row(
-        &mut g4,
-        p,
-        y,
-        "media.visualizer_beat_border",
-        p.lang.t("media.visualizer_beat_border"),
-        p.lang.t("media.visualizer_beat_border_desc"),
-        cfg.media.visualizer_beat_border,
-        ControlAction::ToggleVisualizerBeatBorder,
-        controls,
-    );
+    for (id, on, action) in glows {
+        let title = p.lang.t(id);
+        let desc = p.lang.t("media.visualizer_beat_border_desc");
+        group_toggle_row(&mut g4, p, y, id, title, desc, on, action, controls);
+    }
     if glow_on {
         group_segmented_row(
             &mut g4,
@@ -6523,7 +6534,11 @@ fn draw_appearance_live_preview(p: &PageCtx, stage: D2D_RECT_F) {
             p.glass.window_glass(SurfaceRole::FloatingPopover),
         );
         draw_specular_rim(&p.st.surface, panel, r, p.glass, 1.0);
-        if cfg.media.visualizer_beat_border {
+        let media = &cfg.media;
+        if media.visualizer_beat_border
+            || media.beat_border_in_island
+            || media.beat_border_in_widget
+        {
             let pulse = if p.st.beat_preview_remaining_s > 0.0 && p.tokens.motion.enabled {
                 let s = (p.st.beat_preview_phase.sin() * 0.5 + 0.5).powf(2.2);
                 0.25 + 0.75 * s

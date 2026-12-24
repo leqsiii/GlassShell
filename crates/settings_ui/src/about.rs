@@ -948,7 +948,9 @@ unsafe fn about_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                         let next_diag = rect_hit(st.diag_rect, x, y);
                         let next_feat = rect_hit(st.feat_rect, x, y);
                         let next_disc = rect_hit(st.disc_rect, x, y);
-                        if next_close != st.hover_close
+                        let glint = st.surface.move_pointer(Some((x, y)));
+                        if glint
+                            || next_close != st.hover_close
                             || next_copy != st.hover_copy
                             || next_btn != st.hover_btn
                             || next_bug != st.hover_bug
@@ -975,7 +977,9 @@ unsafe fn about_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         st.tracking_mouse = false;
-                        if st.hover_close
+                        let glint = st.surface.move_pointer(None);
+                        if glint
+                            || st.hover_close
                             || st.hover_copy
                             || st.hover_btn
                             || st.hover_bug

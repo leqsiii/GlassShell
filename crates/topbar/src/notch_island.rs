@@ -20,17 +20,18 @@ use glass_core::{
 };
 use glass_gfx::{
     color_with_alpha, contrast_ratio, contrasting_text_on, draw_beat_reactive_rim_duo_intensity,
-    draw_cursor_prism_rim, draw_device_chips, draw_device_glyph, draw_inset_row_divider,
-    draw_pods_gauges, draw_specular_rim, draw_synchronized_soundwave, draw_vec_battery_glyph,
-    draw_vec_bolt, draw_vec_close_x, draw_vec_control_center, draw_vec_file_doc,
-    draw_vec_file_image, draw_vec_gear, draw_vec_media_next, draw_vec_media_pause,
-    draw_vec_media_play, draw_vec_media_prev, draw_vec_mic, draw_vec_mic_off, draw_vec_music_note,
+    draw_device_chips, draw_device_glyph, draw_inset_row_divider, draw_pods_gauges,
+    draw_specular_rim, draw_synchronized_soundwave, draw_vec_battery_glyph, draw_vec_bolt,
+    draw_vec_close_x, draw_vec_control_center, draw_vec_file_doc, draw_vec_file_image,
+    draw_vec_gear, draw_vec_media_next, draw_vec_media_pause, draw_vec_media_play,
+    draw_vec_media_prev, draw_vec_mic, draw_vec_mic_off, draw_vec_music_note,
     draw_vec_progress_ring, draw_vec_repeat, draw_vec_reset_ccw, draw_vec_search,
     draw_vec_shelf_tray, draw_vec_shuffle, draw_vec_speaker, draw_vec_sun, draw_vec_timer,
     draw_vec_transfer_arrow, draw_vec_widgets_grid, floating_card_palette, pods_gauges_width,
     pulse_velocity_for_peak, relative_luminance, resolve_visualizer_duo_colors, DesignTokens,
     FontWeight, GfxSurface, IconBitmap, TextAlign, CARD_PULSE_PEAK_DELTA, REDUCED_MOTION_FADE_MS,
 };
+use glass_gfx::{ControlLight, HoverFade};
 use glass_powertools::{
     get_glass_island_bt_devices_snapshot, get_glass_island_transfer_snapshot,
     glass_island_shelf_add_paths, glass_island_shelf_clear, glass_island_shelf_items,
@@ -142,30 +143,6 @@ impl IslandTab {
     }
 }
 
-/// Magnetic neighbor-aware button kinematics shared by Standalone & Notch Islands:
-/// hovered item lifts (`1.06×`), pressed dips (`0.93×`), neighbors shift away (`±2.5 DIP`)
-/// and softly dim (`0.84`).
-pub(crate) fn magnetic_button_metrics(
-    hovered_idx: Option<usize>,
-    pressed_idx: Option<usize>,
-    idx: usize,
-) -> (f32, f32, f32) {
-    if pressed_idx == Some(idx) {
-        return (0.93, 0.0, 0.96);
-    }
-    if hovered_idx == Some(idx) {
-        return (1.06, 0.0, 1.0);
-    }
-    if let Some(h) = hovered_idx {
-        let dist = idx.abs_diff(h);
-        let shift = if dist == 1 { 2.5 } else { 1.2 };
-        let dx = if idx < h { -shift } else { shift };
-        let alpha = if dist == 1 { 0.84 } else { 0.91 };
-        return (1.0, dx, alpha);
-    }
-    (1.0, 0.0, 1.0)
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum NotchView {
     Resting,
@@ -245,7 +222,6 @@ pub(crate) struct NotchPalette {
     pub fg_secondary: D2D1_COLOR_F,
     pub glass_idle: D2D1_COLOR_F,
     pub glass_hover: D2D1_COLOR_F,
-    pub glass_press: D2D1_COLOR_F,
     pub seek_track: D2D1_COLOR_F,
     pub light_surface: bool,
 }
@@ -264,7 +240,6 @@ pub(crate) fn compute_adaptive_notch_palette(
             fg_secondary: tokens.muted,
             glass_idle: tokens.surface_elevated,
             glass_hover: tokens.surface_hover,
-            glass_press: tokens.control_pressed,
             seek_track: tokens.border,
             light_surface: !tokens.dark,
         };
@@ -319,12 +294,6 @@ pub(crate) fn compute_adaptive_notch_palette(
                 b: 1.0,
                 a: glass_core::FROST_LIGHT_HOVER_ALPHA,
             },
-            glass_press: D2D1_COLOR_F {
-                r: 0.0,
-                g: 0.0,
-                b: 0.0,
-                a: 0.165,
-            },
             seek_track: D2D1_COLOR_F {
                 r: 0.0,
                 g: 0.0,
@@ -378,12 +347,6 @@ pub(crate) fn compute_adaptive_notch_palette(
                 g: 1.0,
                 b: 1.0,
                 a: 0.135,
-            },
-            glass_press: D2D1_COLOR_F {
-                r: 1.0,
-                g: 1.0,
-                b: 1.0,
-                a: 0.215,
             },
             seek_track: D2D1_COLOR_F {
                 r: 1.0,
@@ -562,7 +525,8 @@ pub struct NotchIsland {
     pub media_pos_base_secs: f64,
     pub media_pos_anchor: Instant,
     pub media_pos_track_sig: String,
-    pub hover_prism: Spring,
+    hover_fade: HoverFade<NotchHitAction>,
+    hover_moving: bool,
     pub click_only_expand: bool,
     pub show_media: bool,
     pub show_timers: bool,
@@ -637,7 +601,8 @@ impl NotchIsland {
             media_pos_base_secs: 0.0,
             media_pos_anchor: Instant::now(),
             media_pos_track_sig: String::new(),
-            hover_prism: Spring::new(0.0, SpringConfig::ISLAND_HOVER_LIGHT),
+            hover_fade: HoverFade::default(),
+            hover_moving: false,
             click_only_expand: false,
             show_media: true,
             show_timers: true,
@@ -1412,14 +1377,22 @@ impl NotchIsland {
         changed
     }
 
+    /// How the button answers the pointer now.
+    fn light(&self, act: NotchHitAction) -> ControlLight {
+        ControlLight {
+            hover: self.hover_fade.level(act),
+            pressed: self.pressed_action == Some(act) && self.hover_action == Some(act),
+        }
+    }
+
     pub fn step(&mut self, dt: f32, reduced_motion: bool, media_playing: bool) -> bool {
         let _ = self.check_deadlines();
         let mut active = false;
-        if self.hover_action.is_some() {
-            self.hover_prism.set_target(1.0);
-        } else {
-            self.hover_prism.set_target(0.0);
-        }
+        self.hover_fade
+            .follow(self.hover_action, &glass_gfx::global_motion());
+        // One more frame after the fade, so the last one on screen is the final one.
+        let fading = self.hover_fade.is_moving();
+        active |= std::mem::replace(&mut self.hover_moving, fading) || fading;
         if reduced_motion {
             self.width.snap(self.width.target);
             self.pulse_scale.snap(1.0);
@@ -1429,7 +1402,6 @@ impl NotchIsland {
             self.transfer_progress_s
                 .snap(self.transfer_progress_s.target);
             self.level_s.snap(self.level_s.target);
-            self.hover_prism.snap(self.hover_prism.target);
 
             // Reduced Motion uses a clean ~105 ms opacity fade with zero slides or scales.
             let fade_step = dt / (REDUCED_MOTION_FADE_MS / 1000.0);
@@ -1459,7 +1431,6 @@ impl NotchIsland {
             active |= self.layout_pill_s.step(dt);
             active |= self.transfer_progress_s.step(dt);
             active |= self.level_s.step(dt);
-            active |= self.hover_prism.step(dt);
             active |= self.inbox.scroll.step(dt);
         }
 
@@ -2224,6 +2195,7 @@ impl NotchIsland {
         weather_summary: Option<&str>,
         battery_pct: Option<u8>,
     ) {
+        self.hover_fade.follow(self.hover_action, &tokens.motion);
         self.hit_rects.clear();
         self.seek_bar_rect = None;
         let pulse = self.pulse_scale.value.clamp(0.96, 1.04);
@@ -2305,7 +2277,6 @@ impl NotchIsland {
         );
         let glass_hover = pal.glass_hover;
         let glass_idle = pal.glass_idle;
-        let glass_press = pal.glass_press;
 
         let _ = pal;
         let target_rad = match self.view {
@@ -2614,7 +2585,7 @@ impl NotchIsland {
                             m.next_enabled,
                             fg_primary,
                             glass_hover,
-                            glass_press,
+                            &glass_tokens,
                         );
                     } else if let Some(t) = if self.show_timers { timer } else { None } {
                         let lbl = if t.is_stopwatch {
@@ -2660,12 +2631,11 @@ impl NotchIsland {
                     let has_dev_dot = self.bt_devices.iter().any(|d| d.connected)
                         || active_timer.is_some()
                         || (self.show_transfers && self.transfer_snap.is_some());
-                    let hovered_tab = match self.hover_action {
-                        Some(NotchHitAction::SelectTab(i)) => Some(i),
-                        _ => None,
-                    };
-                    let mic_hovered = self.hover_action == Some(NotchHitAction::ToggleMicMute);
-                    let mic_pressed = self.pressed_action == Some(NotchHitAction::ToggleMicMute);
+                    let tab_light =
+                        [0, 1, 2].map(|i| self.hover_fade.level(NotchHitAction::SelectTab(i)));
+                    let mic_light = self.light(NotchHitAction::ToggleMicMute);
+                    let bell_light =
+                        self.light(NotchHitAction::SelectTab(IslandTab::Notifications.index()));
 
                     // Sheet 06 Cards 6C–6E: Compact 3-tab segmented pill + circular Mic button right.
                     let hdr_r = D2D_RECT_F {
@@ -2679,15 +2649,14 @@ impl NotchIsland {
                         hdr_r,
                         self.active_tab,
                         self.tab_indicator_s.value,
-                        hovered_tab,
+                        tab_light,
                         self.shelf_items.len(),
                         has_dev_dot,
                         mic_muted,
-                        mic_hovered,
-                        mic_pressed,
+                        mic_light,
                         self.show_notifications.then(|| HeaderBell {
                             unread: island_notifications::unread_count(),
-                            hovered: hovered_tab == Some(IslandTab::Notifications.index()),
+                            light: bell_light,
                         }),
                         lang,
                         &glass_tokens,
@@ -2697,33 +2666,10 @@ impl NotchIsland {
                         ts,
                     );
                     for (i, r) in tab_rects.into_iter().enumerate() {
-                        if self.hover_action == Some(NotchHitAction::SelectTab(i)) {
-                            draw_cursor_prism_rim(
-                                surface,
-                                r,
-                                11.0,
-                                D2D_POINT_2F {
-                                    x: (r.left + r.right) * 0.5,
-                                    y: r.top,
-                                },
-                                &glass_tokens,
-                                self.hover_prism.value.clamp(0.0, 1.0),
-                            );
-                        }
-                        self.hit_rects.push((r, NotchHitAction::SelectTab(i)));
-                    }
-                    if self.hover_action == Some(NotchHitAction::ToggleMicMute) {
-                        draw_cursor_prism_rim(
-                            surface,
-                            mic_btn_r,
-                            (mic_btn_r.bottom - mic_btn_r.top) * 0.5,
-                            D2D_POINT_2F {
-                                x: (mic_btn_r.left + mic_btn_r.right) * 0.5,
-                                y: mic_btn_r.top,
-                            },
-                            &glass_tokens,
-                            self.hover_prism.value.clamp(0.0, 1.0),
-                        );
+                        let act = NotchHitAction::SelectTab(i);
+                        self.light(act)
+                            .draw_glint(surface, r, 11.0, &glass_tokens, 1.0);
+                        self.hit_rects.push((r, act));
                     }
                     self.hit_rects
                         .push((mic_btn_r, NotchHitAction::ToggleMicMute));
@@ -3092,7 +3038,7 @@ impl NotchIsland {
                                         }
                                     }
 
-                                    // 5-button magnetic transport row: Shuffle / ⏮ / ⏸ (36×36 frosted circle) / ⏭ / Repeat
+                                    // 5-button transport row: Shuffle / ⏮ / ⏸ (36×36 frosted circle) / ⏭ / Repeat
                                     let btn_cy = bar_y + 42.0;
                                     let mid = (body_r.left + body_r.right) * 0.5;
                                     let specs: [(f32, f32, f32, NotchHitAction, bool); 5] = [
@@ -3132,82 +3078,58 @@ impl NotchIsland {
                                             m.repeat_supported,
                                         ),
                                     ];
-                                    let hov_idx = specs
-                                        .iter()
-                                        .position(|s| s.4 && self.hover_action == Some(s.3));
-                                    let pre_idx = specs
-                                        .iter()
-                                        .position(|s| s.4 && self.pressed_action == Some(s.3));
-                                    for (idx, &(bx, bw, br_h, act, enabled)) in
-                                        specs.iter().enumerate()
-                                    {
-                                        let (bsc, bdx, balpha) = if enabled {
-                                            magnetic_button_metrics(hov_idx, pre_idx, idx)
-                                        } else {
-                                            (1.0, 0.0, 0.34)
-                                        };
-                                        let draw_cx = bx + bdx;
+                                    for &(bx, bw, br_h, act, enabled) in specs.iter() {
                                         let is_play = act == NotchHitAction::PlayPause;
-                                        let pressed = enabled && pre_idx == Some(idx);
-                                        let hov = enabled && hov_idx == Some(idx);
-                                        let rad = br_h * bsc;
-                                        let br = D2D_RECT_F {
-                                            left: draw_cx - rad,
-                                            top: btn_cy - rad,
-                                            right: draw_cx + rad,
-                                            bottom: btn_cy + rad,
+                                        let hov = enabled && self.hover_action == Some(act);
+                                        let (light, balpha) = if enabled {
+                                            (self.light(act), 1.0)
+                                        } else {
+                                            (ControlLight::default(), 0.34)
                                         };
-                                        if is_play || pressed || hov {
-                                            let bg = if is_play {
-                                                if pressed {
-                                                    glass_press
-                                                } else if hov {
-                                                    glass_hover
-                                                } else if glass_tokens.dark {
-                                                    D2D1_COLOR_F {
-                                                        r: 1.0,
-                                                        g: 1.0,
-                                                        b: 1.0,
-                                                        a: 0.16,
-                                                    }
-                                                } else {
-                                                    D2D1_COLOR_F {
-                                                        r: 12.0 / 255.0,
-                                                        g: 14.0 / 255.0,
-                                                        b: 18.0 / 255.0,
-                                                        a: 0.10,
-                                                    }
-                                                }
-                                            } else if pressed {
-                                                glass_press
-                                            } else {
-                                                glass_hover
+                                        let (idle, lit) = if !is_play {
+                                            (color_with_alpha(glass_hover, 0.0), glass_hover)
+                                        } else if glass_tokens.dark {
+                                            let idle = D2D1_COLOR_F {
+                                                r: 1.0,
+                                                g: 1.0,
+                                                b: 1.0,
+                                                a: 0.16,
                                             };
-                                            if let Ok(bb) = surface.get_or_create_brush(bg) {
-                                                let _op =
-                                                    GfxSurface::with_brush_opacity(&bb, balpha);
-                                                ctx.FillEllipse(
-                                                    &D2D1_ELLIPSE {
-                                                        point: D2D_POINT_2F {
-                                                            x: draw_cx,
-                                                            y: btn_cy,
-                                                        },
-                                                        radiusX: rad,
-                                                        radiusY: rad,
-                                                    },
-                                                    &bb,
-                                                );
-                                            }
-                                            if is_play {
-                                                draw_specular_rim(
-                                                    surface,
-                                                    br,
-                                                    rad,
-                                                    &glass_tokens,
-                                                    0.45 * balpha,
-                                                );
-                                            }
+                                            (idle, color_with_alpha(idle, 1.5))
+                                        } else {
+                                            let idle = D2D1_COLOR_F {
+                                                r: 12.0 / 255.0,
+                                                g: 14.0 / 255.0,
+                                                b: 18.0 / 255.0,
+                                                a: 0.10,
+                                            };
+                                            (idle, glass_hover)
+                                        };
+                                        let raw = D2D_RECT_F {
+                                            left: bx - br_h,
+                                            top: btn_cy - br_h,
+                                            right: bx + br_h,
+                                            bottom: btn_cy + br_h,
+                                        };
+                                        let br = light.draw_fill(
+                                            surface,
+                                            raw,
+                                            br_h,
+                                            idle,
+                                            lit,
+                                            &glass_tokens,
+                                            balpha,
+                                        );
+                                        if is_play {
+                                            draw_specular_rim(
+                                                surface,
+                                                br,
+                                                (br.bottom - br.top) * 0.5,
+                                                &glass_tokens,
+                                                0.45 * balpha,
+                                            );
                                         }
+                                        light.draw_glint(surface, br, br_h, &glass_tokens, balpha);
                                         let is_shuf_on = enabled
                                             && act == NotchHitAction::ToggleShuffle
                                             && m.is_shuffle;
@@ -3231,23 +3153,23 @@ impl NotchIsland {
                                         match act {
                                             NotchHitAction::ToggleShuffle => {
                                                 let _ = draw_vec_shuffle(
-                                                    surface, draw_cx, btn_cy, 13.0, fga,
+                                                    surface, bx, btn_cy, 13.0, fga,
                                                 );
                                             }
                                             NotchHitAction::Prev => {
                                                 let _ = draw_vec_media_prev(
-                                                    surface, draw_cx, btn_cy, 13.0, fga,
+                                                    surface, bx, btn_cy, 13.0, fga,
                                                 );
                                             }
                                             NotchHitAction::PlayPause => {
                                                 if m.is_playing {
                                                     let _ = draw_vec_media_pause(
-                                                        surface, draw_cx, btn_cy, 13.5, fga,
+                                                        surface, bx, btn_cy, 13.5, fga,
                                                     );
                                                 } else {
                                                     let _ = draw_vec_media_play(
                                                         surface,
-                                                        draw_cx + 0.8,
+                                                        bx + 0.8,
                                                         btn_cy,
                                                         13.5,
                                                         fga,
@@ -3256,13 +3178,12 @@ impl NotchIsland {
                                             }
                                             NotchHitAction::Next => {
                                                 let _ = draw_vec_media_next(
-                                                    surface, draw_cx, btn_cy, 13.0, fga,
+                                                    surface, bx, btn_cy, 13.0, fga,
                                                 );
                                             }
                                             NotchHitAction::CycleRepeat => {
-                                                let _ = draw_vec_repeat(
-                                                    surface, draw_cx, btn_cy, 13.0, fga,
-                                                );
+                                                let _ =
+                                                    draw_vec_repeat(surface, bx, btn_cy, 13.0, fga);
                                                 if m.repeat_mode == MediaRepeatMode::Track {
                                                     surface.draw_tabular_line(
                                                         "1",
@@ -3271,9 +3192,9 @@ impl NotchIsland {
                                                         TextAlign::Center,
                                                         false,
                                                         D2D_RECT_F {
-                                                            left: draw_cx + 3.0,
+                                                            left: bx + 3.0,
                                                             top: btn_cy - 10.0,
-                                                            right: draw_cx + 12.0,
+                                                            right: bx + 12.0,
                                                             bottom: btn_cy - 1.0,
                                                         },
                                                         fga,
@@ -3295,7 +3216,7 @@ impl NotchIsland {
                                         }
                                     }
                                     y = btn_cy + 28.0;
-                                    // 1 DIP hairline divider separating transport from magnetic quick actions.
+                                    // 1 DIP hairline divider separating transport from the quick actions.
                                     draw_inset_row_divider(
                                         surface,
                                         body_r.left,
@@ -3423,7 +3344,7 @@ impl NotchIsland {
                                     }
                                 }
 
-                                // 4 magnetic neighbor-aware quick actions (`Search`, `Controls`, `Widgets`, `Settings` — never "Widgets Button"!)
+                                // 4 quick actions (`Search`, `Controls`, `Widgets`, `Settings` — never "Widgets Button"!)
                                 let pill_top = y.max((body_r.bottom - 46.0).max(body_r.top));
                                 let pill_bot = (pill_top + 44.0).min(body_r.bottom);
                                 if pill_bot > pill_top + 22.0 {
@@ -3445,15 +3366,10 @@ impl NotchIsland {
                                     if rtl {
                                         actions.reverse();
                                     }
-                                    let hov_idx =
-                                        actions.iter().position(|a| self.hover_action == Some(a.1));
-                                    let pre_idx = actions
-                                        .iter()
-                                        .position(|a| self.pressed_action == Some(a.1));
                                     let rad = concentric_radius(R_HERO, 16.0);
                                     for (i, (label, act)) in actions.iter().enumerate() {
-                                        let (sc, dx, balpha) =
-                                            magnetic_button_metrics(hov_idx, pre_idx, i);
+                                        let hov = self.hover_action == Some(*act);
+                                        let light = self.light(*act);
                                         let base_l = body_r.left + i as f32 * (pw + gap);
                                         let hit_r = D2D_RECT_F {
                                             left: base_l,
@@ -3461,62 +3377,30 @@ impl NotchIsland {
                                             right: base_l + pw,
                                             bottom: pill_bot,
                                         };
-                                        let cx_b = (hit_r.left + hit_r.right) * 0.5 + dx;
+                                        let cx_b = (hit_r.left + hit_r.right) * 0.5;
                                         let cy_b = (hit_r.top + hit_r.bottom) * 0.5;
-                                        let hw = pw * 0.5 * sc;
-                                        let hh = (pill_bot - pill_top) * 0.5 * sc;
-                                        let br = D2D_RECT_F {
-                                            left: cx_b - hw,
-                                            top: cy_b - hh,
-                                            right: cx_b + hw,
-                                            bottom: cy_b + hh,
-                                        };
-                                        let bg = if pre_idx == Some(i) {
-                                            glass_press
-                                        } else if hov_idx == Some(i) {
-                                            glass_hover
-                                        } else {
-                                            glass_idle
-                                        };
-                                        if let Ok(bb) = surface.get_or_create_brush(bg) {
-                                            let _op = GfxSurface::with_brush_opacity(&bb, balpha);
-                                            ctx.FillRoundedRectangle(
-                                                &D2D1_ROUNDED_RECT {
-                                                    rect: br,
-                                                    radiusX: rad,
-                                                    radiusY: rad,
-                                                },
-                                                &bb,
-                                            );
-                                            glass_gfx::draw_frost_edge(
-                                                surface, br, rad, tokens, 1.0,
-                                            );
-                                        }
-                                        if hov_idx == Some(i) {
-                                            draw_specular_rim(
-                                                surface,
-                                                br,
-                                                rad,
-                                                &glass_tokens,
-                                                0.62 * balpha,
-                                            );
-                                            draw_cursor_prism_rim(
-                                                surface,
-                                                br,
-                                                rad,
-                                                D2D_POINT_2F { x: cx_b, y: br.top },
-                                                &glass_tokens,
-                                                self.hover_prism.value.clamp(0.0, 1.0),
-                                            );
-                                        }
-                                        let ic_c = color_with_alpha(
-                                            if hov_idx == Some(i) {
-                                                fg_primary
-                                            } else {
-                                                color_with_alpha(fg_primary, 0.85)
-                                            },
-                                            balpha,
+                                        let br = light.draw_fill(
+                                            surface,
+                                            hit_r,
+                                            rad,
+                                            glass_idle,
+                                            glass_hover,
+                                            &glass_tokens,
+                                            1.0,
                                         );
+                                        glass_gfx::draw_frost_edge(
+                                            surface,
+                                            br,
+                                            rad,
+                                            &glass_tokens,
+                                            1.0,
+                                        );
+                                        light.draw_glint(surface, br, rad, &glass_tokens, 1.0);
+                                        let ic_c = if hov {
+                                            fg_primary
+                                        } else {
+                                            color_with_alpha(fg_primary, 0.85)
+                                        };
                                         draw_quick_action_glyph(
                                             surface,
                                             *act,
@@ -3529,7 +3413,7 @@ impl NotchIsland {
                                             surface,
                                             label,
                                             (glass_core::T_CAPTION * ts).min(12.5),
-                                            if hov_idx == Some(i) {
+                                            if hov {
                                                 FontWeight::Medium
                                             } else {
                                                 FontWeight::Regular
@@ -3542,7 +3426,7 @@ impl NotchIsland {
                                                 right: br.right - 3.0,
                                                 bottom: br.bottom - 2.0,
                                             },
-                                            color_with_alpha(fg_primary, 0.84 * balpha),
+                                            color_with_alpha(fg_primary, 0.84),
                                         );
                                         self.hit_rects.push((hit_r, *act));
                                     }
@@ -3559,12 +3443,20 @@ impl NotchIsland {
                                     accent,
                                     glass_idle,
                                     glass_hover,
-                                    glass_press,
                                     rtl,
                                     ts,
                                 );
                             }
                             IslandTab::Notifications => {
+                                let (fade, pressed, hovered) =
+                                    (&self.hover_fade, self.pressed_action, self.hover_action);
+                                let light = |hit| {
+                                    let act = NotchHitAction::Inbox(hit);
+                                    ControlLight {
+                                        hover: fade.level(act),
+                                        pressed: pressed == Some(act) && hovered == Some(act),
+                                    }
+                                };
                                 let style = InboxStyle {
                                     tokens: &glass_tokens,
                                     lang,
@@ -3572,10 +3464,7 @@ impl NotchIsland {
                                     fg_secondary,
                                     card: glass_idle,
                                     card_hover: glass_hover,
-                                    hover: match self.hover_action {
-                                        Some(NotchHitAction::Inbox(h)) => Some(h),
-                                        _ => None,
-                                    },
+                                    light: &light,
                                 };
                                 for (r, hit) in self.inbox.draw(surface, body_r, &style) {
                                     self.hit_rects.push((r, NotchHitAction::Inbox(hit)));
@@ -3594,7 +3483,6 @@ impl NotchIsland {
                                     accent,
                                     glass_idle,
                                     glass_hover,
-                                    glass_press,
                                     rtl,
                                     ts,
                                 );
@@ -3618,7 +3506,6 @@ impl NotchIsland {
         accent: D2D1_COLOR_F,
         glass_idle: D2D1_COLOR_F,
         glass_hover: D2D1_COLOR_F,
-        glass_press: D2D1_COLOR_F,
         rtl: bool,
         ts: f32,
     ) {
@@ -3649,21 +3536,14 @@ impl NotchIsland {
             let item_act = NotchHitAction::ShelfItem(idx);
             let copy_act = NotchHitAction::ShelfCopyItem(idx);
             let rm_act = NotchHitAction::ShelfRemove(idx);
-            let bg = if self.pressed_action == Some(item_act) {
-                glass_press
-            } else if self.hover_action == Some(item_act) {
-                glass_hover
-            } else {
-                glass_idle
-            };
+            let row_light = self.light(item_act);
+            let row_r =
+                row_light.draw_fill(surface, rr_box, 12.0, glass_idle, glass_hover, tokens, 1.0);
             let rr = D2D1_ROUNDED_RECT {
-                rect: rr_box,
+                rect: row_r,
                 radiusX: 12.0,
                 radiusY: 12.0,
             };
-            if let Ok(bb) = surface.get_or_create_brush(bg) {
-                ctx.FillRoundedRectangle(&rr, &bb);
-            }
             let border_col = if tokens.dark {
                 D2D1_COLOR_F {
                     r: 1.0,
@@ -3682,6 +3562,7 @@ impl NotchIsland {
             if let Ok(rb) = surface.get_or_create_brush(border_col) {
                 ctx.DrawRoundedRectangle(&rr, &rb, 1.0, None);
             }
+            row_light.draw_glint(surface, rr.rect, 12.0, tokens, 1.0);
 
             let cy = ry + row_h * 0.5;
             let badge_r = if rtl {
@@ -3827,11 +3708,8 @@ impl NotchIsland {
                 );
             }
 
-            let copy_bg = if self.pressed_action == Some(copy_act) {
-                glass_press
-            } else if self.hover_action == Some(copy_act) {
-                glass_hover
-            } else if tokens.dark {
+            let copy_light = self.light(copy_act);
+            let copy_bg = if tokens.dark {
                 D2D1_COLOR_F {
                     r: 1.0,
                     g: 1.0,
@@ -3846,16 +3724,16 @@ impl NotchIsland {
                     a: 0.08,
                 }
             };
-            if let Ok(cb) = surface.get_or_create_brush(copy_bg) {
-                ctx.FillRoundedRectangle(
-                    &D2D1_ROUNDED_RECT {
-                        rect: copy_r,
-                        radiusX: tokens.radii.control,
-                        radiusY: tokens.radii.control,
-                    },
-                    &cb,
-                );
-            }
+            let drawn = copy_light.draw_fill(
+                surface,
+                copy_r,
+                tokens.radii.control,
+                copy_bg,
+                glass_hover,
+                tokens,
+                1.0,
+            );
+            copy_light.draw_glint(surface, drawn, tokens.radii.control, tokens, 1.0);
             draw_text_solid(
                 surface,
                 copy_lbl,
@@ -3867,11 +3745,8 @@ impl NotchIsland {
                 fg_primary,
             );
 
-            let rm_bg = if self.pressed_action == Some(rm_act) {
-                glass_press
-            } else if self.hover_action == Some(rm_act) {
-                color_with_alpha(tokens.danger, 0.22)
-            } else if tokens.dark {
+            let rm_light = self.light(rm_act);
+            let rm_bg = if tokens.dark {
                 D2D1_COLOR_F {
                     r: 1.0,
                     g: 1.0,
@@ -3886,19 +3761,16 @@ impl NotchIsland {
                     a: 0.07,
                 }
             };
-            if let Ok(rb) = surface.get_or_create_brush(rm_bg) {
-                ctx.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F {
-                            x: (rm_r.left + rm_r.right) * 0.5,
-                            y: cy,
-                        },
-                        radiusX: tokens.radii.control,
-                        radiusY: tokens.radii.control,
-                    },
-                    &rb,
-                );
-            }
+            let drawn = rm_light.draw_fill(
+                surface,
+                rm_r,
+                (rm_r.bottom - rm_r.top) * 0.5,
+                rm_bg,
+                color_with_alpha(tokens.danger, 0.22),
+                tokens,
+                1.0,
+            );
+            rm_light.draw_glint(surface, drawn, (rm_r.bottom - rm_r.top) * 0.5, tokens, 1.0);
             let _ = draw_vec_close_x(
                 surface,
                 (rm_r.left + rm_r.right) * 0.5,
@@ -3987,7 +3859,6 @@ impl NotchIsland {
         accent: D2D1_COLOR_F,
         glass_idle: D2D1_COLOR_F,
         glass_hover: D2D1_COLOR_F,
-        glass_press: D2D1_COLOR_F,
         rtl: bool,
         ts: f32,
     ) {
@@ -4231,41 +4102,25 @@ impl NotchIsland {
                 (toggle_r, NotchHitAction::TimerTogglePause),
                 (reset_r, NotchHitAction::TimerReset),
             ] {
-                let is_hov = self.hover_action == Some(act);
-                let is_pr = self.pressed_action == Some(act);
-                let bg = if is_pr {
-                    glass_press
-                } else if is_hov {
-                    glass_hover
-                } else {
-                    glass_idle
-                };
-                if let Ok(bb) = surface.get_or_create_brush(bg) {
-                    ctx.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: D2D_POINT_2F {
-                                x: (br.left + br.right) * 0.5,
-                                y: cy2,
-                            },
-                            radiusX: btn_sz * 0.5,
-                            radiusY: btn_sz * 0.5,
-                        },
-                        &bb,
-                    );
-                    glass_gfx::draw_frost_edge(
-                        surface,
-                        D2D_RECT_F {
-                            left: (br.left + br.right) * 0.5 - btn_sz * 0.5,
-                            top: cy2 - btn_sz * 0.5,
-                            right: (br.left + br.right) * 0.5 + btn_sz * 0.5,
-                            bottom: cy2 + btn_sz * 0.5,
-                        },
-                        btn_sz * 0.5,
-                        tokens,
-                        1.0,
-                    );
-                }
-                let ic = if is_hov || is_pr {
+                let light = self.light(act);
+                let drawn = light.draw_fill(
+                    surface,
+                    br,
+                    btn_sz * 0.5,
+                    glass_idle,
+                    glass_hover,
+                    tokens,
+                    1.0,
+                );
+                glass_gfx::draw_frost_edge(
+                    surface,
+                    drawn,
+                    (drawn.bottom - drawn.top) * 0.5,
+                    tokens,
+                    1.0,
+                );
+                light.draw_glint(surface, drawn, btn_sz * 0.5, tokens, 1.0);
+                let ic = if self.hover_action == Some(act) {
                     fg_primary
                 } else {
                     fg_secondary
@@ -4400,23 +4255,15 @@ impl NotchIsland {
             },
             if mic_muted { tokens.danger } else { fg_primary },
         );
-        let mbg = if self.pressed_action == Some(NotchHitAction::ToggleMicMute) {
-            glass_press
-        } else if mic_muted {
-            color_with_alpha(tokens.danger, 0.25)
-        } else if self.hover_action == Some(NotchHitAction::ToggleMicMute) {
-            glass_hover
+        let mic_light = self.light(NotchHitAction::ToggleMicMute);
+        let (mic_idle, mic_lit) = if mic_muted {
+            let danger = color_with_alpha(tokens.danger, 0.25);
+            (danger, danger)
         } else {
-            glass_idle
+            (glass_idle, glass_hover)
         };
-        let mp_rr = D2D1_ROUNDED_RECT {
-            rect: mic_pill_r,
-            radiusX: 11.0,
-            radiusY: 11.0,
-        };
-        if let Ok(bb) = surface.get_or_create_brush(mbg) {
-            ctx.FillRoundedRectangle(&mp_rr, &bb);
-        }
+        let mic_drawn =
+            mic_light.draw_fill(surface, mic_pill_r, 11.0, mic_idle, mic_lit, tokens, 1.0);
         let m_border = if mic_muted {
             color_with_alpha(tokens.danger, 0.45)
         } else if tokens.dark {
@@ -4435,23 +4282,14 @@ impl NotchIsland {
             }
         };
         if let Ok(rb) = surface.get_or_create_brush(m_border) {
-            ctx.DrawRoundedRectangle(&mp_rr, &rb, 1.0, None);
+            let shape = D2D1_ROUNDED_RECT {
+                rect: mic_drawn,
+                radiusX: 11.0,
+                radiusY: 11.0,
+            };
+            ctx.DrawRoundedRectangle(&shape, &rb, 1.0, None);
         }
-        if self.hover_action == Some(NotchHitAction::ToggleMicMute) {
-            let k = self.hover_prism.value.clamp(0.0, 1.0);
-            draw_cursor_prism_rim(
-                surface,
-                mic_pill_r,
-                11.0,
-                D2D_POINT_2F {
-                    x: (mic_pill_r.left + mic_pill_r.right) * 0.5,
-                    y: mic_pill_r.top,
-                },
-                tokens,
-                k,
-            );
-            glass_gfx::draw_frost_edge(surface, mp_rr.rect, mp_rr.radiusX, tokens, 1.0);
-        }
+        mic_light.draw_glint(surface, mic_drawn, 11.0, tokens, 1.0);
         draw_text_solid(
             surface,
             pill_lbl,
@@ -4581,7 +4419,7 @@ impl NotchIsland {
         next_enabled: bool,
         fg_primary: D2D1_COLOR_F,
         glass_hover: D2D1_COLOR_F,
-        glass_press: D2D1_COLOR_F,
+        tokens: &DesignTokens,
     ) {
         let items = [
             (NotchHitAction::Prev, start_x + 12.0, prev_enabled),
@@ -4592,53 +4430,42 @@ impl NotchIsland {
             ),
             (NotchHitAction::Next, start_x + 68.0, next_enabled),
         ];
-        unsafe {
-            for (act, cx, enabled) in items {
-                let br = D2D_RECT_F {
-                    left: cx - 12.0,
-                    top: cy - 12.0,
-                    right: cx + 12.0,
-                    bottom: cy + 12.0,
-                };
-                let pressed = enabled && self.pressed_action == Some(act);
-                let hov = enabled && self.hover_action == Some(act);
-                if pressed || hov {
-                    let col = if pressed { glass_press } else { glass_hover };
-                    if let Ok(hb) = surface.get_or_create_brush(col) {
-                        surface.d2d_ctx.FillEllipse(
-                            &D2D1_ELLIPSE {
-                                point: D2D_POINT_2F { x: cx, y: cy },
-                                radiusX: if pressed { 10.5 } else { 11.5 },
-                                radiusY: if pressed { 10.5 } else { 11.5 },
-                            },
-                            &hb,
-                        );
+        for (act, cx, enabled) in items {
+            let br = D2D_RECT_F {
+                left: cx - 12.0,
+                top: cy - 12.0,
+                right: cx + 12.0,
+                bottom: cy + 12.0,
+            };
+            if enabled {
+                let light = self.light(act);
+                let idle = color_with_alpha(glass_hover, 0.0);
+                let drawn = light.draw_fill(surface, br, 12.0, idle, glass_hover, tokens, 1.0);
+                light.draw_glint(surface, drawn, 12.0, tokens, 1.0);
+            }
+            let fg = if enabled {
+                fg_primary
+            } else {
+                color_with_alpha(fg_primary, 0.34)
+            };
+            match act {
+                NotchHitAction::Prev => {
+                    let _ = draw_vec_media_prev(surface, cx, cy, 10.5, fg);
+                }
+                NotchHitAction::PlayPause => {
+                    if is_playing {
+                        let _ = draw_vec_media_pause(surface, cx, cy, 10.5, fg);
+                    } else {
+                        let _ = draw_vec_media_play(surface, cx, cy, 10.5, fg);
                     }
                 }
-                let fg = if enabled {
-                    fg_primary
-                } else {
-                    color_with_alpha(fg_primary, 0.34)
-                };
-                match act {
-                    NotchHitAction::Prev => {
-                        let _ = draw_vec_media_prev(surface, cx, cy, 10.5, fg);
-                    }
-                    NotchHitAction::PlayPause => {
-                        if is_playing {
-                            let _ = draw_vec_media_pause(surface, cx, cy, 10.5, fg);
-                        } else {
-                            let _ = draw_vec_media_play(surface, cx, cy, 10.5, fg);
-                        }
-                    }
-                    NotchHitAction::Next => {
-                        let _ = draw_vec_media_next(surface, cx, cy, 10.5, fg);
-                    }
-                    _ => {}
+                NotchHitAction::Next => {
+                    let _ = draw_vec_media_next(surface, cx, cy, 10.5, fg);
                 }
-                if enabled {
-                    self.hit_rects.push((br, act));
-                }
+                _ => {}
+            }
+            if enabled {
+                self.hit_rects.push((br, act));
             }
         }
     }
@@ -4693,12 +4520,11 @@ pub(crate) unsafe fn draw_island_compact_header(
     hdr_r: D2D_RECT_F,
     active_tab: IslandTab,
     indicator_pos: f32,
-    hovered_idx: Option<usize>,
+    tab_light: [f32; 3],
     shelf_count: usize,
     devices_dot: bool,
     mic_muted: bool,
-    mic_hovered: bool,
-    mic_pressed: bool,
+    mic_light: ControlLight,
     bell: Option<HeaderBell>,
     lang: UiLang,
     tokens: &DesignTokens,
@@ -4726,40 +4552,25 @@ pub(crate) unsafe fn draw_island_compact_header(
             bottom: cy + btn_sz * 0.5,
         }
     };
-    let mic_bg = if mic_pressed {
-        color_with_alpha(if mic_muted { tokens.danger } else { fg_primary }, 0.30)
-    } else if mic_muted {
-        color_with_alpha(tokens.danger, 0.25)
-    } else if mic_hovered {
-        if tokens.dark {
-            D2D1_COLOR_F {
-                r: 1.0,
-                g: 1.0,
-                b: 1.0,
-                a: 0.16,
-            }
-        } else {
-            D2D1_COLOR_F {
-                r: 12.0 / 255.0,
-                g: 14.0 / 255.0,
-                b: 18.0 / 255.0,
-                a: 0.12,
-            }
-        }
+    let (mic_idle, mic_lit) = if mic_muted {
+        let danger = color_with_alpha(tokens.danger, 0.25);
+        (danger, danger)
     } else if tokens.dark {
-        D2D1_COLOR_F {
+        let idle = D2D1_COLOR_F {
             r: 1.0,
             g: 1.0,
             b: 1.0,
             a: 0.10,
-        }
+        };
+        (idle, color_with_alpha(idle, 1.6))
     } else {
-        D2D1_COLOR_F {
+        let idle = D2D1_COLOR_F {
             r: 12.0 / 255.0,
             g: 14.0 / 255.0,
             b: 18.0 / 255.0,
             a: 0.08,
-        }
+        };
+        (idle, color_with_alpha(idle, 1.5))
     };
     let mic_border = if mic_muted {
         color_with_alpha(tokens.danger, 0.45)
@@ -4779,28 +4590,22 @@ pub(crate) unsafe fn draw_island_compact_header(
         }
     };
     let mcx = (mic_r.left + mic_r.right) * 0.5;
-    if let Ok(mb) = surface.get_or_create_brush(mic_bg) {
-        ctx.FillEllipse(
-            &D2D1_ELLIPSE {
-                point: D2D_POINT_2F { x: mcx, y: cy },
-                radiusX: btn_sz * 0.5,
-                radiusY: btn_sz * 0.5,
-            },
-            &mb,
-        );
-    }
+    let mic_drawn =
+        mic_light.draw_fill(surface, mic_r, btn_sz * 0.5, mic_idle, mic_lit, tokens, 1.0);
+    let mic_radius = (mic_drawn.bottom - mic_drawn.top) * 0.5;
     if let Ok(rb) = surface.get_or_create_brush(mic_border) {
         ctx.DrawEllipse(
             &D2D1_ELLIPSE {
                 point: D2D_POINT_2F { x: mcx, y: cy },
-                radiusX: btn_sz * 0.5,
-                radiusY: btn_sz * 0.5,
+                radiusX: mic_radius,
+                radiusY: mic_radius,
             },
             &rb,
             1.0,
             None,
         );
     }
+    mic_light.draw_glint(surface, mic_drawn, mic_radius, tokens, 1.0);
     if mic_muted {
         let _ = draw_vec_mic_off(surface, mcx, cy, 13.0, tokens.danger);
     } else {
@@ -4848,7 +4653,7 @@ pub(crate) unsafe fn draw_island_compact_header(
         tab_r,
         active_tab,
         indicator_pos,
-        hovered_idx,
+        tab_light,
         shelf_count,
         devices_dot,
         lang,
@@ -4866,7 +4671,7 @@ pub(crate) unsafe fn draw_island_compact_header(
 /// The header's way into the notification list.
 pub(crate) struct HeaderBell {
     pub unread: usize,
-    pub hovered: bool,
+    pub light: ControlLight,
 }
 
 unsafe fn draw_header_bell(
@@ -4882,26 +4687,15 @@ unsafe fn draw_header_bell(
         x: (r.left + r.right) * 0.5,
         y: (r.top + r.bottom) * 0.5,
     };
-    let fill = color_with_alpha(
-        fg,
-        if selected {
-            0.24
-        } else if bell.hovered {
-            0.16
-        } else {
-            0.09
-        },
-    );
-    if let Ok(brush) = surface.get_or_create_brush(fill) {
-        surface.d2d_ctx.FillEllipse(
-            &D2D1_ELLIPSE {
-                point: centre,
-                radiusX: radius,
-                radiusY: radius,
-            },
-            &brush,
-        );
-    }
+    let (idle, lit) = if selected {
+        (color_with_alpha(fg, 0.24), color_with_alpha(fg, 0.24))
+    } else {
+        (color_with_alpha(fg, 0.09), color_with_alpha(fg, 0.16))
+    };
+    let drawn = bell
+        .light
+        .draw_fill(surface, r, radius, idle, lit, tokens, 1.0);
+    bell.light.draw_glint(surface, drawn, radius, tokens, 1.0);
     if let Err(e) = glass_gfx::draw_vec_bell(surface, centre.x, centre.y, 14.0, fg) {
         glass_core::logging::log_msg(
             glass_core::LogLevel::Debug,
@@ -5233,7 +5027,7 @@ pub(crate) unsafe fn draw_island_tab_bar(
     rect: D2D_RECT_F,
     active_tab: IslandTab,
     indicator_pos: f32,
-    hovered_idx: Option<usize>,
+    tab_light: [f32; 3],
     shelf_count: usize,
     devices_dot: bool,
     lang: UiLang,
@@ -5369,7 +5163,7 @@ pub(crate) unsafe fn draw_island_tab_bar(
             bottom: rect.bottom - pad,
         };
         out[i] = sr;
-        if hovered_idx == Some(i) && active_tab.index() != i {
+        if tab_light[i] > 0.0 && active_tab.index() != i {
             let hc = if tokens.dark {
                 D2D1_COLOR_F {
                     r: 1.0,
@@ -5386,6 +5180,7 @@ pub(crate) unsafe fn draw_island_tab_bar(
                 }
             };
             if let Ok(hb) = surface.get_or_create_brush(hc) {
+                let _light = GfxSurface::with_brush_opacity(&hb, tab_light[i]);
                 ctx.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: sr,
@@ -6379,19 +6174,6 @@ mod tests {
         notch.has_active_media = true;
         let (_, media_h, _) = notch.target_dims();
         assert!(media_h > idle_h && media_h <= NOTCH_MAX_EXT_DIP);
-    }
-
-    #[test]
-    fn magnetic_buttons_lift_hovered_press_active_and_push_neighbors() {
-        assert_eq!(magnetic_button_metrics(None, None, 1), (1.0, 0.0, 1.0));
-        let (sc, dx, al) = magnetic_button_metrics(Some(1), None, 1);
-        assert!((sc - 1.06).abs() < 1e-4 && dx == 0.0 && al == 1.0);
-        let (sc_p, _, _) = magnetic_button_metrics(Some(1), Some(1), 1);
-        assert!((sc_p - 0.93).abs() < 1e-4);
-        let (_, dx_l, al_l) = magnetic_button_metrics(Some(1), None, 0);
-        let (_, dx_r, al_r) = magnetic_button_metrics(Some(1), None, 2);
-        assert!((dx_l + 2.5).abs() < 1e-4 && (al_l - 0.84).abs() < 1e-4);
-        assert!((dx_r - 2.5).abs() < 1e-4 && (al_r - 0.84).abs() < 1e-4);
     }
 
     #[test]

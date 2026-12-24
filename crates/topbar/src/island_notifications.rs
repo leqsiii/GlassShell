@@ -9,7 +9,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use glass_core::spring::Spring;
 use glass_core::{concentric_radius, UiLang, R_HERO, R_KEYCAP};
-use glass_gfx::{draw_vec_close_x, DesignTokens, FontWeight, GfxSurface, TextAlign};
+use glass_gfx::{
+    color_with_alpha, draw_vec_close_x, ControlLight, DesignTokens, FontWeight, GfxSurface,
+    TextAlign,
+};
 use glass_win_shell::{
     current_notification_bridge_status, with_notifications_snapshot, CapturedNotification,
     NotificationBridgeStatus,
@@ -117,7 +120,7 @@ pub(crate) struct InboxStyle<'a> {
     pub fg_secondary: D2D1_COLOR_F,
     pub card: D2D1_COLOR_F,
     pub card_hover: D2D1_COLOR_F,
-    pub hover: Option<InboxHit>,
+    pub light: &'a dyn Fn(InboxHit) -> ControlLight,
 }
 
 pub(crate) struct Inbox {
@@ -262,17 +265,17 @@ fn draw_list(
             body.top,
             header_bottom,
         );
-        let hovered = style.hover == Some(InboxHit::ClearAll);
-        fill_round(
+        let light = (style.light)(InboxHit::ClearAll);
+        let drawn = light.draw_fill(
             surface,
             pill,
             HEADER_H * 0.5,
-            if hovered {
-                style.card_hover
-            } else {
-                style.card
-            },
+            style.card,
+            style.card_hover,
+            style.tokens,
+            1.0,
         );
+        light.draw_glint(surface, drawn, HEADER_H * 0.5, style.tokens, 1.0);
         text(
             surface,
             style.lang.t("widgets.clear_all"),
@@ -335,18 +338,25 @@ fn draw_list(
         if card.bottom <= view.top || card.top >= view.bottom {
             continue;
         }
-        let dismiss_hovered = style.hover == Some(InboxHit::Dismiss(item.id));
-        let hovered = dismiss_hovered || style.hover == Some(InboxHit::Open(item.id));
-        fill_round(
+        let dismiss = (style.light)(InboxHit::Dismiss(item.id));
+        let open = (style.light)(InboxHit::Open(item.id));
+        // The card stays lit while the pointer is on its close button.
+        let lit = open.hover.max(dismiss.hover);
+        let card_light = ControlLight {
+            hover: lit,
+            pressed: open.pressed,
+        };
+        let radius = concentric_radius(R_HERO, CARD_INSET);
+        let drawn = card_light.draw_fill(
             surface,
             card,
-            concentric_radius(R_HERO, CARD_INSET),
-            if hovered {
-                style.card_hover
-            } else {
-                style.card
-            },
+            radius,
+            style.card,
+            style.card_hover,
+            style.tokens,
+            1.0,
         );
+        open.draw_glint(surface, drawn, radius, style.tokens, 1.0);
 
         let badge = leading(card, rtl, 10.0, BADGE);
         let badge_cy = top + ROW_H * 0.5;
@@ -447,10 +457,18 @@ fn draw_list(
             top + 3.0,
             top + 3.0 + DISMISS,
         );
-        if hovered {
-            if dismiss_hovered {
-                fill_round(surface, close, R_KEYCAP, style.card_hover);
-            }
+        if lit > 0.0 {
+            let clear = color_with_alpha(style.card_hover, 0.0);
+            let drawn = dismiss.draw_fill(
+                surface,
+                close,
+                R_KEYCAP,
+                clear,
+                style.card_hover,
+                style.tokens,
+                1.0,
+            );
+            dismiss.draw_glint(surface, drawn, R_KEYCAP, style.tokens, 1.0);
             if let Err(e) = draw_vec_close_x(
                 surface,
                 (close.left + close.right) * 0.5,

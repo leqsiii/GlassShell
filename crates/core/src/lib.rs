@@ -40,7 +40,7 @@ pub use config::{
     UiDensity, UpdateChannel, UpdateConfig, VisualizerPalette, WallpaperConfig, WallpaperFit,
     WallpaperMode, WeatherConfig, WinKeyTarget, ZoneMask, CONFIG_SCHEMA_VERSION,
     DEFAULT_CONTROL_CENTER_TILES, MAX_RECENT_ACCENTS, MAX_WALLPAPER_SLIDESHOW_FOLDERS,
-    WALLPAPER_SLIDESHOW_INTERVALS,
+    REVEAL_WIDTH_MIN_PERCENT, WALLPAPER_SLIDESHOW_INTERVALS,
 };
 pub use design::{
     adaptive_is_dark, adaptive_popover_alpha, classify_device, concentric_radius,

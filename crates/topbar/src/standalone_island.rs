@@ -29,8 +29,7 @@ use crate::notch_island::{
     connected_chips, draw_dashed_drop_zone, draw_flat_transfer_strip, draw_inline_bt_card,
     draw_inline_level_card, draw_inline_power_card, draw_island_compact_header,
     draw_layout_inline_badge, format_clock_hm, format_localized_date, live_media_position_secs,
-    magnetic_button_metrics, media_artist_display, mic_action_button_label_key, HeaderBell,
-    IslandTab,
+    media_artist_display, mic_action_button_label_key, HeaderBell, IslandTab,
 };
 use glass_core::config::LogLevel;
 use glass_core::logging::{log_msg, log_once};
@@ -40,10 +39,10 @@ use glass_core::{
 };
 use glass_gfx::{
     color_with_alpha, contrast_ratio, contrasting_text_on, draw_beat_reactive_rim_duo_intensity,
-    draw_cursor_prism_rim, draw_device_chips, draw_device_glyph, draw_inset_row_divider,
-    draw_specular_rim, draw_synchronized_soundwave, draw_vec_battery_glyph, draw_vec_close_x,
-    draw_vec_control_center, draw_vec_gear, draw_vec_media_next, draw_vec_media_pause,
-    draw_vec_media_play, draw_vec_media_prev, draw_vec_mic, draw_vec_mic_off, draw_vec_music_note,
+    draw_device_chips, draw_device_glyph, draw_inset_row_divider, draw_specular_rim,
+    draw_synchronized_soundwave, draw_vec_battery_glyph, draw_vec_close_x, draw_vec_control_center,
+    draw_vec_gear, draw_vec_media_next, draw_vec_media_pause, draw_vec_media_play,
+    draw_vec_media_prev, draw_vec_mic, draw_vec_mic_off, draw_vec_music_note,
     draw_vec_progress_ring, draw_vec_repeat, draw_vec_reset_ccw, draw_vec_search, draw_vec_shuffle,
     draw_vec_timer, draw_vec_transfer_arrow, draw_vec_widgets_grid, monitor_from_cursor,
     os_backdrop_tier, pulse_velocity_for_peak, relative_luminance, resolve_visualizer_duo_colors,
@@ -52,6 +51,7 @@ use glass_gfx::{
     CARD_PULSE_PEAK_DELTA, REDUCED_MOTION_FADE_MS,
 };
 use glass_gfx::{monitor_from_point, MonitorBounds};
+use glass_gfx::{ControlLight, HoverFade};
 use glass_powertools::{
     current_glass_island_config, dispatch_glass_island_timer_command, drain_glass_island_events,
     get_glass_island_bt_devices_snapshot, get_glass_island_timer_snapshot,
@@ -573,7 +573,10 @@ struct StandaloneState {
     media_pos_base_secs: f64,
     media_pos_anchor: Instant,
     media_pos_track_sig: String,
-    hover_prism: Spring,
+    hover_fade: HoverFade<HitAction>,
+    hover_moving: bool,
+    /// The pointer moved over a lit button: paint once on the next frame.
+    repaint: bool,
     eq_timer_armed: bool,
     clock_timer_armed: bool,
     dwell_timer_armed: bool,
@@ -1065,7 +1068,7 @@ impl StandaloneState {
                 .unwrap_or(false);
         self.visible
             && playing
-            && (self.config.media.visualizer_in_island || self.config.media.visualizer_beat_border)
+            && (self.config.media.visualizer_in_island || self.config.media.beat_border_in_island)
             && self.tokens.motion.enabled
     }
 
@@ -1632,7 +1635,7 @@ impl StandaloneState {
 
     fn step_eq(&mut self, _dt: f32) -> bool {
         let want_wave = self.config.media.visualizer_in_island;
-        let want_beat = self.config.media.visualizer_beat_border;
+        let want_beat = self.config.media.beat_border_in_island;
         if (!want_wave && !want_beat) || !self.island_cfg.show_media {
             return false;
         }
@@ -1718,11 +1721,13 @@ impl StandaloneState {
         self.last_frame = now;
         let _ = self.check_deadlines();
         let mut active = false;
-        if self.hover_action.is_some() {
-            self.hover_prism.set_target(1.0);
-        } else {
-            self.hover_prism.set_target(0.0);
-        }
+        self.hover_fade
+            .follow(self.hover_action, &self.tokens.motion);
+        // One more frame after the fade, so the last one on screen is the final one.
+        let fading = self.hover_fade.is_moving();
+        let lit = std::mem::take(&mut self.repaint)
+            | fading
+            | std::mem::replace(&mut self.hover_moving, fading);
         if self.tokens.motion.enabled {
             if matches!(self.view, IslandView::Resting) {
                 self.width_s.set_target(self.resting_width_dip());
@@ -1738,7 +1743,6 @@ impl StandaloneState {
             active |= self.transfer_progress_s.step(dt);
             active |= self.level_s.step(dt);
             active |= self.retract_s.step(dt);
-            active |= self.hover_prism.step(dt);
             active |= self.inbox.scroll.step(dt);
         } else {
             self.width_s.snap(self.width_s.target);
@@ -1752,7 +1756,6 @@ impl StandaloneState {
                 .snap(self.transfer_progress_s.target);
             self.level_s.snap(self.level_s.target);
             self.retract_s.snap(self.retract_s.target);
-            self.hover_prism.snap(self.hover_prism.target);
             self.inbox.scroll.snap(self.inbox.scroll.target);
             let step_a = (dt * 1000.0) / REDUCED_MOTION_FADE_MS.max(1.0);
             let diff = self.content_alpha.target - self.content_alpha.value;
@@ -1767,9 +1770,9 @@ impl StandaloneState {
         }
         let eq_changed = self.step_eq(dt);
         let eq_active = self.eq_needs_frames();
-        self.moving = active;
-        self.animating = active || eq_active;
-        if active || eq_changed {
+        self.moving = active || lit;
+        self.animating = self.moving || eq_active;
+        if active || eq_changed || lit {
             self.render();
             if active {
                 self.report_obstacle();
@@ -1778,7 +1781,24 @@ impl StandaloneState {
         if !active {
             self.sync_timers();
         }
-        active
+        self.moving
+    }
+
+    /// Paints on the next frame of the shared loop, so a fast mouse costs one frame per refresh.
+    fn request_repaint(&mut self) {
+        self.repaint = true;
+        if !self.animating {
+            self.last_frame = Instant::now();
+            self.animating = true;
+        }
+    }
+
+    /// How the button answers the pointer now.
+    fn light(&self, act: HitAction) -> ControlLight {
+        ControlLight {
+            hover: self.hover_fade.level(act),
+            pressed: self.pressed_action == Some(act) && self.hover_action == Some(act),
+        }
     }
 
     /// Reads the screen once per opening, below the resting pill so the Island does not read
@@ -2085,6 +2105,8 @@ impl StandaloneState {
         if !self.visible {
             return;
         }
+        self.hover_fade
+            .follow(self.hover_action, &self.tokens.motion);
         let pill = self.live_pill_rect_dip();
         let pill_h = (pill.bottom - pill.top).max(16.0);
         let rad = if matches!(self.view, IslandView::Resting) && (pill_h - REST_H_DIP).abs() <= 4.0
@@ -2225,23 +2247,6 @@ impl StandaloneState {
                 a: glass_core::FROST_LIGHT_HOVER_ALPHA,
             }
         };
-        let glass_press = if hc {
-            tokens.control_pressed
-        } else if tokens.dark {
-            D2D1_COLOR_F {
-                r: 1.0,
-                g: 1.0,
-                b: 1.0,
-                a: 0.22,
-            }
-        } else {
-            D2D1_COLOR_F {
-                r: 12.0 / 255.0,
-                g: 14.0 / 255.0,
-                b: 18.0 / 255.0,
-                a: 0.17,
-            }
-        };
         let seek_track = if tokens.dark {
             D2D1_COLOR_F {
                 r: 1.0,
@@ -2322,7 +2327,7 @@ impl StandaloneState {
                 viz_end,
                 self.beat_pulse,
                 media_rim_scope
-                    && self.config.media.visualizer_beat_border
+                    && self.config.media.beat_border_in_island
                     && self.island_cfg.show_media
                     && self.media.as_ref().map(|m| m.is_playing).unwrap_or(false),
                 &tokens,
@@ -2840,11 +2845,12 @@ impl StandaloneState {
                             fg_secondary,
                         );
                         let mid_y = (art_r.top + art_r.bottom) * 0.5;
+                        let lights = [HitAction::Prev, HitAction::PlayPause, HitAction::Next]
+                            .map(|act| self.light(act));
                         draw_compact_transport(
                             surface,
                             &mut self.hit_rects,
-                            self.pressed_action,
-                            self.hover_action,
+                            lights,
                             cx0,
                             mid_y,
                             m.is_playing,
@@ -2853,7 +2859,7 @@ impl StandaloneState {
                             m.next_enabled,
                             fg_primary,
                             glass_hover,
-                            glass_press,
+                            &tokens,
                         );
                     } else if let Some(ref t) = timer_live {
                         let lbl = if t.is_stopwatch {
@@ -2897,10 +2903,10 @@ impl StandaloneState {
                     let has_dev_dot = self.bt_devices.iter().any(|d| d.connected)
                         || timer_live.is_some()
                         || (self.island_cfg.show_transfers && self.transfer_snap.is_some());
-                    let hovered_tab = match self.hover_action {
-                        Some(HitAction::SelectTab(i)) => Some(i),
-                        _ => None,
-                    };
+                    let tab_light =
+                        [0, 1, 2].map(|i| self.hover_fade.level(HitAction::SelectTab(i)));
+                    let bell_light =
+                        self.light(HitAction::SelectTab(IslandTab::Notifications.index()));
                     let hdr_r = D2D_RECT_F {
                         bottom: (c.top + 28.0).min(c.bottom),
                         ..c
@@ -2910,16 +2916,14 @@ impl StandaloneState {
                         hdr_r,
                         self.active_tab,
                         self.tab_indicator_s.value,
-                        hovered_tab,
+                        tab_light,
                         self.shelf_items.len(),
                         has_dev_dot,
                         mic_muted,
-                        self.hover_action == Some(HitAction::ToggleMicMute),
-                        self.pressed_action == Some(HitAction::ToggleMicMute),
+                        self.light(HitAction::ToggleMicMute),
                         self.island_cfg.show_notifications.then(|| HeaderBell {
                             unread: island_notifications::unread_count(),
-                            hovered: self.hover_action
-                                == Some(HitAction::SelectTab(IslandTab::Notifications.index())),
+                            light: bell_light,
                         }),
                         lang,
                         &tokens,
@@ -2929,33 +2933,9 @@ impl StandaloneState {
                         ts,
                     );
                     for (i, r) in tab_rects.into_iter().enumerate() {
-                        if self.hover_action == Some(HitAction::SelectTab(i)) {
-                            draw_cursor_prism_rim(
-                                surface,
-                                r,
-                                11.0,
-                                D2D_POINT_2F {
-                                    x: (r.left + r.right) * 0.5,
-                                    y: r.top,
-                                },
-                                &tokens,
-                                self.hover_prism.value.clamp(0.0, 1.0),
-                            );
-                        }
-                        self.hit_rects.push((r, HitAction::SelectTab(i)));
-                    }
-                    if self.hover_action == Some(HitAction::ToggleMicMute) {
-                        draw_cursor_prism_rim(
-                            surface,
-                            mic_btn_r,
-                            (mic_btn_r.bottom - mic_btn_r.top) * 0.5,
-                            D2D_POINT_2F {
-                                x: (mic_btn_r.left + mic_btn_r.right) * 0.5,
-                                y: mic_btn_r.top,
-                            },
-                            &tokens,
-                            self.hover_prism.value.clamp(0.0, 1.0),
-                        );
+                        let act = HitAction::SelectTab(i);
+                        self.light(act).draw_glint(surface, r, 11.0, &tokens, 1.0);
+                        self.hit_rects.push((r, act));
                     }
                     self.hit_rects.push((mic_btn_r, HitAction::ToggleMicMute));
                     if let Some(r) = bell_r {
@@ -3343,82 +3323,52 @@ impl StandaloneState {
                                             m.repeat_supported,
                                         ),
                                     ];
-                                    let hov_idx = specs
-                                        .iter()
-                                        .position(|s| s.4 && self.hover_action == Some(s.3));
-                                    let pre_idx = specs
-                                        .iter()
-                                        .position(|s| s.4 && self.pressed_action == Some(s.3));
-                                    for (idx, &(bx, bw, br_h, act, enabled)) in
-                                        specs.iter().enumerate()
-                                    {
-                                        let (bsc, bdx, balpha) = if enabled {
-                                            magnetic_button_metrics(hov_idx, pre_idx, idx)
-                                        } else {
-                                            (1.0, 0.0, 0.34)
-                                        };
-                                        let draw_cx = bx + bdx;
+                                    for &(bx, bw, br_h, act, enabled) in specs.iter() {
                                         let is_play = act == HitAction::PlayPause;
-                                        let pressed = enabled && pre_idx == Some(idx);
-                                        let hov = enabled && hov_idx == Some(idx);
-                                        let rad_b = br_h * bsc;
-                                        let br = D2D_RECT_F {
-                                            left: draw_cx - rad_b,
-                                            top: btn_cy - rad_b,
-                                            right: draw_cx + rad_b,
-                                            bottom: btn_cy + rad_b,
+                                        let hov = enabled && self.hover_action == Some(act);
+                                        let (light, balpha) = if enabled {
+                                            (self.light(act), 1.0)
+                                        } else {
+                                            (ControlLight::default(), 0.34)
                                         };
-                                        if is_play || pressed || hov {
-                                            let bg = if is_play {
-                                                if pressed {
-                                                    glass_press
-                                                } else if hov {
-                                                    glass_hover
-                                                } else if tokens.dark {
-                                                    D2D1_COLOR_F {
-                                                        r: 1.0,
-                                                        g: 1.0,
-                                                        b: 1.0,
-                                                        a: 0.16,
-                                                    }
-                                                } else {
-                                                    D2D1_COLOR_F {
-                                                        r: 12.0 / 255.0,
-                                                        g: 14.0 / 255.0,
-                                                        b: 18.0 / 255.0,
-                                                        a: 0.10,
-                                                    }
-                                                }
-                                            } else if pressed {
-                                                glass_press
-                                            } else {
-                                                glass_hover
+                                        let (idle, lit) = if !is_play {
+                                            (color_with_alpha(glass_hover, 0.0), glass_hover)
+                                        } else if tokens.dark {
+                                            let idle = D2D1_COLOR_F {
+                                                r: 1.0,
+                                                g: 1.0,
+                                                b: 1.0,
+                                                a: 0.16,
                                             };
-                                            if let Ok(bb) = surface.get_or_create_brush(bg) {
-                                                let _op =
-                                                    GfxSurface::with_brush_opacity(&bb, balpha);
-                                                ctx.FillEllipse(
-                                                    &D2D1_ELLIPSE {
-                                                        point: D2D_POINT_2F {
-                                                            x: draw_cx,
-                                                            y: btn_cy,
-                                                        },
-                                                        radiusX: rad_b,
-                                                        radiusY: rad_b,
-                                                    },
-                                                    &bb,
-                                                );
-                                            }
-                                            if is_play {
-                                                draw_specular_rim(
-                                                    surface,
-                                                    br,
-                                                    rad_b,
-                                                    &tokens,
-                                                    0.45 * balpha,
-                                                );
-                                            }
+                                            (idle, color_with_alpha(idle, 1.5))
+                                        } else {
+                                            let idle = D2D1_COLOR_F {
+                                                r: 12.0 / 255.0,
+                                                g: 14.0 / 255.0,
+                                                b: 18.0 / 255.0,
+                                                a: 0.10,
+                                            };
+                                            (idle, glass_hover)
+                                        };
+                                        let raw = D2D_RECT_F {
+                                            left: bx - br_h,
+                                            top: btn_cy - br_h,
+                                            right: bx + br_h,
+                                            bottom: btn_cy + br_h,
+                                        };
+                                        let br = light.draw_fill(
+                                            surface, raw, br_h, idle, lit, &tokens, balpha,
+                                        );
+                                        if is_play {
+                                            draw_specular_rim(
+                                                surface,
+                                                br,
+                                                (br.bottom - br.top) * 0.5,
+                                                &tokens,
+                                                0.45 * balpha,
+                                            );
                                         }
+                                        light.draw_glint(surface, br, br_h, &tokens, balpha);
                                         let is_shuf_on = enabled
                                             && act == HitAction::ToggleShuffle
                                             && m.is_shuffle;
@@ -3441,23 +3391,23 @@ impl StandaloneState {
                                         match act {
                                             HitAction::ToggleShuffle => {
                                                 let _ = draw_vec_shuffle(
-                                                    surface, draw_cx, btn_cy, 13.0, fga,
+                                                    surface, bx, btn_cy, 13.0, fga,
                                                 );
                                             }
                                             HitAction::Prev => {
                                                 let _ = draw_vec_media_prev(
-                                                    surface, draw_cx, btn_cy, 13.0, fga,
+                                                    surface, bx, btn_cy, 13.0, fga,
                                                 );
                                             }
                                             HitAction::PlayPause => {
                                                 if m.is_playing {
                                                     let _ = draw_vec_media_pause(
-                                                        surface, draw_cx, btn_cy, 13.5, fga,
+                                                        surface, bx, btn_cy, 13.5, fga,
                                                     );
                                                 } else {
                                                     let _ = draw_vec_media_play(
                                                         surface,
-                                                        draw_cx + 0.8,
+                                                        bx + 0.8,
                                                         btn_cy,
                                                         13.5,
                                                         fga,
@@ -3466,13 +3416,12 @@ impl StandaloneState {
                                             }
                                             HitAction::Next => {
                                                 let _ = draw_vec_media_next(
-                                                    surface, draw_cx, btn_cy, 13.0, fga,
+                                                    surface, bx, btn_cy, 13.0, fga,
                                                 );
                                             }
                                             HitAction::CycleRepeat => {
-                                                let _ = draw_vec_repeat(
-                                                    surface, draw_cx, btn_cy, 13.0, fga,
-                                                );
+                                                let _ =
+                                                    draw_vec_repeat(surface, bx, btn_cy, 13.0, fga);
                                                 if m.repeat_mode == MediaRepeatMode::Track {
                                                     surface.draw_tabular_line(
                                                         "1",
@@ -3481,9 +3430,9 @@ impl StandaloneState {
                                                         TextAlign::Center,
                                                         false,
                                                         D2D_RECT_F {
-                                                            left: draw_cx + 3.0,
+                                                            left: bx + 3.0,
                                                             top: btn_cy - 10.0,
-                                                            right: draw_cx + 12.0,
+                                                            right: bx + 12.0,
                                                             bottom: btn_cy - 1.0,
                                                         },
                                                         fga,
@@ -3643,15 +3592,10 @@ impl StandaloneState {
                                     if rtl {
                                         actions.reverse();
                                     }
-                                    let hov_idx =
-                                        actions.iter().position(|a| self.hover_action == Some(a.1));
-                                    let pre_idx = actions
-                                        .iter()
-                                        .position(|a| self.pressed_action == Some(a.1));
                                     let pr = 14.0_f32;
                                     for (i, (label, act)) in actions.iter().enumerate() {
-                                        let (sc, dx, balpha) =
-                                            magnetic_button_metrics(hov_idx, pre_idx, i);
+                                        let hov = self.hover_action == Some(*act);
+                                        let light = self.light(*act);
                                         let base_l = body_r.left + i as f32 * (pw + gap);
                                         let hit_r = D2D_RECT_F {
                                             left: base_l,
@@ -3659,62 +3603,24 @@ impl StandaloneState {
                                             right: base_l + pw,
                                             bottom: p_bot,
                                         };
-                                        let cx_b = (hit_r.left + hit_r.right) * 0.5 + dx;
+                                        let cx_b = (hit_r.left + hit_r.right) * 0.5;
                                         let cy_b = (hit_r.top + hit_r.bottom) * 0.5;
-                                        let hw = pw * 0.5 * sc;
-                                        let hh = (p_bot - p_top) * 0.5 * sc;
-                                        let br = D2D_RECT_F {
-                                            left: cx_b - hw,
-                                            top: cy_b - hh,
-                                            right: cx_b + hw,
-                                            bottom: cy_b + hh,
-                                        };
-                                        let bg = if pre_idx == Some(i) {
-                                            glass_press
-                                        } else if hov_idx == Some(i) {
-                                            glass_hover
-                                        } else {
-                                            glass_idle
-                                        };
-                                        if let Ok(bb) = surface.get_or_create_brush(bg) {
-                                            let _op = GfxSurface::with_brush_opacity(&bb, balpha);
-                                            ctx.FillRoundedRectangle(
-                                                &D2D1_ROUNDED_RECT {
-                                                    rect: br,
-                                                    radiusX: pr,
-                                                    radiusY: pr,
-                                                },
-                                                &bb,
-                                            );
-                                            glass_gfx::draw_frost_edge(
-                                                surface, br, pr, &tokens, 1.0,
-                                            );
-                                        }
-                                        if hov_idx == Some(i) {
-                                            draw_specular_rim(
-                                                surface,
-                                                br,
-                                                pr,
-                                                &tokens,
-                                                0.62 * balpha,
-                                            );
-                                            draw_cursor_prism_rim(
-                                                surface,
-                                                br,
-                                                pr,
-                                                D2D_POINT_2F { x: cx_b, y: br.top },
-                                                &tokens,
-                                                self.hover_prism.value.clamp(0.0, 1.0),
-                                            );
-                                        }
-                                        let ic_c = color_with_alpha(
-                                            if hov_idx == Some(i) {
-                                                fg_primary
-                                            } else {
-                                                color_with_alpha(fg_primary, 0.85)
-                                            },
-                                            balpha,
+                                        let br = light.draw_fill(
+                                            surface,
+                                            hit_r,
+                                            pr,
+                                            glass_idle,
+                                            glass_hover,
+                                            &tokens,
+                                            1.0,
                                         );
+                                        glass_gfx::draw_frost_edge(surface, br, pr, &tokens, 1.0);
+                                        light.draw_glint(surface, br, pr, &tokens, 1.0);
+                                        let ic_c = if hov {
+                                            fg_primary
+                                        } else {
+                                            color_with_alpha(fg_primary, 0.85)
+                                        };
                                         draw_quick_glyph_standalone(
                                             surface,
                                             *act,
@@ -3727,7 +3633,7 @@ impl StandaloneState {
                                             surface,
                                             label,
                                             (glass_core::T_CAPTION * ts).min(12.5),
-                                            if hov_idx == Some(i) {
+                                            if hov {
                                                 FontWeight::Medium
                                             } else {
                                                 FontWeight::Regular
@@ -3740,7 +3646,7 @@ impl StandaloneState {
                                                 right: br.right - 3.0,
                                                 bottom: br.bottom - 2.0,
                                             },
-                                            color_with_alpha(fg_primary, 0.84 * balpha),
+                                            color_with_alpha(fg_primary, 0.84),
                                         );
                                         self.hit_rects.push((hit_r, *act));
                                     }
@@ -3776,21 +3682,21 @@ impl StandaloneState {
                                     let item_act = HitAction::ShelfItem(idx);
                                     let copy_act = HitAction::ShelfCopyItem(idx);
                                     let rm_act = HitAction::ShelfRemove(idx);
-                                    let bg = if self.pressed_action == Some(item_act) {
-                                        glass_press
-                                    } else if self.hover_action == Some(item_act) {
-                                        glass_hover
-                                    } else {
-                                        glass_idle
-                                    };
+                                    let row_light = self.light(item_act);
+                                    let row_r = row_light.draw_fill(
+                                        surface,
+                                        rr_box,
+                                        12.0,
+                                        glass_idle,
+                                        glass_hover,
+                                        &tokens,
+                                        1.0,
+                                    );
                                     let rr = D2D1_ROUNDED_RECT {
-                                        rect: rr_box,
+                                        rect: row_r,
                                         radiusX: 12.0,
                                         radiusY: 12.0,
                                     };
-                                    if let Ok(bb) = surface.get_or_create_brush(bg) {
-                                        ctx.FillRoundedRectangle(&rr, &bb);
-                                    }
                                     let bcol = if tokens.dark {
                                         D2D1_COLOR_F {
                                             r: 1.0,
@@ -3809,6 +3715,7 @@ impl StandaloneState {
                                     if let Ok(rb) = surface.get_or_create_brush(bcol) {
                                         ctx.DrawRoundedRectangle(&rr, &rb, 1.0, None);
                                     }
+                                    row_light.draw_glint(surface, rr.rect, 12.0, &tokens, 1.0);
                                     let cy_row = ry + row_h * 0.5;
                                     let badge_r = if rtl {
                                         D2D_RECT_F {
@@ -3976,11 +3883,8 @@ impl StandaloneState {
                                             fg_primary,
                                         );
                                     }
-                                    let cbg = if self.pressed_action == Some(copy_act) {
-                                        glass_press
-                                    } else if self.hover_action == Some(copy_act) {
-                                        glass_hover
-                                    } else if tokens.dark {
+                                    let copy_light = self.light(copy_act);
+                                    let cbg = if tokens.dark {
                                         D2D1_COLOR_F {
                                             r: 1.0,
                                             g: 1.0,
@@ -3995,16 +3899,22 @@ impl StandaloneState {
                                             a: 0.08,
                                         }
                                     };
-                                    if let Ok(cb) = surface.get_or_create_brush(cbg) {
-                                        ctx.FillRoundedRectangle(
-                                            &D2D1_ROUNDED_RECT {
-                                                rect: copy_r,
-                                                radiusX: tokens.radii.control,
-                                                radiusY: tokens.radii.control,
-                                            },
-                                            &cb,
-                                        );
-                                    }
+                                    let drawn = copy_light.draw_fill(
+                                        surface,
+                                        copy_r,
+                                        tokens.radii.control,
+                                        cbg,
+                                        glass_hover,
+                                        &tokens,
+                                        1.0,
+                                    );
+                                    copy_light.draw_glint(
+                                        surface,
+                                        drawn,
+                                        tokens.radii.control,
+                                        &tokens,
+                                        1.0,
+                                    );
                                     draw_txt(
                                         surface,
                                         copy_lbl,
@@ -4015,11 +3925,8 @@ impl StandaloneState {
                                         copy_r,
                                         fg_primary,
                                     );
-                                    let rbg = if self.pressed_action == Some(rm_act) {
-                                        glass_press
-                                    } else if self.hover_action == Some(rm_act) {
-                                        color_with_alpha(tokens.danger, 0.22)
-                                    } else if tokens.dark {
+                                    let rm_light = self.light(rm_act);
+                                    let rbg = if tokens.dark {
                                         D2D1_COLOR_F {
                                             r: 1.0,
                                             g: 1.0,
@@ -4034,19 +3941,22 @@ impl StandaloneState {
                                             a: 0.07,
                                         }
                                     };
-                                    if let Ok(rb) = surface.get_or_create_brush(rbg) {
-                                        ctx.FillEllipse(
-                                            &D2D1_ELLIPSE {
-                                                point: D2D_POINT_2F {
-                                                    x: (rm_r.left + rm_r.right) * 0.5,
-                                                    y: cy_row,
-                                                },
-                                                radiusX: tokens.radii.control,
-                                                radiusY: tokens.radii.control,
-                                            },
-                                            &rb,
-                                        );
-                                    }
+                                    let drawn = rm_light.draw_fill(
+                                        surface,
+                                        rm_r,
+                                        (rm_r.bottom - rm_r.top) * 0.5,
+                                        rbg,
+                                        color_with_alpha(tokens.danger, 0.22),
+                                        &tokens,
+                                        1.0,
+                                    );
+                                    rm_light.draw_glint(
+                                        surface,
+                                        drawn,
+                                        (rm_r.bottom - rm_r.top) * 0.5,
+                                        &tokens,
+                                        1.0,
+                                    );
                                     let _ = draw_vec_close_x(
                                         surface,
                                         (rm_r.left + rm_r.right) * 0.5,
@@ -4122,6 +4032,15 @@ impl StandaloneState {
                                 }
                             }
                             IslandTab::Notifications => {
+                                let (fade, pressed, hovered) =
+                                    (&self.hover_fade, self.pressed_action, self.hover_action);
+                                let light = |hit| {
+                                    let act = HitAction::Inbox(hit);
+                                    ControlLight {
+                                        hover: fade.level(act),
+                                        pressed: pressed == Some(act) && hovered == Some(act),
+                                    }
+                                };
                                 let style = InboxStyle {
                                     tokens: &tokens,
                                     lang,
@@ -4129,10 +4048,7 @@ impl StandaloneState {
                                     fg_secondary,
                                     card: glass_idle,
                                     card_hover: glass_hover,
-                                    hover: match self.hover_action {
-                                        Some(HitAction::Inbox(h)) => Some(h),
-                                        _ => None,
-                                    },
+                                    light: &light,
                                 };
                                 for (r, hit) in self.inbox.draw(surface, body_r, &style) {
                                     self.hit_rects.push((r, HitAction::Inbox(hit)));
@@ -4404,42 +4320,31 @@ impl StandaloneState {
                                         (toggle_r, HitAction::TimerTogglePause),
                                         (reset_r, HitAction::TimerReset),
                                     ] {
-                                        let is_hov = self.hover_action == Some(act);
-                                        let is_pr = self.pressed_action == Some(act);
-                                        let bg = if is_pr {
-                                            glass_press
-                                        } else if is_hov {
-                                            glass_hover
-                                        } else {
-                                            glass_idle
-                                        };
-                                        if let Ok(bb) = surface.get_or_create_brush(bg) {
-                                            ctx.FillEllipse(
-                                                &D2D1_ELLIPSE {
-                                                    point: D2D_POINT_2F {
-                                                        x: (br.left + br.right) * 0.5,
-                                                        y: cy2,
-                                                    },
-                                                    radiusX: btn_sz * 0.5,
-                                                    radiusY: btn_sz * 0.5,
-                                                },
-                                                &bb,
-                                            );
-                                            glass_gfx::draw_frost_edge(
-                                                surface,
-                                                D2D_RECT_F {
-                                                    left: (br.left + br.right) * 0.5 - btn_sz * 0.5,
-                                                    top: cy2 - btn_sz * 0.5,
-                                                    right: (br.left + br.right) * 0.5
-                                                        + btn_sz * 0.5,
-                                                    bottom: cy2 + btn_sz * 0.5,
-                                                },
-                                                btn_sz * 0.5,
-                                                &tokens,
-                                                1.0,
-                                            );
-                                        }
-                                        let ic = if is_hov || is_pr {
+                                        let light = self.light(act);
+                                        let drawn = light.draw_fill(
+                                            surface,
+                                            br,
+                                            btn_sz * 0.5,
+                                            glass_idle,
+                                            glass_hover,
+                                            &tokens,
+                                            1.0,
+                                        );
+                                        glass_gfx::draw_frost_edge(
+                                            surface,
+                                            drawn,
+                                            (drawn.bottom - drawn.top) * 0.5,
+                                            &tokens,
+                                            1.0,
+                                        );
+                                        light.draw_glint(
+                                            surface,
+                                            drawn,
+                                            btn_sz * 0.5,
+                                            &tokens,
+                                            1.0,
+                                        );
+                                        let ic = if self.hover_action == Some(act) {
                                             fg_primary
                                         } else {
                                             fg_secondary
@@ -4593,43 +4498,16 @@ impl StandaloneState {
                                     },
                                     if mic_muted { tokens.danger } else { fg_primary },
                                 );
-                                let mbg = if self.pressed_action == Some(HitAction::ToggleMicMute) {
-                                    glass_press
-                                } else if mic_muted {
-                                    color_with_alpha(tokens.danger, 0.25)
-                                } else if self.hover_action == Some(HitAction::ToggleMicMute) {
-                                    glass_hover
+                                let mic_light = self.light(HitAction::ToggleMicMute);
+                                let (mic_idle, mic_lit) = if mic_muted {
+                                    let danger = color_with_alpha(tokens.danger, 0.25);
+                                    (danger, danger)
                                 } else {
-                                    glass_idle
+                                    (glass_idle, glass_hover)
                                 };
-                                let mp_rr = D2D1_ROUNDED_RECT {
-                                    rect: mic_pill_r,
-                                    radiusX: 11.0,
-                                    radiusY: 11.0,
-                                };
-                                if let Ok(bb) = surface.get_or_create_brush(mbg) {
-                                    ctx.FillRoundedRectangle(&mp_rr, &bb);
-                                }
-                                if self.hover_action == Some(HitAction::ToggleMicMute) {
-                                    draw_cursor_prism_rim(
-                                        surface,
-                                        mic_pill_r,
-                                        11.0,
-                                        D2D_POINT_2F {
-                                            x: (mic_pill_r.left + mic_pill_r.right) * 0.5,
-                                            y: mic_pill_r.top,
-                                        },
-                                        &tokens,
-                                        self.hover_prism.value.clamp(0.0, 1.0),
-                                    );
-                                    glass_gfx::draw_frost_edge(
-                                        surface,
-                                        mp_rr.rect,
-                                        mp_rr.radiusX,
-                                        &tokens,
-                                        1.0,
-                                    );
-                                }
+                                let mic_drawn = mic_light.draw_fill(
+                                    surface, mic_pill_r, 11.0, mic_idle, mic_lit, &tokens, 1.0,
+                                );
                                 let mb = if mic_muted {
                                     color_with_alpha(tokens.danger, 0.45)
                                 } else if tokens.dark {
@@ -4648,8 +4526,14 @@ impl StandaloneState {
                                     }
                                 };
                                 if let Ok(rb) = surface.get_or_create_brush(mb) {
-                                    ctx.DrawRoundedRectangle(&mp_rr, &rb, 1.0, None);
+                                    let shape = D2D1_ROUNDED_RECT {
+                                        rect: mic_drawn,
+                                        radiusX: 11.0,
+                                        radiusY: 11.0,
+                                    };
+                                    ctx.DrawRoundedRectangle(&shape, &rb, 1.0, None);
                                 }
+                                mic_light.draw_glint(surface, mic_drawn, 11.0, &tokens, 1.0);
                                 draw_txt(
                                     surface,
                                     pill_lbl,
@@ -4846,8 +4730,7 @@ unsafe fn draw_art_raw(
 unsafe fn draw_compact_transport(
     surface: &GfxSurface,
     hit_rects: &mut Vec<(D2D_RECT_F, HitAction)>,
-    pressed_action: Option<HitAction>,
-    hover_action: Option<HitAction>,
+    lights: [ControlLight; 3],
     start_x: f32,
     cy: f32,
     is_playing: bool,
@@ -4856,34 +4739,24 @@ unsafe fn draw_compact_transport(
     next_enabled: bool,
     fg_primary: D2D1_COLOR_F,
     glass_hover: D2D1_COLOR_F,
-    glass_press: D2D1_COLOR_F,
+    tokens: &DesignTokens,
 ) {
     let items = [
         (HitAction::Prev, start_x + 12.0, prev_enabled),
         (HitAction::PlayPause, start_x + 40.0, play_pause_enabled),
         (HitAction::Next, start_x + 68.0, next_enabled),
     ];
-    for (act, cx, enabled) in items {
+    for ((act, cx, enabled), light) in items.into_iter().zip(lights) {
         let br = D2D_RECT_F {
             left: cx - 12.0,
             top: cy - 12.0,
             right: cx + 12.0,
             bottom: cy + 12.0,
         };
-        let pressed = enabled && pressed_action == Some(act);
-        let hov = enabled && hover_action == Some(act);
-        if pressed || hov {
-            let col = if pressed { glass_press } else { glass_hover };
-            if let Ok(hb) = surface.get_or_create_brush(col) {
-                surface.d2d_ctx.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F { x: cx, y: cy },
-                        radiusX: if pressed { 10.5 } else { 11.5 },
-                        radiusY: if pressed { 10.5 } else { 11.5 },
-                    },
-                    &hb,
-                );
-            }
+        if enabled {
+            let idle = color_with_alpha(glass_hover, 0.0);
+            let drawn = light.draw_fill(surface, br, 12.0, idle, glass_hover, tokens, 1.0);
+            light.draw_glint(surface, drawn, 12.0, tokens, 1.0);
         }
         let fg = if enabled {
             fg_primary
@@ -5313,8 +5186,12 @@ unsafe fn standalone_wnd_proc_inner(
                 let next_act = if inside { st.hit_test(x, y) } else { None };
                 let act_changed = next_act != st.hover_action;
                 st.hover_action = next_act;
-                if (hov_changed || act_changed) && !st.animating {
-                    st.render();
+                let glint_moved = st
+                    .surface
+                    .as_ref()
+                    .is_some_and(|s| s.move_pointer(inside.then_some((x, y))));
+                if hov_changed || act_changed || glint_moved {
+                    st.request_repaint();
                 }
                 None
             });
@@ -5329,8 +5206,9 @@ unsafe fn standalone_wnd_proc_inner(
                 if let Ok(mut g) = c.try_borrow_mut() {
                     if let Some(st) = g.as_mut() {
                         st.tracking_mouse = false;
-                        if st.set_hovered(false) && !st.animating {
-                            st.render();
+                        let glint_moved = st.surface.as_ref().is_some_and(|s| s.move_pointer(None));
+                        if st.set_hovered(false) || glint_moved {
+                            st.request_repaint();
                         }
                     }
                 }
@@ -5555,7 +5433,9 @@ impl StandaloneIslandController {
                 media_pos_base_secs: 0.0,
                 media_pos_anchor: now,
                 media_pos_track_sig: String::new(),
-                hover_prism: Spring::new(0.0, SpringConfig::ISLAND_HOVER_LIGHT),
+                hover_fade: HoverFade::default(),
+                hover_moving: false,
+                repaint: false,
                 eq_timer_armed: false,
                 clock_timer_armed: false,
                 dwell_timer_armed: false,

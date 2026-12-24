@@ -9,8 +9,8 @@ use glass_core::{
 };
 use glass_gfx::{
     clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, draw_button, draw_dialog_frame,
-    draw_focus_ring, draw_semantic_badge, draw_vec_bell, draw_vec_check, draw_vec_display,
-    draw_vec_headphones, draw_vec_refresh, draw_vec_theme, draw_vec_widgets_grid,
+    draw_focus_ring, draw_semantic_badge, draw_vec_check, draw_vec_dock_glyph, draw_vec_file_doc,
+    draw_vec_keyboard, draw_vec_music_note, draw_vec_theme, draw_vec_widgets_grid,
     is_device_loss_hr, monitor_from_cursor, os_backdrop_tier, ActiveModalGuard, ButtonVariant,
     ControlState, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, OsBackdropTier,
     PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign,
@@ -283,14 +283,12 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
             let icon_cy = ry + row_h * 0.5;
             let icon_c = t.accent;
             let _ = match item.id {
-                "start_menu" => draw_vec_widgets_grid(surface, icon_cx, icon_cy, 24.0, icon_c),
-                "multi_monitor" => draw_vec_display(surface, icon_cx, icon_cy, 24.0, icon_c),
-                "visual_redesign" => draw_vec_theme(surface, icon_cx, icon_cy, 24.0, icon_c),
-                "device_battery" => draw_vec_headphones(surface, icon_cx, icon_cy, 24.0, icon_c),
-                "notification_history" => draw_vec_bell(surface, icon_cx, icon_cy, 24.0, icon_c),
-                "setup_and_updates" => {
-                    draw_vec_refresh(surface, icon_cx, icon_cy, 24.0, icon_c, 0.0)
-                }
+                "desktop_drag" => draw_vec_file_doc(surface, icon_cx, icon_cy, 24.0, icon_c, false),
+                "music_effects" => draw_vec_music_note(surface, icon_cx, icon_cy, 24.0, icon_c),
+                "dock_edge" => draw_vec_dock_glyph(surface, icon_cx, icon_cy, 24.0, icon_c),
+                "button_light" => draw_vec_theme(surface, icon_cx, icon_cy, 24.0, icon_c),
+                "layout_switch" => draw_vec_keyboard(surface, icon_cx, icon_cy, 24.0, icon_c),
+                "since_1_1" => draw_vec_widgets_grid(surface, icon_cx, icon_cy, 24.0, icon_c),
                 _ => draw_vec_check(surface, icon_cx, icon_cy, 24.0, icon_c),
             };
 
@@ -359,8 +357,8 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
                     &tb,
                 );
             }
-            // A quiet credit for the idea; a name and a heart need no translation.
-            if item.id == "start_menu" {
+            // A quiet credit for the fix; a name and a heart need no translation.
+            if item.id == "smoother" {
                 let align = if rtl {
                     TextAlign::Leading
                 } else {
@@ -648,7 +646,11 @@ unsafe extern "system" fn wn_wnd_proc(
                                 .rev()
                                 .find(|(r, _)| pt_in(*r, x, y))
                                 .map(|(_, id)| *id);
-                            if next != st.hovered {
+                            let glint = st
+                                .surface
+                                .as_ref()
+                                .is_some_and(|s| s.move_pointer(Some((x, y))));
+                            if next != st.hovered || glint {
                                 st.hovered = next;
                                 render_wn(st);
                             }
@@ -664,7 +666,8 @@ unsafe extern "system" fn wn_wnd_proc(
                             st.tracking = false;
                             let changed =
                                 st.hovered.take().is_some() || st.pressed.take().is_some();
-                            if changed {
+                            let glint = st.surface.as_ref().is_some_and(|s| s.move_pointer(None));
+                            if changed || glint {
                                 render_wn(st);
                             }
                         }

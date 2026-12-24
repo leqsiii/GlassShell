@@ -29,7 +29,7 @@
 
 ## 4. Glass Island Emergence & Priority Queue (`Notch` + `Standalone`)
 - **Dormant**: `Notch` flush inside `TopBar.height` (`0px` protrusion); `Standalone` (`smart_autohide`) retracts to top edge (`dy -16, scaleX 0.70, scaleY 0.45, opacity 0`), waking on events, OLE drag, or `4px` top-center hover (`120 ms` dwell).
-- **Priority Queue**: `P0 Drag Magnet` → `P1 Transient Flash` (`Layout RU/EN`, `BT 85%`, `Power`, `Mic Mute`, `1.2-2.4s`) → `P2 Concurrent Active` (`Media + Transfer 68%` or `Timer`) → `P3 Expanded 3-Tab Hub` (`Home | Shelf | Devices`, magnetic buttons `1.06× / 0.93× / ±2.5 DIP`).
+- **Priority Queue**: `P0 Drag Magnet` → `P1 Transient Flash` (`Layout RU/EN`, `BT 85%`, `Power`, `Mic Mute`, `1.2-2.4s`) → `P2 Concurrent Active` (`Media + Transfer 68%` or `Timer`) → `P3 Expanded 3-Tab Hub` (`Home | Shelf | Devices`).
 
 ---
 
@@ -77,7 +77,7 @@ Exact closed-form damped harmonic oscillator: identical physical feel at **`60 H
 - **Speed**: take springs from the presets (`popover_spring`, `snappy_spring`, `morph_spring`, `space_spring`), not from `SpringConfig::SPRING_*`. Only the presets follow the user's speed setting.
 - **Frame step**: `FrameClock::clamp_dt`. A lower cap slows the motion down when frames are late.
 - **On its way out**: a closing window takes no clicks, wheel or keys (`is_user_input`, `ignore_input_while_closing`). A second Enter must not repeat the action.
-- **Hover** of rows and buttons in popups: `HoverFade` (`70 ms` in, `160 ms` out).
+- **Hover** of rows and buttons in popups: `HoverFade` (`70 ms` in, `160 ms` out). Glass buttons add a glint that follows the pointer; a pressed one is shaded and shrinks to `press_scale` (`ControlLight`).
 - **Light and dark**: one cross-fade over the screen (`gfx/src/theme_fade.rs`, `THEME_FADE_MS` `600 ms`). A picture of the screen covers everything while the surfaces repaint, then dissolves. A shell window that raises itself in that time goes right under the picture (`stay_under_picture`). Monitors with a fullscreen app switch at once.
 - **Wallpaper**: Windows fades it for about `950 ms` and DWM does not refresh the glass above it meanwhile. `gfx/src/wallpaper_follow.rs` makes the glass follow frame by frame; its thread lives only during the fade.
 - **At once, without animation**: tray tooltips, Quick Look opening and closing, selection moved by the keyboard, hover with Reduced Motion.

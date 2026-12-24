@@ -32,7 +32,6 @@ pub use color_editor::{
     wcag_pill_summary, ColorEditorMode, ColorEditorOptions, ColorEditorResult, EyedropperFn,
     MAX_RECENT_COLORS, SV_BITMAP_H, SV_BITMAP_W,
 };
-pub use components::draw_hover_glint;
 pub use components::{
     compute_beat_rim_alpha, compute_beat_rim_geometry, compute_soundwave_bar_height_alpha,
     compute_soundwave_layout, dialog_nav_rects, dialog_radius, draw_apply_changes_bar,
@@ -52,6 +51,7 @@ pub use components::{
     TrafficLightKind, DIALOG_HEADER_H, DIALOG_NAV_W, DIALOG_PAD, TOGGLE_KNOB_WHITE,
     VIZ_FALLBACK_END, VIZ_FALLBACK_START,
 };
+pub use components::{draw_hover_glint, draw_hover_glint_at, ControlLight};
 pub use composition_blur::{shutdown_composition_blur, CompositionCardLayer, RoundedBlurBackdrop};
 pub use confirm_dialog::{
     compute_confirm_dialog_height, confirm_dialog_radius_dip, show_macos_confirm_dialog,

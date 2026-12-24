@@ -1,4 +1,5 @@
 use glass_core::{concentric_radius, Spring, SpringConfig, SurfaceRole, ThemeConfig, R_COMPACT};
+use glass_gfx::ControlLight;
 use glass_gfx::{
     clamp_popup_rect_in_work_area, color_with_alpha, contrast_ratio, draw_specular_rim,
     draw_synchronized_soundwave, draw_vec_media_next, draw_vec_media_pause, draw_vec_media_play,
@@ -16,9 +17,9 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
+use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
     D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
     D2D1_ROUNDED_RECT,
 };
@@ -79,6 +80,8 @@ struct MediaBanner {
     hovered: bool,
     tracking_mouse: bool,
     hovered_btn: Option<u8>,
+    /// The pointer moved over a lit button: paint on the next frame.
+    glint_moved: bool,
     pressed_btn: Option<u8>,
     track: MediaTrackInfo,
     artwork: Option<IconBitmap>,
@@ -481,6 +484,7 @@ impl MediaBanner {
 
         let wants_clock = self.visible
             && (self.hiding
+                || self.glint_moved
                 || !self.anim.is_settled()
                 || (!self.tokens.motion.enabled
                     && (self.anim.target - self.anim.value).abs() > 0.005)
@@ -644,7 +648,8 @@ impl MediaBanner {
         };
         let viz_changed = snapshot != self.drawn_snapshot;
         self.drawn_snapshot = snapshot;
-        if anim_still || !was_settled || viz_changed || self.hiding {
+        let glint_moved = std::mem::take(&mut self.glint_moved);
+        if anim_still || !was_settled || viz_changed || glint_moved || self.hiding {
             self.sync_positions();
             self.render();
         }
@@ -718,7 +723,6 @@ impl MediaBanner {
             // vibrant pink browser tabs (`#F4A7C3` / `#F878A8`) and mid-fade.
             let (bot_c, text_c, sub_c) = media_banner_surface_and_ink(t);
             let hover_c = color_with_alpha(t.surface_hover, if dark { 1.35 } else { 1.25 });
-            let pressed_c = t.control_pressed;
             let bar_track_c = if dark {
                 D2D1_COLOR_F {
                     r: 1.0,
@@ -777,12 +781,6 @@ impl MediaBanner {
                 return;
             };
             let Ok(sub_b) = surface.get_or_create_brush(sub_c) else {
-                return;
-            };
-            let Ok(hover_b) = surface.get_or_create_brush(hover_c) else {
-                return;
-            };
-            let Ok(pressed_b) = surface.get_or_create_brush(pressed_c) else {
                 return;
             };
             let Ok(bar_track_b) = surface.get_or_create_brush(bar_track_c) else {
@@ -1052,51 +1050,29 @@ impl MediaBanner {
                 let is_pressed = self.pressed_btn == Some(id);
                 let is_hovered = self.hovered_btn == Some(id);
                 if is_pressed || is_hovered || id == 2 {
-                    let pill_r = if is_pressed { rad - 0.9 } else { rad };
-                    if is_pressed {
-                        ctx.FillEllipse(
-                            &D2D1_ELLIPSE {
-                                point: D2D_POINT_2F { x: bx, y: cy },
-                                radiusX: pill_r,
-                                radiusY: pill_r,
-                            },
-                            &pressed_b,
-                        );
-                    } else if is_hovered {
-                        ctx.FillEllipse(
-                            &D2D1_ELLIPSE {
-                                point: D2D_POINT_2F { x: bx, y: cy },
-                                radiusX: pill_r,
-                                radiusY: pill_r,
-                            },
-                            &hover_b,
-                        );
-                    } else if let Ok(sub_pill_b) =
-                        surface.get_or_create_brush(color_with_alpha(t.surface_hover, 0.48))
-                    {
-                        ctx.FillEllipse(
-                            &D2D1_ELLIPSE {
-                                point: D2D_POINT_2F { x: bx, y: cy },
-                                radiusX: pill_r,
-                                radiusY: pill_r,
-                            },
-                            &sub_pill_b,
-                        );
-                    }
+                    let light = ControlLight {
+                        hover: if is_hovered { 1.0 } else { 0.0 },
+                        pressed: is_pressed,
+                    };
+                    let place = D2D_RECT_F {
+                        left: bx - rad,
+                        top: cy - rad,
+                        right: bx + rad,
+                        bottom: cy + rad,
+                    };
+                    let idle = color_with_alpha(t.surface_hover, if id == 2 { 0.48 } else { 0.0 });
+                    let drawn = light.draw_fill(surface, place, rad, idle, hover_c, t, 1.0);
+                    let drawn_r = (drawn.bottom - drawn.top) * 0.5;
                     if id == 2 {
                         draw_specular_rim(
                             surface,
-                            D2D_RECT_F {
-                                left: bx - pill_r,
-                                top: cy - pill_r,
-                                right: bx + pill_r,
-                                bottom: cy + pill_r,
-                            },
-                            pill_r,
+                            drawn,
+                            drawn_r,
                             t,
                             if is_hovered || is_pressed { 0.30 } else { 0.22 },
                         );
                     }
+                    light.draw_glint(surface, drawn, drawn_r, t, 1.0);
                 }
             }
             let prev_fg = if self.hovered_btn == Some(1) || self.pressed_btn == Some(1) {
@@ -1271,6 +1247,14 @@ unsafe fn banner_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                         let x = x_px as f32 * 96.0 / b.dpi;
                         let y = y_px as f32 * 96.0 / b.dpi;
                         let next_btn = banner_button_at(b.width, x, y);
+                        // The frame loop is awake while the banner shows and paints once a refresh.
+                        b.glint_moved |= b
+                            .surface
+                            .as_ref()
+                            .is_some_and(|s| s.move_pointer(Some((x, y))));
+                        if b.glint_moved {
+                            b.sync_timer();
+                        }
                         if next_btn != b.hovered_btn {
                             b.hovered_btn = next_btn;
                             b.render();
@@ -1288,6 +1272,9 @@ unsafe fn banner_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                         b.hovered = false;
                         b.hovered_btn = None;
                         b.pressed_btn = None;
+                        if let Some(surface) = &b.surface {
+                            surface.set_pointer(None);
+                        }
                         let now = Instant::now();
                         b.dismiss_at = now + Duration::from_millis(BANNER_LEAVE_GRACE_MS);
                         b.sync_timer();
@@ -1464,6 +1451,7 @@ fn ensure_banner_window(dark_mode: bool) -> bool {
                     hovered: false,
                     tracking_mouse: false,
                     hovered_btn: None,
+                    glint_moved: false,
                     pressed_btn: None,
                     track: MediaTrackInfo::default(),
                     artwork: None,

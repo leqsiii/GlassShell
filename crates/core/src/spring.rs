@@ -259,14 +259,6 @@ impl SpringConfig {
         epsilon: 0.05,
     };
 
-    /// Hover light of the Island and the notch.
-    pub const ISLAND_HOVER_LIGHT: Self = Self {
-        stiffness: 150.0,
-        damping: 24.0,
-        mass: 1.0,
-        epsilon: 0.005,
-    };
-
     /// Toggle knob glide.
     pub const TOGGLE_GLIDE: Self = Self {
         stiffness: 380.0,

@@ -741,7 +741,11 @@ unsafe extern "system" fn fr_wnd_proc(
                                 .rev()
                                 .find(|(r, _)| pt_in(*r, x, y))
                                 .map(|(_, id)| *id);
-                            if next != st.hovered {
+                            let glint = st
+                                .surface
+                                .as_ref()
+                                .is_some_and(|s| s.move_pointer(Some((x, y))));
+                            if next != st.hovered || glint {
                                 st.hovered = next;
                                 render_first_run(st);
                             }
@@ -757,7 +761,8 @@ unsafe extern "system" fn fr_wnd_proc(
                             st.tracking_mouse = false;
                             let changed =
                                 st.hovered.take().is_some() || st.pressed.take().is_some();
-                            if changed {
+                            let glint = st.surface.as_ref().is_some_and(|s| s.move_pointer(None));
+                            if changed || glint {
                                 render_first_run(st);
                             }
                         }

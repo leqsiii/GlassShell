@@ -892,8 +892,10 @@ impl GalleryState {
                                 0.0,
                             );
                             if self.selected_kind == WidgetKind::Notes {
-                                sample_inst.note_text =
-                                    "GlassShell v1.1\n• Fluid glass UI\n• Zero-idle CPU".into();
+                                sample_inst.note_text = format!(
+                                    "GlassShell v{}\n• Fluid glass UI\n• Zero-idle CPU",
+                                    glass_core::meta::APP_VERSION
+                                );
                             }
                             let area = D2D_RECT_F {
                                 left: pr_left,

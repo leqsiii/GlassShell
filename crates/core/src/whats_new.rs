@@ -20,53 +20,53 @@ pub struct FeatureHighlight {
 
 pub const CURRENT_HIGHLIGHTS: &[FeatureHighlight] = &[
     FeatureHighlight {
-        id: "start_menu",
-        title_key: "wn.start_title",
-        desc_key: "wn.start_desc",
-        target_tab_id: "general",
+        id: "desktop_drag",
+        title_key: "wn.drag_title",
+        desc_key: "wn.drag_desc",
+        target_tab_id: "topbar",
         is_new: true,
     },
     FeatureHighlight {
-        id: "multi_monitor",
-        title_key: "wn.screens_title",
-        desc_key: "wn.screens_desc",
-        target_tab_id: "displays",
-        is_new: true,
-    },
-    FeatureHighlight {
-        id: "visual_redesign",
-        title_key: "wn.design_title",
-        desc_key: "wn.design_desc",
+        id: "music_effects",
+        title_key: "wn.viz_title",
+        desc_key: "wn.viz_desc",
         target_tab_id: "appearance",
         is_new: true,
     },
     FeatureHighlight {
-        id: "device_battery",
-        title_key: "wn.battery_title",
-        desc_key: "wn.battery_desc",
-        target_tab_id: "battery",
+        id: "dock_edge",
+        title_key: "wn.edge_title",
+        desc_key: "wn.edge_desc",
+        target_tab_id: "dock",
         is_new: true,
     },
     FeatureHighlight {
-        id: "notification_history",
-        title_key: "wn.notif_title",
-        desc_key: "wn.notif_desc",
-        target_tab_id: "notifications",
+        id: "button_light",
+        title_key: "wn.light_title",
+        desc_key: "wn.light_desc",
+        target_tab_id: "topbar",
         is_new: true,
     },
     FeatureHighlight {
-        id: "setup_and_updates",
-        title_key: "wn.setup_title",
-        desc_key: "wn.setup_desc",
+        id: "layout_switch",
+        title_key: "wn.layout_title",
+        desc_key: "wn.layout_desc",
         target_tab_id: "general",
         is_new: true,
     },
     FeatureHighlight {
-        id: "reliability",
-        title_key: "wn.fixes_title",
-        desc_key: "wn.fixes_desc",
+        id: "smoother",
+        title_key: "wn.smooth_title",
+        desc_key: "wn.smooth_desc",
         target_tab_id: "dock",
         is_new: true,
+    },
+    FeatureHighlight {
+        id: "since_1_1",
+        title_key: "wn.since_title",
+        desc_key: "wn.since_desc",
+        target_tab_id: "general",
+        is_new: false,
     },
 ];
 
@@ -97,6 +97,15 @@ pub fn should_show_whats_new_popup(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_highlight_has_its_texts() {
+        for item in CURRENT_HIGHLIGHTS {
+            for key in [item.title_key, item.desc_key] {
+                assert_ne!(crate::UiLang::En.t(key), key, "no text for {key}");
+            }
+        }
+    }
 
     #[test]
     fn whats_new_triggers_only_on_upgrade_after_first_run() {

@@ -3060,6 +3060,14 @@ impl SettingsState {
                     !self.config.media.visualizer_beat_border;
                 self.on_draft_mutated();
             }
+            ControlAction::ToggleIslandBeatGlow => {
+                self.config.media.beat_border_in_island = !self.config.media.beat_border_in_island;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleWidgetBeatGlow => {
+                self.config.media.beat_border_in_widget = !self.config.media.beat_border_in_widget;
+                self.on_draft_mutated();
+            }
             ControlAction::SetBeatRimIntensity(level) => {
                 self.config.media.beat_rim_intensity = level;
                 self.beat_preview_remaining_s = 4.5;

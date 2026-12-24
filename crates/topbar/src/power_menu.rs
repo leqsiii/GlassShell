@@ -1,4 +1,5 @@
 use glass_core::{concentric_radius, Spring, SurfaceRole, ThemeConfig, UiLang, R_POPOVER};
+use glass_gfx::ControlLight;
 use glass_gfx::{
     clamp_popup_rect_in_work_area, color_from_rgba, color_with_alpha, dpi_from_wm_dpichanged,
     draw_specular_rim, draw_tile_plate, draw_vec_lock, draw_vec_moon, draw_vec_power,
@@ -465,13 +466,11 @@ impl PowerMenuState {
                 let hov = self.hover_anims.get(idx).copied().unwrap_or(0.0);
                 let is_armed = self.armed.map(|(ai, _)| ai == idx).unwrap_or(false);
                 let is_pressed = self.pressed == Some(idx);
-                let lift = -1.6 * hov + if is_pressed { 1.2 } else { 0.0 };
-                let r = D2D_RECT_F {
-                    left: raw_r.left,
-                    top: raw_r.top + lift,
-                    right: raw_r.right,
-                    bottom: raw_r.bottom + lift,
+                let light = ControlLight {
+                    hover: hov,
+                    pressed: is_pressed,
                 };
+                let r = light.rect(raw_r, t);
                 let rr = D2D1_ROUNDED_RECT {
                     rect: r,
                     radiusX: tile_rad,
@@ -512,6 +511,12 @@ impl PowerMenuState {
                     }
                     None => draw_tile_plate(&self.surface, r, tile_rad, t, hov, a),
                 }
+                if is_pressed {
+                    if let Ok(shade) = self.surface.get_or_create_brush(t.press_shade(a)) {
+                        ctx.FillRoundedRectangle(&rr, &shade);
+                    }
+                }
+                light.draw_glint(&self.surface, r, tile_rad, t, a);
                 if self.kb_idx == Some(idx) {
                     let ring_rr = D2D1_ROUNDED_RECT {
                         rect: D2D_RECT_F {
@@ -767,9 +772,12 @@ unsafe fn power_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                         let x = x_px as f32 * 96.0 / st.dpi;
                         let y = y_px as f32 * 96.0 / st.dpi;
                         let next = st.rects.iter().position(|&r| rect_hit(r, x, y));
+                        let glint = st.surface.move_pointer(Some((x, y)));
                         if next != st.hovered {
                             st.hovered = next;
                             st.kb_idx = None;
+                            st.mark_animating();
+                        } else if glint {
                             st.mark_animating();
                         }
                     }
@@ -782,7 +790,8 @@ unsafe fn power_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 if let Ok(mut g) = c.try_borrow_mut() {
                     if let Some(st) = g.as_mut() {
                         st.tracking_mouse = false;
-                        if st.hovered.is_some() || st.pressed.is_some() {
+                        let glint = st.surface.move_pointer(None);
+                        if st.hovered.is_some() || st.pressed.is_some() || glint {
                             st.hovered = None;
                             st.pressed = None;
                             st.mark_animating();

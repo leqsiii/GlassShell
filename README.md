@@ -137,7 +137,8 @@ Drag them anywhere and they snap to a grid. Battery also shows AirPods, Beats an
 - Expandable tray: hide icons under the arrow or keep them always visible.
 - Calendar and Notification Center in one panel, with a history of Windows notifications.
 - Notification banners in 5 positions, without registering a package or changing the system.
-- 5-bar and 28-bar visualizers that stop using the CPU on silence or pause.
+- 5-bar and 28-bar visualizers that stop using the CPU on silence or pause, with a switch for each place.
+- Hold a dragged file on the right corner to minimize all windows and drop it on the desktop.
 - Own projection menu for `Win + P`.
 
 **Dock and several monitors**
@@ -145,6 +146,7 @@ Drag them anywhere and they snap to a grid. Battery also shows AirPods, Beats an
 - Media controls in window previews.
 - A Top Bar on every screen with its own layout, or one bar split over two screens.
 - The Dock can follow the pointer from screen to screen.
+- The part of the bottom edge that shows a hidden Dock can be a short strip in the center or the whole edge.
 - Everything hides for fullscreen games.
 
 **Widgets**

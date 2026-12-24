@@ -354,6 +354,8 @@ pub fn reset_section_to_defaults(
         SettingsTab::Appearance => {
             cfg.theme = def.theme;
             cfg.media.visualizer_beat_border = def.media.visualizer_beat_border;
+            cfg.media.beat_border_in_island = def.media.beat_border_in_island;
+            cfg.media.beat_border_in_widget = def.media.beat_border_in_widget;
             cfg.media.beat_rim_intensity = def.media.beat_rim_intensity;
             cfg.media.visualizer_palette = def.media.visualizer_palette;
             cfg.media.visualizer_duo = def.media.visualizer_duo;
@@ -410,6 +412,7 @@ pub enum SliderKind {
     DockSlideSpeed,
     DockAutoHideDelay,
     DockRevealDelay,
+    DockRevealWidth,
     PreviewCardSize,
     PreviewMaxVisible,
     PreviewShowDelay,
@@ -443,6 +446,7 @@ impl SliderKind {
             Self::DockSlideSpeed => (0.4, 2.5),
             Self::DockAutoHideDelay => (50.0, 1000.0),
             Self::DockRevealDelay => (cfg.dock.reveal_delay_min_ms() as f32, 400.0),
+            Self::DockRevealWidth => (glass_core::REVEAL_WIDTH_MIN_PERCENT as f32, 100.0),
             Self::PreviewCardSize => (140.0, 320.0),
             Self::PreviewMaxVisible => (2.0, 8.0),
             Self::PreviewShowDelay => (0.0, 1500.0),
@@ -476,6 +480,7 @@ impl SliderKind {
             Self::DockSlideSpeed => cfg.dock.slide_speed,
             Self::DockAutoHideDelay => cfg.dock.auto_hide_delay_ms as f32,
             Self::DockRevealDelay => cfg.dock.effective_reveal_delay_ms() as f32,
+            Self::DockRevealWidth => cfg.dock.reveal_width_percent as f32,
             Self::PreviewCardSize => cfg.dock.preview_card_size,
             Self::PreviewMaxVisible => cfg.dock.preview_max_visible as f32,
             Self::PreviewShowDelay => cfg.dock.preview_show_delay_ms as f32,
@@ -520,6 +525,9 @@ impl SliderKind {
                 cfg.dock.auto_hide_delay_ms = ((v / 10.0).round() * 10.0) as u32
             }
             Self::DockRevealDelay => cfg.dock.reveal_delay_ms = ((v / 10.0).round() * 10.0) as u32,
+            Self::DockRevealWidth => {
+                cfg.dock.reveal_width_percent = ((v / 5.0).round() * 5.0) as u32
+            }
             Self::PreviewCardSize => cfg.dock.preview_card_size = (v / 5.0).round() * 5.0,
             Self::PreviewMaxVisible => cfg.dock.preview_max_visible = v.round() as usize,
             Self::PreviewShowDelay => {
@@ -581,6 +589,7 @@ impl SliderKind {
             Self::DockSlideSpeed => format!("{:.1}x", cfg.dock.slide_speed),
             Self::DockAutoHideDelay => format!("{} ms", cfg.dock.auto_hide_delay_ms),
             Self::DockRevealDelay => format!("{} ms", cfg.dock.effective_reveal_delay_ms()),
+            Self::DockRevealWidth => format!("{}%", cfg.dock.reveal_width_percent),
             Self::PreviewCardSize => format!("{:.0} px", cfg.dock.preview_card_size),
             Self::PreviewMaxVisible => format!("{}", cfg.dock.preview_max_visible),
             Self::PreviewShowDelay => format!("{} ms", cfg.dock.preview_show_delay_ms),
@@ -742,6 +751,8 @@ pub enum ControlAction {
     ToggleWidgetVisualizer,
     ToggleBannerVisualizer,
     ToggleVisualizerBeatBorder,
+    ToggleIslandBeatGlow,
+    ToggleWidgetBeatGlow,
     SetBeatRimIntensity(BeatRimIntensity),
     ToggleDockBeatBorder,
     ToggleStandaloneVisualizer,

@@ -1511,6 +1511,16 @@ impl DesignTokens {
         D2D1_COLOR_F { r, g, b, a }
     }
 
+    /// Shade over a glass control while it is pressed.
+    pub fn press_shade(&self, alpha: f32) -> D2D1_COLOR_F {
+        D2D1_COLOR_F {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: (if self.dark { 0.16 } else { 0.08 }) * alpha,
+        }
+    }
+
     /// Fill of a chip, idle control or icon well on popover glass. Light theme: frosted white.
     /// Dark and High Contrast keep `other`.
     pub fn frosted(&self, other: D2D1_COLOR_F, hovered: bool, fade: f32) -> D2D1_COLOR_F {

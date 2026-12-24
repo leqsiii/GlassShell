@@ -836,6 +836,13 @@ impl SettingsDraftManager {
             SliderKind::DockRevealDelay,
             old_c.dock.reveal_delay_ms != new_c.dock.reveal_delay_ms,
         );
+        push_slider!(
+            SettingsTab::Dock,
+            "dock.reveal_width",
+            "dock_cfg.reveal_width",
+            SliderKind::DockRevealWidth,
+            old_c.dock.reveal_width_percent != new_c.dock.reveal_width_percent,
+        );
         push_bool!(
             SettingsTab::Dock,
             "dock.enable",
@@ -1224,6 +1231,20 @@ impl SettingsDraftManager {
             "media.visualizer_beat_border",
             old_c.media.visualizer_beat_border,
             new_c.media.visualizer_beat_border,
+        );
+        push_bool!(
+            SettingsTab::Appearance,
+            "media.beat_glow_island",
+            "media.beat_glow_island",
+            old_c.media.beat_border_in_island,
+            new_c.media.beat_border_in_island,
+        );
+        push_bool!(
+            SettingsTab::Appearance,
+            "media.beat_glow_widget",
+            "media.beat_glow_widget",
+            old_c.media.beat_border_in_widget,
+            new_c.media.beat_border_in_widget,
         );
         if old_c.media.beat_rim_intensity != new_c.media.beat_rim_intensity {
             items.push(DraftChangeItem {

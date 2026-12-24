@@ -2,6 +2,7 @@ use crate::tray_tooltip::{hide_tray_tooltip, show_flyout_tooltip_themed};
 use glass_core::{
     BoundedLruCache, Spring, SurfaceRole, ThemeConfig, UiLang, VisualizerPalette, R_HERO, R_POPOVER,
 };
+use glass_gfx::ControlLight;
 use glass_gfx::{
     brush_ink, clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged,
     draw_beat_reactive_rim_duo_intensity, draw_compact_precision_slider, draw_device_glyph,
@@ -3438,6 +3439,13 @@ impl FlyoutState {
                         None,
                     );
                 }
+                if hovered {
+                    let light = ControlLight {
+                        hover: 1.0,
+                        pressed: false,
+                    };
+                    light.draw_glint(&self.surface, r, rad, tokens, a);
+                }
             };
             let draw_header_gear = |hovered: bool| {
                 let gr = self.header_gear_rect();
@@ -5144,29 +5152,33 @@ impl FlyoutState {
                             a: 0.065 * a,
                         }
                     };
-                    let btn_press_fill = if dark {
-                        D2D1_COLOR_F {
-                            r: 1.0,
-                            g: 1.0,
-                            b: 1.0,
-                            a: 0.17 * a,
-                        }
-                    } else {
-                        D2D1_COLOR_F {
-                            r: 12.0 / 255.0,
-                            g: 14.0 / 255.0,
-                            b: 18.0 / 255.0,
-                            a: 0.11 * a,
-                        }
-                    };
                     let btn_hover_b = self
                         .surface
                         .get_or_create_brush(btn_hover_fill)
                         .unwrap_or_else(|_| idle_b.clone());
-                    let btn_press_b = self
-                        .surface
-                        .get_or_create_brush(btn_press_fill)
-                        .unwrap_or_else(|_| btn_hover_b.clone());
+                    let btn_idle = color_with_alpha(btn_hover_fill, 0.0);
+                    let transport_btn = |x: f32, r: f32, hovered: bool, pressed: bool| {
+                        let light = ControlLight {
+                            hover: if hovered { 1.0 } else { 0.0 },
+                            pressed,
+                        };
+                        let place = D2D_RECT_F {
+                            left: x - r,
+                            top: cy - r,
+                            right: x + r,
+                            bottom: cy + r,
+                        };
+                        let drawn = light.draw_fill(
+                            &self.surface,
+                            place,
+                            r,
+                            btn_idle,
+                            btn_hover_fill,
+                            tokens,
+                            1.0,
+                        );
+                        light.draw_glint(&self.surface, drawn, r, tokens, a);
+                    };
                     let fg_pri = color_with_alpha(tokens.text, 0.92 * a);
                     let fg_sec = color_with_alpha(tokens.text, 0.80 * a);
                     let fg_mut = color_with_alpha(tokens.muted, 0.72 * a);
@@ -5177,17 +5189,7 @@ impl FlyoutState {
                         let sx = mt.shuffle_x;
                         let is_prs = p_btn == Some(7);
                         let is_hov = *hovered_btn == Some(7);
-                        if is_prs || is_hov {
-                            let r = if is_prs { 12.5 } else { 13.5 };
-                            ctx.FillEllipse(
-                                &D2D1_ELLIPSE {
-                                    point: D2D_POINT_2F { x: sx, y: cy },
-                                    radiusX: r,
-                                    radiusY: r,
-                                },
-                                if is_prs { &btn_press_b } else { &btn_hover_b },
-                            );
-                        }
+                        transport_btn(sx, 13.5, is_hov, is_prs);
                         let _ = draw_vec_shuffle(
                             &self.surface,
                             sx,
@@ -5205,17 +5207,7 @@ impl FlyoutState {
                     let px = mt.prev_x;
                     let prev_prs = prev_en && p_btn == Some(1);
                     let prev_hov = prev_en && *hovered_btn == Some(1);
-                    if prev_prs || prev_hov {
-                        let r = if prev_prs { 13.5 } else { 14.5 };
-                        ctx.FillEllipse(
-                            &D2D1_ELLIPSE {
-                                point: D2D_POINT_2F { x: px, y: cy },
-                                radiusX: r,
-                                radiusY: r,
-                            },
-                            if prev_prs { &btn_press_b } else { &btn_hover_b },
-                        );
-                    }
+                    transport_btn(px, 14.5, prev_hov, prev_prs);
                     let _ = draw_vec_media_prev(
                         &self.surface,
                         px,
@@ -5232,22 +5224,11 @@ impl FlyoutState {
 
                     let play_prs = play_en && p_btn == Some(2);
                     let play_hov = play_en && *hovered_btn == Some(2);
-                    let play_r = if play_prs { 15.2 } else { 16.2 };
-                    let play_bg = if play_prs {
-                        D2D1_COLOR_F {
-                            r: if dark { 1.0 } else { 12.0 / 255.0 },
-                            g: if dark { 1.0 } else { 14.0 / 255.0 },
-                            b: if dark { 1.0 } else { 18.0 / 255.0 },
-                            a: (if dark { 0.24 } else { 0.16 }) * a,
-                        }
-                    } else if play_hov {
-                        D2D1_COLOR_F {
-                            r: if dark { 1.0 } else { 12.0 / 255.0 },
-                            g: if dark { 1.0 } else { 14.0 / 255.0 },
-                            b: if dark { 1.0 } else { 18.0 / 255.0 },
-                            a: (if dark { 0.19 } else { 0.12 }) * a,
-                        }
-                    } else if dark {
+                    let play_light = ControlLight {
+                        hover: if play_hov { 1.0 } else { 0.0 },
+                        pressed: play_prs,
+                    };
+                    let play_ink = if dark {
                         D2D1_COLOR_F {
                             r: 1.0,
                             g: 1.0,
@@ -5262,45 +5243,30 @@ impl FlyoutState {
                             a: 0.08 * a,
                         }
                     };
-                    let play_bg = if play_prs {
-                        play_bg
-                    } else {
-                        tokens.frosted(play_bg, play_hov, a)
-                    };
-                    if let Ok(pbb) = self.surface.get_or_create_brush(play_bg) {
-                        ctx.FillEllipse(
-                            &D2D1_ELLIPSE {
-                                point: D2D_POINT_2F { x: cx, y: cy },
-                                radiusX: play_r,
-                                radiusY: play_r,
-                            },
-                            &pbb,
-                        );
-                    }
-                    draw_specular_rim(
+                    let play_rect = play_light.draw_fill(
                         &self.surface,
                         D2D_RECT_F {
-                            left: cx - play_r,
-                            top: cy - play_r,
-                            right: cx + play_r,
-                            bottom: cy + play_r,
+                            left: cx - 16.2,
+                            top: cy - 16.2,
+                            right: cx + 16.2,
+                            bottom: cy + 16.2,
                         },
+                        16.2,
+                        tokens.frosted(play_ink, false, a),
+                        tokens.frosted(color_with_alpha(play_ink, 1.5), true, a),
+                        tokens,
+                        1.0,
+                    );
+                    let play_r = (play_rect.bottom - play_rect.top) * 0.5;
+                    draw_specular_rim(
+                        &self.surface,
+                        play_rect,
                         play_r,
                         tokens,
                         (if play_hov || play_prs { 0.34 } else { 0.25 }) * a,
                     );
-                    draw_frost_edge(
-                        &self.surface,
-                        D2D_RECT_F {
-                            left: cx - play_r,
-                            top: cy - play_r,
-                            right: cx + play_r,
-                            bottom: cy + play_r,
-                        },
-                        play_r,
-                        tokens,
-                        a,
-                    );
+                    draw_frost_edge(&self.surface, play_rect, play_r, tokens, a);
+                    play_light.draw_glint(&self.surface, play_rect, play_r, tokens, a);
                     let play_fg = if play_en {
                         fg_pri
                     } else {
@@ -5315,17 +5281,7 @@ impl FlyoutState {
                     let nx = mt.next_x;
                     let next_prs = next_en && p_btn == Some(3);
                     let next_hov = next_en && *hovered_btn == Some(3);
-                    if next_prs || next_hov {
-                        let r = if next_prs { 13.5 } else { 14.5 };
-                        ctx.FillEllipse(
-                            &D2D1_ELLIPSE {
-                                point: D2D_POINT_2F { x: nx, y: cy },
-                                radiusX: r,
-                                radiusY: r,
-                            },
-                            if next_prs { &btn_press_b } else { &btn_hover_b },
-                        );
-                    }
+                    transport_btn(nx, 14.5, next_hov, next_prs);
                     let _ = draw_vec_media_next(
                         &self.surface,
                         nx,
@@ -5345,17 +5301,7 @@ impl FlyoutState {
                         let repeat_active = repeat_mode != MediaRepeatMode::None;
                         let is_prs = p_btn == Some(8);
                         let is_hov = *hovered_btn == Some(8);
-                        if is_prs || is_hov {
-                            let r = if is_prs { 12.5 } else { 13.5 };
-                            ctx.FillEllipse(
-                                &D2D1_ELLIPSE {
-                                    point: D2D_POINT_2F { x: rx, y: cy },
-                                    radiusX: r,
-                                    radiusY: r,
-                                },
-                                if is_prs { &btn_press_b } else { &btn_hover_b },
-                            );
-                        }
+                        transport_btn(rx, 13.5, is_hov, is_prs);
                         let _ = draw_vec_repeat(
                             &self.surface,
                             rx,
@@ -10916,7 +10862,8 @@ unsafe fn flyout_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         st.tracking_mouse = false;
-                        let mut dirty = st.hover_row.take().is_some();
+                        let mut dirty = st.surface.move_pointer(None);
+                        dirty |= st.hover_row.take().is_some();
                         if st.hover_route_slot.take().is_some() {
                             hide_tray_tooltip();
                             dirty = true;
@@ -10996,6 +10943,7 @@ unsafe fn flyout_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                         }
                         let x = x_px as f32 * 96.0 / st.dpi;
                         let y = y_px as f32 * 96.0 / st.dpi;
+                        st.surface.set_pointer(Some((x, y)));
                         if st.drag_target != DragTarget::None {
                             st.update_slider(x);
                         } else if st.show_back
@@ -11691,6 +11639,16 @@ unsafe fn flyout_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                 st.hover_row = next;
                                 st.render();
                             }
+                        }
+                    }
+                }
+            });
+            // The branches above paint when the hovered control changes; the glint moves between that.
+            FLYOUT.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        if !st.closed && st.surface.glint_is_behind() {
+                            st.render();
                         }
                     }
                 }

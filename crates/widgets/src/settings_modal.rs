@@ -2037,7 +2037,8 @@ unsafe fn ws_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                         let x = x_px as f32 * 96.0 / st.dpi;
                         let y = y_px as f32 * 96.0 / st.dpi;
                         let next = st.hit_test(x, y);
-                        if next != st.hovered {
+                        let glint = st.surface.move_pointer(Some((x, y)));
+                        if next != st.hovered || glint {
                             st.hovered = next;
                             st.render();
                         }
@@ -2062,7 +2063,8 @@ unsafe fn ws_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 if let Ok(mut g) = c.try_borrow_mut() {
                     if let Some(st) = g.as_mut() {
                         st.tracking_mouse = false;
-                        if !st.dragging && st.hovered.take().is_some() {
+                        let glint = st.surface.move_pointer(None);
+                        if !st.dragging && (st.hovered.take().is_some() || glint) {
                             st.render();
                         }
                     }

@@ -1,19 +1,20 @@
 use glass_core::{
     concentric_radius, ControlCenterConfig, Spring, SurfaceRole, ThemeConfig, UiLang, R_HERO,
 };
+use glass_gfx::ControlLight;
 use glass_gfx::{
     brush_ink, clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged,
-    draw_cursor_prism_rim, draw_glass_warmth_slider, draw_specular_rim, draw_symbol_text,
-    draw_vec_accessibility, draw_vec_airplane, draw_vec_battery_status, draw_vec_bluetooth,
-    draw_vec_camera_sparkles, draw_vec_chevron_left, draw_vec_chevron_right, draw_vec_coffee,
-    draw_vec_display, draw_vec_drag_grip, draw_vec_ethernet, draw_vec_gear, draw_vec_hotspot,
-    draw_vec_leaf, draw_vec_media_next, draw_vec_media_pause, draw_vec_media_play,
-    draw_vec_media_prev, draw_vec_mixer_sliders, draw_vec_moon, draw_vec_music_note,
-    draw_vec_pencil, draw_vec_power, draw_vec_projection_mode, draw_vec_speaker, draw_vec_sun,
-    draw_vec_theme, draw_vec_wifi, force_foreground_window, monitor_from_point, os_backdrop_tier,
-    ActiveModalGuard, ControlAnims, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow,
-    IconBitmap, OsBackdropTier, PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign,
-    HAIRLINE_DARK, HAIRLINE_LIGHT, SPLIT_DARK, SPLIT_LIGHT,
+    draw_glass_warmth_slider, draw_specular_rim, draw_symbol_text, draw_vec_accessibility,
+    draw_vec_airplane, draw_vec_battery_status, draw_vec_bluetooth, draw_vec_camera_sparkles,
+    draw_vec_chevron_left, draw_vec_chevron_right, draw_vec_coffee, draw_vec_display,
+    draw_vec_drag_grip, draw_vec_ethernet, draw_vec_gear, draw_vec_hotspot, draw_vec_leaf,
+    draw_vec_media_next, draw_vec_media_pause, draw_vec_media_play, draw_vec_media_prev,
+    draw_vec_mixer_sliders, draw_vec_moon, draw_vec_music_note, draw_vec_pencil, draw_vec_power,
+    draw_vec_projection_mode, draw_vec_speaker, draw_vec_sun, draw_vec_theme, draw_vec_wifi,
+    force_foreground_window, monitor_from_point, os_backdrop_tier, ActiveModalGuard, ControlAnims,
+    DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, IconBitmap, OsBackdropTier,
+    PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign, HAIRLINE_DARK, HAIRLINE_LIGHT,
+    SPLIT_DARK, SPLIT_LIGHT,
 };
 use glass_powertools::{
     emit_system_status_with_tone, get_ddc_brightness_state, register_brightness_probe_listener,
@@ -3099,18 +3100,11 @@ impl ControlCenterState {
             let pill_border_c = color_with_alpha(t.pill_glass_border, a);
             let pressed_c = color_with_alpha(t.control_pressed, a);
             let scale_rect = |r: D2D_RECT_F, pressed: bool| -> D2D_RECT_F {
-                if !pressed || !t.motion.enabled {
-                    return r;
+                ControlLight {
+                    hover: 0.0,
+                    pressed,
                 }
-                let s = t.motion.press_scale;
-                let dx = (r.right - r.left) * (1.0 - s) * 0.5;
-                let dy = (r.bottom - r.top) * (1.0 - s) * 0.5;
-                D2D_RECT_F {
-                    left: r.left + dx,
-                    top: r.top + dy,
-                    right: r.right - dx,
-                    bottom: r.bottom - dy,
-                }
+                .rect(r, t)
             };
             let _ = (&tile_idle_c, &muted_c);
             let Ok(tile_hover_b) = self.surface.get_or_create_brush(tile_hover_c) else {
@@ -3665,12 +3659,7 @@ impl ControlCenterState {
                                 continue;
                             }
                             let hi_c = if pressed_here {
-                                D2D1_COLOR_F {
-                                    r: 0.0,
-                                    g: 0.0,
-                                    b: 0.0,
-                                    a: (if t.dark { 0.16 } else { 0.08 }) * a * page_fade,
-                                }
+                                t.press_shade(a * page_fade)
                             } else {
                                 D2D1_COLOR_F {
                                     r: 1.0,
@@ -3728,7 +3717,7 @@ impl ControlCenterState {
 
                         // Inactive subtle border vs active catchlight, plus cursor-tracked prism rim on hover!
                         if is_hovered && !pressed_this {
-                            draw_cursor_prism_rim(
+                            glass_gfx::draw_hover_glint_at(
                                 &self.surface,
                                 btn_r,
                                 tile_rad,
@@ -3737,7 +3726,7 @@ impl ControlCenterState {
                                     y: self.cursor_dip.1,
                                 },
                                 t,
-                                0.88 * a * page_fade,
+                                a * page_fade,
                             );
                         } else if anim_f < 0.95 {
                             if let Ok(bb) = self.surface.get_or_create_brush(D2D1_COLOR_F {
@@ -5547,28 +5536,8 @@ unsafe fn cc_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                             }
                             CcDragTarget::None => {
                                 let next = st.hit_test(x, y);
-                                let on_tile = matches!(
-                                    next,
-                                    Some(
-                                        CcHitTarget::WifiToggle
-                                            | CcHitTarget::WifiOpen
-                                            | CcHitTarget::BtToggle
-                                            | CcHitTarget::BtOpen
-                                            | CcHitTarget::StudioEffects
-                                            | CcHitTarget::Airplane
-                                            | CcHitTarget::Accessibility
-                                            | CcHitTarget::EnergySaver
-                                            | CcHitTarget::NightLight
-                                            | CcHitTarget::NightLightOpen
-                                            | CcHitTarget::FocusDnd
-                                            | CcHitTarget::Hotspot
-                                            | CcHitTarget::Projection
-                                            | CcHitTarget::ProjectionOpen
-                                            | CcHitTarget::ThemeToggle
-                                            | CcHitTarget::Awake
-                                    )
-                                );
-                                if next != st.hovered_target || on_tile || st.kb_mode {
+                                let glint = st.surface.move_pointer(Some((x, y)));
+                                if next != st.hovered_target || glint || st.kb_mode {
                                     st.hovered_target = next;
                                     st.kb_mode = false;
                                     st.render();
@@ -5585,7 +5554,8 @@ unsafe fn cc_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         st.tracking_mouse = false;
-                        if st.hovered_target.is_some() || st.pressed_target.is_some() {
+                        let glint = st.surface.move_pointer(None);
+                        if st.hovered_target.is_some() || st.pressed_target.is_some() || glint {
                             st.hovered_target = None;
                             st.pressed_target = None;
                             st.render();

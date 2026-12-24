@@ -9,6 +9,8 @@ The portable version and the Microsoft Store version come from the same code and
 ### Added
 - **Drag to the desktop:** hold a dragged file on the *Show Desktop* corner of the Top Bar and all windows are minimized, so the file can be dropped on the desktop. A click on the corner brings the windows back.
 - **Visualizer, place by place:** the opened player, the Top Bar, Glass Island, the Media widget and the track banners each have their own switch in *Appearance*. A new install has it on in Glass Island and the widget only; after an update every place keeps the old choice.
+- **Beat Glow, place by place:** the edge that pulses with the music has its own switch for the player, Glass Island and the Media widget (the Dock already had one). After an update every place keeps the old choice.
+- **Edge Trigger Width** (*Dock*): how much of the bottom edge brings a hidden Dock back, from a short strip in the center to the whole edge. It is a share of the width of each screen, so it also works when the Dock follows the pointer between monitors.
 - **Light Follows the Cursor** (*Top Bar*) switches off the light that moves under the mouse pointer.
 - **Reliable Layout Switching** (*General*, off by default): after the layout shortcut chosen in Windows (`Alt+Shift`, `Ctrl+Shift` or the grave key) GlassShell checks that the layout changed, and switches it itself when Windows missed the keys. Programs run as administrator and the classic console window are left to Windows.
 - **Microsoft Store package** (`packaging/msix`, `scripts/build-msix.ps1`, `glass_win_shell::package`): the same program in an MSIX. Data lives in the package folder, *Start with Windows* uses a startup task, and the Store installs updates. The first start explains that the Windows taskbar will be hidden, and closing that window changes nothing.
@@ -17,6 +19,8 @@ The portable version and the Microsoft Store version come from the same code and
 - **Privacy policy** ([PRIVACY.md](PRIVACY.md)).
 
 ### Changed
+- **One effect for all glass buttons:** Glass Island, the player, the track banner, the power menu, the weather panel and the dialogs answer the pointer like the Control Center: a soft fade, a light that follows the pointer, and a shade with a small shrink on a press. The buttons of the Island no longer push each other aside.
+- **What's New** shows the features of this version.
 - **Wallpaper** has one button. A picture, mode, fit, dimming, blur or color is a change like any other and reaches Windows with *Apply Changes*. A double click and the picture's menu still set it at once.
 - **Do not disturb** (Control Center tile and the moon in the calendar) opens the page in Windows Settings. Windows has no supported way to switch it, and the old switch did nothing.
 

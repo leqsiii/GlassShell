@@ -588,7 +588,8 @@ unsafe fn confirm_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                         let x = x_px as f32 * 96.0 / st.dpi;
                         let y = y_px as f32 * 96.0 / st.dpi;
                         let next = st.hit_test_btn(x, y);
-                        if next != st.hovered_btn || st.kb_nav {
+                        let glint = st.surface.move_pointer(Some((x, y)));
+                        if next != st.hovered_btn || st.kb_nav || glint {
                             st.hovered_btn = next;
                             st.kb_nav = false;
                             if !st.animating {
@@ -607,7 +608,8 @@ unsafe fn confirm_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         st.tracking_mouse = false;
-                        if st.hovered_btn.is_some() {
+                        let glint = st.surface.move_pointer(None);
+                        if st.hovered_btn.is_some() || glint {
                             st.hovered_btn = None;
                             if !st.animating {
                                 st.last_frame = Instant::now();

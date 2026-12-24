@@ -3562,7 +3562,7 @@ pub fn draw_vec_start_menu(
     size: f32,
     color: D2D1_COLOR_F,
 ) -> Result<()> {
-    let (cx, cy, size) = fit(surface, cx, cy, size, [1.00, 1.00, 0.00]);
+    let (cx, cy, size) = fit(surface, cx, cy, size, [1.00, 0.00, 0.00]);
     // SAFETY: called inside the surface's active draw session.
     unsafe {
         let brush = surface.get_or_create_brush(color)?;

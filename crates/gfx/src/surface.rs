@@ -1088,6 +1088,54 @@ impl GfxSurface {
         offset_y_px: f32,
         opacity: f32,
     ) -> Result<()> {
+        self.set_visual_transform_and_opacity_inner(
+            scale_x,
+            scale_y,
+            center_x_px,
+            center_y_px,
+            offset_x_px,
+            offset_y_px,
+            opacity,
+            true,
+        )
+    }
+
+    /// Applies transform/opacity without committing DComp; the next presented frame commits once.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_visual_transform_and_opacity_deferred(
+        &mut self,
+        scale_x: f32,
+        scale_y: f32,
+        center_x_px: f32,
+        center_y_px: f32,
+        offset_x_px: f32,
+        offset_y_px: f32,
+        opacity: f32,
+    ) -> Result<()> {
+        self.set_visual_transform_and_opacity_inner(
+            scale_x,
+            scale_y,
+            center_x_px,
+            center_y_px,
+            offset_x_px,
+            offset_y_px,
+            opacity,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn set_visual_transform_and_opacity_inner(
+        &mut self,
+        scale_x: f32,
+        scale_y: f32,
+        center_x_px: f32,
+        center_y_px: f32,
+        offset_x_px: f32,
+        offset_y_px: f32,
+        opacity: f32,
+        commit: bool,
+    ) -> Result<()> {
         let sx = if scale_x.is_finite() {
             scale_x.clamp(0.05, 4.0)
         } else {
@@ -1151,7 +1199,9 @@ impl GfxSurface {
                     eg.SetOpacity2(op)?;
                 }
             }
-            self.shared.dcomp_device.Commit()?;
+            if commit {
+                self.shared.dcomp_device.Commit()?;
+            }
         }
         Ok(())
     }

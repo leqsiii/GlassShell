@@ -19,7 +19,7 @@ use glass_gfx::motion::{
 };
 use glass_gfx::{
     color_with_alpha, draw_glass_surface, draw_search_field, draw_specular_rim, draw_tile_plate,
-    draw_vec_chevron_left, draw_vec_chevron_right, draw_vec_gear, draw_vec_search,
+    draw_vec_chevron_left, draw_vec_chevron_right, draw_vec_gear, draw_vec_power, draw_vec_search,
     force_foreground_window, monitor_from_cursor, os_backdrop_tier, show_glass_popover_themed_rtl,
     ActiveModalGuard, ControlState, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow,
     GlassSurfaceLevel, IconBitmap, OsBackdropTier, PopoverAnchor, PopoverEntry,
@@ -86,8 +86,16 @@ const BODY_Y: f32 = HEADER_Y + HEADER_H + 8.0;
 const AVATAR: f32 = 72.0;
 const LINKS_Y: f32 = 136.0;
 const LINK_H: f32 = 34.0;
-const POWER_H: f32 = 34.0;
-const COLS: usize = 5;
+const POWER_R: f32 = 19.0;
+const POWER_GLYPH: f32 = 16.0;
+const POWER_BAND: f32 = POWER_R * 2.0 + 8.0;
+const GRID_MIN_CELL_W: f32 = 88.0;
+const GRID_GAP_X: f32 = 4.0;
+const GRID_MIN_COLS: usize = 3;
+const GRID_MAX_COLS: usize = 8;
+const SCROLLBAR_W: f32 = 4.0;
+const SCROLLBAR_MIN_THUMB: f32 = 28.0;
+const SCROLLBAR_HIT_PAD: f32 = 4.0;
 const PIN_ROWS: usize = 3;
 const CELL_H: f32 = 86.0;
 const ROW_H: f32 = 40.0;
@@ -172,6 +180,32 @@ fn edge_cursor(edge: ResizeEdge) -> PCWSTR {
 
 fn tab_label_width(label: &str) -> f32 {
     (label.chars().count() as f32 * 6.9 + 30.0).max(TAB_MIN_W)
+}
+
+/// Columns that fit the pinned/tab grid; 3 at minimum width, 5 at the default 720 DIP, 8 at max width.
+fn grid_cols_for_width(full_w: f32) -> usize {
+    if !full_w.is_finite() || full_w <= 0.0 {
+        return GRID_MIN_COLS;
+    }
+    (((full_w + GRID_GAP_X) / (GRID_MIN_CELL_W + GRID_GAP_X)).floor() as usize)
+        .clamp(GRID_MIN_COLS, GRID_MAX_COLS)
+}
+
+/// Returns `(thumb_top, thumb_height)` when `content_h` overflows `visible_h`.
+fn scrollbar_thumb(
+    visible_top: f32,
+    visible_h: f32,
+    content_h: f32,
+    scroll: f32,
+    max_scroll: f32,
+) -> Option<(f32, f32)> {
+    if visible_h <= 0.0 || content_h <= visible_h || max_scroll <= 0.0 {
+        return None;
+    }
+    let thumb_h =
+        (visible_h * visible_h / content_h).clamp(SCROLLBAR_MIN_THUMB.min(visible_h), visible_h);
+    let t = (scroll / max_scroll).clamp(0.0, 1.0);
+    Some((visible_top + (visible_h - thumb_h) * t, thumb_h))
 }
 
 /// Clamped scroll target and bounce impulse; `None` when the content fits.
@@ -346,6 +380,7 @@ enum Target {
     PagePrev,
     PageNext,
     PageDot(usize),
+    Scrollbar,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -504,6 +539,8 @@ struct StartState {
     pressed: Option<Target>,
     press: Spring,
     scroll_spring: Spring,
+    scrollbar_drag: Option<f32>,
+    show_recent: bool,
     rename_group: Option<RenameState>,
     drag: Option<DragState>,
     resize_drag: Option<ResizeDrag>,
@@ -544,6 +581,10 @@ fn contains(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
 impl StartState {
     fn main_w(&self) -> f32 {
         (self.width - SIDE_W).max(1.0)
+    }
+
+    fn grid_cols(&self) -> usize {
+        grid_cols_for_width(self.main_w() - PAD * 2.0)
     }
 
     fn list_w(&self) -> f32 {
@@ -623,11 +664,13 @@ impl StartState {
                 let pinned = self.pinned_apps();
                 self.entries
                     .extend(pinned.into_iter().map(|a| (Section::Pinned, Entry::App(a))));
-                self.entries.extend(
-                    self.recent
-                        .iter()
-                        .map(|r| (Section::Recent, Entry::Recent(r.clone()))),
-                );
+                if self.show_recent {
+                    self.entries.extend(
+                        self.recent
+                            .iter()
+                            .map(|r| (Section::Recent, Entry::Recent(r.clone()))),
+                    );
+                }
             }
             View::AllApps => {
                 let mut apps = self.apps.clone();
@@ -744,7 +787,7 @@ impl StartState {
             .iter()
             .filter(|(s, _)| *s == Section::Pinned)
             .count()
-            .div_ceil(COLS)
+            .div_ceil(self.grid_cols())
     }
 
     fn tab_layout(&self) -> Option<TabLayout> {
@@ -781,16 +824,17 @@ impl StartState {
             .unwrap_or(0)
             .min(page.groups.len() - 1);
         let active_group = &page.groups[active_idx];
-        let rows = active_group.apps.len().div_ceil(COLS).max(1);
+        let cols = self.grid_cols();
+        let rows = active_group.apps.len().div_ceil(cols).max(1);
         let pad_x = 8.0;
         let gap = 4.0;
-        let tile_w = ((full_w - pad_x * 2.0 - gap * (COLS as f32 - 1.0)) / COLS as f32).max(1.0);
+        let tile_w = ((full_w - pad_x * 2.0 - gap * (cols as f32 - 1.0)) / cols as f32).max(1.0);
         let body_h = 12.0 + rows as f32 * CELL_H + 10.0;
         let body = rect(PAD, body_top, full_w, body_h);
         let mut tiles = Vec::new();
         for (ai, _) in active_group.apps.iter().enumerate() {
-            let col = ai % COLS;
-            let row = ai / COLS;
+            let col = ai % cols;
+            let row = ai / cols;
             tiles.push(TabTileGeom {
                 rect: rect(
                     body.left + pad_x + col as f32 * (tile_w + gap),
@@ -827,6 +871,9 @@ impl StartState {
     }
 
     fn home_content_height(&self) -> f32 {
+        if !self.show_recent {
+            return (self.home_tabs_bottom() - BODY_Y + 8.0).max(0.0);
+        }
         let recent_count = self
             .entries
             .iter()
@@ -905,10 +952,11 @@ impl StartState {
         let full_w = self.main_w() - PAD * 2.0;
         Some(match section {
             Section::Pinned => {
-                let cw = full_w / COLS as f32;
+                let cols = self.grid_cols();
+                let cw = full_w / cols as f32;
                 rect(
-                    PAD + (i % COLS) as f32 * cw,
-                    BODY_Y + (i / COLS) as f32 * CELL_H - self.scroll,
+                    PAD + (i % cols) as f32 * cw,
+                    BODY_Y + (i / cols) as f32 * CELL_H - self.scroll,
                     cw,
                     CELL_H,
                 )
@@ -1114,6 +1162,99 @@ impl StartState {
         self.rebuild();
     }
 
+    fn all_apps_scroll_max(&self) -> f32 {
+        (self.entries.len() as f32 * ROW_H - (self.footer_top() - BODY_Y)).max(0.0)
+    }
+
+    fn all_apps_scrollbar(&self) -> Option<(D2D_RECT_F, f32, f32)> {
+        if self.view != View::AllApps {
+            return None;
+        }
+        let visible_h = self.footer_top() - BODY_Y;
+        let content_h = self.entries.len() as f32 * ROW_H;
+        let max = self.all_apps_scroll_max();
+        let (top, thumb_h) = scrollbar_thumb(BODY_Y, visible_h, content_h, self.scroll, max)?;
+        let x = PAD + self.list_w() - 5.0;
+        let hit = self.mirror(rect(x - SCROLLBAR_W * 0.5, top, SCROLLBAR_W, thumb_h));
+        Some((hit, thumb_h, max))
+    }
+
+    fn scrollbar_contains(&self, x: f32, y: f32) -> bool {
+        if self.view != View::AllApps || self.all_apps_scroll_max() <= 0.0 {
+            return false;
+        }
+        let visible_h = self.footer_top() - BODY_Y;
+        let content_h = self.entries.len() as f32 * ROW_H;
+        let max = self.all_apps_scroll_max();
+        if scrollbar_thumb(BODY_Y, visible_h, content_h, self.scroll, max).is_none() {
+            return false;
+        }
+        let x_center = PAD + self.list_w() - 5.0;
+        let x_center = if self.lang.is_rtl() {
+            self.width - x_center
+        } else {
+            x_center
+        };
+        x >= x_center - SCROLLBAR_W * 0.5 - SCROLLBAR_HIT_PAD
+            && x <= x_center + SCROLLBAR_W * 0.5 + SCROLLBAR_HIT_PAD
+            && y >= BODY_Y
+            && y <= self.footer_top()
+    }
+
+    fn begin_scrollbar_drag(&mut self, y: f32) -> bool {
+        if self.view != View::AllApps || self.all_apps_scroll_max() <= 0.0 {
+            return false;
+        }
+        let visible_h = self.footer_top() - BODY_Y;
+        let content_h = self.entries.len() as f32 * ROW_H;
+        let max = self.all_apps_scroll_max();
+        let Some((top, thumb_h)) = scrollbar_thumb(BODY_Y, visible_h, content_h, self.scroll, max)
+        else {
+            return false;
+        };
+        let offset = if y >= top && y <= top + thumb_h {
+            y - top
+        } else {
+            thumb_h * 0.5
+        };
+        self.scrollbar_drag = Some(offset);
+        self.scrollbar_drag_to(y);
+        true
+    }
+
+    fn scrollbar_drag_to(&mut self, y: f32) {
+        let Some(offset) = self.scrollbar_drag else {
+            return;
+        };
+        let visible_h = self.footer_top() - BODY_Y;
+        let content_h = self.entries.len() as f32 * ROW_H;
+        let max = self.all_apps_scroll_max();
+        let Some((_, thumb_h)) = scrollbar_thumb(BODY_Y, visible_h, content_h, self.scroll, max)
+        else {
+            return;
+        };
+        let max_top = (visible_h - thumb_h).max(1.0);
+        let top = (y - offset - BODY_Y).clamp(0.0, max_top);
+        let target = (top / max_top * max).clamp(0.0, max);
+        self.scroll_spring.set_target(target);
+        self.scroll_spring.snap(target);
+        self.scroll = self.scroll_spring.value;
+        self.request_icons();
+    }
+
+    fn draw_scrollbar(&mut self) {
+        let Some((r, _, _)) = self.all_apps_scrollbar() else {
+            return;
+        };
+        let active = self.scrollbar_drag.is_some() || self.hover == Some(Target::Scrollbar);
+        let color = if active {
+            self.tokens.muted
+        } else {
+            self.tokens.border
+        };
+        self.fill(r, SCROLLBAR_W * 0.5, color);
+    }
+
     fn scroll_by(&mut self, delta: f32) {
         let content = match self.view {
             View::Home => {
@@ -1163,7 +1304,7 @@ impl StartState {
         };
         let step = match (self.view, horizontal) {
             (View::Home, false) => match self.entries[self.selected].0 {
-                Section::Pinned => COLS,
+                Section::Pinned => self.grid_cols(),
                 _ => 2,
             },
             (_, true) if self.view != View::Home => return,
@@ -1225,6 +1366,14 @@ impl StartState {
 
     /// Moves content and glass together, growing out of the bottom edge next to the Dock.
     fn apply_pose(&mut self) {
+        self.apply_pose_inner(true);
+    }
+
+    fn apply_pose_deferred(&mut self) {
+        self.apply_pose_inner(false);
+    }
+
+    fn apply_pose_inner(&mut self, commit: bool) {
         let pose = self.pose();
         if self.applied_pose == Some(pose) {
             return;
@@ -1233,16 +1382,29 @@ impl StartState {
         let k = self.dpi / 96.0;
         let (w, h) = (self.w_px as f32, self.height * k);
         let offset_px = offset * k;
+        let applied = if commit {
+            self.surface.set_visual_transform_and_opacity(
+                scale,
+                scale,
+                w * 0.5,
+                h,
+                0.0,
+                offset_px,
+                opacity,
+            )
+        } else {
+            self.surface.set_visual_transform_and_opacity_deferred(
+                scale,
+                scale,
+                w * 0.5,
+                h,
+                0.0,
+                offset_px,
+                opacity,
+            )
+        };
         // Only a pose that reached the window is remembered, so a failed one is tried again.
-        self.applied_pose = match self.surface.set_visual_transform_and_opacity(
-            scale,
-            scale,
-            w * 0.5,
-            h,
-            0.0,
-            offset_px,
-            opacity,
-        ) {
+        self.applied_pose = match applied {
             Ok(()) => Some(pose),
             Err(e) => {
                 log_msg(LogLevel::Warn, "start", &format!("Cannot animate: {e}"));
@@ -1442,6 +1604,11 @@ impl StartState {
     }
 
     fn step_frame(&mut self) {
+        if self.resize_drag.is_some() {
+            self.handle_resize_move(self.hwnd);
+            self.animating = true;
+            return;
+        }
         let now = Instant::now();
         let dt = glass_gfx::FrameClock::clamp_dt((now - self.last_frame).as_secs_f32());
         self.last_frame = now;
@@ -2046,7 +2213,7 @@ impl StartState {
         if let Some(layout) = self.tab_layout() {
             self.draw_tab_layout(&layout);
         }
-        if self.recent_loaded && self.recent.is_empty() {
+        if self.show_recent && self.recent_loaded && self.recent.is_empty() {
             let top = self.recent_header_top() - self.scroll;
             self.header(self.section_title(Section::Recent), PAD, top, full_w);
             self.note(
@@ -2068,7 +2235,7 @@ impl StartState {
                         continue;
                     };
                     let shown = self.mirror(r);
-                    let (rise, alpha) = self.reveal(i / COLS);
+                    let (rise, alpha) = self.reveal(i / self.grid_cols());
                     let _fade = self.surface.push_opacity_layer(alpha, shifted(shown, rise));
                     let cell = shifted(shown, rise);
                     let cx = (cell.left + cell.right) * 0.5;
@@ -2152,6 +2319,7 @@ impl StartState {
         unsafe {
             self.surface.d2d_ctx.PopAxisAlignedClip();
         }
+        self.draw_scrollbar();
         // A half-hidden row is only clickable where it shows.
         let bottom = self.footer_top();
         for (r, _) in &mut self.hits[first_hit..] {
@@ -2294,7 +2462,7 @@ impl StartState {
         let links = self.links();
         for (i, link) in links.iter().enumerate() {
             let hit = self.link_rect(i);
-            if hit.bottom > self.height - PAD - POWER_H {
+            if hit.bottom > self.height - PAD - POWER_BAND {
                 break;
             }
             let (rise, alpha) = self.reveal(i);
@@ -2343,16 +2511,51 @@ impl StartState {
             self.hits.push((hit, Target::Link(i)));
         }
 
-        self.button(
-            rect(
-                self.main_w() + 16.0,
-                self.height - PAD - POWER_H,
-                SIDE_W - 32.0,
-                POWER_H,
-            ),
-            self.lang.t("power.title"),
-            Target::Power,
+        let cx = self.main_w() + SIDE_W * 0.5;
+        let cy = self.height - PAD - POWER_R;
+        let hit = self.mirror(rect(
+            cx - POWER_R,
+            cy - POWER_R,
+            POWER_R * 2.0,
+            POWER_R * 2.0,
+        ));
+        let hot = self.hover == Some(Target::Power);
+        let plate = self.pressed_rect(Target::Power, hit);
+        let fill = if hot {
+            self.tokens.danger_glass_hover
+        } else {
+            self.tokens.danger_glass_bg
+        };
+        self.fill(plate, POWER_R, fill);
+        if let Ok(brush) = self
+            .surface
+            .get_or_create_brush(self.tokens.danger_glass_border)
+        {
+            let circle = D2D1_ROUNDED_RECT {
+                rect: plate,
+                radiusX: POWER_R,
+                radiusY: POWER_R,
+            };
+            // SAFETY: inside the active draw session; brush is a valid cached object.
+            unsafe {
+                self.surface
+                    .d2d_ctx
+                    .DrawRoundedRectangle(&circle, &brush, 1.0, None);
+            }
+        }
+        let glyph = if self.tokens.dark {
+            self.tokens.danger_text
+        } else {
+            self.tokens.danger
+        };
+        let _ = draw_vec_power(
+            &self.surface,
+            (hit.left + hit.right) * 0.5,
+            (hit.top + hit.bottom) * 0.5,
+            POWER_GLYPH,
+            glyph,
         );
+        self.hits.push((hit, Target::Power));
     }
 
     /// The account picture in a circle, or the user's initial when there is none.
@@ -2701,6 +2904,7 @@ impl StartState {
         unsafe {
             let _ = SetCapture(hwnd);
         }
+        self.kick();
         true
     }
 
@@ -2790,12 +2994,14 @@ impl StartState {
         if self.scroll_spring.target > max_scroll {
             self.scroll_spring.set_target(max_scroll);
         }
+        self.apply_pose_deferred();
         self.render();
-        self.apply_pose();
     }
 
     fn finish_resize(&mut self) {
-        if self.resize_drag.take().is_some() {
+        if self.resize_drag.is_some() {
+            self.handle_resize_move(self.hwnd);
+            self.resize_drag = None;
             self.pressed = None;
             self.hover = None;
             unsafe {
@@ -2917,6 +3123,9 @@ impl StartState {
 
     fn target_at(&self, x_px: i32, y_px: i32) -> Option<Target> {
         let (x, y) = (x_px as f32 * 96.0 / self.dpi, y_px as f32 * 96.0 / self.dpi);
+        if self.scrollbar_contains(x, y) {
+            return Some(Target::Scrollbar);
+        }
         self.hits
             .iter()
             .rev()
@@ -3238,6 +3447,7 @@ fn create_state(
             prefs,
             prefs_changed: false,
             size_locked: start_menu.size_locked,
+            show_recent: start_menu.show_recent,
             size_changed: false,
             recent: Vec::new(),
             recent_loaded: false,
@@ -3268,6 +3478,7 @@ fn create_state(
             pressed: None,
             press: Spring::new(1.0, snappy),
             scroll_spring: Spring::new(0.0, snappy),
+            scrollbar_drag: None,
             rename_group: None,
             drag: None,
             resize_drag: None,
@@ -3640,11 +3851,17 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             let (x_px, y_px) = point_of(lparam);
             with_state(|st| {
                 if st.resize_drag.is_some() {
-                    st.handle_resize_move(hwnd);
+                    st.kick();
                     return;
                 }
                 let x = x_px as f32 * 96.0 / st.dpi;
                 let y = y_px as f32 * 96.0 / st.dpi;
+                if st.scrollbar_drag.is_some() {
+                    st.scrollbar_drag_to(y);
+                    st.hover = Some(Target::Scrollbar);
+                    st.kick();
+                    return;
+                }
                 if st.drag.is_some() {
                     st.drag_update(x, y);
                     st.refresh();
@@ -3716,6 +3933,15 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                             return;
                         }
                     }
+                }
+                if st.target_at(x_px, y_px) == Some(Target::Scrollbar) && st.begin_scrollbar_drag(y)
+                {
+                    unsafe {
+                        let _ = SetCapture(hwnd);
+                    }
+                    st.hover = Some(Target::Scrollbar);
+                    st.kick();
+                    return;
                 }
                 let target = st.target_at(x_px, y_px);
                 st.pressed = target;
@@ -3790,6 +4016,13 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                     st.refresh();
                     return false;
                 }
+                if st.scrollbar_drag.take().is_some() {
+                    unsafe {
+                        let _ = ReleaseCapture();
+                    }
+                    st.refresh();
+                    return false;
+                }
                 let x = x_px as f32 * 96.0 / st.dpi;
                 let y = y_px as f32 * 96.0 / st.dpi;
                 if let Some(drag) = st.drag.take() {
@@ -3808,6 +4041,7 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 }
                 st.press.set_target(1.0);
                 match st.target_at(x_px, y_px) {
+                    Some(Target::Scrollbar) => {}
                     Some(Target::Entry(i)) => {
                         st.selected = i;
                         st.activate(i, Action::Open);
@@ -3846,6 +4080,7 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             with_state(|st| {
                 st.drag = None;
                 st.resize_drag = None;
+                st.scrollbar_drag = None;
             });
         }
         WM_RBUTTONUP => {
@@ -3932,6 +4167,28 @@ mod tests {
     fn scroll_plan_skips_bounce_when_content_fits() {
         assert_eq!(plan_scroll(0.0, 0.0, 66.0, 0.2), None);
         assert_eq!(plan_scroll(-4.0, 0.0, -66.0, 0.2), None);
+    }
+
+    #[test]
+    fn grid_columns_scale_with_width_and_clamp() {
+        assert_eq!(grid_cols_for_width(0.0), 3);
+        assert_eq!(grid_cols_for_width(f32::NAN), 3);
+        assert_eq!(grid_cols_for_width(288.0), 3);
+        assert_eq!(grid_cols_for_width(488.0), 5);
+        assert_eq!(grid_cols_for_width(1168.0), 8);
+        assert_eq!(grid_cols_for_width(5000.0), 8);
+    }
+
+    #[test]
+    fn scrollbar_thumb_reflects_overflow_and_position() {
+        assert_eq!(scrollbar_thumb(100.0, 400.0, 400.0, 0.0, 0.0), None);
+        let (top, h) = scrollbar_thumb(100.0, 400.0, 800.0, 0.0, 400.0).unwrap();
+        assert!((top - 100.0).abs() < 0.001);
+        assert!((h - 200.0).abs() < 0.001);
+        let (top_end, _) = scrollbar_thumb(100.0, 400.0, 800.0, 400.0, 400.0).unwrap();
+        assert!((top_end - 300.0).abs() < 0.001);
+        let (_, small) = scrollbar_thumb(100.0, 400.0, 10_000.0, 0.0, 9_600.0).unwrap();
+        assert!((small - SCROLLBAR_MIN_THUMB).abs() < 0.001);
     }
 
     #[test]

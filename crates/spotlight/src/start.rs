@@ -113,6 +113,7 @@ const TAB_ROW: f32 = 34.0;
 const TAB_GAP: f32 = 6.0;
 const TAB_MIN_W: f32 = 40.0;
 const TAB_BODY_R: f32 = 10.0;
+const TAB_BODY_PAD: f32 = 12.0;
 const PAGER_BAND: f32 = 32.0;
 const RESIZE_ZONE: f32 = 7.0;
 const RESIZE_SLOP: f32 = 2.0;
@@ -924,8 +925,8 @@ impl StartState {
         let active_group = &page.groups[active_idx];
         let cols = self.grid_cols();
         let rows = active_group.apps.len().div_ceil(cols).max(1);
-        let tile_w = (full_w / cols as f32).max(1.0);
-        let body_h = 12.0 + rows as f32 * CELL_H + 10.0;
+        let tile_w = ((full_w - TAB_BODY_PAD * 2.0) / cols as f32).max(1.0);
+        let body_h = TAB_BODY_PAD * 2.0 + rows as f32 * CELL_H;
         let body = rect(PAD, body_top, full_w, body_h);
         let mut tiles = Vec::new();
         for (ai, _) in active_group.apps.iter().enumerate() {
@@ -933,8 +934,8 @@ impl StartState {
             let row = ai / cols;
             tiles.push(TabTileGeom {
                 rect: rect(
-                    body.left + col as f32 * tile_w,
-                    body.top + 12.0 + row as f32 * CELL_H,
+                    body.left + TAB_BODY_PAD + col as f32 * tile_w,
+                    body.top + TAB_BODY_PAD + row as f32 * CELL_H,
                     tile_w,
                     CELL_H,
                 ),

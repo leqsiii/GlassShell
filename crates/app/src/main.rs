@@ -4078,6 +4078,11 @@ fn main() {
                                 .cloned()
                                 .chain(config.dock.pinned_apps.iter().map(|p| p.path.clone()))
                                 .collect();
+                            let keep_dock = config.start_menu.always_show_dock;
+                            if keep_dock {
+                                glass_gfx::set_start_menu_keep_dock_visible(true);
+                                glass_dock::window::sync_start_menu_dock_override();
+                            }
                             let res = show_start(
                                 &eff_theme,
                                 lang,
@@ -4098,6 +4103,10 @@ fn main() {
                                     0.0
                                 },
                             );
+                            if keep_dock {
+                                glass_gfx::set_start_menu_keep_dock_visible(false);
+                                glass_dock::window::sync_start_menu_dock_override();
+                            }
                             if let Some((width, height)) = res.updated_size {
                                 config.start_menu.width = width;
                                 config.start_menu.height = height;

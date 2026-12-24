@@ -1880,7 +1880,8 @@ impl DockHostState {
             || self.edge_revealed
             || self.drag_active
             || self.menu_open
-            || preview_hover;
+            || preview_hover
+            || glass_gfx::start_menu_keep_dock_visible();
 
         if should_be_visible {
             self.arm_edge_trigger(false);
@@ -5539,6 +5540,17 @@ fn plan_dock_enabled_transition(
     }
 }
 
+/// Re-evaluates Dock auto-hide when the Start Menu asks to keep the Dock visible or releases it.
+pub fn sync_start_menu_dock_override() {
+    HOST.with(|c| {
+        if let Ok(mut guard) = c.try_borrow_mut() {
+            if let Some(host) = guard.as_mut() {
+                host.evaluate_auto_hide();
+                host.mark_animating();
+            }
+        }
+    });
+}
 /// [`DockController::apply_config`] for code that runs while a popup holds the main loop.
 pub fn apply_dock_config_global(cfg: AppConfig) {
     HOST.with(|c| {

@@ -69,6 +69,14 @@ static ACTIVE_MODAL_STAYS: AtomicBool = AtomicBool::new(false);
 static QUIET_POPUP_HWND: AtomicIsize = AtomicIsize::new(0);
 static QUIET_OWNER_HWND: AtomicIsize = AtomicIsize::new(0);
 static LAST_OUTSIDE_DISMISS_MS: AtomicU64 = AtomicU64::new(0);
+/// The Start Menu is open and asked to keep the Dock visible regardless of auto-hide.
+static START_MENU_KEEP_DOCK_VISIBLE: AtomicBool = AtomicBool::new(false);
+pub fn set_start_menu_keep_dock_visible(active: bool) {
+    START_MENU_KEEP_DOCK_VISIBLE.store(active, Ordering::Release);
+}
+pub fn start_menu_keep_dock_visible() -> bool {
+    START_MENU_KEEP_DOCK_VISIBLE.load(Ordering::Acquire)
+}
 static BG_SHELL_TICK_PAUSED: AtomicBool = AtomicBool::new(false);
 
 /// Thread-local callback pair `(is_animating, step_once_returns_still_anim)` registered by

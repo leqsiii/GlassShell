@@ -86,8 +86,8 @@ const BODY_Y: f32 = HEADER_Y + HEADER_H + 8.0;
 const AVATAR: f32 = 72.0;
 const LINKS_Y: f32 = 136.0;
 const LINK_H: f32 = 34.0;
-const POWER_R: f32 = 19.0;
-const POWER_GLYPH: f32 = 16.0;
+const POWER_R: f32 = 17.0;
+const POWER_GLYPH: f32 = 14.0;
 const POWER_BAND: f32 = POWER_R * 2.0 + 8.0;
 const GRID_MIN_CELL_W: f32 = 88.0;
 const GRID_GAP_X: f32 = 4.0;
@@ -2520,40 +2520,28 @@ impl StartState {
             POWER_R * 2.0,
         ));
         let hot = self.hover == Some(Target::Power);
+        let pressed = self.pressed == Some(Target::Power);
         let plate = self.pressed_rect(Target::Power, hit);
-        let fill = if hot {
-            self.tokens.danger_glass_hover
+        let fill_alpha = if pressed && hot {
+            0.10
+        } else if hot {
+            0.07
         } else {
-            self.tokens.danger_glass_bg
+            0.0
         };
-        self.fill(plate, POWER_R, fill);
-        if let Ok(brush) = self
-            .surface
-            .get_or_create_brush(self.tokens.danger_glass_border)
-        {
-            let circle = D2D1_ROUNDED_RECT {
-                rect: plate,
-                radiusX: POWER_R,
-                radiusY: POWER_R,
-            };
-            // SAFETY: inside the active draw session; brush is a valid cached object.
-            unsafe {
-                self.surface
-                    .d2d_ctx
-                    .DrawRoundedRectangle(&circle, &brush, 1.0, None);
-            }
+        if fill_alpha > 0.0 {
+            self.fill(
+                plate,
+                POWER_R,
+                color_with_alpha(self.tokens.text, fill_alpha),
+            );
         }
-        let glyph = if self.tokens.dark {
-            self.tokens.danger_text
-        } else {
-            self.tokens.danger
-        };
         let _ = draw_vec_power(
             &self.surface,
             (hit.left + hit.right) * 0.5,
             (hit.top + hit.bottom) * 0.5,
             POWER_GLYPH,
-            glyph,
+            self.tokens.text,
         );
         self.hits.push((hit, Target::Power));
     }

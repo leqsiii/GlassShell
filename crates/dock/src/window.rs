@@ -590,6 +590,7 @@ struct DockHostState {
     menu_open: bool,
     dock_slid_hidden: bool,
     dock_window_visible: bool,
+    raised_above_start_menu: bool,
     backdrop_shown: bool,
     backdrop_recreate_pending: bool,
     backdrop_recreate_force: bool,
@@ -1838,6 +1839,40 @@ impl DockHostState {
     /// - Fullscreen game / F11 / video -> everything hidden (including bottom edge trigger)
     /// - Desktop (Win+D / wallpaper focus / all windows minimized) -> ALWAYS visible (when enabled)
     /// - Maximized or overlapping window (or auto_hide=true) -> smoothly slides off-screen, reappears on bottom edge hover or Desktop drag-drop
+    fn raise_above_start_menu_if_needed(&mut self) {
+        let keep_visible = glass_gfx::start_menu_keep_dock_visible();
+        if !keep_visible {
+            self.raised_above_start_menu = false;
+            return;
+        }
+        let visible =
+            self.dock_window_visible && !self.dock_slid_hidden && !self.model.is_fullscreen_hidden;
+        let active = self.is_expanded
+            || self.drag_active
+            || self.reorder_dragging
+            || self.edge_revealed
+            || self.menu_open;
+        let should = should_raise_dock_above_start_menu(keep_visible, visible, active);
+        if should && !self.raised_above_start_menu {
+            // SAFETY: topmost z-order change on the Dock window, no activation or geometry change.
+            unsafe {
+                let _ = SetWindowPos(
+                    self.dock_hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW,
+                );
+            }
+            self.ensure_backdrop_below_dock();
+            self.raised_above_start_menu = true;
+        } else if !should {
+            self.raised_above_start_menu = false;
+        }
+    }
+
     fn evaluate_auto_hide(&mut self) {
         if self.model.is_fullscreen_hidden || !self.model.config.dock.enabled {
             self.arm_edge_trigger(false);
@@ -5253,6 +5288,7 @@ impl DockController {
                 menu_open: false,
                 dock_slid_hidden: false,
                 dock_window_visible: false,
+                raised_above_start_menu: false,
                 backdrop_shown: false,
                 backdrop_recreate_pending: false,
                 backdrop_recreate_force: false,
@@ -5540,11 +5576,22 @@ fn plan_dock_enabled_transition(
     }
 }
 
+fn should_raise_dock_above_start_menu(keep_visible: bool, visible: bool, active: bool) -> bool {
+    keep_visible && visible && active
+}
+
 /// Re-evaluates Dock auto-hide when the Start Menu asks to keep the Dock visible or releases it.
 pub fn sync_start_menu_dock_override() {
     HOST.with(|c| {
         if let Ok(mut guard) = c.try_borrow_mut() {
             if let Some(host) = guard.as_mut() {
+                let keep_visible = glass_gfx::start_menu_keep_dock_visible();
+                if keep_visible {
+                    glass_gfx::set_start_menu_keep_dock_hwnd(host.dock_hwnd.0 as isize);
+                } else {
+                    host.raised_above_start_menu = false;
+                    glass_gfx::set_start_menu_keep_dock_hwnd(0);
+                }
                 host.evaluate_auto_hide();
                 host.mark_animating();
             }
@@ -5597,6 +5644,7 @@ pub fn step_dock_frame_global() -> bool {
             .ok()
             .and_then(|mut guard| {
                 let host = guard.as_mut()?;
+                host.raise_above_start_menu_if_needed();
                 host.render_step();
                 Some(host.animating || host.needs_render)
             })
@@ -5607,6 +5655,14 @@ pub fn step_dock_frame_global() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dock_raises_above_start_menu_only_while_keep_visible_and_active() {
+        assert!(should_raise_dock_above_start_menu(true, true, true));
+        assert!(!should_raise_dock_above_start_menu(false, true, true));
+        assert!(!should_raise_dock_above_start_menu(true, false, true));
+        assert!(!should_raise_dock_above_start_menu(true, true, false));
+    }
 
     #[test]
     fn own_window_menu_has_nothing_that_acts_on_the_shell() {

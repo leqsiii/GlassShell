@@ -114,11 +114,12 @@ pub use popover::{
     is_bg_shell_ticks_paused, is_key_down, is_quiet_popup, is_user_input, persistent_modal_open,
     popup_keys_are_forwarded, present_popup, pump_messages_coalescing_mouse, quiet_popup_char,
     quits_on_close, register_bg_shell_tick, register_shell_close, request_text_focus,
-    run_modal_frame_loop, set_bg_shell_ticks_paused, set_start_menu_keep_dock_visible,
-    should_tick_background_in_modal, show_glass_popover, show_glass_popover_themed,
-    show_glass_popover_themed_rtl, start_menu_keep_dock_visible, step_bg_shell_frame,
-    take_text_focus, top_modal_stays_open, was_recently_dismissed_outside, ActiveModalGuard,
-    DialogLayers, PopoverAnchor, PopoverEntry, QuietPopup, WM_APP_POPUP_TEXT_FOCUS,
+    run_modal_frame_loop, set_bg_shell_ticks_paused, set_start_menu_keep_dock_hwnd,
+    set_start_menu_keep_dock_visible, should_tick_background_in_modal, show_glass_popover,
+    show_glass_popover_themed, show_glass_popover_themed_rtl, start_menu_keep_dock_visible,
+    step_bg_shell_frame, take_text_focus, top_modal_stays_open, was_recently_dismissed_outside,
+    ActiveModalGuard, DialogLayers, PopoverAnchor, PopoverEntry, QuietPopup,
+    WM_APP_POPUP_TEXT_FOCUS,
 };
 pub use surface::{
     check_shared_device, is_device_loss_hr, set_d2d_max_texture_memory,

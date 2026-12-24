@@ -17,6 +17,7 @@ pub const MAX_START_MENU_PAGES: usize = 8;
 pub const MAX_START_MENU_GROUPS: usize = 4;
 pub const MAX_START_MENU_GROUP_APPS: usize = 12;
 pub const MAX_START_MENU_GROUP_NAME_CHARS: usize = 20;
+pub const MAX_START_MENU_PAGE_NAME_CHARS: usize = 32;
 pub const MAX_START_MENU_APP_NAME_CHARS: usize = 80;
 pub const MAX_START_MENU_LAUNCH_PATH_CHARS: usize = 512;
 pub const MAX_START_MENU_PINNED: usize = 48;
@@ -26,6 +27,7 @@ pub const BASE_START_MENU_PAGE_ID: &str = "page-1";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartMenuPage {
     pub id: String,
+    pub name: String,
     pub active_group: String,
     pub groups: Vec<StartMenuGroup>,
     pub pinned: Vec<StartMenuGroupApp>,
@@ -35,6 +37,7 @@ impl StartMenuPage {
     fn empty(id: String) -> Self {
         Self {
             id,
+            name: String::new(),
             active_group: String::new(),
             groups: Vec::new(),
             pinned: Vec::new(),
@@ -53,6 +56,7 @@ impl StartMenuPage {
     }
 
     fn validate_and_clamp(&mut self) {
+        self.name = sanitize_start_menu_name(&self.name, MAX_START_MENU_PAGE_NAME_CHARS);
         let mut seen_ids: HashSet<String> = HashSet::new();
         let mut next_auto_id = self.groups.len() + 1;
         let mut clean_groups: Vec<StartMenuGroup> = Vec::new();
@@ -469,6 +473,15 @@ impl StartMenuPrefs {
         Some(id)
     }
 
+    /// Renames a page (empty allowed: shows the localized default).
+    pub fn set_page_name(&mut self, id: &str, name: &str) -> bool {
+        let Some(page) = self.pages.iter_mut().find(|p| p.id == id) else {
+            return false;
+        };
+        page.name = sanitize_start_menu_name(name, MAX_START_MENU_PAGE_NAME_CHARS);
+        true
+    }
+
     /// Renames the group with `id` (empty allowed) on the active page.
     pub fn set_group_name(&mut self, id: &str, name: &str) -> bool {
         let Some(group) = self
@@ -591,6 +604,11 @@ impl StartMenuPrefs {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
+                let name = page_obj
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 let active_group = page_obj
                     .get("active_group")
                     .and_then(|v| v.as_str())
@@ -600,6 +618,7 @@ impl StartMenuPrefs {
                 let pinned = parse_apps(page_obj.get("pinned"), MAX_START_MENU_PINNED);
                 prefs.pages.push(StartMenuPage {
                     id,
+                    name,
                     active_group,
                     groups,
                     pinned,
@@ -634,6 +653,7 @@ impl StartMenuPrefs {
             .map(|page| {
                 let mut page_obj = HashMap::new();
                 page_obj.insert("id".to_string(), JsonValue::String(page.id.clone()));
+                page_obj.insert("name".to_string(), JsonValue::String(page.name.clone()));
                 page_obj.insert(
                     "active_group".to_string(),
                     JsonValue::String(page.active_group.clone()),
@@ -979,6 +999,36 @@ mod tests {
         assert_eq!(prefs.pages[0].groups[0].name, "Tab");
         assert_ne!(prefs.pages[0].groups[0].id, prefs.pages[0].groups[1].id);
         assert_ne!(prefs.pages[0].id, prefs.pages[1].id);
+    }
+
+    #[test]
+    fn page_names_default_round_trip_and_sanitize() {
+        let legacy = r#"{
+            "schema_version": 1,
+            "active_page": "page-1",
+            "pages": [{ "id": "page-1", "active_group": "", "groups": [], "pinned": [] }]
+        }"#;
+        let mut prefs = StartMenuPrefs::parse_and_validate(legacy).unwrap();
+        assert_eq!(prefs.pages[0].name, "");
+        prefs.pages[0].name = "  Trabajo\u{0007}  ".to_string();
+        prefs.validate_and_clamp();
+        assert_eq!(prefs.pages[0].name, "Trabajo");
+        let round = StartMenuPrefs::parse_and_validate(&prefs.to_json_pretty()).unwrap();
+        assert_eq!(round.pages[0].name, "Trabajo");
+        assert!(prefs.set_page_name("page-1", "  Nuevo   nombre  "));
+        assert_eq!(prefs.pages[0].name, "Nuevo nombre");
+        assert!(prefs.set_page_name("page-1", ""));
+        assert_eq!(prefs.pages[0].name, "");
+        prefs.set_page_name("page-1", "Trabajo");
+        let long = "x".repeat(MAX_START_MENU_PAGE_NAME_CHARS + 10);
+        let json = prefs
+            .to_json_pretty()
+            .replace("\"Trabajo\"", &format!("\"{long}\""));
+        let clamped = StartMenuPrefs::parse_and_validate(&json).unwrap();
+        assert_eq!(
+            clamped.pages[0].name.chars().count(),
+            MAX_START_MENU_PAGE_NAME_CHARS
+        );
     }
 
     #[test]

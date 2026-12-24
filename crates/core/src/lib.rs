@@ -38,12 +38,13 @@ pub use config::{
     GeneralConfig, GlassIslandConfig, GlassIslandMode, GlassPreset, IslandScreen, LogLevel,
     MediaConfig, MemoryBudget, MigrationReport, NotificationBannerPosition, NotificationConfig,
     PerformanceConfig, PerformanceProfile, PinnedApp, PowerToolsConfig, PrivacyConfig,
-    SavedWeatherCity, SplitCenter, StartMenuConfig, ThemeConfig, ThemeMode, TopBarConfig,
-    TopBarMonitorMode, UiDensity, UpdateChannel, UpdateConfig, VisualizerPalette, WallpaperConfig,
-    WallpaperFit, WallpaperMode, WeatherConfig, WinKeyTarget, ZoneMask, CONFIG_SCHEMA_VERSION,
-    DEFAULT_CONTROL_CENTER_TILES, MAX_RECENT_ACCENTS, MAX_WALLPAPER_SLIDESHOW_FOLDERS,
-    REVEAL_WIDTH_MIN_PERCENT, START_MENU_MAX_HEIGHT, START_MENU_MAX_WIDTH, START_MENU_MIN_HEIGHT,
-    START_MENU_MIN_WIDTH, WALLPAPER_SLIDESHOW_INTERVALS,
+    SavedWeatherCity, SplitCenter, StartMenuConfig, StartMenuTabTone, ThemeConfig, ThemeMode,
+    TopBarConfig, TopBarMonitorMode, UiDensity, UpdateChannel, UpdateConfig, VisualizerPalette,
+    WallpaperConfig, WallpaperFit, WallpaperMode, WeatherConfig, WinKeyTarget, ZoneMask,
+    CONFIG_SCHEMA_VERSION, DEFAULT_CONTROL_CENTER_TILES, MAX_RECENT_ACCENTS,
+    MAX_WALLPAPER_SLIDESHOW_FOLDERS, REVEAL_WIDTH_MIN_PERCENT, START_MENU_MAX_HEIGHT,
+    START_MENU_MAX_WIDTH, START_MENU_MIN_HEIGHT, START_MENU_MIN_WIDTH,
+    WALLPAPER_SLIDESHOW_INTERVALS,
 };
 pub use design::{
     adaptive_is_dark, adaptive_popover_alpha, classify_device, concentric_radius,
@@ -81,8 +82,8 @@ pub use startmenu_prefs::{
     sanitize_start_menu_launch_path, sanitize_start_menu_name, StartMenuGroup, StartMenuGroupApp,
     StartMenuPage, StartMenuPrefs, BASE_START_MENU_PAGE_ID, MAX_START_MENU_APP_NAME_CHARS,
     MAX_START_MENU_GROUPS, MAX_START_MENU_GROUP_APPS, MAX_START_MENU_GROUP_NAME_CHARS,
-    MAX_START_MENU_LAUNCH_PATH_CHARS, MAX_START_MENU_PAGES, MAX_START_MENU_PINNED,
-    START_MENU_SCHEMA_VERSION,
+    MAX_START_MENU_LAUNCH_PATH_CHARS, MAX_START_MENU_PAGES, MAX_START_MENU_PAGE_NAME_CHARS,
+    MAX_START_MENU_PINNED, START_MENU_SCHEMA_VERSION,
 };
 pub use topbar_modules::{
     ModuleVisibility, TopBarModuleEntry, TopBarModuleId, TopBarModulesConfig, TopBarZone,

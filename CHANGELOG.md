@@ -2,7 +2,9 @@
 
 All notable changes to GlassShell are documented in this file.
 
-## [Unreleased]
+## [1.1.1] - 2026-12-24
+
+The portable version and the Microsoft Store version come from the same code and have the same number.
 
 ### Added
 - **Microsoft Store package** (`packaging/msix`, `scripts/build-msix.ps1`, `glass_win_shell::package`): the same program in an MSIX. Data lives in the package folder, *Start with Windows* uses a startup task, and the Store installs updates. The first start explains that the Windows taskbar will be hidden, and closing that window changes nothing.
@@ -15,6 +17,7 @@ All notable changes to GlassShell are documented in this file.
 - **Do not disturb** (Control Center tile and the moon in the calendar) opens the page in Windows Settings. Windows has no supported way to switch it, and the old switch did nothing.
 
 ### Fixed
+- The Start menu and popups no longer lag under a fast mouse, and an open popup no longer slows the pointer down. Thanks to [xCDZ4](https://github.com/xCDZ4) for finding the cause and for the fix ([#2](https://github.com/leqsiii/GlassShell/pull/2)).
 - The bottom rows of the Dock menus could not be clicked: *GlassShell Settings*, *Disable Dock* and *Remove from Dock*.
 - Setting a wallpaper no longer saves other changes that were not applied yet, and *Apply Changes* now sends new dimming, blur and fit to Windows.
 - Store package: the color filters tile no longer shows "on" when it can only open Windows Settings, and the Night light tile is one button.

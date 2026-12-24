@@ -172,7 +172,7 @@ English, Українська, Русский, العربية, Deutsch, Françai
 
 ## Start in one minute
 
-1. Download `GlassShell-v1.1.0-Windows-x64-Portable.zip` from [Releases](https://github.com/leqsiii/GlassShell/releases).
+1. Download `GlassShell-v1.1.1-Windows-x64-Portable.zip` from [Releases](https://github.com/leqsiii/GlassShell/releases).
 2. Extract it into any folder you can write to, for example `D:\Apps\GlassShell\` or a USB stick.
 3. Run `glass_shell.exe`.
 

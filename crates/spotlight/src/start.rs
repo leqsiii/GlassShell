@@ -111,7 +111,8 @@ const R_ITEM: f32 = R_POPOVER - 12.0;
 const TAB_H: f32 = 30.0;
 const TAB_ROW: f32 = 34.0;
 const TAB_GAP: f32 = 6.0;
-const TAB_MIN_W: f32 = 40.0;
+const TAB_MIN_W: f32 = 52.0;
+const TAB_GRIP_W: f32 = 16.0;
 const TAB_BODY_R: f32 = 10.0;
 const TAB_BODY_PAD: f32 = 12.0;
 const PAGER_BAND: f32 = 32.0;
@@ -184,7 +185,7 @@ fn edge_cursor(edge: ResizeEdge) -> PCWSTR {
 }
 
 fn tab_label_width(label: &str) -> f32 {
-    (label.chars().count() as f32 * 6.9 + 30.0).max(TAB_MIN_W)
+    (label.chars().count() as f32 * 6.9 + 30.0 + TAB_GRIP_W).max(TAB_MIN_W)
 }
 fn visible_group_label(name: &str, number: usize, fallback: &str) -> String {
     if name.trim().is_empty() {
@@ -508,6 +509,7 @@ enum Target {
     Link(usize),
     Power,
     Tab(usize),
+    TabGrip(usize),
     TabAdd,
     TabApp(usize, usize),
     PagePrev,
@@ -1065,6 +1067,66 @@ impl StartState {
             return false;
         };
         contains(&layout.body, x, y + self.scroll)
+    }
+
+    fn tab_drag_order(&self, drag: &DragTab) -> Vec<usize> {
+        let page = self.prefs.active_page();
+        let len = page.groups.len();
+        let Some(from) = page.groups.iter().position(|g| g.id == drag.group_id) else {
+            return (0..len).collect();
+        };
+        let slot = drag.insert_slot.min(len);
+        let target = if slot > from { slot - 1 } else { slot };
+        reorder_preview_order(len, from, target)
+    }
+
+    fn preview_tab_tabs(&self, order: &[usize]) -> (Vec<TabGeom>, Option<D2D_RECT_F>) {
+        let page = self.prefs.active_page();
+        let full_w = self.main_w() - PAD * 2.0;
+        let mut strip_top = BODY_Y + self.pinned_row_count() as f32 * CELL_H;
+        strip_top += 12.0;
+        let mut tabs = Vec::new();
+        let mut x = PAD;
+        let mut row_y = strip_top;
+        for &i in order {
+            let Some(group) = page.groups.get(i) else {
+                continue;
+            };
+            let w = tab_label_width(&self.group_name(i, &group.name)).min(full_w);
+            if x > PAD && x + w > PAD + full_w {
+                x = PAD;
+                row_y += TAB_ROW;
+            }
+            tabs.push(TabGeom {
+                rect: rect(x, row_y + 4.0, w, TAB_H),
+                index: i,
+            });
+            x += w + TAB_GAP;
+        }
+        if x + 24.0 > PAD + full_w && x > PAD {
+            x = PAD;
+            row_y += TAB_ROW;
+        }
+        (tabs, Some(rect(x, row_y + 5.0, 24.0, 24.0)))
+    }
+
+    fn draw_tab_grip(&self, r: D2D_RECT_F, index: usize) -> D2D_RECT_F {
+        let hit = rect(r.right - 20.0, r.top + 5.0, 16.0, 20.0);
+        let hot = self.hover == Some(Target::TabGrip(index));
+        self.fill(hit, 4.0, neutral_gray(if hot { 0.42 } else { 0.28 }));
+        let color = color_with_alpha(self.tokens.text_secondary, if hot { 0.95 } else { 0.70 });
+        let gx = hit.left + (hit.right - hit.left - 6.0) * 0.5;
+        let gy = hit.top + (hit.bottom - hit.top - 10.0) * 0.5;
+        for row in 0..3 {
+            for col in 0..2 {
+                self.fill(
+                    rect(gx + col as f32 * 4.0, gy + row as f32 * 4.0, 2.0, 2.0),
+                    1.0,
+                    color,
+                );
+            }
+        }
+        hit
     }
 
     fn tab_insert_slot(&self, x: f32, y: f32) -> usize {
@@ -2458,13 +2520,30 @@ impl StartState {
             }
             _ => None,
         };
+        let tab_dragging = matches!(&self.drag, Some(DragState::Tab(t)) if t.active);
+        let tab_order = match &self.drag {
+            Some(DragState::Tab(t)) if t.active => self.tab_drag_order(t),
+            _ => (0..page.groups.len()).collect(),
+        };
+        let (visual_tabs, visual_add) = if tab_dragging {
+            self.preview_tab_tabs(&tab_order)
+        } else {
+            (layout.tabs.clone(), layout.add)
+        };
+        let show_grips = matches!(
+            self.hover,
+            Some(Target::Tab(_) | Target::TabGrip(_) | Target::TabAdd)
+        ) || tab_dragging;
         let body_color = neutral_gray(0.50);
         let mut active_tab: Option<(D2D_RECT_F, usize)> = None;
-        for tab in &layout.tabs {
+        for tab in &visual_tabs {
             let Some(group) = page.groups.get(tab.index) else {
                 continue;
             };
-            let r = self.mirror(shifted(tab.rect, -scroll));
+            let content = self.mirror(tab.rect);
+            let key = format!("tab:{}", group.id);
+            let animated = self.reorder_rect(key, content);
+            let r = shifted(animated, -scroll);
             if active == Some(tab.index) {
                 active_tab = Some((r, tab.index));
                 continue;
@@ -2489,9 +2568,9 @@ impl StartState {
                 if drop_target { 1.5 } else { 1.0 },
             );
             let label_rect = rect(
-                r.left + 4.0,
+                r.left + 8.0,
                 r.top + 3.5,
-                (r.right - r.left - 8.0).max(1.0),
+                (r.right - r.left - 30.0).max(1.0),
                 20.0,
             );
             let label = match &self_rename {
@@ -2522,8 +2601,12 @@ impl StartState {
                 }
             }
             self.hits.push((r, Target::Tab(tab.index)));
+            if show_grips {
+                let grip = self.draw_tab_grip(r, tab.index);
+                self.hits.push((grip, Target::TabGrip(tab.index)));
+            }
         }
-        if let Some(add) = layout.add {
+        if let Some(add) = visual_add {
             let r = self.mirror(shifted(add, -scroll));
             let hovered = self.hover == Some(Target::TabAdd);
             self.fill(r, 7.0, neutral_gray(if hovered { 0.44 } else { 0.32 }));
@@ -2596,9 +2679,9 @@ impl StartState {
             }
             if let Some(group) = page.groups.get(index) {
                 let label_rect = rect(
-                    r.left + 4.0,
+                    r.left + 8.0,
                     r.top + 3.5,
-                    (r.right - r.left - 8.0).max(1.0),
+                    (r.right - r.left - 30.0).max(1.0),
                     20.0,
                 );
                 let label = match &self_rename {
@@ -2621,6 +2704,10 @@ impl StartState {
                 }
             }
             self.hits.push((r, Target::Tab(index)));
+            if show_grips {
+                let grip = self.draw_tab_grip(r, index);
+                self.hits.push((grip, Target::TabGrip(index)));
+            }
         }
         let tile_group = layout.tiles.first().map(|t| t.group);
         let tile_order = tile_group
@@ -4880,11 +4967,17 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                                     drop_slot: None,
                                 })
                             }),
-                        Some(Target::Tab(idx)) => {
-                            st.prefs.active_page().groups.get(idx).cloned().map(|g| {
+                        Some(Target::Tab(idx) | Target::TabGrip(idx)) => {
+                            let page = st.prefs.active_page();
+                            let group = page.groups.get(idx).cloned();
+                            let name = group
+                                .as_ref()
+                                .map(|g| st.group_name(idx, &g.name))
+                                .unwrap_or_default();
+                            group.map(|g| {
                                 DragState::Tab(DragTab {
                                     group_id: g.id,
-                                    name: g.name,
+                                    name,
                                     start_x: x,
                                     start_y: y,
                                     x,
@@ -5018,7 +5111,7 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 Some(Target::Entry(i)) => context_menu(hwnd, i, x_px, y_px),
                 Some(Target::Link(i)) => link_menu(hwnd, i, x_px, y_px),
                 Some(Target::Power) => power_menu(hwnd, x_px, y_px),
-                Some(Target::Tab(i)) => tab_menu(hwnd, x_px, y_px, i),
+                Some(Target::Tab(i) | Target::TabGrip(i)) => tab_menu(hwnd, x_px, y_px, i),
                 None if is_home && over_pinned => home_menu(hwnd, x_px, y_px),
                 _ => {}
             }

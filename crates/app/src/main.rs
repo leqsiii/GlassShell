@@ -924,6 +924,10 @@ unsafe fn win_event_callback_inner(
             }
         }
     });
+    // The queue waits until Settings closes; the Dock must not.
+    if IN_SETTINGS_MODAL.load(Ordering::Acquire) && !BG_POWER_PAUSED.load(Ordering::Acquire) {
+        glass_win_shell::notify_window_list_changed();
+    }
 }
 
 fn init_portable_paths_from_args(args: &[String]) {

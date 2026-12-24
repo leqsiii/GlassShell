@@ -83,7 +83,6 @@ use std::fs;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
-use windows::core::w;
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
@@ -6259,6 +6258,8 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             } else if glass_gfx::active_modal_hwnd() == hwnd.0 as isize {
                 reclaim_topmost(hwnd.0 as isize);
             }
+            // Minimizing comes here too.
+            glass_win_shell::notify_window_list_changed();
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_APP_YIELD_TOPMOST => {
@@ -6266,16 +6267,22 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_CLOSE => {
-            SET_ST.with(|c| {
+            let asks = SET_ST.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
                         st.request_close();
                         if !st.closed {
                             st.render();
                         }
+                        return st.draft_mgr.close_confirm_open;
                     }
                 }
+                false
             });
+            // Closed from the Dock while minimized or behind other windows: show the question.
+            if asks {
+                restore_and_focus_window(hwnd.0 as isize);
+            }
             LRESULT(0)
         }
         WM_DESTROY => {
@@ -6286,6 +6293,7 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                 }
             });
+            glass_win_shell::notify_window_list_changed();
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -6445,7 +6453,7 @@ where
                     hIcon: app_icon,
                     hIconSm: app_icon,
                     hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-                    lpszClassName: w!("GlassShellSettings"),
+                    lpszClassName: glass_win_shell::SETTINGS_WINDOW_CLASS,
                     ..Default::default()
                 };
                 RegisterClassExW(&wc);
@@ -6458,7 +6466,7 @@ where
         );
         let Ok(hwnd) = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST,
-            w!("GlassShellSettings"),
+            glass_win_shell::SETTINGS_WINDOW_CLASS,
             &title,
             WS_POPUP,
             0,
@@ -6504,6 +6512,7 @@ where
         };
 
         let _ = SetWindowPos(hwnd, HWND_TOPMOST, x_px, y_px, w_px, h_px, SWP_SHOWWINDOW);
+        glass_win_shell::notify_window_list_changed();
 
         let autostart_enabled = is_autostart_enabled();
         let desktop_context_menu_enabled = is_desktop_context_menu_ours();
@@ -6913,6 +6922,7 @@ mod tests {
     use glass_core::footprint::InstallationManifest;
     use glass_win_shell::{BatteryDetails, HardwareProfile};
     use std::sync::{Mutex, OnceLock};
+    use windows::core::w;
 
     static TEST_SET_GFX_LOCK: Mutex<()> = Mutex::new(());
     static TEST_SET_CLS: OnceLock<()> = OnceLock::new();

@@ -347,11 +347,14 @@ pub fn draw_hover_glint_at(
         return;
     }
     // Under Reduced Motion the light stays where it appeared.
-    if tokens.motion.enabled {
+    if crate::global_motion().enabled {
         surface.note_glint();
     }
     draw_cursor_prism_rim(surface, rect, radius, pt, tokens, 0.88 * alpha);
 }
+
+/// How far from a lit control the pointer may be to still light its edge.
+const GLINT_REACH_DIP: f32 = 6.0;
 
 /// How a glass control answers the pointer, the same in every window: it lights up with
 /// [`crate::HoverFade`] and has a glint under the pointer; a press shades it and makes it smaller.
@@ -444,8 +447,12 @@ impl ControlLight {
         tokens: &DesignTokens,
         alpha: f32,
     ) {
+        // A small button answers a little outside its circle, and there it has the light as well.
         let under_pointer = surface.pointer().is_some_and(|p| {
-            p.x >= rect.left && p.x <= rect.right && p.y >= rect.top && p.y <= rect.bottom
+            p.x >= rect.left - GLINT_REACH_DIP
+                && p.x <= rect.right + GLINT_REACH_DIP
+                && p.y >= rect.top - GLINT_REACH_DIP
+                && p.y <= rect.bottom + GLINT_REACH_DIP
         });
         if !self.pressed && under_pointer {
             let radius = radius.min((rect.bottom - rect.top) * 0.5);

@@ -64,14 +64,19 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, IsWindow, LoadCursorW, PostMessageW,
-    RegisterClassExW, SetCursor, SetWindowPos, SetWindowTextW, HMENU, HTCLIENT, HWND_TOPMOST,
-    IDC_ARROW, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, WA_INACTIVE, WM_ACTIVATE, WM_APP,
-    WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    RegisterClassExW, SetCursor, SetTimer, SetWindowPos, SetWindowTextW, HMENU, HTCLIENT,
+    HWND_TOPMOST, IDC_ARROW, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, WA_INACTIVE,
+    WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_TIMER, WNDCLASSEXW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const WM_APP_CC_ASYNC_READY: u32 = WM_APP + 88;
+/// While the panel is open, looks whether Windows itself switched Night light.
+const TIMER_NIGHT_LIGHT_ID: usize = 1;
+const NIGHT_LIGHT_POLL_MS: u32 = 750;
+/// Our own change of Night light wins over what is read back for this long.
+const NIGHT_LIGHT_KEEP: Duration = Duration::from_millis(1800);
 const WM_APP_CC_BRIGHTNESS_READY: u32 = WM_APP + 92;
 const CC_WIDTH_DIP: f32 = 368.0;
 const OUTER_PAD: f32 = 18.0;
@@ -1657,7 +1662,7 @@ struct ControlCenterState {
     bright_disp: f32,
     vol_disp: f32,
     nl_strength_disp: f32,
-    last_nl_write: Instant,
+    last_nl_write: Option<Instant>,
     initial_awake: bool,
     closing: bool,
     animating: bool,
@@ -2282,6 +2287,25 @@ impl ControlCenterState {
         self.apply_night_light_strength(v, force_write);
     }
 
+    fn wrote_night_light_recently(&self) -> bool {
+        self.last_nl_write
+            .is_some_and(|at| at.elapsed() < NIGHT_LIGHT_KEEP)
+    }
+
+    /// Follows Night light that was switched in Windows Settings or by its own schedule.
+    fn sync_night_light(&mut self) {
+        if self.closed || self.closing || self.wrote_night_light_recently() {
+            return;
+        }
+        let Some(on) = is_night_light_enabled() else {
+            return;
+        };
+        if on != self.snap.night_light_enabled {
+            self.snap.night_light_enabled = on;
+            self.mark_animating();
+        }
+    }
+
     fn apply_night_light_strength(&mut self, v: f32, _force_write: bool) {
         let clamped = v.clamp(0.0, 1.0);
         let auto_enable = clamped > 0.01;
@@ -2291,7 +2315,7 @@ impl ControlCenterState {
         self.snap.night_light_strength = clamped;
         self.snap.night_light_kelvin = night_light_strength_to_kelvin(clamped);
         self.nl_strength_disp = clamped;
-        self.last_nl_write = Instant::now();
+        self.last_nl_write = Some(Instant::now());
         submit_night_light_strength(clamped, auto_enable);
         self.mark_animating();
         self.render();
@@ -2531,6 +2555,7 @@ impl ControlCenterState {
                 }
                 let next = !self.snap.night_light_enabled;
                 self.snap.night_light_enabled = next;
+                self.last_nl_write = Some(Instant::now());
                 trigger_haptic(HapticCue::Toggle);
                 self.snap.night_light_supported = true;
                 self.mark_animating();
@@ -2700,6 +2725,7 @@ impl ControlCenterState {
             CcHitTarget::NlToggle => {
                 let next = !self.snap.night_light_enabled;
                 self.snap.night_light_enabled = next;
+                self.last_nl_write = Some(Instant::now());
                 trigger_haptic(HapticCue::Toggle);
                 self.mark_animating();
                 self.render();
@@ -5364,6 +5390,16 @@ unsafe fn cc_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             });
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == TIMER_NIGHT_LIGHT_ID => {
+            CC_STATE.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut() {
+                    if let Some(st) = guard.as_mut() {
+                        st.sync_night_light();
+                    }
+                }
+            });
+            LRESULT(0)
+        }
         WM_APP_CC_ASYNC_READY => {
             let fresh = CC_PENDING_SNAP.lock().ok().and_then(|mut g| g.take());
             if let Some(snap) = fresh {
@@ -5403,7 +5439,7 @@ unsafe fn cc_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                                     ));
                                 }
                             }
-                            let keep_nl = st.last_nl_write.elapsed() < Duration::from_millis(1800);
+                            let keep_nl = st.wrote_night_light_recently();
                             let prev_nl_en = st.snap.night_light_enabled;
                             let prev_nl_s = st.snap.night_light_strength;
                             let prev_nl_k = st.snap.night_light_kelvin;
@@ -6200,7 +6236,7 @@ pub fn show_control_center_with_config(
             bright_disp: init_bright,
             vol_disp: init_vol,
             nl_strength_disp: init_nl_strength,
-            last_nl_write: Instant::now() - Duration::from_secs(1),
+            last_nl_write: None,
             initial_awake,
             closing: false,
             animating: true,
@@ -6211,6 +6247,10 @@ pub fn show_control_center_with_config(
             action: ControlCenterAction::None,
             closed: false,
         };
+        // The cached snapshot is from the last time the panel was open.
+        if let Some(on) = is_night_light_enabled() {
+            st.snap.night_light_enabled = on;
+        }
         st.init_tile_anims();
         st.rebuild_media_bitmaps();
         st.rebuild_custom_app_icons();
@@ -6270,6 +6310,14 @@ pub fn show_control_center_with_config(
         let _modal_guard = ActiveModalGuard::register_transient(hwnd);
 
         spawn_async_refresh(hwnd.0 as isize);
+        // Ends with the window.
+        if SetTimer(hwnd, TIMER_NIGHT_LIGHT_ID, NIGHT_LIGHT_POLL_MS, None) == 0 {
+            glass_core::logging::log_msg(
+                glass_core::LogLevel::Warn,
+                "control_center",
+                "Night light is not followed while the panel is open: no timer",
+            );
+        }
         register_brightness_probe_listener(hwnd.0 as isize, WM_APP_CC_BRIGHTNESS_READY);
 
         let _ = SetWindowTextW(hwnd, w!("GlassShell Control Center"));

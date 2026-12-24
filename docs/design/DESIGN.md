@@ -92,7 +92,7 @@ Hairlines (`1.0 DIP` pixel-snapped): `HAIRLINE_DARK = white 7%`, `HAIRLINE_LIGHT
 
 ## 3. Optical Chromatic Rim Physics (Outer Bevel Only)
 1. **Ambient Idle (`Subtle` default)**: `Off` = white specular (`0.34→0.06→0.04→0.14`). `Subtle` = 5-stop catchlight (`cyan 0.24 → white 0.30 → sides 0.08 → rose 0.22 → warm 0.16`). `Prism` = `+35%` alpha + optional D3D11 SDF edge shader (`±1.5px` R/G/B strictly inside `4px` rim): **`Planned`**: no HLSL/pixel shader exists in `crates/`; today `Prism` is D2D only. Auto-degrades to D2D on Battery Saver / High Contrast / Reduced Motion.
-2. **Cursor-Tracked Prism (Hover & Dock Rim)**: Localized `±55°` flare at `(mx, my)` (`cyan 0.56 → white 0.85 → rose-gold 0.54`) + inner bloom (`white 0.14`), `220ms` decay.
+2. **Cursor-Tracked Prism (Hover & Dock Rim)**: Localized `±55°` flare at `(mx, my)` (`cyan 0.56 → white 0.85 → rose-gold 0.54`) + inner bloom (`white 0.14`), `220ms` decay. On a round button the flare turns around the edge toward the pointer; on pills and cards it slides along the nearest side.
 3. **Beat-Reactive Media Rim (`media.visualizer_beat_border`)**: Strictly on active media containers (`Compact Media Island`, `Glass Island Home`, `Full Media Popover`, `Now Playing Widget`). Uses `Visualizer Palette` (`Album Art | Accent | Custom RGB Duo`).
 
 ---

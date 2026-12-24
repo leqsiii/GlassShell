@@ -63,6 +63,8 @@ static TRANSIENT_HOOK_HWND: AtomicIsize = AtomicIsize::new(0);
 static TRANSIENT_HOOK_EXTRA_HWND: AtomicIsize = AtomicIsize::new(0);
 /// Number of open persistent utility windows (Settings, About, ...) on the modal stack.
 static PERSISTENT_MODALS: AtomicIsize = AtomicIsize::new(0);
+/// The window in `ACTIVE_MODAL_HWND` is a persistent one, with no popup above it.
+static ACTIVE_MODAL_STAYS: AtomicBool = AtomicBool::new(false);
 /// Popup that is open without the foreground, and the app window that keeps it ([`QuietPopup`]).
 static QUIET_POPUP_HWND: AtomicIsize = AtomicIsize::new(0);
 static QUIET_OWNER_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -1025,6 +1027,7 @@ pub fn quits_on_close(msg: u32) -> bool {
 /// cleanly closes the popup without requiring foreground focus.
 pub struct ActiveModalGuard {
     prev: isize,
+    prev_stays: bool,
     prev_hook_hwnd: isize,
     mouse_hook: Option<TransientMouseHook>,
     popup_hwnd: HWND,
@@ -1038,6 +1041,7 @@ impl ActiveModalGuard {
         // Not `..Self::register_overlay(hwnd)`: dropping that temporary would pop the stack again.
         let mut guard = Self::register_overlay(hwnd);
         guard.keep_open_on_system_switch();
+        ACTIVE_MODAL_STAYS.store(true, Ordering::SeqCst);
         guard
     }
 
@@ -1056,6 +1060,7 @@ impl ActiveModalGuard {
         let prev = ACTIVE_MODAL_HWND.swap(hwnd.0 as isize, Ordering::SeqCst);
         Self {
             prev,
+            prev_stays: ACTIVE_MODAL_STAYS.swap(false, Ordering::SeqCst),
             prev_hook_hwnd: 0,
             mouse_hook: None,
             popup_hwnd: HWND::default(),
@@ -1087,6 +1092,7 @@ impl ActiveModalGuard {
         let mouse_hook = TransientMouseHook::install();
         Self {
             prev,
+            prev_stays: ACTIVE_MODAL_STAYS.swap(false, Ordering::SeqCst),
             prev_hook_hwnd,
             mouse_hook,
             popup_hwnd: hwnd,
@@ -1148,6 +1154,7 @@ impl Drop for ActiveModalGuard {
             TRANSIENT_HOOK_EXTRA_HWND.store(0, Ordering::SeqCst);
         }
         ACTIVE_MODAL_HWND.store(self.prev, Ordering::SeqCst);
+        ACTIVE_MODAL_STAYS.store(self.prev_stays, Ordering::SeqCst);
         if self.persistent {
             PERSISTENT_MODALS.fetch_sub(1, Ordering::SeqCst);
         }
@@ -1216,6 +1223,12 @@ pub fn defer_until_modal_closed(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
     });
     let _ = dismiss_active_modal();
     true
+}
+
+/// `true` when the top window of the modal stack is a persistent one (Settings, a dialog): a click
+/// that does not need it gone, such as switching apps in the Dock, leaves it open.
+pub fn top_modal_stays_open() -> bool {
+    ACTIVE_MODAL_STAYS.load(Ordering::SeqCst)
 }
 
 /// `true` while a persistent utility window (Settings, About, ...) is anywhere on the modal stack.
@@ -3412,6 +3425,7 @@ mod tests {
         let settings = ActiveModalGuard::register(settings_hwnd);
         let dropdown = ActiveModalGuard::register_overlay(dropdown_hwnd);
         assert!(persistent_modal_open());
+        assert!(!top_modal_stays_open(), "a popup above Settings closes");
         assert!(!defer_until_popups_dismissed(
             target,
             0x8200,
@@ -3423,8 +3437,10 @@ mod tests {
         assert_eq!(POST_MODAL_WAKE.with(|c| c.get()), None);
 
         drop(dropdown);
+        assert!(top_modal_stays_open());
         drop(settings);
         assert!(!persistent_modal_open());
+        assert!(!top_modal_stays_open());
 
         let mut editor = ActiveModalGuard::register_overlay(settings_hwnd);
         editor.keep_open_on_system_switch();
@@ -3449,6 +3465,7 @@ mod tests {
         let _lock = lock_modal_stack();
         let _guard_clear = ActiveModalGuard {
             prev: 0,
+            prev_stays: false,
             prev_hook_hwnd: 0,
             mouse_hook: None,
             popup_hwnd: HWND::default(),

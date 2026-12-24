@@ -10,9 +10,10 @@ use glass_core::{
 use glass_gfx::{
     apply_backdrop_ex, apply_rounded_window_region, compute_backdrop_inset_for_os,
     defer_until_modal_closed, defer_window_pos_pair, dismiss_active_modal, dpi_from_wm_dpichanged,
-    is_windows_11_or_newer, paint_transparent_backdrop, show_glass_popover_themed_rtl,
-    show_macos_confirm_dialog, BackdropStyle, ConfirmDialogIcon, ConfirmDialogOptions, GfxSurface,
-    PopoverAnchor, PopoverEntry, RoundedBlurBackdrop,
+    is_windows_11_or_newer, paint_transparent_backdrop, persistent_modal_open,
+    show_glass_popover_themed_rtl, show_macos_confirm_dialog, top_modal_stays_open, BackdropStyle,
+    ConfirmDialogIcon, ConfirmDialogOptions, GfxSurface, PopoverAnchor, PopoverEntry,
+    RoundedBlurBackdrop,
 };
 use glass_win_shell::{
     activate_or_toggle_window, audio_viz_is_quiet, audio_viz_set_client, capture_window_snapshot,
@@ -20,13 +21,14 @@ use glass_win_shell::{
     enforce_taskbar_hidden, enumerate_app_windows, enumerate_monitors, find_windows_terminal_exe,
     handle_end_session_window_msg, hide_window_to_tray,
     is_any_window_maximized_or_overlapping_dock_on_monitor, is_energy_saver_effective,
-    is_monitor_fullscreen, is_on_desktop, is_protected_system_process, is_window_minimized,
-    is_window_topmost, launch_app, launch_app_as_admin, open_clipboard_history, open_file_location,
-    open_paths_with_app, open_recycle_bin, parse_energy_saver_broadcast,
-    prewarm_installed_apps_async, resolve_dropped_path, restore_and_focus_window, restore_taskbar,
-    terminate_app_process, toggle_window_topmost, trigger_haptic, BottomAppBarGuard, HapticCue,
-    MonitorDescriptor, PowerSettingNotifyGuard, TaskbarGuard, WinXAction, WindowInfo,
-    DRAG_HOVER_ACTIVATE_MS, VIZ_CLIENT_DOCK,
+    is_monitor_fullscreen, is_on_desktop, is_own_window, is_protected_system_process,
+    is_window_minimized, is_window_topmost, launch_app, launch_app_as_admin,
+    open_clipboard_history, open_file_location, open_paths_with_app, open_recycle_bin,
+    open_settings_window, parse_energy_saver_broadcast, prewarm_installed_apps_async,
+    resolve_dropped_path, restore_and_focus_window, restore_taskbar, set_window_list_listener,
+    take_window_list_change, terminate_app_process, toggle_window_topmost, trigger_haptic,
+    BottomAppBarGuard, HapticCue, MonitorDescriptor, PowerSettingNotifyGuard, TaskbarGuard,
+    WinXAction, WindowInfo, DRAG_HOVER_ACTIVATE_MS, VIZ_CLIENT_DOCK,
 };
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -381,6 +383,57 @@ fn dock_item_executable_path(item: &crate::model::DockItem) -> Option<String> {
 
 fn dock_item_has_real_file_path(item: &crate::model::DockItem) -> bool {
     dock_item_executable_path(item).is_some_and(|p| !p.is_empty() && !p.starts_with("shell:"))
+}
+
+/// `true` for the icon of our own Settings window.
+fn dock_item_is_own(item: &crate::model::DockItem) -> bool {
+    item.windows.iter().any(|w| is_own_window(w.hwnd))
+}
+
+/// Takes out what must not run now. On our own window most of the menu would act on the whole
+/// shell. While Settings is open it holds the config, and a pin changed here would be lost.
+fn trim_item_menu(entries: Vec<PopoverEntry>, own: bool, settings_open: bool) -> Vec<PopoverEntry> {
+    let hidden = |id: usize| {
+        (id == CMD_PIN_TOGGLE && (own || settings_open))
+            || own
+                && matches!(
+                    id,
+                    CMD_TOGGLE_ALWAYS_ON_TOP
+                        | CMD_LAUNCH_NEW
+                        | CMD_HIDE_TO_TRAY
+                        | CMD_RUN_AS_ADMIN
+                        | CMD_FORCE_QUIT
+                )
+    };
+    let mut kept: Vec<PopoverEntry> = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let skip = match &entry {
+            PopoverEntry::Item { id, .. } | PopoverEntry::Action { id, .. } => hidden(*id),
+            PopoverEntry::Separator => {
+                matches!(kept.last(), None | Some(PopoverEntry::Separator))
+            }
+            PopoverEntry::Submenu { .. } => false,
+        };
+        if !skip {
+            kept.push(entry);
+        }
+    }
+    if matches!(kept.last(), Some(PopoverEntry::Separator)) {
+        kept.pop();
+    }
+    kept
+}
+
+/// Brings a window forward, or minimizes the active one. Settings may have a sheet above it, so
+/// the shell brings both.
+fn activate_window(hwnd: isize) {
+    // SAFETY: Read-only query.
+    let active = unsafe { GetForegroundWindow() }.0 as isize == hwnd;
+    if is_own_window(hwnd) && !active {
+        invoke_dock_action_unlocked(DockAction::OpenSettings);
+    } else {
+        activate_or_toggle_window(hwnd);
+    }
 }
 
 fn dock_item_can_force_quit(item: &crate::model::DockItem) -> bool {
@@ -2203,7 +2256,7 @@ impl DockHostState {
             }
         }
 
-        let live = enumerate_app_windows();
+        let mut live = enumerate_app_windows();
         let prev_on_desktop = self.on_desktop;
         let prev_max = self.has_maximized_or_overlapping;
         self.on_desktop = is_on_desktop(&live);
@@ -2212,6 +2265,8 @@ impl DockHostState {
             self.dock_resting_top_px(),
             Some(self.monitor_rect),
         );
+        // After the checks above: Settings gets an icon, but does not hide the Dock.
+        live.extend(open_settings_window());
 
         let active_min_hwnds: Vec<isize> = live
             .iter()
@@ -2658,6 +2713,8 @@ impl DockHostState {
                         args: args.clone(),
                     }
                 }
+                // Our own icon is Settings: a second copy of the shell would only exit.
+                DockItemKind::RunningApp { .. } if dock_item_is_own(&item) => DockClickAction::None,
                 DockItemKind::RunningApp { exe_path } => {
                     let target = item
                         .primary_hwnd()
@@ -3809,6 +3866,35 @@ unsafe fn edge_trigger_wnd_proc_inner(
     }
 }
 
+fn is_app_item(item: &crate::model::DockItem) -> bool {
+    matches!(
+        item.kind,
+        DockItemKind::Pinned { .. }
+            | DockItemKind::RunningApp { .. }
+            | DockItemKind::MinimizedWindow { .. }
+    )
+}
+
+/// `true` when the menu at this point may open over Settings. The other menus change settings or
+/// need the shell's command queue, so they close it first.
+fn menu_leaves_settings_open(lparam: LPARAM) -> bool {
+    if !top_modal_stays_open() {
+        return false;
+    }
+    let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
+    let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+    HOST.with(|cell| {
+        cell.try_borrow().ok().is_some_and(|guard| {
+            guard.as_ref().is_some_and(|host| {
+                host.model
+                    .hit_test_context_item(px_to_dip(x_px, host.dpi), px_to_dip(y_px, host.dpi))
+                    .and_then(|i| host.model.items.get(i))
+                    .is_some_and(is_app_item)
+            })
+        })
+    })
+}
+
 fn open_dock_context_menu_safe(x_px: i32, y_px: i32, from_tray: bool) {
     // 1. Lock dock open (`menu_open = true`, `menu_locked = true` to freeze magnification wave)
     //    and prepare menu data, then IMMEDIATELY release the HOST RefCell borrow before entering
@@ -3835,6 +3921,12 @@ fn open_dock_context_menu_safe(x_px: i32, y_px: i32, from_tray: bool) {
 
     let Some(((ax, ay, theme, is_winx, hit_item, entries), rtl)) = prepared else {
         return;
+    };
+    let entries = match &hit_item {
+        Some(item) if is_app_item(item) => {
+            trim_item_menu(entries, dock_item_is_own(item), persistent_modal_open())
+        }
+        _ => entries,
     };
 
     // 2. Run modal pure-typography glass popover with NO active RefCell borrows!
@@ -3998,7 +4090,7 @@ fn execute_dock_menu_command_unlocked(
                 if matches!(item.kind, DockItemKind::RecycleBin) {
                     open_recycle_bin();
                 } else if let Some(hwnd) = item.primary_hwnd() {
-                    activate_or_toggle_window(hwnd);
+                    activate_window(hwnd);
                 }
             }
         }
@@ -4551,7 +4643,11 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            let _ = dismiss_active_modal();
+            // Switching apps leaves Settings open, as with any other window.
+            let settings_stay = top_modal_stays_open();
+            if !settings_stay {
+                let _ = dismiss_active_modal();
+            }
             let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
             let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             let mut click_action = DockClickAction::None;
@@ -4566,6 +4662,10 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                         let was_captured = host.press_captured;
                         host.press_captured = false;
                         if host.reorder_dragging {
+                            // The new order is saved by the shell once Settings has closed.
+                            if settings_stay {
+                                let _ = dismiss_active_modal();
+                            }
                             host.cancel_reorder_drag(true);
                             if (host.model.config.dock.auto_hide
                                 || host.model.config.dock.auto_hide_maximized)
@@ -4632,6 +4732,10 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                 let _ = ReleaseCapture();
             }
             if let (Some(mut cb), Some(act)) = (extracted_cb, callback_action) {
+                // Start, Launchpad and search wait in the queue until Settings closes.
+                if settings_stay {
+                    let _ = dismiss_active_modal();
+                }
                 (cb)(act);
                 HOST.with(|cell| {
                     if let Ok(mut guard) = cell.try_borrow_mut() {
@@ -4645,10 +4749,10 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                     DockClickAction::Calendar => WinXAction::WindowsSettings.execute(),
                     DockClickAction::RecycleBin => open_recycle_bin(),
                     DockClickAction::ActivateWindow(h) => {
-                        if is_window_minimized(h) {
+                        if is_window_minimized(h) && !is_own_window(h) {
                             restore_and_focus_window(h);
                         } else {
-                            activate_or_toggle_window(h);
+                            activate_window(h);
                         }
                     }
                     DockClickAction::FocusWindow(h) => restore_and_focus_window(h),
@@ -4679,7 +4783,9 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             LRESULT(0)
         }
         WM_MBUTTONUP => {
-            let _ = dismiss_active_modal();
+            if !top_modal_stays_open() {
+                let _ = dismiss_active_modal();
+            }
             let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
             let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             let click_action = HOST.with(|cell| {
@@ -4702,7 +4808,9 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             LRESULT(0)
         }
         WM_RBUTTONUP => {
-            if !defer_until_modal_closed(hwnd, WM_APP_DEFERRED_DOCK_RCLICK, wparam, lparam) {
+            if menu_leaves_settings_open(lparam)
+                || !defer_until_modal_closed(hwnd, WM_APP_DEFERRED_DOCK_RCLICK, wparam, lparam)
+            {
                 let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
                 let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
                 open_dock_context_menu_safe(x_px, y_px, false);
@@ -4710,7 +4818,9 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             LRESULT(0)
         }
         WM_APP_DEFERRED_DOCK_RCLICK => {
-            if defer_until_modal_closed(hwnd, WM_APP_DEFERRED_DOCK_RCLICK, wparam, lparam) {
+            if !menu_leaves_settings_open(lparam)
+                && defer_until_modal_closed(hwnd, WM_APP_DEFERRED_DOCK_RCLICK, wparam, lparam)
+            {
                 return LRESULT(0);
             }
             let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
@@ -4799,6 +4909,7 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             LRESULT(1)
         }
         WM_APP_WINDOWS_CHANGED => {
+            take_window_list_change();
             HOST.with(|cell| {
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(host) = guard.as_mut() {
@@ -5169,6 +5280,7 @@ impl DockController {
             };
 
             state.refresh_windows();
+            set_window_list_listener(dock_hwnd.0 as isize, WM_APP_WINDOWS_CHANGED);
             glass_win_shell::request_apps_scan_notify(
                 dock_hwnd.0 as isize,
                 WM_APP_WINDOWS_CHANGED,
@@ -5326,6 +5438,7 @@ impl DockController {
 impl Drop for DockController {
     fn drop(&mut self) {
         audio_viz_set_client(VIZ_CLIENT_DOCK, false);
+        set_window_list_listener(0, 0);
         remove_tray_icon(self.hwnd);
         let active_backdrop = HOST
             .with(|c| {
@@ -5482,6 +5595,42 @@ pub fn step_dock_frame_global() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_window_menu_has_nothing_that_acts_on_the_shell() {
+        let action = |id| PopoverEntry::action(id, "x", None, false, false);
+        let menu = || {
+            vec![
+                action(CMD_ACTIVATE),
+                action(CMD_TOGGLE_ALWAYS_ON_TOP),
+                action(CMD_LAUNCH_NEW),
+                action(CMD_HIDE_TO_TRAY),
+                PopoverEntry::Separator,
+                action(CMD_RUN_AS_ADMIN),
+                action(CMD_PIN_TOGGLE),
+                PopoverEntry::Separator,
+                action(CMD_CLOSE_WIN),
+                action(CMD_FORCE_QUIT),
+            ]
+        };
+        let ids = |entries: Vec<PopoverEntry>| -> Vec<usize> {
+            entries
+                .iter()
+                .map(|e| match e {
+                    PopoverEntry::Action { id, .. } => *id,
+                    _ => 0,
+                })
+                .collect()
+        };
+        assert_eq!(
+            ids(trim_item_menu(menu(), true, true)),
+            vec![CMD_ACTIVATE, 0, CMD_CLOSE_WIN]
+        );
+        let other_app = ids(trim_item_menu(menu(), false, true));
+        assert!(!other_app.contains(&CMD_PIN_TOGGLE));
+        assert!(other_app.contains(&CMD_FORCE_QUIT));
+        assert_eq!(ids(trim_item_menu(menu(), false, false)).len(), 10);
+    }
 
     #[test]
     fn dock_reserves_work_area_only_when_pinned_visible() {

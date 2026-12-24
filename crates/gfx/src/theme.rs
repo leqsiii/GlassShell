@@ -2405,6 +2405,56 @@ pub fn draw_ambient_shadow(
     unsafe { ctx.DrawRoundedRectangle(&shape, &brush, LIGHT_SHADOW_RIM_DIP, None) };
 }
 
+/// Where the light of [`draw_cursor_prism_rim`] sits and how far it reaches.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PrismBand {
+    center: (f32, f32),
+    /// Unit vector along which the colors run.
+    axis: (f32, f32),
+    half_span: f32,
+}
+
+fn cursor_prism_band(rect: D2D_RECT_F, radius: f32, cursor: D2D_POINT_2F) -> PrismBand {
+    let w = rect.right - rect.left;
+    let h = rect.bottom - rect.top;
+    let round = (w - h).abs() <= 1.0 && radius >= w.min(h) * 0.5 - 1.0;
+    if round {
+        // On a circle the light turns with the pointer. A straight band is as wide as a small
+        // button, and moving the pointer over it would change nothing.
+        let r = w.min(h) * 0.5;
+        let (cx, cy) = (rect.left + w * 0.5, rect.top + h * 0.5);
+        let (dx, dy) = (cursor.x - cx, cursor.y - cy);
+        let len = dx.hypot(dy);
+        let (ux, uy) = if len < 0.5 {
+            (0.0, -1.0)
+        } else {
+            (dx / len, dy / len)
+        };
+        return PrismBand {
+            center: (cx + ux * r, cy + uy * r),
+            axis: (-uy, ux),
+            half_span: r * 55.0_f32.to_radians().sin(),
+        };
+    }
+    let x = cursor
+        .x
+        .clamp(rect.left + 4.0, (rect.right - 4.0).max(rect.left + 4.0));
+    let y = cursor.y.clamp(rect.top, rect.bottom);
+    let to_side = (x - rect.left).min(rect.right - x);
+    let to_top_or_bottom = (y - rect.top).min(rect.bottom - y);
+    PrismBand {
+        center: (x, y),
+        axis: if to_side <= to_top_or_bottom {
+            (0.0, 1.0)
+        } else {
+            (1.0, 0.0)
+        },
+        // Localized span clamped to keep wide pills/cards focused instead of stretching
+        // edge-to-edge.
+        half_span: (w.min(h) * 0.95).clamp(24.0, 110.0),
+    }
+}
+
 /// Draws a localized `±55°` cursor-tracked prismatic hover catchlight flare along the outer rim
 /// (`DESIGN.md` §3). No-op when `intensity <= 0.001`, `ChromaticEdgeMode::Off`, or High Contrast.
 pub fn draw_cursor_prism_rim(
@@ -2424,29 +2474,15 @@ pub fn draw_cursor_prism_rim(
     {
         return;
     }
-    let w = rect.right - rect.left;
-    let h = rect.bottom - rect.top;
-    // Localized span clamped to keep wide pills/cards focused instead of stretching edge-to-edge.
-    let half_span = (w.min(h) * 0.95).clamp(24.0, 110.0);
-    let edge_x = cursor_pt.x.clamp(rect.left + 4.0, rect.right - 4.0);
-    let edge_y = cursor_pt.y.clamp(rect.top, rect.bottom);
-    let dist_top = (edge_y - rect.top).abs();
-    let dist_bot = (rect.bottom - edge_y).abs();
-    let dist_left = (edge_x - rect.left).abs();
-    let dist_right = (rect.right - edge_x).abs();
-    let min_d = dist_top.min(dist_bot).min(dist_left).min(dist_right);
-    let (px, py) = if min_d == dist_left || min_d == dist_right {
-        (0.0_f32, 1.0_f32)
-    } else {
-        (1.0_f32, 0.0_f32)
-    };
+    let band = cursor_prism_band(rect, radius, cursor_pt);
+    // The gradient itself never turns, so it is cached once; the transform below turns it.
     let start = D2D_POINT_2F {
-        x: -px * half_span,
-        y: -py * half_span,
+        x: -band.half_span,
+        y: 0.0,
     };
     let end = D2D_POINT_2F {
-        x: px * half_span,
-        y: py * half_span,
+        x: band.half_span,
+        y: 0.0,
     };
     let stops = [
         D2D1_GRADIENT_STOP {
@@ -2510,9 +2546,14 @@ pub fn draw_cursor_prism_rim(
         unsafe {
             let mut prev_tf = windows::Foundation::Numerics::Matrix3x2::identity();
             grad.GetTransform(&mut prev_tf);
-            grad.SetTransform(&windows::Foundation::Numerics::Matrix3x2::translation(
-                edge_x, edge_y,
-            ));
+            grad.SetTransform(&windows::Foundation::Numerics::Matrix3x2 {
+                M11: band.axis.0,
+                M12: band.axis.1,
+                M21: -band.axis.1,
+                M22: band.axis.0,
+                M31: band.center.0,
+                M32: band.center.1,
+            });
             surface.d2d_ctx.DrawRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
                     rect: rim_r,
@@ -3243,6 +3284,38 @@ pub fn temperature_color(celsius: f32) -> D2D1_COLOR_F {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn light_on_a_round_button_turns_with_the_pointer() {
+        let rect = D2D_RECT_F {
+            left: 10.0,
+            top: 10.0,
+            right: 38.0,
+            bottom: 38.0,
+        };
+        let at = |x, y| cursor_prism_band(rect, 14.0, D2D_POINT_2F { x, y });
+        let (top, right) = (at(24.0, 14.0), at(34.0, 24.0));
+        assert_eq!(top.center, (24.0, 10.0));
+        assert_eq!(right.center, (38.0, 24.0));
+        assert!(top.axis.0.abs() > 0.99 && right.axis.1.abs() > 0.99);
+        assert!(top.half_span < 14.0, "narrower than the button");
+        // The middle has no direction, but still a light.
+        assert_eq!(at(24.0, 24.0).center, (24.0, 10.0));
+    }
+
+    #[test]
+    fn light_on_a_wide_card_stays_under_the_pointer() {
+        let rect = D2D_RECT_F {
+            left: 0.0,
+            top: 0.0,
+            right: 200.0,
+            bottom: 60.0,
+        };
+        let band = cursor_prism_band(rect, 14.0, D2D_POINT_2F { x: 90.0, y: 20.0 });
+        assert_eq!(band.center, (90.0, 20.0));
+        assert_eq!(band.axis, (1.0, 0.0));
+        assert!((band.half_span - 57.0).abs() < 0.01);
+    }
     use glass_core::UiDensity;
 
     #[test]

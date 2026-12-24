@@ -13,6 +13,7 @@ The portable version and the Microsoft Store version come from the same code and
 - **Edge Trigger Width** (*Dock*): how much of the bottom edge brings a hidden Dock back, from a short strip in the center to the whole edge. It is a share of the width of each screen, so it also works when the Dock follows the pointer between monitors.
 - **Light Follows the Cursor** (*Top Bar*) switches off the light that moves under the mouse pointer.
 - **Reliable Layout Switching** (*General*, off by default): after the layout shortcut chosen in Windows (`Alt+Shift`, `Ctrl+Shift` or the grave key) GlassShell checks that the layout changed, and switches it itself when Windows missed the keys. Programs run as administrator and the classic console window are left to Windows.
+- **Settings in the Dock:** while GlassShell Settings is open, it has its own icon in the Dock. A click brings the window back or minimizes it, a right click closes it. Clicking other apps in the Dock no longer closes Settings, and the Dock keeps showing newly opened windows.
 - **Microsoft Store package** (`packaging/msix`, `scripts/build-msix.ps1`, `glass_win_shell::package`): the same program in an MSIX. Data lives in the package folder, *Start with Windows* uses a startup task, and the Store installs updates. The first start explains that the Windows taskbar will be hidden, and closing that window changes nothing.
 - **Windows settings in the Store package:** the package keeps registry virtualization, so it does not write Windows' own switches. Transparency, Night light and the taskbar buttons open the page in Windows Settings. Auto-hide of the taskbar and the wallpaper work as before.
 - **Notifications in the Store package** come from `UserNotificationListener`, so they follow the notification access permission of Windows. The portable version works as before.
@@ -25,6 +26,8 @@ The portable version and the Microsoft Store version come from the same code and
 - **Do not disturb** (Control Center tile and the moon in the calendar) opens the page in Windows Settings. Windows has no supported way to switch it, and the old switch did nothing.
 
 ### Fixed
+- The *Night light* tile in Control Center follows Night light that was switched in Windows Settings, also while the panel is open.
+- The light on the buttons of Glass Island and the player follows the cursor: on round buttons it turns around the edge, and it no longer freezes after Windows animations were switched off and on again.
 - The Start menu and popups no longer lag under a fast mouse, and an open popup no longer slows the pointer down. Thanks to [xCDZ4](https://github.com/xCDZ4) for finding the cause and for the fix ([#2](https://github.com/leqsiii/GlassShell/pull/2)).
 - The bottom rows of the Dock menus could not be clicked: *GlassShell Settings*, *Disable Dock* and *Remove from Dock*.
 - Setting a wallpaper no longer saves other changes that were not applied yet, and *Apply Changes* now sends new dimming, blur and fit to Windows.

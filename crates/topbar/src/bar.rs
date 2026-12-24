@@ -2463,7 +2463,8 @@ impl TopBarState {
         let dark = self.effective_dark();
         let cur_theme = &self.config.theme;
         if let Some((ref cached_t, ref dark_tok, ref light_tok)) = self.cached_theme_tokens {
-            if cached_t == cur_theme {
+            // The tokens carry the motion settings too, and those change without the theme.
+            if cached_t == cur_theme && dark_tok.motion == glass_gfx::global_motion() {
                 let main_tok = if dark { *dark_tok } else { *light_tok };
                 return (*dark_tok, *light_tok, main_tok);
             }

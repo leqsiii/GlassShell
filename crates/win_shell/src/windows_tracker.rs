@@ -7,6 +7,7 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::{s, w, PCWSTR};
@@ -498,6 +499,71 @@ fn enumerate_app_windows_except_pid(excluded_pid: u32) -> Vec<WindowInfo> {
         }
         ctx.windows
     }
+}
+
+/// Window class of GlassShell Settings, our one window that the Dock lists like any app.
+pub const SETTINGS_WINDOW_CLASS: PCWSTR = w!("GlassShellSettings");
+
+/// The open Settings window for the Dock. [`enumerate_app_windows`] leaves our windows out because
+/// its other users look for foreign apps.
+pub fn open_settings_window() -> Option<WindowInfo> {
+    // SAFETY: Read-only queries; the handle is checked to be ours.
+    unsafe {
+        let hwnd = FindWindowW(SETTINGS_WINDOW_CLASS, None).ok()?;
+        let hwnd_val = hwnd.0 as isize;
+        if !is_own_window(hwnd_val) || !is_trackable_app_window_base(hwnd, 0) {
+            return None;
+        }
+        let title = get_window_text(hwnd);
+        let (exe_path, exe_name, shell_id) =
+            resolve_window_identity_cached(hwnd, std::process::id(), &title);
+        Some(WindowInfo {
+            hwnd: hwnd_val,
+            title,
+            exe_path,
+            exe_name,
+            is_minimized: IsIconic(hwnd).as_bool(),
+            is_active: GetForegroundWindow() == hwnd,
+            aumid: shell_id.aumid,
+            relaunch_command: shell_id.relaunch_command,
+            relaunch_display_name: glass_core::APP_NAME.to_string(),
+        })
+    }
+}
+
+static WINDOW_LIST_LISTENER: AtomicIsize = AtomicIsize::new(0);
+static WINDOW_LIST_MSG: AtomicU32 = AtomicU32::new(0);
+static WINDOW_LIST_CHANGE_POSTED: AtomicBool = AtomicBool::new(false);
+
+/// Sets the window that gets `msg` when the list of open windows changes (`0` removes it).
+pub fn set_window_list_listener(hwnd: isize, msg: u32) {
+    WINDOW_LIST_MSG.store(msg, Ordering::Relaxed);
+    WINDOW_LIST_CHANGE_POSTED.store(false, Ordering::Relaxed);
+    WINDOW_LIST_LISTENER.store(hwnd, Ordering::Release);
+}
+
+/// Asks the listener to read the windows again. Our own windows raise no window events, and the
+/// command queue waits while Settings is open. Changes in a row become one message.
+pub fn notify_window_list_changed() {
+    let hwnd = WINDOW_LIST_LISTENER.load(Ordering::Acquire);
+    if hwnd == 0 || WINDOW_LIST_CHANGE_POSTED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let msg = WINDOW_LIST_MSG.load(Ordering::Relaxed);
+    // SAFETY: Only posts; a stale handle makes the call fail.
+    if let Err(e) = unsafe { PostMessageW(HWND(hwnd as *mut _), msg, WPARAM(0), LPARAM(0)) } {
+        WINDOW_LIST_CHANGE_POSTED.store(false, Ordering::Release);
+        log_msg(
+            LogLevel::Warn,
+            "windows",
+            &format!("The Dock was not told about a window change: {e}"),
+        );
+    }
+}
+
+/// The listener calls this when it handles the message.
+pub fn take_window_list_change() {
+    WINDOW_LIST_CHANGE_POSTED.store(false, Ordering::Release);
 }
 
 /// Enumerates open application windows for `Alt+Tab`, guaranteeing that `explicit_fg_hwnd`

@@ -378,6 +378,20 @@ struct DragApp {
     drop_slot: Option<usize>,
 }
 
+struct ReorderPos {
+    x: Spring,
+    y: Spring,
+    target_x: f32,
+    target_y: f32,
+    delay: f32,
+}
+
+const ROW_STAGGER_S: f32 = 0.015;
+
+fn row_stagger_delay(row: usize) -> f32 {
+    row as f32 * ROW_STAGGER_S
+}
+
 #[derive(Debug, Clone)]
 struct DragTab {
     group_id: String,
@@ -686,7 +700,7 @@ struct StartState {
     last_title_click: Option<Instant>,
     rename_group: Option<RenameState>,
     drag: Option<DragState>,
-    reorder_springs: HashMap<String, (Spring, Spring)>,
+    reorder_springs: HashMap<String, ReorderPos>,
     resize_drag: Option<ResizeDrag>,
     toast: Option<(String, Instant)>,
     closing: bool,
@@ -1877,9 +1891,23 @@ impl StartState {
             self.request_icons();
             content = true;
         }
-        for (x, y) in self.reorder_springs.values_mut() {
-            content |= motion.step_spring(x, dt);
-            content |= motion.step_spring(y, dt);
+        for pos in self.reorder_springs.values_mut() {
+            if pos.delay > 0.0 {
+                pos.delay -= dt;
+                if pos.delay > 0.0 {
+                    content = true;
+                    continue;
+                }
+                if motion.enabled {
+                    pos.x.set_target(pos.target_x);
+                    pos.y.set_target(pos.target_y);
+                } else {
+                    pos.x.snap(pos.target_x);
+                    pos.y.snap(pos.target_y);
+                }
+            }
+            content |= motion.step_spring(&mut pos.x, dt);
+            content |= motion.step_spring(&mut pos.y, dt);
         }
 
         let toast_active = self
@@ -2737,7 +2765,8 @@ impl StartState {
             let entry = self.entry_for_path(&app.launch_path, &app.name);
             let content = self.mirror(tile.rect);
             let key = format!("t:{}:{}", group.id, app.launch_path);
-            let animated = self.reorder_rect(key, content);
+            let cols = self.grid_cols();
+            let animated = self.reorder_rect_delayed(key, content, row_stagger_delay(slot / cols));
             let cell = shifted(animated, -scroll);
             let cx = (cell.left + cell.right) * 0.5;
             let target = Target::TabApp(tile.group, app_index);
@@ -2969,7 +2998,8 @@ impl StartState {
                     };
                     let content = self.mirror(shifted(r, self.scroll));
                     let key = format!("p:{path}");
-                    let animated = self.reorder_rect(key, content);
+                    let row = slot / self.grid_cols();
+                    let animated = self.reorder_rect_delayed(key, content, row_stagger_delay(row));
                     let shown = shifted(animated, -self.scroll);
                     let dragging_this = app_drag.as_ref().is_some_and(|(source, _, drag_path)| {
                         matches!(source, AppSource::Pinned) && drag_path.eq_ignore_ascii_case(path)
@@ -3531,26 +3561,44 @@ impl StartState {
     }
 
     fn reorder_rect(&mut self, key: String, target: D2D_RECT_F) -> D2D_RECT_F {
+        self.reorder_rect_delayed(key, target, 0.0)
+    }
+
+    fn reorder_rect_delayed(&mut self, key: String, target: D2D_RECT_F, delay: f32) -> D2D_RECT_F {
         let motion = self.tokens.motion;
         let config = motion.snappy_preset(true);
-        let current = self.reorder_springs.entry(key).or_insert_with(|| {
-            (
-                Spring::new(target.left, config),
-                Spring::new(target.top, config),
-            )
-        });
-        if motion.enabled {
-            current.0.set_target(target.left);
-            current.1.set_target(target.top);
-        } else {
-            current.0.snap(target.left);
-            current.1.snap(target.top);
+        let current = self
+            .reorder_springs
+            .entry(key)
+            .or_insert_with(|| ReorderPos {
+                x: Spring::new(target.left, config),
+                y: Spring::new(target.top, config),
+                target_x: target.left,
+                target_y: target.top,
+                delay: 0.0,
+            });
+        let changed = (current.target_x - target.left).abs() > 0.01
+            || (current.target_y - target.top).abs() > 0.01;
+        if changed {
+            current.target_x = target.left;
+            current.target_y = target.top;
+            if motion.enabled && delay > 0.0 {
+                current.delay = delay;
+            } else if motion.enabled {
+                current.delay = 0.0;
+                current.x.set_target(target.left);
+                current.y.set_target(target.top);
+            } else {
+                current.delay = 0.0;
+                current.x.snap(target.left);
+                current.y.snap(target.top);
+            }
         }
         D2D_RECT_F {
-            left: current.0.value,
-            top: current.1.value,
-            right: current.0.value + (target.right - target.left),
-            bottom: current.1.value + (target.bottom - target.top),
+            left: current.x.value,
+            top: current.y.value,
+            right: current.x.value + (target.right - target.left),
+            bottom: current.y.value + (target.bottom - target.top),
         }
     }
 
@@ -5256,6 +5304,12 @@ mod tests {
         assert!(!click_keeps_search_focus(Some(Target::Link(0))));
         assert!(!click_keeps_search_focus(Some(Target::TabApp(0, 0))));
         assert!(!click_keeps_search_focus(None));
+    }
+    #[test]
+    fn rows_stagger_their_spring_delay() {
+        assert_eq!(row_stagger_delay(0), 0.0);
+        assert!(row_stagger_delay(1) > row_stagger_delay(0));
+        assert!(row_stagger_delay(3) > row_stagger_delay(2));
     }
     #[test]
     fn unnamed_tab_groups_get_numbered_default_label() {

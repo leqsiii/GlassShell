@@ -785,7 +785,6 @@ pub enum ControlAction {
     SetWallpaperMonitor(usize),
     SetWallpaperFilter(WallpaperFilter),
     SelectWallpaperThumb(PathBuf),
-    ApplySelectedWallpaper,
     ExtractWallpaperAccent,
     RestorePreviousWallpaper,
     OpenWallpaperSolidColorEditor,

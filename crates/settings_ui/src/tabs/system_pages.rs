@@ -151,6 +151,7 @@ pub(super) fn render_general(p: &mut PageCtx, controls: &mut Vec<HitControl>, y:
 fn render_requirements(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f32) {
     let lang = p.lang;
     let state = system_state();
+    let store = p.st.store_package;
     section_heading(p, y, lang.t("req.title"));
     p.note_setting_y("general.requirements", *y);
     let mut g = InsetGroup::begin(p, *y, toggle_row_h(p.tokens) * 4.0);
@@ -170,6 +171,9 @@ fn render_requirements(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut 
             ControlAction::ToggleSystemAnimations,
         ),
     ] {
+        if store && matches!(action, ControlAction::ToggleSystemTransparency) {
+            continue;
+        }
         group_toggle_row(
             &mut g,
             p,
@@ -182,9 +186,19 @@ fn render_requirements(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut 
             controls,
         );
     }
+    // The Store package cannot write the transparency switch, so it only leads there.
+    if store {
+        p.note_setting_y("general.win_transparency", *y);
+    }
+    let transparency = store.then_some((
+        state.transparency,
+        "req.transparency",
+        "req.transparency_desc",
+        "ms-settings:personalization-colors",
+    ));
     // These two are changed by Windows itself: one needs its own rights, the other erases
     // history when switched off.
-    for (ok, title, desc, page) in [
+    let in_windows = [
         (
             state.search_service,
             "req.search",
@@ -197,7 +211,8 @@ fn render_requirements(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut 
             "req.recent_desc",
             "ms-settings:personalization-start",
         ),
-    ] {
+    ];
+    for (ok, title, desc, page) in transparency.into_iter().chain(in_windows) {
         let open = lang.t("common.open_verb");
         let label = if ok {
             format!("\u{2713} {open}")

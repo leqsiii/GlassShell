@@ -1600,6 +1600,9 @@ fn set_night_light_enabled_locked(desired_on: bool) -> Option<bool> {
 
 /// Sets Windows Night Light ON/OFF directly in CloudStore registry. Returns `Some(new_state)` on success.
 pub fn set_night_light_enabled(desired_on: bool) -> Option<bool> {
+    if crate::package::blocks_registry_write("Night light") {
+        return None;
+    }
     let res = {
         let _guard = NIGHT_LIGHT_LOCK.lock().ok();
         set_night_light_enabled_locked(desired_on)
@@ -1615,6 +1618,9 @@ pub fn set_night_light_enabled(desired_on: bool) -> Option<bool> {
 
 /// Toggles Windows Night Light directly in CloudStore registry. Returns `Some(new_state)` on success.
 pub fn toggle_night_light() -> Option<bool> {
+    if crate::package::blocks_registry_write("Night light") {
+        return None;
+    }
     let next_state = {
         let _guard = NIGHT_LIGHT_LOCK.lock().ok();
         let buf = read_cloudstore_data(NIGHT_LIGHT_STATE_SUBKEY)
@@ -1651,6 +1657,9 @@ static LAST_CLOUDSTORE_NL_FLUSH: Mutex<Option<std::time::Instant>> = Mutex::new(
 /// optionally enabling Night Light immediately and applying a live reversible gamma-ramp warmth
 /// so color temperature changes appear instantaneously even when Windows CloudStore lags.
 pub fn set_night_light_strength_live(strength: f32, ensure_enabled: bool) -> bool {
+    if crate::package::blocks_registry_write("Night light strength") {
+        return false;
+    }
     let kelvin = night_light_strength_to_kelvin(strength);
     let _ = apply_live_night_light_warmth(ensure_enabled || kelvin < 6450, kelvin);
     // Debounce CloudStore registry writes (~45 ms) while gamma ramp stays instantaneous.
@@ -2165,49 +2174,18 @@ pub fn open_hdr_settings() {
 }
 
 pub fn open_focus_assist() {
-    shell_exec("open", "ms-settings:quiethours", "");
+    // Windows 11 keeps "Do not disturb" on the Notifications page; `quiethours` opens Focus there.
+    let page = if get_windows_build_number() >= 22_000 {
+        "ms-settings:notifications"
+    } else {
+        "ms-settings:quiethours"
+    };
+    shell_exec("open", page, "");
 }
 
 const FOCUS_NOTIF_SUBKEY: PCWSTR =
     w!(r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings");
 const FOCUS_TOASTS_VALUE: PCWSTR = w!("NOC_GLOBAL_SETTING_TOASTS_ENABLED");
-
-/// Returns `true` on Windows 10/11 when the Notifications Settings registry key is accessible or creatable.
-pub fn is_focus_dnd_supported() -> bool {
-    unsafe {
-        let mut hkey = HKEY::default();
-        if RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            FOCUS_NOTIF_SUBKEY,
-            0,
-            KEY_READ,
-            &mut hkey,
-        )
-        .is_ok()
-        {
-            let _ = RegCloseKey(hkey);
-            return true;
-        }
-        let mut disp = Default::default();
-        if RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            FOCUS_NOTIF_SUBKEY,
-            0,
-            None,
-            REG_OPTION_NON_VOLATILE,
-            KEY_READ | KEY_WRITE,
-            None,
-            &mut hkey,
-            Some(&mut disp),
-        )
-        .is_ok()
-        {
-            let _ = RegCloseKey(hkey);
-            return true;
-        }
-        false
-    }
-}
 
 /// Returns `true` when global toast notifications are disabled (`NOC_GLOBAL_SETTING_TOASTS_ENABLED == 0`).
 pub fn is_focus_dnd_active() -> bool {
@@ -2237,43 +2215,6 @@ pub fn is_focus_dnd_active() -> bool {
         .is_ok();
         let _ = RegCloseKey(hkey);
         ok && val == 0
-    }
-}
-
-/// Enables (`active = true`, value `0`) or disables (`active = false`, value `1`) Windows Focus / DND toast suppression.
-pub fn set_focus_dnd_active(active: bool) -> bool {
-    unsafe {
-        let mut hkey = HKEY::default();
-        let mut disp = Default::default();
-        if RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            FOCUS_NOTIF_SUBKEY,
-            0,
-            None,
-            REG_OPTION_NON_VOLATILE,
-            KEY_WRITE,
-            None,
-            &mut hkey,
-            Some(&mut disp),
-        )
-        .is_err()
-        {
-            return false;
-        }
-        let val: u32 = if active { 0 } else { 1 };
-        let bytes = val.to_le_bytes();
-        let wrote = RegSetValueExW(hkey, FOCUS_TOASTS_VALUE, 0, REG_DWORD, Some(&bytes)).is_ok();
-        let _ = RegCloseKey(hkey);
-        if wrote {
-            let area = w!("Notifications");
-            let _ = SendNotifyMessageW(
-                HWND_BROADCAST,
-                WM_SETTINGCHANGE,
-                WPARAM(0),
-                LPARAM(area.as_ptr() as isize),
-            );
-        }
-        wrote
     }
 }
 
@@ -2453,8 +2394,32 @@ pub fn toggle_osk() -> bool {
     true
 }
 
+/// Whether Win+Ctrl+C can switch the filters. The Store package cannot turn the shortcut on.
+pub fn color_filters_switchable() -> bool {
+    !crate::package::is_packaged()
+        || read_reg_dword(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\ColorFiltering"),
+            w!("HotkeyEnabled"),
+        ) == Some(1)
+}
+
 pub fn toggle_color_filters() -> bool {
     let was = is_color_filters_enabled();
+    if !color_filters_switchable() {
+        // Only Windows can switch the shortcut on for the package, so the user does it there.
+        open_color_filters_settings();
+        return was;
+    }
+    if !crate::package::is_packaged() {
+        enable_color_filter_shortcut();
+    }
+    send_win_ctrl_vk(b'C' as u16);
+    !was
+}
+
+/// Win+Ctrl+C works only while Windows allows it.
+fn enable_color_filter_shortcut() {
     unsafe {
         let mut hkey = HKEY::default();
         let mut disp = Default::default();
@@ -2476,8 +2441,6 @@ pub fn toggle_color_filters() -> bool {
             let _ = RegCloseKey(hkey);
         }
     }
-    send_win_ctrl_vk(b'C' as u16);
-    !was
 }
 
 pub fn is_airplane_mode_enabled() -> bool {
@@ -2946,6 +2909,9 @@ fn desktop_context_menu_command() -> Option<String> {
 /// Registers or removes the per-user `GlassShell Settings` entry in the Windows Desktop
 /// background right-click menu (`HKCU\Software\Classes\DesktopBackground\Shell\...`, zero admin).
 pub fn set_desktop_context_menu_enabled(enabled: bool) -> Result<(), String> {
+    if crate::package::blocks_registry_write("Desktop menu entry") {
+        return Err("The Store package has no desktop menu entry".into());
+    }
     if !enabled {
         // SAFETY: Deletes only GlassShell's own HKCU desktop shell subkey tree.
         unsafe {
@@ -3180,6 +3146,9 @@ pub fn get_system_high_contrast_colors() -> SystemHighContrastColors {
 
 /// Switches Windows Apps & System theme (Dark / Light) natively and broadcasts `ImmersiveColorSet`.
 pub fn set_windows_dark_theme_enabled(dark: bool) -> bool {
+    if crate::package::blocks_registry_write("Windows dark theme") {
+        return false;
+    }
     let sub = w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
     let val: u32 = if dark { 0 } else { 1 };
     let bytes = val.to_le_bytes();

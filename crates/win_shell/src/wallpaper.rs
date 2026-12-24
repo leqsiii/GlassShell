@@ -237,6 +237,9 @@ fn read_hkcu_string(subkey: &str, value_name: &str) -> Option<String> {
 }
 
 fn write_hkcu_string(subkey: &str, value_name: &str, data: &str) -> Result<(), String> {
+    if crate::package::blocks_registry_write(value_name) {
+        return Err(format!("The Store package cannot write {value_name}"));
+    }
     let sub_w = to_wide_z(subkey);
     let val_w = to_wide_z(value_name);
     let data_w = to_wide_z(data);
@@ -463,7 +466,8 @@ pub fn apply_wallpaper_picture(
         return Err("Wallpaper path must be a regular local file".into());
     }
 
-    if monitor_id.is_none_or(str::is_empty) {
+    // The system call takes the fit from the registry, which the Store package cannot write.
+    if monitor_id.is_none_or(str::is_empty) && !crate::package::is_packaged() {
         // The system call starts the fade about 300 ms sooner than `IDesktopWallpaper`.
         expect_wallpaper(path);
         match set_wallpaper_on_all_monitors(path, fit) {
@@ -544,11 +548,14 @@ pub fn apply_wallpaper_solid_color(rgb: [u8; 3]) -> Result<(), String> {
             r1.and(r2)
         };
         if res.is_ok() {
-            let _ = write_hkcu_string(
-                r"Control Panel\Colors",
-                "Background",
-                &format!("{} {} {}", rgb[0], rgb[1], rgb[2]),
-            );
+            // `IDesktopWallpaper` has saved the color; the package has nowhere else to put it.
+            if !crate::package::is_packaged() {
+                let _ = write_hkcu_string(
+                    r"Control Panel\Colors",
+                    "Background",
+                    &format!("{} {} {}", rgb[0], rgb[1], rgb[2]),
+                );
+            }
             return Ok(());
         }
     }

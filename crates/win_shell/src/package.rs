@@ -57,6 +57,20 @@ fn read_package_family_name() -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+/// `true` in the package, where a registry write lands in a private copy that Windows never reads and
+/// that would then hide the real value from us. The caller leaves the setting alone.
+pub(crate) fn blocks_registry_write(what: &str) -> bool {
+    let blocked = is_packaged();
+    if blocked {
+        glass_core::logging::log_msg(
+            glass_core::LogLevel::Warn,
+            "package",
+            &format!("{what} not changed: the Store package cannot write it"),
+        );
+    }
+    blocked
+}
+
 /// The data folder of the package. Windows deletes it together with the app.
 pub fn packaged_data_root() -> Option<PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA")?;
@@ -154,6 +168,14 @@ mod tests {
         ] {
             assert_eq!(status_of(state), want);
         }
+    }
+
+    /// The Store refused `unvirtualizedResources`, and virtualization cannot be off without it.
+    #[test]
+    fn the_manifest_does_not_ask_to_leave_virtualization() {
+        let manifest = include_str!("../../../packaging/msix/AppxManifest.xml");
+        assert!(!manifest.contains("unvirtualizedResources"));
+        assert!(!manifest.contains("WriteVirtualization"));
     }
 
     /// The manifest and the code must name the same task, or autostart silently does nothing.

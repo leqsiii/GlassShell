@@ -14,8 +14,8 @@ pub use sheets::show_legacy_migration_sheet;
 pub use whats_new_modal::{show_whats_new_modal, tab_from_id};
 
 use crate::draft::{
-    execute_apply_transaction, ApplyBackend, ApplyWorkerResult, SettingsDraftManager,
-    SettingsSnapshot, SystemDraft,
+    execute_apply_transaction, wallpaper_targets, ApplyBackend, ApplyPayload, ApplyWorkerResult,
+    SettingsDraftManager, SettingsSnapshot, SystemDraft, WallpaperChoice,
 };
 use crate::model::{
     reset_section_to_defaults, ControlAction, FocusTarget, HitControl, HoverTarget, SettingsState,
@@ -42,7 +42,8 @@ use glass_core::updater::{load_update_history, ReleaseInfo, UpdateCheckResult};
 use glass_core::ChromaticEdgeMode;
 use glass_core::{
     AppConfig, ConfigChangeSet, LogLevel, ModuleVisibility, Spring, SpringConfig, SurfaceRole,
-    ThemeMode, TopBarModuleId, TopBarModulesConfig, R_POPOVER, R_WINDOW,
+    ThemeConfig, ThemeMode, TopBarModuleId, TopBarModulesConfig, WallpaperConfig, WallpaperMode,
+    R_POPOVER, R_WINDOW,
 };
 use glass_gfx::{
     color_with_alpha, dpi_from_wm_dpichanged, draw_apply_changes_bar_animated, draw_button,
@@ -140,9 +141,16 @@ struct WpHeroDecoded {
     analysis: WallpaperColorAnalysis,
 }
 
+/// A wallpaper that was sent to Windows at once (double click, menu, slideshow, restore).
+struct WpApplied {
+    choice: WallpaperChoice,
+    accent: Option<[u8; 3]>,
+}
+
 struct WpApplyDone {
     session_gen: u64,
-    result: Result<(String, Option<[u8; 3]>), String>,
+    done_key: &'static str,
+    result: Result<WpApplied, String>,
 }
 
 struct WpImportDone {
@@ -156,7 +164,8 @@ static SETTINGS_SESSION_GEN: AtomicU64 = AtomicU64::new(1);
 static UPD_CHECK_MAILBOX: Mutex<Option<(u64, UpdateCheckResult)>> = Mutex::new(None);
 static UPD_PROGRESS_MAILBOX: Mutex<Option<(u64, (u64, u64))>> = Mutex::new(None);
 static UPD_STAGE_MAILBOX: Mutex<Option<(u64, Result<StagedUpdate, String>)>> = Mutex::new(None);
-static APPLY_RESULT_MAILBOX: Mutex<Option<(u64, ApplyWorkerResult)>> = Mutex::new(None);
+type ApplyDone = (u64, ApplyWorkerResult, Option<[u8; 3]>);
+static APPLY_RESULT_MAILBOX: Mutex<Option<ApplyDone>> = Mutex::new(None);
 static BATTERY_REPORT_MAILBOX: Mutex<Option<(u64, Option<std::path::PathBuf>)>> = Mutex::new(None);
 static WP_THUMB_MAILBOX: Mutex<Vec<WpThumbDecoded>> = Mutex::new(Vec::new());
 static WP_HERO_MAILBOX: Mutex<Option<WpHeroDecoded>> = Mutex::new(None);
@@ -519,6 +528,14 @@ impl SettingsState {
         self.desktop_context_menu_enabled = snap.system.desktop_context_menu_enabled;
         self.win_taskbar = snap.system.win_taskbar;
         snap.system.apply_to_battery(&mut self.battery);
+        if !self.wp.selected_path.is_empty() {
+            self.wp.selected_path = if self.config.wallpaper.active_wallpaper.is_empty() {
+                self.wp.current_os.wallpaper_path.clone()
+            } else {
+                self.config.wallpaper.active_wallpaper.clone()
+            };
+            self.spawn_wallpaper_hero_decode();
+        }
     }
 
     /// Re-reads the files kept outside `config.toml` after a restore or migration replaced them.
@@ -643,10 +660,18 @@ impl SettingsState {
                     Err("battery saver threshold change failed".into())
                 }
             }
+
+            fn apply_wallpaper(
+                &mut self,
+                prev: &WallpaperConfig,
+                next: &WallpaperConfig,
+            ) -> Result<(), String> {
+                send_wallpaper(prev, next)
+            }
         }
 
         let snap = self.current_snapshot();
-        let Some(payload) = self.draft_mgr.begin_apply(&snap) else {
+        let Some(mut payload) = self.draft_mgr.begin_apply(&snap) else {
             return;
         };
         self.status_msg.clear();
@@ -656,12 +681,13 @@ impl SettingsState {
         let gen = self.session_gen;
         std::thread::spawn(move || {
             let mut backend = WinApplyBackend;
+            let accent = take_wallpaper_accent(&mut payload);
             let res = execute_apply_transaction(&payload, &mut backend);
             if !alive.load(Ordering::Acquire) {
                 return;
             }
             if let Ok(mut g) = APPLY_RESULT_MAILBOX.lock() {
-                *g = Some((gen, res));
+                *g = Some((gen, res, accent));
             }
             if alive.load(Ordering::Acquire) {
                 unsafe {
@@ -940,67 +966,90 @@ impl SettingsState {
             });
     }
 
-    fn spawn_wallpaper_apply(
+    fn selected_wallpaper_monitor(&self) -> Option<String> {
+        self.wp
+            .selected_monitor_idx
+            .checked_sub(1)
+            .and_then(|i| self.wp.monitors.get(i))
+            .map(|m| m.device_id.clone())
+    }
+
+    /// Puts a picture into the draft. Apply Changes sends it to Windows.
+    fn choose_wallpaper(&mut self, path: &std::path::Path) {
+        self.wp.selected_path = path.to_string_lossy().to_string();
+        let choice = WallpaperChoice {
+            picture: Some(self.wp.selected_path.clone()),
+            monitor: self.selected_wallpaper_monitor(),
+            ..WallpaperChoice::default()
+        };
+        choice.record(&mut self.config.wallpaper);
+        self.spawn_wallpaper_hero_decode();
+        self.on_draft_mutated();
+    }
+
+    fn spawn_wallpaper_apply(&mut self, src: std::path::PathBuf, monitor_id: Option<String>) {
+        let wp = self.config.wallpaper.clone();
+        self.spawn_wallpaper_job("wp.applied", move || {
+            let ready = prepare_wallpaper_for_apply(&src, wp.dim_pct, wp.blur_pct)?;
+            apply_wallpaper_picture(&ready, monitor_id.as_deref(), wp.fit)?;
+            let accent = wp
+                .auto_accent_from_wallpaper
+                .then(|| extract_accent_from_wallpaper_file(&src))
+                .flatten()
+                .map(|(rgb, _)| rgb);
+            Ok(WpApplied {
+                choice: WallpaperChoice {
+                    picture: Some(src.to_string_lossy().to_string()),
+                    monitor: monitor_id,
+                    look: Some((wp.fit, wp.dim_pct, wp.blur_pct)),
+                    solid: None,
+                },
+                accent,
+            })
+        });
+    }
+
+    fn spawn_wallpaper_restore(&mut self) {
+        let wp = self.config.wallpaper.clone();
+        self.spawn_wallpaper_job("wp.restored_prev", move || {
+            restore_previous_wallpaper(&wp)?;
+            let prev = wp.previous_windows_wallpaper.trim();
+            let picture = std::path::Path::new(prev)
+                .is_file()
+                .then(|| prev.to_string());
+            Ok(WpApplied {
+                choice: WallpaperChoice {
+                    solid: wp
+                        .previous_windows_solid_color
+                        .filter(|_| picture.is_none()),
+                    picture,
+                    ..WallpaperChoice::default()
+                },
+                accent: None,
+            })
+        });
+    }
+
+    fn spawn_wallpaper_job(
         &mut self,
-        path_override: Option<std::path::PathBuf>,
-        monitor_id: Option<String>,
+        done_key: &'static str,
+        job: impl FnOnce() -> Result<WpApplied, String> + Send + 'static,
     ) {
         if self.wp.busy {
             return;
         }
         let session_gen = self.session_gen;
         let hwnd_raw = self.hwnd.0 as isize;
-        let wp_cfg = self.config.wallpaper.clone();
-        let mode = if path_override.is_some() {
-            glass_core::WallpaperMode::Picture
-        } else {
-            wp_cfg.mode
-        };
-        let target_path = path_override.or_else(|| {
-            if !self.wp.selected_path.is_empty() {
-                Some(std::path::PathBuf::from(&self.wp.selected_path))
-            } else {
-                None
-            }
-        });
-        let fit = wp_cfg.fit;
-        let dim = wp_cfg.dim_pct;
-        let blur = wp_cfg.blur_pct;
-        let solid_rgb = wp_cfg.solid_color;
-        let auto_accent = wp_cfg.auto_accent_from_wallpaper;
         self.wp.busy = true;
-        let _ = std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("glass-wp-apply".into())
             .spawn(move || {
-                let res = match mode {
-                    glass_core::WallpaperMode::SolidColor => {
-                        apply_wallpaper_solid_color(solid_rgb).map(|_| (String::new(), None))
-                    }
-                    glass_core::WallpaperMode::Picture | glass_core::WallpaperMode::Slideshow => {
-                        match target_path {
-                            Some(src) => {
-                                prepare_wallpaper_for_apply(&src, dim, blur).and_then(|p| {
-                                    apply_wallpaper_picture(&p, monitor_id.as_deref(), fit).map(
-                                        |_| {
-                                            let accent = if auto_accent {
-                                                extract_accent_from_wallpaper_file(&src)
-                                                    .map(|(rgb, _)| rgb)
-                                            } else {
-                                                None
-                                            };
-                                            (src.to_string_lossy().to_string(), accent)
-                                        },
-                                    )
-                                })
-                            }
-                            None => Err("No wallpaper selected".into()),
-                        }
-                    }
-                };
+                let result = job();
                 if let Ok(mut g) = WP_APPLY_MAILBOX.lock() {
                     *g = Some(WpApplyDone {
                         session_gen,
-                        result: res,
+                        done_key,
+                        result,
                     });
                 }
                 if hwnd_raw != 0 {
@@ -1014,6 +1063,10 @@ impl SettingsState {
                     }
                 }
             });
+        if let Err(e) = spawned {
+            self.wp.busy = false;
+            self.status_msg = e.to_string();
+        }
     }
 
     fn spawn_wallpaper_import(&mut self, files: Vec<std::path::PathBuf>) {
@@ -3260,6 +3313,12 @@ impl SettingsState {
             // Wallpaper Studio
             ControlAction::SetWallpaperMode(mode) => {
                 self.config.wallpaper.mode = mode;
+                // A picture mode shows the selected picture, so that is the one to apply.
+                if mode != WallpaperMode::SolidColor
+                    && self.config.wallpaper.active_wallpaper.is_empty()
+                {
+                    self.config.wallpaper.active_wallpaper = self.wp.selected_path.clone();
+                }
                 self.on_draft_mutated();
             }
             ControlAction::SetWallpaperFit(fit) => {
@@ -3278,27 +3337,12 @@ impl SettingsState {
                     .last_click_thumb
                     .as_ref()
                     .is_some_and(|(prev, ts)| prev == &path && ts.elapsed().as_millis() <= 450);
-                self.wp.selected_path = path.to_string_lossy().to_string();
                 self.wp.last_click_thumb = Some((path.clone(), Instant::now()));
-                self.spawn_wallpaper_hero_decode();
+                self.choose_wallpaper(&path);
                 if is_double {
-                    let mon_id = self
-                        .wp
-                        .selected_monitor_idx
-                        .checked_sub(1)
-                        .and_then(|i| self.wp.monitors.get(i))
-                        .map(|m| m.device_id.clone());
-                    self.spawn_wallpaper_apply(Some(path), mon_id);
+                    let monitor = self.selected_wallpaper_monitor();
+                    self.spawn_wallpaper_apply(path, monitor);
                 }
-            }
-            ControlAction::ApplySelectedWallpaper => {
-                let mon_id = self
-                    .wp
-                    .selected_monitor_idx
-                    .checked_sub(1)
-                    .and_then(|i| self.wp.monitors.get(i))
-                    .map(|m| m.device_id.clone());
-                self.spawn_wallpaper_apply(None, mon_id);
             }
             ControlAction::ExtractWallpaperAccent => {
                 if !self.wp.selected_path.is_empty() {
@@ -3307,23 +3351,7 @@ impl SettingsState {
                     ));
                 }
             }
-            ControlAction::RestorePreviousWallpaper => {
-                match restore_previous_wallpaper(&self.config.wallpaper) {
-                    Ok(()) => {
-                        self.wp.current_os = get_current_windows_wallpaper();
-                        if !self.config.wallpaper.previous_windows_wallpaper.is_empty() {
-                            self.config.wallpaper.active_wallpaper =
-                                self.config.wallpaper.previous_windows_wallpaper.clone();
-                            self.wp.selected_path =
-                                self.config.wallpaper.previous_windows_wallpaper.clone();
-                            self.spawn_wallpaper_hero_decode();
-                        }
-                        self.on_draft_mutated();
-                        self.status_msg = lang.t("wp.restored_prev").into();
-                    }
-                    Err(e) => self.status_msg = e,
-                }
-            }
+            ControlAction::RestorePreviousWallpaper => self.spawn_wallpaper_restore(),
             ControlAction::OpenWallpaperSolidColorEditor => {
                 return Some(DeferredAction::OpenWallpaperSolidColorEditor);
             }
@@ -3354,7 +3382,7 @@ impl SettingsState {
                 if let Some(prev) = SlideshowScheduler::pick_prev(&cands, &self.wp.selected_path) {
                     self.wp.selected_path = prev.to_string_lossy().to_string();
                     self.spawn_wallpaper_hero_decode();
-                    self.spawn_wallpaper_apply(Some(prev), None);
+                    self.spawn_wallpaper_apply(prev, None);
                 }
             }
             ControlAction::SlideshowNextWallpaper => {
@@ -3368,7 +3396,7 @@ impl SettingsState {
                 ) {
                     self.wp.selected_path = next.to_string_lossy().to_string();
                     self.spawn_wallpaper_hero_decode();
-                    self.spawn_wallpaper_apply(Some(next), None);
+                    self.spawn_wallpaper_apply(next, None);
                 }
             }
             ControlAction::ToggleWallpaperAutoAccent => {
@@ -4350,14 +4378,14 @@ fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
                     anchor_screen_px: None,
                     title: lang.t("wp.solid_color"),
                     cancel_label: lang.t("common.cancel"),
-                    apply_label: lang.t("wp.apply"),
+                    apply_label: lang.t("common.done"),
                 });
                 if let Some(picked) = res {
                     SET_ST.with(|c| {
                         if let Ok(mut guard) = c.try_borrow_mut() {
                             if let Some(st) = guard.as_mut() {
                                 st.config.wallpaper.solid_color = picked.rgb;
-                                st.config.wallpaper.mode = glass_core::WallpaperMode::SolidColor;
+                                st.config.wallpaper.mode = WallpaperMode::SolidColor;
                                 st.config.theme.custom_recent_accents = picked.recent;
                                 st.on_draft_mutated();
                                 st.status_msg =
@@ -4564,7 +4592,7 @@ fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
                                 if let Ok(mut g) = c.try_borrow_mut() {
                                     if let Some(st) = g.as_mut() {
                                         st.wp.selected_path = path.to_string_lossy().to_string();
-                                        st.spawn_wallpaper_apply(Some(path), None);
+                                        st.spawn_wallpaper_apply(path, None);
                                         st.render();
                                     }
                                 }
@@ -4574,14 +4602,8 @@ fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
                             SET_ST.with(|c| {
                                 if let Ok(mut g) = c.try_borrow_mut() {
                                     if let Some(st) = g.as_mut() {
-                                        let ps = path.to_string_lossy().to_string();
-                                        st.wp.selected_path = ps.clone();
-                                        st.config
-                                            .wallpaper
-                                            .per_monitor_wallpapers
-                                            .insert(mon_id.clone(), ps);
-                                        st.on_draft_mutated();
-                                        st.spawn_wallpaper_apply(Some(path), Some(mon_id));
+                                        st.wp.selected_path = path.to_string_lossy().to_string();
+                                        st.spawn_wallpaper_apply(path, Some(mon_id));
                                         st.render();
                                     }
                                 }
@@ -5931,7 +5953,7 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_APP_APPLY_DONE => {
             let entry = APPLY_RESULT_MAILBOX.lock().ok().and_then(|mut g| g.take());
-            if let Some((msg_gen, res)) = entry {
+            if let Some((msg_gen, res, accent)) = entry {
                 let mut live_notify: Option<(AppConfig, ConfigChangeSet)> = None;
                 SET_ST.with(|c| {
                     if let Ok(mut guard) = c.try_borrow_mut() {
@@ -5940,6 +5962,13 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                                 return;
                             }
                             let lang = detect_os_lang(&st.config.general.language);
+                            if let (Some(rgb), None) = (accent, &res.error) {
+                                set_accent(&mut st.config.theme, rgb);
+                            }
+                            if res.diff.wallpaper {
+                                st.wp.fx_cache_bytes = wallpaper_fx_cache_bytes();
+                                st.wp.current_os = get_current_windows_wallpaper();
+                            }
                             let snap = st.current_snapshot();
                             let applied_cfg = res.applied_snapshot.config.clone();
                             let applied_diff = res.diff;
@@ -6082,27 +6111,26 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             st.wp.busy = false;
                             let lang = detect_os_lang(&st.config.general.language);
                             match done.result {
-                                Ok((applied_path, extracted_accent)) => {
-                                    if !applied_path.is_empty() {
-                                        st.config.wallpaper.active_wallpaper = applied_path;
-                                    }
-                                    if let Some(rgb) = extracted_accent {
-                                        st.config.theme.accent_color = [
-                                            rgb[0] as f32 / 255.0,
-                                            rgb[1] as f32 / 255.0,
-                                            rgb[2] as f32 / 255.0,
-                                            1.0,
-                                        ];
-                                        st.config.theme.push_recent_accent(rgb);
+                                Ok(applied) => {
+                                    let before = st.draft_mgr.committed.config.clone();
+                                    let mut next = before.clone();
+                                    applied.choice.record(&mut next.wallpaper);
+                                    applied.choice.record(&mut st.config.wallpaper);
+                                    if let Some(rgb) = applied.accent {
+                                        set_accent(&mut next.theme, rgb);
+                                        set_accent(&mut st.config.theme, rgb);
                                     }
                                     st.wp.fx_cache_bytes = wallpaper_fx_cache_bytes();
                                     st.wp.current_os = get_current_windows_wallpaper();
-                                    let _ = st.config.save();
-                                    let mut diff = st.draft_mgr.committed.config.diff(&st.config);
+                                    st.status_msg = match next.save() {
+                                        Ok(()) => lang.t(done.done_key).into(),
+                                        Err(e) => e,
+                                    };
+                                    let mut diff = before.diff(&next);
                                     diff.wallpaper = true;
-                                    st.draft_mgr.committed.config = st.config.clone();
-                                    st.status_msg = lang.t("wp.applied").into();
-                                    live_notify = Some((st.config.clone(), diff));
+                                    st.draft_mgr.committed.config = next.clone();
+                                    st.on_draft_mutated();
+                                    live_notify = Some((next, diff));
                                 }
                                 Err(e) => {
                                     st.status_msg = e;
@@ -6129,7 +6157,7 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             }
                             st.wp.busy = false;
                             if let Some(last) = done.last_path {
-                                st.wp.selected_path = last.to_string_lossy().to_string();
+                                st.choose_wallpaper(&last);
                             }
                             if done.imported > 0 {
                                 st.refresh_wallpaper_tab();
@@ -6786,6 +6814,64 @@ pub(crate) fn hit_test_hover_rects(
         }
     }
     HoverTarget::None
+}
+
+fn set_accent(theme: &mut ThemeConfig, rgb: [u8; 3]) {
+    theme.accent_color = [
+        rgb[0] as f32 / 255.0,
+        rgb[1] as f32 / 255.0,
+        rgb[2] as f32 / 255.0,
+        1.0,
+    ];
+    theme.push_recent_accent(rgb);
+}
+
+/// "Accent from wallpaper" for an Apply Changes: written into the target before it is saved.
+fn take_wallpaper_accent(payload: &mut ApplyPayload) -> Option<[u8; 3]> {
+    let wp = &payload.target.config.wallpaper;
+    let turned_on = !payload
+        .committed
+        .config
+        .wallpaper
+        .auto_accent_from_wallpaper;
+    if !(payload.wallpaper_changed || turned_on)
+        || !wp.auto_accent_from_wallpaper
+        || wp.mode == WallpaperMode::SolidColor
+        || wp.active_wallpaper.is_empty()
+    {
+        return None;
+    }
+    let (rgb, _) = extract_accent_from_wallpaper_file(std::path::Path::new(&wp.active_wallpaper))?;
+    set_accent(&mut payload.target.config.theme, rgb);
+    Some(rgb)
+}
+
+/// Sends the wallpaper of `next` to Windows.
+fn send_wallpaper(prev: &WallpaperConfig, next: &WallpaperConfig) -> Result<(), String> {
+    if next.mode == WallpaperMode::SolidColor {
+        return apply_wallpaper_solid_color(next.solid_color);
+    }
+    let connected = enumerate_wallpaper_monitors();
+    for (mut path, monitor) in wallpaper_targets(prev, next) {
+        // A screen that is not plugged in now keeps its picture in the config for later.
+        if monitor
+            .as_ref()
+            .is_some_and(|id| !connected.iter().any(|m| &m.device_id == id))
+        {
+            continue;
+        }
+        // Nothing was ever chosen here: restyle the picture Windows shows.
+        if path.is_empty() {
+            path = get_current_windows_wallpaper().wallpaper_path;
+        }
+        if path.is_empty() {
+            continue;
+        }
+        let ready =
+            prepare_wallpaper_for_apply(std::path::Path::new(&path), next.dim_pct, next.blur_pct)?;
+        apply_wallpaper_picture(&ready, monitor.as_deref(), next.fit)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

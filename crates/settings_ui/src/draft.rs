@@ -5,7 +5,8 @@ use glass_core::WinKeyTarget;
 use glass_core::{
     AppConfig, ConfigChangeSet, DockMonitorMode, GlassIslandMode, LogLevel,
     NotificationBannerPosition, PerformanceProfile, SplitCenter, ThemeMode, TopBarModulesConfig,
-    TopBarMonitorMode, UiDensity, UiLang, UpdateChannel,
+    TopBarMonitorMode, UiDensity, UiLang, UpdateChannel, WallpaperConfig, WallpaperFit,
+    WallpaperMode,
 };
 use glass_gfx::ApplyBarState;
 use glass_win_shell::{BatteryDetails, PowerMode, WindowsTaskbarSettings};
@@ -85,6 +86,7 @@ pub struct ApplyPayload {
     pub screen_timeout_changed: bool,
     pub sleep_timeout_changed: bool,
     pub saver_threshold_changed: bool,
+    pub wallpaper_changed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -118,6 +120,15 @@ pub trait ApplyBackend {
     fn set_screen_timeout_dc(&mut self, min: u32) -> Result<(), String>;
     fn set_sleep_timeout_dc(&mut self, min: u32) -> Result<(), String>;
     fn set_battery_saver_threshold(&mut self, pct: u8) -> Result<(), String>;
+    /// Sends the wallpaper of `next` to Windows.
+    fn apply_wallpaper(
+        &mut self,
+        prev: &WallpaperConfig,
+        next: &WallpaperConfig,
+    ) -> Result<(), String> {
+        let _ = (prev, next);
+        Ok(())
+    }
 }
 
 /// Validates draft domain ranges and invariants before executing any persistence or OS calls.
@@ -206,6 +217,7 @@ enum AppliedStep {
     ScreenTimeout,
     SleepTimeout,
     SaverThreshold,
+    Wallpaper,
 }
 
 impl AppliedStep {
@@ -220,6 +232,7 @@ impl AppliedStep {
             Self::ScreenTimeout => "screen timeout",
             Self::SleepTimeout => "sleep timeout",
             Self::SaverThreshold => "battery saver threshold",
+            Self::Wallpaper => "wallpaper",
         }
     }
 
@@ -244,6 +257,9 @@ impl AppliedStep {
             Self::SaverThreshold => {
                 backend.set_battery_saver_threshold(snap.system.battery_saver_threshold)
             }
+            Self::Wallpaper => {
+                backend.apply_wallpaper(&prev_snap.config.wallpaper, &snap.config.wallpaper)
+            }
         }
     }
 
@@ -264,6 +280,89 @@ impl AppliedStep {
             Self::SaverThreshold => {
                 to.system.battery_saver_threshold = from.system.battery_saver_threshold
             }
+            // Its fields are part of `config`.
+            Self::Wallpaper => {}
+        }
+    }
+}
+
+fn wallpaper_look_changed(old: &WallpaperConfig, new: &WallpaperConfig) -> bool {
+    old.mode != new.mode
+        || old.fit != new.fit
+        || old.dim_pct != new.dim_pct
+        || old.blur_pct != new.blur_pct
+}
+
+/// Whether Apply Changes has to send the wallpaper to Windows again.
+pub fn wallpaper_picture_changed(old: &WallpaperConfig, new: &WallpaperConfig) -> bool {
+    if new.mode == WallpaperMode::SolidColor {
+        return old.mode != new.mode || old.solid_color != new.solid_color;
+    }
+    wallpaper_look_changed(old, new)
+        || old.active_wallpaper != new.active_wallpaper
+        || old.per_monitor_wallpapers != new.per_monitor_wallpapers
+}
+
+/// The pictures to send, in order: `None` is all screens, then the screens with their own one.
+pub fn wallpaper_targets(
+    old: &WallpaperConfig,
+    new: &WallpaperConfig,
+) -> Vec<(String, Option<String>)> {
+    let all = wallpaper_look_changed(old, new)
+        || old.active_wallpaper != new.active_wallpaper
+        || old
+            .per_monitor_wallpapers
+            .keys()
+            .any(|id| !new.per_monitor_wallpapers.contains_key(id));
+    let mut targets = Vec::new();
+    if all {
+        targets.push((new.active_wallpaper.clone(), None));
+    }
+    for (id, path) in &new.per_monitor_wallpapers {
+        if all || old.per_monitor_wallpapers.get(id) != Some(path) {
+            targets.push((path.clone(), Some(id.clone())));
+        }
+    }
+    targets
+}
+
+/// What the user chose, or what reached Windows, written back into the config.
+#[derive(Debug, Clone, Default)]
+pub struct WallpaperChoice {
+    pub picture: Option<String>,
+    /// `None` is all screens.
+    pub monitor: Option<String>,
+    /// Fit, dimming and blur the picture was sent with.
+    pub look: Option<(WallpaperFit, u8, u8)>,
+    pub solid: Option<[u8; 3]>,
+}
+
+impl WallpaperChoice {
+    pub fn record(&self, wp: &mut WallpaperConfig) {
+        if let Some(rgb) = self.solid {
+            wp.mode = WallpaperMode::SolidColor;
+            wp.solid_color = rgb;
+            return;
+        }
+        let Some(picture) = self.picture.clone() else {
+            return;
+        };
+        if wp.mode == WallpaperMode::SolidColor {
+            wp.mode = WallpaperMode::Picture;
+        }
+        match self.monitor.clone() {
+            Some(id) => {
+                wp.per_monitor_wallpapers.insert(id, picture);
+            }
+            None => {
+                wp.active_wallpaper = picture;
+                wp.per_monitor_wallpapers.clear();
+            }
+        }
+        if let Some((fit, dim, blur)) = self.look {
+            wp.fit = fit;
+            wp.dim_pct = dim;
+            wp.blur_pct = blur;
         }
     }
 }
@@ -311,6 +410,10 @@ pub fn execute_apply_transaction<B: ApplyBackend>(
     }
     if payload.saver_threshold_changed {
         plan.push(AppliedStep::SaverThreshold);
+    }
+    // Last: a picture cannot be taken back reliably, so nothing may fail after it.
+    if payload.wallpaper_changed {
+        plan.push(AppliedStep::Wallpaper);
     }
 
     let mut applied_snapshot = payload.committed.clone();
@@ -1278,6 +1381,29 @@ impl SettingsDraftManager {
                 requires_restart: false,
             });
         }
+        if old_c.wallpaper.active_wallpaper != new_c.wallpaper.active_wallpaper
+            || old_c.wallpaper.per_monitor_wallpapers != new_c.wallpaper.per_monitor_wallpapers
+        {
+            // The picture for all screens, or the first screen that got another one.
+            let picture = |wp: &WallpaperConfig, other: &WallpaperConfig| {
+                let path = wp
+                    .per_monitor_wallpapers
+                    .iter()
+                    .find(|(id, path)| other.per_monitor_wallpapers.get(*id) != Some(*path))
+                    .map_or(wp.active_wallpaper.as_str(), |(_, path)| path.as_str());
+                std::path::Path::new(path)
+                    .file_stem()
+                    .map_or_else(|| "-".to_string(), |n| n.to_string_lossy().into_owned())
+            };
+            items.push(DraftChangeItem {
+                tab: SettingsTab::Wallpaper,
+                setting_id: "wp.picture",
+                label_key: "tab.wallpaper",
+                old_value: picture(&old_c.wallpaper, &new_c.wallpaper),
+                new_value: picture(&new_c.wallpaper, &old_c.wallpaper),
+                requires_restart: false,
+            });
+        }
         if old_c.wallpaper.fit != new_c.wallpaper.fit {
             items.push(DraftChangeItem {
                 tab: SettingsTab::Wallpaper,
@@ -1731,6 +1857,10 @@ impl SettingsDraftManager {
                 != draft.system.sleep_timeout_dc_min,
             saver_threshold_changed: self.committed.system.battery_saver_threshold
                 != draft.system.battery_saver_threshold,
+            wallpaper_changed: wallpaper_picture_changed(
+                &self.committed.config.wallpaper,
+                &draft.config.wallpaper,
+            ),
             committed: self.committed.clone(),
             target: draft.clone(),
             diff,
@@ -2169,5 +2299,49 @@ mod tests {
         assert!(res.autostart_changed);
         assert!(res.diff.dock);
         assert_eq!(backend.calls.len(), 3);
+    }
+
+    #[test]
+    fn a_chosen_picture_reaches_windows_only_through_apply() {
+        let mut old = AppConfig::default().wallpaper;
+        old.active_wallpaper = "a.jpg".into();
+        let mut new = old.clone();
+        assert!(!wallpaper_picture_changed(&old, &new));
+
+        let choice = WallpaperChoice {
+            picture: Some("b.jpg".into()),
+            monitor: Some("screen-2".into()),
+            ..WallpaperChoice::default()
+        };
+        choice.record(&mut new);
+        assert!(wallpaper_picture_changed(&old, &new));
+        assert_eq!(
+            wallpaper_targets(&old, &new),
+            vec![("b.jpg".to_string(), Some("screen-2".to_string()))],
+            "one screen changed, the others are left alone"
+        );
+
+        let choice = WallpaperChoice {
+            picture: Some("a.jpg".into()),
+            ..WallpaperChoice::default()
+        };
+        let before = new.clone();
+        choice.record(&mut new);
+        assert_eq!(
+            wallpaper_targets(&before, &new),
+            vec![("a.jpg".to_string(), None)],
+            "all screens replaces the picture of the one screen"
+        );
+    }
+
+    #[test]
+    fn a_solid_color_ignores_picture_settings() {
+        let mut old = AppConfig::default().wallpaper;
+        old.mode = WallpaperMode::SolidColor;
+        let mut new = old.clone();
+        new.dim_pct = 20;
+        assert!(!wallpaper_picture_changed(&old, &new));
+        new.solid_color = [1, 2, 3];
+        assert!(wallpaper_picture_changed(&old, &new));
     }
 }

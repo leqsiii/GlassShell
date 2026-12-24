@@ -504,9 +504,13 @@ fn render_windows_taskbar_section(p: &mut PageCtx, controls: &mut Vec<HitControl
     let can_hide = dock.enabled;
     let hidden = can_hide && dock.hide_windows_taskbar;
     let part = |on: bool| if on { 1.0 } else { 0.0 };
+    // The Store package can only auto-hide the Windows taskbar; the rest is set in Windows.
+    let store = p.st.store_package;
     let rows = part(can_hide)
         + if hidden {
             0.0
+        } else if store {
+            1.0
         } else {
             4.0 + part(caps.supports_alignment)
                 + part(caps.supports_widgets)
@@ -556,6 +560,26 @@ fn render_windows_taskbar_section(p: &mut PageCtx, controls: &mut Vec<HitControl
         ControlAction::ToggleWinTaskbarAutoHide,
         controls,
     );
+    let open_native = (
+        t("win_tb.open_native"),
+        ControlAction::OpenWindowsTaskbarSettings,
+        ButtonVariant::Secondary,
+    );
+    if store {
+        for id in [
+            "win_tb.alignment",
+            "win_tb.search",
+            "win_tb.task_view",
+            "win_tb.widgets",
+            "win_tb.small_icons",
+            "win_tb.badges",
+        ] {
+            p.note_setting_y(id, *y - th);
+        }
+        g.end(p, y);
+        button_row(p, y, &[open_native], controls);
+        return;
+    }
     if caps.supports_alignment {
         let items =
             [("win_tb.align_left", false), ("win_tb.align_center", true)].map(|(key, c)| {
@@ -622,9 +646,7 @@ fn render_windows_taskbar_section(p: &mut PageCtx, controls: &mut Vec<HitControl
         }
     }
     g.end(p, y);
-    let label = t("win_tb.open_native");
-    let action = ControlAction::OpenWindowsTaskbarSettings;
-    button_row(p, y, &[(label, action, ButtonVariant::Secondary)], controls);
+    button_row(p, y, &[open_native], controls);
 }
 
 pub(super) fn render_topbar(

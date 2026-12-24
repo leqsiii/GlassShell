@@ -33,12 +33,12 @@ use glass_win_shell::{
     get_cached_bt_devices, get_cached_network_state, get_current_display_info,
     get_display_topology, get_master_mic_volume, get_master_volume, get_night_light_strength,
     get_primary_hdr_state, get_wifi_status, is_energy_saver_effective, is_focus_dnd_active,
-    is_focus_dnd_supported, is_monitor_in_fullscreen_game, is_night_light_enabled,
-    is_per_app_audio_routing_supported, is_wifi_cache_initialized, latest_notifications_snapshot,
-    list_app_audio_sessions, list_audio_input_devices, list_audio_output_devices,
-    list_bluetooth_devices_cancelable, list_hidden_tray_windows, list_installed_keyboard_layouts,
-    list_power_plans, list_spatial_audio_options, localized_month_name,
-    night_light_strength_to_kelvin, open_battery_settings, open_emoji_picker, open_hdr_settings,
+    is_monitor_in_fullscreen_game, is_night_light_enabled, is_per_app_audio_routing_supported,
+    is_wifi_cache_initialized, latest_notifications_snapshot, list_app_audio_sessions,
+    list_audio_input_devices, list_audio_output_devices, list_bluetooth_devices_cancelable,
+    list_hidden_tray_windows, list_installed_keyboard_layouts, list_power_plans,
+    list_spatial_audio_options, localized_month_name, night_light_strength_to_kelvin,
+    open_battery_settings, open_emoji_picker, open_focus_assist, open_hdr_settings,
     open_keyboard_settings, open_location_privacy_settings, open_night_light,
     open_notification_target, open_osk, open_windows_notification_center,
     poke_active_media_session_monitor, query_all_media_sessions_with_artwork,
@@ -49,17 +49,17 @@ use glass_win_shell::{
     scan_wifi_on_demand, seek_media_session, set_active_power_plan, set_app_audio_mute,
     set_app_audio_output_device, set_app_audio_volume, set_awake_enabled,
     set_bluetooth_radio_enabled, set_default_audio_input_device, set_default_audio_output_device,
-    set_display_topology, set_focus_dnd_active, set_master_mic_volume, set_master_volume,
-    set_night_light_strength_live, set_power_mode, set_primary_hdr_enabled,
-    set_spatial_audio_format, set_wifi_radio_enabled, should_emit_wifi_connect_notice,
-    toggle_energy_saver_detailed, toggle_master_mic_mute, toggle_master_mute, toggle_night_light,
-    trigger_haptic, zeroize_string, AppAudioSession, AudioOutputDevice, BatteryDetails,
-    BtConnectionState, BtDeviceInfo, BtDeviceType, CapturedNotification, ComApartmentGuard,
-    DisplayModeInfo, DisplayTopology, EnergySaverToggleOutcome, HapticCue, HiddenTrayApp,
-    KeyboardLayoutEntry, LocalDateTime, MediaControlCmd, MediaRepeatMode, MediaSessionItem,
-    MediaTrackInfo, MicrophoneUsageState, NotificationBridgeStatus, PowerMode, PowerPlanEntry,
-    SpatialAudioOption, TrayAppIcon, TrayIconKey, TrayMouseEvent, WifiConnectError, WifiNetwork,
-    WifiScanOutcome, WifiStatus, WinXAction, VIZ_CLIENT_FLYOUT,
+    set_display_topology, set_master_mic_volume, set_master_volume, set_night_light_strength_live,
+    set_power_mode, set_primary_hdr_enabled, set_spatial_audio_format, set_wifi_radio_enabled,
+    should_emit_wifi_connect_notice, toggle_energy_saver_detailed, toggle_master_mic_mute,
+    toggle_master_mute, toggle_night_light, trigger_haptic, zeroize_string, AppAudioSession,
+    AudioOutputDevice, BatteryDetails, BtConnectionState, BtDeviceInfo, BtDeviceType,
+    CapturedNotification, ComApartmentGuard, DisplayModeInfo, DisplayTopology,
+    EnergySaverToggleOutcome, HapticCue, HiddenTrayApp, KeyboardLayoutEntry, LocalDateTime,
+    MediaControlCmd, MediaRepeatMode, MediaSessionItem, MediaTrackInfo, MicrophoneUsageState,
+    NotificationBridgeStatus, PowerMode, PowerPlanEntry, SpatialAudioOption, TrayAppIcon,
+    TrayIconKey, TrayMouseEvent, WifiConnectError, WifiNetwork, WifiScanOutcome, WifiStatus,
+    WinXAction, VIZ_CLIENT_FLYOUT,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -484,8 +484,6 @@ pub enum FlyoutKind {
         view_month: u32,
         selected_date: Option<(i32, u32, u32)>,
         bridge_disabled: bool,
-        dnd_active: bool,
-        dnd_supported: bool,
         notifications: Vec<CapturedNotification>,
         expanded_app: Option<String>,
         notif_scroll: usize,
@@ -1661,6 +1659,11 @@ fn compute_display_layout_ex(
     }
 }
 
+/// The Store package cannot set the strength of Night light, so it shows no slider for it.
+fn warmth_slider_shown() -> bool {
+    !glass_win_shell::package::is_packaged()
+}
+
 fn display_link_all_rect(width: f32, link_y: f32) -> D2D_RECT_F {
     D2D_RECT_F {
         left: width - 92.0,
@@ -2424,7 +2427,6 @@ impl FlyoutState {
                 view_year,
                 view_month,
                 notifications,
-                dnd_supported,
                 ..
             } => {
                 let rtl = self.lang.is_rtl();
@@ -2470,23 +2472,22 @@ impl FlyoutState {
                 }
                 let hdr_y = sep + 11.0;
                 if !notifications.is_empty() {
-                    if *dnd_supported {
-                        rects.push(if rtl {
-                            D2D_RECT_F {
-                                left: 112.0,
-                                top: hdr_y,
-                                right: 136.0,
-                                bottom: hdr_y + 24.0,
-                            }
-                        } else {
-                            D2D_RECT_F {
-                                left: self.width - 136.0,
-                                top: hdr_y,
-                                right: self.width - 112.0,
-                                bottom: hdr_y + 24.0,
-                            }
-                        });
-                    }
+                    rects.push(if rtl {
+                        D2D_RECT_F {
+                            left: 112.0,
+                            top: hdr_y,
+                            right: 136.0,
+                            bottom: hdr_y + 24.0,
+                        }
+                    } else {
+                        D2D_RECT_F {
+                            left: self.width - 136.0,
+                            top: hdr_y,
+                            right: self.width - 112.0,
+                            bottom: hdr_y + 24.0,
+                        }
+                    });
+
                     rects.push(if rtl {
                         D2D_RECT_F {
                             left: 14.0,
@@ -2503,23 +2504,22 @@ impl FlyoutState {
                         }
                     });
                 } else {
-                    if *dnd_supported {
-                        rects.push(if rtl {
-                            D2D_RECT_F {
-                                left: 14.0,
-                                top: hdr_y,
-                                right: 38.0,
-                                bottom: hdr_y + 24.0,
-                            }
-                        } else {
-                            D2D_RECT_F {
-                                left: self.width - 38.0,
-                                top: hdr_y,
-                                right: self.width - 14.0,
-                                bottom: hdr_y + 24.0,
-                            }
-                        });
-                    }
+                    rects.push(if rtl {
+                        D2D_RECT_F {
+                            left: 14.0,
+                            top: hdr_y,
+                            right: 38.0,
+                            bottom: hdr_y + 24.0,
+                        }
+                    } else {
+                        D2D_RECT_F {
+                            left: self.width - 38.0,
+                            top: hdr_y,
+                            right: self.width - 14.0,
+                            bottom: hdr_y + 24.0,
+                        }
+                    });
+
                     rects.push(D2D_RECT_F {
                         left: 14.0,
                         top: self.height - 40.0,
@@ -2533,7 +2533,11 @@ impl FlyoutState {
                 hdr_supported,
                 ..
             } => {
-                let dl = compute_display_layout_ex(*hdr_supported, displays.len(), true);
+                let dl = compute_display_layout_ex(
+                    *hdr_supported,
+                    displays.len(),
+                    warmth_slider_shown(),
+                );
                 if let Some(ly) = dl.link_all_y {
                     rects.push(display_link_all_rect(self.width, ly));
                 }
@@ -7030,7 +7034,11 @@ impl FlyoutState {
                     topology,
                 } => {
                     let multi_disp = displays.len() >= 2;
-                    let dl = compute_display_layout_ex(*hdr_supported, displays.len(), true);
+                    let dl = compute_display_layout_ex(
+                        *hdr_supported,
+                        displays.len(),
+                        warmth_slider_shown(),
+                    );
                     let gear_r = self.header_gear_rect();
                     draw_text(
                         self.lang.t("cc.display"),
@@ -7911,8 +7919,6 @@ impl FlyoutState {
                     view_month,
                     selected_date,
                     bridge_disabled,
-                    dnd_active,
-                    dnd_supported,
                     notifications,
                     expanded_app,
                     notif_scroll,
@@ -8247,56 +8253,36 @@ impl FlyoutState {
                         (dr, cr)
                     };
 
-                    // Focus / DND moon toggle bound to shared Windows Focus state
-                    if *dnd_supported {
-                        let dnd_cx = (dnd_r.left + dnd_r.right) * 0.5;
-                        let dnd_cy = (dnd_r.top + dnd_r.bottom) * 0.5;
-                        let dnd_ell = D2D1_ELLIPSE {
-                            point: D2D_POINT_2F {
-                                x: dnd_cx,
-                                y: dnd_cy,
-                            },
-                            radiusX: tokens.radii.card,
-                            radiusY: tokens.radii.card,
-                        };
-                        if *dnd_active {
-                            if let Ok(fb) = self
-                                .surface
-                                .get_or_create_brush(color_with_alpha(tokens.accent, 0.22 * a))
-                            {
-                                ctx.FillEllipse(&dnd_ell, &fb);
-                            }
-                            if let Ok(rb) = self
-                                .surface
-                                .get_or_create_brush(color_with_alpha(tokens.accent, 0.62 * a))
-                            {
-                                ctx.DrawEllipse(&dnd_ell, &rb, 1.0, None);
-                            }
+                    // Do not disturb: opens the Windows page that switches it.
+                    let dnd_cx = (dnd_r.left + dnd_r.right) * 0.5;
+                    let dnd_cy = (dnd_r.top + dnd_r.bottom) * 0.5;
+                    let dnd_ell = D2D1_ELLIPSE {
+                        point: D2D_POINT_2F {
+                            x: dnd_cx,
+                            y: dnd_cy,
+                        },
+                        radiusX: tokens.radii.card,
+                        radiusY: tokens.radii.card,
+                    };
+                    ctx.FillEllipse(
+                        &dnd_ell,
+                        if self.hover_row == Some(198) {
+                            &hover_b
                         } else {
-                            ctx.FillEllipse(
-                                &dnd_ell,
-                                if self.hover_row == Some(198) {
-                                    &hover_b
-                                } else {
-                                    &idle_b
-                                },
-                            );
-                            if let Some(ref bb) = pill_bd_b {
-                                ctx.DrawEllipse(&dnd_ell, bb, 0.9, None);
-                            }
-                        }
-                        let _ = draw_vec_moon(
-                            &self.surface,
-                            dnd_cx,
-                            dnd_cy,
-                            12.0,
-                            if *dnd_active {
-                                color_with_alpha(tokens.accent, a)
-                            } else {
-                                color_with_alpha(tokens.text_secondary, a)
-                            },
-                        );
+                            &idle_b
+                        },
+                    );
+                    if let Some(ref bb) = pill_bd_b {
+                        ctx.DrawEllipse(&dnd_ell, bb, 0.9, None);
                     }
+
+                    let _ = draw_vec_moon(
+                        &self.surface,
+                        dnd_cx,
+                        dnd_cy,
+                        12.0,
+                        color_with_alpha(tokens.text_secondary, a),
+                    );
 
                     {
                         let clear_rr = D2D1_ROUNDED_RECT {
@@ -9794,7 +9780,11 @@ impl FlyoutState {
                 topology,
                 ..
             } => {
-                let dl = compute_display_layout_ex(*hdr_supported, displays.len(), true);
+                let dl = compute_display_layout_ex(
+                    *hdr_supported,
+                    displays.len(),
+                    warmth_slider_shown(),
+                );
                 if rect_hit(gear_r, x, y) {
                     WinXAction::DisplaySettings.execute();
                     self.closed = true;
@@ -9808,7 +9798,12 @@ impl FlyoutState {
                 } else if y >= dl.rows_start_y && y < dl.rows_start_y + 34.0 {
                     self.toggle_theme_inline();
                 } else if y >= dl.rows_start_y + 34.0 && y < dl.rows_start_y + 68.0 {
-                    if let Some(next_nl) = toggle_night_light() {
+                    let switched = if glass_win_shell::package::is_packaged() {
+                        None
+                    } else {
+                        toggle_night_light()
+                    };
+                    if let Some(next_nl) = switched {
                         *night_light = next_nl;
                         *last_nl_write = Instant::now();
                         self.render();
@@ -9978,8 +9973,6 @@ impl FlyoutState {
                 view_month,
                 selected_date,
                 bridge_disabled,
-                dnd_active,
-                dnd_supported,
                 notifications,
                 expanded_app,
                 notif_scroll,
@@ -10021,11 +10014,9 @@ impl FlyoutState {
                     (dr, cr)
                 };
 
-                if *dnd_supported && rect_hit(dnd_r, x, y) {
-                    let next = !*dnd_active;
-                    let _ = set_focus_dnd_active(next);
-                    *dnd_active = next;
-                    self.render();
+                if rect_hit(dnd_r, x, y) {
+                    open_focus_assist();
+                    self.closed = true;
                     return;
                 }
                 if rect_hit(clear_r, x, y) {
@@ -10675,7 +10666,11 @@ unsafe fn flyout_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                             ..
                         } = st.kind
                         {
-                            let dl = compute_display_layout_ex(hdr_supported, displays.len(), true);
+                            let dl = compute_display_layout_ex(
+                                hdr_supported,
+                                displays.len(),
+                                warmth_slider_shown(),
+                            );
                             if displays.len() >= 2 {
                                 for di in 0..displays.len().min(4) {
                                     let sy = dl.sliders_start_y + di as f32 * dl.slider_step_y;
@@ -11463,7 +11458,11 @@ unsafe fn flyout_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                             ..
                         } = st.kind
                         {
-                            let dl = compute_display_layout_ex(hdr_supported, displays.len(), true);
+                            let dl = compute_display_layout_ex(
+                                hdr_supported,
+                                displays.len(),
+                                warmth_slider_shown(),
+                            );
                             let next = if dl
                                 .link_all_y
                                 .map(|ly| rect_hit(display_link_all_rect(st.width, ly), x, y))
@@ -12813,7 +12812,7 @@ unsafe fn flyout_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                             let dl = compute_display_layout_ex(
                                                 *hdr_supported,
                                                 displays.len(),
-                                                true,
+                                                warmth_slider_shown(),
                                             );
                                             if (dl.total_h - st.height).abs() > 1.0 {
                                                 next_h = Some(dl.total_h);
@@ -12859,8 +12858,11 @@ unsafe fn flyout_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                 }
                                 *ddc_loading =
                                     matches!(get_ddc_brightness_state(), BrightnessState::Probing);
-                                let dl =
-                                    compute_display_layout_ex(hdr_supported, displays.len(), true);
+                                let dl = compute_display_layout_ex(
+                                    hdr_supported,
+                                    displays.len(),
+                                    warmth_slider_shown(),
+                                );
                                 if (dl.total_h - st.height).abs() > 1.0 {
                                     next_h = Some(dl.total_h);
                                 }
@@ -14138,7 +14140,7 @@ pub fn show_display_flyout_ex(
             topology,
         )
     };
-    let dl = compute_display_layout_ex(hdr_supported, displays.len(), true);
+    let dl = compute_display_layout_ex(hdr_supported, displays.len(), warmth_slider_shown());
     show_flyout_window_ex(
         anchor_x_px,
         top_px,
@@ -14285,12 +14287,6 @@ pub fn show_calendar_flyout(
         glass_win_shell::current_notification_bridge_status(),
         NotificationBridgeStatus::Disabled
     );
-    let dnd_supported = is_focus_dnd_supported();
-    let dnd_active = if dnd_supported {
-        is_focus_dnd_active()
-    } else {
-        false
-    };
     let now_unix_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -14310,8 +14306,6 @@ pub fn show_calendar_flyout(
             view_month: now.month as u32,
             selected_date: None,
             bridge_disabled,
-            dnd_active,
-            dnd_supported,
             notifications,
             expanded_app: None,
             notif_scroll: 0,

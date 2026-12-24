@@ -474,6 +474,12 @@ fn resolve_dock_monitor(cfg: &DockConfig) -> MonitorDescriptor {
 }
 
 thread_local! {
+    /// The context menu of the Dock is on screen. A `Cell` of its own: the window procedure asks
+    /// while `HOST` is borrowed.
+    static MENU_SHOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+thread_local! {
     /// The screen the Dock last followed the pointer to.
     static FOLLOWED_MONITOR: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
 }
@@ -3825,8 +3831,10 @@ fn open_dock_context_menu_safe(x_px: i32, y_px: i32, from_tray: bool) {
     };
 
     // 2. Run modal pure-typography glass popover with NO active RefCell borrows!
+    let was_open = MENU_SHOWN.replace(true);
     let selected =
         show_glass_popover_themed_rtl(ax, ay, PopoverAnchor::AboveDock, &theme, rtl, entries);
+    MENU_SHOWN.set(was_open);
 
     // 3. Release menu lock & snapshot state while dropping HOST `RefCell` borrow BEFORE executing
     //    ANY external command (`WinXAction::execute`, `empty_recycle_bin`, `launch_app`,
@@ -4799,6 +4807,13 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                 open_dock_context_menu_safe(0, 0, true);
             }
             LRESULT(0)
+        }
+        // The empty canvas of the Dock reaches over the lower rows of its menu. A raise while the
+        // menu is open would give the Dock the clicks meant for those rows.
+        WM_WINDOWPOSCHANGING if MENU_SHOWN.get() && lparam.0 != 0 => {
+            // SAFETY: for this message `lparam` points to the `WINDOWPOS` being applied.
+            unsafe { (*(lparam.0 as *mut WINDOWPOS)).flags |= SWP_NOZORDER };
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_WINDOWPOSCHANGED => {
             HOST.with(|cell| {

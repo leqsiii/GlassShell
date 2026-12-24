@@ -76,6 +76,9 @@ fn animations_enabled() -> bool {
 
 /// Windows' own "Transparency effects" switch, for the current user.
 pub fn set_transparency(on: bool) -> Result<(), String> {
+    if crate::package::blocks_registry_write("Transparency effects") {
+        return Err("The Store package cannot change transparency effects".into());
+    }
     let value = u32::from(on);
     // SAFETY: `value` is one DWORD and the strings are static.
     let status = unsafe {

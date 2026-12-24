@@ -20,25 +20,25 @@ use glass_powertools::{
     set_ddc_brightness, BrightnessState, SemanticBadgeTone, StatusEventKind, StatusNoticePayload,
 };
 use glass_win_shell::{
-    control_media_session_async, crossed_slider_detent, extract_icon_from_path,
-    focus_media_source_window, get_battery_details, get_cached_bt_devices,
+    color_filters_switchable, control_media_session_async, crossed_slider_detent,
+    extract_icon_from_path, focus_media_source_window, get_battery_details, get_cached_bt_devices,
     get_cached_network_state, get_master_mic_volume, get_master_volume, get_mobile_hotspot_state,
     get_network_summary_no_location, get_night_light_strength, is_awake_enabled, is_camera_in_use,
     is_color_filters_enabled, is_energy_saver_effective, is_focus_dnd_active,
-    is_focus_dnd_supported, is_high_contrast_enabled, is_live_captions_running,
-    is_magnifier_running, is_narrator_running, is_night_light_enabled, is_night_light_supported,
-    is_osk_running, launch_app, list_bluetooth_devices, night_light_strength_to_kelvin,
-    open_accessibility_settings, open_airplane_mode_settings, open_battery_saver_settings,
-    open_camera_app, open_camera_settings, open_captions_settings, open_color_filters_settings,
-    open_focus_assist, open_high_contrast_settings, open_hotspot_settings, open_narrator_settings,
-    open_night_light, pick_executable_path, query_airplane_mode_effective,
-    query_all_media_sessions_with_artwork, query_bluetooth_radio_state, set_airplane_mode_enabled,
-    set_awake_enabled, set_bluetooth_radio_enabled, set_focus_dnd_active, set_master_volume,
-    set_mobile_hotspot_enabled, set_night_light_enabled, set_night_light_strength_live,
-    set_wifi_radio_enabled, toggle_color_filters, toggle_energy_saver_detailed,
-    toggle_high_contrast, toggle_live_captions, toggle_magnifier, toggle_master_mic_mute,
-    toggle_master_mute, toggle_narrator, toggle_osk, trigger_haptic, BtConnectionState,
-    BtDeviceInfo, EnergySaverToggleOutcome, HapticCue, MediaControlCmd, MediaSessionItem,
+    is_high_contrast_enabled, is_live_captions_running, is_magnifier_running, is_narrator_running,
+    is_night_light_enabled, is_night_light_supported, is_osk_running, launch_app,
+    list_bluetooth_devices, night_light_strength_to_kelvin, open_accessibility_settings,
+    open_airplane_mode_settings, open_battery_saver_settings, open_camera_app,
+    open_camera_settings, open_captions_settings, open_color_filters_settings, open_focus_assist,
+    open_high_contrast_settings, open_hotspot_settings, open_narrator_settings, open_night_light,
+    pick_executable_path, query_airplane_mode_effective, query_all_media_sessions_with_artwork,
+    query_bluetooth_radio_state, set_airplane_mode_enabled, set_awake_enabled,
+    set_bluetooth_radio_enabled, set_master_volume, set_mobile_hotspot_enabled,
+    set_night_light_enabled, set_night_light_strength_live, set_wifi_radio_enabled,
+    toggle_color_filters, toggle_energy_saver_detailed, toggle_high_contrast, toggle_live_captions,
+    toggle_magnifier, toggle_master_mic_mute, toggle_master_mute, toggle_narrator, toggle_osk,
+    trigger_haptic, BtConnectionState, BtDeviceInfo, EnergySaverToggleOutcome, HapticCue,
+    MediaControlCmd, MediaSessionItem,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -267,8 +267,6 @@ struct CcAsyncSnapshot {
     night_light_enabled: bool,
     night_light_strength: f32,
     night_light_kelvin: u32,
-    focus_supported: bool,
-    dnd_active: bool,
     awake: bool,
     a11y_magnifier: bool,
     color_filters_enabled: bool,
@@ -307,8 +305,6 @@ impl Default for CcAsyncSnapshot {
             night_light_enabled: false,
             night_light_strength: 0.58,
             night_light_kelvin: 3400,
-            focus_supported: true,
-            dnd_active: false,
             awake: false,
             a11y_magnifier: false,
             color_filters_enabled: false,
@@ -364,12 +360,6 @@ fn collect_cc_snapshot_fast() -> CcAsyncSnapshot {
     let (volume, muted) = get_master_volume().unwrap_or((0.5, false));
     let (_, mic_muted) = get_master_mic_volume().unwrap_or((1.0, false));
     let bat = get_battery_details();
-    let focus_supported = is_focus_dnd_supported();
-    let dnd_active = if focus_supported {
-        is_focus_dnd_active()
-    } else {
-        false
-    };
     let energy_saver = bat.battery_saver || is_energy_saver_effective();
     let (nl_strength, nl_kelvin) = get_night_light_strength();
     CcAsyncSnapshot {
@@ -398,8 +388,6 @@ fn collect_cc_snapshot_fast() -> CcAsyncSnapshot {
         night_light_enabled: is_night_light_enabled().unwrap_or(false),
         night_light_strength: nl_strength,
         night_light_kelvin: nl_kelvin,
-        focus_supported,
-        dnd_active,
         awake: is_awake_enabled(),
         a11y_magnifier: is_magnifier_running(),
         color_filters_enabled: is_color_filters_enabled(),
@@ -456,7 +444,6 @@ enum CcOpKey {
     Airplane,
     EnergySaver,
     NightLight,
-    FocusDnd,
     Hotspot,
     A11yMagnifier,
     A11yColorFilters,
@@ -475,7 +462,6 @@ enum CcOp {
     Airplane(isize, bool),
     EnergySaver(isize, bool),
     NightLight(isize, bool),
-    FocusDnd(isize, bool),
     Hotspot(isize, bool),
     Toggle(isize, CcOpKey),
 }
@@ -563,10 +549,6 @@ fn submit_cc_op(key: CcOpKey, op: CcOp) {
                     }
                     CcOp::NightLight(h, en) => {
                         let _ = set_night_light_enabled(en);
-                        h
-                    }
-                    CcOp::FocusDnd(h, en) => {
-                        let _ = set_focus_dnd_active(en);
                         h
                     }
                     CcOp::Hotspot(h, en) => {
@@ -689,7 +671,10 @@ fn tile_def_from_id(id: &str) -> Option<(CcHitTarget, Option<CcHitTarget>)> {
         "airplane" => Some((CcHitTarget::Airplane, None)),
         "accessibility" => Some((CcHitTarget::Accessibility, None)),
         "energy_saver" => Some((CcHitTarget::EnergySaver, None)),
-        "night_light" => Some((CcHitTarget::NightLight, Some(CcHitTarget::NightLightOpen))),
+        "night_light" => Some((
+            CcHitTarget::NightLight,
+            (!glass_win_shell::package::is_packaged()).then_some(CcHitTarget::NightLightOpen),
+        )),
         "focus_dnd" => Some((CcHitTarget::FocusDnd, None)),
         "hotspot" => Some((CcHitTarget::Hotspot, None)),
         "projection" => Some((CcHitTarget::Projection, Some(CcHitTarget::ProjectionOpen))),
@@ -1834,7 +1819,6 @@ impl ControlCenterState {
             CcHitTarget::Airplane => self.snap.airplane_mode,
             CcHitTarget::EnergySaver => self.snap.energy_saver,
             CcHitTarget::NightLight => self.snap.night_light_enabled,
-            CcHitTarget::FocusDnd => self.snap.dnd_active,
             CcHitTarget::Hotspot => self.snap.hotspot_enabled,
             CcHitTarget::ThemeToggle => user_theme_is_dark(self.tokens.dark, self.tokens.flipped),
             CcHitTarget::Awake => self.snap.awake,
@@ -2526,6 +2510,12 @@ impl ControlCenterState {
                 self.render();
                 submit_cc_op(CcOpKey::EnergySaver, CcOp::EnergySaver(hwnd_raw, next));
             }
+            // The Store package cannot switch Night light, so both halves of the tile lead to Windows.
+            CcHitTarget::NightLight | CcHitTarget::NightLightOpen
+                if glass_win_shell::package::is_packaged() =>
+            {
+                open_night_light();
+            }
             CcHitTarget::NightLight => {
                 if right_click {
                     self.view = CcView::NightLight;
@@ -2556,18 +2546,8 @@ impl ControlCenterState {
                 self.mark_animating();
                 self.render();
             }
-            CcHitTarget::FocusDnd => {
-                if right_click || !self.snap.focus_supported {
-                    open_focus_assist();
-                    return;
-                }
-                let next = !self.snap.dnd_active;
-                self.snap.dnd_active = next;
-                trigger_haptic(HapticCue::Toggle);
-                self.mark_animating();
-                self.render();
-                submit_cc_op(CcOpKey::FocusDnd, CcOp::FocusDnd(hwnd_raw, next));
-            }
+            // Windows offers no way to switch or read it, so the tile leads there.
+            CcHitTarget::FocusDnd => open_focus_assist(),
             CcHitTarget::Hotspot => {
                 if right_click || !self.snap.hotspot_supported {
                     open_hotspot_settings();
@@ -2746,7 +2726,7 @@ impl ControlCenterState {
                 );
             }
             CcHitTarget::A11yColorFilters => {
-                if right_click {
+                if right_click || !color_filters_switchable() {
                     open_color_filters_settings();
                     return;
                 }

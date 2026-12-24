@@ -15711,17 +15711,6 @@ pub(crate) const EXTRA_CATALOG: &[ExtraEntry] = &[
         ],
     ),
     (
-        "wp.apply",
-        [
-            "Apply Wallpaper", "Застосувати шпалери", "Применить обои", "تطبيق الخلفية",
-            "Приложи тапет", "应用壁纸", "套用桌布", "Použít tapetu",
-            "Achtergrond toepassen", "Appliquer le fond", "Hintergrund anwenden", "Εφαρμογή ταπετσαρίας",
-            "Háttér alkalmazása", "Applica sfondo", "壁紙を適用", "배경화면 적용",
-            "Zastosuj tapetę", "Aplicar papel", "Aplicar papel", "Použiť tapetu",
-            "Aplicar fondo", "Tillämpa bakgrund", "ใช้วอลเปเปอร์", "Duvar Kağıdını Uygula", "Áp dụng hình nền",
-        ],
-    ),
-    (
         "wp.applied",
         [
             "Wallpaper applied", "Шпалери застосовано", "Обои применены", "تم تطبيق الخلفية",

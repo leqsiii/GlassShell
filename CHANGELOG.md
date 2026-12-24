@@ -6,10 +6,18 @@ All notable changes to GlassShell are documented in this file.
 
 ### Added
 - **Microsoft Store package** (`packaging/msix`, `scripts/build-msix.ps1`, `glass_win_shell::package`): the same program in an MSIX. Data lives in the package folder, *Start with Windows* uses a startup task, and the Store installs updates. The first start explains that the Windows taskbar will be hidden, and closing that window changes nothing.
+- **Windows settings in the Store package:** the package keeps registry virtualization, so it does not write Windows' own switches. Transparency, Night light and the taskbar buttons open the page in Windows Settings. Auto-hide of the taskbar and the wallpaper work as before.
 - **Notifications in the Store package** come from `UserNotificationListener`, so they follow the notification access permission of Windows. The portable version works as before.
 - **Privacy policy** ([PRIVACY.md](PRIVACY.md)).
 
+### Changed
+- **Wallpaper** has one button. A picture, mode, fit, dimming, blur or color is a change like any other and reaches Windows with *Apply Changes*. A double click and the picture's menu still set it at once.
+- **Do not disturb** (Control Center tile and the moon in the calendar) opens the page in Windows Settings. Windows has no supported way to switch it, and the old switch did nothing.
+
 ### Fixed
+- The bottom rows of the Dock menus could not be clicked: *GlassShell Settings*, *Disable Dock* and *Remove from Dock*.
+- Setting a wallpaper no longer saves other changes that were not applied yet, and *Apply Changes* now sends new dimming, blur and fit to Windows.
+- Store package: the color filters tile no longer shows "on" when it can only open Windows Settings, and the Night light tile is one button.
 - Windows 11 no longer asks for your location when GlassShell starts. The background check for the "Wi-Fi connected" notice now reads the network name in a way that needs no permission.
 
 ## [1.1.0] - 2026-12-23

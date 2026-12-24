@@ -3010,17 +3010,11 @@ fn draw_wallpaper_hero_preview(p: &mut PageCtx, controls: &mut Vec<HitControl>, 
     }
     *y += hero_h + 12.0;
 
-    // Action row (One Primary CTA: Apply Wallpaper)
+    // Action row. A chosen picture is applied by the Apply Changes bar.
     let btn_h = 32.0;
     let has_prev = !wp.previous_windows_wallpaper.trim().is_empty()
         || wp.previous_windows_solid_color.is_some();
-    let btns: [(&str, ButtonVariant, bool, ControlAction); 4] = [
-        (
-            p.lang.t("wp.apply"),
-            ButtonVariant::Primary,
-            !p.st.wp.busy,
-            ControlAction::ApplySelectedWallpaper,
-        ),
+    let btns: [(&str, ButtonVariant, bool, ControlAction); 3] = [
         (
             p.lang.t("wp.extract_accent"),
             ButtonVariant::Secondary,
@@ -3689,8 +3683,8 @@ fn render_wallpaper(
                 let path_str = item.path.to_string_lossy();
                 let is_selected = !p.st.wp.selected_path.is_empty()
                     && path_str.eq_ignore_ascii_case(&p.st.wp.selected_path);
-                let is_active = !wp.active_wallpaper.is_empty()
-                    && path_str.eq_ignore_ascii_case(&wp.active_wallpaper);
+                let applied = &p.st.draft_mgr.committed.config.wallpaper.active_wallpaper;
+                let is_active = !applied.is_empty() && path_str.eq_ignore_ascii_case(applied);
                 let is_day = !wp.day_wallpaper.is_empty()
                     && path_str.eq_ignore_ascii_case(&wp.day_wallpaper);
                 let is_night = !wp.night_wallpaper.is_empty()

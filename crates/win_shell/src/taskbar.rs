@@ -920,6 +920,17 @@ pub fn apply_windows_taskbar_settings(
     prev: &WindowsTaskbarSettings,
     next: &WindowsTaskbarSettings,
 ) -> Result<(), String> {
+    // The package cannot write where Explorer reads. Auto-hide is a shell call, so it still works.
+    let auto_hide_only;
+    let next = if crate::package::is_packaged() {
+        auto_hide_only = WindowsTaskbarSettings {
+            auto_hide: next.auto_hide,
+            ..*prev
+        };
+        &auto_hide_only
+    } else {
+        next
+    };
     let caps = WindowsTaskbarCapabilities::for_build(next.os_build);
     let mut notify_tray = false;
 

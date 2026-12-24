@@ -3805,6 +3805,7 @@ impl StartState {
                     let target = if slot > from { slot - 1 } else { slot };
                     if self.prefs.reorder_group(&t.group_id, target) {
                         self.prefs_changed = true;
+                        self.rebuild();
                     }
                 }
             }

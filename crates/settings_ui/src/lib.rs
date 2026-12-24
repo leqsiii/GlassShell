@@ -2961,6 +2961,14 @@ impl SettingsState {
                 self.config.start_menu.show_recent = !self.config.start_menu.show_recent;
                 self.on_draft_mutated();
             }
+            ControlAction::ToggleStartMenuDock => {
+                self.config.start_menu.always_show_dock = !self.config.start_menu.always_show_dock;
+                self.on_draft_mutated();
+            }
+            ControlAction::SetStartMenuTabTone(tone) => {
+                self.config.start_menu.tabs_tone = tone;
+                self.on_draft_mutated();
+            }
             ControlAction::ToggleStartBtn => {
                 self.config.dock.show_start_button = !self.config.dock.show_start_button;
                 self.on_draft_mutated();

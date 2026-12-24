@@ -507,11 +507,12 @@ pub(super) fn render_dock(
 }
 
 pub(super) fn render_start_menu(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f32) {
+    use glass_core::StartMenuTabTone;
     let sm = &p.st.config.start_menu;
     let lang = p.lang;
     let th = toggle_row_h(p.tokens);
     section_heading(p, y, lang.t("tab.start_menu"));
-    let mut g = InsetGroup::begin(p, *y, th * 2.0);
+    let mut g = InsetGroup::begin(p, *y, th * 4.0);
     group_toggle_row(
         &mut g,
         p,
@@ -521,6 +522,39 @@ pub(super) fn render_start_menu(p: &mut PageCtx, controls: &mut Vec<HitControl>,
         lang.t("set.start_menu_show_recent_desc"),
         sm.show_recent,
         ControlAction::ToggleStartMenuRecent,
+        controls,
+    );
+    let dark = sm.tabs_tone == StartMenuTabTone::Dark;
+    let tone_items = [
+        (
+            lang.t("theme.dark"),
+            dark,
+            ControlAction::SetStartMenuTabTone(StartMenuTabTone::Dark),
+        ),
+        (
+            lang.t("theme.light"),
+            !dark,
+            ControlAction::SetStartMenuTabTone(StartMenuTabTone::Light),
+        ),
+    ];
+    group_segmented_row(
+        &mut g,
+        p,
+        y,
+        Some("start_menu.tabs_tone"),
+        Some(lang.t("set.start_menu_tab_tone_title")),
+        &tone_items,
+        controls,
+    );
+    group_toggle_row(
+        &mut g,
+        p,
+        y,
+        "start_menu.always_show_dock",
+        lang.t("set.start_menu_dock_open_title"),
+        lang.t("set.start_menu_dock_open_desc"),
+        sm.always_show_dock,
+        ControlAction::ToggleStartMenuDock,
         controls,
     );
     group_toggle_row(

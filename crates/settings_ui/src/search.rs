@@ -291,6 +291,22 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         keywords: "start menu recent files recommended inicio recientes recomendado archivos",
     },
     SearchEntry {
+        id: "start_menu.tabs_tone",
+        tab: SettingsTab::StartMenu,
+        title_key: "set.start_menu_tab_tone_title",
+        fallback_title: None,
+        desc_key: "set.start_menu_tab_tone_title",
+        keywords: "start menu tabs tone dark light pestañas tono oscuro claro inicio",
+    },
+    SearchEntry {
+        id: "start_menu.always_show_dock",
+        tab: SettingsTab::StartMenu,
+        title_key: "set.start_menu_dock_open_title",
+        fallback_title: None,
+        desc_key: "set.start_menu_dock_open_desc",
+        keywords: "start menu dock always show visible inicio mostrar siempre visible",
+    },
+    SearchEntry {
         id: "start_menu.size_locked",
         tab: SettingsTab::StartMenu,
         title_key: "set.start_menu_size_lock_title",

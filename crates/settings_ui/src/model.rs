@@ -7,8 +7,8 @@ use glass_core::{
     AppConfig, BatteryDisplayMode, BeatRimIntensity, ChromaticEdgeMode, CornerPreset, DockConfig,
     DockMonitorMode, GlassIslandMode, GlassPreset, LogLevel, ModuleVisibility,
     NotificationBannerPosition, PerformanceProfile, SpaceGridPreset, SpacesStore, SplitCenter,
-    Spring, StartMenuTabTone, ThemeMode, TopBarConfig, TopBarModulesConfig, TopBarMonitorMode,
-    UiDensity, UiLang, UpdateChannel, VisualizerPalette, WallpaperFit, WallpaperMode,
+    Spring, ThemeMode, TopBarConfig, TopBarModulesConfig, TopBarMonitorMode, UiDensity, UiLang,
+    UpdateChannel, VisualizerPalette, WallpaperFit, WallpaperMode,
 };
 use glass_gfx::{FontWeight, GfxSurface, IconBitmap, MotionTokens, TextAlign};
 use glass_win_shell::{
@@ -316,7 +316,6 @@ pub fn reset_section_to_defaults(
         SettingsTab::StartMenu => {
             cfg.start_menu.show_recent = def.start_menu.show_recent;
             cfg.start_menu.size_locked = def.start_menu.size_locked;
-            cfg.start_menu.tabs_tone = def.start_menu.tabs_tone;
             cfg.start_menu.always_show_dock = def.start_menu.always_show_dock;
         }
         SettingsTab::Previews => {
@@ -737,7 +736,6 @@ pub enum ControlAction {
     ToggleStartMenuSizeLock,
     ToggleStartMenuRecent,
     ToggleStartMenuDock,
-    SetStartMenuTabTone(StartMenuTabTone),
     ToggleStartBtn,
     ToggleLaunchpadBtn,
     ToggleCalendarAndMin,

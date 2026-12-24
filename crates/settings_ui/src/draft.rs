@@ -927,20 +927,6 @@ impl SettingsDraftManager {
             old_c.start_menu.always_show_dock,
             new_c.start_menu.always_show_dock,
         );
-        if old_c.start_menu.tabs_tone != new_c.start_menu.tabs_tone {
-            let tone = |t: glass_core::StartMenuTabTone| match t {
-                glass_core::StartMenuTabTone::Dark => lang.t("theme.dark"),
-                glass_core::StartMenuTabTone::Light => lang.t("theme.light"),
-            };
-            items.push(DraftChangeItem {
-                tab: SettingsTab::StartMenu,
-                setting_id: "start_menu.tabs_tone",
-                label_key: "set.start_menu_tab_tone_title",
-                old_value: tone(old_c.start_menu.tabs_tone).to_string(),
-                new_value: tone(new_c.start_menu.tabs_tone).to_string(),
-                requires_restart: false,
-            });
-        }
         push_bool!(
             SettingsTab::StartMenu,
             "start_menu.size_locked",

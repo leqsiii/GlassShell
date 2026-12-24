@@ -524,15 +524,6 @@ pub const START_MENU_MAX_WIDTH: f32 = 1400.0;
 pub const START_MENU_MIN_HEIGHT: f32 = 500.0;
 pub const START_MENU_MAX_HEIGHT: f32 = 1000.0;
 
-/// Neutral tone applied to Start Menu tab pills and their body.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum StartMenuTabTone {
-    #[default]
-    Dark,
-    Light,
-}
-
 /// Geometry and size locking for GlassShell's Start Menu.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StartMenuConfig {
@@ -545,9 +536,6 @@ pub struct StartMenuConfig {
     /// Show the Recent files section on the Start Menu home view.
     #[serde(default = "default_true")]
     pub show_recent: bool,
-    /// Subtle neutral tone used by Start Menu tabs and their body.
-    #[serde(default)]
-    pub tabs_tone: StartMenuTabTone,
     /// Keep the Dock visible while the Start Menu is open.
     #[serde(default)]
     pub always_show_dock: bool,
@@ -560,7 +548,6 @@ impl Default for StartMenuConfig {
             height: default_start_menu_height(),
             size_locked: false,
             show_recent: true,
-            tabs_tone: StartMenuTabTone::Dark,
             always_show_dock: false,
         }
     }
@@ -3018,16 +3005,15 @@ mod tests {
         assert_eq!(def.height, 680.0);
         assert!(!def.size_locked);
         assert!(def.show_recent);
-        assert_eq!(def.tabs_tone, StartMenuTabTone::Dark);
         assert!(!def.always_show_dock);
         let parsed: AppConfig = toml::from_str("schema_version = 3\n").unwrap();
         assert_eq!(parsed.start_menu, def);
-        let hidden_recent: AppConfig = toml::from_str(
-            "[start_menu]\nshow_recent = false\ntabs_tone = \"light\"\nalways_show_dock = true\n",
-        )
-        .unwrap();
+        let legacy_tone: AppConfig =
+            toml::from_str("[start_menu]\ntabs_tone = \"light\"\n").unwrap();
+        assert_eq!(legacy_tone.start_menu, def);
+        let hidden_recent: AppConfig =
+            toml::from_str("[start_menu]\nshow_recent = false\nalways_show_dock = true\n").unwrap();
         assert!(!hidden_recent.start_menu.show_recent);
-        assert_eq!(hidden_recent.start_menu.tabs_tone, StartMenuTabTone::Light);
         assert!(hidden_recent.start_menu.always_show_dock);
         let encoded = toml::to_string(&hidden_recent).unwrap();
         let decoded: AppConfig = toml::from_str(&encoded).unwrap();

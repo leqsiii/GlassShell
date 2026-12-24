@@ -8,21 +8,22 @@ use crate::overlay::{
 };
 use glass_core::logging::log_msg;
 use glass_core::{
-    LogLevel, Spring, StartMenuConfig, StartMenuGroupApp, StartMenuPrefs, StartMenuTabTone,
-    SurfaceRole, ThemeConfig, UiLang, MAX_START_MENU_GROUPS, MAX_START_MENU_GROUP_NAME_CHARS,
-    MAX_START_MENU_PAGES, MAX_START_MENU_PAGE_NAME_CHARS, R_POPOVER, START_MENU_MAX_HEIGHT,
-    START_MENU_MAX_WIDTH, START_MENU_MIN_HEIGHT, START_MENU_MIN_WIDTH,
+    LogLevel, Spring, StartMenuConfig, StartMenuGroupApp, StartMenuPrefs, SurfaceRole, ThemeConfig,
+    UiLang, MAX_START_MENU_GROUPS, MAX_START_MENU_GROUP_NAME_CHARS, MAX_START_MENU_PAGES,
+    MAX_START_MENU_PAGE_NAME_CHARS, R_POPOVER, START_MENU_MAX_HEIGHT, START_MENU_MAX_WIDTH,
+    START_MENU_MIN_HEIGHT, START_MENU_MIN_WIDTH,
 };
 use glass_gfx::motion::{
     bezier_enter, CARD_ENTER_SLIDE_DIP, POPOVER_ENTER_SCALE, REDUCED_MOTION_FADE_MS, STAGGER_MS,
 };
 use glass_gfx::{
-    color_with_alpha, draw_glass_surface, draw_search_field, draw_specular_rim, draw_tile_plate,
-    draw_vec_chevron_left, draw_vec_chevron_right, draw_vec_gear, draw_vec_power, draw_vec_search,
-    force_foreground_window, monitor_from_cursor, os_backdrop_tier, show_glass_popover_themed_rtl,
-    ActiveModalGuard, ControlState, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow,
-    GlassSurfaceLevel, IconBitmap, OsBackdropTier, PopoverAnchor, PopoverEntry,
-    RoundedBlurBackdrop, TextAlign, HAIRLINE_DARK, HAIRLINE_LIGHT,
+    color_with_alpha, draw_glass_surface, draw_search_field_editing, draw_specular_rim,
+    draw_tile_plate, draw_vec_chevron_left, draw_vec_chevron_right, draw_vec_gear, draw_vec_power,
+    draw_vec_search, force_foreground_window, monitor_from_cursor, os_backdrop_tier,
+    search_field_text_rect, show_glass_popover_themed_rtl, ActiveModalGuard, ControlState,
+    DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, GlassSurfaceLevel, IconBitmap,
+    OsBackdropTier, PopoverAnchor, PopoverEntry, RoundedBlurBackdrop, TextAlign, HAIRLINE_DARK,
+    HAIRLINE_LIGHT,
 };
 use glass_win_shell::file_search::{
     list_settings_tasks, open_settings_task, parent_folder, FileHit, FolderScan, SearchIndex,
@@ -53,8 +54,8 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, VK_APPS, VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE,
-    VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
+    GetKeyState, ReleaseCapture, SetCapture, VK_APPS, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN,
+    VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetForegroundWindow, IsWindow,
@@ -198,39 +199,81 @@ fn plan_scroll(max: f32, current: f32, delta: f32) -> Option<f32> {
     Some((current + delta).clamp(0.0, max))
 }
 
-#[derive(Clone, Copy)]
-struct TabTonePalette {
-    fill: D2D1_COLOR_F,
-    float_fill: D2D1_COLOR_F,
-    hover_fill: D2D1_COLOR_F,
-    border: D2D1_COLOR_F,
-    active_text: D2D1_COLOR_F,
-    inactive_text: D2D1_COLOR_F,
-    hover_text: D2D1_COLOR_F,
+const TAB_GRAY: f32 = 0.5;
+
+fn neutral_gray(alpha: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: TAB_GRAY,
+        g: TAB_GRAY,
+        b: TAB_GRAY,
+        a: alpha,
+    }
 }
 
-fn tab_tone_palette(tone: StartMenuTabTone) -> TabTonePalette {
-    let c = |r: f32, g: f32, b: f32, a: f32| D2D1_COLOR_F { r, g, b, a };
-    match tone {
-        StartMenuTabTone::Dark => TabTonePalette {
-            fill: c(0.13, 0.14, 0.165, 0.72),
-            float_fill: c(0.22, 0.23, 0.265, 0.52),
-            hover_fill: c(0.26, 0.275, 0.315, 0.64),
-            border: c(1.0, 1.0, 1.0, 0.14),
-            active_text: c(0.94, 0.95, 0.97, 0.98),
-            inactive_text: c(0.88, 0.90, 0.93, 0.84),
-            hover_text: c(0.97, 0.98, 1.0, 0.96),
-        },
-        StartMenuTabTone::Light => TabTonePalette {
-            fill: c(0.875, 0.885, 0.905, 0.76),
-            float_fill: c(0.80, 0.815, 0.845, 0.55),
-            hover_fill: c(0.88, 0.89, 0.915, 0.68),
-            border: c(0.09, 0.10, 0.13, 0.13),
-            active_text: c(0.10, 0.11, 0.14, 0.96),
-            inactive_text: c(0.18, 0.20, 0.24, 0.84),
-            hover_text: c(0.08, 0.09, 0.12, 0.97),
-        },
+fn char_boundary(text: &str, char_idx: usize) -> usize {
+    text.char_indices()
+        .nth(char_idx)
+        .map_or(text.len(), |(i, _)| i)
+}
+
+fn clamp_cursor(text: &str, cursor: &mut usize) {
+    *cursor = (*cursor).min(text.chars().count());
+}
+
+fn insert_char_at(text: &mut String, cursor: &mut usize, ch: char, max_chars: usize) -> bool {
+    if text.chars().count() >= max_chars {
+        return false;
     }
+    clamp_cursor(text, cursor);
+    let at = char_boundary(text, *cursor);
+    text.insert(at, ch);
+    *cursor += 1;
+    true
+}
+
+fn backspace_at(text: &mut String, cursor: &mut usize) -> bool {
+    clamp_cursor(text, cursor);
+    if *cursor == 0 {
+        return false;
+    }
+    let end = char_boundary(text, *cursor);
+    let start = char_boundary(text, *cursor - 1);
+    text.replace_range(start..end, "");
+    *cursor -= 1;
+    true
+}
+
+fn delete_at(text: &mut String, cursor: &mut usize) -> bool {
+    clamp_cursor(text, cursor);
+    if *cursor >= text.chars().count() {
+        return false;
+    }
+    let start = char_boundary(text, *cursor);
+    let end = char_boundary(text, *cursor + 1);
+    text.replace_range(start..end, "");
+    true
+}
+
+fn cursor_left(cursor: &mut usize) {
+    *cursor = cursor.saturating_sub(1);
+}
+
+fn cursor_right(text: &str, cursor: &mut usize) {
+    if *cursor < text.chars().count() {
+        *cursor += 1;
+    }
+}
+
+fn cursor_home(cursor: &mut usize) {
+    *cursor = 0;
+}
+
+fn cursor_end(text: &str, cursor: &mut usize) {
+    *cursor = text.chars().count();
+}
+
+fn text_prefix(text: &str, count: usize) -> String {
+    text.chars().take(count).collect()
 }
 
 /// Returns `(thumb_top, thumb_height)` when `content_h` overflows `visible_h`.
@@ -312,6 +355,18 @@ enum DragState {
 struct RenameState {
     group_id: String,
     buffer: String,
+    cursor: usize,
+}
+
+impl RenameState {
+    fn new(group_id: String, buffer: String) -> Self {
+        let cursor = buffer.chars().count();
+        Self {
+            group_id,
+            buffer,
+            cursor,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -413,7 +468,9 @@ enum Target {
     PageNext,
     PageDot(usize),
     PageTitle,
+    // Actions beyond the scrollable viewport are drawn from state.
     Scrollbar,
+    SearchField,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -530,6 +587,7 @@ struct StartState {
 
     view: View,
     query: String,
+    query_cursor: usize,
     apps: Vec<InstalledApp>,
     apps_rev: u64,
     prefs: StartMenuPrefs,
@@ -574,7 +632,6 @@ struct StartState {
     scroll_spring: Spring,
     scrollbar_drag: Option<f32>,
     show_recent: bool,
-    tabs_tone: StartMenuTabTone,
     rename_page: Option<RenameState>,
     last_title_click: Option<Instant>,
     rename_group: Option<RenameState>,
@@ -797,6 +854,7 @@ impl StartState {
     }
 
     fn query_changed(&mut self) {
+        clamp_cursor(&self.query, &mut self.query_cursor);
         let q = self.query.trim().to_string();
         self.set_view(if q.is_empty() {
             View::Home
@@ -1728,20 +1786,193 @@ impl StartState {
         }
     }
 
-    /// Rounded top corners, square bottom, for the tab connected to its body.
+    /// Rounded top corners, square bottom, single fill pass for the active tab.
     fn fill_top_rounded(&self, r: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F) {
-        self.fill(r, radius, color);
-        if r.bottom - r.top > radius {
-            self.fill(
-                rect(
-                    r.left,
-                    r.top + radius,
-                    r.right - r.left,
-                    r.bottom - r.top - radius,
-                ),
-                0.0,
-                color,
+        let w = r.right - r.left;
+        let h = r.bottom - r.top;
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let rad = radius.min(w * 0.5).min(h * 0.5);
+        if h <= rad {
+            self.fill(r, rad, color);
+            return;
+        }
+        let clip = rect(r.left, r.top, w, h - rad);
+        unsafe {
+            self.surface
+                .d2d_ctx
+                .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
+        self.fill(r, rad, color);
+        unsafe {
+            self.surface.d2d_ctx.PopAxisAlignedClip();
+        }
+        self.fill(rect(r.left, r.bottom - rad, w, rad), 0.0, color);
+    }
+
+    /// Square top corners, rounded bottom corners, single fill pass for the tab body.
+    fn fill_bottom_rounded(&self, r: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F) {
+        let w = r.right - r.left;
+        let h = r.bottom - r.top;
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let rad = radius.min(w * 0.5).min(h * 0.5);
+        if h <= rad {
+            self.fill(r, rad, color);
+            return;
+        }
+        let clip = rect(r.left, r.top + rad, w, h - rad);
+        unsafe {
+            self.surface
+                .d2d_ctx
+                .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+        }
+        self.fill(r, rad, color);
+        unsafe {
+            self.surface.d2d_ctx.PopAxisAlignedClip();
+        }
+        self.fill(rect(r.left, r.top, w, rad), 0.0, color);
+    }
+
+    fn stroke_tab_body(
+        &self,
+        body: D2D_RECT_F,
+        radius: f32,
+        color: D2D1_COLOR_F,
+        width: f32,
+        gap: Option<(f32, f32)>,
+    ) {
+        let w = body.right - body.left;
+        let h = body.bottom - body.top;
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let rad = radius.min(w * 0.5).min(h * 0.5);
+        let half = width * 0.5;
+        if h > rad {
+            let clip = rect(
+                body.left - width,
+                body.top + rad,
+                w + width * 2.0,
+                h - rad + width,
             );
+            unsafe {
+                self.surface
+                    .d2d_ctx
+                    .PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            }
+            self.stroke_round(body, rad, color, width);
+            unsafe {
+                self.surface.d2d_ctx.PopAxisAlignedClip();
+            }
+        } else {
+            self.stroke_round(body, rad, color, width);
+        }
+        let side_h = rad + half + 0.5;
+        self.fill(
+            rect(body.left - half, body.top - half, width, side_h),
+            0.0,
+            color,
+        );
+        self.fill(
+            rect(body.right - half, body.top - half, width, side_h),
+            0.0,
+            color,
+        );
+        let y = body.top - half;
+        match gap {
+            Some((a, b)) => {
+                let left_w = (a - (body.left - half)).max(0.0);
+                if a > body.left + 0.5 && left_w > 0.0 {
+                    self.fill(rect(body.left - half, y, left_w, width), 0.0, color);
+                }
+                let right_start = b.min(body.right + half);
+                let right_w = ((body.right + half) - right_start).max(0.0);
+                if b < body.right - 0.5 && right_w > 0.0 {
+                    self.fill(rect(right_start, y, right_w, width), 0.0, color);
+                }
+            }
+            None => {
+                self.fill(rect(body.left - half, y, w + width, width), 0.0, color);
+            }
+        }
+    }
+
+    fn text_width(&self, text: &str, size: f32, weight: FontWeight) -> f32 {
+        self.surface
+            .create_font_ex(size, weight, TextAlign::Leading, self.lang.is_rtl())
+            .map(|font| self.surface.measure_text_width(text, &font))
+            .unwrap_or(0.0)
+    }
+
+    fn caret_x(
+        &self,
+        text: &str,
+        cursor: usize,
+        r: D2D_RECT_F,
+        size: f32,
+        weight: FontWeight,
+        align: TextAlign,
+    ) -> f32 {
+        let cursor = cursor.min(text.chars().count());
+        let full = self.text_width(text, size, weight);
+        let prefix = self.text_width(&text_prefix(text, cursor), size, weight);
+        match align {
+            TextAlign::Center => {
+                let cx = (r.left + r.right) * 0.5;
+                if self.lang.is_rtl() {
+                    cx + full * 0.5 - prefix
+                } else {
+                    cx - full * 0.5 + prefix
+                }
+            }
+            _ => {
+                if self.lang.is_rtl() {
+                    r.right - prefix
+                } else {
+                    r.left + prefix
+                }
+            }
+        }
+    }
+
+    fn cursor_from_click(
+        &self,
+        text: &str,
+        x: f32,
+        r: D2D_RECT_F,
+        size: f32,
+        weight: FontWeight,
+        align: TextAlign,
+    ) -> usize {
+        let count = text.chars().count();
+        let mut best = 0;
+        let mut best_dist = f32::INFINITY;
+        for i in 0..=count {
+            let cx = self.caret_x(text, i, r, size, weight, align);
+            let dist = (cx - x).abs();
+            if dist < best_dist {
+                best_dist = dist;
+                best = i;
+            }
+        }
+        best
+    }
+
+    fn draw_text_caret(&self, x: f32, cy: f32) {
+        let color = color_with_alpha(self.tokens.accent, 0.95);
+        if let Ok(brush) = self.surface.get_or_create_brush(color) {
+            unsafe {
+                self.surface.d2d_ctx.DrawLine(
+                    D2D_POINT_2F { x, y: cy - 7.5 },
+                    D2D_POINT_2F { x, y: cy + 7.5 },
+                    &brush,
+                    1.5,
+                    None,
+                );
+            }
         }
     }
 
@@ -1888,16 +2119,103 @@ impl StartState {
         }
     }
 
+    fn search_field_rect(&self) -> D2D_RECT_F {
+        self.mirror(rect(PAD, PAD, self.main_w() - PAD * 2.0, SEARCH_H))
+    }
+
+    fn set_query_cursor_from_x(&mut self, x: f32) {
+        let field = self.search_field_rect();
+        let text_rect = search_field_text_rect(field, self.lang.is_rtl(), !self.query.is_empty());
+        self.query_cursor = self.cursor_from_click(
+            &self.query,
+            x,
+            text_rect,
+            self.tokens.typography.body,
+            FontWeight::Regular,
+            TextAlign::Leading,
+        );
+    }
+
+    fn set_page_title_cursor_from_x(&mut self, x: f32) {
+        let header_w = (self.main_w() - PAD * 2.0) - 140.0;
+        let text_rect = self.mirror(rect(
+            PAD + 8.0,
+            HEADER_Y,
+            (header_w - 16.0).max(1.0),
+            HEADER_H,
+        ));
+        let Some(rn) = self.rename_page.as_ref() else {
+            return;
+        };
+        let cursor = self.cursor_from_click(
+            &rn.buffer,
+            x,
+            text_rect,
+            glass_core::T_SECONDARY,
+            FontWeight::SemiBold,
+            TextAlign::Leading,
+        );
+        if let Some(rn) = self.rename_page.as_mut() {
+            rn.cursor = cursor;
+        }
+    }
+
+    fn renaming_tab_index(&self) -> Option<usize> {
+        let rn = self.rename_group.as_ref()?;
+        self.prefs
+            .active_page()
+            .groups
+            .iter()
+            .position(|g| g.id == rn.group_id)
+    }
+
+    fn tab_label_rect(&self, index: usize) -> Option<D2D_RECT_F> {
+        let layout = self.tab_layout()?;
+        let tab = layout.tabs.iter().find(|t| t.index == index)?;
+        let r = self.mirror(shifted(tab.rect, -self.scroll));
+        Some(rect(
+            r.left + 4.0,
+            r.top + 3.5,
+            (r.right - r.left - 8.0).max(1.0),
+            20.0,
+        ))
+    }
+
+    fn set_tab_cursor_from_x(&mut self, index: usize, x: f32) {
+        let Some(label_rect) = self.tab_label_rect(index) else {
+            return;
+        };
+        let weight = if self.active_group_index() == Some(index) {
+            FontWeight::SemiBold
+        } else {
+            FontWeight::Medium
+        };
+        let Some(rn) = self.rename_group.as_ref() else {
+            return;
+        };
+        let cursor = self.cursor_from_click(
+            &rn.buffer,
+            x,
+            label_rect,
+            glass_core::T_SECONDARY,
+            weight,
+            TextAlign::Center,
+        );
+        if let Some(rn) = self.rename_group.as_mut() {
+            rn.cursor = cursor;
+        }
+    }
     fn search_field(&mut self) {
-        let field = self.mirror(rect(PAD, PAD, self.main_w() - PAD * 2.0, SEARCH_H));
+        let field = self.search_field_rect();
         let state = ControlState {
             hovered: self.hover == Some(Target::Clear),
             ..ControlState::normal()
         };
-        let clear = draw_search_field(
+        let clear = draw_search_field_editing(
             &self.surface,
             field,
             &self.query,
+            self.query_cursor,
             self.lang.t("start.search_placeholder"),
             self.side_focus.is_none(),
             true,
@@ -1906,6 +2224,7 @@ impl StartState {
             1.0,
             self.lang.is_rtl(),
         );
+        self.hits.push((field, Target::SearchField));
         if let Some(r) = clear {
             self.hits.push((r, Target::Clear));
         }
@@ -2006,19 +2325,15 @@ impl StartState {
         let self_rename = self.rename_group.clone();
         let drag_tab_target = self.drag_tab_target();
         let drag_body_target = self.drag_body_target();
-        let tone = tab_tone_palette(self.tabs_tone);
-        let mut active_tab: Option<(D2D_RECT_F, String, usize)> = None;
+        let body_color = neutral_gray(0.50);
+        let mut active_tab: Option<(D2D_RECT_F, usize)> = None;
         for tab in &layout.tabs {
             let Some(group) = page.groups.get(tab.index) else {
                 continue;
             };
             let r = self.mirror(shifted(tab.rect, -scroll));
-            let label = match &self_rename {
-                Some(rn) if rn.group_id == group.id => format!("{}|", rn.buffer),
-                _ => group.name.clone(),
-            };
             if active == Some(tab.index) {
-                active_tab = Some((r, label, tab.index));
+                active_tab = Some((r, tab.index));
                 continue;
             }
             let hovered = self.hover == Some(Target::Tab(tab.index));
@@ -2029,54 +2344,61 @@ impl StartState {
                 r.right - r.left,
                 (r.bottom - r.top - 3.0).max(1.0),
             );
-            self.fill(
-                pill,
-                8.0,
-                if hovered {
-                    tone.hover_fill
-                } else {
-                    tone.float_fill
-                },
-            );
+            self.fill(pill, 8.0, neutral_gray(if hovered { 0.44 } else { 0.32 }));
             self.stroke_round(
                 pill,
                 8.0,
                 if drop_target {
                     color_with_alpha(self.tokens.accent, 0.95)
                 } else {
-                    tone.border
+                    self.tokens.border
                 },
                 if drop_target { 1.5 } else { 1.0 },
             );
+            let label_rect = rect(
+                r.left + 4.0,
+                r.top + 3.5,
+                (r.right - r.left - 8.0).max(1.0),
+                20.0,
+            );
+            let label = match &self_rename {
+                Some(rn) if rn.group_id == group.id => rn.buffer.clone(),
+                _ => group.name.clone(),
+            };
             if !label.is_empty() {
                 self.text(
                     &label,
                     glass_core::T_SECONDARY,
                     FontWeight::Medium,
                     TextAlign::Center,
-                    rect(r.left + 4.0, r.top + 4.0, r.right - r.left - 8.0, 18.0),
+                    label_rect,
                     if hovered {
-                        tone.hover_text
+                        self.tokens.text
                     } else {
-                        tone.inactive_text
+                        self.tokens.text_secondary
                     },
                 );
+            }
+            if let Some(rn) = &self_rename {
+                if rn.group_id == group.id {
+                    let cx = self.caret_x(
+                        &rn.buffer,
+                        rn.cursor,
+                        label_rect,
+                        glass_core::T_SECONDARY,
+                        FontWeight::Medium,
+                        TextAlign::Center,
+                    );
+                    self.draw_text_caret(cx, (label_rect.top + label_rect.bottom) * 0.5);
+                }
             }
             self.hits.push((r, Target::Tab(tab.index)));
         }
         if let Some(add) = layout.add {
             let r = self.mirror(shifted(add, -scroll));
             let hovered = self.hover == Some(Target::TabAdd);
-            self.fill(
-                r,
-                7.0,
-                if hovered {
-                    tone.hover_fill
-                } else {
-                    tone.float_fill
-                },
-            );
-            self.stroke_round(r, 7.0, tone.border, 1.0);
+            self.fill(r, 7.0, neutral_gray(if hovered { 0.44 } else { 0.32 }));
+            self.stroke_round(r, 7.0, self.tokens.border, 1.0);
             self.text(
                 "+",
                 glass_core::T_BODY,
@@ -2084,41 +2406,60 @@ impl StartState {
                 TextAlign::Center,
                 rect(r.left, r.top + 2.0, r.right - r.left, 18.0),
                 if hovered {
-                    tone.hover_text
+                    self.tokens.text
                 } else {
-                    tone.inactive_text
+                    self.tokens.text_secondary
                 },
             );
             self.hits.push((r, Target::TabAdd));
         }
         let body = self.mirror(shifted(layout.body, -scroll));
-        self.fill(body, TAB_BODY_R, tone.fill);
-        self.stroke_round(
-            body,
-            TAB_BODY_R,
-            if drag_body_target {
-                color_with_alpha(self.tokens.accent, 0.95)
-            } else {
-                tone.border
-            },
-            if drag_body_target { 1.5 } else { 1.0 },
-        );
-        if let Some((r, label, index)) = active_tab {
-            let h = (body.top + 1.0 - r.top).max(1.0);
-            self.fill_top_rounded(rect(r.left, r.top, r.right - r.left, h), 8.0, tone.fill);
-            // Extra passes over the seam hide the body border under the connected tab.
-            let seam = rect(r.left, body.top - 1.0, r.right - r.left, 2.0);
-            self.fill(seam, 0.0, tone.fill);
-            self.fill(seam, 0.0, tone.fill);
-            if !label.is_empty() {
-                self.text(
-                    &label,
-                    glass_core::T_SECONDARY,
-                    FontWeight::SemiBold,
-                    TextAlign::Center,
-                    rect(r.left + 4.0, r.top + 4.0, r.right - r.left - 8.0, 18.0),
-                    tone.active_text,
+        let body_border = if drag_body_target {
+            color_with_alpha(self.tokens.accent, 0.95)
+        } else {
+            self.tokens.border
+        };
+        let body_border_w = if drag_body_target { 1.5 } else { 1.0 };
+        let gap = active_tab.map(|(r, _)| (r.left, r.right));
+        self.fill_bottom_rounded(body, TAB_BODY_R, body_color);
+        self.stroke_tab_body(body, TAB_BODY_R, body_border, body_border_w, gap);
+        if let Some((r, index)) = active_tab {
+            let active_rect = rect(r.left, r.top, r.right - r.left, (body.top - r.top).max(1.0));
+            self.fill_top_rounded(active_rect, 8.0, body_color);
+            if let Some(group) = page.groups.get(index) {
+                let label_rect = rect(
+                    r.left + 4.0,
+                    r.top + 3.5,
+                    (r.right - r.left - 8.0).max(1.0),
+                    20.0,
                 );
+                let label = match &self_rename {
+                    Some(rn) if rn.group_id == group.id => rn.buffer.clone(),
+                    _ => group.name.clone(),
+                };
+                if !label.is_empty() {
+                    self.text(
+                        &label,
+                        glass_core::T_SECONDARY,
+                        FontWeight::SemiBold,
+                        TextAlign::Center,
+                        label_rect,
+                        self.tokens.text,
+                    );
+                }
+                if let Some(rn) = &self_rename {
+                    if rn.group_id == group.id {
+                        let cx = self.caret_x(
+                            &rn.buffer,
+                            rn.cursor,
+                            label_rect,
+                            glass_core::T_SECONDARY,
+                            FontWeight::SemiBold,
+                            TextAlign::Center,
+                        );
+                        self.draw_text_caret(cx, (label_rect.top + label_rect.bottom) * 0.5);
+                    }
+                }
             }
             self.hits.push((r, Target::Tab(index)));
         }
@@ -2139,7 +2480,7 @@ impl StartState {
                         body.right - body.left - 16.0,
                         18.0,
                     ),
-                    tone.inactive_text,
+                    self.tokens.muted,
                 );
             }
         }
@@ -2168,7 +2509,7 @@ impl StartState {
                     cell.right - cell.left - 12.0,
                     18.0,
                 ),
-                tone.active_text,
+                self.tokens.text,
             );
             self.hits.push((cell, target));
         }
@@ -2259,11 +2600,6 @@ impl StartState {
     fn draw_home(&mut self) {
         let full_w = self.main_w() - PAD * 2.0;
         let header_w = full_w - 140.0;
-        let title = if let Some(rn) = &self.rename_page {
-            format!("{}|", rn.buffer)
-        } else {
-            self.page_title()
-        };
         if self.rename_page.is_some() {
             self.fill(
                 rect(PAD, HEADER_Y, header_w, HEADER_H),
@@ -2276,8 +2612,37 @@ impl StartState {
                 color_with_alpha(self.tokens.text, 0.22),
                 1.0,
             );
+            let text_rect = self.mirror(rect(
+                PAD + 8.0,
+                HEADER_Y,
+                (header_w - 16.0).max(1.0),
+                HEADER_H,
+            ));
+            if let Some(rn) = &self.rename_page {
+                if !rn.buffer.is_empty() {
+                    self.text(
+                        &rn.buffer,
+                        glass_core::T_SECONDARY,
+                        FontWeight::SemiBold,
+                        TextAlign::Leading,
+                        text_rect,
+                        self.tokens.text,
+                    );
+                }
+                let cx = self.caret_x(
+                    &rn.buffer,
+                    rn.cursor,
+                    text_rect,
+                    glass_core::T_SECONDARY,
+                    FontWeight::SemiBold,
+                    TextAlign::Leading,
+                );
+                self.draw_text_caret(cx, HEADER_Y + HEADER_H * 0.5);
+            }
+        } else {
+            let title = self.page_title();
+            self.header(&title, PAD, HEADER_Y, header_w);
         }
-        self.header(&title, PAD, HEADER_Y, header_w);
         self.hits.push((
             self.mirror(rect(PAD, HEADER_Y, header_w, HEADER_H)),
             Target::PageTitle,
@@ -2714,11 +3079,9 @@ impl StartState {
 
     fn begin_rename_page(&mut self) {
         let page = self.prefs.active_page();
+        let title = self.page_title();
         self.rename_group = None;
-        self.rename_page = Some(RenameState {
-            group_id: page.id.clone(),
-            buffer: page.name.clone(),
-        });
+        self.rename_page = Some(RenameState::new(page.id.clone(), title));
         self.kick();
     }
 
@@ -2764,10 +3127,7 @@ impl StartState {
         };
         self.rename_page = None;
         self.last_title_click = None;
-        self.rename_group = Some(RenameState {
-            group_id: group_id.to_string(),
-            buffer: group.name.clone(),
-        });
+        self.rename_group = Some(RenameState::new(group_id.to_string(), group.name.clone()));
         self.kick();
     }
 
@@ -3574,13 +3934,13 @@ fn create_state(
             inset_px: inset,
             view: View::Home,
             query: String::new(),
+            query_cursor: 0,
             apps,
             apps_rev,
             prefs,
             prefs_changed: false,
             size_locked: start_menu.size_locked,
             show_recent: start_menu.show_recent,
-            tabs_tone: start_menu.tabs_tone,
             size_changed: false,
             recent: Vec::new(),
             recent_loaded: false,
@@ -3880,21 +4240,26 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             if let Some(c) = char::from_u32(wparam.0 as u32).filter(|c| !c.is_control()) {
                 with_state(|st| {
                     if let Some(rn) = st.rename_page.as_mut() {
-                        if rn.buffer.chars().count() < MAX_START_MENU_PAGE_NAME_CHARS {
-                            rn.buffer.push(c);
-                        }
+                        insert_char_at(
+                            &mut rn.buffer,
+                            &mut rn.cursor,
+                            c,
+                            MAX_START_MENU_PAGE_NAME_CHARS,
+                        );
                         st.kick();
                         return;
                     }
                     if let Some(rn) = st.rename_group.as_mut() {
-                        if rn.buffer.chars().count() < MAX_START_MENU_GROUP_NAME_CHARS {
-                            rn.buffer.push(c);
-                        }
+                        insert_char_at(
+                            &mut rn.buffer,
+                            &mut rn.cursor,
+                            c,
+                            MAX_START_MENU_GROUP_NAME_CHARS,
+                        );
                         st.kick();
                         return;
                     }
-                    if st.query.chars().count() < 128 {
-                        st.query.push(c);
+                    if insert_char_at(&mut st.query, &mut st.query_cursor, c, 128) {
                         st.query_changed();
                         st.refresh();
                     }
@@ -3928,28 +4293,52 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             let vk = wparam.0 as u16;
             with_state(|st| {
                 if st.rename_page.is_some() {
+                    if let Some(rn) = st.rename_page.as_mut() {
+                        match vk {
+                            v if v == VK_RETURN.0 => {}
+                            v if v == VK_ESCAPE.0 => {}
+                            v if v == VK_BACK.0 => {
+                                backspace_at(&mut rn.buffer, &mut rn.cursor);
+                            }
+                            v if v == VK_DELETE.0 => {
+                                delete_at(&mut rn.buffer, &mut rn.cursor);
+                            }
+                            v if v == VK_LEFT.0 => cursor_left(&mut rn.cursor),
+                            v if v == VK_RIGHT.0 => cursor_right(&rn.buffer, &mut rn.cursor),
+                            v if v == VK_HOME.0 => cursor_home(&mut rn.cursor),
+                            v if v == VK_END.0 => cursor_end(&rn.buffer, &mut rn.cursor),
+                            _ => {}
+                        }
+                    }
                     match vk {
                         v if v == VK_RETURN.0 => st.commit_page_rename(),
                         v if v == VK_ESCAPE.0 => st.rename_page = None,
-                        v if v == VK_BACK.0 => {
-                            if let Some(rn) = st.rename_page.as_mut() {
-                                rn.buffer.pop();
-                            }
-                        }
                         _ => {}
                     }
                     st.refresh();
                     return;
                 }
                 if st.rename_group.is_some() {
+                    if let Some(rn) = st.rename_group.as_mut() {
+                        match vk {
+                            v if v == VK_RETURN.0 => {}
+                            v if v == VK_ESCAPE.0 => {}
+                            v if v == VK_BACK.0 => {
+                                backspace_at(&mut rn.buffer, &mut rn.cursor);
+                            }
+                            v if v == VK_DELETE.0 => {
+                                delete_at(&mut rn.buffer, &mut rn.cursor);
+                            }
+                            v if v == VK_LEFT.0 => cursor_left(&mut rn.cursor),
+                            v if v == VK_RIGHT.0 => cursor_right(&rn.buffer, &mut rn.cursor),
+                            v if v == VK_HOME.0 => cursor_home(&mut rn.cursor),
+                            v if v == VK_END.0 => cursor_end(&rn.buffer, &mut rn.cursor),
+                            _ => {}
+                        }
+                    }
                     match vk {
                         v if v == VK_RETURN.0 => st.commit_rename(),
                         v if v == VK_ESCAPE.0 => st.rename_group = None,
-                        v if v == VK_BACK.0 => {
-                            if let Some(rn) = st.rename_group.as_mut() {
-                                rn.buffer.pop();
-                            }
-                        }
                         _ => {}
                     }
                     st.refresh();
@@ -3974,6 +4363,7 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 } else if vk == VK_ESCAPE.0 {
                     if !st.query.is_empty() {
                         st.query.clear();
+                        st.query_cursor = 0;
                         st.query_changed();
                     } else if st.view == View::AllApps {
                         st.set_view(View::Home);
@@ -3984,10 +4374,25 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 } else if vk == VK_BACK.0 {
                     if (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 {
                         st.query.clear();
+                        st.query_cursor = 0;
                     } else {
-                        st.query.pop();
+                        backspace_at(&mut st.query, &mut st.query_cursor);
                     }
                     st.query_changed();
+                } else if vk == VK_DELETE.0 {
+                    if delete_at(&mut st.query, &mut st.query_cursor) {
+                        st.query_changed();
+                    }
+                } else if !st.query.is_empty()
+                    && [VK_LEFT.0, VK_RIGHT.0, VK_HOME.0, VK_END.0].contains(&vk)
+                {
+                    match vk {
+                        v if v == VK_LEFT.0 => cursor_left(&mut st.query_cursor),
+                        v if v == VK_RIGHT.0 => cursor_right(&st.query, &mut st.query_cursor),
+                        v if v == VK_HOME.0 => cursor_home(&mut st.query_cursor),
+                        _ => cursor_end(&st.query, &mut st.query_cursor),
+                    }
+                    clamp_cursor(&st.query, &mut st.query_cursor);
                 } else if [VK_UP.0, VK_DOWN.0, VK_LEFT.0, VK_RIGHT.0].contains(&vk) {
                     st.move_selection(vk);
                 } else if vk == VK_RETURN.0 && lparam.0 & (1 << 30) == 0 {
@@ -4080,11 +4485,34 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         WM_LBUTTONDOWN => {
             let (x_px, y_px) = point_of(lparam);
             with_state(|st| {
-                st.commit_rename();
                 let x = x_px as f32 * 96.0 / st.dpi;
                 let y = y_px as f32 * 96.0 / st.dpi;
-                if st.target_at(x_px, y_px) != Some(Target::PageTitle) {
+                let target = st.target_at(x_px, y_px);
+                let renaming_tab_index = st.renaming_tab_index();
+                let renaming_tab = renaming_tab_index.map(Target::Tab);
+                if st.rename_group.is_some() && target != renaming_tab {
+                    st.commit_rename();
+                }
+                if st.rename_page.is_some() && target != Some(Target::PageTitle) {
                     st.commit_page_rename();
+                }
+                if target == Some(Target::SearchField) {
+                    st.side_focus = None;
+                    st.set_query_cursor_from_x(x);
+                    st.refresh();
+                    return;
+                }
+                if target == Some(Target::PageTitle) && st.rename_page.is_some() {
+                    st.set_page_title_cursor_from_x(x);
+                    st.refresh();
+                    return;
+                }
+                if let Some(index) = renaming_tab_index {
+                    if target == Some(Target::Tab(index)) && st.rename_group.is_some() {
+                        st.set_tab_cursor_from_x(index, x);
+                        st.refresh();
+                        return;
+                    }
                 }
                 if st.view == View::Home {
                     if let Some(edge) = resize_edge_at(st.width, st.height, x, y, st.size_locked) {
@@ -4102,7 +4530,6 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                     st.kick();
                     return;
                 }
-                let target = st.target_at(x_px, y_px);
                 st.pressed = target;
                 st.press.set_target(st.tokens.motion.press_scale);
                 if st.view == View::Home {
@@ -4212,8 +4639,10 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                     Some(Target::Button(action)) => st.activate(st.selected, action),
                     Some(Target::Clear) => {
                         st.query.clear();
+                        st.query_cursor = 0;
                         st.query_changed();
                     }
+                    Some(Target::SearchField) => {}
                     Some(Target::ViewToggle) => {
                         st.set_view(if st.view == View::AllApps {
                             View::Home
@@ -4369,5 +4798,52 @@ mod tests {
         assert!((top_end - 300.0).abs() < 0.001);
         let (_, small) = scrollbar_thumb(100.0, 400.0, 10_000.0, 0.0, 9_600.0).unwrap();
         assert!((small - SCROLLBAR_MIN_THUMB).abs() < 0.001);
+    }
+    #[test]
+    fn text_edit_ops_insert_delete_and_move_mid_text() {
+        let mut text = String::from("hola");
+        let mut cursor = 2;
+        assert!(insert_char_at(&mut text, &mut cursor, 'x', 32));
+        assert_eq!(text, "hoxla");
+        assert_eq!(cursor, 3);
+        assert!(backspace_at(&mut text, &mut cursor));
+        assert_eq!(text, "hola");
+        assert_eq!(cursor, 2);
+        assert!(delete_at(&mut text, &mut cursor));
+        assert_eq!(text, "hoa");
+        assert_eq!(cursor, 2);
+        cursor_left(&mut cursor);
+        assert_eq!(cursor, 1);
+        cursor_home(&mut cursor);
+        assert_eq!(cursor, 0);
+        cursor_right(&text, &mut cursor);
+        cursor_right(&text, &mut cursor);
+        assert_eq!(cursor, 2);
+        cursor_end(&text, &mut cursor);
+        assert_eq!(cursor, 3);
+        assert!(!insert_char_at(&mut text, &mut cursor, 'z', 3));
+        assert_eq!(text, "hoa");
+    }
+    #[test]
+    fn text_edit_ops_handle_unicode_boundaries() {
+        let mut text = String::from("añ");
+        let mut cursor = 2;
+        assert!(backspace_at(&mut text, &mut cursor));
+        assert_eq!(text, "a");
+        assert_eq!(cursor, 1);
+        assert!(insert_char_at(&mut text, &mut cursor, 'ñ', 4));
+        assert_eq!(text, "añ");
+        assert_eq!(text_prefix(&text, 1), "a");
+        assert!(!delete_at(&mut text, &mut cursor));
+        cursor_left(&mut cursor);
+        assert!(delete_at(&mut text, &mut cursor));
+        assert_eq!(text, "a");
+    }
+    #[test]
+    fn neutral_gray_is_pure_gray() {
+        let c = neutral_gray(0.5);
+        assert_eq!(c.r, c.g);
+        assert_eq!(c.g, c.b);
+        assert_eq!(c.a, 0.5);
     }
 }

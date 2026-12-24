@@ -501,6 +501,22 @@ pub(super) fn render_dock(
     }
     g.end(p, y);
 
+    let start_locked = p.st.config.start_menu.size_locked;
+    section_heading(p, y, lang.t("tab.start_menu"));
+    let mut g = InsetGroup::begin(p, *y, th);
+    group_toggle_row(
+        &mut g,
+        p,
+        y,
+        "start_menu.size_locked",
+        lang.t("set.start_menu_size_lock_title"),
+        lang.t("set.start_menu_size_lock_desc"),
+        start_locked,
+        ControlAction::ToggleStartMenuSizeLock,
+        controls,
+    );
+    g.end(p, y);
+
     if dock.enabled {
         render_windows_taskbar_section(p, controls, y);
     }

@@ -2949,6 +2949,10 @@ impl SettingsState {
                 self.config.dock.reserve_work_area = !self.config.dock.reserve_work_area;
                 self.on_draft_mutated();
             }
+            ControlAction::ToggleStartMenuSizeLock => {
+                self.config.start_menu.size_locked = !self.config.start_menu.size_locked;
+                self.on_draft_mutated();
+            }
             ControlAction::ToggleStartBtn => {
                 self.config.dock.show_start_button = !self.config.dock.show_start_button;
                 self.on_draft_mutated();

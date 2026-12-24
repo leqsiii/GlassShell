@@ -307,6 +307,7 @@ pub fn reset_section_to_defaults(
             // Which screen it sits on belongs to Displays.
             cfg.dock.monitor_mode = old.monitor_mode;
             cfg.dock.monitor_index = old.monitor_index;
+            cfg.start_menu.size_locked = def.start_menu.size_locked;
         }
         SettingsTab::Previews => {
             cfg.dock.show_window_previews = def.dock.show_window_previews;
@@ -723,6 +724,7 @@ pub enum ControlAction {
     ToggleAlwaysOnDesktop,
     ToggleAutoHideFs,
     ToggleDockReserveWorkArea,
+    ToggleStartMenuSizeLock,
     ToggleStartBtn,
     ToggleLaunchpadBtn,
     ToggleCalendarAndMin,

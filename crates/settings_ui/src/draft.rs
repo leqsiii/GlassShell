@@ -913,6 +913,13 @@ impl SettingsDraftManager {
             old_c.dock.show_search_button,
             new_c.dock.show_search_button,
         );
+        push_bool!(
+            SettingsTab::Dock,
+            "start_menu.size_locked",
+            "set.start_menu_size_lock_title",
+            old_c.start_menu.size_locked,
+            new_c.start_menu.size_locked,
+        );
         if old_c.dock.monitor_mode != new_c.dock.monitor_mode
             || old_c.dock.monitor_index != new_c.dock.monitor_index
         {

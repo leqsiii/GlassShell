@@ -124,6 +124,14 @@ impl ResolvedPaths {
         self.config_dir().join("topbar_modules.bak.json")
     }
 
+    pub fn startmenu_path(&self) -> PathBuf {
+        self.config_dir().join("startmenu.json")
+    }
+
+    pub fn startmenu_backup_path(&self) -> PathBuf {
+        self.config_dir().join("startmenu.bak.json")
+    }
+
     pub fn backup_config_path(&self) -> PathBuf {
         self.config_dir().join("config.bak.toml")
     }

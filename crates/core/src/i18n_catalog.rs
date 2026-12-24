@@ -44,6 +44,11 @@ pub fn translate(lang: UiLang, key: &str) -> Option<&'static str> {
             return Some(vals[idx]);
         }
     }
+    for &(k, vals) in crate::i18n_catalog_startmenu::STARTMENU_CATALOG {
+        if k == key {
+            return Some(vals[idx]);
+        }
+    }
     None
 }
 
@@ -51,6 +56,11 @@ pub fn catalog_keys() -> Vec<&'static str> {
     let mut keys: Vec<&'static str> = CATALOG.iter().map(|&(k, _)| k).collect();
     keys.extend(
         crate::i18n_catalog_extra::EXTRA_CATALOG
+            .iter()
+            .map(|&(k, _)| k),
+    );
+    keys.extend(
+        crate::i18n_catalog_startmenu::STARTMENU_CATALOG
             .iter()
             .map(|&(k, _)| k),
     );

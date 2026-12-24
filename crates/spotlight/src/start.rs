@@ -219,6 +219,24 @@ fn click_keeps_search_focus(target: Option<Target>) -> bool {
     matches!(target, Some(Target::SearchField | Target::Clear))
 }
 
+fn point_in_pinned_section(
+    x: f32,
+    y: f32,
+    scroll: f32,
+    rows: usize,
+    full_w: f32,
+    bottom: f32,
+) -> bool {
+    if rows == 0 || y < BODY_Y || y > bottom {
+        return false;
+    }
+    let content_y = y + scroll;
+    x >= PAD
+        && x <= PAD + full_w
+        && content_y >= BODY_Y
+        && content_y <= BODY_Y + rows as f32 * CELL_H
+}
+
 fn char_boundary(text: &str, char_idx: usize) -> usize {
     text.char_indices()
         .nth(char_idx)
@@ -722,6 +740,22 @@ impl StartState {
                     .unwrap_or(0),
             )
         }
+    }
+
+    fn pinned_menu_at(&self, x_px: i32, y_px: i32) -> bool {
+        if self.view != View::Home {
+            return false;
+        }
+        let x = x_px as f32 * 96.0 / self.dpi;
+        let y = y_px as f32 * 96.0 / self.dpi;
+        point_in_pinned_section(
+            x,
+            y,
+            self.scroll,
+            self.pinned_row_count(),
+            self.main_w() - PAD * 2.0,
+            self.content_bottom(),
+        )
     }
 
     fn entry_for_path(&self, path: &str, fallback_name: &str) -> Entry {
@@ -4777,7 +4811,7 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         }
         WM_RBUTTONUP => {
             let (x_px, y_px) = point_of(lparam);
-            let target = with_state(|st| {
+            let hit = with_state(|st| {
                 st.commit_rename();
                 st.commit_page_rename();
                 let target = st.target_at(x_px, y_px);
@@ -4786,20 +4820,17 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                     st.focus_visible = true;
                     st.refresh();
                 }
-                target
-            })
-            .flatten();
-            let is_home = with_state(|st| st.view == View::Home).unwrap_or(false);
+                (target, st.view == View::Home, st.pinned_menu_at(x_px, y_px))
+            });
+            let Some((target, is_home, over_pinned)) = hit else {
+                return LRESULT(0);
+            };
             match target {
                 Some(Target::Entry(i)) => context_menu(hwnd, i, x_px, y_px),
                 Some(Target::Link(i)) => link_menu(hwnd, i, x_px, y_px),
                 Some(Target::Power) => power_menu(hwnd, x_px, y_px),
                 Some(Target::Tab(i)) => tab_menu(hwnd, x_px, y_px, i),
-                Some(Target::PagePrev)
-                | Some(Target::PageNext)
-                | Some(Target::PageDot(_))
-                | Some(Target::PageTitle) => home_menu(hwnd, x_px, y_px),
-                None if is_home => home_menu(hwnd, x_px, y_px),
+                None if is_home && over_pinned => home_menu(hwnd, x_px, y_px),
                 _ => {}
             }
         }
@@ -4943,5 +4974,46 @@ mod tests {
         assert!(!click_keeps_search_focus(Some(Target::Link(0))));
         assert!(!click_keeps_search_focus(Some(Target::TabApp(0, 0))));
         assert!(!click_keeps_search_focus(None));
+    }
+    #[test]
+    fn pinned_menu_region_honors_scroll_and_bounds() {
+        let (full_w, bottom) = (400.0, 600.0);
+        assert!(point_in_pinned_section(PAD, BODY_Y, 0.0, 2, full_w, bottom));
+        assert!(!point_in_pinned_section(
+            PAD - 1.0,
+            BODY_Y,
+            0.0,
+            2,
+            full_w,
+            bottom
+        ));
+        assert!(!point_in_pinned_section(
+            PAD + full_w + 1.0,
+            BODY_Y,
+            0.0,
+            2,
+            full_w,
+            bottom
+        ));
+        assert!(!point_in_pinned_section(
+            PAD,
+            BODY_Y - 1.0,
+            0.0,
+            2,
+            full_w,
+            bottom
+        ));
+        assert!(!point_in_pinned_section(
+            PAD,
+            BODY_Y + CELL_H * 2.0 + 1.0,
+            0.0,
+            2,
+            full_w,
+            bottom
+        ));
+        assert!(!point_in_pinned_section(PAD, 0.0, 500.0, 2, full_w, bottom));
+        assert!(!point_in_pinned_section(
+            PAD, BODY_Y, 0.0, 0, full_w, bottom
+        ));
     }
 }

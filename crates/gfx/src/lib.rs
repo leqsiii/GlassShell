@@ -78,8 +78,8 @@ pub use icons_vec::{
     draw_vec_pods_case, draw_vec_power, draw_vec_progress_ring, draw_vec_projection_mode,
     draw_vec_pulse, draw_vec_refresh, draw_vec_repeat, draw_vec_reset_ccw, draw_vec_restart_arrow,
     draw_vec_search, draw_vec_shelf_tray, draw_vec_shuffle, draw_vec_sign_out, draw_vec_speaker,
-    draw_vec_spinner_ring, draw_vec_sun, draw_vec_theme, draw_vec_timer, draw_vec_top_bar,
-    draw_vec_transfer_arrow, draw_vec_wand, draw_vec_widgets_grid, draw_vec_wifi,
+    draw_vec_spinner_ring, draw_vec_start_menu, draw_vec_sun, draw_vec_theme, draw_vec_timer,
+    draw_vec_top_bar, draw_vec_transfer_arrow, draw_vec_wand, draw_vec_widgets_grid, draw_vec_wifi,
     draw_vec_wifi_strength, draw_vec_windows, icon_stroke,
 };
 pub use monitor::{

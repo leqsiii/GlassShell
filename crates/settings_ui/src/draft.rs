@@ -914,7 +914,14 @@ impl SettingsDraftManager {
             new_c.dock.show_search_button,
         );
         push_bool!(
-            SettingsTab::Dock,
+            SettingsTab::StartMenu,
+            "start_menu.show_recent",
+            "set.start_menu_show_recent_title",
+            old_c.start_menu.show_recent,
+            new_c.start_menu.show_recent,
+        );
+        push_bool!(
+            SettingsTab::StartMenu,
             "start_menu.size_locked",
             "set.start_menu_size_lock_title",
             old_c.start_menu.size_locked,

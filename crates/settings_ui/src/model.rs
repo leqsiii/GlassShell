@@ -30,6 +30,7 @@ use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 pub enum SettingsTab {
     General,
     Dock,
+    StartMenu,
     Previews,
     TopBar,
     Island,
@@ -69,6 +70,7 @@ impl SidebarGroup {
             ],
             Self::Shell => &[
                 SettingsTab::Dock,
+                SettingsTab::StartMenu,
                 SettingsTab::Previews,
                 SettingsTab::TopBar,
                 SettingsTab::Island,
@@ -97,6 +99,7 @@ impl SettingsTab {
         Self::Wallpaper,
         Self::Animations,
         Self::Dock,
+        Self::StartMenu,
         Self::Previews,
         Self::TopBar,
         Self::Island,
@@ -115,6 +118,7 @@ impl SettingsTab {
         match self {
             Self::General => lang.t("tab.general"),
             Self::Dock => lang.t("tab.dock"),
+            Self::StartMenu => lang.t("tab.start_menu"),
             Self::Previews => lang.t("tab.previews"),
             Self::TopBar => lang.t("tab.topbar"),
             Self::Island => lang.t("island.sec_title"),
@@ -137,6 +141,7 @@ impl SettingsTab {
         match self {
             Self::General => lang.t("tab.general_desc"),
             Self::Dock => lang.t("tab.dock_desc"),
+            Self::StartMenu => lang.t("tab.start_menu_desc"),
             Self::Previews => lang.t("tab.previews_desc"),
             Self::TopBar => lang.t("tab.topbar_desc"),
             Self::Island => lang.t("island.sec_title"),
@@ -307,6 +312,9 @@ pub fn reset_section_to_defaults(
             // Which screen it sits on belongs to Displays.
             cfg.dock.monitor_mode = old.monitor_mode;
             cfg.dock.monitor_index = old.monitor_index;
+        }
+        SettingsTab::StartMenu => {
+            cfg.start_menu.show_recent = def.start_menu.show_recent;
             cfg.start_menu.size_locked = def.start_menu.size_locked;
         }
         SettingsTab::Previews => {
@@ -725,6 +733,7 @@ pub enum ControlAction {
     ToggleAutoHideFs,
     ToggleDockReserveWorkArea,
     ToggleStartMenuSizeLock,
+    ToggleStartMenuRecent,
     ToggleStartBtn,
     ToggleLaunchpadBtn,
     ToggleCalendarAndMin,

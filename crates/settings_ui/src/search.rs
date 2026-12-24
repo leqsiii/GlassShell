@@ -283,8 +283,16 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         keywords: "dock search spotlight button поиск пошук лупа",
     },
     SearchEntry {
+        id: "start_menu.show_recent",
+        tab: SettingsTab::StartMenu,
+        title_key: "set.start_menu_show_recent_title",
+        fallback_title: None,
+        desc_key: "set.start_menu_show_recent_desc",
+        keywords: "start menu recent files recommended inicio recientes recomendado archivos",
+    },
+    SearchEntry {
         id: "start_menu.size_locked",
-        tab: SettingsTab::Dock,
+        tab: SettingsTab::StartMenu,
         title_key: "set.start_menu_size_lock_title",
         fallback_title: None,
         desc_key: "set.start_menu_size_lock_desc",

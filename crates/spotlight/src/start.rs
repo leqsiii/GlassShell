@@ -1816,6 +1816,49 @@ impl StartState {
         self.fill(rect(r.left, r.bottom - rad, w, rad), 0.0, color);
     }
 
+    /// Rounded tab cap open along the bottom so it joins the tab body border.
+    fn tab_cap_path(&self, r: D2D_RECT_F, radius: f32) -> Option<ID2D1PathGeometry> {
+        let w = r.right - r.left;
+        let h = r.bottom - r.top;
+        if w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        let rad = radius.min(w * 0.5).min(h * 0.5);
+        let point = |x: f32, y: f32| D2D_POINT_2F { x, y };
+        let arc = |p: D2D_POINT_2F, rad: f32| D2D1_ARC_SEGMENT {
+            point: p,
+            size: D2D_SIZE_F {
+                width: rad,
+                height: rad,
+            },
+            rotationAngle: 0.0,
+            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+            arcSize: D2D1_ARC_SIZE_SMALL,
+        };
+        unsafe {
+            let factory = self.surface.d2d_ctx.GetFactory().ok()?;
+            let geometry = factory.CreatePathGeometry().ok()?;
+            let sink = geometry.Open().ok()?;
+            sink.SetFillMode(D2D1_FILL_MODE_WINDING);
+            sink.BeginFigure(point(r.left, r.bottom), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddLine(point(r.left, r.top + rad));
+            if rad > 0.0 {
+                let seg = arc(point(r.left + rad, r.top), rad);
+                sink.AddArc(&seg);
+            }
+            sink.AddLine(point(r.right - rad, r.top));
+            if rad > 0.0 {
+                let seg = arc(point(r.right, r.top + rad), rad);
+                sink.AddArc(&seg);
+            }
+            sink.AddLine(point(r.right, r.bottom));
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.Close().ok()?;
+            drop(sink);
+            Some(geometry)
+        }
+    }
+
     /// Rounded-rect path with per-corner radii (TL, TR, BR, BL). `cut_top` leaves the top
     /// border open between its two x coordinates so the connected tab hides the seam.
     fn rounded_tab_path(
@@ -2430,12 +2473,15 @@ impl StartState {
             self.hits.push((r, Target::TabAdd));
         }
         let body = self.mirror(shifted(layout.body, -scroll));
-        let body_border = if drag_body_target {
+        let active_drop = active_tab
+            .as_ref()
+            .is_some_and(|(_, index)| drag_body_target || drag_tab_target == Some(*index));
+        let body_border = if active_drop {
             color_with_alpha(self.tokens.accent, 0.95)
         } else {
             self.tokens.border
         };
-        let body_border_w = if drag_body_target { 1.5 } else { 1.0 };
+        let body_border_w = if active_drop { 1.5 } else { 1.0 };
         let gap = active_tab.map(|(r, _)| (r.left, r.right));
         let top_left = if gap.is_some_and(|(a, _)| a <= body.left + 0.5) {
             0.0
@@ -2464,6 +2510,20 @@ impl StartState {
         if let Some((r, index)) = active_tab {
             let active_rect = rect(r.left, r.top, r.right - r.left, (body.top - r.top).max(1.0));
             self.fill_top_rounded(active_rect, 8.0, body_color);
+            if active_drop {
+                if let Some(geometry) = self.tab_cap_path(active_rect, 8.0) {
+                    if let Ok(brush) = self.surface.get_or_create_brush(body_border) {
+                        unsafe {
+                            self.surface.d2d_ctx.DrawGeometry(
+                                &geometry,
+                                &brush,
+                                body_border_w,
+                                None,
+                            );
+                        }
+                    }
+                }
+            }
             if let Some(group) = page.groups.get(index) {
                 let label_rect = rect(
                     r.left + 4.0,

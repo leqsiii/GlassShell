@@ -237,6 +237,15 @@ fn point_in_pinned_section(
         && content_y <= BODY_Y + rows as f32 * CELL_H
 }
 
+fn reorder_preview_order(len: usize, from: usize, to: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..len).collect();
+    if from < len && to < len && from != to {
+        let item = order.remove(from);
+        order.insert(to, item);
+    }
+    order
+}
+
 fn char_boundary(text: &str, char_idx: usize) -> usize {
     text.char_indices()
         .nth(char_idx)
@@ -358,6 +367,7 @@ struct DragApp {
     x: f32,
     y: f32,
     active: bool,
+    drop_slot: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -667,6 +677,7 @@ struct StartState {
     last_title_click: Option<Instant>,
     rename_group: Option<RenameState>,
     drag: Option<DragState>,
+    reorder_springs: HashMap<String, (Spring, Spring)>,
     resize_drag: Option<ResizeDrag>,
     toast: Option<(String, Instant)>,
     closing: bool,
@@ -1797,6 +1808,10 @@ impl StartState {
             self.request_icons();
             content = true;
         }
+        for (x, y) in self.reorder_springs.values_mut() {
+            content |= motion.step_spring(x, dt);
+            content |= motion.step_spring(y, dt);
+        }
 
         let toast_active = self
             .toast
@@ -2430,6 +2445,12 @@ impl StartState {
         let self_rename = self.rename_group.clone();
         let drag_tab_target = self.drag_tab_target();
         let drag_body_target = self.drag_body_target();
+        let app_drag = match &self.drag {
+            Some(DragState::App(d)) if d.active => {
+                Some((d.source, d.drop_slot, d.launch_path.clone()))
+            }
+            _ => None,
+        };
         let body_color = neutral_gray(0.50);
         let mut active_tab: Option<(D2D_RECT_F, usize)> = None;
         for tab in &layout.tabs {
@@ -2628,18 +2649,45 @@ impl StartState {
                 );
             }
         }
-        for tile in &layout.tiles {
+        let tile_group = layout.tiles.first().map(|t| t.group);
+        let tile_order = tile_group
+            .and_then(|g| page.groups.get(g))
+            .map(|group| {
+                let len = group.apps.len();
+                match app_drag.as_ref() {
+                    Some((AppSource::Tab(src_group, from), Some(to), _))
+                        if Some(*src_group) == tile_group && active == tile_group =>
+                    {
+                        reorder_preview_order(len, *from, *to)
+                    }
+                    _ => (0..len).collect(),
+                }
+            })
+            .unwrap_or_default();
+        for (slot, tile) in layout.tiles.iter().enumerate() {
             let Some(group) = page.groups.get(tile.group) else {
                 continue;
             };
-            let Some(app) = group.apps.get(tile.app) else {
+            let Some(&app_index) = tile_order.get(slot) else {
+                continue;
+            };
+            let Some(app) = group.apps.get(app_index) else {
                 continue;
             };
             let entry = self.entry_for_path(&app.launch_path, &app.name);
-            let r = self.mirror(shifted(tile.rect, -scroll));
-            let cell = rect(r.left, r.top, r.right - r.left, r.bottom - r.top);
+            let content = self.mirror(tile.rect);
+            let key = format!("t:{}:{}", group.id, app.launch_path);
+            let animated = self.reorder_rect(key, content);
+            let cell = shifted(animated, -scroll);
             let cx = (cell.left + cell.right) * 0.5;
-            let target = Target::TabApp(tile.group, tile.app);
+            let target = Target::TabApp(tile.group, app_index);
+            let dragging_this = app_drag.as_ref().is_some_and(|(source, _, path)| {
+                matches!(source, AppSource::Tab(g, _) if *g == tile.group)
+                    && path.eq_ignore_ascii_case(&app.launch_path)
+            });
+            if dragging_this {
+                continue;
+            }
             if self.hover == Some(target) {
                 self.wash(self.pressed_rect(target, cell), 1.0);
             }
@@ -2814,9 +2862,35 @@ impl StartState {
                 rect(PAD, top + HEADER_H + 4.0, full_w, HEADER_H),
             );
         }
+        let pinned_total = self
+            .entries
+            .iter()
+            .take_while(|(s, _)| *s == Section::Pinned)
+            .count();
+        let app_drag = match &self.drag {
+            Some(DragState::App(d)) if d.active => {
+                Some((d.source, d.drop_slot, d.launch_path.clone()))
+            }
+            _ => None,
+        };
+        let pinned_order = match app_drag.as_ref() {
+            Some((AppSource::Pinned, Some(to), path)) => {
+                let from = self.entries[..pinned_total].iter().position(
+                    |(_, e)| matches!(e, Entry::App(a) if a.launch_path.eq_ignore_ascii_case(path)),
+                );
+                from.map(|from| reorder_preview_order(pinned_total, from, *to))
+                    .unwrap_or_else(|| (0..pinned_total).collect())
+            }
+            _ => (0..pinned_total).collect(),
+        };
         let mut recent_header = false;
         for i in 0..self.entries.len() {
-            let Some(r) = self.entry_rect(i) else {
+            let slot = if self.entries[i].0 == Section::Pinned {
+                pinned_order.iter().position(|&orig| orig == i).unwrap_or(i)
+            } else {
+                i
+            };
+            let Some(r) = self.entry_rect(slot) else {
                 continue;
             };
             if r.bottom <= BODY_Y || r.top >= viewport_bottom {
@@ -2827,8 +2901,23 @@ impl StartState {
                     let Some((_, entry)) = self.entries.get(i).cloned() else {
                         continue;
                     };
-                    let shown = self.mirror(r);
-                    let (rise, alpha) = self.reveal(i / self.grid_cols());
+                    let Some(path) = (match &entry {
+                        Entry::App(a) => Some(a.launch_path.as_str()),
+                        _ => None,
+                    }) else {
+                        continue;
+                    };
+                    let content = self.mirror(shifted(r, self.scroll));
+                    let key = format!("p:{path}");
+                    let animated = self.reorder_rect(key, content);
+                    let shown = shifted(animated, -self.scroll);
+                    let dragging_this = app_drag.as_ref().is_some_and(|(source, _, drag_path)| {
+                        matches!(source, AppSource::Pinned) && drag_path.eq_ignore_ascii_case(path)
+                    });
+                    if dragging_this {
+                        continue;
+                    }
+                    let (rise, alpha) = self.reveal(slot / self.grid_cols());
                     let _fade = self.surface.push_opacity_layer(alpha, shifted(shown, rise));
                     let cell = shifted(shown, rise);
                     let cx = (cell.left + cell.right) * 0.5;
@@ -3357,6 +3446,59 @@ impl StartState {
         }
     }
 
+    fn reorder_rect(&mut self, key: String, target: D2D_RECT_F) -> D2D_RECT_F {
+        let motion = self.tokens.motion;
+        let config = motion.snappy_preset(true);
+        let current = self.reorder_springs.entry(key).or_insert_with(|| {
+            (
+                Spring::new(target.left, config),
+                Spring::new(target.top, config),
+            )
+        });
+        if motion.enabled {
+            current.0.set_target(target.left);
+            current.1.set_target(target.top);
+        } else {
+            current.0.snap(target.left);
+            current.1.snap(target.top);
+        }
+        D2D_RECT_F {
+            left: current.0.value,
+            top: current.1.value,
+            right: current.0.value + (target.right - target.left),
+            bottom: current.1.value + (target.bottom - target.top),
+        }
+    }
+
+    fn reorder_slot_at(&self, source: AppSource, x: f32, y: f32) -> Option<usize> {
+        match source {
+            AppSource::Pinned => {
+                if self.view != View::Home {
+                    return None;
+                }
+                let count = self
+                    .entries
+                    .iter()
+                    .take_while(|(s, _)| *s == Section::Pinned)
+                    .count();
+                (0..count).find(|&slot| {
+                    self.entry_rect(slot)
+                        .is_some_and(|r| contains(&self.mirror(r), x, y))
+                })
+            }
+            AppSource::Tab(group, _) => {
+                if self.active_group_index() != Some(group) {
+                    return None;
+                }
+                let layout = self.tab_layout()?;
+                layout.tiles.iter().find_map(|tile| {
+                    let visual = shifted(self.mirror(tile.rect), -self.scroll);
+                    contains(&visual, x, y).then_some(tile.app)
+                })
+            }
+        }
+    }
+
     fn drag_tab_target(&self) -> Option<usize> {
         match &self.drag {
             Some(DragState::App(d)) if d.active => self.tab_at(d.x, d.y),
@@ -3397,6 +3539,16 @@ impl StartState {
                 }
             }
         }
+        let app_source = match &self.drag {
+            Some(DragState::App(d)) if d.active => Some(d.source),
+            _ => None,
+        };
+        if let Some(source) = app_source {
+            let slot = self.reorder_slot_at(source, x, y);
+            if let Some(DragState::App(d)) = self.drag.as_mut() {
+                d.drop_slot = slot;
+            }
+        }
         let tab_active = matches!(&self.drag, Some(DragState::Tab(t)) if t.active);
         if tab_active {
             let slot = self.tab_insert_slot(x, y);
@@ -3427,6 +3579,25 @@ impl StartState {
         match drag {
             DragState::App(d) if d.active => {
                 let page = self.prefs.active_page().clone();
+                if let Some(to) = d.drop_slot {
+                    let changed = match d.source {
+                        AppSource::Pinned => self.prefs.reorder_pinned(&d.launch_path, to),
+                        AppSource::Tab(group, _) => {
+                            if self.active_group_index() != Some(group) {
+                                false
+                            } else {
+                                page.groups.get(group).is_some_and(|g| {
+                                    self.prefs.reorder_group_app(&g.id, &d.launch_path, to)
+                                })
+                            }
+                        }
+                    };
+                    if changed {
+                        self.prefs_changed = true;
+                        self.rebuild();
+                    }
+                    return;
+                }
                 if let Some(target_idx) = self.tab_at(x, y) {
                     let Some(target) = page.groups.get(target_idx) else {
                         return;
@@ -4112,6 +4283,7 @@ fn create_state(
             last_title_click: None,
             rename_group: None,
             drag: None,
+            reorder_springs: HashMap::new(),
             resize_drag: None,
             toast: None,
             closing: false,
@@ -4686,6 +4858,7 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                                     x,
                                     y,
                                     active: false,
+                                    drop_slot: None,
                                 }))
                             }
                             _ => None,
@@ -4707,6 +4880,7 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                                     x,
                                     y,
                                     active: false,
+                                    drop_slot: None,
                                 })
                             }),
                         Some(Target::Tab(idx)) => {
@@ -4992,6 +5166,13 @@ mod tests {
         assert!(!click_keeps_search_focus(Some(Target::Link(0))));
         assert!(!click_keeps_search_focus(Some(Target::TabApp(0, 0))));
         assert!(!click_keeps_search_focus(None));
+    }
+    #[test]
+    fn reorder_preview_moves_item_and_shifts_between() {
+        assert_eq!(reorder_preview_order(4, 0, 2), vec![1, 2, 0, 3]);
+        assert_eq!(reorder_preview_order(4, 3, 1), vec![0, 3, 1, 2]);
+        assert_eq!(reorder_preview_order(4, 1, 1), vec![0, 1, 2, 3]);
+        assert_eq!(reorder_preview_order(2, 5, 0), vec![0, 1]);
     }
     #[test]
     fn pinned_menu_region_honors_scroll_and_bounds() {

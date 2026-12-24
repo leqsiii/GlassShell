@@ -215,6 +215,10 @@ fn neutral_gray(alpha: f32) -> D2D1_COLOR_F {
     }
 }
 
+fn click_keeps_search_focus(target: Option<Target>) -> bool {
+    matches!(target, Some(Target::SearchField | Target::Clear))
+}
+
 fn char_boundary(text: &str, char_idx: usize) -> usize {
     text.char_indices()
         .nth(char_idx)
@@ -607,6 +611,7 @@ struct StartState {
     picture: Option<IconBitmap>,
     /// Keyboard focus in the side column, entered with Tab.
     side_focus: Option<usize>,
+    search_focused: bool,
     files: Vec<FileHit>,
     entries: Vec<(Section, Entry)>,
     selected: usize,
@@ -2276,7 +2281,7 @@ impl StartState {
             &self.query,
             self.query_cursor,
             self.lang.t("start.search_placeholder"),
-            self.side_focus.is_none(),
+            self.search_focused,
             true,
             state,
             &self.tokens,
@@ -4028,6 +4033,7 @@ fn create_state(
             links: Vec::new(),
             picture: None,
             side_focus: None,
+            search_focused: false,
             files: Vec::new(),
             entries: Vec::new(),
             selected: 0,
@@ -4339,6 +4345,7 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                         return;
                     }
                     if insert_char_at(&mut st.query, &mut st.query_cursor, c, 128) {
+                        st.search_focused = true;
                         st.query_changed();
                         st.refresh();
                     }
@@ -4424,6 +4431,7 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                     return;
                 }
                 if vk == VK_TAB.0 {
+                    st.search_focused = false;
                     st.side_focus = match st.side_focus {
                         Some(_) => None,
                         None => Some(0),
@@ -4457,9 +4465,11 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                     } else {
                         backspace_at(&mut st.query, &mut st.query_cursor);
                     }
+                    st.search_focused = true;
                     st.query_changed();
                 } else if vk == VK_DELETE.0 {
                     if delete_at(&mut st.query, &mut st.query_cursor) {
+                        st.search_focused = true;
                         st.query_changed();
                     }
                 } else if !st.query.is_empty()
@@ -4567,6 +4577,7 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 let x = x_px as f32 * 96.0 / st.dpi;
                 let y = y_px as f32 * 96.0 / st.dpi;
                 let target = st.target_at(x_px, y_px);
+                st.search_focused = click_keeps_search_focus(target);
                 let renaming_tab_index = st.renaming_tab_index();
                 let renaming_tab = renaming_tab_index.map(Target::Tab);
                 if st.rename_group.is_some() && target != renaming_tab {
@@ -4924,5 +4935,13 @@ mod tests {
         assert_eq!(c.r, c.g);
         assert_eq!(c.g, c.b);
         assert_eq!(c.a, 0.5);
+    }
+    #[test]
+    fn search_focus_stays_only_on_field_or_clear_clicks() {
+        assert!(click_keeps_search_focus(Some(Target::SearchField)));
+        assert!(click_keeps_search_focus(Some(Target::Clear)));
+        assert!(!click_keeps_search_focus(Some(Target::Link(0))));
+        assert!(!click_keeps_search_focus(Some(Target::TabApp(0, 0))));
+        assert!(!click_keeps_search_focus(None));
     }
 }

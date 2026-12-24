@@ -2622,27 +2622,6 @@ impl StartState {
             }
             self.hits.push((r, Target::Tab(index)));
         }
-        if layout.tiles.is_empty() {
-            let active_apps = active
-                .and_then(|i| page.groups.get(i))
-                .map(|g| g.apps.len())
-                .unwrap_or(0);
-            if active_apps == 0 {
-                self.text(
-                    self.lang.t("sm.group_empty"),
-                    glass_core::T_CAPTION,
-                    FontWeight::Regular,
-                    TextAlign::Center,
-                    rect(
-                        body.left + 8.0,
-                        body.top + 30.0,
-                        body.right - body.left - 16.0,
-                        18.0,
-                    ),
-                    self.tokens.muted,
-                );
-            }
-        }
         let tile_group = layout.tiles.first().map(|t| t.group);
         let tile_order = tile_group
             .and_then(|g| page.groups.get(g))

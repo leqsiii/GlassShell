@@ -3,7 +3,7 @@
 use crate::model::{SettingsTab, SliderKind};
 use glass_core::WinKeyTarget;
 use glass_core::{
-    AppConfig, ConfigChangeSet, DockMonitorMode, GlassIslandMode, LogLevel,
+    AppConfig, ConfigChangeSet, DockGlintStyle, DockMonitorMode, GlassIslandMode, LogLevel,
     NotificationBannerPosition, PerformanceProfile, SplitCenter, ThemeMode, TopBarModulesConfig,
     TopBarMonitorMode, UiDensity, UiLang, UpdateChannel, WallpaperConfig, WallpaperFit,
     WallpaperMode,
@@ -951,6 +951,16 @@ impl SettingsDraftManager {
                     new_c.dock.monitor_index,
                     lang,
                 ),
+                requires_restart: false,
+            });
+        }
+        if old_c.dock.cursor_glint != new_c.dock.cursor_glint {
+            items.push(DraftChangeItem {
+                tab: SettingsTab::Dock,
+                setting_id: "dock.glint",
+                label_key: "dock.glint_title",
+                old_value: fmt_dock_glint(old_c.dock.cursor_glint, lang),
+                new_value: fmt_dock_glint(new_c.dock.cursor_glint, lang),
                 requires_restart: false,
             });
         }
@@ -2112,6 +2122,15 @@ fn fmt_log_level(l: LogLevel, lang: UiLang) -> String {
         LogLevel::Warn => lang.t("log.warn"),
         LogLevel::Info => lang.t("log.info"),
         LogLevel::Debug => lang.t("log.debug"),
+    }
+    .to_string()
+}
+
+fn fmt_dock_glint(style: DockGlintStyle, lang: UiLang) -> String {
+    match style {
+        DockGlintStyle::Off => lang.t("common.off"),
+        DockGlintStyle::Halo => lang.t("dock.glint_halo"),
+        DockGlintStyle::Fade => lang.t("dock.glint_fade"),
     }
     .to_string()
 }

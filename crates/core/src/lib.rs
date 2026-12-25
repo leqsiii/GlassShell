@@ -34,16 +34,17 @@ pub use config::{
     resolve_dock_monitor_index, resolve_topbar_primary_index, topbar_split_screens,
     topbar_uses_secondary_monitors, topbar_zone_mask, AnimationConfig, AppConfig, BackupConfig,
     BatteryConfig, BatteryDisplayMode, BeatRimIntensity, ChromaticEdgeMode, ConfigChangeSet,
-    ControlCenterAppTile, ControlCenterConfig, CornerPreset, DockConfig, DockMonitorMode,
-    GeneralConfig, GlassIslandConfig, GlassIslandMode, GlassPreset, IslandScreen, LogLevel,
-    MediaConfig, MemoryBudget, MigrationReport, NotificationBannerPosition, NotificationConfig,
-    PerformanceConfig, PerformanceProfile, PinnedApp, PowerToolsConfig, PrivacyConfig,
-    SavedWeatherCity, SplitCenter, StartMenuConfig, ThemeConfig, ThemeMode, TopBarConfig,
-    TopBarMonitorMode, UiDensity, UpdateChannel, UpdateConfig, VisualizerPalette, WallpaperConfig,
-    WallpaperFit, WallpaperMode, WeatherConfig, WinKeyTarget, ZoneMask, CONFIG_SCHEMA_VERSION,
-    DEFAULT_CONTROL_CENTER_TILES, MAX_RECENT_ACCENTS, MAX_WALLPAPER_SLIDESHOW_FOLDERS,
-    REVEAL_WIDTH_MIN_PERCENT, START_MENU_MAX_HEIGHT, START_MENU_MAX_WIDTH, START_MENU_MIN_HEIGHT,
-    START_MENU_MIN_WIDTH, WALLPAPER_SLIDESHOW_INTERVALS,
+    ControlCenterAppTile, ControlCenterConfig, CornerPreset, DockConfig, DockGlintStyle,
+    DockMonitorMode, GeneralConfig, GlassIslandConfig, GlassIslandMode, GlassPreset, IslandScreen,
+    LogLevel, MediaConfig, MemoryBudget, MigrationReport, NotificationBannerPosition,
+    NotificationConfig, PerformanceConfig, PerformanceProfile, PinnedApp, PowerToolsConfig,
+    PrivacyConfig, SavedWeatherCity, SplitCenter, StartMenuConfig, ThemeConfig, ThemeMode,
+    TopBarConfig, TopBarMonitorMode, UiDensity, UpdateChannel, UpdateConfig, VisualizerPalette,
+    WallpaperConfig, WallpaperFit, WallpaperMode, WeatherConfig, WinKeyTarget, ZoneMask,
+    CONFIG_SCHEMA_VERSION, DEFAULT_CONTROL_CENTER_TILES, MAX_RECENT_ACCENTS,
+    MAX_WALLPAPER_SLIDESHOW_FOLDERS, REVEAL_WIDTH_MIN_PERCENT, START_MENU_MAX_HEIGHT,
+    START_MENU_MAX_WIDTH, START_MENU_MIN_HEIGHT, START_MENU_MIN_WIDTH,
+    WALLPAPER_SLIDESHOW_INTERVALS,
 };
 pub use design::{
     adaptive_is_dark, adaptive_popover_alpha, classify_device, concentric_radius,
@@ -63,9 +64,9 @@ pub use design::{
 pub use i18n::{format_temperature, weekday_mon0_from_iso, UiLang};
 pub use meta::{
     build_bug_report_url, has_release_signing_public_key, APP_EXE_NAME, APP_NAME, APP_VERSION,
-    DEFAULT_REPO_NAME, DEFAULT_REPO_OWNER, GITHUB_CHANGELOG_URL, GITHUB_DISCUSSIONS_URL,
-    GITHUB_FEATURE_REQUEST_URL, GITHUB_ISSUES_URL, GITHUB_RELEASES_URL, GITHUB_REPO_URL,
-    PORTABLE_ARCH, PORTABLE_MARKER_FILE, RELEASE_SIGNING_PUBLIC_KEY_B64,
+    DEFAULT_REPO_NAME, DEFAULT_REPO_OWNER, DONATE_URL, GITHUB_CHANGELOG_URL,
+    GITHUB_DISCUSSIONS_URL, GITHUB_FEATURE_REQUEST_URL, GITHUB_ISSUES_URL, GITHUB_RELEASES_URL,
+    GITHUB_REPO_URL, PORTABLE_ARCH, PORTABLE_MARKER_FILE, RELEASE_SIGNING_PUBLIC_KEY_B64,
 };
 pub use pods::{low_battery_due, probe_cadence, ProbeCadence, ProbeContext, PODS_SCAN_WINDOW};
 pub use pods::{DeviceGlyph, PartBattery, PodsBattery, LOW_BATTERY_PCT};

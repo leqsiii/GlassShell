@@ -18,10 +18,10 @@ use glass_core::{
 };
 use glass_core::{
     AppConfig, BatteryDisplayMode, BeatRimIntensity, ChromaticEdgeMode, CornerPreset,
-    DockMonitorMode, GlassIslandMode, GlassPreset, LogLevel, ModuleVisibility, PerformanceProfile,
-    SemanticBadgeTone, SpaceZoneRect, SurfaceRole, ThemeMode, TopBarModuleId, TopBarMonitorMode,
-    UiDensity, UiLang, UpdateChannel, VisualizerPalette, WallpaperFit, WallpaperMode,
-    CURRENT_HIGHLIGHTS, WALLPAPER_SLIDESHOW_INTERVALS,
+    DockGlintStyle, DockMonitorMode, GlassIslandMode, GlassPreset, LogLevel, ModuleVisibility,
+    PerformanceProfile, SemanticBadgeTone, SpaceZoneRect, SurfaceRole, ThemeMode, TopBarModuleId,
+    TopBarMonitorMode, UiDensity, UiLang, UpdateChannel, VisualizerPalette, WallpaperFit,
+    WallpaperMode, CURRENT_HIGHLIGHTS, WALLPAPER_SLIDESHOW_INTERVALS,
 };
 use glass_gfx::{
     color_with_alpha, draw_button, draw_dropdown, draw_empty_state, draw_focus_ring,
@@ -5210,6 +5210,12 @@ fn render_community(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f32
         ],
         controls,
     );
+    let _ = p.note_setting_y("upd.support", *y);
+    let mut g = InsetGroup::begin(p, *y, toggle_row_h(p.tokens));
+    let open = Some((p.lang.t("common.open_verb"), ControlAction::OpenDonate));
+    let (title, desc) = (p.lang.t("upd.support"), p.lang.t("upd.support_desc"));
+    group_action_row(&mut g, p, y, title, desc, open, controls);
+    g.end(p, y);
 }
 
 fn render_whats_new_card(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f32) {

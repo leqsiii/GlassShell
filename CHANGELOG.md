@@ -2,6 +2,23 @@
 
 All notable changes to GlassShell are documented in this file.
 
+## [Unreleased]
+
+## [1.1.2] - 2026-12-25
+
+### Added
+- **Cursor glint styles** for the Dock: Halo, Fade or Off. Thanks to [xCDZ4](https://github.com/xCDZ4) ([#3](https://github.com/leqsiii/GlassShell/pull/3)).
+- **Support GlassShell** in Settings, *Updates & About*: opens the donation page in the browser.
+- **Files in Spotlight:** from two letters on, files and folders are listed with the programs, from Windows Search like in the Start menu. `Ctrl+Enter` shows a file in its folder. So the search button of the Dock and the Top Bar finds files too.
+- **Smarter search:** Launchpad, Spotlight and Start forgive one wrong letter and know initials (`vsc`). In Launchpad the programs you open most come first.
+- **Hide programs in Launchpad:** right click a program. Right click the empty background to see the hidden ones and bring them back.
+
+### Fixed
+- Start menu: the highlight keeps up with a fast mouse on 120-240 Hz screens. The item under the pointer lights up in place and the one before it fades, and only the highlight is painted again, not the whole menu.
+- Tray icons: a program whose icon GlassShell first learns about from an update is now asked to register it again, so left and right clicks reach it. Before, the icon was shown but clicks did nothing until a restart.
+- Dock and Start pins no longer disappear after a while. Pinning from Launchpad did not reach the Top Bar, which later saved its old copy of the settings over the new pin.
+- Launchpad and search find programs with "Uninstaller" in their name, such as Revo Uninstaller. A shortcut is now judged by what it starts, so a program like Uninstall Tool stays.
+
 ## [1.1.1] - 2026-12-24
 
 The portable version and the Microsoft Store version come from the same code and have the same number.

@@ -1,5 +1,7 @@
 use crate::icons::{extract_icon_from_hicon, extract_icon_from_path};
 use crate::taskbar::find_real_explorer_tray_hwnd;
+use glass_core::logging::log_msg;
+use glass_core::LogLevel;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
@@ -393,10 +395,20 @@ impl SystemTrayMirror {
         let Some((hwnd_raw, uid, cb_msg, version, pid)) = target else {
             return;
         };
-        if hwnd_raw == 0 || cb_msg == 0 {
+        if hwnd_raw == 0 {
             return;
         }
         let hwnd = HWND(hwnd_raw as *mut _);
+        if cb_msg == 0 {
+            log_msg(
+                LogLevel::Warn,
+                "tray",
+                &format!("pid {pid} icon has no callback yet, asking again"),
+            );
+            let wm_tc = self.shared.lock().map(|g| g.wm_taskbar_created);
+            ask_to_register_again(hwnd, wm_tc.unwrap_or(0));
+            return;
+        }
         unsafe {
             if !IsWindow(hwnd).as_bool() {
                 self.prune_dead_icons();
@@ -412,7 +424,13 @@ impl SystemTrayMirror {
 
             let post_event = |msg_id: u32| {
                 let (wp, lp) = pack_tray_callback_params(uid, version, msg_id, screen_x, screen_y);
-                let _ = PostMessageW(hwnd, cb_msg, WPARAM(wp), LPARAM(lp));
+                if let Err(e) = PostMessageW(hwnd, cb_msg, WPARAM(wp), LPARAM(lp)) {
+                    log_msg(
+                        LogLevel::Warn,
+                        "tray",
+                        &format!("click not delivered to pid {pid}: {e}"),
+                    );
+                }
             };
 
             match event {
@@ -1044,7 +1062,22 @@ unsafe fn broadcast_taskbar_created(wm_tc: u32) {
     }
 }
 
-fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) {
+fn ask_to_register_again(hwnd: HWND, wm_taskbar_created: u32) {
+    if wm_taskbar_created == 0 {
+        return;
+    }
+    if let Err(e) = unsafe { PostMessageW(hwnd, wm_taskbar_created, WPARAM(0), LPARAM(0)) } {
+        log_msg(
+            LogLevel::Warn,
+            "tray",
+            &format!("could not ask an icon to register again: {e}"),
+        );
+    }
+}
+
+/// Returns what `Shell_NotifyIconW` must report to the caller. Like Explorer, a `NIM_MODIFY` for an
+/// icon we never saw fails, so the app adds it again with its callback message and version.
+fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) -> bool {
     let my_pid = std::process::id();
     let mut pid = 0u32;
     if pkt.hwnd != 0 {
@@ -1053,7 +1086,7 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) {
         }
     }
     if pid == my_pid {
-        return;
+        return true;
     }
 
     let key = TrayIconKey {
@@ -1076,11 +1109,13 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) {
 
     let shared_opt = HOST_SHARED.with(|c| c.try_borrow().ok().and_then(|g| g.clone()));
     let Some(shared) = shared_opt else {
-        return;
+        return true;
     };
 
     let needs_new_insert = {
-        let Ok(mut g) = shared.lock() else { return };
+        let Ok(mut g) = shared.lock() else {
+            return true;
+        };
 
         match pkt.message {
             m if m == NIM_DELETE.0 => {
@@ -1100,11 +1135,11 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) {
             m if m == NIM_SETFOCUS.0 => false,
             m if m == NIM_ADD.0 || m == NIM_MODIFY.0 => {
                 if pkt.hwnd == 0 {
-                    return;
+                    return true;
                 }
                 let alive = unsafe { IsWindow(HWND(pkt.hwnd as *mut _)).as_bool() };
                 if !alive {
-                    return;
+                    return true;
                 }
 
                 if let Some(pos) = g.find_icon_index(key, guid_opt) {
@@ -1156,7 +1191,7 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) {
                         let removed = g.icons.remove(pos);
                         g.icon_rects.remove(&removed.key);
                         g.notify_ui();
-                        return;
+                        return true;
                     }
                     if changed {
                         g.notify_ui();
@@ -1171,7 +1206,15 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) {
     };
 
     if !needs_new_insert {
-        return;
+        return true;
+    }
+
+    // A modify-only icon lacks the NIM_SETVERSION (and often NIF_MESSAGE) data that clicks need.
+    // `TaskbarCreated` to its window makes the app register it from scratch.
+    let unknown_modify = pkt.message == NIM_MODIFY.0;
+    if unknown_modify {
+        let wm_tc = shared.lock().map(|g| g.wm_taskbar_created).unwrap_or(0);
+        ask_to_register_again(HWND(pkt.hwnd as *mut _), wm_tc);
     }
 
     // Perform process query & STA COM icon extraction strictly OUTSIDE `shared.lock()`
@@ -1183,7 +1226,7 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) {
         String::new()
     };
     if is_filtered_system_tray_icon(guid_opt, &exe_path, &tooltip) {
-        return;
+        return !unknown_modify;
     }
     let stable_id = build_stable_id(guid_opt, &exe_path, pkt.uid);
     let name = pretty_app_label(&exe_path, &tooltip);
@@ -1193,7 +1236,9 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) {
     let icon_rgba =
         live_icon_pixels.or_else(|| extract_icon_from_path(&exe_path, 32).map(Arc::new));
 
-    let Ok(mut g) = shared.lock() else { return };
+    let Ok(mut g) = shared.lock() else {
+        return !unknown_modify;
+    };
     if let Some(pos) = g.find_icon_index(key, guid_opt) {
         let mut changed = false;
         let bumped_rev = if icon_rgba.is_some() {
@@ -1218,7 +1263,7 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) {
         if changed {
             g.notify_ui();
         }
-        return;
+        return !unknown_modify;
     }
 
     let is_promoted = g.resolve_promoted(&stable_id, guid_opt, &exe_path);
@@ -1268,6 +1313,7 @@ fn handle_notify_icon_packet(pkt: ParsedShellTrayPacket) {
         g.icon_rects.retain(|k, _| alive.contains(k));
     }
     g.notify_ui();
+    !unknown_modify
 }
 
 fn handle_get_rect_packet(pkt: ParsedGetRectPacket) -> Option<LRESULT> {
@@ -1328,16 +1374,17 @@ unsafe fn tray_host_wnd_proc_inner(
             }
             let cds = &*cds_ptr;
             if cds.dwData == SH_TRAY_NOTIFYICON {
+                let mut accepted = true;
                 if !cds.lpData.is_null() && cds.cbData >= 32 {
                     let bytes =
                         std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
                     if let Some(pkt) = parse_shell_tray_packet(bytes) {
-                        handle_notify_icon_packet(pkt);
+                        accepted = handle_notify_icon_packet(pkt);
                     }
                 }
                 // Keep real Explorer taskbar in sync too
                 let _ = forward_to_explorer(hwnd, msg, wparam, lparam);
-                return LRESULT(1);
+                return LRESULT(isize::from(accepted));
             }
             if cds.dwData == SH_TRAY_GETRECT {
                 if !cds.lpData.is_null() && cds.cbData >= 36 {
@@ -1597,6 +1644,46 @@ fn run_tray_host_thread(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn modify_of_an_unknown_icon_fails_so_the_app_adds_it_again() {
+        let shared = Arc::new(Mutex::new(TraySharedState {
+            icons: Vec::new(),
+            icon_rects: HashMap::new(),
+            chevron_rect: [0; 4],
+            pin_overrides: HashMap::new(),
+            win11_promoted: PromotedSettings {
+                by_guid: HashMap::new(),
+                by_exe_lower: HashMap::new(),
+            },
+            next_revision: 0,
+            notify_hwnd: 0,
+            notify_msg: 0,
+            explorer_tray_hwnd: 0,
+            wm_taskbar_created: 0,
+        }));
+        HOST_SHARED.with(|c| *c.borrow_mut() = Some(shared));
+        // Any live window of another process.
+        let hwnd = unsafe { windows::Win32::UI::WindowsAndMessaging::GetDesktopWindow() };
+        let pkt = |message| ParsedShellTrayPacket {
+            message,
+            cb_size: 956,
+            hwnd: hwnd.0 as isize,
+            uid: 7,
+            flags: 0,
+            callback_message: 0,
+            hicon: 0,
+            tooltip: String::new(),
+            state: 0,
+            state_mask: 0,
+            version: 0,
+            guid: None,
+        };
+        assert!(!handle_notify_icon_packet(pkt(NIM_MODIFY.0)));
+        assert!(handle_notify_icon_packet(pkt(NIM_ADD.0)));
+        assert!(handle_notify_icon_packet(pkt(NIM_MODIFY.0)));
+        HOST_SHARED.with(|c| *c.borrow_mut() = None);
+    }
 
     #[test]
     fn extracts_exe_name_from_both_plain_and_known_folder_guid_paths() {

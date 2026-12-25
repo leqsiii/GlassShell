@@ -15,6 +15,9 @@ pub const GITHUB_ISSUES_URL: &str = "https://github.com/leqsiii/GlassShell/issue
 pub const GITHUB_DISCUSSIONS_URL: &str = "https://github.com/leqsiii/GlassShell/discussions";
 pub const GITHUB_FEATURE_REQUEST_URL: &str =
     "https://github.com/leqsiii/GlassShell/issues/new?template=feature_request.yml";
+/// The author's monobank jar. A donation gives nothing in return, which the Store requires for an
+/// outside payment.
+pub const DONATE_URL: &str = "https://send.monobank.ua/jar/3DTgzTonB5";
 pub const GITHUB_CHANGELOG_URL: &str =
     "https://github.com/leqsiii/GlassShell/blob/main/CHANGELOG.md";
 

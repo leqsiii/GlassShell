@@ -34,7 +34,7 @@ use glass_core::footprint::{
 };
 use glass_core::logging::set_log_level;
 use glass_core::meta::{
-    build_bug_report_url, APP_VERSION, GITHUB_CHANGELOG_URL, GITHUB_DISCUSSIONS_URL,
+    build_bug_report_url, APP_VERSION, DONATE_URL, GITHUB_CHANGELOG_URL, GITHUB_DISCUSSIONS_URL,
     GITHUB_FEATURE_REQUEST_URL, GITHUB_RELEASES_URL,
 };
 use glass_core::paths;
@@ -2929,6 +2929,10 @@ impl SettingsState {
                 vis.apply_to_config(&mut self.config.dock);
                 self.on_draft_mutated();
             }
+            ControlAction::SetDockGlint(style) => {
+                self.config.dock.cursor_glint = style;
+                self.on_draft_mutated();
+            }
             ControlAction::SetTopBarStyle(style) => {
                 style.apply_to_config(&mut self.config.topbar);
                 self.on_draft_mutated();
@@ -4155,6 +4159,9 @@ impl SettingsState {
             }
             ControlAction::RequestFeature => {
                 open_url_in_browser(GITHUB_FEATURE_REQUEST_URL);
+            }
+            ControlAction::OpenDonate => {
+                open_url_in_browser(DONATE_URL);
             }
             ControlAction::OpenDiscussions => {
                 open_url_in_browser(GITHUB_DISCUSSIONS_URL);

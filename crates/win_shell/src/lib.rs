@@ -57,11 +57,11 @@ pub use appbar::{
     MonitorWorkAreaSnapshot, TopAppBarGuard,
 };
 pub use apps_index::{
-    get_cached_installed_apps, get_cached_installed_apps_with_rev, is_apps_scan_in_progress,
-    is_installed_apps_cache_fresh, lookup_cached_exe_display_name, lookup_shortcut_by_aumid,
-    lookup_shortcut_by_exe, lookup_shortcut_by_squirrel_exe, prewarm_installed_apps_async,
-    request_apps_scan_notify, resolve_app_aumid_for_exe, scan_installed_apps,
-    scan_installed_apps_bg, InstalledApp, ShortcutIdentity,
+    fuzzy_app_score, get_cached_installed_apps, get_cached_installed_apps_with_rev,
+    is_apps_scan_in_progress, is_installed_apps_cache_fresh, lookup_cached_exe_display_name,
+    lookup_shortcut_by_aumid, lookup_shortcut_by_exe, lookup_shortcut_by_squirrel_exe,
+    prewarm_installed_apps_async, request_apps_scan_notify, resolve_app_aumid_for_exe,
+    scan_installed_apps, scan_installed_apps_bg, InstalledApp, ShortcutIdentity,
 };
 pub use audio_mixer::{
     find_audio_session_for_media_source, get_pid_audio_output_device,

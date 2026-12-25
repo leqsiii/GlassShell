@@ -527,7 +527,15 @@ impl DockRenderer {
                     pill_rect.left + 8.0,
                     (pill_rect.right - 8.0).max(pill_rect.left + 8.0),
                 );
-                draw_dock_cursor_glint_rim(surface, pill_rect, radius, mx, &tokens, prism_k);
+                draw_dock_cursor_glint_rim(
+                    surface,
+                    pill_rect,
+                    radius,
+                    mx,
+                    &tokens,
+                    prism_k,
+                    model.config.dock.cursor_glint,
+                );
             }
 
             // 2. Separators, Icons & Running Dots

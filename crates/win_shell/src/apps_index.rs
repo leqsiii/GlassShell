@@ -409,8 +409,105 @@ fn notify_waiters() {
     }
 }
 
+pub fn fuzzy_app_score(name: &str, ql: &str) -> Option<i32> {
+    let nl = name.to_lowercase();
+    if nl == ql {
+        return Some(1000);
+    }
+    if nl.starts_with(ql) {
+        return Some(800 - (nl.len().min(60) as i32));
+    }
+    if nl
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|w| w.starts_with(ql))
+    {
+        return Some(650 - (nl.len().min(60) as i32));
+    }
+    if let Some(pos) = nl.find(ql) {
+        return Some(450 - (pos.min(80) as i32) * 2 - (nl.len().min(60) as i32));
+    }
+    // "vsc" is Visual Studio Code.
+    let initials: String = nl
+        .split(|c: char| !c.is_alphanumeric())
+        .filter_map(|w| w.chars().next())
+        .collect();
+    if ql.chars().count() >= 2 && initials.starts_with(ql) {
+        return Some(600 - (nl.len().min(60) as i32));
+    }
+    if has_typo_match(&nl, ql) {
+        return Some(300 - (nl.len().min(60) as i32));
+    }
+    // Ordered character subsequence fallback
+    let mut q_chars = ql.chars();
+    let mut cur = q_chars.next()?;
+    let mut gaps = 0i32;
+    let mut started = false;
+    for ch in nl.chars() {
+        if ch == cur {
+            started = true;
+            if let Some(next) = q_chars.next() {
+                cur = next;
+            } else {
+                return Some((220 - gaps * 4).max(10));
+            }
+        } else if started {
+            gaps += 1;
+        }
+    }
+    None
+}
+
+/// Whether a word of `name` starts with `query` apart from one wrong, missing, extra or swapped
+/// letter. Short queries are left out: every name is one letter away from them.
+fn has_typo_match(name: &str, query: &str) -> bool {
+    let q: Vec<char> = query.chars().collect();
+    if q.len() < 4 {
+        return false;
+    }
+    name.split(|c: char| !c.is_alphanumeric()).any(|word| {
+        let w: Vec<char> = word.chars().collect();
+        let i = q.iter().zip(&w).take_while(|(a, b)| a == b).count();
+        if i == q.len() {
+            return true;
+        }
+        let starts = |from_w: usize, from_q: usize| {
+            w.get(from_w..)
+                .is_some_and(|rest| rest.starts_with(&q[from_q..]))
+        };
+        let swapped = i + 1 < q.len()
+            && w.get(i) == Some(&q[i + 1])
+            && w.get(i + 1) == Some(&q[i])
+            && starts(i + 2, i + 2);
+        starts(i + 1, i + 1) || starts(i, i + 1) || starts(i + 1, i) || swapped
+    })
+}
+
+/// Whether a Start Menu or Desktop shortcut only removes a program. The target tells more than the
+/// name: "Uninstall Tool" starts `UninstallTool.exe`, its own program, and stays.
+fn is_remover_shortcut(name_lower: &str, target_lower: &str, args_lower: &str) -> bool {
+    let stem = Path::new(target_lower)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    if args_lower.contains("uninstall") || (stem == "msiexec" && args_lower.contains("/x")) {
+        return true;
+    }
+    let letters = |s: &str| {
+        s.chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect::<String>()
+    };
+    // Removers are "uninstall.exe", "unins000.exe" or "Uninstall Name.exe", never one plain word
+    // that repeats the name of the shortcut.
+    let own_program = !matches!(stem, "uninstall" | "uninst" | "uninstaller")
+        && !stem.contains([' ', '-', '_'])
+        && letters(stem) == letters(name_lower);
+    !own_program && (is_clutter_name(name_lower) || stem.starts_with("unins"))
+}
+
 fn is_clutter_name(lower: &str) -> bool {
-    lower.contains("uninstall")
+    // "Revo Uninstaller" is a program; "Uninstall Revo Uninstaller" removes it.
+    lower.replace("uninstaller", "").contains("uninstall")
         || lower.contains("удалить")
         || lower.contains("деинсталл")
         || lower.contains("видалити")
@@ -951,7 +1048,8 @@ fn scan_shortcut_dir_recursive(
         };
         let trimmed = stem.trim();
         let lower = trimmed.to_lowercase();
-        if trimmed.is_empty() || is_clutter_name(&lower) {
+        // A shortcut is judged by its target below.
+        if trimmed.is_empty() || (!ext.eq_ignore_ascii_case("lnk") && is_clutter_name(&lower)) {
             continue;
         }
 
@@ -970,12 +1068,14 @@ fn scan_shortcut_dir_recursive(
                 {
                     continue;
                 }
-                if let Some(t_stem) = Path::new(t).file_stem().and_then(|s| s.to_str()) {
-                    let ts = t_stem.to_lowercase();
-                    if ts.starts_with("unins") || ts == "uninstall" || ts == "uninst" {
-                        continue;
-                    }
-                }
+            }
+            let args = resolved
+                .as_ref()
+                .map(|m| m.args.to_lowercase())
+                .unwrap_or_default();
+            let target_lower = target_opt.unwrap_or_default().to_lowercase();
+            if is_remover_shortcut(&lower, &target_lower, &args) {
+                continue;
             }
             let icon_opt = resolved.as_ref().and_then(|m| m.icon_path.clone());
             if let Some(ref meta) = resolved {
@@ -1932,10 +2032,33 @@ mod tests {
     }
 
     #[test]
+    fn search_forgives_one_typo_and_knows_initials() {
+        for query in ["chrmoe", "chrom", "chrime", "chrme", "chroome"] {
+            assert!(fuzzy_app_score("Google Chrome", query).is_some(), "{query}");
+        }
+        assert!(fuzzy_app_score("Visual Studio Code", "vsc") > Some(500));
+        assert!(fuzzy_app_score("Google Chrome", "zzzz").is_none());
+        assert!(fuzzy_app_score("Steam", "xy").is_none());
+    }
+
+    #[test]
     fn clutter_and_helper_filters_distinguish_apps_from_uninstallers() {
         assert!(is_clutter_name("uninstall myapp"));
         assert!(is_clutter_name("видалити програму"));
         assert!(!is_clutter_name("get help"));
+        assert!(!is_clutter_name("revo uninstaller pro"));
+        assert!(is_clutter_name("uninstall revo uninstaller pro"));
+        let remover = is_remover_shortcut;
+        assert!(!remover("uninstall tool", r"c:\ut\uninstalltool.exe", ""));
+        assert!(remover("uninstall tool", r"c:\ut\unins000.exe", ""));
+        assert!(remover("uninstall app", r"c:\a\uninstall app.exe", ""));
+        assert!(remover("remove app", r"c:\w\msiexec.exe", "/x{guid}"));
+        assert!(remover("uninstall app", r"c:\a\app.exe", "--uninstall"));
+        assert!(!remover(
+            "revo uninstaller pro",
+            r"c:\r\revouninpro.exe",
+            ""
+        ));
         assert!(!is_clutter_name("epic games launcher"));
 
         assert!(is_helper_exe_stem("unins000"));

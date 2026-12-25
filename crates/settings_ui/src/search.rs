@@ -710,6 +710,14 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         keywords: "dock beat border visualizer glow music рамка док ритм подсветка",
     },
     SearchEntry {
+        id: "dock.glint",
+        tab: SettingsTab::Dock,
+        title_key: "dock.glint_title",
+        fallback_title: None,
+        desc_key: "dock.glint_desc",
+        keywords: "dock glint halo fade highlight cursor edge rim shine brillo destello borde cursor brillo del dock",
+    },
+    SearchEntry {
         id: "spaces.title",
         tab: SettingsTab::Spaces,
         title_key: "spaces.title",
@@ -1407,6 +1415,14 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         desc_key: "upd.community_desc",
         keywords:
             "feature request discussions github idea feedback фича идея обсуждения пропозиція",
+    },
+    SearchEntry {
+        id: "upd.support",
+        tab: SettingsTab::UpdatesAbout,
+        title_key: "upd.support",
+        fallback_title: None,
+        desc_key: "upd.support_desc",
+        keywords: "donate support sponsor monobank jar донат поддержать підтримати банка",
     },
 ];
 

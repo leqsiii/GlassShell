@@ -1812,6 +1812,24 @@ fn is_echo_of_own_picture_change(now_ms: u64, own_ms: u64) -> bool {
     own_ms != 0 && now_ms.saturating_sub(own_ms) < glass_gfx::WALLPAPER_FOLLOW_MS as u64
 }
 
+/// The Dock, the TopBar and the widgets each keep a copy of the whole config and send that whole
+/// copy back when the user changes something in them. So every change goes to all of them, also a
+/// change that one of them does not show: a stale copy undoes it (a pin lost from the Dock).
+fn sync_config_copies(
+    cfg: &AppConfig,
+    dock: &DockController,
+    topbar: &Option<TopBarController>,
+    widgets: &Option<WidgetsController>,
+) {
+    dock.apply_config(cfg.clone());
+    if let Some(tb) = topbar {
+        tb.apply_config(cfg.clone());
+    }
+    if let Some(w) = widgets {
+        w.apply_config(cfg.clone());
+    }
+}
+
 fn apply_shell_config_diff(
     current: &mut AppConfig,
     next: AppConfig,
@@ -1900,20 +1918,8 @@ fn apply_shell_config_diff(
     }
     // The new wallpaper arrives later and lets the picture go then.
     let mut wallpaper_pending = false;
-    if diff.affects_dock() || light_switch_changed_theme {
-        dock.apply_config(current.clone());
-    }
-    if diff.affects_topbar() || diff.affects_glass_island() || light_switch_changed_theme {
-        if let Some(ref tb) = topbar {
-            tb.apply_config(current.clone());
-        }
-        sync_standalone_island(standalone_island, current, power_paused);
-    }
-    if diff.affects_widgets() || light_switch_changed_theme {
-        if let Some(ref w) = widgets {
-            w.apply_config(current.clone());
-        }
-    }
+    sync_config_copies(current, dock, topbar, widgets);
+    sync_standalone_island(standalone_island, current, power_paused);
     if diff.wallpaper || theme_flips || light_switch_changed_theme {
         sync_wallpaper_slideshow_timer(session_hwnd, current);
         if diff.wallpaper {
@@ -3008,7 +3014,17 @@ fn main() {
             DockAction::ExportBackup => push_cmd(ShellCommand::ExportBackup),
             DockAction::ImportBackup => push_cmd(ShellCommand::ImportBackup),
             DockAction::RestartApp => push_cmd(ShellCommand::RestartApp),
-            DockAction::ConfigChanged(cfg) => push_cmd(ShellCommand::ApplyConfig(cfg)),
+            DockAction::ConfigChanged(cfg) => {
+                // An open Settings window saves its own copy, and it never edits the pins itself.
+                if glass_settings_ui::open_settings_config()
+                    .is_some_and(|open| open.dock.pinned_apps != cfg.dock.pinned_apps)
+                {
+                    glass_settings_ui::change_open_settings_config(|c| {
+                        c.dock.pinned_apps = cfg.dock.pinned_apps.clone();
+                    });
+                }
+                push_cmd(ShellCommand::ApplyConfig(cfg));
+            }
             DockAction::TopBarRefresh => push_cmd(ShellCommand::RefreshTopBar),
             DockAction::WindowsChanged => push_cmd(ShellCommand::RefreshWindows),
             DockAction::Quit => push_cmd(ShellCommand::Quit),
@@ -3764,12 +3780,28 @@ fn main() {
                             );
                             let lang = detect_os_lang(&config.general.language);
                             let eff_theme = effective_theme_for(&config);
-                            let res = show_launchpad_themed(
-                                &pinned,
-                                &config.general.launchpad_pinned_apps,
-                                lang,
-                                &eff_theme,
-                            );
+                            let res =
+                                show_launchpad_themed(&pinned, &config.general, lang, &eff_theme);
+                            let launchpad_changed = res.updated_launchpad_pins.is_some()
+                                || res.updated_hidden.is_some()
+                                || res.launched.is_some()
+                                || !matches!(res.dock_action, LaunchpadOutcome::None);
+                            if res.updated_hidden.is_some() || res.launched.is_some() {
+                                if let Some(hidden) = res.updated_hidden {
+                                    config.general.launchpad_hidden = hidden;
+                                }
+                                if let Some(name) = res.launched {
+                                    *config.general.launchpad_launches.entry(name).or_default() +=
+                                        1;
+                                }
+                                if let Err(e) = config.save() {
+                                    log_msg(
+                                        LogLevel::Error,
+                                        "launchpad",
+                                        &format!("Cannot save: {e}"),
+                                    );
+                                }
+                            }
                             if let Some(lp_pins) = res.updated_launchpad_pins {
                                 config.general.launchpad_pinned_apps = lp_pins;
                                 let _ = config.save();
@@ -3818,14 +3850,12 @@ fn main() {
                                         }
                                         if upgraded {
                                             let _ = config.save();
-                                            dock.apply_config(config.clone());
                                         }
                                     } else if !glass_dock::model::pinned_identity_key(&candidate)
                                         .is_empty()
                                     {
                                         config.dock.pinned_apps.push(candidate);
                                         let _ = config.save();
-                                        dock.apply_config(config.clone());
                                     }
                                 }
                                 LaunchpadOutcome::UnpinFromDock { path } => {
@@ -3866,9 +3896,11 @@ fn main() {
                                             && !matches_resolved
                                     });
                                     let _ = config.save();
-                                    dock.apply_config(config.clone());
                                 }
                                 LaunchpadOutcome::None => {}
+                            }
+                            if launchpad_changed {
+                                sync_config_copies(&config, &dock, &topbar, &widgets);
                             }
                         }
                     }
@@ -4117,6 +4149,7 @@ fn main() {
                                         &format!("Cannot save Start Menu size: {e}"),
                                     );
                                 }
+                                sync_config_copies(&config, &dock, &topbar, &widgets);
                             }
                             if res.outcome == StartOutcome::OpenSettings {
                                 push_cmd(ShellCommand::OpenSettings);

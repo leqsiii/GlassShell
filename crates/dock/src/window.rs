@@ -6,6 +6,7 @@ use glass_core::logging::log_msg;
 use glass_core::LogLevel;
 use glass_core::{
     resolve_dock_monitor_index, AppConfig, DockConfig, DockMonitorMode, PinnedApp, ThemeConfig,
+    UiLang,
 };
 use glass_gfx::{
     apply_backdrop_ex, apply_rounded_window_region, compute_backdrop_inset_for_os,
@@ -19,19 +20,20 @@ use glass_win_shell::{
     activate_or_toggle_window, audio_viz_is_quiet, audio_viz_set_client, capture_window_snapshot,
     check_desktop_and_dock_overlap_on_monitor, close_all_windows, close_window,
     enforce_taskbar_hidden, enumerate_app_windows, enumerate_monitors, find_windows_terminal_exe,
-    handle_end_session_window_msg, hide_window_to_tray,
-    is_any_window_maximized_or_overlapping_dock_on_monitor, is_energy_saver_effective,
-    is_monitor_fullscreen, is_on_desktop, is_own_window, is_protected_system_process,
-    is_window_minimized, is_window_topmost, launch_app, launch_app_as_admin,
-    open_clipboard_history, open_file_location, open_paths_with_app, open_recycle_bin,
-    open_settings_window, parse_energy_saver_broadcast, prewarm_installed_apps_async,
-    resolve_dropped_path, restore_and_focus_window, restore_taskbar, set_window_list_listener,
-    take_window_list_change, terminate_app_process, toggle_window_topmost, trigger_haptic,
-    BottomAppBarGuard, HapticCue, MonitorDescriptor, PowerSettingNotifyGuard, TaskbarGuard,
-    WinXAction, WindowInfo, DRAG_HOVER_ACTIVATE_MS, VIZ_CLIENT_DOCK,
+    handle_end_session_window_msg, hide_window_to_tray, is_energy_saver_effective,
+    is_monitor_fullscreen, is_own_window, is_protected_system_process, is_window_minimized,
+    is_window_topmost, launch_app, launch_app_as_admin, open_clipboard_history, open_file_location,
+    open_paths_with_app, open_recent_document, open_recycle_bin, open_settings_window,
+    parse_energy_saver_broadcast, prepare_recent_documents, prewarm_installed_apps_async,
+    recent_documents, resolve_dropped_path, restore_and_focus_window, restore_taskbar,
+    set_window_list_listener, take_window_list_change, terminate_app_process,
+    toggle_window_topmost, trigger_haptic, BottomAppBarGuard, HapticCue, MonitorDescriptor,
+    PowerSettingNotifyGuard, RecentDoc, TaskbarGuard, WinXAction, WindowInfo,
+    DRAG_HOVER_ACTIVATE_MS, VIZ_CLIENT_DOCK,
 };
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -49,22 +51,23 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos,
     GetForegroundWindow, GetWindow, GetWindowThreadProcessId, IsWindow, IsWindowVisible, KillTimer,
-    LoadCursorW, LoadIconW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetCursor,
-    SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow, CW_USEDEFAULT, GW_HWNDNEXT,
-    HMENU, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDI_APPLICATION, LWA_ALPHA, MSGFLT_ALLOW,
-    SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WINDOWPOS, WM_APP, WM_CANCELMODE,
-    WM_CAPTURECHANGED, WM_COPYDATA, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES,
-    WM_ENDSESSION, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEMOVE,
-    WM_PAINT, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE,
-    WM_TIMER, WM_USER, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    RegisterWindowMessageW, SetCursor, SetLayeredWindowAttributes, SetTimer, SetWindowPos,
+    ShowWindow, CW_USEDEFAULT, GW_HWNDNEXT, HMENU, HTCLIENT, HWND_TOPMOST, IDC_ARROW,
+    IDI_APPLICATION, LWA_ALPHA, MSGFLT_ALLOW, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WINDOWPOS,
+    WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_COPYDATA, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_DROPFILES, WM_ENDSESSION, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_TIMER, WM_USER, WM_WINDOWPOSCHANGED,
+    WM_WINDOWPOSCHANGING, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 pub const WM_APP_WINDOWS_CHANGED: u32 = WM_APP + 1;
 const WM_APP_DEFERRED_DOCK_RCLICK: u32 = WM_APP + 2;
 const WM_APP_DOCK_ICON_READY: u32 = WM_APP + 205;
+const WM_APP_DOCK_RECENT_READY: u32 = WM_APP + 206;
 const WM_TRAY_ICON: u32 = WM_USER + 100;
 const WM_COPYGLOBALDATA: u32 = 0x0049;
 const TIMER_AUTOHIDE_ID: usize = 88;
@@ -91,6 +94,12 @@ pub(crate) const fn compute_dock_watchdog_interval_ms(
     } else {
         None
     }
+}
+
+/// Whether the Dock is on the screen. `held`: the pointer, a drag, a menu or a preview keeps it.
+fn dock_should_show(cfg: &DockConfig, desktop_free: bool, covered: bool, held: bool) -> bool {
+    let hides = cfg.auto_hide || (cfg.auto_hide_maximized && covered);
+    !hides || held || (cfg.always_show_on_desktop && desktop_free && !covered)
 }
 
 fn compute_backdrop_pill_px(
@@ -166,6 +175,9 @@ const CMD_ADD_LAUNCHPAD: usize = 1030;
 const CMD_ADD_SPOTLIGHT: usize = 1031;
 const CMD_ACTIVATE_WIN_BASE: usize = 3000;
 const MAX_WINDOW_MENU_ITEMS: usize = 12;
+const CMD_RECENT_BASE: usize = 3100;
+/// The row of the recent documents that only says something. Choosing it does nothing.
+const CMD_RECENT_NOTE: usize = 3199;
 
 /// Computes the Dock context menu anchor Y coordinate in DIP, guaranteeing strictly
 /// `>= 10.0 DIP` clearance above BOTH the Dock body top and the hovered magnified icon top.
@@ -189,7 +201,7 @@ fn compute_dock_free_menu_anchor_y_px(
 
 /// Appends the single shared Win+X menu entries (with `System Tools ▸` submenu) used by both
 /// `Start` and `Launchpad` right-click menus so items, labels, shortcuts, and order stay in sync.
-fn append_shared_winx_entries(out: &mut Vec<PopoverEntry>, lang: glass_core::UiLang, has_wt: bool) {
+fn append_shared_winx_entries(out: &mut Vec<PopoverEntry>, lang: UiLang, has_wt: bool) {
     let term_label = if has_wt {
         "Windows Terminal"
     } else {
@@ -291,7 +303,7 @@ fn append_shared_winx_entries(out: &mut Vec<PopoverEntry>, lang: glass_core::UiL
 
 /// Builds Menu 1 — `Start` (`Win+X`): preserves all native admin entries and groups the
 /// 7 secondary entries under hover submenu `System Tools ▸` so it never clips on 1080p @ 150%.
-pub fn build_start_winx_menu(lang: glass_core::UiLang, has_wt: bool) -> Vec<PopoverEntry> {
+pub fn build_start_winx_menu(lang: UiLang, has_wt: bool) -> Vec<PopoverEntry> {
     let mut entries = Vec::with_capacity(16);
     append_shared_winx_entries(&mut entries, lang, has_wt);
     entries.push(PopoverEntry::Separator);
@@ -307,7 +319,7 @@ pub fn build_start_winx_menu(lang: glass_core::UiLang, has_wt: bool) -> Vec<Popo
 
 /// Builds Menu 2 — `Launchpad`: top Launchpad actions plus the exact shared `Start` (`Win+X`)
 /// menu entries and dispatcher so both menus stay 100% in sync.
-pub fn build_launchpad_menu(lang: glass_core::UiLang, has_wt: bool) -> Vec<PopoverEntry> {
+pub fn build_launchpad_menu(lang: UiLang, has_wt: bool) -> Vec<PopoverEntry> {
     let mut entries = Vec::with_capacity(19);
     entries.push(PopoverEntry::action(
         WINX_OPEN_LAUNCHPAD,
@@ -337,7 +349,7 @@ pub fn build_launchpad_menu(lang: glass_core::UiLang, has_wt: bool) -> Vec<Popov
 }
 
 /// Builds Menu 3 — `Spotlight`.
-pub fn build_spotlight_menu(lang: glass_core::UiLang) -> Vec<PopoverEntry> {
+pub fn build_spotlight_menu(lang: UiLang) -> Vec<PopoverEntry> {
     vec![
         PopoverEntry::action(
             CMD_OPEN_SPOTLIGHT,
@@ -362,6 +374,119 @@ pub fn build_spotlight_menu(lang: glass_core::UiLang) -> Vec<PopoverEntry> {
             true,
         ),
     ]
+}
+
+/// A window title or a file name, cut to the width a menu can hold.
+fn menu_label(text: &str) -> String {
+    if text.chars().count() <= 42 {
+        return text.to_string();
+    }
+    let mut cut: String = text.chars().take(41).collect();
+    cut.push('…');
+    cut
+}
+
+/// Puts the recent documents of an app on top of its menu. No documents, no section.
+fn add_recent_submenu(entries: &mut Vec<PopoverEntry>, docs: Option<&[RecentDoc]>, lang: UiLang) {
+    if docs.is_some_and(|d| d.is_empty()) {
+        return;
+    }
+    let rows = recent_rows(docs, lang);
+    entries.insert(0, PopoverEntry::submenu(lang.t("color_ed.recent"), rows));
+    entries.insert(1, PopoverEntry::Separator);
+}
+
+/// `None` while the list is still being read. The submenu keeps its place in the open menu, so the
+/// other rows never move under the pointer.
+fn recent_rows(docs: Option<&[RecentDoc]>, lang: UiLang) -> Vec<PopoverEntry> {
+    let note = |key| {
+        let text = lang.t(key);
+        vec![PopoverEntry::action(
+            CMD_RECENT_NOTE,
+            text,
+            None,
+            false,
+            false,
+        )]
+    };
+    match docs {
+        None => note("common.loading"),
+        Some([]) => note("logo.no_recent"),
+        Some(docs) => docs
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                PopoverEntry::action(CMD_RECENT_BASE + i, menu_label(&d.name), None, false, false)
+            })
+            .collect(),
+    }
+}
+
+/// The recent documents of the app whose menu is open.
+struct RecentMenu {
+    aumid: String,
+    lang: UiLang,
+    /// Where the list arrives. It belongs to this menu alone, so a late one cannot reach the next.
+    from: Receiver<Vec<RecentDoc>>,
+    docs: Option<Vec<RecentDoc>>,
+}
+
+thread_local! {
+    static RECENT_MENU: RefCell<Option<RecentMenu>> = const { RefCell::new(None) };
+}
+
+/// Tells the Dock that a list of documents has arrived.
+fn recent_ready_notifier() -> impl FnOnce() + Send + 'static {
+    let dock = HOST.with(|cell| {
+        let guard = cell.try_borrow().ok()?;
+        Some(guard.as_ref()?.dock_hwnd.0 as isize)
+    });
+    move || {
+        let Some(raw) = dock else { return };
+        // SAFETY: posting to a window that is gone only returns an error.
+        let posted = unsafe {
+            PostMessageW(
+                HWND(raw as *mut _),
+                WM_APP_DOCK_RECENT_READY,
+                WPARAM(0),
+                LPARAM(0),
+            )
+        };
+        if let Err(e) = posted {
+            glass_core::logging::log_msg(
+                glass_core::LogLevel::Debug,
+                "recent",
+                &format!("the menu was not told: {e}"),
+            );
+        }
+    }
+}
+
+fn fill_open_recent_menu() {
+    let rows = RECENT_MENU.with(|cell| {
+        let mut guard = cell.try_borrow_mut().ok()?;
+        let menu = guard.as_mut().filter(|m| m.docs.is_none())?;
+        menu.docs = Some(menu.from.try_recv().ok()?);
+        Some(recent_rows(menu.docs.as_deref(), menu.lang))
+    });
+    if let Some(rows) = rows {
+        glass_gfx::replace_open_submenu(CMD_RECENT_NOTE, rows);
+    }
+}
+
+/// The program of an app item when a document can be handed to it as its argument. A pin with
+/// arguments of its own (a launcher) is not.
+fn dock_item_document_exe(item: &crate::model::DockItem) -> Option<String> {
+    if let Some(w) = item.windows.iter().find(|w| !w.exe_path.is_empty()) {
+        return Some(w.exe_path.clone());
+    }
+    match &item.kind {
+        DockItemKind::Pinned { path, args, .. } if args.trim().is_empty() => {
+            let low = path.to_ascii_lowercase();
+            (low.ends_with(".exe") || low.ends_with(".lnk")).then(|| path.clone())
+        }
+        _ => None,
+    }
 }
 
 fn dock_item_executable_path(item: &crate::model::DockItem) -> Option<String> {
@@ -1065,40 +1190,15 @@ impl DockHostState {
             }
             return;
         }
-        let cfg = self.model.fit();
-        let pill_w_dip = self
-            .last_pill_rect_dip
-            .2
-            .max(self.model.resting_pill_width());
-        let pill_h_dip = cfg.icon_size + cfg.padding_y * 2.0 + 4.0;
-        let canvas_w_dip = px_to_dip(self.overlay_w_px, self.dpi);
-        let canvas_h_dip = px_to_dip(self.overlay_h_px, self.dpi);
-        let pill_left_dip = if self.last_pill_rect_dip.2 > 1.0 {
-            self.last_pill_rect_dip.0
-        } else {
-            (canvas_w_dip - pill_w_dip) * 0.5
-        };
-        let pill_top_dip = if self.last_pill_rect_dip.2 > 1.0 {
-            self.last_pill_rect_dip.1
-        } else {
-            canvas_h_dip - cfg.bottom_margin - pill_h_dip + self.model.visible_slide.value
-        };
-        // Track exact magnified icon top so transparent margins never block clicks behind.
-        let mut highest_top_dip = pill_top_dip;
-        for it in &self.model.items {
-            if !it.is_separator() && it.layout_size > 1.0 {
-                highest_top_dip = highest_top_dip.min(it.layout_bottom - it.layout_size);
-            }
-        }
-        let l = (dip_to_px(pill_left_dip - 12.0, self.dpi)).max(0);
-        let r = (dip_to_px(pill_left_dip + pill_w_dip + 12.0, self.dpi)).min(self.overlay_w_px);
-        let t = (dip_to_px(highest_top_dip - 8.0, self.dpi)).max(0);
-        let b = (dip_to_px(
-            pill_top_dip + pill_h_dip + cfg.bottom_margin + 4.0,
-            self.dpi,
-        ))
-        .min(self.overlay_h_px)
-        .max(t);
+        let (left, top, right, bottom) = self.model.resting_region(
+            px_to_dip(self.overlay_w_px, self.dpi),
+            px_to_dip(self.overlay_h_px, self.dpi),
+            self.last_pill_rect_dip.2,
+        );
+        let l = dip_to_px(left, self.dpi).max(0);
+        let r = dip_to_px(right, self.dpi).min(self.overlay_w_px);
+        let t = dip_to_px(top, self.dpi).max(0);
+        let b = dip_to_px(bottom, self.dpi).min(self.overlay_h_px).max(t);
 
         let next = Some((l, t, r, b));
         if next != self.last_hit_rgn_px {
@@ -1419,7 +1519,9 @@ impl DockHostState {
     ) {
         self.last_pill_rect_dip = (pill_left_dip, pill_top_dip, pill_w_dip, pill_h_dip);
 
+        // Glass never stands alone: without a drawn Dock on top of it, it stays hidden.
         if !self.effective_blur_enabled()
+            || !self.surface_drawn_once
             || !self.dock_window_visible
             || self.model.is_fullscreen_hidden
             || self.dock_slid_hidden
@@ -1836,7 +1938,7 @@ impl DockHostState {
 
     /// Evaluates smart macOS / MyDockFinder Auto-Hide:
     /// - Fullscreen game / F11 / video -> everything hidden (including bottom edge trigger)
-    /// - Desktop (Win+D / wallpaper focus / all windows minimized) -> ALWAYS visible (when enabled)
+    /// - Free desktop (Win+D / no open window on this monitor) -> ALWAYS visible (when enabled)
     /// - Maximized or overlapping window (or auto_hide=true) -> smoothly slides off-screen, reappears on bottom edge hover or Desktop drag-drop
     fn evaluate_auto_hide(&mut self) {
         if self.model.is_fullscreen_hidden || !self.model.config.dock.enabled {
@@ -1869,18 +1971,17 @@ impl DockHostState {
             .map(|p| p.is_cursor_over_preview())
             .unwrap_or(false);
 
-        let auto_hide_active =
-            cfg.auto_hide || (cfg.auto_hide_maximized && self.has_maximized_or_overlapping);
-
-        let should_be_visible = !auto_hide_active
-            || (cfg.always_show_on_desktop
-                && self.on_desktop
-                && !self.has_maximized_or_overlapping)
-            || self.tracking_mouse
+        let held = self.tracking_mouse
             || self.edge_revealed
             || self.drag_active
             || self.menu_open
             || preview_hover;
+        let should_be_visible = dock_should_show(
+            cfg,
+            self.on_desktop,
+            self.has_maximized_or_overlapping,
+            held,
+        );
 
         if should_be_visible {
             self.arm_edge_trigger(false);
@@ -2259,13 +2360,12 @@ impl DockHostState {
         let mut live = enumerate_app_windows();
         let prev_on_desktop = self.on_desktop;
         let prev_max = self.has_maximized_or_overlapping;
-        self.on_desktop = is_on_desktop(&live);
-        self.has_maximized_or_overlapping = is_any_window_maximized_or_overlapping_dock_on_monitor(
-            &live,
-            self.dock_resting_top_px(),
-            Some(self.monitor_rect),
-        );
-        // After the checks above: Settings gets an icon, but does not hide the Dock.
+        (self.on_desktop, self.has_maximized_or_overlapping) =
+            check_desktop_and_dock_overlap_on_monitor(
+                self.dock_resting_top_px(),
+                self.monitor_rect,
+            );
+        // Settings gets an icon, but does not hide the Dock.
         live.extend(open_settings_window());
 
         let active_min_hwnds: Vec<isize> = live
@@ -2352,7 +2452,7 @@ impl DockHostState {
         let prev_max_cov = self.has_maximized_or_overlapping;
         let (on_desk, max_cov) = check_desktop_and_dock_overlap_on_monitor(
             self.dock_resting_top_px(),
-            Some(self.monitor_rect),
+            self.monitor_rect,
         );
         let desktop_transition = on_desk != prev_on_desk || max_cov != prev_max_cov;
         if desktop_transition {
@@ -2460,7 +2560,7 @@ impl DockHostState {
         if !self.dock_slid_hidden && !self.menu_open && !self.drag_active {
             let (on_desk, max_cov) = check_desktop_and_dock_overlap_on_monitor(
                 self.dock_resting_top_px(),
-                Some(self.monitor_rect),
+                self.monitor_rect,
             );
             if on_desk != self.on_desktop || max_cov != self.has_maximized_or_overlapping {
                 self.on_desktop = on_desk;
@@ -3074,12 +3174,8 @@ impl DockHostState {
                             {
                                 let title = if w.title.trim().is_empty() {
                                     item.label.clone()
-                                } else if w.title.chars().count() > 42 {
-                                    let mut s: String = w.title.chars().take(41).collect();
-                                    s.push('…');
-                                    s
                                 } else {
-                                    w.title.clone()
+                                    menu_label(&w.title)
                                 };
                                 entries.push(PopoverEntry::action(
                                     CMD_ACTIVATE_WIN_BASE + wi,
@@ -3895,6 +3991,28 @@ fn menu_leaves_settings_open(lparam: LPARAM) -> bool {
     })
 }
 
+/// The app whose recent documents belong in the menu of this item.
+fn recent_docs_aumid(item: &crate::model::DockItem) -> Option<String> {
+    (is_app_item(item) && !dock_item_is_own(item))
+        .then(|| crate::model::dock_item_aumid(item))
+        .flatten()
+}
+
+/// The menu opens when the button goes up: by then the list of documents is usually there.
+fn prepare_dock_context_menu(x_px: i32, y_px: i32) {
+    let aumid = HOST.with(|cell| {
+        let guard = cell.try_borrow().ok()?;
+        let host = guard.as_ref()?;
+        let index = host
+            .model
+            .hit_test_context_item(px_to_dip(x_px, host.dpi), px_to_dip(y_px, host.dpi))?;
+        host.model.items.get(index).and_then(recent_docs_aumid)
+    });
+    if let Some(aumid) = aumid {
+        prepare_recent_documents(&aumid, recent_ready_notifier());
+    }
+}
+
 fn open_dock_context_menu_safe(x_px: i32, y_px: i32, from_tray: bool) {
     // 1. Lock dock open (`menu_open = true`, `menu_locked = true` to freeze magnification wave)
     //    and prepare menu data, then IMMEDIATELY release the HOST RefCell borrow before entering
@@ -3915,25 +4033,44 @@ fn open_dock_context_menu_safe(x_px: i32, y_px: i32, from_tray: bool) {
         } else {
             (px_to_dip(x_px, host.dpi), px_to_dip(y_px, host.dpi))
         };
-        let rtl = glass_win_shell::detect_os_lang(&host.model.config.general.language).is_rtl();
-        Some((host.prepare_context_menu(xd, yd), rtl))
+        let lang = glass_win_shell::detect_os_lang(&host.model.config.general.language);
+        Some((host.prepare_context_menu(xd, yd), lang))
     });
 
-    let Some(((ax, ay, theme, is_winx, hit_item, entries), rtl)) = prepared else {
+    let Some(((ax, ay, theme, is_winx, hit_item, entries), menu_lang)) = prepared else {
         return;
     };
-    let entries = match &hit_item {
+    let rtl = menu_lang.is_rtl();
+    let mut entries = match &hit_item {
         Some(item) if is_app_item(item) => {
             trim_item_menu(entries, dock_item_is_own(item), persistent_modal_open())
         }
         _ => entries,
     };
+    let recent = hit_item
+        .as_ref()
+        .and_then(recent_docs_aumid)
+        .and_then(|aumid| {
+            let from = recent_documents(&aumid, recent_ready_notifier())?;
+            let docs = from.try_recv().ok();
+            Some(RecentMenu {
+                aumid,
+                lang: menu_lang,
+                from,
+                docs,
+            })
+        });
+    if let Some(menu) = &recent {
+        add_recent_submenu(&mut entries, menu.docs.as_deref(), menu_lang);
+    }
+    RECENT_MENU.with(|cell| cell.replace(recent));
 
     // 2. Run modal pure-typography glass popover with NO active RefCell borrows!
     let was_open = MENU_SHOWN.replace(true);
     let selected =
         show_glass_popover_themed_rtl(ax, ay, PopoverAnchor::AboveDock, &theme, rtl, entries);
     MENU_SHOWN.set(was_open);
+    let recent = RECENT_MENU.with(|cell| cell.take());
 
     // 3. Release menu lock & snapshot state while dropping HOST `RefCell` borrow BEFORE executing
     //    ANY external command (`WinXAction::execute`, `empty_recycle_bin`, `launch_app`,
@@ -3961,8 +4098,16 @@ fn open_dock_context_menu_safe(x_px: i32, y_px: i32, from_tray: bool) {
     };
 
     if let Some(cmd) = selected {
+        let picked_doc = recent.as_ref().and_then(|menu| {
+            let docs = menu.docs.as_ref()?;
+            let doc = docs.get(cmd.checked_sub(CMD_RECENT_BASE)?)?;
+            Some((&menu.aumid, doc))
+        });
         if is_winx {
             dispatch_shared_winx_command(cmd);
+        } else if let Some((aumid, doc)) = picked_doc {
+            let exe = hit_item.as_ref().and_then(dock_item_document_exe);
+            open_recent_document(doc, aumid, exe.as_deref());
         } else {
             execute_dock_menu_command_unlocked(cmd, hit_item, confirm_dest, lang, &theme_now);
         }
@@ -4058,7 +4203,7 @@ fn execute_dock_menu_command_unlocked(
     cmd_id: usize,
     hit_item: Option<crate::model::DockItem>,
     confirm_destructive: bool,
-    lang: glass_core::UiLang,
+    lang: UiLang,
     theme: &ThemeConfig,
 ) {
     if (CMD_ACTIVATE_WIN_BASE..CMD_ACTIVATE_WIN_BASE + MAX_WINDOW_MENU_ITEMS).contains(&cmd_id) {
@@ -4807,6 +4952,12 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
             }
             LRESULT(0)
         }
+        WM_RBUTTONDOWN => {
+            let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            prepare_dock_context_menu(x_px, y_px);
+            LRESULT(0)
+        }
         WM_RBUTTONUP => {
             if menu_leaves_settings_open(lparam)
                 || !defer_until_modal_closed(hwnd, WM_APP_DEFERRED_DOCK_RCLICK, wparam, lparam)
@@ -4873,6 +5024,10 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                     }
                 }
             });
+            LRESULT(0)
+        }
+        WM_APP_DOCK_RECENT_READY => {
+            fill_open_recent_menu();
             LRESULT(0)
         }
         WM_APP_DOCK_ICON_READY => {
@@ -4976,7 +5131,7 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
     }
 }
 
-fn add_tray_icon(hwnd: HWND, lang: glass_core::UiLang) {
+fn add_tray_icon(hwnd: HWND, lang: UiLang) {
     unsafe {
         let hicon = GetModuleHandleW(None)
             .ok()
@@ -5633,6 +5788,32 @@ mod tests {
     }
 
     #[test]
+    fn a_click_on_the_wallpaper_does_not_bring_a_hidden_dock() {
+        // (auto_hide, auto_hide_maximized, always_show_on_desktop, desktop free, covered, held)
+        let show = |hide, hide_max, on_desktop, free, covered, held| {
+            let cfg = DockConfig {
+                auto_hide: hide,
+                auto_hide_maximized: hide_max,
+                always_show_on_desktop: on_desktop,
+                ..DockConfig::default()
+            };
+            dock_should_show(&cfg, free, covered, held)
+        };
+        // An open window above the Dock, whatever has the focus.
+        assert!(!show(true, true, true, false, false, false));
+        // Free desktop: only with the setting.
+        assert!(show(true, true, true, true, false, false));
+        assert!(!show(true, true, false, true, false, false));
+        // The pointer, a drag or a menu always wins.
+        assert!(show(true, true, true, false, true, true));
+        // Hiding under windows only.
+        assert!(show(false, true, true, false, false, false));
+        assert!(!show(false, true, true, false, true, false));
+        // Always on the screen.
+        assert!(show(false, false, false, false, true, false));
+    }
+
+    #[test]
     fn dock_reserves_work_area_only_when_pinned_visible() {
         let mut cfg = DockConfig::default();
         // Default has auto_hide=true & auto_hide_maximized=true -> no bottom reservation.
@@ -5655,6 +5836,65 @@ mod tests {
         cfg.reserve_work_area = true;
         cfg.enabled = false;
         assert!(!should_dock_reserve_work_area(&cfg));
+    }
+
+    #[test]
+    fn recent_documents_go_on_top_only_when_there_are_some() {
+        let mut entries = vec![PopoverEntry::action(CMD_ACTIVATE, "x", None, false, false)];
+        add_recent_submenu(&mut entries, Some(&[]), UiLang::En);
+        assert_eq!(entries.len(), 1);
+        let docs = [RecentDoc {
+            name: "a".repeat(60),
+            path: r"C:\a.txt".into(),
+            args: String::new(),
+        }];
+        add_recent_submenu(&mut entries, Some(&docs), UiLang::En);
+        assert_eq!(entries.len(), 3);
+        let PopoverEntry::Submenu { items, .. } = &entries[0] else {
+            panic!("submenu first");
+        };
+        assert_eq!(items[0].id(), Some(CMD_RECENT_BASE));
+        assert_eq!(items[0].label().map(|l| l.chars().count()), Some(42));
+
+        // A list that is late keeps its place with a note, whatever it turns out to be.
+        let mut entries = vec![PopoverEntry::action(CMD_ACTIVATE, "x", None, false, false)];
+        add_recent_submenu(&mut entries, None, UiLang::En);
+        assert_eq!(entries.len(), 3);
+        for rows in [
+            recent_rows(None, UiLang::En),
+            recent_rows(Some(&[]), UiLang::En),
+        ] {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id(), Some(CMD_RECENT_NOTE));
+        }
+    }
+
+    #[test]
+    fn a_late_list_fills_its_own_menu_only() {
+        let open = || {
+            let (tx, from) = std::sync::mpsc::channel();
+            let menu = RecentMenu {
+                aumid: "a".into(),
+                lang: UiLang::En,
+                from,
+                docs: None,
+            };
+            RECENT_MENU.with(|cell| cell.replace(Some(menu)));
+            tx
+        };
+        let has_list =
+            || RECENT_MENU.with(|c| c.borrow().as_ref().is_some_and(|m| m.docs.is_some()));
+        let first = open();
+        fill_open_recent_menu();
+        assert!(!has_list(), "nothing has come yet");
+        let second = open();
+        assert!(first.send(Vec::new()).is_err(), "its menu is closed");
+        fill_open_recent_menu();
+        assert!(!has_list());
+        second.send(Vec::new()).unwrap();
+        fill_open_recent_menu();
+        assert!(has_list());
+        RECENT_MENU.with(|cell| cell.take());
     }
 
     #[test]

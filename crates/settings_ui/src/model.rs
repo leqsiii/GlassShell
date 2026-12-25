@@ -364,6 +364,9 @@ pub fn reset_section_to_defaults(
             cfg.media.visualizer_in_island = def.media.visualizer_in_island;
             cfg.media.visualizer_in_widget = def.media.visualizer_in_widget;
             cfg.media.visualizer_in_banner = def.media.visualizer_in_banner;
+            cfg.media.lyrics_enabled = def.media.lyrics_enabled;
+            cfg.media.lyrics_words = def.media.lyrics_words;
+            cfg.media.lyrics_offset_ms = def.media.lyrics_offset_ms;
         }
         SettingsTab::Wallpaper => {
             let prev_wp = cfg.wallpaper.previous_windows_wallpaper.clone();
@@ -413,6 +416,7 @@ pub enum SliderKind {
     DockAutoHideDelay,
     DockRevealDelay,
     DockRevealWidth,
+    LyricsOffset,
     PreviewCardSize,
     PreviewMaxVisible,
     PreviewShowDelay,
@@ -447,6 +451,10 @@ impl SliderKind {
             Self::DockAutoHideDelay => (50.0, 1000.0),
             Self::DockRevealDelay => (cfg.dock.reveal_delay_min_ms() as f32, 400.0),
             Self::DockRevealWidth => (glass_core::REVEAL_WIDTH_MIN_PERCENT as f32, 100.0),
+            Self::LyricsOffset => {
+                let max = glass_core::LYRICS_OFFSET_MAX_MS as f32;
+                (-max, max)
+            }
             Self::PreviewCardSize => (140.0, 320.0),
             Self::PreviewMaxVisible => (2.0, 8.0),
             Self::PreviewShowDelay => (0.0, 1500.0),
@@ -481,6 +489,7 @@ impl SliderKind {
             Self::DockAutoHideDelay => cfg.dock.auto_hide_delay_ms as f32,
             Self::DockRevealDelay => cfg.dock.effective_reveal_delay_ms() as f32,
             Self::DockRevealWidth => cfg.dock.reveal_width_percent as f32,
+            Self::LyricsOffset => cfg.media.lyrics_offset_ms as f32,
             Self::PreviewCardSize => cfg.dock.preview_card_size,
             Self::PreviewMaxVisible => cfg.dock.preview_max_visible as f32,
             Self::PreviewShowDelay => cfg.dock.preview_show_delay_ms as f32,
@@ -525,6 +534,7 @@ impl SliderKind {
                 cfg.dock.auto_hide_delay_ms = ((v / 10.0).round() * 10.0) as u32
             }
             Self::DockRevealDelay => cfg.dock.reveal_delay_ms = ((v / 10.0).round() * 10.0) as u32,
+            Self::LyricsOffset => cfg.media.lyrics_offset_ms = ((v / 50.0).round() * 50.0) as i32,
             Self::DockRevealWidth => {
                 cfg.dock.reveal_width_percent = ((v / 5.0).round() * 5.0) as u32
             }
@@ -589,6 +599,7 @@ impl SliderKind {
             Self::DockSlideSpeed => format!("{:.1}x", cfg.dock.slide_speed),
             Self::DockAutoHideDelay => format!("{} ms", cfg.dock.auto_hide_delay_ms),
             Self::DockRevealDelay => format!("{} ms", cfg.dock.effective_reveal_delay_ms()),
+            Self::LyricsOffset => format!("{:+} ms", cfg.media.lyrics_offset_ms),
             Self::DockRevealWidth => format!("{}%", cfg.dock.reveal_width_percent),
             Self::PreviewCardSize => format!("{:.0} px", cfg.dock.preview_card_size),
             Self::PreviewMaxVisible => format!("{}", cfg.dock.preview_max_visible),
@@ -770,6 +781,8 @@ pub enum ControlAction {
     ToggleIslandShowTransfers,
     ToggleIslandShowDevices,
     ToggleIslandShowShelf,
+    ToggleLyrics,
+    ToggleLyricsWords,
     ToggleSystemTray,
     ToggleClock,
     ToggleClockCentered,
@@ -1105,7 +1118,7 @@ pub struct SettingsState {
     pub toggle_springs: RefCell<HashMap<&'static str, Spring>>,
     pub beat_preview_remaining_s: f32,
     pub beat_preview_phase: f32,
-    pub anim_preview_springs: [Spring; 4],
+    pub anim_preview_springs: [Spring; 3],
     pub anim_preview_dir: f32,
     pub last_anim_tick: Option<Instant>,
     pub config: AppConfig,
@@ -1161,6 +1174,8 @@ pub struct SettingsState {
     pub module_row_rects: Vec<(usize, D2D_RECT_F)>,
     pub status_msg: String,
     pub enter_topbar_edit_requested: bool,
+    /// A tab the shell asked for while the question about unsaved edits was open.
+    pub(crate) pending_tab: Option<SettingsTab>,
     pub open_widget_gallery_requested: bool,
     pub open_spaces_editor_requested: Option<Option<u64>>,
     pub uninstall_requested: bool,

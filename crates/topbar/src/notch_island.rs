@@ -14,22 +14,25 @@
 //!   masked `PushLayer` pass, schedules a single one-shot Win32 timer for revert deadlines, and
 //!   sleeps WASAPI loopback capture on pause/fullscreen/disable.
 
+use crate::island_mixer::{self, Mixer, MixerHit, MixerStyle};
 use crate::island_notifications::{self, Inbox, InboxHit, InboxStyle};
 use glass_core::{
-    concentric_radius, GlassIslandConfig, Spring, SpringConfig, UiLang, VisualizerPalette, R_HERO,
+    concentric_radius, GlassIslandConfig, LyricsPrefs, Spring, SpringConfig, UiLang,
+    VisualizerPalette, R_HERO,
 };
 use glass_gfx::{
     color_with_alpha, contrast_ratio, contrasting_text_on, draw_beat_reactive_rim_duo_intensity,
-    draw_device_chips, draw_device_glyph, draw_inset_row_divider, draw_pods_gauges,
+    draw_device_chips, draw_device_glyph, draw_inset_row_divider, draw_lyrics, draw_pods_gauges,
     draw_specular_rim, draw_synchronized_soundwave, draw_vec_battery_glyph, draw_vec_bolt,
     draw_vec_close_x, draw_vec_control_center, draw_vec_file_doc, draw_vec_file_image,
     draw_vec_gear, draw_vec_media_next, draw_vec_media_pause, draw_vec_media_play,
     draw_vec_media_prev, draw_vec_mic, draw_vec_mic_off, draw_vec_music_note,
     draw_vec_progress_ring, draw_vec_repeat, draw_vec_reset_ccw, draw_vec_search,
     draw_vec_shelf_tray, draw_vec_shuffle, draw_vec_speaker, draw_vec_sun, draw_vec_timer,
-    draw_vec_transfer_arrow, draw_vec_widgets_grid, floating_card_palette, pods_gauges_width,
-    pulse_velocity_for_peak, relative_luminance, resolve_visualizer_duo_colors, DesignTokens,
-    FontWeight, GfxSurface, IconBitmap, TextAlign, CARD_PULSE_PEAK_DELTA, REDUCED_MOTION_FADE_MS,
+    draw_vec_transfer_arrow, draw_vec_widgets_grid, floating_card_palette, lyric_wake_ms,
+    pods_gauges_width, pulse_velocity_for_peak, relative_luminance, resolve_visualizer_duo_colors,
+    DesignTokens, FontWeight, GfxSurface, IconBitmap, LyricsStyle, TextAlign,
+    CARD_PULSE_PEAK_DELTA, REDUCED_MOTION_FADE_MS,
 };
 use glass_gfx::{ControlLight, HoverFade};
 use glass_powertools::{
@@ -42,10 +45,11 @@ use glass_powertools::{
 use glass_win_shell::{
     audio_viz_frame, cached_mic_muted, control_media_session_async,
     control_media_session_async_notify, format_media_duration, format_transfer_bytes,
-    is_camera_event_driven_live, is_camera_in_use, localized_month_name,
+    is_camera_event_driven_live, is_camera_in_use, localized_month_name, pick_next_media_source,
     poke_active_media_session_monitor, sample_viz_bars, seek_media_session, LocalDateTime,
     MediaControlCmd, MediaRepeatMode, MediaTrackInfo, MicrophoneUsageState,
 };
+use glass_win_shell::{lyrics_for, LyricsState};
 use std::cell::RefCell;
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -121,6 +125,8 @@ pub(crate) enum IslandTab {
     Devices,
     /// Reached through the header's bell, not through the segmented pill.
     Notifications,
+    /// Volume of each app, reached through the header's speaker.
+    Mixer,
 }
 
 impl IslandTab {
@@ -130,6 +136,7 @@ impl IslandTab {
             Self::Shelf => 1,
             Self::Devices => 2,
             Self::Notifications => 3,
+            Self::Mixer => 4,
         }
     }
 
@@ -138,6 +145,7 @@ impl IslandTab {
             1 => Self::Shelf,
             2 => Self::Devices,
             3 => Self::Notifications,
+            4 => Self::Mixer,
             _ => Self::Home,
         }
     }
@@ -192,6 +200,12 @@ pub enum NotchHitAction {
     ShelfDragAll,
     TimerTogglePause,
     TimerReset,
+    /// Shows and controls the next media player.
+    CycleSource,
+    /// Between the player's page and the lyrics.
+    TurnPage,
+    ToggleFocus,
+    Mixer(MixerHit),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -530,11 +544,19 @@ pub struct NotchIsland {
     pub click_only_expand: bool,
     pub show_media: bool,
     pub show_timers: bool,
+    /// The shared lyrics settings; `wave_page` is the island's own choice of page.
+    pub lyrics: LyricsPrefs,
+    wave_page: bool,
+    /// Where a wheel notch turns the page, as last drawn.
+    pages_zone: D2D_RECT_F,
+    /// Wall time until the lyrics on screen change; the bar arms a timer with it.
+    pub lyric_wake: Option<u32>,
     pub show_camera_mic: bool,
     pub show_transfers: bool,
     pub show_devices: bool,
     show_notifications: bool,
     pub(crate) inbox: Inbox,
+    pub(crate) mixer: Mixer,
     /// Screen behind the open card; the outer `None` means "not read for this opening".
     backdrop: Option<Option<glass_core::BackdropLuma>>,
     pub show_shelf: bool,
@@ -606,11 +628,16 @@ impl NotchIsland {
             click_only_expand: false,
             show_media: true,
             show_timers: true,
+            lyrics: LyricsPrefs::default(),
+            wave_page: false,
+            pages_zone: D2D_RECT_F::default(),
+            lyric_wake: None,
             show_camera_mic: true,
             show_transfers: true,
             show_devices: true,
             show_notifications: true,
             inbox: Inbox::default(),
+            mixer: Mixer::default(),
             backdrop: None,
             show_shelf: true,
             has_active_media: false,
@@ -764,9 +791,13 @@ impl NotchIsland {
                 self.inbox.rewind();
                 // The list shows everything that was waiting.
                 self.notes.clear();
+            } else if tab == IslandTab::Mixer {
+                self.mixer.rewind();
+                island_mixer::refresh();
             } else {
                 self.tab_indicator_s.set_target(tab.index() as f32);
             }
+            self.tab_fade_s.config = glass_gfx::paced_spring(SpringConfig::MACOS_FADE);
             self.tab_fade_s.snap(0.0);
             self.tab_fade_s.set_target(1.0);
             self.retarget();
@@ -810,14 +841,47 @@ impl NotchIsland {
         self.backdrop = Some(reading);
     }
 
-    pub(crate) fn lists_notifications_at(&self, x_dip: f32, y_dip: f32) -> bool {
+    /// A scrollable list is under the pointer.
+    pub(crate) fn scrolls_list_at(&self, x_dip: f32, y_dip: f32) -> bool {
         let card = self.last_notch_rect;
         self.is_expanded()
-            && self.active_tab == IslandTab::Notifications
+            && matches!(self.active_tab, IslandTab::Notifications | IslandTab::Mixer)
             && x_dip >= card.left
             && x_dip <= card.right
             && y_dip >= card.top
             && y_dip <= card.bottom
+    }
+
+    /// The words take the wave's place on a page of their own.
+    pub(crate) fn lyrics_page(&self) -> bool {
+        self.lyrics.enabled && !self.wave_page
+    }
+
+    pub(crate) fn turns_page_at(&self, x_dip: f32, y_dip: f32) -> bool {
+        let zone = self.pages_zone;
+        self.is_expanded()
+            && self.active_tab == IslandTab::Home
+            && zone.right > zone.left
+            && x_dip >= zone.left
+            && x_dip <= zone.right
+            && y_dip >= zone.top
+            && y_dip <= zone.bottom
+    }
+
+    pub(crate) fn turn_page(&mut self) {
+        self.wave_page = !self.wave_page;
+        self.retarget();
+    }
+
+    pub(crate) fn scroll_list(&mut self, notches: i32, animate: bool) -> bool {
+        match self.active_tab {
+            IslandTab::Mixer => self.mixer.scroll_notches(notches, animate),
+            _ => self.inbox.scroll_notches(notches, animate),
+        }
+    }
+
+    pub(crate) fn mixer_open(&self) -> bool {
+        self.is_expanded() && self.active_tab == IslandTab::Mixer
     }
 
     pub fn is_expanded(&self) -> bool {
@@ -842,6 +906,7 @@ impl NotchIsland {
         self.pulse_scale.snap(1.0);
         self.last_notch_rect = D2D_RECT_F::default();
         self.last_notch_radius_dip = 0.0;
+        self.pages_zone = D2D_RECT_F::default();
         self.hit_rects.clear();
         self.seek_bar_rect = None;
     }
@@ -1051,6 +1116,13 @@ impl NotchIsland {
                 self.sync_external_snapshots();
                 return true;
             }
+            IslandEvent::MixerUpdated => {
+                if !self.mixer_open() {
+                    return false;
+                }
+                self.retarget();
+                return true;
+            }
             IslandEvent::BluetoothActivity(card) => {
                 self.bt_devices = get_glass_island_bt_devices_snapshot();
                 if self.show_devices && !matches!(self.view, NotchView::Expanded) {
@@ -1223,7 +1295,9 @@ impl NotchIsland {
                     if self.has_active_media && self.show_media {
                         (
                             404.0,
-                            if self.visualizer_enabled {
+                            if self.lyrics_page() {
+                                292.0 + LYRICS_EXTRA_H
+                            } else if self.visualizer_enabled {
                                 292.0
                             } else {
                                 252.0
@@ -1250,6 +1324,7 @@ impl NotchIsland {
                     (404.0, if has_tr { 254.0 } else { 202.0 }, 1.0)
                 }
                 IslandTab::Notifications => (404.0, island_notifications::expanded_height(), 1.0),
+                IslandTab::Mixer => (404.0, island_mixer::expanded_height(), 1.0),
             },
             NotchView::HudToast { .. } => (272.0, 40.0, 1.0),
             NotchView::BluetoothCard(_) => (320.0, 56.0, 1.0),
@@ -1264,6 +1339,7 @@ impl NotchIsland {
         let closing = matches!(self.view, NotchView::Resting);
         if closing {
             self.inbox.rewind();
+            self.mixer.rewind();
             self.backdrop = None;
         }
         self.width.config = if closing {
@@ -1276,11 +1352,11 @@ impl NotchIsland {
         } else {
             glass_gfx::morph_spring(true)
         };
-        self.content_alpha.config = if closing {
+        self.content_alpha.config = glass_gfx::paced_spring(if closing {
             NOTCH_CONTENT_CLOSE
         } else {
             NOTCH_CONTENT_OPEN
-        };
+        });
         self.width.set_target(tw);
         self.ext_h.set_target(th);
         self.content_alpha.set_target(ta);
@@ -1432,6 +1508,7 @@ impl NotchIsland {
             active |= self.transfer_progress_s.step(dt);
             active |= self.level_s.step(dt);
             active |= self.inbox.scroll.step(dt);
+            active |= self.mixer.scroll.step(dt);
         }
 
         let eq_changed = self.step_eq(dt, reduced_motion, media_playing);
@@ -1498,8 +1575,8 @@ impl NotchIsland {
             }
             NotchHitAction::SelectTab(i) => {
                 let tab = IslandTab::from_index(i);
-                // The bell is a toggle: pressing it again goes back.
-                if tab == IslandTab::Notifications && self.active_tab == tab {
+                // The bell and the speaker are toggles: pressing again goes back.
+                if tab.index() >= 3 && self.active_tab == tab {
                     self.select_tab(IslandTab::Home);
                 } else {
                     self.select_tab(tab);
@@ -1507,6 +1584,27 @@ impl NotchIsland {
                 NotchActionResult::Redraw
             }
             NotchHitAction::ToggleMicMute => NotchActionResult::ToggleMicMute,
+            NotchHitAction::Mixer(hit) => {
+                self.mixer.click(hit);
+                NotchActionResult::Redraw
+            }
+            NotchHitAction::ToggleFocus => {
+                // A new round opens its row, with pause and reset.
+                if glass_powertools::toggle_focus_timer() {
+                    self.select_tab(IslandTab::Devices);
+                }
+                NotchActionResult::Redraw
+            }
+            NotchHitAction::TurnPage => {
+                self.turn_page();
+                NotchActionResult::Redraw
+            }
+            NotchHitAction::CycleSource => {
+                if let Some(m) = media {
+                    pick_next_media_source(&m.source_app);
+                }
+                NotchActionResult::Redraw
+            }
             NotchHitAction::Inbox(InboxHit::Open(id)) => {
                 self.view = NotchView::Resting;
                 self.retarget();
@@ -1656,7 +1754,7 @@ impl NotchIsland {
                 if let Some(m) =
                     media.filter(|m| !m.is_live && m.seek_enabled && m.duration_secs > 0)
                 {
-                    let target = m.position_secs.saturating_sub(15);
+                    let target = self.shown_position_secs(m).saturating_sub(15);
                     self.media_pos_base_secs = target as f64;
                     self.media_pos_anchor = Instant::now();
                     seek_media_session(&m.source_app, target);
@@ -1667,7 +1765,11 @@ impl NotchIsland {
                 if let Some(m) =
                     media.filter(|m| !m.is_live && m.seek_enabled && m.duration_secs > 0)
                 {
-                    let target = compute_seek_forward_target(m.position_secs, m.duration_secs, 15);
+                    let target = compute_seek_forward_target(
+                        self.shown_position_secs(m),
+                        m.duration_secs,
+                        15,
+                    );
                     self.media_pos_base_secs = target as f64;
                     self.media_pos_anchor = Instant::now();
                     seek_media_session(&m.source_app, target);
@@ -1685,6 +1787,17 @@ impl NotchIsland {
                 NotchActionResult::Redraw
             }
         }
+    }
+
+    /// The position the seek bar shows now.
+    fn shown_position_secs(&self, m: &MediaTrackInfo) -> u32 {
+        live_media_position_secs(
+            self.media_pos_base_secs,
+            self.media_pos_anchor.elapsed().as_secs_f64()
+                * (f64::from(m.playback_rate_x100) / 100.0).clamp(0.25, 4.0),
+            m.duration_secs,
+            m.is_playing,
+        )
     }
 
     /// Syncs the optional Win11 `RoundedBlurBackdrop` on `bar_hwnd` to match the exact
@@ -2196,6 +2309,7 @@ impl NotchIsland {
         battery_pct: Option<u8>,
     ) {
         self.hover_fade.follow(self.hover_action, &tokens.motion);
+        self.pages_zone = D2D_RECT_F::default();
         self.hit_rects.clear();
         self.seek_bar_rect = None;
         let pulse = self.pulse_scale.value.clamp(0.96, 1.04);
@@ -2588,11 +2702,7 @@ impl NotchIsland {
                             &glass_tokens,
                         );
                     } else if let Some(t) = if self.show_timers { timer } else { None } {
-                        let lbl = if t.is_stopwatch {
-                            lang.t("widgets.clock_stopwatch")
-                        } else {
-                            lang.t("widgets.clock_timer")
-                        };
+                        let lbl = lang.t(t.label_key());
                         let txt = format!("{lbl} · {}", fmt_mmss(t.display_secs));
                         draw_text_solid(
                             surface,
@@ -2644,27 +2754,34 @@ impl NotchIsland {
                         right: content.right,
                         bottom: (content.top + 34.0).min(content.bottom),
                     };
-                    let (tab_rects, mic_btn_r, bell_r) = draw_island_compact_header(
-                        surface,
-                        hdr_r,
-                        self.active_tab,
-                        self.tab_indicator_s.value,
-                        tab_light,
-                        self.shelf_items.len(),
-                        has_dev_dot,
-                        mic_muted,
-                        mic_light,
-                        self.show_notifications.then(|| HeaderBell {
-                            unread: island_notifications::unread_count(),
-                            light: bell_light,
-                        }),
-                        lang,
-                        &glass_tokens,
-                        fg_primary,
-                        fg_secondary,
-                        rtl,
-                        ts,
-                    );
+                    let mixer_tab = NotchHitAction::SelectTab(IslandTab::Mixer.index());
+                    let (tab_rects, mic_btn_r, mixer_r, focus_r, bell_r) =
+                        draw_island_compact_header(
+                            surface,
+                            hdr_r,
+                            self.active_tab,
+                            self.tab_indicator_s.value,
+                            tab_light,
+                            self.shelf_items.len(),
+                            has_dev_dot,
+                            mic_muted,
+                            mic_light,
+                            self.light(mixer_tab),
+                            self.show_timers.then(|| HeaderFocus {
+                                active: glass_powertools::focus_timer_active(),
+                                light: self.light(NotchHitAction::ToggleFocus),
+                            }),
+                            self.show_notifications.then(|| HeaderBell {
+                                unread: island_notifications::unread_count(),
+                                light: bell_light,
+                            }),
+                            lang,
+                            &glass_tokens,
+                            fg_primary,
+                            fg_secondary,
+                            rtl,
+                            ts,
+                        );
                     for (i, r) in tab_rects.into_iter().enumerate() {
                         let act = NotchHitAction::SelectTab(i);
                         self.light(act)
@@ -2673,6 +2790,10 @@ impl NotchIsland {
                     }
                     self.hit_rects
                         .push((mic_btn_r, NotchHitAction::ToggleMicMute));
+                    self.hit_rects.push((mixer_r, mixer_tab));
+                    if let Some(r) = focus_r {
+                        self.hit_rects.push((r, NotchHitAction::ToggleFocus));
+                    }
                     if let Some(r) = bell_r {
                         let bell = IslandTab::Notifications.index();
                         self.hit_rects.push((r, NotchHitAction::SelectTab(bell)));
@@ -2726,62 +2847,42 @@ impl NotchIsland {
                                     } else {
                                         (body_r.left + art_sz + 14.0, body_r.right - 4.0)
                                     };
-                                    let src_lbl = format!("{} ↗", m.pretty_source_app());
-                                    let badge_avail = (tx_r - tx_l).max(0.0);
-                                    let badge_w = if badge_avail >= 16.0 {
-                                        surface
-                                            .create_font_ex(
-                                                (glass_core::T_CAPTION * ts).min(11.5),
-                                                FontWeight::Medium,
-                                                TextAlign::Center,
-                                                false,
-                                            )
-                                            .ok()
-                                            .map(|f| {
-                                                let min_w = 52.0_f32.min(badge_avail);
-                                                (surface.measure_text_width(&src_lbl, &f) + 16.0)
-                                                    .clamp(min_w, badge_avail)
-                                            })
-                                            .unwrap_or(68.0_f32.min(badge_avail))
+                                    // The page dots take the far end of this row.
+                                    let dots = self
+                                        .lyrics
+                                        .enabled
+                                        .then(|| island_page_dots_rect(body_r, y, art_sz, rtl));
+                                    let tx_l = if rtl && dots.is_some() {
+                                        tx_l + 12.0
                                     } else {
-                                        0.0
+                                        tx_l
                                     };
-                                    let badge_r = if rtl {
-                                        D2D_RECT_F {
-                                            left: tx_r - badge_w,
-                                            top: y + 1.0,
-                                            right: tx_r,
-                                            bottom: y + 18.0,
-                                        }
+                                    let tx_r = if !rtl && dots.is_some() {
+                                        tx_r - 12.0
                                     } else {
-                                        D2D_RECT_F {
-                                            left: tx_l,
-                                            top: y + 1.0,
-                                            right: tx_l + badge_w,
-                                            bottom: y + 18.0,
-                                        }
+                                        tx_r
                                     };
-                                    if let Ok(sb) = surface.get_or_create_brush(glass_idle) {
-                                        ctx.FillRoundedRectangle(
-                                            &D2D1_ROUNDED_RECT {
-                                                rect: badge_r,
-                                                radiusX: tokens.radii.control,
-                                                radiusY: tokens.radii.control,
-                                            },
-                                            &sb,
-                                        );
-                                        glass_gfx::draw_frost_edge(
-                                            surface, badge_r, 8.5, tokens, 1.0,
-                                        );
-                                    }
+                                    let badge = source_badge(surface, ts, m, tx_l, tx_r, y, rtl);
+                                    self.light(NotchHitAction::CycleSource).draw_fill(
+                                        surface,
+                                        badge.rect,
+                                        tokens.radii.control,
+                                        glass_idle,
+                                        glass_hover,
+                                        tokens,
+                                        1.0,
+                                    );
+                                    glass_gfx::draw_frost_edge(
+                                        surface, badge.rect, 8.5, tokens, 1.0,
+                                    );
                                     draw_text_solid(
                                         surface,
-                                        &src_lbl,
+                                        &badge.label,
                                         (glass_core::T_CAPTION * ts).min(12.5),
                                         FontWeight::Medium,
                                         TextAlign::Center,
                                         false,
-                                        badge_r,
+                                        badge.rect,
                                         color_with_alpha(fg_primary, 0.85),
                                     );
                                     draw_text_solid(
@@ -2823,28 +2924,63 @@ impl NotchIsland {
                                         },
                                         NotchHitAction::FocusMediaApp,
                                     ));
+                                    // Pushed last: it lies on top of the title area.
+                                    if let Some(area) = badge.switch_area {
+                                        self.hit_rects.push((area, NotchHitAction::CycleSource));
+                                    }
 
-                                    let viz_off = if self.visualizer_enabled {
-                                        let stage_r = D2D_RECT_F {
-                                            left: body_r.left,
-                                            top: y + art_sz + 4.0,
-                                            right: body_r.right,
-                                            bottom: y + art_sz + 32.0,
-                                        };
-                                        let grow =
-                                            ((self.ext_h.value - 64.0) / 140.0).clamp(0.32, 1.0);
-                                        draw_synchronized_soundwave(
+                                    let page = self.lyrics_page();
+                                    let lyrics = island_lyrics(page, m);
+                                    let stage_h = if page { LYRICS_STAGE_H } else { WAVE_STAGE_H };
+                                    let stage_r = D2D_RECT_F {
+                                        left: body_r.left,
+                                        top: y + art_sz + 4.0,
+                                        right: body_r.right,
+                                        bottom: y + art_sz + 4.0 + stage_h,
+                                    };
+                                    if let Some(r) = dots {
+                                        glass_gfx::draw_page_dots(
                                             surface,
-                                            stage_r,
-                                            &self.expanded_bars,
-                                            grow,
-                                            m.is_playing,
-                                            viz_start,
-                                            viz_end,
-                                            fg_primary,
+                                            (r.left + r.right) * 0.5,
+                                            (r.top + r.bottom) * 0.5,
+                                            usize::from(page),
+                                            2,
+                                            self.hover_action == Some(NotchHitAction::TurnPage),
+                                            tokens,
                                             1.0,
                                         );
-                                        32.0
+                                        self.hit_rects.push((r, NotchHitAction::TurnPage));
+                                        self.pages_zone = D2D_RECT_F {
+                                            top: y,
+                                            bottom: stage_r.bottom,
+                                            ..body_r
+                                        };
+                                    }
+                                    // The wave keeps its height, centred in a taller stage.
+                                    let wave_top = stage_r.top + (stage_h - WAVE_STAGE_H) * 0.5;
+                                    let wave_r = D2D_RECT_F {
+                                        top: wave_top,
+                                        bottom: wave_top + WAVE_STAGE_H,
+                                        ..stage_r
+                                    };
+                                    let viz_off = if self.visualizer_enabled || page {
+                                        // Lyrics of the track take the wave's place.
+                                        if self.visualizer_enabled && lyrics.is_none() {
+                                            let grow = ((self.ext_h.value - 64.0) / 140.0)
+                                                .clamp(0.32, 1.0);
+                                            draw_synchronized_soundwave(
+                                                surface,
+                                                wave_r,
+                                                &self.expanded_bars,
+                                                grow,
+                                                m.is_playing,
+                                                viz_start,
+                                                viz_end,
+                                                fg_primary,
+                                                1.0,
+                                            );
+                                        }
+                                        stage_h + 4.0
                                     } else {
                                         0.0
                                     };
@@ -2858,26 +2994,26 @@ impl NotchIsland {
                                         bottom: bar_y + 2.0,
                                     };
                                     let track_sig = format!(
-                                        "{}|{}|{}|{}|{}|{}",
+                                        "{}|{}|{:?}|{}|{}|{}",
                                         m.source_app,
                                         m.title,
-                                        m.position_secs,
+                                        m.position_sample,
                                         m.duration_secs,
                                         m.is_live as u8,
                                         m.playback_rate_x100
                                     );
                                     if self.media_pos_track_sig != track_sig {
                                         self.media_pos_track_sig = track_sig;
-                                        self.media_pos_base_secs = m.position_secs as f64;
-                                        self.media_pos_anchor = Instant::now();
+                                        (self.media_pos_base_secs, self.media_pos_anchor) =
+                                            media_position_anchor(m);
                                     }
                                     let is_live = m.is_live;
                                     let can_seek =
                                         !is_live && m.seek_enabled && m.duration_secs > 0;
-                                    let disp_pos = if is_live {
-                                        m.position_secs
+                                    let disp_ms = if is_live {
+                                        m.position_secs.saturating_mul(1000)
                                     } else {
-                                        live_media_position_secs(
+                                        live_media_position_ms(
                                             self.media_pos_base_secs,
                                             self.media_pos_anchor.elapsed().as_secs_f64()
                                                 * (m.playback_rate_x100 as f64 / 100.0)
@@ -2886,6 +3022,43 @@ impl NotchIsland {
                                             m.is_playing,
                                         )
                                     };
+                                    let disp_pos = disp_ms / 1000;
+                                    if let Some(key) =
+                                        lyrics.as_ref().and_then(LyricsState::message_key)
+                                    {
+                                        self.lyric_wake =
+                                            lyrics.as_ref().and_then(LyricsState::look_again_ms);
+                                        draw_text_solid(
+                                            surface,
+                                            lang.t(key),
+                                            (glass_core::T_SECONDARY * ts).min(13.5),
+                                            FontWeight::Regular,
+                                            TextAlign::Center,
+                                            rtl,
+                                            stage_r,
+                                            fg_secondary,
+                                        );
+                                    }
+                                    if let Some(LyricsState::Found(lines)) = &lyrics {
+                                        let change_in = draw_lyrics(
+                                            surface,
+                                            stage_r,
+                                            lines,
+                                            disp_ms,
+                                            LyricsStyle {
+                                                current: fg_primary,
+                                                dim: fg_secondary,
+                                                text_scale: ts,
+                                                motion: tokens.motion.enabled,
+                                                prefs: self.lyrics,
+                                            },
+                                        );
+                                        if m.is_playing {
+                                            self.lyric_wake = change_in.map(|ms| {
+                                                lyric_wake_ms(ms, m.playback_rate_x100, 10)
+                                            });
+                                        }
+                                    }
                                     let prog = if is_live {
                                         if m.is_playing {
                                             1.0
@@ -3255,11 +3428,7 @@ impl NotchIsland {
                                         }
                                     }
                                     if let Some(t) = active_timer {
-                                        let lbl = if t.is_stopwatch {
-                                            lang.t("widgets.clock_stopwatch")
-                                        } else {
-                                            lang.t("widgets.clock_timer")
-                                        };
+                                        let lbl = lang.t(t.label_key());
                                         let tr = D2D_RECT_F {
                                             left: body_r.left,
                                             top: y,
@@ -3468,6 +3637,29 @@ impl NotchIsland {
                                 };
                                 for (r, hit) in self.inbox.draw(surface, body_r, &style) {
                                     self.hit_rects.push((r, NotchHitAction::Inbox(hit)));
+                                }
+                            }
+                            IslandTab::Mixer => {
+                                let (fade, pressed, hovered) =
+                                    (&self.hover_fade, self.pressed_action, self.hover_action);
+                                let light = |hit| {
+                                    let act = NotchHitAction::Mixer(hit);
+                                    ControlLight {
+                                        hover: fade.level(act),
+                                        pressed: pressed == Some(act) && hovered == Some(act),
+                                    }
+                                };
+                                let style = MixerStyle {
+                                    tokens: &glass_tokens,
+                                    lang,
+                                    fg: fg_primary,
+                                    fg_secondary,
+                                    card: glass_idle,
+                                    card_hover: glass_hover,
+                                    light: &light,
+                                };
+                                for (r, hit) in self.mixer.draw(surface, body_r, &style) {
+                                    self.hit_rects.push((r, NotchHitAction::Mixer(hit)));
                                 }
                             }
                             IslandTab::Devices => {
@@ -4041,11 +4233,7 @@ impl NotchIsland {
             };
             draw_row_badge(ix, cy2, tint);
             let _ = draw_vec_timer(surface, ix, cy2, 12.5, ic_col);
-            let lbl = if t.is_stopwatch {
-                lang.t("widgets.clock_stopwatch")
-            } else {
-                lang.t("widgets.clock_timer")
-            };
+            let lbl = lang.t(t.label_key());
             surface.draw_tabular_line(
                 &format!("{lbl} · {}", fmt_mmss(t.display_secs)),
                 (glass_core::T_SECONDARY * ts).min(13.5),
@@ -4525,6 +4713,8 @@ pub(crate) unsafe fn draw_island_compact_header(
     devices_dot: bool,
     mic_muted: bool,
     mic_light: ControlLight,
+    mixer_light: ControlLight,
+    focus: Option<HeaderFocus>,
     bell: Option<HeaderBell>,
     lang: UiLang,
     tokens: &DesignTokens,
@@ -4532,7 +4722,13 @@ pub(crate) unsafe fn draw_island_compact_header(
     fg_secondary: D2D1_COLOR_F,
     rtl: bool,
     ts: f32,
-) -> ([D2D_RECT_F; 3], D2D_RECT_F, Option<D2D_RECT_F>) {
+) -> (
+    [D2D_RECT_F; 3],
+    D2D_RECT_F,
+    D2D_RECT_F,
+    Option<D2D_RECT_F>,
+    Option<D2D_RECT_F>,
+) {
     let ctx = &surface.d2d_ctx;
     let h = (hdr_r.bottom - hdr_r.top).max(24.0);
     let cy = (hdr_r.top + hdr_r.bottom) * 0.5;
@@ -4612,8 +4808,10 @@ pub(crate) unsafe fn draw_island_compact_header(
         let _ = draw_vec_mic(surface, mcx, cy, 13.0, fg_primary, false);
     }
 
+    // The focus button takes the place next to the speaker and pushes the bell further.
+    let focus_slots = if focus.is_some() { 1.0 } else { 0.0 };
     let bell_r = bell.map(|bell| {
-        let step = btn_sz + 6.0;
+        let step = (2.0 + focus_slots) * (btn_sz + 6.0);
         let left = if rtl {
             mic_r.left + step
         } else {
@@ -4630,8 +4828,67 @@ pub(crate) unsafe fn draw_island_compact_header(
         r
     });
 
-    let bell_w = if bell_r.is_some() { btn_sz + 6.0 } else { 0.0 };
-    let max_tab_w = (hdr_r.right - hdr_r.left - btn_sz - bell_w - 12.0).max(160.0);
+    // The volume list sits next to the mic; the bell moves one place further.
+    let step = btn_sz + 6.0;
+    let shift = if rtl { step } else { -step };
+    let mixer_r = D2D_RECT_F {
+        left: mic_r.left + shift,
+        right: mic_r.right + shift,
+        ..mic_r
+    };
+    draw_header_toggle(
+        surface,
+        mixer_r,
+        active_tab == IslandTab::Mixer,
+        mixer_light,
+        tokens,
+        fg_primary,
+    );
+    if let Err(e) = glass_gfx::draw_vec_speaker(
+        surface,
+        (mixer_r.left + mixer_r.right) * 0.5,
+        cy,
+        14.0,
+        fg_primary,
+        false,
+    ) {
+        glass_core::logging::log_msg(
+            glass_core::LogLevel::Debug,
+            "island",
+            &format!("speaker glyph failed: {e}"),
+        );
+    }
+
+    let focus_r = focus.map(|focus| {
+        let r = D2D_RECT_F {
+            left: mixer_r.left + shift,
+            right: mixer_r.right + shift,
+            ..mixer_r
+        };
+        draw_header_toggle(surface, r, focus.active, focus.light, tokens, fg_primary);
+        if let Err(e) = draw_vec_timer(
+            surface,
+            (r.left + r.right) * 0.5,
+            cy,
+            14.0,
+            if focus.active {
+                tokens.warning
+            } else {
+                fg_primary
+            },
+        ) {
+            glass_core::logging::log_msg(
+                glass_core::LogLevel::Debug,
+                "island",
+                &format!("focus glyph failed: {e}"),
+            );
+        }
+        r
+    });
+
+    let bell_w = if bell_r.is_some() { step } else { 0.0 };
+    let max_tab_w =
+        (hdr_r.right - hdr_r.left - btn_sz - step * (1.0 + focus_slots) - bell_w - 12.0).max(160.0);
     let tab_w = max_tab_w.min(248.0);
     let tab_r = if rtl {
         D2D_RECT_F {
@@ -4664,7 +4921,7 @@ pub(crate) unsafe fn draw_island_compact_header(
         rtl,
         ts,
     );
-    (tabs, mic_r, bell_r)
+    (tabs, mic_r, mixer_r, focus_r, bell_r)
 }
 
 /// Crisp `24×24 DIP` file-type icon badge for Shelf items (`sheets_fixed/06.html` Card 6E).
@@ -4672,6 +4929,137 @@ pub(crate) unsafe fn draw_island_compact_header(
 pub(crate) struct HeaderBell {
     pub unread: usize,
     pub light: ControlLight,
+}
+
+/// The header's start and stop of a focus round.
+pub(crate) struct HeaderFocus {
+    pub active: bool,
+    pub light: ControlLight,
+}
+
+/// Lyrics of the track while their page is shown. The first call starts the lookup.
+pub(crate) fn island_lyrics(page: bool, m: &MediaTrackInfo) -> Option<LyricsState> {
+    page.then(|| {
+        if m.is_live {
+            LyricsState::NotAsked
+        } else {
+            lyrics_for(&m.source_app, &m.artist, &m.title, m.duration_secs)
+        }
+    })
+}
+
+/// The name of the player above the title. With a second player it switches between them.
+pub(crate) struct SourceBadge {
+    pub label: String,
+    pub rect: D2D_RECT_F,
+    /// Where a click switches the player; `None` while there is only one.
+    pub switch_area: Option<D2D_RECT_F>,
+}
+
+/// The badge of both Islands, in the row that starts at `top` between `left` and `right`.
+pub(crate) fn source_badge(
+    surface: &GfxSurface,
+    text_scale: f32,
+    m: &MediaTrackInfo,
+    left: f32,
+    right: f32,
+    top: f32,
+    rtl: bool,
+) -> SourceBadge {
+    let switchable = glass_win_shell::media_source_count() > 1;
+    let label = source_badge_label(&m.pretty_source_app(), switchable);
+    let text_w = surface
+        .create_font_ex(
+            (glass_core::T_CAPTION * text_scale).min(11.5),
+            FontWeight::Medium,
+            TextAlign::Center,
+            false,
+        )
+        .ok()
+        .map(|f| surface.measure_text_width(&label, &f));
+    let rect = source_badge_rect(text_w, left, right, top, rtl);
+    SourceBadge {
+        label,
+        rect,
+        switch_area: switchable.then_some(D2D_RECT_F {
+            top: rect.top - 4.0,
+            bottom: rect.bottom + 2.0,
+            ..rect
+        }),
+    }
+}
+
+fn source_badge_label(app: &str, switchable: bool) -> String {
+    format!("{app}{}", if switchable { "  ‹ ›" } else { " ↗" })
+}
+
+fn source_badge_rect(
+    text_w: Option<f32>,
+    left: f32,
+    right: f32,
+    top: f32,
+    rtl: bool,
+) -> D2D_RECT_F {
+    let room = (right - left).max(0.0);
+    let w = if room < 16.0 {
+        0.0
+    } else {
+        text_w.map_or(68.0_f32.min(room), |w| {
+            (w + 16.0).clamp(52.0_f32.min(room), room)
+        })
+    };
+    let left = if rtl { right - w } else { left };
+    D2D_RECT_F {
+        left,
+        top: top + 1.0,
+        right: left + w,
+        bottom: top + 18.0,
+    }
+}
+
+/// The page dots at the far end of the art row: the player, and the lyrics.
+pub(crate) fn island_page_dots_rect(
+    body: D2D_RECT_F,
+    top: f32,
+    art_sz: f32,
+    rtl: bool,
+) -> D2D_RECT_F {
+    let left = if rtl {
+        body.left - 4.0
+    } else {
+        body.right - 12.0
+    };
+    let middle = top + art_sz * 0.5;
+    D2D_RECT_F {
+        left,
+        top: middle - 16.0,
+        right: left + 16.0,
+        bottom: middle + 16.0,
+    }
+}
+
+/// Height of the lyrics stage; the wave it replaces is lower.
+pub(crate) const LYRICS_STAGE_H: f32 = 46.0;
+/// How much taller the island is with lyrics on.
+pub(crate) const LYRICS_EXTRA_H: f32 = LYRICS_STAGE_H - WAVE_STAGE_H;
+pub(crate) const WAVE_STAGE_H: f32 = 28.0;
+/// Round header button that stays lit while its page is open.
+fn draw_header_toggle(
+    surface: &GfxSurface,
+    r: D2D_RECT_F,
+    selected: bool,
+    light: ControlLight,
+    tokens: &DesignTokens,
+    fg: D2D1_COLOR_F,
+) {
+    let radius = (r.right - r.left) * 0.5;
+    let (idle, lit) = if selected {
+        (color_with_alpha(fg, 0.24), color_with_alpha(fg, 0.24))
+    } else {
+        (color_with_alpha(fg, 0.09), color_with_alpha(fg, 0.16))
+    };
+    let drawn = light.draw_fill(surface, r, radius, idle, lit, tokens, 1.0);
+    light.draw_glint(surface, drawn, radius, tokens, 1.0);
 }
 
 unsafe fn draw_header_bell(
@@ -4682,20 +5070,11 @@ unsafe fn draw_header_bell(
     tokens: &DesignTokens,
     fg: D2D1_COLOR_F,
 ) {
-    let radius = (r.right - r.left) * 0.5;
     let centre = D2D_POINT_2F {
         x: (r.left + r.right) * 0.5,
         y: (r.top + r.bottom) * 0.5,
     };
-    let (idle, lit) = if selected {
-        (color_with_alpha(fg, 0.24), color_with_alpha(fg, 0.24))
-    } else {
-        (color_with_alpha(fg, 0.09), color_with_alpha(fg, 0.16))
-    };
-    let drawn = bell
-        .light
-        .draw_fill(surface, r, radius, idle, lit, tokens, 1.0);
-    bell.light.draw_glint(surface, drawn, radius, tokens, 1.0);
+    draw_header_toggle(surface, r, selected, bell.light, tokens, fg);
     if let Err(e) = glass_gfx::draw_vec_bell(surface, centre.x, centre.y, 14.0, fg) {
         glass_core::logging::log_msg(
             glass_core::LogLevel::Debug,
@@ -5074,7 +5453,7 @@ pub(crate) unsafe fn draw_island_tab_bar(
     let visual_pos = |logical: f32| if rtl { 2.0 - logical } else { logical };
 
     // No segment is active while the bell's list is open.
-    let segment_active = active_tab != IslandTab::Notifications;
+    let segment_active = active_tab.index() < 3;
     let gx = rect.left + pad + visual_pos(indicator_pos.clamp(0.0, 2.0)) * seg_w;
     let pill_r = D2D_RECT_F {
         left: gx,
@@ -5496,17 +5875,36 @@ pub fn live_media_position_secs(
     duration_secs: u32,
     is_playing: bool,
 ) -> u32 {
+    live_media_position_ms(base_secs, elapsed_secs, duration_secs, is_playing) / 1000
+}
+
+/// Same, to the millisecond: lyric lines change between whole seconds.
+pub fn live_media_position_ms(
+    base_secs: f64,
+    elapsed_secs: f64,
+    duration_secs: u32,
+    is_playing: bool,
+) -> u32 {
     let raw = if is_playing && elapsed_secs.is_finite() && elapsed_secs > 0.0 {
         base_secs + elapsed_secs
     } else {
         base_secs
     };
     let clamped = if raw.is_finite() { raw.max(0.0) } else { 0.0 };
-    if duration_secs > 0 {
-        clamped.min(duration_secs as f64).floor() as u32
+    let clamped = if duration_secs > 0 {
+        clamped.min(duration_secs as f64)
     } else {
-        clamped.floor() as u32
-    }
+        clamped
+    };
+    (clamped * 1000.0) as u32
+}
+
+/// Where the track was in the latest sample, and when that was true.
+pub(crate) fn media_position_anchor(m: &MediaTrackInfo) -> (f64, Instant) {
+    m.position_sample.map_or_else(
+        || (f64::from(m.position_secs), Instant::now()),
+        |(ms, at)| (f64::from(ms) / 1000.0, at),
+    )
 }
 
 pub(crate) fn safe_layout_badge_width(s: f32, layout_t: f32, avail_w: f32) -> Option<f32> {
@@ -6082,6 +6480,29 @@ unsafe fn draw_text_solid(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_source_badge_stays_in_its_row() {
+        for rtl in [false, true] {
+            for (text_w, room, want) in [
+                (Some(100.0), 300.0, 116.0),
+                (Some(10.0), 300.0, 52.0),
+                (Some(500.0), 120.0, 120.0),
+                (None, 300.0, 68.0),
+                (Some(100.0), 10.0, 0.0),
+            ] {
+                let r = source_badge_rect(text_w, 40.0, 40.0 + room, 8.0, rtl);
+                assert_eq!(r.right - r.left, want);
+                let edge = if rtl { r.right - room } else { r.left };
+                assert_eq!(edge, 40.0, "starts at its side of the row");
+                assert_eq!((r.top, r.bottom), (9.0, 26.0));
+            }
+        }
+        assert_ne!(
+            source_badge_label("Player", true),
+            source_badge_label("Player", false)
+        );
+    }
 
     #[test]
     fn leaving_an_expanded_island_repaints_away_the_hover_rim() {

@@ -13,7 +13,7 @@ GlassShell replaces parts of the Windows desktop, so it needs to see some of the
 | What | Why |
 |---|---|
 | Open windows, their titles and pictures | Dock, window previews and window switcher |
-| Installed apps, recent items and names of files | Start menu and search |
+| Installed apps, recent items and names of files | Start menu, search and the menus of Dock apps |
 | Your account name and picture | Start menu |
 | Notifications of other apps, when notifications are on | Notification list, banners and the Glass Island |
 | The song that plays now, and the sound level | Media controls and visualizer |
@@ -35,6 +35,7 @@ Nothing from this folder is sent anywhere. A diagnostics file is created only wh
 | Service | When | What it gets |
 |---|---|---|
 | [Open-Meteo](https://open-meteo.com/en/terms) | Only after you choose a city for the weather | The city name you search for, the coordinates of that city, your IP address |
+| [LRCLIB](https://lrclib.net) | Only if you turn on song lyrics in Settings (off by default), for a music player | The title, the artist and the length of the song, your IP address |
 | [GitHub](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement) | Portable version only: when it checks for updates or downloads one. You can turn the check off | Your IP address and the usual data of a web request |
 
 The Microsoft Store version reads the notifications of other apps only if you turn this on in GlassShell and Windows allows it. You can change the permission in Windows Settings at any time.

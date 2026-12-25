@@ -40,12 +40,13 @@ use glass_powertools::{
     set_notification_routing_config, set_overlay_wake_hwnd, set_win_key_fullscreen_suppressed,
     set_win_key_menu_enabled, set_win_key_session_locked, set_win_p_enabled, show_alt_tab_switcher,
     show_notification_banner_ex, show_spaces_grid_editor, show_update_offer_toast_themed,
-    shutdown_input_hooks, spaces_snap_on_drag_end, spaces_snap_on_drag_start, step_overlays_frame,
-    sync_spaces_snap_config, update_notification_banner_style, BannerPayload, IslandBluetoothCard,
-    IslandPowerCard, IslandTransferSnapshot, LayoutIndicatorConfig, PowerToolsManager,
-    SemanticBadgeTone, SpacesEditorOutcome, StatusEventKind, StatusNoticePayload,
-    WM_APP_ALT_TAB_OPEN, WM_APP_ISLAND_EVENT, WM_APP_LAYOUT_OBSTACLES, WM_APP_POWERTOOL_HOTKEY,
-    WM_APP_QUICK_LOOK_READY, WM_APP_QUICK_LOOK_SPACE, WM_APP_WIN_KEY_MENU, WM_APP_WIN_P,
+    show_update_toast_themed, shutdown_input_hooks, spaces_snap_on_drag_end,
+    spaces_snap_on_drag_start, step_overlays_frame, sync_spaces_snap_config,
+    update_notification_banner_style, BannerPayload, IslandBluetoothCard, IslandPowerCard,
+    IslandTransferSnapshot, LayoutIndicatorConfig, PowerToolsManager, SemanticBadgeTone,
+    SpacesEditorOutcome, StatusEventKind, StatusNoticePayload, WM_APP_ALT_TAB_OPEN,
+    WM_APP_ISLAND_EVENT, WM_APP_LAYOUT_OBSTACLES, WM_APP_POWERTOOL_HOTKEY, WM_APP_QUICK_LOOK_READY,
+    WM_APP_QUICK_LOOK_SPACE, WM_APP_WIN_KEY_MENU, WM_APP_WIN_P,
 };
 use glass_settings_ui::{
     set_auto_start_update_download, set_cached_update_check, set_test_notification_handler,
@@ -136,8 +137,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_CLOSE, WM_CONTEXTMENU, WM_ENDSESSION, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEWHEEL, WM_NULL, WM_POINTERDOWN, WM_POWERBROADCAST,
     WM_QUERYENDSESSION, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE,
-    WM_SYSKEYDOWN, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_POPUP,
+    WM_SYSKEYDOWN, WM_TIMECHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 const HOTKEY_SPOTLIGHT_ID: i32 = 9001;
@@ -250,7 +251,10 @@ enum ShellCommand {
     OpenProjectionMenu,
     DismissBridgedNotification(u32),
     OpenLaunchpad,
-    OpenSpotlight,
+    /// `by_key`: with the hotkey, so it appears at once.
+    OpenSpotlight {
+        by_key: bool,
+    },
     OpenAltTab {
         reverse: bool,
         sticky: bool,
@@ -276,6 +280,7 @@ enum ShellCommand {
     ExportDiagnostics,
     ReportBug,
     RequestFeature,
+    RetrySaveConfig,
     ToggleTheme,
     NextWallpaper,
     ToggleWallpaperBlur,
@@ -292,6 +297,7 @@ enum ShellCommand {
     ApplyConfig(AppConfig),
     ApplyWidgetsDelta(glass_core::WidgetsConfig, Option<glass_core::WeatherConfig>),
     SyncSystemSettings,
+    ClockChanged,
     DisplayChanged,
     GraphicsDeviceLost,
     DwmColorizationChanged,
@@ -339,7 +345,7 @@ fn command_opens_ui(cmd: &ShellCommand) -> bool {
     matches!(
         cmd,
         ShellCommand::OpenLaunchpad
-            | ShellCommand::OpenSpotlight
+            | ShellCommand::OpenSpotlight { .. }
             | ShellCommand::OpenAltTab { .. }
             | ShellCommand::OpenWidgetGallery
             | ShellCommand::ToggleSystemLogoMenu
@@ -404,6 +410,30 @@ fn show_switch_notice(config: &AppConfig, kind: StatusEventKind, name: &'static 
             suppressed,
         },
         Some(tone),
+    );
+}
+
+/// Tells once that the settings could not be written, with a button that tries again. During a game
+/// or Do Not Disturb the message waits.
+fn show_save_failure_if_any(config: &AppConfig) {
+    if !AppConfig::save_failure_notice_due()
+        || !config.notifications.enabled
+        || is_focus_dnd_active()
+        || is_monitor_in_fullscreen_game(glass_gfx::monitor_from_cursor().rect)
+        || !AppConfig::take_save_failure_notice()
+    {
+        return;
+    }
+    let lang = detect_os_lang(&config.general.language);
+    show_update_toast_themed(
+        lang.t("set.save_failed"),
+        lang.t("common.retry"),
+        &effective_theme_for(config),
+        lang.is_rtl(),
+        Box::new(|| {
+            push_cmd(ShellCommand::RetrySaveConfig);
+            wake_main_loop();
+        }),
     );
 }
 
@@ -651,13 +681,18 @@ fn now_millis() -> u64 {
 fn push_cmd(cmd: ShellCommand) {
     // Settings can sit behind other windows: a second request brings it back instead of queueing
     // another copy for later.
-    if matches!(
-        cmd,
-        ShellCommand::OpenSettings | ShellCommand::OpenSettingsTab(_)
-    ) && IN_SETTINGS_MODAL.load(Ordering::Acquire)
-        && glass_settings_ui::focus_open_settings()
-    {
-        return;
+    if IN_SETTINGS_MODAL.load(Ordering::Acquire) {
+        let shown = match cmd {
+            ShellCommand::OpenSettingsTab(tab) => {
+                glass_settings_ui::show_tab_in_open_settings(tab)
+                    || glass_settings_ui::focus_open_settings()
+            }
+            ShellCommand::OpenSettings => glass_settings_ui::focus_open_settings(),
+            _ => false,
+        };
+        if shown {
+            return;
+        }
     }
     CMD_QUEUE.with(|q| {
         if let Ok(mut guard) = q.try_borrow_mut() {
@@ -1290,7 +1325,7 @@ fn open_spotlight_over_settings() {
             push_cmd(ShellCommand::OpenSettingsTab(tab));
         }
     };
-    match show_spotlight_themed(&theme, lang) {
+    match show_spotlight_themed(&theme, lang, true) {
         SpotlightOutcome::None => {}
         SpotlightOutcome::OpenSettings => {
             glass_settings_ui::focus_open_settings();
@@ -1310,7 +1345,7 @@ fn open_spotlight_over_settings() {
         SpotlightOutcome::ToggleTheme => {
             if let Some(cfg) = glass_settings_ui::open_settings_config() {
                 let dark = !cfg.theme.dark_mode;
-                glass_settings_ui::change_open_settings_config(|c| {
+                glass_settings_ui::change_open_settings_config(move |c| {
                     c.apply_explicit_dark_mode(dark)
                 });
             }
@@ -1323,7 +1358,9 @@ fn open_spotlight_over_settings() {
         SpotlightOutcome::ToggleWallpaperBlur => {
             if let Some(cfg) = glass_settings_ui::open_settings_config() {
                 let blur = toggled_wallpaper_blur(&cfg);
-                glass_settings_ui::change_open_settings_config(|c| c.wallpaper.blur_pct = blur);
+                glass_settings_ui::change_open_settings_config(move |c| {
+                    c.wallpaper.blur_pct = blur
+                });
                 if let Some(cfg) = glass_settings_ui::open_settings_config() {
                     reapply_wallpaper_effects(&cfg, session_hwnd_from_guard());
                 }
@@ -1485,7 +1522,9 @@ fn create_standalone_island(cfg: &AppConfig) -> Option<StandaloneIslandControlle
         cfg.clone(),
         Box::new(|act| match act {
             StandaloneIslandAction::OpenSettings => push_cmd(ShellCommand::OpenSettings),
-            StandaloneIslandAction::OpenSpotlight => push_cmd(ShellCommand::OpenSpotlight),
+            StandaloneIslandAction::OpenSpotlight => {
+                push_cmd(ShellCommand::OpenSpotlight { by_key: false })
+            }
             StandaloneIslandAction::OpenControlCenter => push_cmd(ShellCommand::OpenControlCenter),
             StandaloneIslandAction::OpenWidgets => push_cmd(ShellCommand::OpenWidgetGallery),
             StandaloneIslandAction::OpenSystemMenu => push_cmd(ShellCommand::ToggleSystemLogoMenu),
@@ -2237,6 +2276,11 @@ unsafe extern "system" fn session_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_TIMECHANGE => {
+            push_cmd(ShellCommand::ClockChanged);
+            wake_main_loop();
+            LRESULT(0)
+        }
         WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
             if !is_applying_managed_work_area() {
                 let picture = windows::Win32::UI::WindowsAndMessaging::SPI_SETDESKWALLPAPER;
@@ -2313,7 +2357,7 @@ unsafe extern "system" fn session_wnd_proc(
                 } else if IN_SETTINGS_MODAL.load(Ordering::Acquire) {
                     open_spotlight_over_settings();
                 } else {
-                    push_cmd(ShellCommand::OpenSpotlight);
+                    push_cmd(ShellCommand::OpenSpotlight { by_key: true });
                     wake_main_loop();
                 }
             } else if IN_SETTINGS_MODAL.load(Ordering::Acquire) {
@@ -3005,7 +3049,7 @@ fn main() {
                 }
             }
             DockAction::OpenLaunchpad => push_cmd(ShellCommand::OpenLaunchpad),
-            DockAction::OpenSpotlight => push_cmd(ShellCommand::OpenSpotlight),
+            DockAction::OpenSpotlight => push_cmd(ShellCommand::OpenSpotlight { by_key: false }),
             DockAction::OpenSettings => push_cmd(ShellCommand::OpenSettings),
             DockAction::OpenDockSettings => {
                 push_cmd(ShellCommand::OpenSettingsTab(SettingsTab::Dock))
@@ -3019,8 +3063,9 @@ fn main() {
                 if glass_settings_ui::open_settings_config()
                     .is_some_and(|open| open.dock.pinned_apps != cfg.dock.pinned_apps)
                 {
-                    glass_settings_ui::change_open_settings_config(|c| {
-                        c.dock.pinned_apps = cfg.dock.pinned_apps.clone();
+                    let pins = cfg.dock.pinned_apps.clone();
+                    glass_settings_ui::change_open_settings_config(move |c| {
+                        c.dock.pinned_apps = pins.clone();
                     });
                 }
                 push_cmd(ShellCommand::ApplyConfig(cfg));
@@ -3084,7 +3129,7 @@ fn main() {
             TopBarAction::OpenNotificationsSettings => push_cmd(ShellCommand::OpenSettingsTab(
                 SettingsTab::NotificationsPrivacy,
             )),
-            TopBarAction::OpenSpotlight => push_cmd(ShellCommand::OpenSpotlight),
+            TopBarAction::OpenSpotlight => push_cmd(ShellCommand::OpenSpotlight { by_key: false }),
             TopBarAction::OpenWidgetGallery => push_cmd(ShellCommand::OpenWidgetGallery),
             TopBarAction::ToggleTheme => push_cmd(ShellCommand::ToggleTheme),
             TopBarAction::ExportBackup => push_cmd(ShellCommand::ExportBackup),
@@ -3121,6 +3166,7 @@ fn main() {
                         finished: t.finished,
                         display_secs: t.display_secs,
                         total_secs: t.total_secs,
+                        focus: None,
                     }
                 }));
             }
@@ -3128,6 +3174,7 @@ fn main() {
     )
     .map_err(|e| log_create_error("Widgets", &e))
     .ok();
+    glass_powertools::set_focus_waker(wake_main_loop);
     glass_powertools::set_glass_island_timer_command_callback(Box::new(|cmd| {
         let toggle_pause = matches!(cmd, glass_powertools::IslandTimerCommand::TogglePause);
         glass_widgets::control_active_widget_timer(toggle_pause);
@@ -3517,6 +3564,9 @@ fn main() {
                     push_cmd(ShellCommand::WifiStatusReady(ssid));
                 }
             }
+            if !session_locked && !display_off {
+                show_save_failure_if_any(&config);
+            }
             if let Ok(mut g) = STARTUP_UPDATE_TOAST.try_lock() {
                 if let Some(rel) = g.take() {
                     if config.notifications.enabled && config.notifications.update_notifications {
@@ -3576,6 +3626,10 @@ fn main() {
                 }
             }
 
+            if let Some(key) = glass_powertools::take_focus_notice() {
+                let lang = detect_os_lang(&config.general.language);
+                push_cmd(ShellCommand::ShowTimerToast(lang.t(key).to_string()));
+            }
             while let Some(cmd) = CMD_QUEUE.with(|q| q.borrow_mut().pop_front()) {
                 if command_opens_ui(&cmd) {
                     boost_for_user_ui(
@@ -3904,11 +3958,11 @@ fn main() {
                             }
                         }
                     }
-                    ShellCommand::OpenSpotlight => {
+                    ShellCommand::OpenSpotlight { by_key } => {
                         if config.general.spotlight_enabled {
                             let lang = detect_os_lang(&config.general.language);
                             let eff_theme = effective_theme_for(&config);
-                            match show_spotlight_themed(&eff_theme, lang) {
+                            match show_spotlight_themed(&eff_theme, lang, by_key) {
                                 SpotlightOutcome::OpenSettings => {
                                     push_cmd(ShellCommand::OpenSettings)
                                 }
@@ -4603,6 +4657,10 @@ fn main() {
                         export_diagnostics_interactive(&config, dock.hwnd);
                     }
                     ShellCommand::ReportBug => open_bug_report(),
+                    ShellCommand::RetrySaveConfig => {
+                        // `save` logs a failure and brings the message back.
+                        let _ = AppConfig::retry_unsaved();
+                    }
                     ShellCommand::RequestFeature => {
                         open_url_in_browser(GITHUB_FEATURE_REQUEST_URL);
                     }
@@ -4858,6 +4916,8 @@ fn main() {
                         );
                     }
                     ShellCommand::SyncSystemSettings => {
+                        // A new time zone is announced as a changed setting.
+                        push_cmd(ShellCommand::ClockChanged);
                         sync_managed_monitor_work_areas();
                         let os_reduced_motion = is_os_reduced_motion_enabled();
                         glass_gfx::set_global_motion(&config.animations, os_reduced_motion);
@@ -4926,6 +4986,11 @@ fn main() {
                             if let Some(ref tb) = topbar {
                                 tb.refresh_adaptive_color();
                             }
+                        }
+                    }
+                    ShellCommand::ClockChanged => {
+                        if let Some(ref w) = widgets {
+                            w.clock_changed();
                         }
                     }
                     ShellCommand::GraphicsDeviceLost => {
@@ -5688,6 +5753,8 @@ fn main() {
         }
     }
 
+    // The last chance for changes that could not be written; `save` logs a failure.
+    let _ = AppConfig::retry_unsaved();
     glass_gfx::perf_trace_flush_now();
     glass_gfx::clear_bg_shell_tick();
 
@@ -5791,7 +5858,9 @@ mod tests {
 
     #[test]
     fn user_ui_requests_leave_eco_qos_background_work_does_not() {
-        assert!(command_opens_ui(&ShellCommand::OpenSpotlight));
+        assert!(command_opens_ui(&ShellCommand::OpenSpotlight {
+            by_key: true
+        }));
         assert!(command_opens_ui(&ShellCommand::OpenAltTab {
             reverse: false,
             sticky: false

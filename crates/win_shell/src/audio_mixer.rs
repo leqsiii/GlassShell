@@ -31,7 +31,7 @@ use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AppAudioSession {
     pub key: String,
     pub name: String,
@@ -361,6 +361,10 @@ pub fn list_app_audio_sessions() -> Vec<AppAudioSession> {
                         resolve_effective_session_exe_path(pid, raw_exe, &mut lazy_proc_tree)
                     };
 
+                    // The audio engine of Windows holds a session of its own; it is not an app.
+                    if !is_system && exe_path.to_ascii_lowercase().ends_with("audiodg.exe") {
+                        continue;
+                    }
                     let key = session_group_key(is_system, &exe_path, pid);
                     let name = if is_system {
                         "System Sounds".to_string()

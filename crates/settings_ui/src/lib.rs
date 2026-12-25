@@ -572,9 +572,11 @@ impl SettingsState {
     }
 
     fn request_close(&mut self) {
+        self.pending_tab = None;
         if self.draft_mgr.apply_state == ApplyBarState::Applying {
             return;
         }
+        self.stay();
         let snap = self.current_snapshot();
         if self.draft_mgr.is_dirty(&snap) {
             self.draft_mgr.close_confirm_open = true;
@@ -584,12 +586,34 @@ impl SettingsState {
         }
     }
 
+    /// Closes the window to show something else. Unsaved edits get the same question as on closing;
+    /// where to go is kept until the answer.
+    fn request_leave(&mut self, to: impl FnOnce(&mut Self)) {
+        self.request_close();
+        if self.closed || self.draft_mgr.close_confirm_open {
+            to(self);
+        }
+    }
+
+    /// The window is to be followed by the gallery, the bar editor or the layout editor.
+    fn leaving(&self) -> bool {
+        self.open_widget_gallery_requested
+            || self.enter_topbar_edit_requested
+            || self.open_spaces_editor_requested.is_some()
+    }
+
+    fn stay(&mut self) {
+        self.open_widget_gallery_requested = false;
+        self.enter_topbar_edit_requested = false;
+        self.open_spaces_editor_requested = None;
+    }
+
     fn start_async_apply(&mut self) {
         struct WinApplyBackend;
 
         impl ApplyBackend for WinApplyBackend {
             fn save_config(&mut self, cfg: &AppConfig) -> Result<(), String> {
-                cfg.save()
+                cfg.save_transaction()
             }
 
             fn save_topbar_modules(&mut self, mods: &TopBarModulesConfig) -> Result<(), String> {
@@ -1512,10 +1536,7 @@ impl SettingsState {
                                 radiusX: tokens.radii.control,
                                 radiusY: tokens.radii.control,
                             };
-                            let press_c = color_with_alpha(
-                                tokens.surface_hover,
-                                (tokens.surface_hover.a * 1.65).min(0.45),
-                            );
+                            let press_c = color_with_alpha(tokens.surface_hover, 1.65);
                             if let Ok(pb) = self.surface.get_or_create_brush(press_c) {
                                 ctx.FillRoundedRectangle(&rr, &pb);
                             }
@@ -2038,13 +2059,9 @@ impl SettingsState {
                             format!("{count} {}", lang.t("set.unsaved_many"))
                         };
                         if draft_diff.restart_required {
-                            format!(
-                                "{count_str} · {} · {}",
-                                lang.t("set.review_changes"),
-                                lang.t("set.restart_required")
-                            )
+                            format!("{count_str} · {}", lang.t("set.restart_required"))
                         } else {
-                            format!("{count_str} · {}", lang.t("set.review_changes"))
+                            count_str
                         }
                     }
                     ApplyBarState::Applying => lang.t("set.applying_changes").to_string(),
@@ -2057,15 +2074,19 @@ impl SettingsState {
                 };
                 let discard_lbl = lang.t("set.discard_changes");
                 let apply_lbl = lang.t("set.apply_changes");
-                let est_rects = measure_apply_bar_rects(
-                    &self.surface,
-                    bar_r,
-                    discard_lbl,
-                    apply_lbl,
-                    &tokens,
-                    rtl,
-                );
-                let (est_discard, est_apply) = (est_rects.discard, est_rects.apply);
+                let changes = self.draft_mgr.diff_items(&snap_footer, lang).len();
+                let review_lbl = if can_act && changes > 0 {
+                    format!("{} ({changes})", lang.t("set.review"))
+                } else {
+                    String::new()
+                };
+                let labels = ApplyBarLabels {
+                    status: &status_text,
+                    review: &review_lbl,
+                    discard: discard_lbl,
+                    apply: apply_lbl,
+                };
+                let est_rects = measure_apply_bar_rects(&self.surface, bar_r, labels, &tokens, rtl);
                 let pt_in = |r: D2D_RECT_F| {
                     self.hover_pos
                         .map(|(hx, hy)| {
@@ -2080,79 +2101,45 @@ impl SettingsState {
                         })
                         .unwrap_or(false)
                 };
-                let discard_ctrl_idx = self.controls.len();
-                let apply_ctrl_idx = discard_ctrl_idx + 1;
+                // Tab goes through the buttons in the order they stand.
+                let has_review = usize::from(!review_lbl.is_empty());
+                let first = self.controls.len();
+                let button = |i: usize, r: D2D_RECT_F| ControlState {
+                    hovered: can_act && pt_in(r),
+                    pressed: can_act && pt_pressed(r),
+                    focused: can_act
+                        && matches!(focused_target, Some(FocusTarget::Control(fi)) if fi == first + i),
+                    disabled: !can_act,
+                };
                 let bar_rects = draw_apply_changes_bar_animated(
                     &self.surface,
                     bar_r,
                     self.draft_mgr.apply_state,
-                    ApplyBarLabels {
-                        status: &status_text,
-                        discard: discard_lbl,
-                        apply: apply_lbl,
-                    },
-                    ControlState {
-                        hovered: can_act && pt_in(est_discard),
-                        pressed: can_act && pt_pressed(est_discard),
-                        focused: can_act
-                            && matches!(focused_target, Some(FocusTarget::Control(fi)) if fi == discard_ctrl_idx),
-                        disabled: !can_act,
-                    },
-                    ControlState {
-                        hovered: can_act && pt_in(est_apply),
-                        pressed: can_act && pt_pressed(est_apply),
-                        focused: can_act
-                            && matches!(focused_target, Some(FocusTarget::Control(fi)) if fi == apply_ctrl_idx),
-                        disabled: !can_act,
-                    },
+                    labels,
+                    button(0, est_rects.review),
+                    button(has_review, est_rects.discard),
+                    button(has_review + 1, est_rects.apply),
                     self.footer_actions_spring.value,
                     &tokens,
                     1.0,
                     rtl,
                 );
+
                 if can_act {
-                    self.controls.push(HitControl {
-                        rect: bar_rects.discard,
-                        action: ControlAction::DiscardChanges,
-                        focusable: true,
-                    });
-                    self.controls.push(HitControl {
-                        rect: bar_rects.apply,
-                        action: ControlAction::ApplyChanges,
-                        focusable: true,
-                    });
-                    let review_hit = if rtl {
-                        D2D_RECT_F {
-                            left: (bar_rects.discard.right + 10.0).min(bar_r.right - 8.0),
-                            top: bar_r.top,
-                            right: bar_r.right - 8.0,
-                            bottom: bar_r.bottom,
-                        }
-                    } else {
-                        D2D_RECT_F {
-                            left: bar_r.left + 8.0,
-                            top: bar_r.top,
-                            right: (bar_rects.discard.left - 10.0).max(bar_r.left + 8.0),
-                            bottom: bar_r.bottom,
-                        }
-                    };
-                    if matches!(
-                        focused_target,
-                        Some(FocusTarget::Control(fi)) if fi == self.controls.len()
-                    ) {
-                        draw_focus_ring(
-                            &self.surface,
-                            review_hit,
-                            tokens.radii.control,
-                            &tokens,
-                            1.0,
-                        );
+                    for (rect, action) in [
+                        (bar_rects.review, ControlAction::ToggleReviewChanges),
+                        (bar_rects.discard, ControlAction::DiscardChanges),
+                        (bar_rects.apply, ControlAction::ApplyChanges),
+                    ]
+                    .into_iter()
+                    .skip(1 - has_review)
+                    {
+                        self.controls.push(HitControl {
+                            rect,
+                            action,
+                            focusable: true,
+                        });
                     }
-                    self.controls.push(HitControl {
-                        rect: review_hit,
-                        action: ControlAction::ToggleReviewChanges,
-                        focusable: true,
-                    });
                 }
             }
 
@@ -2243,6 +2230,17 @@ impl SettingsState {
                     1.0,
                     rtl,
                 );
+                // What the drawer covers takes no clicks. The entries stay, so that the focus index
+                // of the others does not move.
+                for r in self
+                    .controls
+                    .iter_mut()
+                    .map(|c| &mut c.rect)
+                    .chain(self.sliders.iter_mut().map(|s| &mut s.hit_rect))
+                    .chain(self.module_row_rects.iter_mut().map(|(_, r)| r))
+                {
+                    cut_below(r, drawer_r);
+                }
                 overlay_controls.push(HitControl {
                     rect: close_dr_r,
                     action: ControlAction::CloseReviewChanges,
@@ -2367,7 +2365,7 @@ impl SettingsState {
                         if item.requires_restart {
                             tokens.warning
                         } else {
-                            tokens.accent
+                            tokens.text
                         },
                     );
                     overlay_controls.push(HitControl {
@@ -2386,6 +2384,11 @@ impl SettingsState {
             // Modal Unsaved Changes Close Confirmation Overlay (Card 5C: 45% black scrim + R_POPOVER=24 + ModalSheet 84%)
             if self.draft_mgr.close_confirm_open {
                 draw_modal_scrim(&self.surface, outer.rect, tokens.dark);
+                let (discard_key, apply_key) = if self.leaving() {
+                    ("set.discard_changes", "set.apply_and_go")
+                } else {
+                    ("set.discard_and_close", "set.apply_and_close")
+                };
                 // Buttons take the width of their label: translations are much longer than English.
                 let btn_font = self.surface.create_font_ex(
                     tokens.typography.body,
@@ -2401,9 +2404,9 @@ impl SettingsState {
                     })
                 };
                 let (discard_w, cancel_w, apply_w) = (
-                    btn_width(lang.t("set.discard_and_close"), 112.0),
+                    btn_width(lang.t(discard_key), 112.0),
                     btn_width(lang.t("common.cancel"), 88.0),
-                    btn_width(lang.t("set.apply_and_close"), 124.0),
+                    btn_width(lang.t(apply_key), 124.0),
                 );
                 let card_w = (discard_w + cancel_w + apply_w + 40.0 + 8.0 + 24.0)
                     .max(408.0)
@@ -2514,7 +2517,7 @@ impl SettingsState {
                 let btns = [
                     (
                         r_discard,
-                        lang.t("set.discard_and_close"),
+                        lang.t(discard_key),
                         ControlAction::DiscardAndClose,
                         ButtonVariant::Danger,
                     ),
@@ -2526,7 +2529,7 @@ impl SettingsState {
                     ),
                     (
                         r_apply,
-                        lang.t("set.apply_and_close"),
+                        lang.t(apply_key),
                         ControlAction::ApplyAndClose,
                         ButtonVariant::Primary,
                     ),
@@ -2534,6 +2537,8 @@ impl SettingsState {
                 let mut modal_ctrls = Vec::with_capacity(4);
                 self.controls.clear();
                 self.sliders.clear();
+                self.module_row_rects.clear();
+                self.scrollbar_rect = None;
                 for (i, (br, lbl, act, var)) in btns.into_iter().enumerate() {
                     let bhov = self
                         .hover_pos
@@ -2781,6 +2786,10 @@ impl SettingsState {
             ControlAction::CancelClose => {
                 self.draft_mgr.close_confirm_open = false;
                 self.draft_mgr.pending_close_after_apply = false;
+                self.stay();
+                if let Some(tab) = self.pending_tab.take() {
+                    return self.dispatch_action(ControlAction::SelectTab(tab));
+                }
             }
             ControlAction::ClearSearch => {
                 self.search_query.clear();
@@ -2862,11 +2871,7 @@ impl SettingsState {
                 self.on_draft_mutated();
             }
             ControlAction::OpenWidgetGallery => {
-                let _ = self.config.save();
-                let (cfg, diff) = self.sync_committed_from_current();
-                live_notify = Some((cfg, diff));
-                self.open_widget_gallery_requested = true;
-                self.closed = true;
+                self.request_leave(|st| st.open_widget_gallery_requested = true);
             }
             ControlAction::OpenDataDir => {
                 open_folder_in_explorer(&paths::current_paths().data_dir);
@@ -3083,22 +3088,20 @@ impl SettingsState {
                     1.0
                 };
                 self.anim_preview_dir = if target > 0.5 { 1.0 } else { -1.0 };
-                let speed = self.config.animations.intensity.clamp(0.4, 2.5);
-                let cfgs = [
-                    SpringConfig::SPRING_SNAPPY,
-                    SpringConfig::SPRING_DOCK_HIDE,
-                    SpringConfig::SPRING_POPOVER,
-                    SpringConfig::SPRING_MORPH,
+                // Turned round from where it is, with its speed: a second click never jumps.
+                let motion = self.motion_tokens();
+                let open = target > 0.5;
+                let presets = [
+                    motion.snappy_preset(open),
+                    motion.popover_preset(open),
+                    motion.morph_preset(open),
                 ];
-                for (i, mut c) in cfgs.into_iter().enumerate() {
-                    c.stiffness *= speed * speed;
-                    c.damping *= speed;
-                    self.anim_preview_springs[i].config = c;
-                    if self.motion_tokens().enabled {
-                        self.anim_preview_springs[i].snap(1.0 - target);
-                        self.anim_preview_springs[i].set_target(target);
+                for (spring, config) in self.anim_preview_springs.iter_mut().zip(presets) {
+                    spring.config = config;
+                    if motion.enabled {
+                        spring.set_target(target);
                     } else {
-                        self.anim_preview_springs[i].snap(target);
+                        spring.snap(target);
                     }
                 }
             }
@@ -3151,6 +3154,14 @@ impl SettingsState {
             ControlAction::ToggleIslandShowLayoutFlash => {
                 self.config.topbar.glass_island.show_layout_flash =
                     !self.config.topbar.glass_island.show_layout_flash;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleLyrics => {
+                self.config.media.lyrics_enabled = !self.config.media.lyrics_enabled;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleLyricsWords => {
+                self.config.media.lyrics_words = !self.config.media.lyrics_words;
                 self.on_draft_mutated();
             }
             ControlAction::ToggleIslandShowTimers => {
@@ -3283,13 +3294,7 @@ impl SettingsState {
                 self.status_msg = lang.t("topbar.restore_default").into();
             }
             ControlAction::EnterTopBarEditMode => {
-                let _ = self.topbar_modules.save_atomic();
-                self.config.topbar.clock_centered = self.topbar_modules.is_clock_centered();
-                let _ = self.config.save();
-                let (cfg, diff) = self.sync_committed_from_current();
-                live_notify = Some((cfg, diff));
-                self.enter_topbar_edit_requested = true;
-                self.closed = true;
+                self.request_leave(|st| st.enter_topbar_edit_requested = true);
             }
             // Appearance
             ControlAction::SetThemeMode(mode) => {
@@ -3718,8 +3723,7 @@ impl SettingsState {
                 }
             }
             ControlAction::OpenSpacesEditor(tpl_id) => {
-                self.open_spaces_editor_requested = Some(tpl_id);
-                self.closed = true;
+                self.request_leave(|st| st.open_spaces_editor_requested = Some(tpl_id));
             }
             ControlAction::ToggleSpacesDragSnap => {
                 self.spaces_store.drag_snap_enabled = !self.spaces_store.drag_snap_enabled;
@@ -3920,11 +3924,22 @@ impl SettingsState {
                 remove_all_registry_entries();
                 self.autostart_enabled = false;
                 self.config.general.autostart = false;
-                let _ = self.config.save();
+                // Only this: the other edits stay a draft.
+                let committed = &mut self.draft_mgr.committed;
+                let before = committed.config.clone();
+                committed.config.general.autostart = false;
+                committed.system.autostart_enabled = false;
+                let saved = committed.config.save();
+                let next = committed.config.clone();
                 self.refresh_footprint();
-                let (cfg, diff) = self.sync_committed_from_current();
-                self.status_msg = lang.t("set.registry_removed").into();
-                live_notify = Some((cfg, diff));
+                self.on_draft_mutated();
+                self.status_msg = lang
+                    .t(match saved {
+                        Ok(()) => "set.registry_removed",
+                        Err(_) => "set.save_failed",
+                    })
+                    .into();
+                live_notify = Some((next.clone(), before.diff(&next)));
             }
             ControlAction::MigrateLegacyAppData => {
                 let p = paths::current_paths();
@@ -5069,14 +5084,27 @@ fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
                     if let Ok(mut guard) = c.try_borrow_mut() {
                         if let Some(st) = guard.as_mut() {
                             let lang = detect_os_lang(&st.config.general.language);
-                            if create_bak {
-                                let _ = create_auto_backup(&st.config, "pre-reset");
+                            let next = AppConfig::reset_defaults();
+                            // Without the copy the user asked for, nothing is reset.
+                            let copied = if create_bak {
+                                create_auto_backup(&st.config, "pre-reset").map(|_| ())
+                            } else {
+                                Ok(())
+                            };
+                            match copied.and_then(|()| next.save_transaction()) {
+                                Ok(()) => {
+                                    // The edits of Windows settings were never applied.
+                                    let prev = st.draft_mgr.discard();
+                                    st.restore_snapshot(&prev);
+                                    st.config = next;
+                                    live = Some(st.sync_committed_from_current());
+                                    st.status_msg = lang.t("set.reset_done").into();
+                                }
+                                Err(e) => {
+                                    st.status_msg = format!("{}: {e}", lang.t("set.apply_failed"));
+                                }
                             }
-                            st.config = AppConfig::reset_defaults();
-                            let _ = st.config.save();
                             st.refresh_backups();
-                            live = Some(st.sync_committed_from_current());
-                            st.status_msg = lang.t("set.reset_done").into();
                             st.render();
                         }
                     }
@@ -5622,8 +5650,7 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 
                     if vk == VK_ESCAPE.0 {
                         if st.draft_mgr.close_confirm_open {
-                            st.draft_mgr.close_confirm_open = false;
-                            st.draft_mgr.pending_close_after_apply = false;
+                            let _ = st.dispatch_action(ControlAction::CancelClose);
                             st.render();
                         } else if st.draft_mgr.review_open {
                             st.draft_mgr.review_open = false;
@@ -6032,9 +6059,10 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             if applied_diff.any() {
                                 live_notify = Some((applied_cfg, applied_diff));
                             }
-                            if ok && st.draft_mgr.pending_close_after_apply {
+                            if ok && st.draft_mgr.take_close_after_apply() {
                                 st.closed = true;
                             } else {
+                                st.stay();
                                 st.render();
                             }
                         }
@@ -6042,6 +6070,9 @@ unsafe fn settings_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 });
                 if let Some((cfg, diff)) = live_notify {
                     notify_apply_cb(&cfg, &diff);
+                }
+                for change in OUTSIDE_CHANGES.with(|q| q.take()) {
+                    apply_outside_change(&*change);
                 }
             }
             LRESULT(0)
@@ -6349,15 +6380,45 @@ pub fn open_settings_config() -> Option<AppConfig> {
     })
 }
 
+type OutsideChange = Box<dyn Fn(&mut AppConfig)>;
+
+thread_local! {
+    /// Changes that came while an apply was running: its snapshot would overwrite them.
+    static OUTSIDE_CHANGES: RefCell<Vec<OutsideChange>> = const { RefCell::new(Vec::new()) };
+}
+
 /// Changes and applies one thing while Settings is open, when the shell has no other way to do it.
-/// `change` must set fixed values: it also runs on the draft, whose unsaved edits stay.
-pub fn change_open_settings_config(change: impl Fn(&mut AppConfig)) -> bool {
-    let Some(prev) = open_settings_config() else {
+/// `change` must set fixed values: it also runs on the draft, whose unsaved edits stay. During an
+/// apply it waits for the end of it.
+pub fn change_open_settings_config(change: impl Fn(&mut AppConfig) + 'static) -> bool {
+    if open_settings_config().is_none() {
+        return false;
+    }
+    let applying = SET_ST.with(|c| {
+        c.try_borrow().is_ok_and(|g| {
+            g.as_ref()
+                .is_some_and(|st| st.draft_mgr.apply_state == ApplyBarState::Applying)
+        })
+    });
+    if applying {
+        OUTSIDE_CHANGES.with(|q| q.borrow_mut().push(Box::new(change)));
+        return true;
+    }
+    apply_outside_change(&change)
+}
+
+/// Works for a window that is about to close too.
+fn apply_outside_change(change: &dyn Fn(&mut AppConfig)) -> bool {
+    let prev = SET_ST.with(|c| {
+        let g = c.try_borrow().ok()?;
+        Some(g.as_ref()?.draft_mgr.committed.config.clone())
+    });
+    let Some(prev) = prev else {
         return false;
     };
     let mut next = prev.clone();
     change(&mut next);
-    if let Err(e) = next.save() {
+    if let Err(e) = next.save_transaction() {
         glass_core::logging::log_msg(
             glass_core::LogLevel::Error,
             "settings",
@@ -6390,7 +6451,10 @@ pub fn show_tab_in_open_settings(tab: SettingsTab) -> bool {
         let Some(st) = g.as_mut().filter(|st| !st.closed) else {
             return false;
         };
-        if st.tab != tab {
+        if st.draft_mgr.close_confirm_open {
+            // The question first. The tab waits for the answer to be "stay".
+            st.pending_tab = Some(tab);
+        } else if st.tab != tab {
             let _ = st.dispatch_action(ControlAction::SelectTab(tab));
             render_guarded(st);
         }
@@ -6637,7 +6701,6 @@ where
             beat_preview_phase: 0.0,
             anim_preview_springs: [
                 Spring::new(1.0, SpringConfig::SPRING_SNAPPY),
-                Spring::new(1.0, SpringConfig::SPRING_DOCK_HIDE),
                 Spring::new(1.0, SpringConfig::SPRING_POPOVER),
                 Spring::new(1.0, SpringConfig::SPRING_MORPH),
             ],
@@ -6694,6 +6757,7 @@ where
             module_row_rects: Vec::new(),
             status_msg: String::new(),
             enter_topbar_edit_requested: false,
+            pending_tab: None,
             open_widget_gallery_requested: false,
             open_spaces_editor_requested: None,
             uninstall_requested: false,
@@ -6830,6 +6894,16 @@ where
         glass_gfx::trim_gpu_memory();
         glass_gfx::trim_process_working_set();
         outcome
+    }
+}
+
+/// Leaves of `r` what is above `lid`, or nothing when `lid` covers it.
+fn cut_below(r: &mut D2D_RECT_F, lid: D2D_RECT_F) {
+    if r.left < lid.right && r.right > lid.left && r.top < lid.bottom && r.bottom > lid.top {
+        r.bottom = lid.top;
+        if r.bottom <= r.top {
+            *r = D2D_RECT_F::default();
+        }
     }
 }
 
@@ -7033,7 +7107,6 @@ mod tests {
             beat_preview_phase: 0.0,
             anim_preview_springs: [
                 Spring::new(1.0, SpringConfig::SPRING_SNAPPY),
-                Spring::new(1.0, SpringConfig::SPRING_DOCK_HIDE),
                 Spring::new(1.0, SpringConfig::SPRING_POPOVER),
                 Spring::new(1.0, SpringConfig::SPRING_MORPH),
             ],
@@ -7134,6 +7207,7 @@ mod tests {
             module_row_rects: Vec::new(),
             status_msg: String::new(),
             enter_topbar_edit_requested: false,
+            pending_tab: None,
             open_widget_gallery_requested: false,
             open_spaces_editor_requested: None,
             uninstall_requested: false,
@@ -7233,6 +7307,36 @@ mod tests {
                 st.render();
             }
         }
+
+        // The modules of the Top Bar are caught before the buttons, so nothing of them may be left
+        // under the question or the drawer.
+        st.tab = SettingsTab::TopBar;
+        st.draft_mgr.apply_state = ApplyBarState::Dirty { count: 2 };
+        st.render();
+        st.scroll_y = st.max_scroll;
+        st.scroll_spring.snap(st.max_scroll);
+        st.render();
+        assert!(!st.module_row_rects.is_empty());
+        st.draft_mgr.review_open = true;
+        st.render();
+        let lid = st.controls[0].rect;
+        assert!(matches!(
+            st.controls[0].action,
+            ControlAction::CloseReviewChanges
+        ));
+        let under = |r: &D2D_RECT_F| {
+            r.top < lid.bottom && r.bottom > lid.top && r.left < lid.right && r.right > lid.left
+        };
+        assert!(!st.module_row_rects.iter().any(|(_, r)| under(r)));
+        assert!(!st.sliders.iter().any(|s| under(&s.hit_rect)));
+        assert!(!st.controls[1..].iter().any(|c| under(&c.rect)));
+        st.draft_mgr.review_open = false;
+        st.draft_mgr.close_confirm_open = true;
+        st.render();
+        assert!(st.module_row_rects.is_empty() && st.scrollbar_rect.is_none());
+        st.draft_mgr.close_confirm_open = false;
+        st.scroll_y = 0.0;
+        st.draft_mgr.apply_state = ApplyBarState::Failed;
 
         // Verify entrance, tab transition, scroll, sidebar, segmented, toggle, and footer springs converge to idle (0% CPU)
         st.config.animations.enabled = true;

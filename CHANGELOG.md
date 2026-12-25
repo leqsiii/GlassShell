@@ -4,6 +4,41 @@ All notable changes to GlassShell are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Recent documents in the Dock:** the menu of an app lists up to five of its recent files, the same ones Windows keeps for the taskbar. GlassShell saves no list of its own.
+- **Glass Island, volume of each app:** the speaker button in the header lists every app that plays sound, with a slider and a mute button.
+- **Glass Island, player switch:** with two or more players, the name above the track switches between them. The chosen player is also the one the Top Bar shows.
+- **Glass Island, focus timer:** the timer button in the header starts 25 minutes of focus and a 5 minute break. The music pauses for the break and starts again after it.
+- **Song lyrics:** synced lyrics from [LRCLIB](https://lrclib.net) in the Glass Island, the Top Bar player and the "now playing" widget, for music players. One switch for all three, off by default, because the title, the artist and the length of the song are sent there (Settings, *Appearance*).
+- **Lyrics word by word:** when LRCLIB has the time of every word of a song, the line fills as it is sung. Other synced songs light up line by line.
+- **Lyrics page:** the words are a second page of the player, the Island and the widget, as in a Smart Stack: dots on the edge, turned by a click or the wheel. A timing offset in Settings shifts them on every surface at once.
+
+### Fixed
+- The time of the track no longer falls behind when the Island or the player is opened, or after a seek in the player app.
+- The update check no longer runs into the GitHub request limit: the stable channel reads the manifest of the latest release and asks the API only when there is a new version.
+- The visualizer of the Media widget no longer stutters while Glass Island is open: it showed about 15 frames a second instead of 60.
+- A double click in the open Glass Island no longer opens the calendar.
+- The hidden Dock no longer comes out after a click on the wallpaper while windows are open: it shows itself on the desktop only when the desktop is free.
+- The Dock no longer slides out as empty glass without icons.
+- The glow on the edge of the Media widget follows the beat with the widget visualizer off too.
+- A seek in the player app is noticed even when Windows does not report it.
+- A seek, shuffle or repeat for a player that has just closed no longer reaches another player.
+- When the settings cannot be written, GlassShell says so once and offers to try again. Before, a new pin could silently disappear after a restart.
+- Settings: a change that could not be saved is reported and stays a draft, instead of being saved later without a word. *Reset all* stops when the backup you asked for could not be made.
+- Settings: opening the widget gallery, the Top Bar editor or the layout editor asks about unsaved changes first.
+- Settings: the bar at the bottom has a *Review* button, and a long message no longer hides under the buttons.
+- Settings: a click in the question about unsaved changes no longer lands on a Top Bar module behind it.
+- The previews of the Top Bar and the Island in Settings show the same bar, with your own modules.
+- The Calendar widget turns to the new day at midnight and after a change of the clock.
+- The music that the focus timer paused starts again also after the Glass Island timer is switched off.
+- Spotlight: results that arrive late no longer change what `Enter` opens.
+- Selection moved with the arrows is there at once in Start and Launchpad, and so is Spotlight opened with the hotkey.
+- The Dock menu opens at once also when Windows is slow to give the recent files.
+- Lyrics: a line that repeats under several times is shown every time. With larger text the lines no longer overlap.
+- The volume sliders of the Glass Island follow the pointer in right-to-left languages.
+- Wi-Fi and Bluetooth lists stay in place when a search ends: the rows no longer fade in again.
+- The text of the Glass Island keeps pace with its shape at every animation speed. The preview in *Animations* turns round smoothly on a second click.
+
 ## [1.1.2] - 2026-12-25
 
 ### Added

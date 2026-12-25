@@ -710,7 +710,7 @@ fn group_toggle_row_ex(
                 ..ControlState::normal()
             },
             p.tokens,
-            if enabled { 1.0 } else { 0.55 },
+            1.0,
             p.rtl,
         );
         draw_toggle(
@@ -724,7 +724,7 @@ fn group_toggle_row_ex(
                 ..ControlState::normal()
             },
             p.tokens,
-            if enabled { 1.0 } else { 0.50 },
+            1.0,
         );
         if enabled && row.bottom > p.view_top && row.top < p.view_bottom {
             ctrls.push(HitControl {
@@ -970,7 +970,7 @@ fn group_slider_row_ex(
                 disabled: !enabled,
             },
             p.tokens,
-            if enabled { 1.0 } else { 0.55 },
+            1.0,
             p.rtl,
         );
 
@@ -2523,6 +2523,56 @@ fn render_appearance(
         group_toggle_row(&mut g4, p, y, id, title, "", on, action, controls);
     }
     g4.end(p, y);
+
+    section_heading(p, y, p.lang.t("lyrics.title"));
+    let lyrics_on = cfg.media.lyrics_enabled;
+    let height = toggle_row_h(p.tokens)
+        + if lyrics_on {
+            toggle_row_h(p.tokens) + slider_row_h(p.tokens)
+        } else {
+            0.0
+        };
+    let mut lg = InsetGroup::begin(p, *y, height);
+    group_toggle_row(
+        &mut lg,
+        p,
+        y,
+        "media.lyrics",
+        p.lang.t("media.lyrics"),
+        p.lang.t("media.lyrics_desc"),
+        lyrics_on,
+        ControlAction::ToggleLyrics,
+        controls,
+    );
+    if lyrics_on {
+        group_toggle_row(
+            &mut lg,
+            p,
+            y,
+            "media.lyrics_words",
+            p.lang.t("media.lyrics_words"),
+            "",
+            cfg.media.lyrics_words,
+            ControlAction::ToggleLyricsWords,
+            controls,
+        );
+        group_slider_row(
+            &mut lg,
+            p,
+            y,
+            "media.lyrics_offset",
+            p.lang.t("media.lyrics_offset"),
+            "",
+            SliderKind::LyricsOffset,
+            cfg,
+            bat,
+            sliders,
+        );
+    } else {
+        p.note_setting_y("media.lyrics_words", *y);
+        p.note_setting_y("media.lyrics_offset", *y);
+    }
+    lg.end(p, y);
 
     let adv_open = p.st.advanced_geometry_open;
     let adv_h = if adv_open {
@@ -4831,16 +4881,12 @@ fn render_own_updates(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f
             .as_ref()
             .map(|a| format!("{:.1} MB", a.size as f64 / 1_048_576.0))
             .unwrap_or_else(|| "—".into());
-        format!(
-            "{} · {} · {}",
-            if rel.published_at.is_empty() {
-                "—"
-            } else {
-                &rel.published_at
-            },
-            size_mb,
-            verify_badge
-        )
+        // No date when the GitHub API did not answer and only the manifest is known.
+        [rel.published_at.as_str(), &size_mb, verify_badge]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
     } else {
         format!("MIT · 2026 leqsiii · {verify_badge}")
     };
@@ -6423,7 +6469,7 @@ fn preview_menu_bar(p: &PageCtx, stage: D2D_RECT_F) -> D2D_RECT_F {
     };
     for (s, w, align) in [
         (APP_NAME, FontWeight::SemiBold, TextAlign::Leading),
-        ("9:41", FontWeight::Medium, TextAlign::Trailing),
+        ("22:41", FontWeight::Medium, TextAlign::Trailing),
     ] {
         preview_text(p, s, glass_core::T_CAPTION, w, align, text, p.glass.text);
     }
@@ -6745,48 +6791,63 @@ fn draw_dock_live_preview(p: &PageCtx, rect: D2D_RECT_F) {
 }
 
 fn draw_topbar_live_preview(p: &PageCtx, rect: D2D_RECT_F) {
-    let tb = &p.st.config.topbar;
     if p.is_visible(rect) {
-        let bh = tb.height.clamp(24.0, 38.0);
-        let bar_r = D2D_RECT_F {
-            left: rect.left + 12.0,
-            top: rect.top + 10.0,
-            right: rect.right - 12.0,
-            bottom: rect.top + 10.0 + bh,
-        };
-        let style = TopBarStyle::from_config(tb);
-        let bg = match style {
-            TopBarStyle::Glass => p.glass.popover_glass(),
-            TopBarStyle::AdaptiveGlass => color_with_alpha(p.glass.accent, 0.46),
-            TopBarStyle::SolidSeamless => D2D1_COLOR_F {
-                a: 1.0,
-                ..p.glass.bg_primary
-            },
-        };
-        fill_round(p, bar_r, p.tokens.radii.sm, bg);
-        let clk = if tb.clock_24h {
-            if tb.clock_show_seconds {
-                "22:41:08"
-            } else {
-                "22:41"
-            }
-        } else if tb.clock_show_seconds {
-            "10:41:08 PM"
+        draw_bar_with_island(p, rect);
+    }
+}
+
+/// The user's own bar, with the Island when it sits there. The pages of both show this picture.
+fn draw_bar_with_island(p: &PageCtx, rect: D2D_RECT_F) {
+    let tb = &p.st.config.topbar;
+    let bh = tb.height.clamp(24.0, 38.0);
+    let bar_r = D2D_RECT_F {
+        left: rect.left + 12.0,
+        top: rect.top + 10.0,
+        right: rect.right - 12.0,
+        bottom: rect.top + 10.0 + bh,
+    };
+    let style = TopBarStyle::from_config(tb);
+    let bg = match style {
+        TopBarStyle::Glass => p.glass.popover_glass(),
+        TopBarStyle::AdaptiveGlass => color_with_alpha(p.glass.accent, 0.46),
+        TopBarStyle::SolidSeamless => D2D1_COLOR_F {
+            a: 1.0,
+            ..p.glass.bg_primary
+        },
+    };
+    fill_round(p, bar_r, p.tokens.radii.sm, bg);
+    let clk = if tb.clock_24h {
+        if tb.clock_show_seconds {
+            "22:41:08"
         } else {
-            "10:41 PM"
-        };
-        // The date is in digits, so it needs no translation.
-        let clk = if tb.clock_show_date {
-            format!("23.12  {clk}")
-        } else {
-            clk.to_string()
-        };
-        draw_topbar_preview_modules(p, bar_r, &clk);
+            "22:41"
+        }
+    } else if tb.clock_show_seconds {
+        "10:41:08 PM"
+    } else {
+        "10:41 PM"
+    };
+    // The date is in digits, so it needs no translation.
+    let clk = if tb.clock_show_date {
+        format!("23.12  {clk}")
+    } else {
+        clk.to_string()
+    };
+    let island = (tb.glass_island_enabled && tb.glass_island.mode == GlassIslandMode::TopBarNotch)
+        .then(|| minis::island_pill_rect(p, rect, bar_r.top));
+    draw_topbar_preview_modules(p, bar_r, &clk, island);
+    if let Some(pill) = island {
+        minis::draw_island_pill(p, pill);
     }
 }
 
 /// The bar's visible modules in their real zones and order, so edits show up at once.
-fn draw_topbar_preview_modules(p: &PageCtx, bar: D2D_RECT_F, clock: &str) {
+fn draw_topbar_preview_modules(
+    p: &PageCtx,
+    bar: D2D_RECT_F,
+    clock: &str,
+    island: Option<D2D_RECT_F>,
+) {
     use glass_core::TopBarZone;
     let surface = &p.st.surface;
     let Some(font) = p.st.cached_font(
@@ -6834,12 +6895,25 @@ fn draw_topbar_preview_modules(p: &PageCtx, bar: D2D_RECT_F, clock: &str) {
                 })
                 .collect();
         let total: f32 = items.iter().map(|i| i.4 + gap).sum::<f32>() - gap;
-        let mut x = match (zone, p.rtl) {
-            (TopBarZone::Center, _) => (bar.left + bar.right - total) * 0.5,
-            (TopBarZone::Left, false) | (TopBarZone::Right, true) => bar.left + 12.0,
-            _ => bar.right - 12.0 - total,
+        let mut next = match (zone, island) {
+            // The Island takes the middle, and what was there stands beside it.
+            (TopBarZone::Center, Some(pill)) => pill.left - gap - total,
+            (TopBarZone::Center, None) => (bar.left + bar.right - total) * 0.5,
+            (TopBarZone::Left, _) => bar.left + 12.0,
+            (TopBarZone::Right, _) => bar.right - 12.0 - total,
         };
         for (id, always, text, glyph, w) in items {
+            let x = next;
+            next += w + gap;
+            // As in the bar: no room beside the Island, no module.
+            if island.is_some_and(|pill| x < pill.right + gap && x + w > pill.left - gap) {
+                continue;
+            }
+            let x = if p.rtl {
+                bar.left + bar.right - x - w
+            } else {
+                x
+            };
             // Contextual modules appear only when needed, so they are drawn fainter.
             let ink = color_with_alpha(p.glass.text, if always { 1.0 } else { 0.45 });
             let mut text_x = x;
@@ -6864,7 +6938,6 @@ fn draw_topbar_preview_modules(p: &PageCtx, bar: D2D_RECT_F, clock: &str) {
                     ink,
                 );
             }
-            x += w + gap;
         }
     }
 }
@@ -7030,7 +7103,7 @@ fn draw_animations_live_preview(p: &PageCtx, controls: &mut Vec<HitControl>, sta
         };
 
         let cx = mid(0.0);
-        let grow = 22.0 + 14.0 * spring(1);
+        let grow = 22.0 + 14.0 * spring(0);
         let dock_w = 22.0 * 2.0 + grow + 12.0 + 16.0;
         let dock = D2D_RECT_F {
             left: cx - dock_w * 0.5,
@@ -7072,33 +7145,34 @@ fn draw_animations_live_preview(p: &PageCtx, controls: &mut Vec<HitControl>, sta
         line(strip.left + 7.0, bar_y, 22.0);
         line(cx - 7.0, bar_y, 14.0);
         line(strip.right - 21.0, bar_y, 14.0);
-        let open = spring(2);
-        if open > 0.05 {
+        // As a real panel of the bar: whole from the first frame, with what is inside it.
+        let open = spring(1);
+        if open > 0.02 {
+            let _fade = p.st.surface.push_opacity_layer(open, stage);
+            let k = glass_gfx::WINDOW_ENTER_SCALE + (1.0 - glass_gfx::WINDOW_ENTER_SCALE) * open;
+            let top = strip.bottom + 5.0 - glass_gfx::POPOVER_ENTER_SLIDE_DIP * (1.0 - open);
             let panel = D2D_RECT_F {
-                left: cx - 40.0 * open.sqrt(),
-                top: strip.bottom + 5.0,
-                right: cx + 40.0 * open.sqrt(),
-                bottom: strip.bottom + 5.0 + (base - strip.bottom - 9.0) * open,
+                left: cx - 40.0 * k,
+                top,
+                right: cx + 40.0 * k,
+                bottom: top + (base - strip.bottom - 9.0) * k,
             };
             preview_glass(p, panel, 9.0);
-            if open > 0.6 {
-                for (i, w) in [38.0, 28.0, 34.0].into_iter().enumerate() {
-                    let y = panel.top + (panel.bottom - panel.top) * (i as f32 + 0.5) / 3.0;
-                    let dot = D2D_RECT_F {
-                        left: panel.left + 9.0,
-                        top: y - 5.0,
-                        right: panel.left + 19.0,
-                        bottom: y + 5.0,
-                    };
-                    let on = if i == 0 { 1.0 } else { 0.35 };
-                    fill_round(p, dot, 5.0, color_with_alpha(p.glass.accent, on));
-                    line(dot.right + 6.0, y, w);
-                }
+            for (i, w) in [38.0, 28.0, 34.0].into_iter().enumerate() {
+                let y = panel.top + (panel.bottom - panel.top) * (i as f32 + 0.5) / 3.0;
+                let dot = D2D_RECT_F {
+                    left: panel.left + 9.0,
+                    top: y - 5.0,
+                    right: panel.left + 19.0,
+                    bottom: y + 5.0,
+                };
+                let on = if i == 0 { 1.0 } else { 0.35 };
+                fill_round(p, dot, 5.0, color_with_alpha(p.glass.accent, on));
+                line(dot.right + 6.0, y, w * k);
             }
         }
-
         let cx = mid(2.0);
-        let k = spring(3);
+        let k = spring(2);
         let (w, h) = (48.0 + 52.0 * k, 28.0 + 26.0 * k);
         let window = D2D_RECT_F {
             left: cx - w * 0.5,

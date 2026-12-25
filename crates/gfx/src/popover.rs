@@ -1,5 +1,5 @@
 use crate::backdrop::{
-    compute_backdrop_inset_for_os, defer_window_pos_pair, is_windows_11_or_newer,
+    compute_backdrop_inset_for_os, defer_window_pos_pair, has_native_blur, is_windows_11_or_newer,
     GlassBackdropWindow,
 };
 use crate::composition_blur::RoundedBlurBackdrop;
@@ -2267,9 +2267,7 @@ impl PopoverState {
                 let _ = DestroyWindow(sub_hwnd);
                 return;
             }
-            let (mut comp_blur, backdrop) = if tokens.effects.blur_enabled
-                && is_windows_11_or_newer()
-            {
+            let (mut comp_blur, backdrop) = if tokens.effects.blur_enabled && has_native_blur() {
                 match RoundedBlurBackdrop::new(sub_hwnd, SurfaceRole::FloatingPopover.blur_dip()) {
                     Ok(cb) => (Some(cb), None),
                     Err(_) => (
@@ -2992,6 +2990,39 @@ pub fn show_glass_popover_themed(
 }
 
 /// RTL-aware variant of [`show_glass_popover_themed`].
+/// Puts new rows into the submenu of the open menu that holds the row `id`, and redraws it if it is
+/// on screen. `false` when no such menu is open.
+pub fn replace_open_submenu(id: usize, rows: Vec<PopoverEntry>) -> bool {
+    POPOVER.with(|cell| {
+        let Ok(mut guard) = cell.try_borrow_mut() else {
+            return false;
+        };
+        let Some(st) = guard.as_mut().filter(|st| !st.closing && !st.closed) else {
+            return false;
+        };
+        let found = st
+            .entries
+            .iter_mut()
+            .enumerate()
+            .find_map(|(i, e)| match e {
+                PopoverEntry::Submenu { items, .. } if items.iter().any(|r| r.id() == Some(id)) => {
+                    Some((i, items))
+                }
+                _ => None,
+            });
+        let Some((row, items)) = found else {
+            return false;
+        };
+        *items = rows;
+        if st.submenu.as_ref().is_some_and(|sub| sub.parent_idx == row) {
+            let focus = st.submenu_has_focus;
+            st.close_submenu();
+            st.sync_submenu_for_row(row, focus);
+        }
+        true
+    })
+}
+
 pub fn show_glass_popover_themed_rtl(
     anchor_x_px: i32,
     anchor_y_px: i32,
@@ -3095,7 +3126,7 @@ pub fn show_glass_popover_themed_rtl(
 
         // Prefer Win11 single-HWND `RoundedBlurBackdrop` (exact geometric corner clip, zero
         // protruding square/8-DIP corners); fall back to `GlassBackdropWindow` on Win10.
-        let (comp_blur, backdrop) = if tokens.effects.blur_enabled && is_windows_11_or_newer() {
+        let (comp_blur, backdrop) = if tokens.effects.blur_enabled && has_native_blur() {
             match RoundedBlurBackdrop::new(temp_hwnd, SurfaceRole::FloatingPopover.blur_dip()) {
                 Ok(cb) => (Some(cb), None),
                 Err(_) => (

@@ -374,7 +374,7 @@ impl PowerMenuState {
 
             let Ok(bg_b) = self
                 .surface
-                .get_or_create_brush(color_with_alpha(shell_fill_c, shell_fill_c.a * a))
+                .get_or_create_brush(color_with_alpha(shell_fill_c, a))
             else {
                 ctx.SetTransform(&Matrix3x2::identity());
                 let _ = frame.finish_immediate(&self.surface);

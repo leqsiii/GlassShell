@@ -381,6 +381,36 @@ fn pinned_effective_aumid(pinned: &PinnedApp) -> Option<String> {
     None
 }
 
+/// The `AppUserModelId` whose Jump List belongs to this Dock item.
+pub(crate) fn dock_item_aumid(item: &DockItem) -> Option<String> {
+    if let DockItemKind::Pinned { path, args, aumid } = &item.kind {
+        let pin = PinnedApp {
+            name: String::new(),
+            path: path.clone(),
+            args: args.clone(),
+            icon_path: None,
+            aumid: aumid.clone(),
+        };
+        if let Some(id) = pinned_effective_aumid(&pin) {
+            return Some(id);
+        }
+    }
+    let from_window = item
+        .windows
+        .first()
+        .and_then(|w| resolve_canonical_window_app(w).2.aumid);
+    from_window.or_else(|| {
+        // Explorer often sets no id on its windows; this is the one Windows files them under.
+        let path = match &item.kind {
+            DockItemKind::Pinned { path, args, .. } if args.trim().is_empty() => path,
+            DockItemKind::RunningApp { exe_path } => exe_path,
+            _ => return None,
+        };
+        (normalize_exe_basename(&path.to_ascii_lowercase()).trim_end_matches(".exe") == "explorer")
+            .then(|| "Microsoft.Windows.Explorer".to_string())
+    })
+}
+
 fn aumids_conflict(pin_aumid: Option<&str>, win_aumid: &str) -> bool {
     let w = win_aumid.trim();
     match (pin_aumid.map(str::trim).filter(|s| !s.is_empty()), w) {
@@ -1767,6 +1797,31 @@ impl DockModel {
         (content + self.config.dock.padding_x * 2.0).max(80.0)
     }
 
+    /// Part of the Dock's window that shows and takes clicks at rest: `(left, top, right, bottom)`
+    /// in DIP. The slide is left out on purpose: the region clips what is drawn, so one that
+    /// followed a Dock on its way in would leave bare glass on the screen.
+    pub fn resting_region(
+        &self,
+        canvas_w: f32,
+        canvas_h: f32,
+        pill_w: f32,
+    ) -> (f32, f32, f32, f32) {
+        let fit = self.fit();
+        let pill_w = pill_w.max(self.resting_pill_width());
+        let pill_h = fit.icon_size + fit.padding_y * 2.0 + 4.0;
+        let pill_top = canvas_h - fit.bottom_margin - pill_h;
+        let baseline = pill_top + pill_h - fit.padding_y - 4.0;
+        // A bouncing icon may stand higher than the pill.
+        let top = self
+            .items
+            .iter()
+            .filter(|it| !it.is_separator())
+            .map(|it| baseline + it.bounce_spring.value.min(0.0) - it.layout_size)
+            .fold(pill_top, f32::min);
+        let left = (canvas_w - pill_w) * 0.5;
+        (left - 12.0, top - 8.0, left + pill_w + 12.0, canvas_h)
+    }
+
     pub fn max_possible_pill_width(&self) -> f32 {
         let fit = self.fit();
         let wave = Self::wave_growth(
@@ -3015,6 +3070,22 @@ mod tests {
             false,
         );
         assert!((model.visible_slide.config.stiffness - expected.stiffness).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_dock_that_slides_in_is_not_clipped_to_where_it_was_hidden() {
+        let mut model = DockModel::new(AppConfig::default());
+        let (w, h) = (1200.0, 162.0);
+        let (_, rest) = model.update_and_layout(0.016, w, h);
+        let at_rest = model.resting_region(w, h, rest.pill_width);
+        model.visible_slide.snap(96.0);
+        let (_, hidden) = model.update_and_layout(0.001, w, h);
+        assert!(hidden.pill_top > h, "the test needs a Dock below the edge");
+        let region = model.resting_region(w, h, hidden.pill_width);
+        assert_eq!(region, at_rest);
+        let (left, top, right, bottom) = region;
+        assert!(left <= rest.pill_left && right >= rest.pill_left + rest.pill_width);
+        assert!(top <= rest.pill_top && bottom >= rest.pill_top + rest.pill_height);
     }
 
     #[test]

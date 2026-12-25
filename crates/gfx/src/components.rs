@@ -93,12 +93,15 @@ pub enum ApplyBarState {
 #[derive(Debug, Clone, Copy)]
 pub struct ApplyBarLabels<'a> {
     pub status: &'a str,
+    /// Empty when there is nothing to look through.
+    pub review: &'a str,
     pub discard: &'a str,
     pub apply: &'a str,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ApplyBarRects {
+    pub review: D2D_RECT_F,
     pub discard: D2D_RECT_F,
     pub apply: D2D_RECT_F,
 }
@@ -1317,6 +1320,53 @@ pub fn draw_settings_row(
     }
 
     slot_rect
+}
+
+/// Vertical page dots, as on a Smart Stack: `shown` of `count` pages, centred on `(x, y)`.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_page_dots(
+    surface: &GfxSurface,
+    x: f32,
+    y: f32,
+    shown: usize,
+    count: usize,
+    hovered: bool,
+    tokens: &DesignTokens,
+    alpha: f32,
+) {
+    if count < 2 {
+        return;
+    }
+    let spacing = 8.5;
+    let top = y - (count - 1) as f32 * spacing * 0.5;
+    for i in 0..count {
+        let current = i == shown;
+        let color = if current {
+            color_with_alpha(tokens.text, 0.96 * alpha)
+        } else {
+            color_with_alpha(
+                tokens.text_secondary,
+                (if hovered { 0.58 } else { 0.34 }) * alpha,
+            )
+        };
+        let radius = if current { 2.8 } else { 1.9 };
+        if let Ok(brush) = surface.get_or_create_brush(color) {
+            // SAFETY: the caller's frame is open on the surface's device context.
+            unsafe {
+                surface.d2d_ctx.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: D2D_POINT_2F {
+                            x,
+                            y: top + i as f32 * spacing,
+                        },
+                        radiusX: radius,
+                        radiusY: radius,
+                    },
+                    &brush,
+                );
+            }
+        }
+    }
 }
 
 /// Draws the unified animated toggle switch (`38×20` DIP pill) centered inside `rect` (`Toggle`).
@@ -3327,6 +3377,7 @@ pub fn draw_apply_changes_bar(
     rect: D2D_RECT_F,
     state: ApplyBarState,
     labels: ApplyBarLabels<'_>,
+    review_state: ControlState,
     discard_state: ControlState,
     apply_state: ControlState,
     tokens: &DesignTokens,
@@ -3339,6 +3390,7 @@ pub fn draw_apply_changes_bar(
         rect,
         state,
         labels,
+        review_state,
         discard_state,
         apply_state,
         if show_actions { 1.0 } else { 0.0 },
@@ -3348,13 +3400,12 @@ pub fn draw_apply_changes_bar(
     )
 }
 
-/// Computes DirectWrite-measured Discard and Apply button rectangles for the sticky Settings
-/// footer so long localized labels (e.g. Russian/German/Ukrainian) never clip with ellipsis.
+/// Places the buttons of the Settings footer by the measured width of their labels, so a long
+/// translation is not cut. They read towards the end of the bar: review, discard, apply.
 pub fn measure_apply_bar_rects(
     surface: &GfxSurface,
     rect: D2D_RECT_F,
-    discard_label: &str,
-    apply_label: &str,
+    labels: ApplyBarLabels<'_>,
     tokens: &DesignTokens,
     rtl: bool,
 ) -> ApplyBarRects {
@@ -3362,65 +3413,50 @@ pub fn measure_apply_bar_rects(
     let gap = tokens.space.sm;
     let btn_h = (rect.bottom - rect.top - 14.0).clamp(28.0, tokens.metrics.button_height + 2.0);
     let btn_y = (rect.top + rect.bottom - btn_h) * 0.5;
-    let bar_w = (rect.right - rect.left).max(1.0);
-
-    let (raw_apply_w, raw_discard_w) = if let Ok(fmt) = surface.create_font_ex(
+    let font = surface.create_font_ex(
         tokens.typography.body,
         FontWeight::SemiBold,
         TextAlign::Center,
         rtl,
-    ) {
-        let aw = (surface.measure_text_width(apply_label, &fmt) + 32.0).ceil();
-        let dw = (surface.measure_text_width(discard_label, &fmt) + 28.0).ceil();
-        (aw.clamp(112.0, 260.0), dw.clamp(88.0, 210.0))
-    } else {
-        (132.0, 96.0)
+    );
+    let width = |label: &str, extra: f32, min: f32, max: f32| match &font {
+        _ if label.is_empty() => 0.0,
+        Ok(f) => (surface.measure_text_width(label, f) + extra)
+            .ceil()
+            .clamp(min, max),
+        Err(_) => min,
     };
-
-    // Reserve reasonable room for the left/right status indicator while keeping full button labels readable
-    let max_btns_w = (bar_w - pad * 3.0 - gap - 130.0).max(180.0);
-    let total_raw = raw_apply_w + raw_discard_w;
-    let (apply_w, discard_w) = if total_raw > max_btns_w && total_raw > 1.0 {
-        let scale = max_btns_w / total_raw;
-        (
-            (raw_apply_w * scale).max(96.0),
-            (raw_discard_w * scale).max(76.0),
-        )
-    } else {
-        (raw_apply_w, raw_discard_w)
-    };
-
-    let (discard, apply) = if rtl {
-        let ar = D2D_RECT_F {
-            left: rect.left + pad,
-            top: btn_y,
-            right: (rect.left + pad + apply_w).min(rect.right - pad),
-            bottom: btn_y + btn_h,
+    let raw = [
+        width(labels.apply, 32.0, 112.0, 260.0),
+        width(labels.discard, 28.0, 88.0, 210.0),
+        width(labels.review, 28.0, 76.0, 210.0),
+    ];
+    // Room for the status beside them.
+    let room = (rect.right - rect.left - pad * 3.0 - gap * 2.0 - 130.0).max(180.0);
+    let scale = (room / raw.iter().sum::<f32>().max(1.0)).min(1.0);
+    let mut used = pad;
+    let [apply, discard, review] = raw.map(|w| {
+        let w = w * scale;
+        let (left, right) = if rtl {
+            (rect.left + used, rect.left + used + w)
+        } else {
+            (rect.right - used - w, rect.right - used)
         };
-        let dr = D2D_RECT_F {
-            left: (ar.right + gap).min(rect.right - pad),
+        if w > 0.0 {
+            used += w + gap;
+        }
+        D2D_RECT_F {
+            left,
             top: btn_y,
-            right: (ar.right + gap + discard_w).min(rect.right - pad),
+            right,
             bottom: btn_y + btn_h,
-        };
-        (dr, ar)
-    } else {
-        let ar = D2D_RECT_F {
-            left: (rect.right - pad - apply_w).max(rect.left + pad),
-            top: btn_y,
-            right: rect.right - pad,
-            bottom: btn_y + btn_h,
-        };
-        let dr = D2D_RECT_F {
-            left: (ar.left - gap - discard_w).max(rect.left + pad),
-            top: btn_y,
-            right: (ar.left - gap).max(rect.left + pad),
-            bottom: btn_y + btn_h,
-        };
-        (dr, ar)
-    };
-
-    ApplyBarRects { discard, apply }
+        }
+    });
+    ApplyBarRects {
+        review,
+        discard,
+        apply,
+    }
 }
 
 /// Draws the sticky frosted glass Apply / Discard footer bar with smooth spring-driven
@@ -3431,6 +3467,7 @@ pub fn draw_apply_changes_bar_animated(
     rect: D2D_RECT_F,
     state: ApplyBarState,
     labels: ApplyBarLabels<'_>,
+    review_state: ControlState,
     discard_state: ControlState,
     apply_state: ControlState,
     action_progress: f32,
@@ -3480,14 +3517,14 @@ pub fn draw_apply_changes_bar_animated(
     draw_specular_rim(surface, rect, tokens.radii.card, tokens, a);
 
     let pad = tokens.space.md;
-    let bar_rects =
-        measure_apply_bar_rects(surface, rect, labels.discard, labels.apply, tokens, rtl);
+    let bar_rects = measure_apply_bar_rects(surface, rect, labels, tokens, rtl);
+    let review_r = bar_rects.review;
     let discard_r = bar_rects.discard;
     let apply_r = bar_rects.apply;
     let status_r = if rtl {
         D2D_RECT_F {
             left: if act_t > 0.02 {
-                (discard_r.right + pad).min(rect.right - pad)
+                (review_r.right + pad).min(rect.right - pad)
             } else {
                 rect.left + pad
             },
@@ -3500,7 +3537,7 @@ pub fn draw_apply_changes_bar_animated(
             left: rect.left + pad,
             top: rect.top,
             right: if act_t > 0.02 {
-                (discard_r.left - pad).max(rect.left + pad)
+                (review_r.left - pad).max(rect.left + pad)
             } else {
                 rect.right - pad
             },
@@ -3556,23 +3593,27 @@ pub fn draw_apply_changes_bar_animated(
             ..status_r
         }
     };
-    draw_single_line(
+    draw_bar_status(
         surface,
         labels.status,
-        tokens.typography.secondary,
         if matches!(state, ApplyBarState::Dirty { .. } | ApplyBarState::Failed) {
             FontWeight::SemiBold
         } else {
             FontWeight::Medium
         },
-        TextAlign::Leading,
-        rtl,
         text_sr,
-        color_with_alpha(tokens.text, a),
+        tokens,
+        a,
+        rtl,
     );
 
     if act_t > 0.02 {
         let slide_y = (1.0 - act_t) * 4.5;
+        let anim_review_r = D2D_RECT_F {
+            top: review_r.top + slide_y,
+            bottom: review_r.bottom + slide_y,
+            ..review_r
+        };
         let anim_discard_r = D2D_RECT_F {
             top: discard_r.top + slide_y,
             bottom: discard_r.bottom + slide_y,
@@ -3584,6 +3625,11 @@ pub fn draw_apply_changes_bar_animated(
             ..apply_r
         };
         let can_act = matches!(state, ApplyBarState::Dirty { .. } | ApplyBarState::Failed);
+        let eff_review = if can_act {
+            review_state
+        } else {
+            ControlState::disabled()
+        };
         let eff_discard = if can_act {
             discard_state
         } else {
@@ -3599,6 +3645,18 @@ pub fn draw_apply_changes_bar_animated(
         } else {
             None
         };
+        if !labels.review.is_empty() {
+            draw_button(
+                surface,
+                anim_review_r,
+                labels.review,
+                ButtonVariant::Secondary,
+                eff_review,
+                tokens,
+                a,
+                rtl,
+            );
+        }
         draw_button(
             surface,
             anim_discard_r,
@@ -3621,10 +3679,47 @@ pub fn draw_apply_changes_bar_animated(
         );
     }
 
-    ApplyBarRects {
-        discard: discard_r,
-        apply: apply_r,
+    bar_rects
+}
+
+/// The status beside the buttons. What does not fit one line, such as an error, takes two.
+fn draw_bar_status(
+    surface: &GfxSurface,
+    status: &str,
+    weight: FontWeight,
+    rect: D2D_RECT_F,
+    tokens: &DesignTokens,
+    alpha: f32,
+    rtl: bool,
+) {
+    let size = tokens.typography.secondary;
+    let color = color_with_alpha(tokens.text, alpha);
+    if let (Ok(font), Ok(ink)) = (
+        surface.create_font_ex(size, weight, TextAlign::Leading, rtl),
+        surface.get_or_create_brush(color),
+    ) {
+        if surface.measure_text_width(status, &font) > rect.right - rect.left {
+            let cy = (rect.top + rect.bottom) * 0.5;
+            let half = (size * 1.4).min((rect.bottom - rect.top) * 0.5);
+            let two = D2D_RECT_F {
+                top: cy - half,
+                bottom: cy + half,
+                ..rect
+            };
+            surface.draw_text_wrapped_ellipsis(status, &font, two, &ink);
+            return;
+        }
     }
+    draw_single_line(
+        surface,
+        status,
+        size,
+        weight,
+        TextAlign::Leading,
+        rtl,
+        rect,
+        color,
+    );
 }
 
 /// Canonical default violet-cyan visualizer fallback (`#A855F7 -> #38BDF8`, `sheets_fixed/06.html`).
@@ -4151,6 +4246,27 @@ pub fn draw_beat_reactive_rim(
     );
 }
 
+const COMPACT_THUMB_R: f32 = 7.0;
+
+/// Where [`draw_compact_precision_slider`] puts the centre of the thumb. With `rtl` the value grows
+/// to the left.
+pub fn compact_slider_thumb_x(track: D2D_RECT_F, value: f32, rtl: bool) -> f32 {
+    let span = (track.right - track.left - COMPACT_THUMB_R * 2.0).max(0.0);
+    let x = COMPACT_THUMB_R + span * value.clamp(0.0, 1.0);
+    if rtl {
+        track.right - x
+    } else {
+        track.left + x
+    }
+}
+
+/// The value whose thumb is under `x`: the reverse of [`compact_slider_thumb_x`].
+pub fn compact_slider_value_at(track: D2D_RECT_F, x: f32, rtl: bool) -> f32 {
+    let span = (track.right - track.left - COMPACT_THUMB_R * 2.0).max(1.0);
+    let from = if rtl { track.right - x } else { x - track.left };
+    ((from - COMPACT_THUMB_R) / span).clamp(0.0, 1.0)
+}
+
 /// Renders the unified **Compact Precision Slider** (`sheets_fixed/02.html` Variant B):
 /// `6 DIP` frosted pill track + bright fill + `14 DIP` circular white thumb (`r = 7 DIP`).
 pub fn draw_compact_precision_slider(
@@ -4160,6 +4276,7 @@ pub fn draw_compact_precision_slider(
     muted: bool,
     tokens: &DesignTokens,
     alpha: f32,
+    rtl: bool,
 ) {
     let a = alpha.clamp(0.0, 1.0);
     let v = if muted {
@@ -4172,7 +4289,7 @@ pub fn draw_compact_precision_slider(
     let cy = (track_bounds.top + track_bounds.bottom) * 0.5;
     let track_h = 6.0_f32;
     let track_r = 3.0_f32;
-    let thumb_r = 7.0_f32;
+    let thumb_r = COMPACT_THUMB_R;
     let inner_l = track_bounds.left;
     let inner_r = track_bounds.right.max(inner_l + thumb_r * 2.0);
     let track_rect = D2D_RECT_F {
@@ -4181,8 +4298,7 @@ pub fn draw_compact_precision_slider(
         right: inner_r,
         bottom: cy + track_h * 0.5,
     };
-    let track_span = (inner_r - inner_l - thumb_r * 2.0).max(0.0);
-    let thumb_cx = inner_l + thumb_r + track_span * v;
+    let thumb_cx = compact_slider_thumb_x(track_rect, v, rtl);
 
     let track_c = if tokens.dark {
         D2D1_COLOR_F {
@@ -4235,7 +4351,7 @@ pub fn draw_compact_precision_slider(
 
     // The soft track is paler than the default and takes a hairline instead.
     let track_c = if soft {
-        color_with_alpha(HAIRLINE_LIGHT, HAIRLINE_LIGHT.a * a)
+        color_with_alpha(HAIRLINE_LIGHT, a)
     } else {
         track_c
     };
@@ -4252,9 +4368,7 @@ pub fn draw_compact_precision_slider(
             );
         }
         if soft {
-            if let Ok(line) =
-                surface.get_or_create_brush(color_with_alpha(HAIRLINE_LIGHT, HAIRLINE_LIGHT.a * a))
-            {
+            if let Ok(line) = surface.get_or_create_brush(color_with_alpha(HAIRLINE_LIGHT, a)) {
                 ctx.DrawRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: track_rect,
@@ -4268,14 +4382,24 @@ pub fn draw_compact_precision_slider(
             }
         }
         if v > 0.002 {
-            let fill_right = (thumb_cx + 1.0).min(inner_r);
+            let (fill_l, fill_r) = if rtl {
+                (
+                    (thumb_cx - 1.0).max(inner_l).min(inner_r - track_h),
+                    inner_r,
+                )
+            } else {
+                (
+                    inner_l,
+                    (thumb_cx + 1.0).min(inner_r).max(inner_l + track_h),
+                )
+            };
             if let Ok(fb) = surface.get_or_create_brush(fill_c) {
                 ctx.FillRoundedRectangle(
                     &D2D1_ROUNDED_RECT {
                         rect: D2D_RECT_F {
-                            left: inner_l,
+                            left: fill_l,
                             top: track_rect.top,
-                            right: fill_right.max(inner_l + track_h),
+                            right: fill_r,
                             bottom: track_rect.bottom,
                         },
                         radiusX: track_r,
@@ -4347,6 +4471,26 @@ mod tests {
     use crate::surface::tests::{create_headless_test_hwnd, TEST_GFX_LOCK};
     use glass_core::ThemeConfig;
     use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
+
+    #[test]
+    fn a_click_on_the_thumb_keeps_the_value() {
+        let track = D2D_RECT_F {
+            left: 100.0,
+            top: 0.0,
+            right: 300.0,
+            bottom: 14.0,
+        };
+        for rtl in [false, true] {
+            for v in [0.0, 0.25, 0.5, 1.0] {
+                let x = compact_slider_thumb_x(track, v, rtl);
+                assert!(x >= track.left + 7.0 && x <= track.right - 7.0);
+                assert!((compact_slider_value_at(track, x, rtl) - v).abs() < 1e-5);
+            }
+            let (low, high) = if rtl { (999.0, 0.0) } else { (0.0, 999.0) };
+            assert_eq!(compact_slider_value_at(track, low, rtl), 0.0);
+            assert_eq!(compact_slider_value_at(track, high, rtl), 1.0);
+        }
+    }
 
     #[test]
     fn a_low_row_does_not_cut_the_letters() {
@@ -4673,9 +4817,11 @@ mod tests {
                 ApplyBarState::Dirty { count: 2 },
                 ApplyBarLabels {
                     status: "2 unsaved changes",
+                    review: "Review (2)",
                     discard: "Discard",
                     apply: "Apply Changes",
                 },
+                ControlState::normal(),
                 ControlState::normal(),
                 ControlState::normal(),
                 &tokens,
@@ -4685,20 +4831,37 @@ mod tests {
             assert!(bar.apply.right > bar.apply.left);
             assert!(bar.discard.right > bar.discard.left);
 
-            // Long localized button labels must dynamically widen beyond legacy 132 DIP cap
-            let ru_rects = measure_apply_bar_rects(
-                &surf,
-                D2D_RECT_F {
-                    left: 20.0,
-                    top: 560.0,
-                    right: 760.0,
-                    bottom: 612.0,
-                },
-                "Отменить",
-                "Применить изменения",
-                &tokens,
-                rtl,
-            );
+            // Long labels widen their buttons, and the status keeps its room beside them, also
+            // with the largest text.
+            let mut large = tokens;
+            large.typography.body *= 1.25;
+            let bar_r = D2D_RECT_F {
+                left: 20.0,
+                top: 560.0,
+                right: 760.0,
+                bottom: 612.0,
+            };
+            let ru = ApplyBarLabels {
+                status: "",
+                review: "Обзор (1)",
+                discard: "Отменить",
+                apply: "Применить изменения",
+            };
+            for t in [&tokens, &large] {
+                let r = measure_apply_bar_rects(&surf, bar_r, ru, t, rtl);
+                let mut row = [r.review, r.discard, r.apply];
+                if rtl {
+                    row.reverse();
+                }
+                assert!(row[0].right < row[1].left && row[1].right < row[2].left);
+                let status = if rtl {
+                    bar_r.right - row[2].right
+                } else {
+                    row[0].left - bar_r.left
+                };
+                assert!(status >= 130.0, "{status}");
+            }
+            let ru_rects = measure_apply_bar_rects(&surf, bar_r, ru, &tokens, rtl);
             assert!(
                 (ru_rects.apply.right - ru_rects.apply.left) > 150.0,
                 "Russian 'Применить изменения' button should widen dynamically, got {}",

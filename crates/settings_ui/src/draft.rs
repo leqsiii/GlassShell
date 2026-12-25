@@ -1202,6 +1202,27 @@ impl SettingsDraftManager {
         );
         push_bool!(
             SettingsTab::Appearance,
+            "media.lyrics",
+            "media.lyrics",
+            old_c.media.lyrics_enabled,
+            new_c.media.lyrics_enabled,
+        );
+        push_bool!(
+            SettingsTab::Appearance,
+            "media.lyrics_words",
+            "media.lyrics_words",
+            old_c.media.lyrics_words,
+            new_c.media.lyrics_words,
+        );
+        push_slider!(
+            SettingsTab::Appearance,
+            "media.lyrics_offset",
+            "media.lyrics_offset",
+            SliderKind::LyricsOffset,
+            old_c.media.lyrics_offset_ms != new_c.media.lyrics_offset_ms,
+        );
+        push_bool!(
+            SettingsTab::Appearance,
             "media.player_viz",
             "media.player_viz",
             old_c.media.visualizer_in_player,
@@ -1964,6 +1985,13 @@ impl SettingsDraftManager {
         }
     }
 
+    /// Whether "Apply and close" may close the window now. Asked once per apply: an edit made while
+    /// it was running keeps the window open, and a later apply does not close it.
+    pub fn take_close_after_apply(&mut self) -> bool {
+        std::mem::take(&mut self.pending_close_after_apply)
+            && self.apply_state == ApplyBarState::Applied
+    }
+
     pub fn discard(&mut self) -> SettingsSnapshot {
         self.review_open = false;
         self.close_confirm_open = false;
@@ -2212,9 +2240,35 @@ mod tests {
             desktop_ctx_changed: false,
             error: None,
         };
+        mgr.pending_close_after_apply = true;
         assert!(mgr.finish_apply(&draft, ok, UiLang::En));
         assert_eq!(mgr.apply_state, ApplyBarState::Applied);
         assert!(!mgr.is_dirty(&draft));
+        assert!(mgr.take_close_after_apply());
+
+        // Apply and close, but one more edit arrives before the answer.
+        let apply =
+            |mgr: &mut SettingsDraftManager, sent: &SettingsSnapshot, now: &SettingsSnapshot| {
+                let payload = mgr.begin_apply(sent).unwrap();
+                let done = ApplyWorkerResult {
+                    applied_snapshot: payload.target.clone(),
+                    diff: payload.diff,
+                    autostart_changed: false,
+                    desktop_ctx_changed: false,
+                    error: None,
+                };
+                assert!(mgr.finish_apply(now, done, UiLang::En));
+            };
+        let mut first = draft.clone();
+        first.config.backup.max_backups = 21;
+        let mut later = first.clone();
+        later.config.backup.max_backups = 22;
+        mgr.pending_close_after_apply = true;
+        apply(&mut mgr, &first, &later);
+        assert!(!mgr.take_close_after_apply(), "the later edit is not lost");
+        assert!(mgr.is_dirty(&later));
+        apply(&mut mgr, &later, &later);
+        assert!(!mgr.take_close_after_apply(), "the old request is over");
     }
 
     #[derive(Default)]

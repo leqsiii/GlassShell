@@ -92,6 +92,60 @@ pub fn releases_api_url(cfg: &UpdateConfig) -> String {
     )
 }
 
+/// The manifest of the newest stable release. A file of the release, not the API, so it has no
+/// hourly request limit. GitHub leaves drafts and prereleases out of `latest`.
+pub fn latest_manifest_url(cfg: &UpdateConfig) -> String {
+    format!(
+        "https://github.com/{}/{}/releases/latest/download/release-manifest.toml",
+        cfg.repo_owner.trim(),
+        cfg.repo_name.trim()
+    )
+}
+
+/// What the manifest alone tells about a release: no date and no notes. Nothing here is trusted
+/// for an install: the download still checks the signature and the hash.
+pub fn release_from_manifest(toml_str: &str, cfg: &UpdateConfig) -> Result<ReleaseInfo, String> {
+    let manifest = parse_release_manifest(toml_str)?;
+    let version = SemVer::parse(&manifest.version)
+        .ok_or_else(|| format!("Invalid version in manifest: {}", manifest.version))?;
+    // The tag becomes a part of the download URLs.
+    let tag = manifest.tag;
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+');
+    if !tag.chars().all(plain) || SemVer::parse(&tag).as_ref() != Some(&version) {
+        return Err(format!("Release manifest tag mismatch: {tag}"));
+    }
+    let repo = format!(
+        "https://github.com/{}/{}/releases",
+        cfg.repo_owner.trim(),
+        cfg.repo_name.trim()
+    );
+    let file = |name: &str, size: u64| ReleaseAsset {
+        name: name.to_string(),
+        size,
+        download_url: format!("{repo}/download/{tag}/{name}"),
+    };
+    let assets: Vec<ReleaseAsset> = manifest
+        .assets
+        .iter()
+        .filter(|a| is_safe_asset_filename(&a.name))
+        .map(|a| file(&a.name, a.size))
+        .collect();
+    Ok(ReleaseInfo {
+        title: format!("GlassShell {tag}"),
+        published_at: String::new(),
+        notes: String::new(),
+        html_url: format!("{repo}/tag/{tag}"),
+        prerelease: manifest.prerelease || version.is_prerelease(),
+        draft: false,
+        portable_asset: select_portable_asset(&assets, PORTABLE_ARCH),
+        checksums_asset: None,
+        manifest_asset: Some(file("release-manifest.toml", 0)),
+        manifest_sig_asset: Some(file("release-manifest.sig", 0)),
+        version,
+        tag_name: tag,
+    })
+}
+
 pub fn validate_asset_filename(name: &str) -> Result<&str, String> {
     if name.is_empty()
         || name.len() > 255
@@ -290,6 +344,22 @@ pub fn should_prompt_startup_update<'a>(
         | UpdateCheckResult::Skipped(_)
         | UpdateCheckResult::Disabled
         | UpdateCheckResult::OfflineOrError(_) => None,
+    }
+}
+
+/// The answer of the API for a release the manifest has announced. The list can lag behind the
+/// file, so an older one or none at all does not take the new version back.
+pub fn newer_answer(announced: UpdateCheckResult, api: UpdateCheckResult) -> UpdateCheckResult {
+    let version = |r: &UpdateCheckResult| match r {
+        UpdateCheckResult::UpdateAvailable(rel) | UpdateCheckResult::Skipped(rel) => {
+            Some(rel.version.clone())
+        }
+        _ => None,
+    };
+    if version(&api) >= version(&announced) {
+        api
+    } else {
+        announced
     }
 }
 
@@ -539,6 +609,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_manifest_alone_offers_an_update_with_urls_pinned_to_its_tag() {
+        let text = r#"
+            schema_version = 1
+            app_name = "GlassShell"
+            version = "9.0.0"
+            tag = "v9.0.0"
+            prerelease = false
+            [[assets]]
+            name = "GlassShell-v9.0.0-Windows-x64-Portable.zip"
+            architecture = "Windows-x64"
+            size = 10
+            sha256 = "00"
+        "#;
+        let cfg = UpdateConfig::default();
+        let release = release_from_manifest(text, &cfg).unwrap();
+        let pinned = "https://github.com/leqsiii/GlassShell/releases/download/v9.0.0/";
+        let zip = release.portable_asset.as_ref().unwrap();
+        assert!(zip.download_url.starts_with(pinned));
+        assert!(release
+            .manifest_sig_asset
+            .as_ref()
+            .unwrap()
+            .download_url
+            .starts_with(pinned));
+        assert!(matches!(
+            select_best_release(&[release], "1.0.0", UpdateChannel::Stable, ""),
+            UpdateCheckResult::UpdateAvailable(_)
+        ));
+        let elsewhere = text.replace("tag = \"v9.0.0\"", "tag = \"v9.0.0/../x\"");
+        assert!(release_from_manifest(&elsewhere, &cfg).is_err());
+    }
+
+    #[test]
     fn stable_channel_ignores_prereleases_and_selects_portable_zip() {
         let json = r#"[
           {
@@ -579,6 +682,32 @@ mod tests {
         match select_best_release(&parsed, "1.0.0", UpdateChannel::Stable, "v1.1.0") {
             UpdateCheckResult::Skipped(r) => assert_eq!(r.version.to_string(), "1.1.0"),
             other => panic!("Expected skipped, got {other:?}"),
+        }
+
+        // The list of the API may lag behind the manifest.
+        let of = |current: &str, releases: &[ReleaseInfo]| {
+            select_best_release(releases, current, UpdateChannel::Stable, "")
+        };
+        let announced = || of("1.0.0", &parsed);
+        let mut older = parsed.clone();
+        older
+            .iter_mut()
+            .for_each(|r| r.version = SemVer::parse("1.0.5").unwrap());
+        older.iter_mut().for_each(|r| r.prerelease = false);
+        for late in [of("1.0.0", &older), of("1.0.0", &[]), of("9.0.0", &parsed)] {
+            match newer_answer(announced(), late) {
+                UpdateCheckResult::UpdateAvailable(r) => {
+                    assert_eq!(r.version.to_string(), "1.1.0");
+                }
+                other => panic!("the new version was taken back: {other:?}"),
+            }
+        }
+        // The same or a newer one brings the notes and the date.
+        let mut full = parsed.clone();
+        full.iter_mut().for_each(|r| r.notes = "Notes".into());
+        match newer_answer(announced(), of("1.0.0", &full)) {
+            UpdateCheckResult::UpdateAvailable(r) => assert_eq!(r.notes, "Notes"),
+            other => panic!("Unexpected result: {other:?}"),
         }
     }
 

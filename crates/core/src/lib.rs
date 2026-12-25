@@ -11,6 +11,7 @@ pub mod i18n_catalog;
 pub(crate) mod i18n_catalog_extra;
 pub mod json;
 pub mod logging;
+pub mod lyrics;
 pub mod meta;
 pub mod paths;
 pub mod pods;
@@ -34,13 +35,13 @@ pub use config::{
     BatteryConfig, BatteryDisplayMode, BeatRimIntensity, ChromaticEdgeMode, ConfigChangeSet,
     ControlCenterAppTile, ControlCenterConfig, CornerPreset, DockConfig, DockGlintStyle,
     DockMonitorMode, GeneralConfig, GlassIslandConfig, GlassIslandMode, GlassPreset, IslandScreen,
-    LogLevel, MediaConfig, MemoryBudget, MigrationReport, NotificationBannerPosition,
+    LogLevel, LyricsPrefs, MediaConfig, MemoryBudget, MigrationReport, NotificationBannerPosition,
     NotificationConfig, PerformanceConfig, PerformanceProfile, PinnedApp, PowerToolsConfig,
     PrivacyConfig, SavedWeatherCity, SplitCenter, ThemeConfig, ThemeMode, TopBarConfig,
     TopBarMonitorMode, UiDensity, UpdateChannel, UpdateConfig, VisualizerPalette, WallpaperConfig,
     WallpaperFit, WallpaperMode, WeatherConfig, WinKeyTarget, ZoneMask, CONFIG_SCHEMA_VERSION,
-    DEFAULT_CONTROL_CENTER_TILES, MAX_RECENT_ACCENTS, MAX_WALLPAPER_SLIDESHOW_FOLDERS,
-    REVEAL_WIDTH_MIN_PERCENT, WALLPAPER_SLIDESHOW_INTERVALS,
+    DEFAULT_CONTROL_CENTER_TILES, LYRICS_OFFSET_MAX_MS, MAX_RECENT_ACCENTS,
+    MAX_WALLPAPER_SLIDESHOW_FOLDERS, REVEAL_WIDTH_MIN_PERCENT, WALLPAPER_SLIDESHOW_INTERVALS,
 };
 pub use design::{
     adaptive_is_dark, adaptive_popover_alpha, classify_device, concentric_radius,

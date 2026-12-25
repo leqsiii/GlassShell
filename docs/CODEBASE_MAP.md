@@ -55,7 +55,7 @@ Versions: `windows 0.58`, `windows-core 0.58`, edition 2021. Release: `lto = "th
 | Where | Threads |
 |---|---|
 | Long-lived `win_shell` listeners | `tray-host`, `smtc-monitor`, `media-mta`, `winrt-mta`, `audio-events`, `mic-monitor`, `cam-monitor`, `file-transfers`, `notif-bridge`, `clipboard-listener`, `audio-viz`, `spatial-audio`, `haptics` |
-| Icons / index | `dock-icons`, `lp-icons`, `spot-icons`, `alttab-icons`, `island-icons`, `exe-meta`, `apps-scan`, `apps-prewarm` |
+| Icons / index | `dock-icons`, `lp-icons`, `spot-icons`, `alttab-icons`, `island-icons`, `exe-meta`, `apps-scan`, `apps-prewarm`, `recent` (Jump List of one Dock menu) |
 | Operation workers | `cc-ops-worker`, `brightness-worker`, `wp-bg/thumbs/hero/apply/import`, `quicklook-load/ocr`, `bt-probe`, `wifi-probe`, `spaces-restore/snap` |
 | Unnamed `std::thread::spawn` | weather (`topbar/weather_flyout.rs`, `widgets/manager.rs`), async flyout updates (`topbar/flyouts.rs`), update check (`app/main.rs`), settings actions |
 | `glass-input-hooks` | all low-level keyboard hooks (`powertools/src/input_hooks.rs`), while at least one is needed |
@@ -90,6 +90,7 @@ Results return to the UI thread through `PostMessageW(WM_APP_*)`.
 | `Win10ClippedGlass` | 17763-22630 | companion window `GlassBackdropWindow` (`backdrop.rs`) + `apply_backdrop_ex` (Mica through `DWMWA_SYSTEMBACKDROP_TYPE` or `SetWindowCompositionAttribute` blur/acrylic) + `SetWindowRgn` |
 | `BasicFallback` | <17763 / unknown | solid fill |
 
+- A surface asks `has_native_blur()` (`backdrop.rs`) whether to take the first path, not the Windows version.
 - Cards with atomic blur + content animation: `CompositionCardLayer` (`composition_blur.rs`), `GfxSurface::new_for_card_layer` (`surface.rs`), used by banners.
 - The compositor, effect factories and hosts are thread-local with a refcount (`composition_blur.rs`); release them with `shutdown_composition_blur` before `OleUninitialize`.
 - Move "content + backdrop" pairs atomically: `defer_window_pos_pair`, `sync_pair_rounded`, `move_pair_behind`.
@@ -110,6 +111,8 @@ Results return to the UI thread through `PostMessageW(WM_APP_*)`.
 | TopBar (+ notch blur) | `topbar/bar.rs` | `TopBarController`; logo menu |
 | Glass Island in TopBar | `topbar/notch_island.rs`, `island_drop.rs` | `NotchIsland` (drawn inside the bar) |
 | Standalone Island | `topbar/standalone_island.rs` | `StandaloneIslandController`; created in `app/main.rs` |
+| Lists inside both Islands (notifications, app volume) | `topbar/{island_notifications,island_mixer}.rs` | `Inbox`, `Mixer` |
+| Focus round of the Island; song lyrics of the Island, the player and the music widget | `powertools/src/focus_timer.rs`; `win_shell/src/lyrics.rs`, `core/src/lyrics.rs`, `gfx/src/lyrics_view.rs` | `toggle_focus_timer`; `lyrics_for`, `draw_lyrics` |
 | Control Center | `topbar/control_center.rs` | `show_control_center*` |
 | Flyouts (sound, wifi, bt, mic, media, tray, layout, projection…) | `topbar/flyouts.rs` | `FlyoutKind`, `show_*_flyout` |
 | Weather / power menu / tooltip / media banner | `topbar/{weather_flyout,power_menu,tray_tooltip,media_banner}.rs` | / / / |

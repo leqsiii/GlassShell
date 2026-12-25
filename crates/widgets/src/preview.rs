@@ -139,6 +139,7 @@ pub(crate) unsafe fn draw_widget_preview(
         media_seeking: false,
         notif_hidden: &[],
         notif_open: None,
+        lyrics: Default::default(),
         media_viz_enabled: true,
         media_beat_border: false,
         media_beat_intensity: 1.18,

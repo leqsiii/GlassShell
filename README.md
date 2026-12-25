@@ -72,7 +72,7 @@ Pinned apps, recent files, all apps, your folders and power in one glass panel, 
   </tr>
   <tr>
     <td valign="top"><b>Control Center.</b> Wi-Fi, Bluetooth, Night Light, brightness of every display, and sound with a mixer for each app.</td>
-    <td valign="top"><b>Glass Island (Beta).</b> Music, timers, notifications, a file shelf and your devices in one small place.</td>
+    <td valign="top"><b>Glass Island (Beta).</b> Music and lyrics, app volume, a focus timer, notifications, a file shelf and your devices in one small place.</td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/weather.webp" alt="Weather panel"></td>

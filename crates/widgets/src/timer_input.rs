@@ -2,7 +2,7 @@ use crate::state::{format_timer_hms, parse_timer_duration_secs};
 use glass_core::{Spring, SpringConfig, ThemeConfig, UiLang};
 use glass_gfx::{
     clamp_popup_rect_in_work_area, color_with_alpha, contrasting_text_on, dpi_from_wm_dpichanged,
-    force_foreground_window, is_windows_11_or_newer, monitor_from_cursor, monitor_from_point,
+    force_foreground_window, has_native_blur, monitor_from_cursor, monitor_from_point,
     ActiveModalGuard, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, PopupAlignX,
     PopupAlignY, RoundedBlurBackdrop, SwipeVelocityTracker, TextAlign,
 };
@@ -1217,7 +1217,7 @@ pub fn show_custom_timer_dialog(
 
         let tokens = DesignTokens::from_theme(theme);
         let backdrop = if tokens.effects.blur_enabled {
-            if is_windows_11_or_newer() {
+            if has_native_blur() {
                 match RoundedBlurBackdrop::new(hwnd, tokens.effects.blur_sigma) {
                     Ok(rb) => TiBackdrop::Win11(rb),
                     Err(_) => GlassBackdropWindow::new_with_blur(tokens.dark, true)

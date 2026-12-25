@@ -2090,7 +2090,7 @@ pub(crate) const EXTRA_CATALOG: &[ExtraEntry] = &[
     (
         "tb_cfg.enable",
         [
-            "Show Top Bar", "Показувати Top Bar", "Показывать Top Bar", "إظهار Top Bar",
+            "Show Top Bar", "Показувати Top Bar", "Показывать верхнюю панель", "إظهار Top Bar",
             "Показване на Top Bar", "显示 Top Bar", "顯示 Top Bar", "Zobrazit Top Bar",
             "Top Bar tonen", "Afficher la Top Bar", "Top Bar anzeigen", "Εμφάνιση Top Bar",
             "Top Bar megjelenítése", "Mostra Top Bar", "Top Bar を表示", "Top Bar 표시",
@@ -6530,7 +6530,7 @@ pub(crate) const EXTRA_CATALOG: &[ExtraEntry] = &[
     (
         "set.sec_battery_bar",
         [
-            "TopBar Battery Indicator", "Індикатор батареї у TopBar", "Индикатор батареи в TopBar", "مؤشر البطارية في الشريط",
+            "TopBar Battery Indicator", "Індикатор батареї у TopBar", "Индикатор батареи в верхней панели", "مؤشر البطارية في الشريط",
             "Индикатор в горната лента", "顶部栏电量指示", "頂部列電量指示", "Indikátor baterie v horní liště",
             "Batterij-indicator in TopBar", "Indicateur de batterie TopBar", "TopBar-Akkuanzeige", "Ένδειξη μπαταρίας TopBar",
             "TopBar akkumulátor jelző", "Indicatore batteria TopBar", "トップバーのバッテリー表示", "상단 바 배터리 표시",
@@ -6800,8 +6800,8 @@ pub(crate) const EXTRA_CATALOG: &[ExtraEntry] = &[
     (
         "set.dock_and_bar",
         [
-            "Dock & TopBar", "Dock і TopBar", "Dock и TopBar", "شريط Dock و TopBar",
-            "Dock и TopBar", "Dock 与顶部栏", "Dock 與頂部列", "Dock a TopBar",
+            "Dock & TopBar", "Dock і TopBar", "Dock и верхняя панель", "شريط Dock و TopBar",
+            "Dock и верхняя панель", "Dock 与顶部栏", "Dock 與頂部列", "Dock a TopBar",
             "Dock & TopBar", "Dock et TopBar", "Dock & TopBar", "Dock & TopBar",
             "Dock és TopBar", "Dock e TopBar", "Dock と TopBar", "Dock 및 TopBar",
             "Dock i TopBar", "Dock e TopBar", "Dock e TopBar",
@@ -7062,6 +7062,18 @@ pub(crate) const EXTRA_CATALOG: &[ExtraEntry] = &[
         ],
     ),
     (
+        "set.review",
+        [
+            "Review", "Огляд", "Обзор", "مراجعة", "Преглед", "查看", "檢視", "Zkontrolovat", "Bekijken", "Vérifier", "Prüfen", "Έλεγχος", "Áttekintés", "Rivedi", "確認", "검토", "Przejrzyj", "Revisar", "Rever", "Skontrolovať", "Revisar", "Granska", "ตรวจสอบ", "İncele", "Xem lại",
+        ],
+    ),
+    (
+        "set.apply_and_go",
+        [
+            "Apply & Continue", "Застосувати і перейти", "Применить и перейти", "تطبيق ومتابعة", "Приложи и продължи", "应用并继续", "套用並繼續", "Použít a pokračovat", "Toepassen & doorgaan", "Appliquer et continuer", "Anwenden & fortfahren", "Εφαρμογή & συνέχεια", "Alkalmazás és folytatás", "Applica e continua", "適用して続ける", "적용 후 계속", "Zastosuj i przejdź", "Aplicar e continuar", "Aplicar e continuar", "Použiť a pokračovať", "Aplicar y continuar", "Verkställ och fortsätt", "ใช้และไปต่อ", "Uygula ve Devam Et", "Áp dụng & Tiếp tục",
+        ],
+    ),
+    (
         "set.review_changes",
         [
             "Review Changes", "Переглянути зміни", "Обзор изменений", "مراجعة التغييرات",
@@ -7119,6 +7131,18 @@ pub(crate) const EXTRA_CATALOG: &[ExtraEntry] = &[
             "Zmiany zastosowane", "Alterações aplicadas", "Alterações aplicadas",
             "Zmeny boli použité", "Cambios aplicados", "Ändringar verkställda",
             "ใช้การเปลี่ยนแปลงแล้ว", "Değişiklikler uygulandı", "Đã áp dụng thay đổi",
+        ],
+    ),
+    (
+        "set.save_failed",
+        [
+            "Settings were not saved", "Налаштування не збережено", "Настройки не сохранены", "لم يتم حفظ الإعدادات", "Настройките не са запазени", "设置未保存", "設定未儲存", "Nastavení se neuložilo", "Instellingen niet opgeslagen", "Réglages non enregistrés", "Einstellungen nicht gespeichert", "Οι ρυθμίσεις δεν αποθηκεύτηκαν", "A beállítások nem lettek mentve", "Impostazioni non salvate", "設定を保存できませんでした", "설정이 저장되지 않음", "Nie zapisano ustawień", "Configurações não salvas", "Definições não guardadas", "Nastavenia sa neuložili", "Ajustes no guardados", "Inställningarna sparades inte", "ไม่ได้บันทึกการตั้งค่า", "Ayarlar kaydedilmedi", "Chưa lưu được cài đặt",
+        ],
+    ),
+    (
+        "common.retry",
+        [
+            "Try again", "Повторити", "Повторить", "إعادة المحاولة", "Опитай пак", "重试", "重試", "Zkusit znovu", "Opnieuw", "Réessayer", "Wiederholen", "Ξανά", "Újra", "Riprova", "再試行", "다시 시도", "Ponów", "Tentar de novo", "Tentar de novo", "Skúsiť znova", "Reintentar", "Försök igen", "ลองอีกครั้ง", "Yeniden dene", "Thử lại",
         ],
     ),
     (
@@ -8457,7 +8481,7 @@ pub(crate) const EXTRA_CATALOG: &[ExtraEntry] = &[
         [
             "Enable and click the widget in TopBar to enter any city or village",
             "Увімкніть і натисніть на віджет у TopBar, щоб ввести місто чи село",
-            "Включите и нажмите на виджет в TopBar, чтобы ввести город или село",
+            "Включите и нажмите на виджет в верхней панели, чтобы ввести город или село",
             "فعّل الأداة وانقر عليها في الشريط العلوي لإدخال مدينتك",
             "Активирайте и щракнете върху уиджета, за да въведете град",
             "启用后点击顶栏小组件以输入城市或村庄",
@@ -8625,7 +8649,7 @@ pub(crate) const EXTRA_CATALOG: &[ExtraEntry] = &[
         [
             "Choose Primary, All Monitors, or a specific display for the TopBar",
             "Оберіть основний монітор, усі монітори або конкретний дисплей для TopBar",
-            "Выберите основной монитор, все мониторы или конкретный дисплей для TopBar",
+            "Выберите основной монитор, все мониторы или конкретный дисплей для верхней панели",
             "اختر الشاشة الرئيسية أو جميع الشاشات أو شاشة محددة للشريط العلوي",
             "Изберете основен, всички монитори или конкретен дисплей за TopBar",
             "为顶栏选择主显示器、所有显示器或指定显示器",
@@ -9193,7 +9217,7 @@ pub(crate) const EXTRA_CATALOG: &[ExtraEntry] = &[
     (
         "tray.always_show",
         [
-            "Always Show in TopBar", "Завжди показувати в TopBar", "Всегда показывать в TopBar", "إظهار دائمًا في الشريط العلوي",
+            "Always Show in TopBar", "Завжди показувати в TopBar", "Всегда показывать в верхней панели", "إظهار دائمًا في الشريط العلوي",
             "Показвай винаги в TopBar", "始终显示在顶部栏", "永遠顯示於頂部欄", "Vždy zobrazit v TopBar",
             "Altijd tonen in TopBar", "Toujours afficher dans la TopBar", "Immer in TopBar anzeigen", "Πάντα εμφάνιση στην TopBar",
             "Mindig látható a TopBarban", "Mostra sempre nella TopBar", "常にトップバーに表示", "상단 바에 항상 표시",
@@ -10709,7 +10733,7 @@ pub(crate) const EXTRA_CATALOG: &[ExtraEntry] = &[
     (
         "widgets.weather_follow_topbar",
         [
-            "Follow TopBar City", "Як у TopBar", "Как в TopBar", "اتباع مدينة الشريط العلوي",
+            "Follow TopBar City", "Як у TopBar", "Как в верхней панели", "اتباع مدينة الشريط العلوي",
             "Следвай TopBar", "跟随顶部栏城市", "跟隨頂部列城市", "Podle TopBaru",
             "Volg TopBar-stad", "Suivre la barre", "Wie in der TopBar", "Ακολούθηση TopBar",
             "TopBar város követése", "Segui TopBar", "トップバーに合わせる", "상단 바 도시 따르기",
@@ -14251,7 +14275,7 @@ pub(crate) const EXTRA_CATALOG: &[ExtraEntry] = &[
     (
         "media.standalone_viz",
         [
-            "Standalone Top Bar visualizer", "Окремий модуль візуалізатора в Top Bar", "Отдельный модуль визуализатора в Top Bar", "وحدة مُصوِّر صوت مستقلة في الشريط العلوي",
+            "Standalone Top Bar visualizer", "Окремий модуль візуалізатора в Top Bar", "Отдельный модуль визуализатора в верхней панели", "وحدة مُصوِّر صوت مستقلة في الشريط العلوي",
             "Отделен модул визуализатор в горната лента", "顶栏独立音频可视化模块", "頂欄獨立音訊視覺化模組", "Samostatný modul vizualizéru v horní liště",
             "Losse visualizer-module in bovenbalk", "Module visualiseur autonome dans la barre", "Eigenständiges Visualizer-Modul in der oberen Leiste", "Ανεξάρτητη μονάδα οπτικοποίησης στην πάνω γραμμή",
             "Önálló vizualizáló modul a felső sávon", "Modulo visualizzatore separato nella barra superiore", "トップバーの独立ビジュアライザーモジュール", "상단 바 독립 비주얼라이저 모듈",
@@ -14353,7 +14377,7 @@ pub(crate) const EXTRA_CATALOG: &[ExtraEntry] = &[
     (
         "island.mode_notch",
         [
-            "Top Bar Notch", "У Top Bar", "В Top Bar", "شريط علوي",
+            "Top Bar Notch", "У Top Bar", "В верхней панели", "شريط علوي",
             "В горната лента", "顶栏刘海", "頂欄瀏海", "V horní liště",
             "In bovenbalk", "Encoche barre", "In oberer Leiste", "Εγκοπή μπάρας",
             "Felső sávban", "Tacca barra", "トップバー内", "상단 바 노치",
@@ -14575,7 +14599,7 @@ pub(crate) const EXTRA_CATALOG: &[ExtraEntry] = &[
     (
         "tb_cfg.enable_topbar",
         [
-            "Enable Top Bar", "Увімкнути Top Bar", "Включить Top Bar", "تفعيل الشريط العلوي",
+            "Enable Top Bar", "Увімкнути Top Bar", "Включить верхнюю панель", "تفعيل الشريط العلوي",
             "Включи горната лента", "启用顶栏", "啟用頂欄", "Zapnout horní lištu",
             "Bovenbalk inschakelen", "Activer la barre supérieure", "Obere Leiste aktivieren", "Ενεργοποίηση πάνω μπάρας",
             "Felső sáv bekapcsolása", "Attiva barra superiore", "トップバーを有効化", "상단 바 켜기",
@@ -14899,25 +14923,13 @@ pub(crate) const EXTRA_CATALOG: &[ExtraEntry] = &[
     (
         "island.mic_muted",
         [
-            "Mic muted", "Мікрофон вимкнено", "Микрофон выкл.", "الميكروفون مكتوم",
-            "Микрофонът е заглушен", "麦克风已静音", "麥克風已靜音", "Mikrofon ztlumen",
-            "Microfoon gedempt", "Micro coupé", "Mikro stumm", "Μικρόφωνο σε σίγαση",
-            "Mikrofon némítva", "Microfono muto", "マイク消音", "마이크 음소거",
-            "Mikrofon wyciszony", "Mic mudo", "Mic sem som",
-            "Mikrofón stíšený", "Micrófono silenciado", "Mikrofon tystad",
-            "ปิดเสียงไมค์", "Mikrofon kapalı", "Mic đã tắt tiếng",
+            "Muted", "Вимкнено", "Выключен", "مكتوم", "Заглушен", "已静音", "已靜音", "Ztlumený", "Gedempt", "Coupé", "Stumm", "Σε σίγαση", "Némítva", "Disattivato", "ミュート中", "음소거됨", "Wyciszony", "Silenciado", "Silenciado", "Stlmený", "Silenciado", "Avstängd", "ปิดเสียง", "Kapalı", "Đã tắt tiếng",
         ],
     ),
     (
         "island.mic_live",
         [
-            "Mic on", "Мікрофон увімкн.", "Микрофон вкл.", "الميكروفون يعمل",
-            "Микрофонът е вкл.", "麦克风开启", "麥克風開啟", "Mikrofon zapnut",
-            "Microfoon aan", "Micro actif", "Mikro an", "Μικρόφωνο ενεργό",
-            "Mikrofon aktív", "Microfono attivo", "マイクオン", "마이크 켜짐",
-            "Mikrofon wł.", "Mic ligado", "Mic ligado",
-            "Mikrofón zapnutý", "Micrófono activo", "Mikrofon på",
-            "เปิดไมค์", "Mikrofon açık", "Mic đang bật",
+            "On", "Увімкнено", "Включён", "يعمل", "Включен", "已开启", "已開啟", "Zapnutý", "Aan", "Activé", "An", "Ενεργό", "Bekapcsolva", "Attivo", "オン", "켜짐", "Włączony", "Ligado", "Ligado", "Zapnutý", "Activado", "På", "เปิดอยู่", "Açık", "Đang bật",
         ],
     ),
     (
@@ -14930,6 +14942,84 @@ pub(crate) const EXTRA_CATALOG: &[ExtraEntry] = &[
             "Ładowanie", "Carregando", "A carregar",
             "Nabíjanie", "Cargando", "Laddar",
             "กำลังชาร์จ", "Şarj oluyor", "Đang sạc",
+        ],
+    ),
+    (
+        "island.focus",
+        [
+            "Focus", "Фокус", "Фокус", "تركيز", "Фокус", "专注", "專注", "Soustředění", "Focus", "Concentration", "Fokus", "Συγκέντρωση", "Fókusz", "Concentrazione", "集中", "집중", "Skupienie", "Foco", "Foco", "Sústredenie", "Concentración", "Fokus", "โฟกัส", "Odak", "Tập trung",
+        ],
+    ),
+    (
+        "island.break",
+        [
+            "Break", "Перерва", "Перерыв", "استراحة", "Почивка", "休息", "休息", "Přestávka", "Pauze", "Pause", "Pause", "Διάλειμμα", "Szünet", "Pausa", "休憩", "휴식", "Przerwa", "Pausa", "Pausa", "Prestávka", "Descanso", "Rast", "พัก", "Mola", "Giải lao",
+        ],
+    ),
+    (
+        "island.focus_over",
+        [
+            "Focus is over: take a break", "Фокус завершено: час перерви", "Фокус окончен: пора отдохнуть", "انتهى التركيز: خذ استراحة", "Фокусът приключи: време за почивка", "专注结束：休息一下", "專注結束：休息一下", "Soustředění skončilo: dejte si přestávku", "Focus voorbij: neem pauze", "Concentration terminée : faites une pause", "Fokus beendet: Zeit für eine Pause", "Τέλος συγκέντρωσης: κάντε διάλειμμα", "Vége a fókusznak: tartson szünetet", "Concentrazione finita: fai una pausa", "集中終了：休憩しましょう", "집중 종료: 잠시 쉬세요", "Koniec skupienia: czas na przerwę", "Foco encerrado: faça uma pausa", "Foco terminado: faça uma pausa", "Sústredenie skončilo: dajte si prestávku", "Fin de la concentración: descansa", "Fokus klart: ta en rast", "หมดเวลาโฟกัส: พักสักครู่", "Odak bitti: mola ver", "Hết giờ tập trung: hãy nghỉ",
+        ],
+    ),
+    (
+        "island.break_over",
+        [
+            "The break is over", "Перерва закінчилась", "Перерыв окончен", "انتهت الاستراحة", "Почивката приключи", "休息结束", "休息結束", "Přestávka skončila", "De pauze is voorbij", "La pause est terminée", "Die Pause ist vorbei", "Το διάλειμμα τελείωσε", "Vége a szünetnek", "La pausa è finita", "休憩が終わりました", "휴식이 끝났습니다", "Koniec przerwy", "A pausa acabou", "A pausa terminou", "Prestávka sa skončila", "Se acabó el descanso", "Rasten är slut", "หมดเวลาพัก", "Mola bitti", "Hết giờ nghỉ",
+        ],
+    ),
+    (
+        "media.lyrics_words",
+        [
+            "Word by word", "По словах", "По словам", "كلمة بكلمة", "Дума по дума", "逐字高亮", "逐字醒目", "Slovo po slovu", "Woord voor woord", "Mot par mot", "Wort für Wort", "Λέξη προς λέξη", "Szóról szóra", "Parola per parola", "単語ごとに表示", "단어 단위 표시", "Słowo po słowie", "Palavra por palavra", "Palavra a palavra", "Slovo po slove", "Palabra por palabra", "Ord för ord", "ทีละคำ", "Kelime kelime", "Từng từ một",
+        ],
+    ),
+    (
+        "media.lyrics_offset",
+        [
+            "Timing offset", "Зсув у часі", "Сдвиг по времени", "إزاحة التوقيت", "Изместване във времето", "时间偏移", "時間偏移", "Časový posun", "Tijdverschuiving", "Décalage", "Zeitversatz", "Χρονική μετατόπιση", "Időeltolás", "Sfasamento", "タイミング調整", "타이밍 조정", "Przesunięcie w czasie", "Ajuste de tempo", "Ajuste de tempo", "Časový posun", "Desfase", "Tidsförskjutning", "ปรับจังหวะเวลา", "Zaman kaydırma", "Độ lệch thời gian",
+        ],
+    ),
+    (
+        "lyrics.title",
+        [
+            "Lyrics", "Текст", "Текст", "الكلمات", "Текст", "歌词", "歌詞", "Text", "Songtekst", "Paroles", "Songtext", "Στίχοι", "Dalszöveg", "Testo", "歌詞", "가사", "Tekst", "Letra", "Letra", "Text", "Letra", "Text", "เนื้อเพลง", "Sözler", "Lời",
+        ],
+    ),
+    (
+        "lyrics.searching",
+        [
+            "Looking for lyrics…", "Шукаємо текст…", "Ищем текст…", "جارٍ البحث عن الكلمات…", "Търсене на текст…", "正在查找歌词…", "正在尋找歌詞…", "Hledáme text…", "Songtekst zoeken…", "Recherche des paroles…", "Songtext wird gesucht…", "Αναζήτηση στίχων…", "Dalszöveg keresése…", "Ricerca del testo…", "歌詞を検索中…", "가사 찾는 중…", "Szukanie tekstu…", "Procurando a letra…", "A procurar a letra…", "Hľadáme text…", "Buscando la letra…", "Söker låttext…", "กำลังค้นหาเนื้อเพลง…", "Sözler aranıyor…", "Đang tìm lời bài hát…",
+        ],
+    ),
+    (
+        "lyrics.none",
+        [
+            "No lyrics found", "Текст не знайдено", "Текст не найден", "لم يتم العثور على كلمات", "Текстът не е намерен", "未找到歌词", "找不到歌詞", "Text nenalezen", "Geen songtekst gevonden", "Paroles introuvables", "Kein Songtext gefunden", "Δεν βρέθηκαν στίχοι", "Nincs dalszöveg", "Testo non trovato", "歌詞が見つかりません", "가사를 찾을 수 없음", "Nie znaleziono tekstu", "Letra não encontrada", "Letra não encontrada", "Text sa nenašiel", "Letra no encontrada", "Ingen låttext hittades", "ไม่พบเนื้อเพลง", "Söz bulunamadı", "Không tìm thấy lời",
+        ],
+    ),
+    (
+        "lyrics.offline",
+        [
+            "Lyrics are unavailable right now", "Тексти зараз недоступні", "Тексты сейчас недоступны", "الكلمات غير متاحة حاليًا", "Текстовете в момента не са достъпни", "歌词暂时不可用", "歌詞暫時無法使用", "Texty teď nejsou dostupné", "Songteksten zijn nu niet beschikbaar", "Paroles indisponibles pour le moment", "Songtexte gerade nicht verfügbar", "Οι στίχοι δεν είναι διαθέσιμοι τώρα", "A dalszöveg most nem érhető el", "Testi non disponibili al momento", "現在歌詞を取得できません", "지금은 가사를 불러올 수 없음", "Teksty są teraz niedostępne", "Letras indisponíveis no momento", "Letras indisponíveis de momento", "Texty teraz nie sú dostupné", "Letras no disponibles ahora", "Låttexter är inte tillgängliga just nu", "เนื้อเพลงยังไม่พร้อมใช้งานในขณะนี้", "Sözler şu anda kullanılamıyor", "Lời bài hát hiện không khả dụng",
+        ],
+    ),
+    (
+        "lyrics.players_only",
+        [
+            "Only for music players", "Лише для музичних плеєрів", "Только для музыкальных плееров", "لمشغلات الموسيقى فقط", "Само за музикални плейъри", "仅支持音乐播放器", "僅支援音樂播放器", "Jen pro hudební přehrávače", "Alleen voor muziekspelers", "Lecteurs de musique uniquement", "Nur für Musikplayer", "Μόνο για εφαρμογές μουσικής", "Csak zenelejátszókhoz", "Solo per lettori musicali", "音楽プレーヤーのみ対応", "음악 플레이어만 지원", "Tylko dla odtwarzaczy muzyki", "Só para players de música", "Só para leitores de música", "Len pre hudobné prehrávače", "Solo para reproductores de música", "Endast för musikspelare", "ใช้ได้กับแอปเพลงเท่านั้น", "Yalnızca müzik oynatıcılar için", "Chỉ cho trình phát nhạc",
+        ],
+    ),
+    (
+        "media.lyrics",
+        [
+            "Song lyrics", "Тексти пісень", "Тексты песен", "كلمات الأغاني", "Текстове на песни", "歌词", "歌詞", "Texty písní", "Songteksten", "Paroles des chansons", "Songtexte", "Στίχοι τραγουδιών", "Dalszövegek", "Testi delle canzoni", "歌詞", "가사", "Teksty piosenek", "Letras de músicas", "Letras das músicas", "Texty piesní", "Letras de canciones", "Låttexter", "เนื้อเพลง", "Şarkı sözleri", "Lời bài hát",
+        ],
+    ),
+    (
+        "media.lyrics_desc",
+        [
+            "Sends the song title, artist and length to lrclib.net", "Надсилає назву, виконавця й тривалість пісні на lrclib.net", "Отправляет название, исполнителя и длительность песни на lrclib.net", "يرسل عنوان الأغنية واسم الفنان والمدة إلى lrclib.net", "Изпраща заглавието, изпълнителя и продължителността до lrclib.net", "将歌曲名、歌手和时长发送到 lrclib.net", "將歌曲名稱、歌手和長度傳送到 lrclib.net", "Odesílá název, interpreta a délku skladby na lrclib.net", "Stuurt titel, artiest en duur naar lrclib.net", "Envoie le titre, l’artiste et la durée à lrclib.net", "Sendet Titel, Interpret und Länge an lrclib.net", "Στέλνει τίτλο, καλλιτέχνη και διάρκεια στο lrclib.net", "Elküldi a címet, az előadót és a hosszt az lrclib.net oldalnak", "Invia titolo, artista e durata a lrclib.net", "曲名、アーティスト名、曲の長さを lrclib.net に送信します", "곡 제목, 아티스트, 길이를 lrclib.net으로 보냅니다", "Wysyła tytuł, wykonawcę i długość utworu do lrclib.net", "Envia o título, o artista e a duração para lrclib.net", "Envia o título, o artista e a duração para lrclib.net", "Odosiela názov, interpreta a dĺžku skladby na lrclib.net", "Envía el título, el artista y la duración a lrclib.net", "Skickar titel, artist och längd till lrclib.net", "ส่งชื่อเพลง ศิลปิน และความยาวไปยัง lrclib.net", "Şarkı adını, sanatçıyı ve süreyi lrclib.net’e gönderir", "Gửi tên bài hát, nghệ sĩ và thời lượng tới lrclib.net",
         ],
     ),
     (
@@ -15254,7 +15344,7 @@ pub(crate) const EXTRA_CATALOG: &[ExtraEntry] = &[
     (
         "widgets.follow_topbar",
         [
-            "Follow TopBar", "Як у TopBar", "Как в TopBar", "متابعة الشريط العلوي",
+            "Follow TopBar", "Як у TopBar", "Как в верхней панели", "متابعة الشريط العلوي",
             "Следвай TopBar", "跟随顶部栏", "跟隨頂部列", "Podle TopBar",
             "Volg TopBar", "Suivre TopBar", "TopBar folgen", "Ακολούθηση TopBar",
             "TopBar követése", "Segui TopBar", "TopBar に連動", "TopBar 따르기",
@@ -18116,7 +18206,7 @@ pub(crate) const EXTRA_CATALOG: &[ExtraEntry] = &[
         [
             "Resets: Appearance, Dock, Top Bar, PowerTools",
             "Скидає: Вигляд, Dock, Top Bar, PowerTools",
-            "Сбрасывает: Внешний вид, Dock, Top Bar, PowerTools",
+            "Сбрасывает: Внешний вид, Dock, верхнюю панель, PowerTools",
             "يعيد ضبط: المظهر وDock وTop Bar وPowerTools",
             "Нулира: Външен вид, Dock, Top Bar, PowerTools",
             "重置：外观、Dock、Top Bar、PowerTools",
@@ -19868,7 +19958,7 @@ pub(crate) const EXTRA_CATALOG: &[ExtraEntry] = &[
         [
             "Main standalone portable executable (UI, Dock, TopBar, PowerTools, Updater)",
             "Головна портативна програма (інтерфейс, Dock, TopBar, PowerTools, оновлення)",
-            "Главная портативная программа (интерфейс, Dock, TopBar, PowerTools, обновления)",
+            "Главная портативная программа (интерфейс, Dock, верхняя панель, PowerTools, обновления)",
             "البرنامج الرئيسي المحمول (الواجهة وDock وTopBar وPowerTools والتحديث)",
             "Основна преносима програма (интерфейс, Dock, TopBar, PowerTools, обновяване)",
             "便携主程序（界面、Dock、TopBar、PowerTools、更新）",
@@ -20502,7 +20592,7 @@ pub(crate) const EXTRA_CATALOG: &[ExtraEntry] = &[
     (
         "island.sec_content",
         [
-            "Show in the Island", "Показувати в острівці", "Показывать в острове", "العرض في الجزيرة",
+            "Show in the Island", "Показувати в острівці", "Показывать в островке", "العرض في الجزيرة",
             "Показвай в острова", "在 Island 中显示", "在 Island 中顯示", "Zobrazit v ostrůvku",
             "Tonen in Island", "Afficher dans l'Island", "In der Island zeigen", "Εμφάνιση στο Island",
             "Megjelenítés az Islanden", "Mostra nell'Island", "Island に表示", "Island에 표시",

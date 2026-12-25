@@ -9,13 +9,14 @@ use glass_core::meta::{
 };
 use glass_core::paths;
 use glass_core::updater::{
-    constant_time_hex_eq, decode_base64_strict, is_official_repo, parse_github_releases_json,
-    parse_release_manifest, parse_sha256sums, record_update_history, record_update_history_at,
-    releases_api_url, select_best_release, validate_asset_filename, verify_manifest_for_asset,
-    ReleaseAsset, ReleaseInfo, UpdateCheckResult,
+    constant_time_hex_eq, decode_base64_strict, is_official_repo, latest_manifest_url,
+    parse_github_releases_json, parse_release_manifest, parse_sha256sums, record_update_history,
+    record_update_history_at, release_from_manifest, releases_api_url, select_best_release,
+    validate_asset_filename, verify_manifest_for_asset, ReleaseAsset, ReleaseInfo,
+    UpdateCheckResult,
 };
 use glass_core::zip_store::{read_zip_archive, validate_zip_archive_for_extraction};
-use glass_core::{AppConfig, LogLevel, UpdateConfig};
+use glass_core::{AppConfig, LogLevel, UpdateChannel, UpdateConfig};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
@@ -591,15 +592,41 @@ fn check_for_updates_with_timeouts(
     if !cfg.updates_enabled || crate::package::is_packaged() {
         return UpdateCheckResult::Disabled;
     }
-    let url = releases_api_url(cfg);
-    match fetch_text_https_with_timeouts(&url, cfg, timeouts_ms) {
-        Ok(json) => match parse_github_releases_json(&json) {
-            Ok(releases) => {
-                select_best_release(&releases, APP_VERSION, cfg.channel, &cfg.skipped_version)
-            }
-            Err(e) => UpdateCheckResult::OfflineOrError(format!("Invalid release metadata: {e}")),
+    let best = |releases: &[ReleaseInfo]| {
+        select_best_release(releases, APP_VERSION, cfg.channel, &cfg.skipped_version)
+    };
+    let from_api = || {
+        let url = releases_api_url(cfg);
+        match fetch_text_https_with_timeouts(&url, cfg, timeouts_ms) {
+            Ok(json) => match parse_github_releases_json(&json) {
+                Ok(releases) => best(&releases),
+                Err(e) => {
+                    UpdateCheckResult::OfflineOrError(format!("Invalid release metadata: {e}"))
+                }
+            },
+            Err(e) => UpdateCheckResult::OfflineOrError(e),
+        }
+    };
+    if cfg.channel != UpdateChannel::Stable {
+        return from_api();
+    }
+    // The stable release is read from its own file, which costs no API request. The API is asked
+    // only when there is something new, for the date and the notes.
+    match fetch_text_https_with_timeouts(&latest_manifest_url(cfg), cfg, timeouts_ms)
+        .and_then(|text| release_from_manifest(&text, cfg))
+    {
+        Ok(release) => match best(&[release]) {
+            up_to_date @ UpdateCheckResult::UpToDate { .. } => up_to_date,
+            newer => glass_core::updater::newer_answer(newer, from_api()),
         },
-        Err(e) => UpdateCheckResult::OfflineOrError(e),
+        Err(e) => {
+            log_msg(
+                LogLevel::Warn,
+                "updater",
+                &format!("Release manifest check failed, asking the API: {e}"),
+            );
+            from_api()
+        }
     }
 }
 

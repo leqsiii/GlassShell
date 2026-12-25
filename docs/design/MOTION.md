@@ -74,9 +74,10 @@ Exact closed-form damped harmonic oscillator: identical physical feel at **`60 H
 
 ## 7. Rules for Every Transition
 - **Opening and closing**: `MotionTokens::step_presence` moves the spring, `travel` and `enter_scale` turn it into a slide or zoom. They hold the Reduced Motion rule, so a window needs no branch of its own.
-- **Speed**: take springs from the presets (`popover_spring`, `snappy_spring`, `morph_spring`, `space_spring`), not from `SpringConfig::SPRING_*`. Only the presets follow the user's speed setting.
+- **Speed**: take springs from the presets (`popover_spring`, `snappy_spring`, `morph_spring`, `space_spring`), not from `SpringConfig::SPRING_*`. Only the presets follow the user's speed setting. A spring of a surface's own, such as the content of the Island, goes through `paced_spring`, so shape and content keep their order at every speed.
 - **Frame step**: `FrameClock::clamp_dt`. A lower cap slows the motion down when frames are late.
 - **On its way out**: a closing window takes no clicks, wheel or keys (`is_user_input`, `ignore_input_while_closing`). A second Enter must not repeat the action.
+- **Lists in a panel** (Wi-Fi, Bluetooth) come with the panel and have no entrance of their own. New data replaces the rows in place.
 - **Hover** of rows and buttons in popups: `HoverFade` (`70 ms` in, `160 ms` out). Glass buttons add a glint that follows the pointer; a pressed one is shaded and shrinks to `press_scale` (`ControlLight`).
 - **Light and dark**: one cross-fade over the screen (`gfx/src/theme_fade.rs`, `THEME_FADE_MS` `600 ms`). A picture of the screen covers everything while the surfaces repaint, then dissolves. A shell window that raises itself in that time goes right under the picture (`stay_under_picture`). Monitors with a fullscreen app switch at once.
 - **Wallpaper**: Windows fades it for about `950 ms` and DWM does not refresh the glass above it meanwhile. `gfx/src/wallpaper_follow.rs` makes the glass follow frame by frame; its thread lives only during the fade.

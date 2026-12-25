@@ -55,6 +55,7 @@ pub enum WidgetHitAction {
     MediaSeek,
     /// Cover art and title: bring the player to the front.
     MediaOpenApp,
+    /// The switch between the cover and the lyrics.
     StackPrev,
     StackNext,
     CalcKey(u8),
@@ -1356,6 +1357,51 @@ pub fn media_card_layout(size: glass_core::WidgetSize, w: f32, h: f32) -> MediaC
 
 /// Computes interactive action hitboxes for a widget at `(w, h)` DIP.
 /// Shared by both the Direct2D renderer and mouse hit-testing so controls are pixel-aligned.
+/// The second page of Music: a one-row header and the words under it.
+pub struct LyricsPage {
+    pub art: D2D_RECT_F,
+    pub title: D2D_RECT_F,
+    pub artist: D2D_RECT_F,
+    pub panel: D2D_RECT_F,
+}
+
+pub fn media_lyrics_page(w: f32, h: f32) -> LyricsPage {
+    let r = |left: f32, top: f32, right: f32, bottom: f32| D2D_RECT_F {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    let (pad, art) = (16.0, 34.0);
+    let text = pad + art + 8.0;
+    LyricsPage {
+        art: r(pad, pad, pad + art, pad + art),
+        title: r(text, pad, w - pad, pad + 17.0),
+        artist: r(text, pad + 17.0, w - pad, pad + art),
+        panel: r(pad, pad + art + 6.0, w - pad, h - 12.0),
+    }
+}
+
+/// The strips on the right edge that turn a page, over and under the dots.
+pub fn page_side_zones(w: f32, h: f32) -> [(WidgetHitAction, D2D_RECT_F); 2] {
+    let strip = |top: f32, bottom: f32| D2D_RECT_F {
+        left: w - 15.0,
+        top,
+        right: w - 2.0,
+        bottom,
+    };
+    [
+        (
+            WidgetHitAction::StackPrev,
+            strip((h * 0.5 - 28.0).max(34.0), h * 0.5),
+        ),
+        (
+            WidgetHitAction::StackNext,
+            strip(h * 0.5, (h * 0.5 + 28.0).min(h - 20.0)),
+        ),
+    ]
+}
+
 /// Ready durations of the timer, in seconds.
 pub const TIMER_PRESETS: [u16; 4] = [60, 300, 600, 1500];
 
@@ -1652,24 +1698,7 @@ pub fn widget_action_rects_ex(
         // from Calculator keys, Calendar navigation, or Notes checklists on the right edge.
         push_kind_actions(inst.active_stack_kind(), inst, w, h, hovered, &mut out);
         if hovered && inst.stack_items.len() > 1 {
-            out.push((
-                WidgetHitAction::StackPrev,
-                D2D_RECT_F {
-                    left: w - 15.0,
-                    top: (h * 0.5 - 28.0).max(34.0),
-                    right: w - 2.0,
-                    bottom: h * 0.5,
-                },
-            ));
-            out.push((
-                WidgetHitAction::StackNext,
-                D2D_RECT_F {
-                    left: w - 15.0,
-                    top: h * 0.5,
-                    right: w - 2.0,
-                    bottom: (h * 0.5 + 28.0).min(h - 20.0),
-                },
-            ));
+            out.extend(page_side_zones(w, h));
         }
     } else {
         push_kind_actions(inst.kind, inst, w, h, hovered, &mut out);
@@ -1908,6 +1937,10 @@ fn push_kind_actions(
         }
         WidgetKind::Media => {
             let ml = media_card_layout(inst.size, w, h);
+            // The lyrics page has only words on it.
+            if inst.media_lyrics {
+                return;
+            }
             let circle = |(cx, cy): (f32, f32), rad: f32| D2D_RECT_F {
                 left: cx - rad,
                 top: cy - rad,
@@ -2144,6 +2177,33 @@ pub fn query_battery_snapshot() -> BatteryDetails {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lyrics_page_has_no_player_controls_and_fits_every_size() {
+        use glass_core::WidgetSize as S;
+        for size in [
+            S::Small,
+            S::MediumHorizontal,
+            S::MediumVertical,
+            S::Large,
+            S::ExtraLarge,
+        ] {
+            let (w, h) = size.dimensions_dip();
+            let page = media_lyrics_page(w, h);
+            assert!(
+                page.art.bottom <= page.panel.top && page.panel.bottom <= h,
+                "{size:?}"
+            );
+            let rows = (page.panel.bottom - page.panel.top) / glass_gfx::LYRIC_ROW_H;
+            assert!(rows >= 3.0, "{size:?}");
+            let mut inst = WidgetInstance::new(1, WidgetKind::Media, size, 0.0, 0.0);
+            inst.media_lyrics = true;
+            let actions = widget_action_rects_ex(&inst, w, h, true);
+            assert!(!actions
+                .iter()
+                .any(|a| a.0 == WidgetHitAction::MediaPlayPause));
+        }
+    }
 
     #[test]
     fn day_numbers_and_checklist_progress() {

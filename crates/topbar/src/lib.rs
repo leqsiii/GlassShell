@@ -4,6 +4,7 @@ pub mod edit_tray_logic;
 mod eq_redraw;
 pub mod flyouts;
 pub mod island_drop;
+mod island_mixer;
 mod island_notifications;
 pub mod media_banner;
 pub mod notch_island;

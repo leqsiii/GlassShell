@@ -1,6 +1,7 @@
 //! Zero-HWND event & timer bus connecting `app`, `widgets`, and `layout_indicator`
 //! to the **TopBar-Integrated Glass Island (Seamless Notch)** inside `glass_topbar`.
 
+use crate::focus_timer::{focus_command, focus_snapshot, stop_focus_timer, FocusPhase};
 use glass_core::{GlassIslandConfig, ThemeConfig};
 use glass_win_shell::MediaTrackInfo;
 use std::collections::VecDeque;
@@ -324,6 +325,8 @@ pub enum IslandEvent {
     BluetoothActivity(IslandBluetoothCard),
     /// The device list changed without anything to announce.
     DevicesUpdated,
+    /// The volume list read by the open Island changed.
+    MixerUpdated,
     PowerActivity(IslandPowerCard),
     LevelActivity(IslandLevelCard),
     TransferUpdated,
@@ -338,6 +341,20 @@ pub struct IslandTimerSnapshot {
     pub finished: bool,
     pub display_secs: u32,
     pub total_secs: u32,
+    /// Set for a focus round, `None` for the clock widget.
+    pub focus: Option<FocusPhase>,
+}
+
+impl IslandTimerSnapshot {
+    /// The text key of the timer row.
+    pub fn label_key(&self) -> &'static str {
+        match self.focus {
+            Some(FocusPhase::Work) => "island.focus",
+            Some(FocusPhase::Break) => "island.break",
+            None if self.is_stopwatch => "widgets.clock_stopwatch",
+            None => "widgets.clock_timer",
+        }
+    }
 }
 
 static ISLAND_ENABLED_FLAG: AtomicBool = AtomicBool::new(false);
@@ -404,6 +421,9 @@ pub fn set_glass_island_timer_command_callback(cb: IslandTimerCmdCb) {
 /// Dispatches an interactive timer/stopwatch command from Glass Island to the active Clock widget.
 /// Never invokes the callback while holding the mutex lock.
 pub fn dispatch_glass_island_timer_command(cmd: IslandTimerCommand) {
+    if focus_command(cmd) {
+        return;
+    }
     // Store/invoke via a temporary swap pattern so callback never runs under lock.
     let cb = if let Ok(mut g) = timer_cmd_cb_cell().lock() {
         g.take()
@@ -511,7 +531,15 @@ pub fn set_glass_island_timer_snapshot(snap: Option<IslandTimerSnapshot>) {
 
 /// Reads the current live timer/stopwatch snapshot.
 pub fn get_glass_island_timer_snapshot() -> Option<IslandTimerSnapshot> {
-    timer_cell().lock().ok().and_then(|g| g.clone())
+    // A focus round was started from the Island itself, so it goes before the clock widget.
+    focus_snapshot().or_else(|| timer_cell().lock().ok().and_then(|g| g.clone()))
+}
+
+/// Repaints the Island after the focus round changed.
+pub(crate) fn refresh_glass_island_timer() {
+    if is_glass_island_enabled() && !ISLAND_FULLSCREEN_HIDDEN.load(Ordering::Acquire) {
+        notify_active_host();
+    }
 }
 
 /// Updates the active native file copy / download snapshot and wakes the Island host on change.
@@ -546,6 +574,11 @@ pub fn set_glass_island_bt_devices_snapshot(devices: Vec<IslandBluetoothCard>) {
     if changed {
         push_event(IslandEvent::DevicesUpdated);
     }
+}
+
+/// Wakes the Island host after its volume list changed.
+pub fn glass_island_mixer_updated() {
+    push_event(IslandEvent::MixerUpdated);
 }
 
 /// Returns the cached Bluetooth devices snapshot for the Island Devices tab.
@@ -705,6 +738,10 @@ pub fn glass_island_notify_level(card: IslandLevelCard) {
 
 /// Stores the latest `GlassIslandConfig` snapshot shared between TopBar Notch and Standalone Island.
 pub fn set_glass_island_config_snapshot(cfg: GlassIslandConfig) {
+    // With the timers hidden nothing would show the round or stop it.
+    if !cfg.show_timers {
+        stop_focus_timer();
+    }
     if let Ok(mut g) = island_config_cell().lock() {
         *g = cfg;
     }
@@ -754,6 +791,8 @@ pub fn apply_glass_island_config(enabled: bool, _theme: &ThemeConfig, _rtl: bool
     ISLAND_CLOCK_24H.store(clock_24h, Ordering::Release);
     ISLAND_ENABLED_FLAG.store(enabled, Ordering::Release);
     if !enabled {
+        // Before the media is cleared: the round looks there for the player it has paused.
+        stop_focus_timer();
         if let Ok(mut q) = event_queue().lock() {
             q.clear();
         }
@@ -908,6 +947,8 @@ pub fn destroy_glass_island() {
     ISLAND_FULLSCREEN_HIDDEN.store(false, Ordering::Release);
     ISLAND_TARGET_TOPBAR_HWND.store(0, Ordering::Release);
     ISLAND_TARGET_STANDALONE_HWND.store(0, Ordering::Release);
+    // Before the media is cleared, as in `apply_glass_island_config`.
+    stop_focus_timer();
     if let Ok(mut q) = event_queue().lock() {
         q.clear();
     }

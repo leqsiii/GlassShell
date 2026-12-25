@@ -3,6 +3,7 @@
 
 # Build & Packaging Artifacts
 /target/
+/target-stress/
 /dist/
 **/*.rs.bk
 *.pdb
@@ -58,6 +59,8 @@ Desktop.ini
 /docs/promo/
 /docs/audit/
 /docs/AUDIT_REPORT.md
+/docs/AUDIT_2026-12-25_RU.md
+/docs/MOTION_GROUPS_RU.md
 /docs/PORTING.md
 /docs/REQUIREMENTS.md
 /docs/RELEASE_VALIDATION_CHECKLIST.md

@@ -319,6 +319,8 @@ struct StartState {
     view_from: (f32, f32),
     /// The keyboard's highlight, which glides between items: x, y, width, height.
     pill: [Spring; 4],
+    /// The next highlight was chosen with a key, so it is there at once.
+    pill_at_once: bool,
     pill_alpha: Spring,
     /// The mouse's highlight. It lights up in place, because a gliding one trails a fast pointer.
     glow: HoverFade<Target>,
@@ -959,6 +961,7 @@ impl StartState {
     /// Aims the highlight at what is focused; it keeps its velocity when retargeted mid-flight.
     /// Its vertical position is kept in list coordinates so scrolling carries it along.
     fn sync_pill(&mut self) {
+        let by_key = std::mem::take(&mut self.pill_at_once);
         let pointed = self.pointed();
         self.glow.follow(pointed, &self.tokens.motion);
         let target = match self.side_focus {
@@ -972,7 +975,7 @@ impl StartState {
         match target {
             Some((r, scroll)) => {
                 let to = [r.left, r.top + scroll, r.right - r.left, r.bottom - r.top];
-                let jump = self.pill_alpha.value < 0.05 || !self.tokens.motion.enabled;
+                let jump = by_key || self.pill_alpha.value < 0.05 || !self.tokens.motion.enabled;
                 for (spring, value) in self.pill.iter_mut().zip(to) {
                     if jump {
                         spring.snap(value);
@@ -981,6 +984,9 @@ impl StartState {
                     }
                 }
                 self.pill_alpha.set_target(1.0);
+                if by_key {
+                    self.pill_alpha.snap(1.0);
+                }
             }
             None => self.pill_alpha.set_target(0.0),
         }
@@ -2159,6 +2165,7 @@ fn create_state(
             view_spring: Spring::new(1.0, morph),
             view_from: (0.0, 0.0),
             pill: [Spring::new(0.0, snappy); 4],
+            pill_at_once: false,
             pill_alpha: Spring::new(0.0, snappy),
             glow: HoverFade::default(),
             by_pointer: false,
@@ -2434,6 +2441,7 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                         if admin { Action::Admin } else { Action::Open },
                     );
                 }
+                st.pill_at_once = true;
                 st.refresh();
             });
         }

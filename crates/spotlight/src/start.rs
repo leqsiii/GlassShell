@@ -111,8 +111,10 @@ const R_ITEM: f32 = R_POPOVER - 12.0;
 const TAB_H: f32 = 30.0;
 const TAB_ROW: f32 = 34.0;
 const TAB_GAP: f32 = 6.0;
-const TAB_MIN_W: f32 = 52.0;
-const TAB_GRIP_W: f32 = 16.0;
+const TAB_MIN_W: f32 = 44.0;
+const TAB_TEXT_PAD: f32 = 24.0;
+const TAB_HANDLE_W: f32 = 24.0;
+const TAB_HANDLE_GAP: f32 = 6.0;
 const TAB_BODY_R: f32 = 10.0;
 const TAB_BODY_PAD: f32 = 12.0;
 const PAGER_BAND: f32 = 32.0;
@@ -184,8 +186,9 @@ fn edge_cursor(edge: ResizeEdge) -> PCWSTR {
     }
 }
 
-fn tab_label_width(label: &str) -> f32 {
-    (label.chars().count() as f32 * 6.9 + 30.0 + TAB_GRIP_W).max(TAB_MIN_W)
+fn tab_pill_width(measured_text: f32, max_w: f32) -> f32 {
+    let max_w = max_w.max(TAB_MIN_W);
+    (measured_text + TAB_TEXT_PAD).max(TAB_MIN_W).min(max_w)
 }
 fn visible_group_label(name: &str, number: usize, fallback: &str) -> String {
     if name.trim().is_empty() {
@@ -225,24 +228,6 @@ fn neutral_gray(alpha: f32) -> D2D1_COLOR_F {
 
 fn click_keeps_search_focus(target: Option<Target>) -> bool {
     matches!(target, Some(Target::SearchField | Target::Clear))
-}
-
-fn point_in_pinned_section(
-    x: f32,
-    y: f32,
-    scroll: f32,
-    rows: usize,
-    full_w: f32,
-    bottom: f32,
-) -> bool {
-    if rows == 0 || y < BODY_Y || y > bottom {
-        return false;
-    }
-    let content_y = y + scroll;
-    x >= PAD
-        && x <= PAD + full_w
-        && content_y >= BODY_Y
-        && content_y <= BODY_Y + rows as f32 * CELL_H
 }
 
 fn reorder_preview_order(len: usize, from: usize, to: usize) -> Vec<usize> {
@@ -393,6 +378,15 @@ fn row_stagger_delay(row: usize) -> f32 {
 }
 
 #[derive(Debug, Clone)]
+struct DragBlock {
+    grab_offset: f32,
+    start_y: f32,
+    y: f32,
+    active: bool,
+    slot: usize,
+}
+
+#[derive(Debug, Clone)]
 struct DragTab {
     group_id: String,
     name: String,
@@ -408,6 +402,7 @@ struct DragTab {
 enum DragState {
     App(DragApp),
     Tab(DragTab),
+    TabBlock(DragBlock),
 }
 
 #[derive(Debug, Clone)]
@@ -523,7 +518,7 @@ enum Target {
     Link(usize),
     Power,
     Tab(usize),
-    TabGrip(usize),
+    TabBlockGrip,
     TabAdd,
     TabApp(usize, usize),
     PagePrev,
@@ -700,6 +695,7 @@ struct StartState {
     last_title_click: Option<Instant>,
     rename_group: Option<RenameState>,
     drag: Option<DragState>,
+    pointer: Option<(f32, f32)>,
     reorder_springs: HashMap<String, ReorderPos>,
     resize_drag: Option<ResizeDrag>,
     toast: Option<(String, Instant)>,
@@ -779,20 +775,103 @@ impl StartState {
         }
     }
 
+    fn widget_slot_for(&self, rows: usize) -> usize {
+        self.prefs
+            .active_page()
+            .tabs_row
+            .map(|r| r.min(rows))
+            .unwrap_or(rows)
+    }
+
+    fn effective_widget_slot(&self) -> usize {
+        let rows = self.pinned_row_count();
+        if let Some(DragState::TabBlock(b)) = &self.drag {
+            if b.active {
+                return b.slot.min(rows);
+            }
+        }
+        self.widget_slot_for(rows)
+    }
+
+    fn widget_strip_top(&self) -> f32 {
+        BODY_Y + self.effective_widget_slot() as f32 * CELL_H + 12.0
+    }
+
+    fn tab_handle_rect(&self) -> D2D_RECT_F {
+        let full_w = self.main_w() - PAD * 2.0;
+        rect(
+            PAD + full_w - TAB_HANDLE_W,
+            self.widget_strip_top() + 5.0,
+            TAB_HANDLE_W,
+            24.0,
+        )
+    }
+
+    fn pointer_in_tab_rows(&self, x: f32, y: f32) -> bool {
+        let Some(layout) = self.tab_layout() else {
+            return false;
+        };
+        let full_w = self.main_w() - PAD * 2.0;
+        let strip_top = self.widget_strip_top();
+        let content_y = y + self.scroll;
+        x >= PAD
+            && x <= PAD + full_w
+            && content_y >= strip_top - 4.0
+            && content_y <= layout.body.top
+    }
+
+    fn show_tab_block_handle(&self) -> bool {
+        matches!(self.drag, Some(DragState::TabBlock(_)))
+            || matches!(
+                self.hover,
+                Some(Target::Tab(_) | Target::TabAdd | Target::TabBlockGrip)
+            )
+            || self
+                .pointer
+                .is_some_and(|(x, y)| self.pointer_in_tab_rows(x, y))
+    }
+
+    fn block_slot_at_y(&self, y: f32) -> usize {
+        let rows = self.pinned_row_count();
+        let Some(DragState::TabBlock(b)) = &self.drag else {
+            return self.effective_widget_slot();
+        };
+        let target_top = y + self.scroll - b.grab_offset;
+        ((target_top - BODY_Y - 12.0) / CELL_H)
+            .round()
+            .clamp(0.0, rows as f32) as usize
+    }
+
+    fn pinned_row_top(&self, row: usize) -> f32 {
+        let Some(layout) = self.tab_layout() else {
+            return BODY_Y + row as f32 * CELL_H;
+        };
+        let slot = self.effective_widget_slot();
+        if row < slot {
+            BODY_Y + row as f32 * CELL_H
+        } else {
+            layout.bottom + 12.0 + (row - slot) as f32 * CELL_H
+        }
+    }
+
     fn pinned_menu_at(&self, x_px: i32, y_px: i32) -> bool {
         if self.view != View::Home {
             return false;
         }
         let x = x_px as f32 * 96.0 / self.dpi;
         let y = y_px as f32 * 96.0 / self.dpi;
-        point_in_pinned_section(
-            x,
-            y,
-            self.scroll,
-            self.pinned_row_count(),
-            self.main_w() - PAD * 2.0,
-            self.content_bottom(),
-        )
+        if y < BODY_Y || y > self.content_bottom() {
+            return false;
+        }
+        let full_w = self.main_w() - PAD * 2.0;
+        if x < PAD || x > PAD + full_w {
+            return false;
+        }
+        let content_y = y + self.scroll;
+        (0..self.pinned_row_count()).any(|row| {
+            let top = self.pinned_row_top(row);
+            content_y >= top && content_y <= top + CELL_H
+        })
     }
 
     fn entry_for_path(&self, path: &str, fallback_name: &str) -> Entry {
@@ -970,19 +1049,23 @@ impl StartState {
     }
 
     fn tab_layout(&self) -> Option<TabLayout> {
+        self.tab_layout_at(self.effective_widget_slot())
+    }
+
+    fn tab_layout_at(&self, slot: usize) -> Option<TabLayout> {
         let page = self.prefs.active_page();
         if page.groups.is_empty() {
             return None;
         }
         let full_w = self.main_w() - PAD * 2.0;
-        let mut strip_top = BODY_Y + self.pinned_row_count() as f32 * CELL_H;
-        strip_top += 12.0;
+        let strip_top = BODY_Y + slot.min(self.pinned_row_count()) as f32 * CELL_H + 12.0;
+        let row_limit = (PAD + full_w - TAB_HANDLE_W - TAB_HANDLE_GAP).max(PAD + 24.0);
         let mut tabs = Vec::new();
         let mut x = PAD;
         let mut row_y = strip_top;
         for (i, group) in page.groups.iter().enumerate() {
-            let w = tab_label_width(&self.group_name(i, &group.name)).min(full_w);
-            if x > PAD && x + w > PAD + full_w {
+            let w = self.tab_width(&self.group_name(i, &group.name));
+            if x > PAD && x + w > row_limit {
                 x = PAD;
                 row_y += TAB_ROW;
             }
@@ -992,7 +1075,7 @@ impl StartState {
             });
             x += w + TAB_GAP;
         }
-        if x + 24.0 > PAD + full_w && x > PAD {
+        if x + 24.0 > row_limit && x > PAD {
             x = PAD;
             row_y += TAB_ROW;
         }
@@ -1033,10 +1116,16 @@ impl StartState {
     }
 
     fn home_tabs_bottom(&self) -> f32 {
-        match self.tab_layout() {
-            Some(l) => l.bottom,
-            None => BODY_Y + self.pinned_row_count() as f32 * CELL_H,
+        let rows = self.pinned_row_count();
+        let mut bottom = if rows > 0 {
+            self.pinned_row_top(rows - 1) + CELL_H
+        } else {
+            BODY_Y
+        };
+        if let Some(layout) = self.tab_layout() {
+            bottom = bottom.max(layout.bottom);
         }
+        bottom
     }
 
     fn recent_header_top(&self) -> f32 {
@@ -1097,8 +1186,8 @@ impl StartState {
     fn preview_tab_tabs(&self, order: &[usize]) -> (Vec<TabGeom>, Option<D2D_RECT_F>) {
         let page = self.prefs.active_page();
         let full_w = self.main_w() - PAD * 2.0;
-        let mut strip_top = BODY_Y + self.pinned_row_count() as f32 * CELL_H;
-        strip_top += 12.0;
+        let strip_top = self.widget_strip_top();
+        let row_limit = (PAD + full_w - TAB_HANDLE_W - TAB_HANDLE_GAP).max(PAD + 24.0);
         let mut tabs = Vec::new();
         let mut x = PAD;
         let mut row_y = strip_top;
@@ -1106,8 +1195,8 @@ impl StartState {
             let Some(group) = page.groups.get(i) else {
                 continue;
             };
-            let w = tab_label_width(&self.group_name(i, &group.name)).min(full_w);
-            if x > PAD && x + w > PAD + full_w {
+            let w = self.tab_width(&self.group_name(i, &group.name));
+            if x > PAD && x + w > row_limit {
                 x = PAD;
                 row_y += TAB_ROW;
             }
@@ -1117,30 +1206,11 @@ impl StartState {
             });
             x += w + TAB_GAP;
         }
-        if x + 24.0 > PAD + full_w && x > PAD {
+        if x + 24.0 > row_limit && x > PAD {
             x = PAD;
             row_y += TAB_ROW;
         }
         (tabs, Some(rect(x, row_y + 5.0, 24.0, 24.0)))
-    }
-
-    fn draw_tab_grip(&self, r: D2D_RECT_F, index: usize) -> D2D_RECT_F {
-        let hit = rect(r.right - 20.0, r.top + 5.0, 16.0, 20.0);
-        let hot = self.hover == Some(Target::TabGrip(index));
-        self.fill(hit, 4.0, neutral_gray(if hot { 0.42 } else { 0.28 }));
-        let color = color_with_alpha(self.tokens.text_secondary, if hot { 0.95 } else { 0.70 });
-        let gx = hit.left + (hit.right - hit.left - 6.0) * 0.5;
-        let gy = hit.top + (hit.bottom - hit.top - 10.0) * 0.5;
-        for row in 0..3 {
-            for col in 0..2 {
-                self.fill(
-                    rect(gx + col as f32 * 4.0, gy + row as f32 * 4.0, 2.0, 2.0),
-                    1.0,
-                    color,
-                );
-            }
-        }
-        hit
     }
 
     fn tab_insert_slot(&self, x: f32, y: f32) -> usize {
@@ -1193,7 +1263,7 @@ impl StartState {
                 let cw = full_w / cols as f32;
                 rect(
                     PAD + (i % cols) as f32 * cw,
-                    BODY_Y + (i / cols) as f32 * CELL_H - self.scroll,
+                    self.pinned_row_top(i / cols) - self.scroll,
                     cw,
                     CELL_H,
                 )
@@ -2558,10 +2628,6 @@ impl StartState {
         } else {
             (layout.tabs.clone(), layout.add)
         };
-        let show_grips = matches!(
-            self.hover,
-            Some(Target::Tab(_) | Target::TabGrip(_) | Target::TabAdd)
-        ) || tab_dragging;
         let body_color = neutral_gray(0.50);
         let mut active_tab: Option<(D2D_RECT_F, usize)> = None;
         for tab in &visual_tabs {
@@ -2598,7 +2664,7 @@ impl StartState {
             let label_rect = rect(
                 r.left + 8.0,
                 r.top + 3.5,
-                (r.right - r.left - 30.0).max(1.0),
+                (r.right - r.left - 16.0).max(1.0),
                 20.0,
             );
             let label = match &self_rename {
@@ -2629,10 +2695,6 @@ impl StartState {
                 }
             }
             self.hits.push((r, Target::Tab(tab.index)));
-            if show_grips {
-                let grip = self.draw_tab_grip(r, tab.index);
-                self.hits.push((grip, Target::TabGrip(tab.index)));
-            }
         }
         if let Some(add) = visual_add {
             let r = self.mirror(shifted(add, -scroll));
@@ -2653,7 +2715,30 @@ impl StartState {
             );
             self.hits.push((r, Target::TabAdd));
         }
-        let body = self.mirror(shifted(layout.body, -scroll));
+        if self.show_tab_block_handle() {
+            let r = shifted(self.mirror(self.tab_handle_rect()), -scroll);
+            let hot = self.hover == Some(Target::TabBlockGrip)
+                || matches!(self.drag, Some(DragState::TabBlock(_)));
+            self.fill(r, 7.0, neutral_gray(if hot { 0.44 } else { 0.32 }));
+            if hot {
+                self.stroke_round(r, 7.0, color_with_alpha(self.tokens.accent, 0.55), 1.0);
+            }
+            let color = color_with_alpha(self.tokens.text_secondary, if hot { 0.95 } else { 0.70 });
+            let gx = r.left + (r.right - r.left - 6.0) * 0.5;
+            let gy = r.top + (r.bottom - r.top - 10.0) * 0.5;
+            for row in 0..3 {
+                for col in 0..2 {
+                    self.fill(
+                        rect(gx + col as f32 * 4.0, gy + row as f32 * 4.0, 2.0, 2.0),
+                        1.0,
+                        color,
+                    );
+                }
+            }
+            self.hits.push((r, Target::TabBlockGrip));
+        }
+        let body_animated = self.reorder_rect("tabbody".to_string(), self.mirror(layout.body));
+        let body = shifted(body_animated, -scroll);
         let active_drop = active_tab
             .as_ref()
             .is_some_and(|(_, index)| drag_body_target || drag_tab_target == Some(*index));
@@ -2709,7 +2794,7 @@ impl StartState {
                 let label_rect = rect(
                     r.left + 8.0,
                     r.top + 3.5,
-                    (r.right - r.left - 30.0).max(1.0),
+                    (r.right - r.left - 16.0).max(1.0),
                     20.0,
                 );
                 let label = match &self_rename {
@@ -2732,10 +2817,6 @@ impl StartState {
                 }
             }
             self.hits.push((r, Target::Tab(index)));
-            if show_grips {
-                let grip = self.draw_tab_grip(r, index);
-                self.hits.push((grip, Target::TabGrip(index)));
-            }
         }
         let tile_group = layout.tiles.first().map(|t| t.group);
         let tile_order = tile_group
@@ -3432,6 +3513,21 @@ impl StartState {
         visible_group_label(stored, index + 1, self.lang.t("sm.group_label"))
     }
 
+    fn tab_width(&self, label: &str) -> f32 {
+        let max_w = (self.main_w() - PAD * 2.0).max(TAB_MIN_W);
+        let measured = self
+            .surface
+            .create_font_ex(
+                glass_core::T_SECONDARY,
+                FontWeight::Medium,
+                TextAlign::Center,
+                self.lang.is_rtl(),
+            )
+            .map(|font| self.surface.measure_text_width(label, &font))
+            .unwrap_or_else(|_| label.chars().count() as f32 * 6.9);
+        tab_pill_width(measured, max_w)
+    }
+
     fn tab_label(&self, label: &str, weight: FontWeight, rect: D2D_RECT_F, color: D2D1_COLOR_F) {
         if label.is_empty() {
             return;
@@ -3660,6 +3756,12 @@ impl StartState {
                     }
                 }
             }
+            DragState::TabBlock(b) => {
+                b.y = y;
+                if !b.active && (y - b.start_y).abs() >= DRAG_THRESHOLD {
+                    b.active = true;
+                }
+            }
             DragState::Tab(t) => {
                 t.x = x;
                 t.y = y;
@@ -3679,6 +3781,13 @@ impl StartState {
             let slot = self.reorder_slot_at(source, x, y);
             if let Some(DragState::App(d)) = self.drag.as_mut() {
                 d.drop_slot = slot;
+            }
+        }
+        let block_active = matches!(&self.drag, Some(DragState::TabBlock(b)) if b.active);
+        if block_active {
+            let slot = self.block_slot_at_y(y);
+            if let Some(DragState::TabBlock(b)) = self.drag.as_mut() {
+                b.slot = slot;
             }
         }
         let tab_active = matches!(&self.drag, Some(DragState::Tab(t)) if t.active);
@@ -3709,6 +3818,13 @@ impl StartState {
 
     fn finish_drag_drop(&mut self, drag: DragState, x: f32, y: f32) {
         match drag {
+            DragState::TabBlock(b) if b.active => {
+                let slot = b.slot.min(self.pinned_row_count());
+                if self.prefs.set_tabs_row(Some(slot)) {
+                    self.prefs_changed = true;
+                }
+                self.rebuild();
+            }
             DragState::App(d) if d.active => {
                 let page = self.prefs.active_page().clone();
                 if let Some(to) = d.drop_slot {
@@ -4003,36 +4119,16 @@ impl StartState {
                 );
             }
             DragState::Tab(t) if t.active => {
-                if let Some(layout) = self.tab_layout() {
-                    let tabs = &layout.tabs;
-                    if !tabs.is_empty() {
-                        let slot = t.insert_slot.min(tabs.len());
-                        let (x, top, h) = if slot < tabs.len() {
-                            let r = shifted(tabs[slot].rect, -self.scroll);
-                            (r.left - 3.5, r.top, r.bottom - r.top)
-                        } else {
-                            let r = shifted(tabs[tabs.len() - 1].rect, -self.scroll);
-                            (r.right + 2.0, r.top, r.bottom - r.top)
-                        };
-                        self.fill(
-                            self.mirror(rect(x, top, 2.5, h)),
-                            1.25,
-                            color_with_alpha(self.tokens.accent, 0.9),
-                        );
-                    }
-                }
-                let w = tab_label_width(&t.name).min((self.width - 16.0).max(40.0));
+                let w = self.tab_width(&t.name);
                 let gx = (t.x - w * 0.5).clamp(4.0, (self.width - w - 4.0).max(4.0));
                 let gy = (t.y - 32.0).clamp(4.0, (self.height - 32.0).max(4.0));
                 let r = self.mirror(rect(gx, gy, w, 26.0));
                 self.fill(r, 8.0, color_with_alpha(self.tokens.pill_glass_bg, 0.96));
                 self.stroke_round(r, 8.0, self.tokens.border, 1.0);
-                self.text(
+                self.tab_label(
                     &t.name,
-                    glass_core::T_SECONDARY,
                     FontWeight::Medium,
-                    TextAlign::Center,
-                    rect(r.left + 4.0, r.top + 4.0, r.right - r.left - 8.0, 18.0),
+                    rect(r.left + 8.0, r.top + 4.0, (w - 16.0).max(1.0), 18.0),
                     self.tokens.text,
                 );
             }
@@ -4416,6 +4512,7 @@ fn create_state(
             last_title_click: None,
             rename_group: None,
             drag: None,
+            pointer: None,
             reorder_springs: HashMap::new(),
             resize_drag: None,
             toast: None,
@@ -4862,6 +4959,7 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 }
                 let x = x_px as f32 * 96.0 / st.dpi;
                 let y = y_px as f32 * 96.0 / st.dpi;
+                st.pointer = Some((x, y));
                 if st.scrollbar_drag.is_some() {
                     st.scrollbar_drag_to(y);
                     st.hover = Some(Target::Scrollbar);
@@ -5016,7 +5114,14 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                                     drop_slot: None,
                                 })
                             }),
-                        Some(Target::Tab(idx) | Target::TabGrip(idx)) => {
+                        Some(Target::TabBlockGrip) => Some(DragState::TabBlock(DragBlock {
+                            grab_offset: (y + st.scroll) - st.widget_strip_top(),
+                            start_y: y,
+                            y,
+                            active: false,
+                            slot: st.effective_widget_slot(),
+                        })),
+                        Some(Target::Tab(idx)) => {
                             let page = st.prefs.active_page();
                             let group = page.groups.get(idx).cloned();
                             let name = group
@@ -5069,6 +5174,7 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                     let active = match &drag {
                         DragState::App(d) => d.active,
                         DragState::Tab(t) => t.active,
+                        DragState::TabBlock(b) => b.active,
                     };
                     unsafe {
                         let _ = ReleaseCapture();
@@ -5160,7 +5266,7 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 Some(Target::Entry(i)) => context_menu(hwnd, i, x_px, y_px),
                 Some(Target::Link(i)) => link_menu(hwnd, i, x_px, y_px),
                 Some(Target::Power) => power_menu(hwnd, x_px, y_px),
-                Some(Target::Tab(i) | Target::TabGrip(i)) => tab_menu(hwnd, x_px, y_px, i),
+                Some(Target::Tab(i)) => tab_menu(hwnd, x_px, y_px, i),
                 None if is_home && over_pinned => home_menu(hwnd, x_px, y_px),
                 _ => {}
             }
@@ -5214,9 +5320,10 @@ mod tests {
     }
 
     #[test]
-    fn tab_label_width_has_floor_and_scales_with_text() {
-        assert_eq!(tab_label_width(""), TAB_MIN_W);
-        assert!(tab_label_width("Long tab") > tab_label_width("Tab"));
+    fn tab_pill_width_fits_text_with_floor_and_clamp() {
+        assert_eq!(tab_pill_width(0.0, 400.0), TAB_MIN_W);
+        assert!(tab_pill_width(120.0, 400.0) > tab_pill_width(40.0, 400.0));
+        assert_eq!(tab_pill_width(500.0, 120.0), 120.0);
     }
 
     #[test]
@@ -5324,46 +5431,5 @@ mod tests {
         assert_eq!(reorder_preview_order(4, 3, 1), vec![0, 3, 1, 2]);
         assert_eq!(reorder_preview_order(4, 1, 1), vec![0, 1, 2, 3]);
         assert_eq!(reorder_preview_order(2, 5, 0), vec![0, 1]);
-    }
-    #[test]
-    fn pinned_menu_region_honors_scroll_and_bounds() {
-        let (full_w, bottom) = (400.0, 600.0);
-        assert!(point_in_pinned_section(PAD, BODY_Y, 0.0, 2, full_w, bottom));
-        assert!(!point_in_pinned_section(
-            PAD - 1.0,
-            BODY_Y,
-            0.0,
-            2,
-            full_w,
-            bottom
-        ));
-        assert!(!point_in_pinned_section(
-            PAD + full_w + 1.0,
-            BODY_Y,
-            0.0,
-            2,
-            full_w,
-            bottom
-        ));
-        assert!(!point_in_pinned_section(
-            PAD,
-            BODY_Y - 1.0,
-            0.0,
-            2,
-            full_w,
-            bottom
-        ));
-        assert!(!point_in_pinned_section(
-            PAD,
-            BODY_Y + CELL_H * 2.0 + 1.0,
-            0.0,
-            2,
-            full_w,
-            bottom
-        ));
-        assert!(!point_in_pinned_section(PAD, 0.0, 500.0, 2, full_w, bottom));
-        assert!(!point_in_pinned_section(
-            PAD, BODY_Y, 0.0, 0, full_w, bottom
-        ));
     }
 }

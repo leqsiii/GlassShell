@@ -2,6 +2,23 @@
 
 All notable changes to GlassShell are documented in this file.
 
+## [1.1.4] - 2026-12-25
+
+### Added
+- **Start Menu pages:** up to 8 pages with their own pinned apps, switched by the dots, the arrows or the wheel.
+- **Start Menu tab groups,** and drag and drop between pinned apps, groups and pages.
+- **Resize the Start Menu** from any edge or corner, with an optional size lock.
+- **Settings, new *Start Menu* page:** recent files, keep the Dock visible, size lock.
+
+Thanks to [@xCDZ4](https://github.com/xCDZ4) for these ([#5](https://github.com/leqsiii/GlassShell/pull/5)).
+
+### Changed
+- The Start Menu layout is kept in `Data/Config/startmenu.json`, is part of backups and follows a moved portable folder.
+- All Apps: animated transitions, and the scrollbar hides when not used.
+
+### Fixed
+- A tap on the Win key over a maximized window opens the GlassShell Start Menu, not the Windows one.
+
 ## [1.1.3] - 2026-12-25
 
 ### Added

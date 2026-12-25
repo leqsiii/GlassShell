@@ -50,6 +50,7 @@ pub fn tab_from_id(id: &str) -> SettingsTab {
     match id {
         "general" => SettingsTab::General,
         "dock" => SettingsTab::Dock,
+        "start_menu" => SettingsTab::StartMenu,
         "previews" => SettingsTab::Previews,
         "topbar" => SettingsTab::TopBar,
         "island" => SettingsTab::Island,
@@ -287,6 +288,9 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
                 "lyrics" => draw_vec_music_note(surface, icon_cx, icon_cy, 24.0, icon_c),
                 "app_volume" => draw_vec_speaker(surface, icon_cx, icon_cy, 24.0, icon_c, false),
                 "focus_timer" => draw_vec_timer(surface, icon_cx, icon_cy, 24.0, icon_c),
+                "start_menu" => {
+                    glass_gfx::draw_vec_start_menu(surface, icon_cx, icon_cy, 24.0, icon_c)
+                }
                 "recent_files" => draw_vec_file_doc(surface, icon_cx, icon_cy, 24.0, icon_c, false),
                 "devices" => draw_vec_gamepad(surface, icon_cx, icon_cy, 24.0, icon_c),
                 "since_1_1" => draw_vec_widgets_grid(surface, icon_cx, icon_cy, 24.0, icon_c),

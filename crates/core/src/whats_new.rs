@@ -20,46 +20,46 @@ pub struct FeatureHighlight {
 
 pub const CURRENT_HIGHLIGHTS: &[FeatureHighlight] = &[
     FeatureHighlight {
+        id: "start_menu",
+        title_key: "wn.start_title",
+        desc_key: "wn.start_desc",
+        target_tab_id: "start_menu",
+        is_new: true,
+    },
+    FeatureHighlight {
         id: "lyrics",
         title_key: "wn.lyrics_title",
         desc_key: "wn.lyrics_desc",
         target_tab_id: "music",
-        is_new: true,
+        is_new: false,
     },
     FeatureHighlight {
         id: "app_volume",
         title_key: "wn.volume_title",
         desc_key: "wn.volume_desc",
         target_tab_id: "island",
-        is_new: true,
+        is_new: false,
     },
     FeatureHighlight {
         id: "focus_timer",
         title_key: "wn.focus_title",
         desc_key: "wn.focus_desc",
         target_tab_id: "island",
-        is_new: true,
+        is_new: false,
     },
     FeatureHighlight {
         id: "recent_files",
         title_key: "wn.recent_title",
         desc_key: "wn.recent_desc",
         target_tab_id: "dock",
-        is_new: true,
+        is_new: false,
     },
     FeatureHighlight {
         id: "devices",
         title_key: "wn.devices_title",
         desc_key: "wn.devices_desc",
         target_tab_id: "battery",
-        is_new: true,
-    },
-    FeatureHighlight {
-        id: "fixes",
-        title_key: "wn.fix_title",
-        desc_key: "wn.fix_desc",
-        target_tab_id: "music",
-        is_new: true,
+        is_new: false,
     },
     FeatureHighlight {
         id: "since_1_1",

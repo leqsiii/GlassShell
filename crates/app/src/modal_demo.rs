@@ -286,7 +286,7 @@ fn show(name: &str) {
                 [
                     (
                         "Note",
-                        "GlassShell 1.1.3\n• Drag to the desktop\n• Dock trigger zone",
+                        "GlassShell 1.1.4\n• Drag to the desktop\n• Dock trigger zone",
                     ),
                     ("Shopping", "- [ ] Milk\n- [ ] Coffee"),
                     ("", "Call the service centre on Friday"),

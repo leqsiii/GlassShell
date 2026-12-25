@@ -121,6 +121,7 @@ const PAGER_BAND: f32 = 32.0;
 const RESIZE_ZONE: f32 = 7.0;
 const RESIZE_SLOP: f32 = 2.0;
 const DRAG_THRESHOLD: f32 = 4.0;
+const PAGER_HOVER_SWITCH_MS: u128 = 450;
 const TOAST_MS: u128 = 2200;
 
 pub const START_MENU_DEFAULT_WIDTH: f32 = WIDTH;
@@ -308,6 +309,21 @@ fn reorder_preview_order(len: usize, from: usize, to: usize) -> Vec<usize> {
     order
 }
 
+fn pager_page_index(target: Target, current: usize, pages: usize) -> Option<usize> {
+    match target {
+        Target::PageDot(i) if i < pages && i != current => Some(i),
+        Target::PagePrev if pages > 1 => Some((current + pages - 1) % pages),
+        Target::PageNext if pages > 1 => Some((current + 1) % pages),
+        _ => None,
+    }
+}
+
+fn page_slide_from(direction: i32, rtl: bool) -> (f32, f32) {
+    let d = direction.signum() as f32;
+    let sign = if rtl { -1.0 } else { 1.0 };
+    (d * sign * CARD_ENTER_SLIDE_DIP * 2.0, 0.0)
+}
+
 fn char_boundary(text: &str, char_idx: usize) -> usize {
     text.char_indices()
         .nth(char_idx)
@@ -430,12 +446,15 @@ struct DragApp {
     launch_path: String,
     name: String,
     source: AppSource,
+    source_page: String,
+    source_group: Option<String>,
     start_x: f32,
     start_y: f32,
     x: f32,
     y: f32,
     active: bool,
     drop_slot: Option<DropSlot>,
+    page_hover: Option<(usize, Instant)>,
 }
 
 struct ReorderPos {
@@ -756,6 +775,9 @@ struct StartState {
     /// 0 when a view has just been switched to, 1 once it has arrived.
     view_spring: Spring,
     view_from: (f32, f32),
+    /// Page slide inside Home: 0 when a page has just been switched to, 1 once it has arrived.
+    page_spring: Spring,
+    page_from: (f32, f32),
     /// The keyboard's highlight, which glides between items: x, y, width, height.
     pill: [Spring; 4],
     pill_alpha: Spring,
@@ -851,6 +873,19 @@ impl StartState {
 
     fn pager_visible(&self) -> bool {
         self.view == View::Home && self.prefs.pages.len() > 1
+    }
+
+    fn pager_page_target_at(&self, x: f32, y: f32) -> Option<usize> {
+        let target = self.hits.iter().rev().find_map(|(r, t)| {
+            (contains(r, x, y)
+                && matches!(t, Target::PageDot(_) | Target::PagePrev | Target::PageNext))
+            .then_some(*t)
+        })?;
+        pager_page_index(
+            target,
+            self.prefs.active_page_index(),
+            self.prefs.pages.len(),
+        )
     }
 
     fn content_bottom(&self) -> f32 {
@@ -1988,6 +2023,7 @@ impl StartState {
         if !self.tokens.motion.enabled {
             self.pill_alpha.snap(self.pill_alpha.target);
             self.view_spring.snap(1.0);
+            self.page_spring.snap(1.0);
             self.press.snap(1.0);
         }
     }
@@ -2139,6 +2175,7 @@ impl StartState {
 
         let mut content = self.cascading();
         content |= motion.step_spring(&mut self.view_spring, dt);
+        content |= motion.step_spring(&mut self.page_spring, dt);
         content |= motion.step_spring(&mut self.press, dt);
         if motion.step_spring(&mut self.scroll_spring, dt)
             || self.scroll != self.scroll_spring.value
@@ -2167,6 +2204,24 @@ impl StartState {
         }
         // Toast and drag overlay are painted live, never cached in hover snapshots.
         let had_toast = self.toast.is_some();
+        let page_drag_hover = match &self.drag {
+            Some(DragState::App(d)) if d.active => d.page_hover,
+            _ => None,
+        };
+        if let Some((target, since)) = page_drag_hover {
+            let current = self.prefs.active_page_index();
+            if target != current {
+                content = true;
+                if since.elapsed().as_millis() >= PAGER_HOVER_SWITCH_MS {
+                    let dir = if target > current { 1 } else { -1 };
+                    self.set_page_index(target, dir);
+                    if let Some(DragState::App(d)) = self.drag.as_mut() {
+                        d.page_hover = None;
+                        d.drop_slot = None;
+                    }
+                }
+            }
+        }
         // In the results a passing pointer also marks rows, so they are always painted whole.
         let only_highlight =
             !content && self.view != View::Search && !had_toast && self.drag.is_none();
@@ -2611,6 +2666,15 @@ impl StartState {
             self.view_from.0 * (1.0 - arrived),
             self.view_from.1 * (1.0 - arrived),
         );
+        let page_arrived = self.page_spring.value;
+        let (pdx, pdy) = if self.view == View::Home {
+            (
+                self.page_from.0 * (1.0 - page_arrived),
+                self.page_from.1 * (1.0 - page_arrived),
+            )
+        } else {
+            (0.0, 0.0)
+        };
         let main = self.mirror(rect(
             0.0,
             HEADER_Y - 4.0,
@@ -2620,15 +2684,29 @@ impl StartState {
         unsafe {
             self.surface
                 .d2d_ctx
-                .SetTransform(&Matrix3x2::translation(dx, dy));
+                .SetTransform(&Matrix3x2::translation(dx + pdx, dy + pdy));
         }
         {
             let _fade = self.surface.push_opacity_layer(arrived, main);
-            match self.view {
-                View::Home => self.draw_home(),
-                View::AllApps => self.draw_all_apps(),
-                View::Search => self.draw_search(),
+            if self.view == View::Home && page_arrived < 1.0 {
+                let _page_fade = self.surface.push_opacity_layer(page_arrived, main);
+                self.draw_home();
+            } else {
+                match self.view {
+                    View::Home => self.draw_home(),
+                    View::AllApps => self.draw_all_apps(),
+                    View::Search => self.draw_search(),
+                }
             }
+        }
+        unsafe {
+            self.surface
+                .d2d_ctx
+                .SetTransform(&Matrix3x2::translation(dx, dy));
+        }
+        if self.view == View::Home {
+            let _fade = self.surface.push_opacity_layer(arrived, main);
+            self.draw_pager();
         }
         unsafe {
             self.surface.d2d_ctx.SetTransform(&Matrix3x2::identity());
@@ -2868,8 +2946,9 @@ impl StartState {
         let self_rename = self.rename_group.clone();
         let drag_tab_target = self.drag_tab_target();
         let drag_body_target = self.drag_body_target();
+        let active_page_id = self.prefs.active_page().id.clone();
         let app_drag = match &self.drag {
-            Some(DragState::App(d)) if d.active => {
+            Some(DragState::App(d)) if d.active && d.source_page == active_page_id => {
                 Some((d.source, d.drop_slot, d.launch_path.clone()))
             }
             _ => None,
@@ -3146,6 +3225,10 @@ impl StartState {
         }
         let pages = self.prefs.pages.len();
         let current = self.prefs.active_page_index();
+        let drag_hover_page = match &self.drag {
+            Some(DragState::App(d)) if d.active => d.page_hover.map(|(i, _)| i),
+            _ => None,
+        };
         let cx = self.main_w() * 0.5;
         let cy = self.footer_top() - 14.0;
         let compact = pages > 7;
@@ -3198,7 +3281,7 @@ impl StartState {
         } else {
             for i in 0..pages {
                 let dx = cx + (i as f32 - (pages - 1) as f32 * 0.5) * 14.0;
-                let hovered = self.hover == Some(Target::PageDot(i));
+                let hovered = self.hover == Some(Target::PageDot(i)) || drag_hover_page == Some(i);
                 let active = i == current;
                 let radius = if active { 4.5 } else { 3.0 };
                 let color = color_with_alpha(
@@ -3309,9 +3392,19 @@ impl StartState {
             .iter()
             .take_while(|(s, _)| *s == Section::Pinned)
             .count();
+        let active_page_id = self.prefs.active_page().id.clone();
         let app_drag = match &self.drag {
-            Some(DragState::App(d)) if d.active => {
+            Some(DragState::App(d)) if d.active && d.source_page == active_page_id => {
                 Some((d.source, d.drop_slot, d.launch_path.clone()))
+            }
+            _ => None,
+        };
+        let cross_page_pinned_slot = match &self.drag {
+            Some(DragState::App(d)) if d.active && d.source_page != active_page_id => {
+                match d.drop_slot {
+                    Some(DropSlot::Pinned(idx)) => Some(idx),
+                    _ => None,
+                }
             }
             _ => None,
         };
@@ -3405,8 +3498,12 @@ impl StartState {
             r.top = r.top.max(BODY_Y);
             r.bottom = r.bottom.min(bottom);
         }
-        if let Some((AppSource::Tab(..), Some(DropSlot::Pinned(idx)), _)) = app_drag.as_ref() {
-            let cell = self.pinned_cell_rect(*idx, full_w);
+        let pinned_slot_highlight = match app_drag.as_ref() {
+            Some((AppSource::Tab(..), Some(DropSlot::Pinned(idx)), _)) => Some(*idx),
+            _ => cross_page_pinned_slot,
+        };
+        if let Some(idx) = pinned_slot_highlight {
+            let cell = self.pinned_cell_rect(idx, full_w);
             if cell.bottom > BODY_Y && cell.top < bottom {
                 let r = self.mirror(rect(
                     cell.left + 4.0,
@@ -3418,7 +3515,6 @@ impl StartState {
                 self.stroke_round(r, 10.0, color_with_alpha(self.tokens.accent, 0.85), 1.5);
             }
         }
-        self.draw_pager();
     }
 
     fn draw_all_apps(&mut self) {
@@ -3928,10 +4024,10 @@ impl StartState {
         }
         let current = self.prefs.active_page_index();
         let next = (current as i32 + delta).rem_euclid(pages as i32) as usize;
-        self.set_page_index(next);
+        self.set_page_index(next, delta.signum());
     }
 
-    fn set_page_index(&mut self, index: usize) {
+    fn set_page_index(&mut self, index: usize, direction: i32) {
         let Some(id) = self.prefs.pages.get(index).map(|p| p.id.clone()) else {
             return;
         };
@@ -3943,6 +4039,17 @@ impl StartState {
             self.rename_page = None;
             self.last_title_click = None;
             self.rebuild();
+            self.hover = None;
+            self.glow = HoverFade::default();
+            self.pressed = None;
+            if direction != 0 && self.tokens.motion.enabled {
+                self.page_from = page_slide_from(direction, self.lang.is_rtl());
+                self.page_spring.snap(0.0);
+                self.page_spring.set_target(1.0);
+            } else {
+                self.page_from = (0.0, 0.0);
+                self.page_spring.snap(1.0);
+            }
         }
     }
 
@@ -4081,13 +4188,30 @@ impl StartState {
                 }
             }
         }
-        let app_source = match &self.drag {
-            Some(DragState::App(d)) if d.active => Some(d.source),
+        let app_drag = match &self.drag {
+            Some(DragState::App(d)) if d.active => {
+                Some((d.source, d.source_page.clone(), d.page_hover))
+            }
             _ => None,
         };
-        if let Some(source) = app_source {
-            let slot = self.reorder_slot_at(source, x, y);
+        if let Some((source, source_page, page_hover)) = app_drag {
+            let active_id = self.prefs.active_page().id.clone();
+            let pager_target = self.pager_page_target_at(x, y);
+            let slot = if pager_target.is_some() {
+                None
+            } else if source_page == active_id {
+                self.reorder_slot_at(source, x, y)
+            } else {
+                self.pinned_drop_slot_at(x, y).map(DropSlot::Pinned)
+            };
             if let Some(DragState::App(d)) = self.drag.as_mut() {
+                d.page_hover = match pager_target {
+                    Some(target) => match page_hover {
+                        Some((i, since)) if i == target => Some((i, since)),
+                        _ => Some((target, Instant::now())),
+                    },
+                    None => None,
+                };
                 d.drop_slot = slot;
             }
         }
@@ -4152,6 +4276,45 @@ impl StartState {
                 self.rebuild();
             }
             DragState::App(d) if d.active => {
+                let active_id = self.prefs.active_page().id.clone();
+                if d.source_page != active_id {
+                    let page = self.prefs.active_page().clone();
+                    let to_group = self
+                        .tab_at(x, y)
+                        .and_then(|idx| page.groups.get(idx).map(|g| g.id.clone()))
+                        .or_else(|| {
+                            if self.tab_body_at(x, y) {
+                                self.active_group_index()
+                                    .and_then(|idx| page.groups.get(idx).map(|g| g.id.clone()))
+                            } else {
+                                None
+                            }
+                        });
+                    let changed = match to_group {
+                        Some(gid) => self.prefs.move_app_to_page_group(
+                            &d.source_page,
+                            d.source_group.as_deref(),
+                            &d.launch_path,
+                            &active_id,
+                            &gid,
+                        ),
+                        None => {
+                            let idx = self.pinned_drop_slot_at(x, y).unwrap_or(page.pinned.len());
+                            self.prefs.move_app_to_page_pinned(
+                                &d.source_page,
+                                d.source_group.as_deref(),
+                                &d.launch_path,
+                                &active_id,
+                                idx,
+                            )
+                        }
+                    };
+                    if changed {
+                        self.prefs_changed = true;
+                        self.rebuild();
+                    }
+                    return;
+                }
                 let page = self.prefs.active_page().clone();
                 if let Some(to) = d.drop_slot {
                     let changed = match (d.source, to) {
@@ -4841,6 +5004,8 @@ fn create_state(
             fade: 0.0,
             view_spring: Spring::new(1.0, morph),
             view_from: (0.0, 0.0),
+            page_spring: Spring::new(1.0, morph),
+            page_from: (0.0, 0.0),
             pill: [Spring::new(0.0, snappy); 4],
             pill_alpha: Spring::new(0.0, snappy),
             glow: HoverFade::default(),
@@ -5488,36 +5653,46 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                                     launch_path: a.launch_path,
                                     name: a.name,
                                     source: AppSource::Pinned,
+                                    source_page: st.prefs.active_page().id.clone(),
+                                    source_group: None,
                                     start_x: x,
                                     start_y: y,
                                     x,
                                     y,
                                     active: false,
                                     drop_slot: None,
+                                    page_hover: None,
                                 }))
                             }
                             _ => None,
                         },
-                        Some(Target::TabApp(g, ai)) => st
-                            .prefs
-                            .active_page()
-                            .groups
-                            .get(g)
-                            .and_then(|gr| gr.apps.get(ai))
-                            .cloned()
-                            .map(|a| {
-                                DragState::App(DragApp {
-                                    launch_path: a.launch_path,
-                                    name: a.name,
-                                    source: AppSource::Tab(g, ai),
-                                    start_x: x,
-                                    start_y: y,
-                                    x,
-                                    y,
-                                    active: false,
-                                    drop_slot: None,
+                        Some(Target::TabApp(g, ai)) => {
+                            let source_page = st.prefs.active_page().id.clone();
+                            let source_group =
+                                st.prefs.active_page().groups.get(g).map(|gr| gr.id.clone());
+                            st.prefs
+                                .active_page()
+                                .groups
+                                .get(g)
+                                .and_then(|gr| gr.apps.get(ai))
+                                .cloned()
+                                .map(|a| {
+                                    DragState::App(DragApp {
+                                        launch_path: a.launch_path,
+                                        name: a.name,
+                                        source: AppSource::Tab(g, ai),
+                                        source_page,
+                                        source_group,
+                                        start_x: x,
+                                        start_y: y,
+                                        x,
+                                        y,
+                                        active: false,
+                                        drop_slot: None,
+                                        page_hover: None,
+                                    })
                                 })
-                            }),
+                        }
                         Some(Target::TabBlockGrip) => Some(DragState::TabBlock(DragBlock {
                             grab_offset: (y + st.scroll) - st.widget_strip_top(),
                             start_y: y,
@@ -5623,7 +5798,17 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                     Some(Target::TabApp(g, a)) => st.activate_tab_app(g, a),
                     Some(Target::PagePrev) => st.switch_page(-1),
                     Some(Target::PageNext) => st.switch_page(1),
-                    Some(Target::PageDot(i)) => st.set_page_index(i),
+                    Some(Target::PageDot(i)) => {
+                        let cur = st.prefs.active_page_index();
+                        let dir = if i > cur {
+                            1
+                        } else if i < cur {
+                            -1
+                        } else {
+                            0
+                        };
+                        st.set_page_index(i, dir);
+                    }
                     Some(Target::PageTitle) if st.rename_page.is_none() => {
                         let now = Instant::now();
                         let double = st
@@ -5718,6 +5903,32 @@ mod tests {
         assert!(!point_in_home_body(300.0, bottom + 1.0, main_w, bottom));
         assert!(!point_in_home_body(300.0, BODY_Y, main_w, BODY_Y - 1.0));
     }
+    #[test]
+    fn pager_page_index_maps_dots_and_arrows() {
+        assert_eq!(pager_page_index(Target::PageDot(2), 0, 3), Some(2));
+        assert_eq!(pager_page_index(Target::PageDot(0), 0, 3), None);
+        assert_eq!(pager_page_index(Target::PageDot(5), 0, 3), None);
+        assert_eq!(pager_page_index(Target::PagePrev, 0, 3), Some(2));
+        assert_eq!(pager_page_index(Target::PageNext, 2, 3), Some(0));
+        assert_eq!(pager_page_index(Target::PageNext, 0, 1), None);
+        assert_eq!(pager_page_index(Target::PagePrev, 0, 1), None);
+        assert_eq!(pager_page_index(Target::Power, 0, 3), None);
+    }
+
+    #[test]
+    fn page_slide_direction_mirrors_for_rtl() {
+        let (fwd, fwd_y) = page_slide_from(1, false);
+        let (back, back_y) = page_slide_from(-1, false);
+        assert!(fwd > 0.0 && fwd_y == 0.0);
+        assert!(back < 0.0 && back_y == 0.0);
+        let (rtl_fwd, _) = page_slide_from(1, true);
+        let (rtl_back, _) = page_slide_from(-1, true);
+        assert!(rtl_fwd < 0.0);
+        assert!(rtl_back > 0.0);
+        assert_eq!(page_slide_from(0, false), (0.0, 0.0));
+        assert_eq!(page_slide_from(0, true), (0.0, 0.0));
+    }
+
     #[test]
     fn pinned_drop_slot_maps_rows_and_clamps_to_end() {
         let (full_w, cols) = (400.0, 4);

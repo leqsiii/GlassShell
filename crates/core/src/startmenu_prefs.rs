@@ -559,6 +559,176 @@ impl StartMenuPrefs {
         true
     }
 
+    /// Moves an app from one page (pinned or a group) to another page's pinned apps.
+    pub fn move_app_to_page_pinned(
+        &mut self,
+        from_page: &str,
+        from_group: Option<&str>,
+        launch_path: &str,
+        to_page: &str,
+        target_index: usize,
+    ) -> bool {
+        let path = sanitize_start_menu_launch_path(launch_path);
+        if path.is_empty() || from_page == to_page {
+            return false;
+        }
+        let Some(from_idx) = self.pages.iter().position(|p| p.id == from_page) else {
+            return false;
+        };
+        let Some(to_idx) = self.pages.iter().position(|p| p.id == to_page) else {
+            return false;
+        };
+        let app = match from_group {
+            Some(gid) => {
+                let Some(group) = self.pages[from_idx].groups.iter().find(|g| g.id == gid) else {
+                    return false;
+                };
+                let Some(app) = group
+                    .apps
+                    .iter()
+                    .find(|a| a.launch_path.eq_ignore_ascii_case(&path))
+                else {
+                    return false;
+                };
+                app.clone()
+            }
+            None => {
+                let Some(app) = self.pages[from_idx]
+                    .pinned
+                    .iter()
+                    .find(|a| a.launch_path.eq_ignore_ascii_case(&path))
+                else {
+                    return false;
+                };
+                app.clone()
+            }
+        };
+        let dest = &self.pages[to_idx];
+        if dest.pinned.len() >= MAX_START_MENU_PINNED
+            || dest
+                .pinned
+                .iter()
+                .any(|a| a.launch_path.eq_ignore_ascii_case(&path))
+        {
+            return false;
+        }
+        match from_group {
+            Some(gid) => {
+                if let Some(group) = self.pages[from_idx].groups.iter_mut().find(|g| g.id == gid) {
+                    if let Some(pos) = group
+                        .apps
+                        .iter()
+                        .position(|a| a.launch_path.eq_ignore_ascii_case(&path))
+                    {
+                        group.apps.remove(pos);
+                    }
+                }
+            }
+            None => {
+                if let Some(pos) = self.pages[from_idx]
+                    .pinned
+                    .iter()
+                    .position(|a| a.launch_path.eq_ignore_ascii_case(&path))
+                {
+                    self.pages[from_idx].pinned.remove(pos);
+                }
+            }
+        }
+        let target = target_index.min(self.pages[to_idx].pinned.len());
+        self.pages[to_idx].pinned.insert(target, app);
+        self.validate_and_clamp();
+        true
+    }
+
+    /// Moves an app from one page (pinned or a group) into another page's group.
+    pub fn move_app_to_page_group(
+        &mut self,
+        from_page: &str,
+        from_group: Option<&str>,
+        launch_path: &str,
+        to_page: &str,
+        to_group: &str,
+    ) -> bool {
+        let path = sanitize_start_menu_launch_path(launch_path);
+        if path.is_empty() || from_page == to_page {
+            return false;
+        }
+        let Some(from_idx) = self.pages.iter().position(|p| p.id == from_page) else {
+            return false;
+        };
+        let Some(to_idx) = self.pages.iter().position(|p| p.id == to_page) else {
+            return false;
+        };
+        let app = match from_group {
+            Some(gid) => {
+                let Some(group) = self.pages[from_idx].groups.iter().find(|g| g.id == gid) else {
+                    return false;
+                };
+                let Some(app) = group
+                    .apps
+                    .iter()
+                    .find(|a| a.launch_path.eq_ignore_ascii_case(&path))
+                else {
+                    return false;
+                };
+                app.clone()
+            }
+            None => {
+                let Some(app) = self.pages[from_idx]
+                    .pinned
+                    .iter()
+                    .find(|a| a.launch_path.eq_ignore_ascii_case(&path))
+                else {
+                    return false;
+                };
+                app.clone()
+            }
+        };
+        let Some(dest_group) = self.pages[to_idx].groups.iter().find(|g| g.id == to_group) else {
+            return false;
+        };
+        if dest_group.apps.len() >= MAX_START_MENU_GROUP_APPS
+            || dest_group
+                .apps
+                .iter()
+                .any(|a| a.launch_path.eq_ignore_ascii_case(&path))
+        {
+            return false;
+        }
+        match from_group {
+            Some(gid) => {
+                if let Some(group) = self.pages[from_idx].groups.iter_mut().find(|g| g.id == gid) {
+                    if let Some(pos) = group
+                        .apps
+                        .iter()
+                        .position(|a| a.launch_path.eq_ignore_ascii_case(&path))
+                    {
+                        group.apps.remove(pos);
+                    }
+                }
+            }
+            None => {
+                if let Some(pos) = self.pages[from_idx]
+                    .pinned
+                    .iter()
+                    .position(|a| a.launch_path.eq_ignore_ascii_case(&path))
+                {
+                    self.pages[from_idx].pinned.remove(pos);
+                }
+            }
+        }
+        if let Some(group) = self.pages[to_idx]
+            .groups
+            .iter_mut()
+            .find(|g| g.id == to_group)
+        {
+            group.apps.push(app);
+        }
+        self.pages[to_idx].active_group = to_group.to_string();
+        self.validate_and_clamp();
+        true
+    }
+
     /// Adds a clean unnamed group with no apps (a single blank initial tab) to the active page.
     pub fn add_empty_group(&mut self) -> Option<String> {
         let page = self.active_page_mut();
@@ -1248,6 +1418,133 @@ mod tests {
         assert!(!prefs.move_group_app_to_pinned(&g, "C:\\a.exe", 0));
         assert_eq!(prefs.active_page().groups[0].apps.len(), 1);
         assert_eq!(prefs.active_page().pinned.len(), MAX_START_MENU_PINNED);
+    }
+
+    #[test]
+    fn move_app_between_pages_pinned_and_group_variants() {
+        let mut prefs = StartMenuPrefs::default();
+        let p1 = BASE_START_MENU_PAGE_ID.to_string();
+        let p2 = prefs.add_page().unwrap();
+        prefs.set_active_page(&p1);
+        prefs.active_page_mut().pinned = vec![
+            app("A", "C:\\a.exe"),
+            app("B", "C:\\b.exe"),
+            app("G", "C:\\g.exe"),
+        ];
+        let g1 = prefs.add_group("G1", vec![app("T", "C:\\t.exe")]).unwrap();
+        prefs.set_active_page(&p2);
+        prefs.active_page_mut().pinned = vec![app("P", "C:\\p.exe")];
+        let g2 = prefs.add_empty_group().unwrap();
+
+        // pinned -> pinned inserts at index
+        assert!(prefs.move_app_to_page_pinned(&p1, None, "C:\\a.exe", &p2, 0));
+        let p2_paths: Vec<String> = prefs.pages[1]
+            .pinned
+            .iter()
+            .map(|a| a.launch_path.clone())
+            .collect();
+        assert_eq!(p2_paths, vec!["C:\\a.exe", "C:\\p.exe"]);
+        assert_eq!(prefs.pages[0].pinned.len(), 2);
+
+        // pinned -> group appends and activates the group
+        assert!(prefs.move_app_to_page_group(&p1, None, "C:\\g.exe", &p2, &g2));
+        assert_eq!(prefs.pages[1].active_group, g2);
+        let g2_apps: Vec<String> = prefs.pages[1]
+            .groups
+            .iter()
+            .find(|g| g.id == g2)
+            .unwrap()
+            .apps
+            .iter()
+            .map(|a| a.launch_path.clone())
+            .collect();
+        assert_eq!(g2_apps, vec!["C:\\g.exe"]);
+        assert_eq!(prefs.pages[0].pinned.len(), 1);
+
+        // group -> pinned clamps index to the end
+        assert!(prefs.move_app_to_page_pinned(&p1, Some(&g1), "C:\\t.exe", &p2, 99));
+        let p2_paths: Vec<String> = prefs.pages[1]
+            .pinned
+            .iter()
+            .map(|a| a.launch_path.clone())
+            .collect();
+        assert_eq!(p2_paths, vec!["C:\\a.exe", "C:\\p.exe", "C:\\t.exe"]);
+        assert!(prefs.pages[0].groups[0].apps.is_empty());
+
+        // group -> group
+        prefs.pages[0].groups[0].apps.push(app("T2", "C:\\t2.exe"));
+        let g3 = {
+            prefs.set_active_page(&p2);
+            let g3 = prefs.add_empty_group().unwrap();
+            prefs.set_active_page(&p1);
+            g3
+        };
+        assert!(prefs.move_app_to_page_group(&p1, Some(&g1), "C:\\t2.exe", &p2, &g3));
+        assert_eq!(prefs.pages[1].active_group, g3);
+        assert_eq!(
+            prefs.pages[1]
+                .groups
+                .iter()
+                .find(|g| g.id == g3)
+                .unwrap()
+                .apps
+                .len(),
+            1
+        );
+        assert!(prefs.pages[0].groups[0].apps.is_empty());
+    }
+
+    #[test]
+    fn move_app_between_pages_rejects_invalid_and_duplicates() {
+        let mut prefs = StartMenuPrefs::default();
+        let p1 = BASE_START_MENU_PAGE_ID.to_string();
+        let p2 = prefs.add_page().unwrap();
+        prefs.set_active_page(&p1);
+        prefs.active_page_mut().pinned = vec![app("A", "C:\\a.exe")];
+        let g1 = prefs.add_group("G1", vec![app("B", "C:\\b.exe")]).unwrap();
+        prefs.set_active_page(&p2);
+        prefs.active_page_mut().pinned = vec![app("Dup", "c:\\a.exe")];
+        let g2 = prefs.add_empty_group().unwrap();
+
+        // Same page, missing page, missing group, missing app.
+        assert!(!prefs.move_app_to_page_pinned(&p1, None, "C:\\a.exe", &p1, 0));
+        assert!(!prefs.move_app_to_page_pinned("missing", None, "C:\\a.exe", &p2, 0));
+        assert!(!prefs.move_app_to_page_group(&p1, None, "C:\\a.exe", &p2, "missing"));
+        assert!(!prefs.move_app_to_page_pinned(&p1, Some("missing"), "C:\\b.exe", &p2, 0));
+        assert!(!prefs.move_app_to_page_pinned(&p1, None, "C:\\missing.exe", &p2, 0));
+
+        // Duplicate in destination pinned/group keeps both pages intact.
+        assert!(!prefs.move_app_to_page_pinned(&p1, None, "C:\\a.exe", &p2, 0));
+        assert_eq!(prefs.pages[0].pinned.len(), 1);
+        assert_eq!(prefs.pages[1].pinned.len(), 1);
+        prefs.pages[1]
+            .groups
+            .iter_mut()
+            .find(|g| g.id == g2)
+            .unwrap()
+            .apps
+            .push(app("Dup", "C:\\B.EXE"));
+        assert!(!prefs.move_app_to_page_group(&p1, Some(&g1), "C:\\b.exe", &p2, &g2));
+        assert_eq!(prefs.pages[0].groups[0].apps.len(), 1);
+        assert_eq!(prefs.pages[1].groups[0].apps.len(), 1);
+
+        // Destination pinned full.
+        prefs.pages[1].pinned = (0..MAX_START_MENU_PINNED)
+            .map(|i| app(&format!("P{i}"), &format!("C:\\p{i}.exe")))
+            .collect();
+        assert!(!prefs.move_app_to_page_pinned(&p1, None, "C:\\a.exe", &p2, 0));
+        assert_eq!(prefs.pages[0].pinned.len(), 1);
+
+        // Destination group full.
+        prefs.pages[1].groups[0].apps = (0..MAX_START_MENU_GROUP_APPS)
+            .map(|i| app(&format!("Q{i}"), &format!("C:\\q{i}.exe")))
+            .collect();
+        assert!(!prefs.move_app_to_page_group(&p1, None, "C:\\a.exe", &p2, &g2));
+        assert_eq!(prefs.pages[0].pinned.len(), 1);
+        assert_eq!(
+            prefs.pages[1].groups[0].apps.len(),
+            MAX_START_MENU_GROUP_APPS
+        );
     }
 
     #[test]

@@ -10,8 +10,10 @@ pub mod com_guard;
 pub mod deferred;
 pub mod dongle_mouse;
 pub mod drag_out;
+pub mod ear_pause;
 pub mod file_search;
 pub mod file_transfers;
+pub mod gamepad;
 pub mod global_menu;
 pub mod haptics;
 pub mod hardware_events;
@@ -51,7 +53,10 @@ pub use adaptive_profiles::{
     AppChromeProfile, AppProfileCategory, ChromeSamplingStrategy, APP_CHROME_PROFILES,
     DEFAULT_APP_CHROME_PROFILE,
 };
-pub use airpods::{is_proximity_model, pods_battery, stop_pods_watch, watch_pods};
+pub use airpods::{
+    fresh_pods_battery, is_proximity_model, pods_battery, pods_worn, set_pods_wanted,
+    stop_pods_watch, watch_pods,
+};
 pub use appbar::{
     capture_all_original_monitor_work_areas, compute_expected_monitor_work_area,
     enumerate_monitors, is_applying_managed_work_area, restore_all_monitor_work_areas,
@@ -104,11 +109,13 @@ pub use clipboard::{
 pub use com_guard::{classify_coinit_hr, ensure_process_mta_alive, ComApartmentGuard};
 pub use dongle_mouse::{dongle_mice, refresh_dongle_mice, DongleMouse};
 pub use drag_out::{build_dropfiles_buffer, copy_files_to_clipboard_hdrop, start_native_file_drag};
+pub use ear_pause::{on_worn_change, shutdown_ear_pause, stop_ear_pause};
 pub use file_transfers::{
     classify_partial_download_name, current_native_transfer, format_transfer_bytes,
     format_transfer_speed, parse_explorer_progress_percent, FileTransferMonitor,
     NativeTransferInfo, NativeTransferKind, TransferCallback,
 };
+pub use gamepad::{gamepads, refresh_gamepads, without_listed, Gamepad, PadLevel};
 pub use global_menu::{GlobalMenuItem, GlobalMenuService};
 pub use haptics::{
     crossed_slider_detent, has_haptic_touchpad, is_haptics_enabled, set_haptics_enabled,

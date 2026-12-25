@@ -1010,38 +1010,7 @@ pub fn collect_notification_items(
     items
 }
 
-pub fn format_remaining_duration(secs: Option<u32>, lang: UiLang) -> String {
-    match secs {
-        Some(s) if s > 60 => {
-            let h = s / 3600;
-            let m = (s % 3600) / 60;
-            match lang {
-                UiLang::Ru => {
-                    if h > 0 {
-                        format!("{h} ч {m} мин")
-                    } else {
-                        format!("{m} мин")
-                    }
-                }
-                UiLang::Uk => {
-                    if h > 0 {
-                        format!("{h} год {m} хв")
-                    } else {
-                        format!("{m} хв")
-                    }
-                }
-                _ => {
-                    if h > 0 {
-                        format!("{h}h {m}m")
-                    } else {
-                        format!("{m}m")
-                    }
-                }
-            }
-        }
-        _ => String::new(),
-    }
-}
+pub use glass_core::format_remaining_duration;
 
 pub fn collect_sibling_images(path_str: &str) -> (Vec<PathBuf>, usize) {
     let trimmed = path_str.trim();

@@ -10844,11 +10844,11 @@ unsafe extern "system" fn topbar_backdrop_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    glass_gfx::theme_fade::stay_under_picture(msg, lparam);
-    if glass_gfx::quits_on_close(msg) {
-        return LRESULT(0);
-    }
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        glass_gfx::theme_fade::stay_under_picture(msg, lparam);
+        if glass_gfx::quits_on_close(msg) {
+            return LRESULT(0);
+        }
         match msg {
             WM_ERASEBKGND => LRESULT(1),
             WM_PAINT => {
@@ -10867,6 +10867,16 @@ unsafe extern "system" fn topbar_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // Nothing may unwind into Windows, the repaint of the other monitors' bars included.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        topbar_wnd_proc_routed(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+/// Picks the bar a message is for. The handler has its own guard, so a panic there still puts
+/// the active bar back.
+unsafe fn topbar_wnd_proc_routed(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     glass_gfx::theme_fade::stay_under_picture(msg, lparam);
     if glass_gfx::quits_on_close(msg) {
         return LRESULT(0);

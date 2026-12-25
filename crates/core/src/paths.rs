@@ -556,6 +556,25 @@ fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> 
     out
 }
 
+/// Where the name starts if `X:<sep>Users<sep>` begins at `i`; a separator may repeat.
+fn user_name_start(bytes: &[u8], i: usize) -> Option<usize> {
+    let separators = |from: usize| {
+        bytes.get(from..).map_or(0, |rest| {
+            rest.iter()
+                .take_while(|&&b| b == b'\\' || b == b'/')
+                .count()
+        })
+    };
+    if !bytes.get(i)?.is_ascii_alphabetic() || bytes.get(i + 1) != Some(&b':') {
+        return None;
+    }
+    let users = i + 2 + separators(i + 2);
+    let after = users + 5;
+    let name = after + separators(after);
+    (users > i + 2 && name > after && bytes.get(users..after)?.eq_ignore_ascii_case(b"users"))
+        .then_some(name)
+}
+
 /// Redacts personal Windows user directory paths and potential token strings from diagnostic logs.
 pub fn redact_sensitive_text(input: &str) -> String {
     let mut out = input.to_string();
@@ -566,22 +585,15 @@ pub fn redact_sensitive_text(input: &str) -> String {
             out = replace_case_insensitive(&out, &format!("/Users/{user}/"), "/Users/<USER>/");
         }
     }
-    // Redact any C:\Users\<anything>\ patterns
+    // Redact any `C:\Users\<anything>` patterns, also with `/` or the doubled `\\` of TOML.
     let mut result = String::with_capacity(out.len());
     let bytes = out.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if i + 9 < bytes.len()
-            && bytes[i].is_ascii_alphabetic()
-            && bytes[i + 1] == b':'
-            && bytes[i + 2] == b'\\'
-            && bytes.len() >= i + 9
-            && bytes[i + 3..i + 9].eq_ignore_ascii_case(b"users\\")
-        {
-            let name_start = i + 9;
+        if let Some(name_start) = user_name_start(bytes, i) {
             // The name also ends at a quote, a line break or the end of the text.
             let rel_end = out[name_start..]
-                .find(['\\', '"', '\r', '\n'])
+                .find(['\\', '/', '"', '\r', '\n'])
                 .unwrap_or(out.len() - name_start);
             if rel_end > 0 {
                 result.push_str(&out[i..name_start]);
@@ -993,6 +1005,24 @@ mod tests {
             assert!(!red.contains("Olena"), "{red}");
         }
         assert!(redact_sensitive_text("C:\\Users\\Olena\nnext").ends_with("\nnext"));
+
+        // What `toml::to_string_pretty` can write for a path, and forward slashes.
+        #[derive(serde::Serialize)]
+        struct Saved {
+            path: &'static str,
+        }
+        let toml = toml::to_string_pretty(&Saved {
+            path: "C:\\Users\\Olena\\it's.png",
+        })
+        .unwrap();
+        for text in [
+            toml.as_str(),
+            r#"path = "C:\\Users\\Olena\\a.png""#,
+            "C:/Users/Olena/a.png",
+        ] {
+            let red = redact_sensitive_text(text);
+            assert!(!red.contains("Olena") && red.contains("<USER>"), "{red}");
+        }
     }
 
     #[test]

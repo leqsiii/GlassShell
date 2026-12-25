@@ -3784,11 +3784,11 @@ unsafe extern "system" fn backdrop_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    glass_gfx::theme_fade::stay_under_picture(msg, lparam);
-    if glass_gfx::quits_on_close(msg) {
-        return LRESULT(0);
-    }
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        glass_gfx::theme_fade::stay_under_picture(msg, lparam);
+        if glass_gfx::quits_on_close(msg) {
+            return LRESULT(0);
+        }
         backdrop_wnd_proc_inner(hwnd, msg, wparam, lparam)
     }))
     .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
@@ -4509,11 +4509,11 @@ unsafe extern "system" fn dock_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    glass_gfx::theme_fade::stay_under_picture(msg, lparam);
-    if glass_gfx::quits_on_close(msg) {
-        return LRESULT(0);
-    }
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        glass_gfx::theme_fade::stay_under_picture(msg, lparam);
+        if glass_gfx::quits_on_close(msg) {
+            return LRESULT(0);
+        }
         dock_wnd_proc_inner(hwnd, msg, wparam, lparam)
     }))
     .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
@@ -5290,12 +5290,25 @@ impl DockController {
             };
             let initial_blur = config.effective_blur(battery_saver_active);
 
-            let (backdrop_guard, composition_blur) = match RoundedBlurBackdrop::new(
-                initial_backdrop_guard.hwnd(),
-                glass_core::SurfaceRole::DesktopChrome.blur_dip(),
-            ) {
-                Ok(cb) => (initial_backdrop_guard, Some(cb)),
-                Err(_) => {
+            let native = glass_gfx::has_native_blur()
+                .then(|| {
+                    RoundedBlurBackdrop::new(
+                        initial_backdrop_guard.hwnd(),
+                        glass_core::SurfaceRole::DesktopChrome.blur_dip(),
+                    )
+                    .map_err(|e| {
+                        glass_core::logging::log_msg(
+                            glass_core::LogLevel::Warn,
+                            "dock",
+                            &format!("Native blur failed, using the backdrop window: {e}"),
+                        );
+                    })
+                    .ok()
+                })
+                .flatten();
+            let (backdrop_guard, composition_blur) = match native {
+                Some(cb) => (initial_backdrop_guard, Some(cb)),
+                None => {
                     drop(initial_backdrop_guard);
                     let fallback_guard = HwndGuard(CreateWindowExW(
                         WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_TOPMOST,

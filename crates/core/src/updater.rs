@@ -106,6 +106,9 @@ pub fn latest_manifest_url(cfg: &UpdateConfig) -> String {
 /// for an install: the download still checks the signature and the hash.
 pub fn release_from_manifest(toml_str: &str, cfg: &UpdateConfig) -> Result<ReleaseInfo, String> {
     let manifest = parse_release_manifest(toml_str)?;
+    if manifest.schema_version != 1 || manifest.app_name != APP_NAME {
+        return Err("Release manifest is of another schema or app".to_string());
+    }
     let version = SemVer::parse(&manifest.version)
         .ok_or_else(|| format!("Invalid version in manifest: {}", manifest.version))?;
     // The tag becomes a part of the download URLs.
@@ -130,6 +133,11 @@ pub fn release_from_manifest(toml_str: &str, cfg: &UpdateConfig) -> Result<Relea
         .filter(|a| is_safe_asset_filename(&a.name))
         .map(|a| file(&a.name, a.size))
         .collect();
+    let portable_asset = select_portable_asset(&assets, PORTABLE_ARCH);
+    // Without one the release would read as "up to date": let the API answer instead.
+    if portable_asset.is_none() {
+        return Err("Release manifest lists no portable package".to_string());
+    }
     Ok(ReleaseInfo {
         title: format!("GlassShell {tag}"),
         published_at: String::new(),
@@ -137,7 +145,7 @@ pub fn release_from_manifest(toml_str: &str, cfg: &UpdateConfig) -> Result<Relea
         html_url: format!("{repo}/tag/{tag}"),
         prerelease: manifest.prerelease || version.is_prerelease(),
         draft: false,
-        portable_asset: select_portable_asset(&assets, PORTABLE_ARCH),
+        portable_asset,
         checksums_asset: None,
         manifest_asset: Some(file("release-manifest.toml", 0)),
         manifest_sig_asset: Some(file("release-manifest.sig", 0)),

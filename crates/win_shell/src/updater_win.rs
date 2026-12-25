@@ -616,7 +616,8 @@ fn check_for_updates_with_timeouts(
         .and_then(|text| release_from_manifest(&text, cfg))
     {
         Ok(release) => match best(&[release]) {
-            up_to_date @ UpdateCheckResult::UpToDate { .. } => up_to_date,
+            // Nothing to fetch the date and the notes for.
+            quiet @ (UpdateCheckResult::UpToDate { .. } | UpdateCheckResult::Skipped(_)) => quiet,
             newer => glass_core::updater::newer_answer(newer, from_api()),
         },
         Err(e) => {

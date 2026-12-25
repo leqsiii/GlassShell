@@ -375,6 +375,10 @@ pub struct NotificationConfig {
     pub sounds_enabled: bool,
     #[serde(default = "default_true")]
     pub battery_alerts: bool,
+    /// Pause the players when an AirPods or Beats bud comes out. Off by default: it keeps the
+    /// Bluetooth scan running while such earphones are connected.
+    #[serde(default)]
+    pub pause_on_ear_removal: bool,
     #[serde(default = "default_true")]
     pub media_toast: bool,
     /// Opt-in Windows Notification Bridge (portable: reads the Windows notification database).
@@ -406,6 +410,7 @@ impl Default for NotificationConfig {
             update_notifications: true,
             sounds_enabled: false,
             battery_alerts: true,
+            pause_on_ear_removal: false,
             media_toast: true,
             windows_bridge_enabled: false,
             show_windows_banners: true,

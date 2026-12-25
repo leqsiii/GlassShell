@@ -24,6 +24,8 @@ const MIN_RSSI_DBM: i16 = -75;
 /// one went silent (the earphones rotate their random address).
 const SENDER_SWITCH_MARGIN_DB: i16 = 8;
 const SENDER_STALE_AFTER: Duration = Duration::from_secs(8);
+/// Pausing a player is worth more certainty than showing a number: only a close sender counts.
+const MIN_EAR_RSSI_DBM: i16 = -65;
 
 /// Apple / Beats product ids that send the proximity message. `true` = single battery.
 const MODELS: &[(u16, bool)] = &[
@@ -102,6 +104,13 @@ pub fn parse_proximity(data: &[u8]) -> Option<(u16, PodsBattery)> {
     (!battery.is_empty()).then_some((product_id, battery))
 }
 
+/// How many buds are in ears. The two status bits swap sides with the sending bud, their count
+/// does not. `None` for over-ear models, whose bits are not known.
+pub fn parse_worn(data: &[u8]) -> Option<u8> {
+    let (product_id, _) = parse_proximity(data)?;
+    (!has_single_battery(product_id)).then(|| (data[5] & 0x0A).count_ones() as u8)
+}
+
 #[derive(Default)]
 struct ScanState {
     wanted: Vec<u16>,
@@ -115,9 +124,27 @@ struct Reading {
     rssi: i16,
     seen: Instant,
     battery: PodsBattery,
+    worn: Option<u8>,
 }
 
 impl ScanState {
+    /// Only from the sender `accept` follows. Returns `true` when the count changed.
+    fn accept_worn(&mut self, product_id: u16, sender: u64, rssi: i16, worn: Option<u8>) -> bool {
+        if rssi < MIN_EAR_RSSI_DBM || worn.is_none() {
+            return false;
+        }
+        let Some(r) = self
+            .readings
+            .iter_mut()
+            .find(|r| r.product_id == product_id && r.sender == sender)
+        else {
+            return false;
+        };
+        let changed = r.worn != worn;
+        r.worn = worn;
+        changed
+    }
+
     /// Returns `true` when what the UI would show has changed.
     fn accept(
         &mut self,
@@ -141,6 +168,7 @@ impl ScanState {
                 rssi,
                 seen: now,
                 battery,
+                worn: None,
             });
             return true;
         };
@@ -172,12 +200,30 @@ pub fn pods_battery(product_id: u16) -> Option<PodsBattery> {
         .map(|r| r.battery)
 }
 
-/// Scans while `product_ids` (the connected Apple / Beats devices) is not empty, and stops
-/// otherwise. `on_change` runs on a WinRT pool thread and must only post a message.
-pub fn watch_pods(
-    product_ids: &[u16],
-    on_change: Arc<dyn Fn() + Send + Sync>,
-) -> windows::core::Result<()> {
+/// The reading of a product id heard within the last scan window: safe to store as history.
+pub fn fresh_pods_battery(product_id: u16) -> Option<PodsBattery> {
+    let guard = STATE.lock().ok()?;
+    let state = guard.as_ref()?;
+    state
+        .readings
+        .iter()
+        .find(|r| r.product_id == product_id && r.seen.elapsed() <= glass_core::PODS_SCAN_WINDOW)
+        .map(|r| r.battery)
+}
+
+/// Buds in ears, while the scan runs.
+pub fn pods_worn(product_id: u16) -> Option<u8> {
+    let guard = STATE.lock().ok()?;
+    let state = guard.as_ref()?;
+    state
+        .readings
+        .iter()
+        .find(|r| r.product_id == product_id)
+        .and_then(|r| r.worn)
+}
+
+/// Sets who is listened to and forgets the devices that left. Starts no scan.
+pub fn set_pods_wanted(product_ids: &[u16]) {
     if let Ok(mut guard) = STATE.lock() {
         let state = guard.get_or_insert_with(ScanState::default);
         state.wanted = product_ids.to_vec();
@@ -185,6 +231,15 @@ pub fn watch_pods(
             .readings
             .retain(|r| product_ids.contains(&r.product_id));
     }
+}
+
+/// Scans while `product_ids` (the connected Apple / Beats devices) is not empty, and stops
+/// otherwise. `on_change` runs on a WinRT pool thread and must only post a message.
+pub fn watch_pods(
+    product_ids: &[u16],
+    on_change: Arc<dyn Fn() + Send + Sync>,
+) -> windows::core::Result<()> {
+    set_pods_wanted(product_ids);
     if product_ids.is_empty() {
         stop_pods_watch();
         return Ok(());
@@ -212,7 +267,9 @@ pub fn watch_pods(
                 };
                 let changed = STATE.lock().ok().is_some_and(|mut g| {
                     g.as_mut().is_some_and(|s| {
-                        s.accept(product_id, sender, rssi, Instant::now(), battery)
+                        let battery = s.accept(product_id, sender, rssi, Instant::now(), battery);
+                        let worn = s.accept_worn(product_id, sender, rssi, parse_worn(&data));
+                        battery || worn
                     })
                 });
                 if changed {
@@ -234,6 +291,13 @@ pub fn stop_pods_watch() {
         // Teardown only: a watcher aborted by a radio switch-off refuses Stop().
         let _ = watcher.Stop();
         let _ = watcher.RemoveReceived(token);
+    }
+    // Who wears what is unknown once nobody listens. After `Stop`, so that a packet on the
+    // WinRT thread cannot write the old value back.
+    if let Ok(mut guard) = STATE.lock() {
+        if let Some(state) = guard.as_mut() {
+            state.readings.iter_mut().for_each(|r| r.worn = None);
+        }
     }
 }
 
@@ -300,6 +364,25 @@ mod tests {
         let (_, f) = parse_proximity(&packet(0x00, 0x8F, 0x49)).expect("packet");
         assert_eq!(f.left, part(8, false));
         assert_eq!(f.right, None);
+    }
+
+    #[test]
+    fn counts_buds_in_ears() {
+        // Bits 1 and 3 are the two buds, whichever of them sent the packet.
+        assert_eq!(parse_worn(&packet(0x2B, 0x88, 0x49)), Some(2));
+        assert_eq!(parse_worn(&packet(0x02, 0x88, 0x49)), Some(1));
+        assert_eq!(parse_worn(&packet(0x28, 0x88, 0x49)), Some(1));
+        assert_eq!(parse_worn(&packet(0x20, 0x88, 0x49)), Some(0));
+        let mut s = ScanState {
+            wanted: vec![0x2024],
+            ..Default::default()
+        };
+        let (_, b) = parse_proximity(&packet(0x20, 0x88, 0x49)).expect("packet");
+        assert!(s.accept(0x2024, 1, -50, Instant::now(), b));
+        assert!(s.accept_worn(0x2024, 1, -50, Some(2)));
+        assert!(!s.accept_worn(0x2024, 1, -50, Some(2)));
+        assert!(!s.accept_worn(0x2024, 2, -50, Some(0)), "another sender");
+        assert!(!s.accept_worn(0x2024, 1, -70, Some(0)), "too weak");
     }
 
     #[test]

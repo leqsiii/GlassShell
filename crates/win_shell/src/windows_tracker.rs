@@ -1073,8 +1073,18 @@ unsafe fn bounds_check_enum_proc_inner(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let ctx = &mut *(lparam.0 as *mut BoundsCheckCtx);
     if !is_trackable_app_window_base(hwnd, ctx.my_pid) {
         // Windows come from top to bottom: Win+D lifts the desktop above those it cannot minimize.
+        // Explorer keeps other visible `WorkerW`s above normal windows: only the one that
+        // hosts the icons is the desktop.
         let desktop = IsWindowVisible(hwnd).as_bool()
-            && matches!(get_class_name(hwnd).as_str(), "Progman" | "WorkerW");
+            && matches!(get_class_name(hwnd).as_str(), "Progman" | "WorkerW")
+            && !is_window_cloaked(hwnd)
+            && FindWindowExW(
+                hwnd,
+                HWND::default(),
+                w!("SHELLDLL_DefView"),
+                PCWSTR::null(),
+            )
+            .is_ok_and(|view| !view.is_invalid());
         return BOOL(i32::from(!desktop));
     }
     if IsIconic(hwnd).as_bool() {

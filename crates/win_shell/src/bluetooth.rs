@@ -64,6 +64,12 @@ pub struct BtDeviceInfo {
 }
 
 impl BtDeviceInfo {
+    /// The user's name for the device, or the one Windows reports. `name` stays the Windows one:
+    /// icons and audio endpoints are matched by it.
+    pub fn display_name(&self) -> String {
+        glass_core::device_name_override(self.address).unwrap_or_else(|| self.name.clone())
+    }
+
     /// Which icon stands for this device; Apple / Beats buds are told apart by product id.
     pub fn glyph(&self) -> DeviceGlyph {
         if let Some(pid) = self.apple_pid.filter(|&p| is_proximity_model(p)) {

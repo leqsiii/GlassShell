@@ -105,6 +105,7 @@ impl RawLine {
         let mut text = String::new();
         let mut words = Vec::new();
         let mut units = 0u32;
+        let mut latest = 0u32;
         for (word, at) in self.words {
             let Some(at) = at else {
                 continue;
@@ -115,9 +116,12 @@ impl RawLine {
             text.push_str(&word);
             units += word.encode_utf16().count() as u32;
             // The space after a word is not part of what gets filled.
-            let spaces = (word.len() - word.trim_end().len()) as u32;
+            let spaces =
+                (word.encode_utf16().count() - word.trim_end().encode_utf16().count()) as u32;
+            // The fill searches by time: a word never starts before the one it follows.
+            latest = latest.max(at);
             words.push(LyricWord {
-                ms: at,
+                ms: latest,
                 end: units.saturating_sub(spaces),
             });
         }
@@ -128,7 +132,8 @@ impl RawLine {
             ms,
             text: text.trim_end().to_string(),
             words,
-            end_ms: self.end_ms,
+            // An end before the start would add an empty line out of order.
+            end_ms: self.end_ms.filter(|&end| end >= ms),
         })
     }
 }
@@ -137,8 +142,12 @@ impl RawLine {
 pub fn parse_lyricsfile(source: &str) -> Vec<LyricLine> {
     let mut raw: Vec<RawLine> = Vec::new();
     let mut inside = false;
+    let mut words_full = false;
     for row in source.lines() {
         let body = row.trim_start();
+        if body.is_empty() {
+            continue;
+        }
         let indent = row.len() - body.len();
         if indent == 0 && !body.starts_with('-') {
             inside = body.trim_end() == "lines:";
@@ -163,8 +172,15 @@ pub fn parse_lyricsfile(source: &str) -> Vec<LyricLine> {
         // Words are the list nested in a line.
         let in_word = indent > 2 || (indent > 0 && item.is_some());
         if in_word {
-            if item.is_some() && line.words.len() < MAX_WORDS {
-                line.words.push((String::new(), None));
+            if item.is_some() {
+                words_full = line.words.len() >= MAX_WORDS;
+                if !words_full {
+                    line.words.push((String::new(), None));
+                }
+            }
+            // The keys of a word past the limit must not overwrite the last one kept.
+            if words_full {
+                continue;
             }
             let Some(word) = line.words.last_mut() else {
                 continue;
@@ -311,7 +327,7 @@ fn sung_word(line: &LyricLine, next_line_ms: Option<u32>, at: u32) -> (SungWord,
     let until = next_word_ms
         .or(line.end_ms)
         .or(next_line_ms)
-        .unwrap_or(sung.ms + MAX_WORD_MS);
+        .unwrap_or(sung.ms.saturating_add(MAX_WORD_MS));
     let span = until.saturating_sub(sung.ms).clamp(1, MAX_WORD_MS);
     let progress = ((at - sung.ms) as f32 / span as f32).min(1.0);
     let word = SungWord {
@@ -331,8 +347,20 @@ fn sung_word(line: &LyricLine, next_line_ms: Option<u32>, at: u32) -> (SungWord,
 
 /// A pure function of the position, so a seek or a late frame lands in the right place.
 /// Without `words` every line lights as a whole, so nothing moves between two lines.
-pub fn lyric_frame(lines: &[LyricLine], position_ms: u32, swap_ms: f32, words: bool) -> LyricFrame {
-    let at = position_ms.saturating_add(LYRIC_LEAD_MS);
+pub fn lyric_frame(lines: &[LyricLine], position_ms: i64, swap_ms: f32, words: bool) -> LyricFrame {
+    let led = position_ms.saturating_add(i64::from(LYRIC_LEAD_MS));
+    // A minus shift puts the song time before the start: nothing is due until the first line.
+    if led < 0 {
+        return LyricFrame {
+            line: None,
+            settle: 1.0,
+            word: None,
+            next_change_ms: lines
+                .first()
+                .map(|l| u32::try_from(i64::from(l.ms) - led).unwrap_or(u32::MAX)),
+        };
+    }
+    let at = u32::try_from(led).unwrap_or(u32::MAX);
     let line = line_at(lines, at);
     let settle = line.map_or(1.0, |i| {
         ((at - lines[i].ms) as f32 / swap_ms.max(1.0)).min(1.0)

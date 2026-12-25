@@ -59,7 +59,11 @@ Versions: `windows 0.58`, `windows-core 0.58`, edition 2021. Release: `lto = "th
 | Operation workers | `cc-ops-worker`, `brightness-worker`, `wp-bg/thumbs/hero/apply/import`, `quicklook-load/ocr`, `bt-probe`, `wifi-probe`, `spaces-restore/snap` |
 | Unnamed `std::thread::spawn` | weather (`topbar/weather_flyout.rs`, `widgets/manager.rs`), async flyout updates (`topbar/flyouts.rs`), update check (`app/main.rs`), settings actions |
 | `glass-input-hooks` | all low-level keyboard hooks (`powertools/src/input_hooks.rs`), while at least one is needed |
+| `glass-ear-pause` | pauses and resumes the players (`win_shell/src/ear_pause.rs`); started by the first change of a bud, only with the option on |
 | `glass-mouse-hook` | `WH_MOUSE_LL` outside-click hook for transient modals (`gfx/popover.rs`), while at least one modal is open |
+| `glass-menu-keys` | `WH_KEYBOARD_LL` of a menu that leaves the active app active (`gfx/popover.rs`), while it is open |
+| `glass-grab-move` | `WH_MOUSE_LL` of Alt+drag (`powertools/src/grab_move.rs`), only with the option on |
+| `glass-flyout-ops`, `glass-open-recent` | short flyout clicks, one after another; opening a recent file |
 
 Results return to the UI thread through `PostMessageW(WM_APP_*)`.
 
@@ -113,6 +117,7 @@ Results return to the UI thread through `PostMessageW(WM_APP_*)`.
 | Standalone Island | `topbar/standalone_island.rs` | `StandaloneIslandController`; created in `app/main.rs` |
 | Lists inside both Islands (notifications, app volume) | `topbar/{island_notifications,island_mixer}.rs` | `Inbox`, `Mixer` |
 | Focus round of the Island; song lyrics of the Island, the player and the music widget | `powertools/src/focus_timer.rs`; `win_shell/src/lyrics.rs`, `core/src/lyrics.rs`, `gfx/src/lyrics_view.rs` | `toggle_focus_timer`; `lyrics_for`, `draw_lyrics` |
+| Charge of devices: time left, names, gamepads | `core/src/{battery_history,device_names}.rs`, `win_shell/src/{bluetooth,airpods,dongle_mouse,gamepad}.rs` | `record_battery`, `battery_time_left`, `set_device_name`, `refresh_gamepads` |
 | Control Center | `topbar/control_center.rs` | `show_control_center*` |
 | Flyouts (sound, wifi, bt, mic, media, tray, layout, projection…) | `topbar/flyouts.rs` | `FlyoutKind`, `show_*_flyout` |
 | Weather / power menu / tooltip / media banner | `topbar/{weather_flyout,power_menu,tray_tooltip,media_banner}.rs` | / / / |
@@ -129,7 +134,7 @@ Results return to the UI thread through `PostMessageW(WM_APP_*)`.
 | Settings Center | `settings_ui/{lib,tabs,draft,sheets}.rs`, `settings_ui/tabs/` | `show_settings_window*` `lib.rs` |
 | First run / About / What's New | `settings_ui/{first_run,about,whats_new_modal}.rs` | |
 
-**Settings tabs** (`SettingsTab`, `settings_ui/model.rs`), 17 in the order of the sidebar: General, Appearance, Wallpaper, Animations; Dock, Previews, TopBar, Island, Spaces, PowerTools; Displays, NotificationsPrivacy ("Notifications"), Battery, Performance; BackupRestore, FootprintCleanup ("Privacy & Data"), UpdatesAbout. Pages: `tabs/shell_pages.rs` (Displays, Dock, TopBar, Island), `tabs/system_pages.rs` (General, Performance, Battery, PowerTools, Notifications, Privacy), the rest in `tabs.rs`. Small pictures: `tabs/minis.rs`. Changes go through Draft → Review → Apply/Discard (`draft.rs`).
+**Settings tabs** (`SettingsTab`, `settings_ui/model.rs`), 18 in the order of the sidebar: General, Appearance, Wallpaper, Animations, Music; Dock, Previews, TopBar, Island, Spaces, PowerTools; Displays, NotificationsPrivacy ("Notifications"), Battery, Performance; BackupRestore, FootprintCleanup ("Privacy & Data"), UpdatesAbout. Pages: `tabs/shell_pages.rs` (Displays, Dock, TopBar, Island), `tabs/system_pages.rs` (General, Performance, Battery, PowerTools, Notifications, Privacy), the rest in `tabs.rs`. Small pictures: `tabs/minis.rs`. `NEW_SETTINGS` in `tabs.rs` lists the rows with the "New" badge. Changes go through Draft → Review → Apply/Discard (`draft.rs`).
 
 ## 5. Configs, data, logs, build
 
@@ -141,7 +146,7 @@ Results return to the UI thread through `PostMessageW(WM_APP_*)`.
 | An old AppData config exists (no marker) or the exe folder is read-only | AppData (fallback) |
 
 - `debug` and `release` differ only in the exe location (and `--modal-demo`, which only debug has): `target\debug\Data\`, `target\release\Data\`. On a machine with an old AppData config, both builds use it, so use `--data-dir` to isolate them.
-- Inside `Data`: `Config\{config.toml, config.bak.toml, topbar_modules.json, manifest.toml, update_history.toml}`, `Logs\`, `Cache\`, `Themes\`, `Profiles\`, `Backups\`, `Wallpapers\`, `clipboard.dat`, `clips\`. An old flat `Data\config.toml` is migrated (`paths.rs`).
+- Inside `Data`: `Config\{config.toml, config.bak.toml, topbar_modules.json, manifest.toml, update_history.toml, battery_history.toml, device_names.toml, clock_state.txt}`, `Logs\`, `Cache\`, `Themes\`, `Profiles\`, `Backups\`, `Wallpapers\`, `clipboard.dat`, `clips\`. An old flat `Data\config.toml` is migrated (`paths.rs`).
 - Path tokens in exports: `%GLASSSHELL_DIR%` and others (`paths.rs`).
 - **Log:** `<Data>\Logs\glass_shell.log` (rotates at 1 MiB → `.log.1`), default level `Warn`, secrets removed by `redact_sensitive_text` (`paths.rs`). API: `log_msg(level, module, msg)` (`core/logging.rs`).
 - Config schema: `core/config.rs` (`AppConfig`; sections Theme, Dock, TopBar, GlassIsland, Widgets, PowerTools, Performance, Animation, Wallpaper…).
@@ -176,6 +181,16 @@ The current number per crate is in `crates/core/tests/design_literals.rs`. It ma
 
 ### Monoliths
 `topbar/flyouts.rs` 15k, `bar.rs` 14k, `settings_ui/tabs.rs` 7k, `lib.rs` 7k, `control_center.rs` 7k, `win_shell/system_ops.rs` 7k. Read them only by ranges.
+
+### Deferred until after 1.1.3
+From an audit; only the last item was checked again against the code.
+- With `topbar.enabled = false` the Top Bar still creates its swapchain and starts `globalmenu`, `tray-host`, `smtc` and `mic`; the update check loop runs with `auto_check` off.
+- `translate()` scans about 1500 unsorted keys on every call: sort them and use a binary search. About 150 keys are unused.
+- `notch_island.rs` and `standalone_island.rs` share about a quarter of their lines and already differ by accident.
+- Two OLE `IDropTarget` implementations, three WIC decoders, two copies of the WCAG math.
+- Unused: some `ControlAction` variants, `tray_icon_px`, `release_hidden_surfaces`, `telemetry_enabled`, legacy `TopBarConfig.show_*` flags.
+- `Coalesced` (`topbar/flyouts.rs`) starts an unnamed thread; a failed start panics and leaves its queue busy.
+- `without_tests` (`crates/core/tests/support`) does not cut `pub(crate) mod tests`.
 
 ### Git
 - `glassshell-rework/` is the old working copy with its own repository. Do not change it.

@@ -2,12 +2,18 @@
 
 use crate::renderer::{draw_text_str, WidgetFonts, WidgetRenderContext};
 use crate::state::format_remaining_duration;
-use glass_core::{DeviceGlyph, PartBattery, WidgetSize, T_PAGE, T_TITLE};
+use glass_core::{
+    battery_time_left, bt_battery_key, hid_battery_key, DeviceGlyph, PartBattery, WidgetSize,
+    T_BODY, T_PAGE, T_TITLE,
+};
 use glass_gfx::{
     color_with_alpha, draw_device_glyph, draw_vec_bolt, pods_parts, FontWeight, GfxSurface,
     TextAlign,
 };
-use glass_win_shell::{dongle_mice, get_cached_bt_devices, BtConnectionState, PowerMode};
+use glass_win_shell::{
+    dongle_mice, gamepads, get_cached_bt_devices, without_listed, BtConnectionState, BtDeviceType,
+    PowerMode,
+};
 use std::f32::consts::{FRAC_PI_2, TAU};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE;
@@ -18,6 +24,10 @@ struct Device {
     name: String,
     /// The computer itself in power saver.
     saving: bool,
+    /// Shown instead of the percentage, for devices that report levels only.
+    level_key: Option<&'static str>,
+    /// Estimated seconds until empty, from the charge history.
+    time_left: Option<u32>,
 }
 
 /// This computer (if it has a battery), then every connected device that reports a charge.
@@ -33,28 +43,41 @@ fn devices(rc: &WidgetRenderContext<'_>) -> Vec<Device> {
             },
             name: rc.lang.t("widgets.this_computer").to_string(),
             saving: bat.battery_saver,
+            level_key: None,
+            time_left: None,
         });
     }
+    let mut listed_gamepads = Vec::new();
     for d in get_cached_bt_devices().unwrap_or_default() {
         if d.state != BtConnectionState::Connected {
             continue;
         }
+        let name = d.display_name();
+        let time_left = battery_time_left(&bt_battery_key(d.address));
         if let Some(pods) = &d.pods {
             out.extend(pods_parts(pods).map(|(glyph, part)| Device {
                 glyph,
                 part,
-                name: d.name.clone(),
+                name: name.clone(),
                 saving: false,
+                level_key: None,
+                // One history per pair: it follows the weakest bud, not the case.
+                time_left: time_left.filter(|_| glyph != DeviceGlyph::Case),
             }));
         } else if let Some(pct) = d.battery_pct {
+            if d.device_type == BtDeviceType::Gamepad {
+                listed_gamepads.push(pct);
+            }
             out.push(Device {
                 glyph: d.glyph(),
                 part: PartBattery {
                     pct,
                     charging: false,
                 },
-                name: d.name.clone(),
+                name,
                 saving: false,
+                level_key: None,
+                time_left,
             });
         }
     }
@@ -64,9 +87,29 @@ fn devices(rc: &WidgetRenderContext<'_>) -> Vec<Device> {
             pct: m.pct,
             charging: m.charging,
         },
+        time_left: battery_time_left(&hid_battery_key(m.vendor_id, m.product_id)),
         name: m.name,
         saving: false,
+        level_key: None,
     }));
+    out.extend(
+        without_listed(gamepads(), &listed_gamepads)
+            .into_iter()
+            .map(|p| Device {
+                glyph: DeviceGlyph::Gamepad,
+                part: PartBattery {
+                    pct: p.level.ring_pct(),
+                    charging: false,
+                },
+                name: rc.lang.t("bt.gamepad").to_string(),
+                saving: false,
+                level_key: Some(p.level.label_key()),
+                time_left: None,
+            }),
+    );
+    if !rc.instance.battery_show_time {
+        out.iter_mut().for_each(|d| d.time_left = None);
+    }
     out
 }
 
@@ -82,13 +125,23 @@ pub(crate) unsafe fn draw_battery_widget(
     let ink = color_with_alpha(t.text, a);
     let soft = color_with_alpha(t.text_secondary, a);
     let items = devices(rc);
-    let percent = |pct: u8, size: f32, align: TextAlign, rect: D2D_RECT_F| {
+    let percent = |d: &Device, size: f32, align: TextAlign, rect: D2D_RECT_F| {
+        let value = d.level_key.map_or_else(
+            || format!("{}%", d.part.pct),
+            |key| rc.lang.t(key).to_string(),
+        );
+        // A level is a word, longer than a percentage: it takes the smaller size.
+        let size = if d.level_key.is_some() {
+            size.min(T_BODY)
+        } else {
+            size
+        };
         surface.draw_tabular_line(
-            &format!("{pct}%"),
+            &value,
             size * scale,
             FontWeight::SemiBold,
             align,
-            false,
+            rc.lang.is_rtl(),
             rect,
             ink,
         );
@@ -112,7 +165,7 @@ pub(crate) unsafe fn draw_battery_widget(
             let d = &items[0];
             ring(surface, rc, w * 0.5, 48.0, 32.0, Some(d), a);
             let row = rect(8.0, 86.0, w - 8.0, 108.0);
-            percent(d.part.pct, T_TITLE, TextAlign::Center, row);
+            percent(d, T_TITLE, TextAlign::Center, row);
         }
         WidgetSize::Small => {
             // Two by two; free places stay as faint rings.
@@ -130,7 +183,7 @@ pub(crate) unsafe fn draw_battery_widget(
                 ring(surface, rc, cx, h * 0.5 - 16.0, 32.0, items.get(i), a);
                 if let Some(d) = items.get(i) {
                     let row = rect(cx - 40.0, h * 0.5 + 30.0, cx + 40.0, h * 0.5 + 56.0);
-                    percent(d.part.pct, T_PAGE, TextAlign::Center, row);
+                    percent(d, T_PAGE, TextAlign::Center, row);
                 }
             }
         }
@@ -154,16 +207,32 @@ pub(crate) unsafe fn draw_battery_widget(
                 let mid = top + row_h * 0.5;
                 let cx = if rtl { w - 36.0 } else { 36.0 };
                 ring(surface, rc, cx, mid, 20.0, Some(d), a);
+                let left = format_remaining_duration(d.time_left, rc.lang);
                 if tall {
-                    let number = span(68.0, w - 8.0, mid - 20.0, mid + 2.0);
-                    percent(d.part.pct, T_TITLE, TextAlign::Leading, number);
-                    let name = span(68.0, w - 8.0, mid + 3.0, mid + 21.0);
+                    // The estimate has its own line, or it would push the name out.
+                    let up = if left.is_empty() { 0.0 } else { 8.0 };
+                    let number = span(68.0, w - 8.0, mid - 20.0 - up, mid + 2.0 - up);
+                    percent(d, T_TITLE, TextAlign::Leading, number);
+                    let name = span(68.0, w - 8.0, mid + 3.0 - up, mid + 21.0 - up);
                     draw_text_str(surface, &d.name, &fonts.sub, name, soft);
+                    if !left.is_empty() {
+                        let time = span(68.0, w - 8.0, mid + 13.0, mid + 30.0);
+                        draw_text_str(surface, &format!("≈ {left}"), &fonts.sub, time, soft);
+                    }
                 } else {
-                    let name = span(70.0, w - 80.0, mid - 9.0, mid + 11.0);
-                    draw_text_str(surface, &d.name, &fonts.body, name, ink);
-                    let number = span(w - 80.0, w - 18.0, mid - 11.0, mid + 11.0);
-                    percent(d.part.pct, T_TITLE, TextAlign::Trailing, number);
+                    // Level words need a wider column than percentages.
+                    let col = if d.level_key.is_some() { 100.0 } else { 80.0 };
+                    if left.is_empty() {
+                        let name = span(70.0, w - col, mid - 9.0, mid + 11.0);
+                        draw_text_str(surface, &d.name, &fonts.body, name, ink);
+                    } else {
+                        let name = span(70.0, w - col, mid - 18.0, mid + 2.0);
+                        draw_text_str(surface, &d.name, &fonts.body, name, ink);
+                        let time = span(70.0, w - col, mid + 2.0, mid + 20.0);
+                        draw_text_str(surface, &format!("≈ {left}"), &fonts.sub, time, soft);
+                    }
+                    let number = span(w - col, w - 18.0, mid - 11.0, mid + 11.0);
+                    percent(d, T_TITLE, TextAlign::Trailing, number);
                     if i > 0 {
                         let line = span(70.0, w - 18.0, top, top + 1.0);
                         hairline(surface, line, color_with_alpha(t.text, 0.08 * a));

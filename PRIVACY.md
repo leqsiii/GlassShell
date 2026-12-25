@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 2026-12-23
+Last updated: 2026-12-25
 
 This policy is for GlassShell, a desktop app for Windows made by one developer (leqsiii).
 
@@ -18,12 +18,13 @@ GlassShell replaces parts of the Windows desktop, so it needs to see some of the
 | Notifications of other apps, when notifications are on | Notification list, banners and the Glass Island |
 | The song that plays now, and the sound level | Media controls and visualizer |
 | Battery, network, Bluetooth and hardware state | Top Bar, Control Center and widgets |
-| Bluetooth signals of earphones nearby | Battery level of AirPods and Beats |
+| Bluetooth signals of earphones nearby | Battery level of AirPods and Beats; pause when an earbud comes out, if you turn it on |
+| Charge of wireless devices over the last 7 days | Time left |
 | Clipboard, only if you turn on Clipboard History | Clipboard History |
 
 ## What GlassShell saves
 
-Settings, notes, timers, wallpapers you add and a log file are saved in the data folder of the app. Settings shows this folder and can open it.
+Settings, notes, timers, wallpapers you add, the charge history of wireless devices, your names for Bluetooth devices and a log file are saved in the data folder of the app. Settings shows this folder and can open it.
 
 - Clipboard History is **off** by default. When it is on, it is encrypted for your Windows account. It skips content that password managers mark as private.
 - The log hides user names and tokens.

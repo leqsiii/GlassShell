@@ -150,7 +150,8 @@ fn fetch(
         Ok(body) => synced_lyrics_of(&body),
         // The server does not know the song.
         Err(e) if e == http_status_error(404) => Ok(Vec::new()),
-        Err(e) => Err(e),
+        // Told to slow down, offline or a server fault: a second request would fail the same way.
+        Err(e) => return Err(e),
     };
     if exact.as_ref().is_ok_and(|l| has_word_times(l)) {
         return exact;
@@ -188,9 +189,13 @@ pub fn lyrics_for(source_app: &str, artist: &str, title: &str, duration_secs: u3
     let spawned = std::thread::Builder::new()
         .name("glass-lyrics".into())
         .spawn(move || {
-            let found = fetch(&artist, &title, duration_secs, |path, max_bytes| {
-                winhttp_get_capped(HOST, path, max_bytes)
-            });
+            // A panic must still give the request slot back.
+            let found = std::panic::catch_unwind(|| {
+                fetch(&artist, &title, duration_secs, |path, max_bytes| {
+                    winhttp_get_capped(HOST, path, max_bytes)
+                })
+            })
+            .unwrap_or_else(|_| Err("lyrics parser panicked".to_string()));
             if let Err(e) = &found {
                 log_msg(LogLevel::Debug, "lyrics", &format!("lookup failed: {e}"));
             }
@@ -239,7 +244,7 @@ mod tests {
         let asked = RefCell::new(Vec::new());
         let _ = fetch("An Artist", "A Song", 215, |path, _| {
             asked.borrow_mut().push(path.to_string());
-            Err(String::new())
+            Err(http_status_error(404))
         });
         let names: Vec<Vec<String>> = asked
             .borrow()

@@ -1,7 +1,9 @@
 //! Zero-HWND event & timer bus connecting `app`, `widgets`, and `layout_indicator`
 //! to the **TopBar-Integrated Glass Island (Seamless Notch)** inside `glass_topbar`.
 
-use crate::focus_timer::{focus_command, focus_snapshot, stop_focus_timer, FocusPhase};
+use crate::focus_timer::{
+    focus_command, focus_snapshot, join_focus_thread, stop_focus_timer, FocusPhase,
+};
 use glass_core::{GlassIslandConfig, ThemeConfig};
 use glass_win_shell::MediaTrackInfo;
 use std::collections::VecDeque;
@@ -949,6 +951,7 @@ pub fn destroy_glass_island() {
     ISLAND_TARGET_STANDALONE_HWND.store(0, Ordering::Release);
     // Before the media is cleared, as in `apply_glass_island_config`.
     stop_focus_timer();
+    join_focus_thread();
     if let Ok(mut q) = event_queue().lock() {
         q.clear();
     }

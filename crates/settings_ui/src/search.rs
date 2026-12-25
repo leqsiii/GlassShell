@@ -454,7 +454,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
     },
     SearchEntry {
         id: "media.lyrics",
-        tab: SettingsTab::Appearance,
+        tab: SettingsTab::Music,
         title_key: "media.lyrics",
         fallback_title: None,
         desc_key: "media.lyrics_desc",
@@ -462,7 +462,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
     },
     SearchEntry {
         id: "media.lyrics_words",
-        tab: SettingsTab::Appearance,
+        tab: SettingsTab::Music,
         title_key: "media.lyrics_words",
         fallback_title: None,
         desc_key: "media.lyrics_desc",
@@ -470,7 +470,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
     },
     SearchEntry {
         id: "media.lyrics_offset",
-        tab: SettingsTab::Appearance,
+        tab: SettingsTab::Music,
         title_key: "media.lyrics_offset",
         fallback_title: None,
         desc_key: "media.lyrics_desc",
@@ -478,7 +478,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
     },
     SearchEntry {
         id: "media.player_viz",
-        tab: SettingsTab::Appearance,
+        tab: SettingsTab::Music,
         title_key: "media.player_viz",
         fallback_title: None,
         desc_key: "media.player_viz_desc",
@@ -486,7 +486,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
     },
     SearchEntry {
         id: "media.viz_topbar",
-        tab: SettingsTab::Appearance,
+        tab: SettingsTab::Music,
         title_key: "media.viz_topbar",
         fallback_title: None,
         desc_key: "media.player_viz_desc",
@@ -494,7 +494,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
     },
     SearchEntry {
         id: "media.viz_island",
-        tab: SettingsTab::Appearance,
+        tab: SettingsTab::Music,
         title_key: "media.viz_island",
         fallback_title: None,
         desc_key: "media.player_viz_desc",
@@ -502,7 +502,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
     },
     SearchEntry {
         id: "media.viz_widget",
-        tab: SettingsTab::Appearance,
+        tab: SettingsTab::Music,
         title_key: "media.viz_widget",
         fallback_title: None,
         desc_key: "media.player_viz_desc",
@@ -510,7 +510,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
     },
     SearchEntry {
         id: "media.viz_banner",
-        tab: SettingsTab::Appearance,
+        tab: SettingsTab::Music,
         title_key: "media.viz_banner",
         fallback_title: None,
         desc_key: "media.player_viz_desc",
@@ -671,7 +671,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
     },
     SearchEntry {
         id: "media.visualizer_beat_border",
-        tab: SettingsTab::Appearance,
+        tab: SettingsTab::Music,
         title_key: "media.visualizer_beat_border",
         fallback_title: None,
         desc_key: "media.visualizer_beat_border_desc",
@@ -679,7 +679,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
     },
     SearchEntry {
         id: "media.beat_glow_island",
-        tab: SettingsTab::Appearance,
+        tab: SettingsTab::Music,
         title_key: "media.beat_glow_island",
         fallback_title: None,
         desc_key: "media.visualizer_beat_border_desc",
@@ -687,7 +687,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
     },
     SearchEntry {
         id: "media.beat_glow_widget",
-        tab: SettingsTab::Appearance,
+        tab: SettingsTab::Music,
         title_key: "media.beat_glow_widget",
         fallback_title: None,
         desc_key: "media.visualizer_beat_border_desc",
@@ -695,7 +695,7 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
     },
     SearchEntry {
         id: "media.beat_rim_intensity",
-        tab: SettingsTab::Appearance,
+        tab: SettingsTab::Music,
         title_key: "media.beat_rim_intensity",
         fallback_title: None,
         desc_key: "media.visualizer_beat_border_desc",
@@ -703,11 +703,19 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
     },
     SearchEntry {
         id: "dock.visualizer_beat_border",
-        tab: SettingsTab::Dock,
-        title_key: "dock.visualizer_beat_border",
+        tab: SettingsTab::Music,
+        title_key: "media.beat_glow_dock",
         fallback_title: None,
         desc_key: "dock.visualizer_beat_border_desc",
         keywords: "dock beat border visualizer glow music рамка док ритм подсветка",
+    },
+    SearchEntry {
+        id: "app.viz_palette",
+        tab: SettingsTab::Music,
+        title_key: "app.viz_palette_title",
+        fallback_title: None,
+        desc_key: "app.sec_music",
+        keywords: "visualizer colors palette album accent цвета визуализатор палитра кольори",
     },
     SearchEntry {
         id: "dock.glint",
@@ -1189,6 +1197,14 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         keywords: "notifications battery low",
     },
     SearchEntry {
+        id: "notif.ear_pause",
+        tab: SettingsTab::Music,
+        title_key: "notif.ear_pause",
+        fallback_title: None,
+        desc_key: "notif.ear_pause_desc",
+        keywords: "airpods beats earbud pause bluetooth наушник пауза",
+    },
+    SearchEntry {
         id: "notif.sounds",
         tab: SettingsTab::NotificationsPrivacy,
         title_key: "notif.sounds",
@@ -1506,7 +1522,7 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn search_index_covers_all_13_tabs_with_unique_ids() {
+    fn search_index_covers_all_tabs_with_unique_ids() {
         let mut tabs_seen = Vec::new();
         let mut ids_seen = HashSet::new();
         for entry in SEARCH_INDEX {

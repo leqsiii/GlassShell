@@ -3,7 +3,8 @@
 ## Architecture
 
 - **Metadata & Selection (`glass_core::updater`, `semver`)**:
-  - Queries `https://api.github.com/repos/<owner>/<repo>/releases?per_page=15` (default `leqsiii/GlassShell`).
+  - `Stable` first reads `https://github.com/<owner>/<repo>/releases/latest/download/release-manifest.toml`: a file, so it has no hourly request limit.
+  - Asks `https://api.github.com/repos/<owner>/<repo>/releases?per_page=15` (default `leqsiii/GlassShell`) when that manifest names a newer version or cannot be read, and always for the `Beta` channel.
   - Filters out `draft` releases; `Stable` channel strictly excludes `prerelease` tags and SemVer prerelease suffixes (`-beta`, `-rc`).
   - Compares versions using full SemVer precedence (`MAJOR.MINOR.PATCH[-prerelease]`).
 - **Transport, Signed Manifest & Verification (`glass_win_shell::updater_win`)**:

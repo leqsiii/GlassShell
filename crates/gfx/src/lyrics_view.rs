@@ -54,12 +54,7 @@ pub fn lyrics_frame_at(
     };
     // Plus shows the words earlier.
     let shifted = i64::from(position_ms) + i64::from(prefs.offset_ms);
-    let at = u32::try_from(shifted.max(0)).unwrap_or(u32::MAX);
-    let mut frame = lyric_frame(lines, at, swap_ms, prefs.words);
-    // A minus holds the start of the song still until the shift has passed.
-    let held = u32::try_from((-shifted).max(0)).unwrap_or(0);
-    frame.next_change_ms = frame.next_change_ms.map(|ms| ms.saturating_add(held));
-    frame
+    lyric_frame(lines, shifted, swap_ms, prefs.words)
 }
 
 /// Draws as many rows as fit in `area`. Returns the song time until the picture changes again
@@ -114,6 +109,7 @@ pub fn draw_lyrics(
             width,
             height: row_h,
             wraps: false,
+            brush_key: style.dim,
         }
         .fitting(&big)
     });
@@ -153,6 +149,7 @@ pub fn draw_lyrics(
             width,
             height,
             wraps: wraps && k == 0,
+            brush_key: style.dim,
         };
         // Without motion a line has its final size at once and only its color changes.
         if strong <= 0.01 && (style.motion || k != 0) {
@@ -208,6 +205,8 @@ struct Row<'a> {
     /// One row, or two for a wrapped line.
     height: f32,
     wraps: bool,
+    /// The cached brush every row borrows: fading colors must not fill the brush cache.
+    brush_key: D2D1_COLOR_F,
 }
 
 impl Row<'_> {
@@ -242,7 +241,7 @@ impl Row<'_> {
         let (Ok(font), Ok(brush)) = (
             self.surface
                 .create_font_ex(size, weight, TextAlign::Center, rtl),
-            self.surface.get_or_create_brush(color),
+            self.surface.get_or_create_brush(self.brush_key),
         ) else {
             return;
         };
@@ -294,8 +293,10 @@ impl Row<'_> {
                 } else {
                     (self.left, edge)
                 };
+                // A centred line does not start at 0: compare with where the first one does.
+                let wrapped_below = at(0, false).is_some_and(|first| to.1 > first.1 + 1.0);
                 clips = [
-                    (to.1 > 1.0).then_some(D2D_RECT_F {
+                    wrapped_below.then_some(D2D_RECT_F {
                         left: self.left,
                         top: self.top,
                         right: right_edge,
@@ -323,6 +324,7 @@ impl Row<'_> {
                 };
                 ctx.SetTransform(&(shrink * old));
             }
+            brush.SetColor(&color);
             brush.SetOpacity(alpha);
             let text = || {
                 ctx.DrawTextLayout(origin, &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
@@ -336,6 +338,7 @@ impl Row<'_> {
                 ctx.PopAxisAlignedClip();
             }
             // The brush is cached and shared.
+            brush.SetColor(&self.brush_key);
             brush.SetOpacity(1.0);
             ctx.SetTransform(&old);
         }

@@ -350,6 +350,8 @@ struct CachedCcFonts {
 
 /// Releases cached Control Center snapshots on shutdown.
 pub fn clear_control_center_caches() {
+    // Direct2D objects must go before COM does.
+    crate::notch_island::clear_stroke_cache();
     if let Ok(mut g) = CC_CACHED_SNAP.lock() {
         *g = None;
     }
@@ -431,9 +433,10 @@ fn bt_tile_label(devices: Vec<BtDeviceInfo>) -> Option<String> {
         .into_iter()
         .filter(|d| d.state == BtConnectionState::Connected);
     let first = connected.next()?;
+    let name = first.display_name();
     let mut label = match first.battery_pct {
-        Some(pct) => format!("{} · {pct}%", first.name),
-        None => first.name,
+        Some(pct) => format!("{name} · {pct}%"),
+        None => name,
     };
     let others = connected.count();
     if others > 0 {

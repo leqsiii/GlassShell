@@ -379,7 +379,7 @@ fn draw_sidebar_tab_tile(surface: &GfxSurface, tab: SettingsTab, cx: f32, cy: f3
         SettingsTab::Previews => c::PURPLE,
         SettingsTab::Island => c::INDIGO,
         SettingsTab::Spaces => c::PINK,
-        SettingsTab::NotificationsPrivacy => c::RED,
+        SettingsTab::NotificationsPrivacy | SettingsTab::Music => c::RED,
         SettingsTab::Battery | SettingsTab::UpdatesAbout => c::GREEN,
     }
     .map(|v| v as f32 / 255.0);
@@ -448,6 +448,9 @@ fn draw_sidebar_tab_icon(
         }
         SettingsTab::Animations => {
             let _ = glass_gfx::draw_vec_motion(surface, cx, cy, size, color);
+        }
+        SettingsTab::Music => {
+            let _ = glass_gfx::draw_vec_music_note(surface, cx, cy, size, color);
         }
         SettingsTab::Performance => {
             let _ = glass_gfx::draw_vec_gauge(surface, cx, cy, size, color);
@@ -1556,7 +1559,7 @@ impl SettingsState {
                         draw_sidebar_tab_tile(&self.surface, tab, icon_cx, icon_cy);
 
                         // "New" is shown only next to a name that stays whole.
-                        let badge_w = if tab == SettingsTab::Spaces && !active {
+                        let badge_w = if tab == SettingsTab::Music && !active {
                             let measure = |text: &str, size: f32, weight: FontWeight| {
                                 self.cached_font(size, weight, TextAlign::Leading, rtl)
                                     .map_or(0.0, |f| self.surface.measure_text_width(text, &f))
@@ -3078,7 +3081,6 @@ impl SettingsState {
             }
             ControlAction::SetBeatRimIntensity(level) => {
                 self.config.media.beat_rim_intensity = level;
-                self.beat_preview_remaining_s = 4.5;
                 self.on_draft_mutated();
             }
             ControlAction::ReplayAnimationPreview => {
@@ -3660,6 +3662,11 @@ impl SettingsState {
             ControlAction::ToggleUpdateNotifs => {
                 self.config.notifications.update_notifications =
                     !self.config.notifications.update_notifications;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleEarPause => {
+                self.config.notifications.pause_on_ear_removal =
+                    !self.config.notifications.pause_on_ear_removal;
                 self.on_draft_mutated();
             }
             ControlAction::ToggleBatteryAlerts => {
@@ -6693,12 +6700,6 @@ where
             upd_card_enter_spring,
             seg_springs: RefCell::new(HashMap::new()),
             toggle_springs: RefCell::new(HashMap::new()),
-            beat_preview_remaining_s: if initial_tab == SettingsTab::Appearance {
-                4.5
-            } else {
-                0.0
-            },
-            beat_preview_phase: 0.0,
             anim_preview_springs: [
                 Spring::new(1.0, SpringConfig::SPRING_SNAPPY),
                 Spring::new(1.0, SpringConfig::SPRING_POPOVER),
@@ -7018,7 +7019,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_ui_renders_all_13_tabs_and_search_across_themes_and_rtl() {
+    fn settings_ui_renders_every_tab_and_search_across_themes_and_rtl() {
         let _lock = TEST_SET_GFX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let hwnd = unsafe {
             let hinst = GetModuleHandleW(None).unwrap();
@@ -7103,8 +7104,6 @@ mod tests {
             upd_card_enter_spring: Spring::new(1.0, SpringConfig::NORMALIZED_SNAPPY),
             seg_springs: RefCell::new(HashMap::new()),
             toggle_springs: RefCell::new(HashMap::new()),
-            beat_preview_remaining_s: 0.0,
-            beat_preview_phase: 0.0,
             anim_preview_springs: [
                 Spring::new(1.0, SpringConfig::SPRING_SNAPPY),
                 Spring::new(1.0, SpringConfig::SPRING_POPOVER),
@@ -7307,6 +7306,15 @@ mod tests {
                 st.render();
             }
         }
+
+        // Every switch must raise the Apply bar.
+        st.draft_mgr.apply_state = ApplyBarState::UpToDate;
+        let _ = st.dispatch_action(ControlAction::ToggleEarPause);
+        assert!(matches!(
+            st.draft_mgr.apply_state,
+            ApplyBarState::Dirty { .. }
+        ));
+        let _ = st.dispatch_action(ControlAction::ToggleEarPause);
 
         // The modules of the Top Bar are caught before the buttons, so nothing of them may be left
         // under the question or the drawer.

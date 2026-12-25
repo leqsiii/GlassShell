@@ -1,7 +1,10 @@
 use crate::tray_tooltip::{hide_tray_tooltip, show_flyout_tooltip_themed};
+use glass_core::config::LogLevel;
+use glass_core::logging::log_msg;
 use glass_core::{
-    BoundedLruCache, LyricsPrefs, Spring, SurfaceRole, ThemeConfig, UiLang, VisualizerPalette,
-    R_HERO, R_POPOVER,
+    battery_time_left, bt_battery_key, format_remaining_duration, set_device_name, BoundedLruCache,
+    LyricsPrefs, Spring, SurfaceRole, ThemeConfig, UiLang, VisualizerPalette,
+    MAX_DEVICE_NAME_CHARS, R_HERO, R_POPOVER,
 };
 use glass_gfx::ControlLight;
 use glass_gfx::{
@@ -323,8 +326,33 @@ static MIC_CACHED_SNAP: Mutex<Option<(f32, bool, Vec<AudioOutputDevice>)>> = Mut
 static DISPLAY_CACHED_SNAP: Mutex<Option<DisplaySnapshot>> = Mutex::new(None);
 static PENDING_ASYNC_UPDATES: Mutex<Vec<(u64, FlyoutAsyncUpdate)>> = Mutex::new(Vec::new());
 
-fn push_async_update(hwnd_raw: isize, update: FlyoutAsyncUpdate) {
-    push_async_update_gen(hwnd_raw, FLYOUT_SESSION_GEN.load(Ordering::Acquire), update);
+type FlyoutOp = Box<dyn FnOnce() + Send>;
+
+/// Runs one short click action after another on `glass-flyout-ops`. Slow, cancellable work
+/// (Wi-Fi and Bluetooth connects and scans) keeps its own thread.
+// shortcut: clicks queue up unmerged; key them like `CcOpKey` if holding a row floods the queue.
+fn submit_flyout_op(op: impl FnOnce() + Send + 'static) {
+    static WORKER: std::sync::OnceLock<std::sync::mpsc::Sender<FlyoutOp>> =
+        std::sync::OnceLock::new();
+    let sender = WORKER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<FlyoutOp>();
+        let spawned = std::thread::Builder::new()
+            .name("glass-flyout-ops".into())
+            .spawn(move || {
+                for op in rx {
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(op)).is_err() {
+                        log_msg(LogLevel::Warn, "flyout", "A flyout action panicked");
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            log_msg(LogLevel::Warn, "flyout", &format!("No worker: {e}"));
+        }
+        tx
+    });
+    if sender.send(Box::new(op)).is_err() {
+        log_msg(LogLevel::Warn, "flyout", "The action was not run");
+    }
 }
 
 fn push_async_update_gen(hwnd_raw: isize, gen: u64, update: FlyoutAsyncUpdate) {
@@ -612,6 +640,8 @@ struct FlyoutState {
     lyric_wake: Cell<Option<u32>>,
     /// Theme picked inside the flyout; handed to the TopBar once the `FLYOUT` borrow ends.
     pending_theme: Option<bool>,
+    /// Bluetooth device being renamed and the text typed so far.
+    bt_rename: Option<(u64, String)>,
     closed: bool,
 }
 
@@ -625,6 +655,50 @@ const TRAY_CELL_SIZE: f32 = 40.0;
 const TRAY_GRID_PAD: f32 = 8.0;
 const TRAY_MAX_ICONS: usize = 35;
 
+/// Adds a typed or pasted character to the name of the device being renamed.
+fn push_rename_char(name: &mut String, ch: char) {
+    if !ch.is_control() && name.chars().count() < MAX_DEVICE_NAME_CHARS {
+        name.push(ch);
+    }
+}
+
+/// Keys while a Bluetooth device is being renamed: all of them belong to the field.
+/// `false` when nothing is being renamed.
+fn rename_key(st: &mut FlyoutState, vk: u16, ctrl_held: bool) -> bool {
+    let Some((address, name)) = st.bt_rename.as_mut() else {
+        return false;
+    };
+    let address = *address;
+    if vk == VK_ESCAPE.0 {
+        st.bt_rename = None;
+    } else if vk == VK_RETURN.0 {
+        let saved = set_device_name(address, name);
+        st.bt_rename = None;
+        if let Err(e) = saved {
+            log_msg(
+                LogLevel::Warn,
+                "bluetooth",
+                &format!("Device name not saved: {e}"),
+            );
+            if let FlyoutKind::Bluetooth {
+                ref mut status_note,
+                ..
+            } = st.kind
+            {
+                *status_note = st.lang.t("bt.rename_failed").to_string();
+            }
+        }
+    } else if vk == VK_BACK.0 {
+        name.pop();
+    } else if ctrl_held && vk == VK_V.0 {
+        if let Some(clip) = read_text_from_clipboard(MAX_DEVICE_NAME_CHARS) {
+            clip.chars().for_each(|ch| push_rename_char(name, ch));
+        }
+    }
+    st.render();
+    true
+}
+
 /// Adds a typed character to the Wi-Fi password. `false` when no password is being entered.
 fn type_password_char(ch: char) -> bool {
     if ch.is_control() {
@@ -637,6 +711,11 @@ fn type_password_char(ch: char) -> bool {
         let Some(st) = guard.as_mut() else {
             return false;
         };
+        if let Some((_, name)) = st.bt_rename.as_mut() {
+            push_rename_char(name, ch);
+            st.render();
+            return true;
+        }
         let FlyoutKind::Wifi {
             password_target: Some(_),
             ref mut password_buf,
@@ -1853,7 +1932,8 @@ fn run_pending_app_route_popover() {
         }
     }
     if let Some((hwnd_raw, app_key, dev_id, off_lbl)) = spawn_route_job {
-        std::thread::spawn(move || {
+        let session_gen = FLYOUT_SESSION_GEN.load(Ordering::Acquire);
+        submit_flyout_op(move || {
             let _com = ComApartmentGuard::init_mta();
             let _ = if dev_id.is_empty() {
                 reset_app_audio_output_device(&app_key)
@@ -1864,8 +1944,9 @@ fn run_pending_app_route_popover() {
             if let Ok(mut g) = SOUND_CACHED_SNAP.lock() {
                 *g = Some(snap.clone());
             }
-            push_async_update(
+            push_async_update_gen(
                 hwnd_raw,
+                session_gen,
                 FlyoutAsyncUpdate::Sound {
                     open_settings: false,
                     snap: Some(snap),
@@ -6638,10 +6719,24 @@ impl FlyoutState {
                                     );
                                 }
                                 let is_conn = dev.state == BtConnectionState::Connected;
+                                // Positions are given left to right and mirrored for RTL.
+                                let width = self.width;
+                                let mirror = |r: D2D_RECT_F| {
+                                    if rtl {
+                                        D2D_RECT_F {
+                                            left: width - r.right,
+                                            right: width - r.left,
+                                            ..r
+                                        }
+                                    } else {
+                                        r
+                                    }
+                                };
+                                let icon_x = if rtl { width - 28.0 } else { 28.0 };
                                 ctx.FillEllipse(
                                     &D2D1_ELLIPSE {
                                         point: D2D_POINT_2F {
-                                            x: 28.0,
+                                            x: icon_x,
                                             y: row_y + 18.0,
                                         },
                                         radiusX: 12.0,
@@ -6652,9 +6747,9 @@ impl FlyoutState {
                                 draw_frost_edge(
                                     &self.surface,
                                     D2D_RECT_F {
-                                        left: 28.0 - 12.0,
+                                        left: icon_x - 12.0,
                                         top: row_y + 18.0 - 12.0,
-                                        right: 28.0 + 12.0,
+                                        right: icon_x + 12.0,
                                         bottom: row_y + 18.0 + 12.0,
                                     },
                                     12.0,
@@ -6668,26 +6763,64 @@ impl FlyoutState {
                                 };
                                 let _ = draw_device_glyph(
                                     &self.surface,
-                                    28.0,
+                                    icon_x,
                                     row_y + 18.0,
                                     14.5,
                                     icon_c,
                                     dev.glyph(),
                                 );
+                                let renaming = self
+                                    .bt_rename
+                                    .as_ref()
+                                    .filter(|(address, _)| *address == dev.address);
+                                let shown = renaming.map_or_else(
+                                    || dev.display_name(),
+                                    |(_, typed)| format!("{typed}|"),
+                                );
+                                if renaming.is_some() {
+                                    ctx.FillRoundedRectangle(
+                                        &D2D1_ROUNDED_RECT {
+                                            rect: mirror(D2D_RECT_F {
+                                                left: 44.0,
+                                                top: row_y + 1.0,
+                                                right: width - 14.0,
+                                                bottom: row_y + 20.0,
+                                            }),
+                                            radiusX: tokens.radius_button,
+                                            radiusY: tokens.radius_button,
+                                        },
+                                        &idle_b,
+                                    );
+                                }
+                                let text_right = if renaming.is_some() {
+                                    width - 16.0
+                                } else {
+                                    width - 102.0
+                                };
                                 draw_text(
-                                    &dev.name,
+                                    &shown,
                                     &font_reg,
-                                    D2D_RECT_F {
+                                    mirror(D2D_RECT_F {
                                         left: 48.0,
                                         top: row_y + 2.0,
-                                        right: self.width - 102.0,
+                                        right: text_right,
                                         bottom: row_y + if dev.paired { 20.0 } else { 34.0 },
-                                    },
+                                    }),
                                     &text_b,
                                 );
                                 let pods_txt = dev.pods.map(|p| p.summary(self.lang.t("bt.case")));
-                                let state_txt = if let Some(txt) = pods_txt.as_deref() {
+                                // An estimate says more than "Connected": the accent icon does that.
+                                let time_left = (dev.state == BtConnectionState::Connected)
+                                    .then(|| battery_time_left(&bt_battery_key(dev.address)))
+                                    .flatten();
+                                let time_left = format_remaining_duration(time_left, self.lang);
+                                let time_left = format!("≈ {time_left}");
+                                let state_txt = if renaming.is_some() {
+                                    self.lang.t("bt.rename_hint")
+                                } else if let Some(txt) = pods_txt.as_deref() {
                                     txt
+                                } else if time_left.len() > "≈ ".len() {
+                                    time_left.as_str()
                                 } else if !dev.paired {
                                     ""
                                 } else {
@@ -6702,20 +6835,25 @@ impl FlyoutState {
                                 draw_text(
                                     state_txt,
                                     &font_sm,
-                                    D2D_RECT_F {
+                                    mirror(D2D_RECT_F {
                                         left: 48.0,
                                         top: row_y + 19.0,
-                                        right: self.width
-                                            - if dev.battery_pct.is_some() && pods_txt.is_none() {
-                                                144.0
-                                            } else {
-                                                102.0
-                                            },
+                                        right: if renaming.is_none()
+                                            && dev.battery_pct.is_some()
+                                            && pods_txt.is_none()
+                                        {
+                                            width - 144.0
+                                        } else {
+                                            text_right
+                                        },
                                         bottom: row_y + 34.0,
-                                    },
+                                    }),
                                     &sub_b,
                                 );
-                                if let Some(bp) = dev.battery_pct.filter(|_| pods_txt.is_none()) {
+                                if let Some(bp) = dev
+                                    .battery_pct
+                                    .filter(|_| pods_txt.is_none() && renaming.is_none())
+                                {
                                     let bp_txt = format!("{bp}%");
                                     self.surface.draw_tabular_line(
                                         &bp_txt,
@@ -6723,21 +6861,25 @@ impl FlyoutState {
                                         FontWeight::Medium,
                                         TextAlign::Trailing,
                                         rtl,
-                                        D2D_RECT_F {
-                                            left: self.width - 144.0,
+                                        mirror(D2D_RECT_F {
+                                            left: width - 144.0,
                                             top: row_y + 19.0,
-                                            right: self.width - 102.0,
+                                            right: width - 102.0,
                                             bottom: row_y + 34.0,
-                                        },
+                                        }),
                                         sub_c,
                                     );
                                 }
-                                let btn = D2D_RECT_F {
-                                    left: self.width - 96.0,
+                                if renaming.is_some() {
+                                    ry += 40.0;
+                                    continue;
+                                }
+                                let btn = mirror(D2D_RECT_F {
+                                    left: width - 96.0,
                                     top: row_y + 7.0,
-                                    right: self.width - 14.0,
+                                    right: width - 14.0,
                                     bottom: row_y + 29.0,
-                                };
+                                });
                                 ctx.FillRoundedRectangle(
                                     &D2D1_ROUNDED_RECT {
                                         rect: btn,
@@ -8791,7 +8933,66 @@ impl FlyoutState {
         self.render();
     }
 
+    /// Right click on a paired device: its name becomes a text field.
+    /// A rename whose row is gone would keep taking the keyboard without being visible.
+    fn drop_hidden_bt_rename(&mut self) {
+        let Some((address, _)) = self.bt_rename else {
+            return;
+        };
+        let shown = matches!(
+            &self.kind,
+            FlyoutKind::Bluetooth { available: true, radio_on: true, devices, .. }
+                if devices.iter().any(|d| d.address == address)
+        );
+        if !shown {
+            self.bt_rename = None;
+        }
+    }
+
+    fn begin_bt_rename(&mut self, x: f32, y: f32) -> bool {
+        let FlyoutKind::Bluetooth {
+            available: true,
+            radio_on: true,
+            ref devices,
+            dev_scroll,
+            ..
+        } = self.kind
+        else {
+            return false;
+        };
+        let target = bt_visible_device_row_rects(self.width, devices, dev_scroll)
+            .into_iter()
+            .find(|(_, r)| rect_hit(*r, x, y))
+            .and_then(|(idx, _)| devices.get(idx))
+            .filter(|d| d.paired)
+            .map(|d| (d.address, d.display_name()));
+        let Some(target) = target else {
+            return false;
+        };
+        self.bt_rename = Some(target);
+        glass_gfx::request_text_focus(self.hwnd);
+        self.render();
+        true
+    }
+
     fn handle_click(&mut self, x: f32, y: f32) {
+        // A click while renaming only leaves the field: it must not connect or disconnect. A
+        // click into the row being renamed keeps the field.
+        if let Some((address, _)) = self.bt_rename {
+            let inside = matches!(
+                self.kind,
+                FlyoutKind::Bluetooth { ref devices, dev_scroll, .. }
+                    if bt_visible_device_row_rects(self.width, devices, dev_scroll)
+                        .into_iter()
+                        .any(|(i, r)| rect_hit(r, x, y)
+                            && devices.get(i).is_some_and(|d| d.address == address))
+            );
+            if !inside {
+                self.bt_rename = None;
+                self.render();
+            }
+            return;
+        }
         if self.show_back
             && matches!(
                 self.kind,
@@ -8972,23 +9173,26 @@ impl FlyoutState {
                         }
                         let off_lbl = self.lang.t("sound.spatial_off").to_string();
                         let hwnd_raw = self.hwnd.0 as isize;
-                        std::thread::spawn(move || {
+                        let session_gen = FLYOUT_SESSION_GEN.load(Ordering::Acquire);
+                        submit_flyout_op(move || {
                             let _com = ComApartmentGuard::init_mta();
                             if set_default_audio_output_device(&dev_id) {
                                 let snap = load_sound_snapshot(&off_lbl);
                                 if let Ok(mut g) = SOUND_CACHED_SNAP.lock() {
                                     *g = Some(snap.clone());
                                 }
-                                push_async_update(
+                                push_async_update_gen(
                                     hwnd_raw,
+                                    session_gen,
                                     FlyoutAsyncUpdate::Sound {
                                         open_settings: false,
                                         snap: Some(snap),
                                     },
                                 );
                             } else {
-                                push_async_update(
+                                push_async_update_gen(
                                     hwnd_raw,
+                                    session_gen,
                                     FlyoutAsyncUpdate::Sound {
                                         open_settings: true,
                                         snap: None,
@@ -9010,23 +9214,26 @@ impl FlyoutState {
                         }
                         let off_lbl = self.lang.t("sound.spatial_off").to_string();
                         let hwnd_raw = self.hwnd.0 as isize;
-                        std::thread::spawn(move || {
+                        let session_gen = FLYOUT_SESSION_GEN.load(Ordering::Acquire);
+                        submit_flyout_op(move || {
                             let _com = ComApartmentGuard::init_mta();
                             if set_default_audio_input_device(&dev_id) {
                                 let snap = load_sound_snapshot(&off_lbl);
                                 if let Ok(mut g) = SOUND_CACHED_SNAP.lock() {
                                     *g = Some(snap.clone());
                                 }
-                                push_async_update(
+                                push_async_update_gen(
                                     hwnd_raw,
+                                    session_gen,
                                     FlyoutAsyncUpdate::Sound {
                                         open_settings: false,
                                         snap: Some(snap),
                                     },
                                 );
                             } else {
-                                push_async_update(
+                                push_async_update_gen(
                                     hwnd_raw,
+                                    session_gen,
                                     FlyoutAsyncUpdate::Sound {
                                         open_settings: true,
                                         snap: None,
@@ -9072,23 +9279,26 @@ impl FlyoutState {
                             }
                             let off_lbl = self.lang.t("sound.spatial_off").to_string();
                             let hwnd_raw = self.hwnd.0 as isize;
-                            std::thread::spawn(move || {
+                            let session_gen = FLYOUT_SESSION_GEN.load(Ordering::Acquire);
+                            submit_flyout_op(move || {
                                 let _com = ComApartmentGuard::init_mta();
                                 if set_spatial_audio_format(&target_id) {
                                     let snap = load_sound_snapshot(&off_lbl);
                                     if let Ok(mut g) = SOUND_CACHED_SNAP.lock() {
                                         *g = Some(snap.clone());
                                     }
-                                    push_async_update(
+                                    push_async_update_gen(
                                         hwnd_raw,
+                                        session_gen,
                                         FlyoutAsyncUpdate::Sound {
                                             open_settings: false,
                                             snap: Some(snap),
                                         },
                                     );
                                 } else {
-                                    push_async_update(
+                                    push_async_update_gen(
                                         hwnd_raw,
+                                        session_gen,
                                         FlyoutAsyncUpdate::Sound {
                                             open_settings: true,
                                             snap: None,
@@ -9802,7 +10012,8 @@ impl FlyoutState {
                         }
                         self.render();
                         let hwnd_raw = self.hwnd.0 as isize;
-                        std::thread::spawn(move || {
+                        let session_gen = FLYOUT_SESSION_GEN.load(Ordering::Acquire);
+                        submit_flyout_op(move || {
                             let _com = ComApartmentGuard::init_mta();
                             if set_default_audio_input_device(&id) {
                                 let (v, m) = get_master_mic_volume().unwrap_or((1.0, false));
@@ -9810,8 +10021,9 @@ impl FlyoutState {
                                 if let Ok(mut g) = MIC_CACHED_SNAP.lock() {
                                     *g = Some((v, m, devs.clone()));
                                 }
-                                push_async_update(
+                                push_async_update_gen(
                                     hwnd_raw,
+                                    session_gen,
                                     FlyoutAsyncUpdate::Microphone {
                                         open_settings: false,
                                         volume: v,
@@ -9820,8 +10032,9 @@ impl FlyoutState {
                                     },
                                 );
                             } else {
-                                push_async_update(
+                                push_async_update_gen(
                                     hwnd_raw,
+                                    session_gen,
                                     FlyoutAsyncUpdate::Microphone {
                                         open_settings: true,
                                         volume: 1.0,
@@ -9969,7 +10182,8 @@ impl FlyoutState {
                             let cached_hp = *health_pct;
                             let hwnd_raw = self.hwnd.0 as isize;
                             self.render();
-                            std::thread::spawn(move || {
+                            let session_gen = FLYOUT_SESSION_GEN.load(Ordering::Acquire);
+                            submit_flyout_op(move || {
                                 let _ = set_active_power_plan(&guid);
                                 let fresh_details = get_battery_details();
                                 let fresh_plans = list_power_plans();
@@ -9980,8 +10194,9 @@ impl FlyoutState {
                                 if let Ok(mut g) = BATTERY_CACHED_SNAP.lock() {
                                     *g = Some((fresh_details.clone(), fresh_plans.clone(), hp, es));
                                 }
-                                push_async_update(
+                                push_async_update_gen(
                                     hwnd_raw,
+                                    session_gen,
                                     FlyoutAsyncUpdate::Battery {
                                         details: fresh_details,
                                         plans: fresh_plans,
@@ -10016,7 +10231,8 @@ impl FlyoutState {
                     let cached_hp = *health_pct;
                     let hwnd_raw = self.hwnd.0 as isize;
                     self.render();
-                    std::thread::spawn(move || {
+                    let session_gen = FLYOUT_SESSION_GEN.load(Ordering::Acquire);
+                    submit_flyout_op(move || {
                         let outcome = toggle_energy_saver_detailed(next_es);
                         if let Ok(mut g) = PENDING_BAT_ES_OUTCOME.lock() {
                             *g = Some(outcome);
@@ -10036,8 +10252,9 @@ impl FlyoutState {
                         if let Ok(mut g) = BATTERY_CACHED_SNAP.lock() {
                             *g = Some((fresh_details.clone(), fresh_plans.clone(), hp, es));
                         }
-                        push_async_update(
+                        push_async_update_gen(
                             hwnd_raw,
+                            session_gen,
                             FlyoutAsyncUpdate::Battery {
                                 details: fresh_details,
                                 plans: fresh_plans,
@@ -10461,33 +10678,63 @@ fn spawn_bt_toggle(hwnd: HWND, session_gen: u64, cancel: Arc<AtomicBool>, target
     });
 }
 
-static SOUND_REFRESH_BUSY: AtomicBool = AtomicBool::new(false);
-static BT_REFRESH_BUSY: AtomicBool = AtomicBool::new(false);
-static MIC_REFRESH_BUSY: AtomicBool = AtomicBool::new(false);
-static BATTERY_REFRESH_BUSY: AtomicBool = AtomicBool::new(false);
-static DISPLAY_REFRESH_BUSY: AtomicBool = AtomicBool::new(false);
+/// One refresh at a time. A request made meanwhile is kept, and the worker runs once more for it,
+/// so the flyout that asked gets an answer addressed to its own window and session.
+struct Coalesced<T>(Mutex<(bool, Option<T>)>);
 
-struct AtomicFlagReset(&'static AtomicBool);
-impl Drop for AtomicFlagReset {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::SeqCst);
+impl<T: Send + 'static> Coalesced<T> {
+    const fn new() -> Self {
+        Self(Mutex::new((false, None)))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, (bool, Option<T>)> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn run(&'static self, request: T, pass: impl Fn(T) + Send + 'static) {
+        {
+            let mut state = self.lock();
+            if state.0 {
+                state.1 = Some(request);
+                return;
+            }
+            state.0 = true;
+        }
+        std::thread::spawn(move || {
+            let mut request = request;
+            loop {
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pass(request))).is_err()
+                {
+                    log_msg(LogLevel::Warn, "flyout", "A flyout refresh panicked");
+                }
+                let mut state = self.lock();
+                match state.1.take() {
+                    Some(next) => request = next,
+                    None => {
+                        state.0 = false;
+                        break;
+                    }
+                }
+            }
+        });
     }
 }
 
 fn spawn_sound_refresh(hwnd: HWND, spatial_off_label: String) {
-    if SOUND_REFRESH_BUSY.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let hwnd_raw = hwnd.0 as isize;
-    std::thread::spawn(move || {
-        let _busy = AtomicFlagReset(&SOUND_REFRESH_BUSY);
+    static QUEUE: Coalesced<(isize, u64, String)> = Coalesced::new();
+    let session_gen = FLYOUT_SESSION_GEN.load(Ordering::Acquire);
+    let request = (hwnd.0 as isize, session_gen, spatial_off_label);
+    QUEUE.run(request, |(hwnd_raw, session_gen, spatial_off_label)| {
         let _com = ComApartmentGuard::init_mta();
         let snap = load_sound_snapshot(&spatial_off_label);
         if let Ok(mut g) = SOUND_CACHED_SNAP.lock() {
             *g = Some(snap.clone());
         }
-        push_async_update(
+        push_async_update_gen(
             hwnd_raw,
+            session_gen,
             FlyoutAsyncUpdate::Sound {
                 open_settings: false,
                 snap: Some(snap),
@@ -10497,12 +10744,9 @@ fn spawn_sound_refresh(hwnd: HWND, spatial_off_label: String) {
 }
 
 fn spawn_bt_refresh(hwnd: HWND, session_gen: u64, cancel: Arc<AtomicBool>, allow_inquiry: bool) {
-    if !allow_inquiry && BT_REFRESH_BUSY.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let hwnd_raw = hwnd.0 as isize;
-    std::thread::spawn(move || {
-        let _busy = (!allow_inquiry).then_some(AtomicFlagReset(&BT_REFRESH_BUSY));
+    static QUEUE: Coalesced<(isize, u64, Arc<AtomicBool>)> = Coalesced::new();
+    let request = (hwnd.0 as isize, session_gen, cancel);
+    let pass = move |(hwnd_raw, session_gen, cancel): (isize, u64, Arc<AtomicBool>)| {
         if cancel.load(Ordering::Acquire) {
             return;
         }
@@ -10545,24 +10789,28 @@ fn spawn_bt_refresh(hwnd: HWND, session_gen: u64, cancel: Arc<AtomicBool>, allow
                 },
             );
         }
-    });
+    };
+    // The inquiry belongs to one flyout and is cancelled with it, so it never waits in the queue.
+    if allow_inquiry {
+        std::thread::spawn(move || pass(request));
+    } else {
+        QUEUE.run(request, pass);
+    }
 }
 
 fn spawn_mic_refresh(hwnd: HWND) {
-    if MIC_REFRESH_BUSY.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let hwnd_raw = hwnd.0 as isize;
-    std::thread::spawn(move || {
-        let _busy = AtomicFlagReset(&MIC_REFRESH_BUSY);
+    static QUEUE: Coalesced<(isize, u64)> = Coalesced::new();
+    let session_gen = FLYOUT_SESSION_GEN.load(Ordering::Acquire);
+    QUEUE.run((hwnd.0 as isize, session_gen), |(hwnd_raw, session_gen)| {
         let _com = ComApartmentGuard::init_mta();
         let (volume, muted) = get_master_mic_volume().unwrap_or((1.0, false));
         let devices = list_audio_input_devices();
         if let Ok(mut g) = MIC_CACHED_SNAP.lock() {
             *g = Some((volume, muted, devices.clone()));
         }
-        push_async_update(
+        push_async_update_gen(
             hwnd_raw,
+            session_gen,
             FlyoutAsyncUpdate::Microphone {
                 open_settings: false,
                 volume,
@@ -10574,12 +10822,9 @@ fn spawn_mic_refresh(hwnd: HWND) {
 }
 
 fn spawn_battery_refresh(hwnd: HWND) {
-    if BATTERY_REFRESH_BUSY.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let hwnd_raw = hwnd.0 as isize;
-    std::thread::spawn(move || {
-        let _busy = AtomicFlagReset(&BATTERY_REFRESH_BUSY);
+    static QUEUE: Coalesced<(isize, u64)> = Coalesced::new();
+    let session_gen = FLYOUT_SESSION_GEN.load(Ordering::Acquire);
+    QUEUE.run((hwnd.0 as isize, session_gen), |(hwnd_raw, session_gen)| {
         let details = get_battery_details();
         let plans = list_power_plans();
         let health_pct = get_battery_health_percent_blocking();
@@ -10589,8 +10834,9 @@ fn spawn_battery_refresh(hwnd: HWND) {
         if let Ok(mut g) = BATTERY_CACHED_SNAP.lock() {
             *g = Some((details.clone(), plans.clone(), health_pct, energy_saver));
         }
-        push_async_update(
+        push_async_update_gen(
             hwnd_raw,
+            session_gen,
             FlyoutAsyncUpdate::Battery {
                 details,
                 plans,
@@ -10602,12 +10848,9 @@ fn spawn_battery_refresh(hwnd: HWND) {
 }
 
 fn spawn_display_refresh(hwnd: HWND) {
-    if DISPLAY_REFRESH_BUSY.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let hwnd_raw = hwnd.0 as isize;
-    std::thread::spawn(move || {
-        let _busy = AtomicFlagReset(&DISPLAY_REFRESH_BUSY);
+    static QUEUE: Coalesced<(isize, u64)> = Coalesced::new();
+    let session_gen = FLYOUT_SESSION_GEN.load(Ordering::Acquire);
+    QUEUE.run((hwnd.0 as isize, session_gen), |(hwnd_raw, session_gen)| {
         let ddc_state = get_ddc_brightness_state();
         let ddc = match ddc_state {
             BrightnessState::Supported(v) => Some(v),
@@ -10634,7 +10877,7 @@ fn spawn_display_refresh(hwnd: HWND) {
         if let Ok(mut g) = DISPLAY_CACHED_SNAP.lock() {
             *g = Some(snap.clone());
         }
-        push_async_update(hwnd_raw, FlyoutAsyncUpdate::Display(snap));
+        push_async_update_gen(hwnd_raw, session_gen, FlyoutAsyncUpdate::Display(snap));
     });
 }
 
@@ -11813,6 +12056,10 @@ unsafe fn flyout_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             FLYOUT.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
+                        // Scrolled away, the field would take keys nobody can see.
+                        if items != 0 && st.bt_rename.take().is_some() {
+                            st.render();
+                        }
                         if items != 0 && st.wheel_is_over_pages(lparam) {
                             if glass_gfx::wheel_page_ready() {
                                 st.turn_lyrics_page();
@@ -12123,6 +12370,9 @@ unsafe fn flyout_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                     if let Some(st) = guard.as_mut() {
                         let x = x_px as f32 * 96.0 / st.dpi;
                         let y = y_px as f32 * 96.0 / st.dpi;
+                        if st.begin_bt_rename(x, y) {
+                            return;
+                        }
                         let hit = if let FlyoutKind::SystemTray {
                             ref icons, cols, ..
                         } = st.kind
@@ -12731,7 +12981,7 @@ unsafe fn flyout_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                                         .unwrap_or(false);
                                                     if conn_now != was_conn {
                                                         bt_notices.push((
-                                                            d.name.clone(),
+                                                            d.display_name(),
                                                             d.battery_pct,
                                                             d.pods,
                                                             d.glyph(),
@@ -12803,6 +13053,7 @@ unsafe fn flyout_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                         energy_saver: es,
                                     } => {
                                         let mut next_h: Option<f32> = None;
+                                        let mut es_outcome = None;
                                         if let FlyoutKind::Battery {
                                             ref mut details,
                                             ref mut plans,
@@ -12819,6 +13070,10 @@ unsafe fn flyout_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                             }
                                             *energy_saver = es;
                                             *loading = false;
+                                            es_outcome = PENDING_BAT_ES_OUTCOME
+                                                .lock()
+                                                .ok()
+                                                .and_then(|mut g| g.take());
                                             let bl = compute_battery_layout(
                                                 details.present,
                                                 plans.len(),
@@ -12830,11 +13085,7 @@ unsafe fn flyout_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                         if let Some(th) = next_h {
                                             st.resize_height_dip(th);
                                         }
-                                        if let Some(out) = PENDING_BAT_ES_OUTCOME
-                                            .lock()
-                                            .ok()
-                                            .and_then(|mut g| g.take())
-                                        {
+                                        if let Some(out) = es_outcome {
                                             let key_and_tone = match out {
                                                 EnergySaverToggleOutcome::Enabled => {
                                                     Some(("es.enabled", SemanticBadgeTone::Success))
@@ -12954,6 +13205,7 @@ unsafe fn flyout_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                     }
                                 }
                             }
+                            st.drop_hidden_bt_rename();
                             st.render();
                         }
                     }
@@ -13047,6 +13299,9 @@ unsafe fn flyout_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             FLYOUT.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
+                        if rename_key(st, vk, ctrl_held) {
+                            return;
+                        }
                         let active_gen = st.session_gen;
                         let pwd_handled = match &mut st.kind {
                             FlyoutKind::Wifi {
@@ -13444,6 +13699,10 @@ fn show_flyout_window_ex(
         let is_bt_flyout = matches!(kind, FlyoutKind::Bluetooth { .. });
         let is_mic_flyout = matches!(kind, FlyoutKind::Microphone { .. });
         let is_display_flyout = matches!(kind, FlyoutKind::Display { .. });
+        // A toggle answered after its flyout closed must not show up in this one.
+        if let Ok(mut g) = PENDING_BAT_ES_OUTCOME.lock() {
+            *g = None;
+        }
         let wifi_auto_scan = matches!(
             kind,
             FlyoutKind::Wifi {
@@ -13486,6 +13745,7 @@ fn show_flyout_window_ex(
             pressed_media_btn: None,
             kb_focus_idx: None,
             kb_mode: false,
+            bt_rename: None,
             app_icons: RefCell::new(BoundedLruCache::new(APP_ICON_CACHE_MAX, 0, None)),
             tray_bitmaps: HashMap::new(),
             tray_dispatcher,
@@ -15062,5 +15322,25 @@ mod tests {
         let forg = wifi_forget_pill_rect(flyout_w, wl.wifi_conn_y.unwrap_or(50.0));
         assert!(forg.right < disc.left);
         assert!(disc.right <= flyout_w);
+    }
+}
+
+#[cfg(test)]
+mod coalesced_tests {
+    #[test]
+    fn a_request_made_during_a_pass_runs_after_it() {
+        static QUEUE: super::Coalesced<u8> = super::Coalesced::new();
+        let (seen_tx, seen_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        QUEUE.run(1, move |n| {
+            seen_tx.send(n).unwrap();
+            go_rx.recv().unwrap();
+        });
+        assert_eq!(seen_rx.recv(), Ok(1));
+        QUEUE.run(2, |_| unreachable!("a pass is already running"));
+        QUEUE.run(3, |_| unreachable!("a pass is already running"));
+        go_tx.send(()).unwrap();
+        assert_eq!(seen_rx.recv(), Ok(3), "only the latest waiting request");
+        go_tx.send(()).unwrap();
     }
 }

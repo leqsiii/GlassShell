@@ -175,12 +175,16 @@ pub fn classify_live_stream_and_duration(
 /// Returns `true` only when no explicit SMTC session matched (WASAPI-only fallback), preventing
 /// a rejected transport command (e.g. disabled Next on a live stream) from hijacking another app.
 /// `Play` and `Pause` never use the key: Windows gives it to whichever player is current.
+/// Nor does any command once the chosen player is gone while another one is listed.
 #[inline]
 pub const fn should_fallback_to_global_media_key(
     cmd: MediaControlCmd,
     smtc_session_matched: bool,
+    another_player_listed: bool,
 ) -> bool {
-    !smtc_session_matched && !matches!(cmd, MediaControlCmd::Play | MediaControlCmd::Pause)
+    !smtc_session_matched
+        && !another_player_listed
+        && !matches!(cmd, MediaControlCmd::Play | MediaControlCmd::Pause)
 }
 
 /// Rejects zero-area or decompression-bomb thumbnail headers before allocating WIC scaler buffers.
@@ -2024,11 +2028,21 @@ pub fn control_media_session_with_result(source_app: &str, cmd: MediaControlCmd)
     let handled = run_media_mta(move || {
         let mut ok = false;
         let mut smtc_matched = false;
+        let mut other_listed = false;
         if let Some(mgr) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
             .ok()
             .and_then(|op| op.get().ok())
         {
-            if let Some(sess) = command_session(&mgr, &target) {
+            let found = command_session(&mgr, &target);
+            other_listed = found.is_none()
+                && !target.is_empty()
+                // The current session is not always among the listed ones.
+                && (mgr
+                    .GetSessions()
+                    .and_then(|s| s.Size())
+                    .is_ok_and(|n| n > 0)
+                    || mgr.GetCurrentSession().is_ok());
+            if let Some(sess) = found {
                 smtc_matched = true;
                 ok = match cmd {
                     MediaControlCmd::TogglePlayPause => sess
@@ -2105,11 +2119,11 @@ pub fn control_media_session_with_result(source_app: &str, cmd: MediaControlCmd)
                 };
             }
         }
-        (ok, smtc_matched)
+        (ok, smtc_matched, other_listed)
     })
-    .unwrap_or((false, false));
+    .unwrap_or((false, false, false));
 
-    if !handled.0 && should_fallback_to_global_media_key(cmd, handled.1) {
+    if !handled.0 && should_fallback_to_global_media_key(cmd, handled.1, handled.2) {
         match cmd {
             MediaControlCmd::TogglePlayPause => {
                 media_play_pause();
@@ -2624,7 +2638,12 @@ impl MediaSessionService {
                                 (None, Some(_)) => true,
                                 _ => false,
                             };
-                            last = next.clone();
+                            // `last` is what the UI was told: small drift then adds up to a
+                            // jump instead of being forgotten every turn.
+                            if wake_ui || last.as_ref().is_some_and(|l| l.position_sample.is_none())
+                            {
+                                last = next.clone();
+                            }
                             if let Ok(mut guard) = cur_bg.lock() {
                                 *guard = next;
                             }
@@ -2915,7 +2934,7 @@ mod tests {
             None
         );
         for cmd in [MediaControlCmd::Play, MediaControlCmd::Pause] {
-            assert!(!should_fallback_to_global_media_key(cmd, false));
+            assert!(!should_fallback_to_global_media_key(cmd, false, false));
         }
         let both = list(&[("MSEdge", true), ("Spotify.exe", false)]);
         assert_eq!(pick_session(&both, "Spotify.exe"), Some(1));
@@ -3062,8 +3081,9 @@ mod tests {
         );
 
         let toggle = MediaControlCmd::TogglePlayPause;
-        assert!(!should_fallback_to_global_media_key(toggle, true));
-        assert!(should_fallback_to_global_media_key(toggle, false));
+        assert!(!should_fallback_to_global_media_key(toggle, true, false));
+        assert!(should_fallback_to_global_media_key(toggle, false, false));
+        assert!(!should_fallback_to_global_media_key(toggle, false, true));
         assert!(validate_thumbnail_dimensions(128, 128));
         assert!(!validate_thumbnail_dimensions(1, 1));
         assert!(!validate_thumbnail_dimensions(8192, 8192));

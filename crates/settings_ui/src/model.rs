@@ -38,6 +38,7 @@ pub enum SettingsTab {
     Appearance,
     Wallpaper,
     Animations,
+    Music,
     Performance,
     Battery,
     PowerTools,
@@ -66,6 +67,7 @@ impl SidebarGroup {
                 SettingsTab::Appearance,
                 SettingsTab::Wallpaper,
                 SettingsTab::Animations,
+                SettingsTab::Music,
             ],
             Self::Shell => &[
                 SettingsTab::Dock,
@@ -96,6 +98,7 @@ impl SettingsTab {
         Self::Appearance,
         Self::Wallpaper,
         Self::Animations,
+        Self::Music,
         Self::Dock,
         Self::Previews,
         Self::TopBar,
@@ -123,6 +126,7 @@ impl SettingsTab {
             Self::Appearance => lang.t("tab.appearance"),
             Self::Wallpaper => lang.t("tab.wallpaper"),
             Self::Animations => lang.t("tab.animations"),
+            Self::Music => lang.t("app.sec_music"),
             Self::Performance => lang.t("tab.performance"),
             Self::Battery => lang.t("tab.battery"),
             Self::PowerTools => lang.t("tab.powertools"),
@@ -145,6 +149,7 @@ impl SettingsTab {
             Self::Appearance => lang.t("tab.appearance_desc"),
             Self::Wallpaper => lang.t("tab.wallpaper_desc"),
             Self::Animations => lang.t("tab.animations_desc"),
+            Self::Music => lang.t("app.sec_music"),
             Self::Performance => lang.t("tab.performance_desc"),
             Self::Battery => lang.t("tab.battery_desc"),
             Self::PowerTools => lang.t("tab.powertools_desc"),
@@ -307,6 +312,8 @@ pub fn reset_section_to_defaults(
             // Which screen it sits on belongs to Displays.
             cfg.dock.monitor_mode = old.monitor_mode;
             cfg.dock.monitor_index = old.monitor_index;
+            // The glow to the beat is on the Music page.
+            cfg.dock.visualizer_beat_border = old.visualizer_beat_border;
         }
         SettingsTab::Previews => {
             cfg.dock.show_window_previews = def.dock.show_window_previews;
@@ -353,6 +360,8 @@ pub fn reset_section_to_defaults(
         SettingsTab::Spaces => {}
         SettingsTab::Appearance => {
             cfg.theme = def.theme;
+        }
+        SettingsTab::Music => {
             cfg.media.visualizer_beat_border = def.media.visualizer_beat_border;
             cfg.media.beat_border_in_island = def.media.beat_border_in_island;
             cfg.media.beat_border_in_widget = def.media.beat_border_in_widget;
@@ -367,6 +376,8 @@ pub fn reset_section_to_defaults(
             cfg.media.lyrics_enabled = def.media.lyrics_enabled;
             cfg.media.lyrics_words = def.media.lyrics_words;
             cfg.media.lyrics_offset_ms = def.media.lyrics_offset_ms;
+            cfg.dock.visualizer_beat_border = def.dock.visualizer_beat_border;
+            cfg.notifications.pause_on_ear_removal = def.notifications.pause_on_ear_removal;
         }
         SettingsTab::Wallpaper => {
             let prev_wp = cfg.wallpaper.previous_windows_wallpaper.clone();
@@ -391,7 +402,10 @@ pub fn reset_section_to_defaults(
             cfg.powertools = def.powertools;
         }
         SettingsTab::NotificationsPrivacy => {
+            let ear_pause = cfg.notifications.pause_on_ear_removal;
             cfg.notifications = def.notifications;
+            // It is on the Music page.
+            cfg.notifications.pause_on_ear_removal = ear_pause;
         }
         SettingsTab::BackupRestore => {
             cfg.backup = def.backup;
@@ -874,6 +888,7 @@ pub enum ControlAction {
     ToggleNotifications,
     ToggleUpdateNotifs,
     ToggleBatteryAlerts,
+    ToggleEarPause,
     ToggleSounds,
     ToggleWinNotifBridge,
     ToggleWinNotifBanners,
@@ -1116,8 +1131,6 @@ pub struct SettingsState {
     pub upd_card_enter_spring: Spring,
     pub seg_springs: RefCell<HashMap<&'static str, Spring>>,
     pub toggle_springs: RefCell<HashMap<&'static str, Spring>>,
-    pub beat_preview_remaining_s: f32,
-    pub beat_preview_phase: f32,
     pub anim_preview_springs: [Spring; 3],
     pub anim_preview_dir: f32,
     pub last_anim_tick: Option<Instant>,
@@ -1421,19 +1434,9 @@ impl SettingsState {
                 return true;
             }
         }
-        if self.tab == SettingsTab::Appearance
-            && self.search_query.is_empty()
-            && self.beat_preview_remaining_s > 0.0
-        {
-            return true;
-        }
-        if self.tab == SettingsTab::Animations
+        self.tab == SettingsTab::Animations
             && self.search_query.is_empty()
             && self.anim_preview_springs.iter().any(|s| !s.is_settled())
-        {
-            return true;
-        }
-        false
     }
 
     /// Steps all active Settings Center springs by `dt` seconds. Returns `true` if any spring
@@ -1502,22 +1505,6 @@ impl SettingsState {
         self.upd_card_enter_spring.config = motion.snappy_spring;
         if motion.step_spring(&mut self.upd_card_enter_spring, dt) {
             active = true;
-        }
-        if self.tab == SettingsTab::Appearance
-            && self.search_query.is_empty()
-            && self.beat_preview_remaining_s > 0.0
-        {
-            if motion.enabled {
-                self.beat_preview_remaining_s = (self.beat_preview_remaining_s - dt).max(0.0);
-                self.beat_preview_phase = (self.beat_preview_phase
-                    + dt * std::f32::consts::TAU * 1.9)
-                    .rem_euclid(std::f32::consts::TAU);
-                if self.beat_preview_remaining_s > 0.0 {
-                    active = true;
-                }
-            } else {
-                self.beat_preview_remaining_s = 0.0;
-            }
         }
         if self.tab == SettingsTab::Animations && self.search_query.is_empty() {
             for sp in &mut self.anim_preview_springs {
@@ -1606,7 +1593,7 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_groups_partition_all_13_tabs_without_duplicates() {
+    fn sidebar_groups_partition_all_tabs_without_duplicates() {
         let mut grouped = Vec::new();
         for &g in SidebarGroup::ALL {
             for &t in g.tabs() {
@@ -1627,6 +1614,8 @@ mod tests {
             cfg.battery.low_battery_alert_pct = 35;
             cfg.battery.colorize_icon = !cfg.battery.colorize_icon;
             cfg.media.visualizer_in_player = !cfg.media.visualizer_in_player;
+            cfg.dock.visualizer_beat_border = !cfg.dock.visualizer_beat_border;
+            cfg.notifications.pause_on_ear_removal = !cfg.notifications.pause_on_ear_removal;
             cfg.topbar.monitor_index = 1;
             cfg.dock.monitor_index = 1;
             cfg.topbar.height = 36.0;
@@ -1654,6 +1643,25 @@ mod tests {
             bar.topbar.glass_island_enabled,
             was.topbar.glass_island_enabled
         );
+
+        let on_music_page = |cfg: &AppConfig| {
+            (
+                cfg.media.visualizer_in_player,
+                cfg.dock.visualizer_beat_border,
+                cfg.notifications.pause_on_ear_removal,
+            )
+        };
+        assert_eq!(
+            on_music_page(&reset(SettingsTab::Music)),
+            on_music_page(&def)
+        );
+        for tab in [
+            SettingsTab::Appearance,
+            SettingsTab::Dock,
+            SettingsTab::NotificationsPrivacy,
+        ] {
+            assert_eq!(on_music_page(&reset(tab)), on_music_page(&was), "{tab:?}");
+        }
 
         let screens = reset(SettingsTab::Displays);
         assert_eq!(screens.topbar.monitor_index, def.topbar.monitor_index);

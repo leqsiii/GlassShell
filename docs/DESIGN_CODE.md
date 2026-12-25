@@ -94,7 +94,7 @@ Short, plain, no technical terms. A name has 1 to 4 words, a description 3 to 6 
 ### A. A setting
 Example to copy: `visualizer_in_player` (switch), `CacheLimitMb` (slider), `SetPerfProfile` (choice).
 
-**Which page.** One topic, one page. Look: General, Appearance, Wallpaper, Animations. Shell: Dock, Previews, TopBar, Island, Spaces, PowerTools. System: Displays, Notifications, Battery, Performance. Maintenance: Backup, Footprint, Updates. A setting of a widget is not here: it lives in the settings of that widget (recipe D). If another page needs it too, add `group_link_row` there, never a second control.
+**Which page.** One topic, one page. Look: General, Appearance, Wallpaper, Animations, Music. Shell: Dock, Previews, TopBar, Island, Spaces, PowerTools. System: Displays, Notifications, Battery, Performance. Maintenance: Backup, Footprint, Updates. A setting of a widget is not here: it lives in the settings of that widget (recipe D). If another page needs it too, add `group_link_row` there, never a second control.
 
 **Which row**
 
@@ -117,7 +117,7 @@ Example to copy: `visualizer_in_player` (switch), `CacheLimitMb` (slider), `SetP
 5. `crates/settings_ui/src/draft.rs`: `push_bool!`, `push_slider!` or an item, so Review shows the change.
 6. `crates/settings_ui/src/search.rs`: a `SearchEntry` with the same id as the row. Search uses it to scroll to the row.
 7. `reset_section_to_defaults` in `crates/settings_ui/src/model.rs`: reset it with the page that shows it, and only there.
-8. Texts: recipe O. If the title says it all, add the id to `title_is_enough` in `crates/settings_ui/src/tabs.rs`; the description then only feeds the search.
+8. Texts: recipe O. If the title says it all, add the id to `title_is_enough` in `crates/settings_ui/src/tabs.rs`; the description then only feeds the search. A row that is new in this release goes to `NEW_SETTINGS` there; the list is cleared when the next feature release brings its own.
 9. Make it work: `apply_shell_config_diff` in `crates/app/src/main.rs`. `ConfigChangeSet` compares whole groups (`general`, `dock`, `topbar`, `media` and so on), so a new field in an old group arrives by itself. Only a new group needs a new flag there.
 
 ```rust

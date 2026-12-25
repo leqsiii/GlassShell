@@ -870,7 +870,9 @@ impl SpotlightState {
         let chosen = self.results.get(self.selected).cloned();
         let (at, armed) = (self.selected, self.armed);
         self.rebuild_results();
-        if let Some(chosen) = chosen {
+        // The untouched web fallback gives way to the files it was standing in for.
+        let untouched_web = at == 0 && matches!(chosen, Some(SearchResult::Web(_)));
+        if let Some(chosen) = chosen.filter(|_| !untouched_web) {
             self.selected = keep_selected(chosen, at, &mut self.results);
             self.armed = armed;
             self.ensure_visible_icons();

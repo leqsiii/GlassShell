@@ -2,16 +2,25 @@
 
 All notable changes to GlassShell are documented in this file.
 
-## [Unreleased]
+## [1.1.3] - Unreleased
 
 ### Added
 - **Recent documents in the Dock:** the menu of an app lists up to five of its recent files, the same ones Windows keeps for the taskbar. GlassShell saves no list of its own.
 - **Glass Island, volume of each app:** the speaker button in the header lists every app that plays sound, with a slider and a mute button.
 - **Glass Island, player switch:** with two or more players, the name above the track switches between them. The chosen player is also the one the Top Bar shows.
 - **Glass Island, focus timer:** the timer button in the header starts 25 minutes of focus and a 5 minute break. The music pauses for the break and starts again after it.
-- **Song lyrics:** synced lyrics from [LRCLIB](https://lrclib.net) in the Glass Island, the Top Bar player and the "now playing" widget, for music players. One switch for all three, off by default, because the title, the artist and the length of the song are sent there (Settings, *Appearance*).
+- **Song lyrics:** synced lyrics from [LRCLIB](https://lrclib.net) in the Glass Island, the Top Bar player and the "now playing" widget, for music players. One switch for all three, off by default, because the title, the artist and the length of the song are sent there (Settings, *Music*). Still a beta.
 - **Lyrics word by word:** when LRCLIB has the time of every word of a song, the line fills as it is sung. Other synced songs light up line by line.
 - **Lyrics page:** the words are a second page of the player, the Island and the widget, as in a Smart Stack: dots on the edge, turned by a click or the wheel. A timing offset in Settings shifts them on every surface at once.
+- **Time left** for wireless devices, worked out from their charge history: in the Battery widget and the Bluetooth menu. It appears after at least 10% of discharge has been seen.
+- **Xbox and other XInput gamepads** in the Battery widget and the Glass Island, with a low battery notice. Windows reports four levels, not a percentage.
+- **Your own names for Bluetooth devices:** right click a paired device in the Bluetooth menu. An empty name brings back the one from Windows.
+- **Pause when an earbud comes out** (AirPods and Beats), and resume when it goes back within 5 minutes. Off by default, in Settings, *Music*. The layout of the signal is not published by Apple.
+
+### Changed
+- **Settings, new *Music* page:** the visualizer, the glow to the beat, the lyrics and the pause for earphones are in one place. They were spread over *Appearance* and *Dock*.
+- Settings: *Reliable Layout Switching* is next to the language, the Dock glint next to the size of the Dock, and the light of the Top Bar next to its style.
+- Settings: "New" marks what came after 1.1, not Spaces. Glass Island is no longer a beta.
 
 ### Fixed
 - The time of the track no longer falls behind when the Island or the player is opened, or after a seek in the player app.

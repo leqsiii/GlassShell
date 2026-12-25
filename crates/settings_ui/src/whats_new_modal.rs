@@ -9,11 +9,11 @@ use glass_core::{
 };
 use glass_gfx::{
     clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, draw_button, draw_dialog_frame,
-    draw_focus_ring, draw_semantic_badge, draw_vec_check, draw_vec_coffee, draw_vec_dock_glyph,
-    draw_vec_file_doc, draw_vec_search, draw_vec_widgets_grid, is_device_loss_hr,
-    monitor_from_cursor, os_backdrop_tier, ActiveModalGuard, ButtonVariant, ControlState,
-    DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, OsBackdropTier, PopupAlignX,
-    PopupAlignY, RoundedBlurBackdrop, TextAlign,
+    draw_focus_ring, draw_semantic_badge, draw_vec_check, draw_vec_file_doc, draw_vec_gamepad,
+    draw_vec_music_note, draw_vec_speaker, draw_vec_timer, draw_vec_widgets_grid,
+    is_device_loss_hr, monitor_from_cursor, os_backdrop_tier, ActiveModalGuard, ButtonVariant,
+    ControlState, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, OsBackdropTier,
+    PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign,
 };
 use std::cell::RefCell;
 use windows::core::w;
@@ -58,6 +58,7 @@ pub fn tab_from_id(id: &str) -> SettingsTab {
         "appearance" => SettingsTab::Appearance,
         "wallpaper" => SettingsTab::Wallpaper,
         "animations" => SettingsTab::Animations,
+        "music" => SettingsTab::Music,
         "performance" => SettingsTab::Performance,
         "battery" => SettingsTab::Battery,
         "powertools" => SettingsTab::PowerTools,
@@ -283,10 +284,11 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
             let icon_cy = ry + row_h * 0.5;
             let icon_c = t.accent;
             let _ = match item.id {
-                "file_search" => draw_vec_file_doc(surface, icon_cx, icon_cy, 24.0, icon_c, false),
-                "smart_search" => draw_vec_search(surface, icon_cx, icon_cy, 24.0, icon_c),
-                "dock_glint" => draw_vec_dock_glyph(surface, icon_cx, icon_cy, 24.0, icon_c),
-                "support" => draw_vec_coffee(surface, icon_cx, icon_cy, 24.0, icon_c),
+                "lyrics" => draw_vec_music_note(surface, icon_cx, icon_cy, 24.0, icon_c),
+                "app_volume" => draw_vec_speaker(surface, icon_cx, icon_cy, 24.0, icon_c, false),
+                "focus_timer" => draw_vec_timer(surface, icon_cx, icon_cy, 24.0, icon_c),
+                "recent_files" => draw_vec_file_doc(surface, icon_cx, icon_cy, 24.0, icon_c, false),
+                "devices" => draw_vec_gamepad(surface, icon_cx, icon_cy, 24.0, icon_c),
                 "since_1_1" => draw_vec_widgets_grid(surface, icon_cx, icon_cy, 24.0, icon_c),
                 _ => draw_vec_check(surface, icon_cx, icon_cy, 24.0, icon_c),
             };
@@ -297,7 +299,7 @@ fn draw_wn_frame(st: &mut WnState) -> windows::core::Result<()> {
             } else {
                 g_rect.right
             };
-            let show_beta = item.id == "glass_island";
+            let show_beta = item.id == "lyrics";
             let beta_txt = st.lang.t("common.beta");
             let beta_w = if show_beta {
                 badge_font

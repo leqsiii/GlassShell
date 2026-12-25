@@ -5129,10 +5129,10 @@ unsafe extern "system" fn standalone_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if glass_gfx::quits_on_close(msg) {
-        return LRESULT(0);
-    }
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        if glass_gfx::quits_on_close(msg) {
+            return LRESULT(0);
+        }
         standalone_wnd_proc_inner(hwnd, msg, wparam, lparam)
     }))
     .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))

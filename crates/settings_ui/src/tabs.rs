@@ -248,6 +248,10 @@ fn title_is_enough(id: &str) -> bool {
             | "prev.media"
             | "topbar.corner_strip"
             | "topbar.cursor_light"
+            | "media.visualizer_beat_border"
+            | "media.beat_glow_island"
+            | "media.beat_glow_widget"
+            | "dock.visualizer_beat_border"
             | "topbar.enable"
             | "topbar.global_menu"
             | "topbar.clock_24h"
@@ -504,6 +508,54 @@ fn group_info_row(
     *y += h;
 }
 
+/// Rows that carry "New". A page that is new as a whole has it in the sidebar instead.
+/// Clear the list when the next feature release replaces them.
+const NEW_SETTINGS: &[&str] = &[
+    "general.layout_assist",
+    "dock.reveal_width",
+    "dock.glint",
+    "topbar.cursor_light",
+];
+
+/// Room the "New" badge of a row takes from its control; zero for the other rows.
+fn new_badge_room(p: &PageCtx, setting_id: &str) -> f32 {
+    if NEW_SETTINGS.contains(&setting_id) {
+        measure_badge_w(p, p.lang.t("common.new")) + 10.0
+    } else {
+        0.0
+    }
+}
+
+/// Draws the badge at the start of `slot` and returns what is left for the control.
+fn draw_new_badge(p: &PageCtx, slot: D2D_RECT_F, room: f32) -> D2D_RECT_F {
+    if room <= 0.0 {
+        return slot;
+    }
+    let (left, rest) = if p.rtl {
+        let right = slot.right - room;
+        (right + 10.0, D2D_RECT_F { right, ..slot })
+    } else {
+        let left = slot.left + room;
+        (slot.left, D2D_RECT_F { left, ..slot })
+    };
+    let top = (slot.top + slot.bottom - 16.0) * 0.5;
+    draw_mini_badge(
+        &p.st.surface,
+        D2D_RECT_F {
+            left,
+            top,
+            right: left + room - 10.0,
+            bottom: top + 16.0,
+        },
+        p.lang.t("common.new"),
+        StatusTone::Accent,
+        p.tokens,
+        1.0,
+        p.rtl,
+    );
+    rest
+}
+
 fn group_toggle_row_badge(
     grp: &mut InsetGroup,
     p: &mut PageCtx,
@@ -536,7 +588,7 @@ fn group_toggle_row_badge(
             &p.st.surface,
             row,
             title,
-            Some(desc),
+            (!title_is_enough(setting_id)).then_some(desc),
             44.0 + badge_w + 10.0,
             ControlState {
                 hovered: false,
@@ -665,6 +717,13 @@ fn group_toggle_row(
         .is_some_and(|keys| keys.contains('+'))
     {
         group_toggle_row_keycap(grp, p, y, setting_id, title, desc, on, action, ctrls);
+        return;
+    }
+    if NEW_SETTINGS.contains(&setting_id) {
+        let (badge, tone) = (p.lang.t("common.new"), StatusTone::Accent);
+        group_toggle_row_badge(
+            grp, p, y, setting_id, title, desc, on, badge, tone, action, ctrls,
+        );
         return;
     }
     group_toggle_row_ex(grp, p, y, setting_id, title, desc, on, true, action, ctrls);
@@ -907,7 +966,10 @@ fn group_slider_row_ex(
         let val_w = (measure_label_w(p, &val_str) + 4.0).max(58.0);
         // The track gives way to a long title, never the other way round.
         let room = p.cx1 - p.cx0 - pad * 2.0;
-        let slot_w = (room - measure_label_w(p, title) - 18.0).clamp(150.0 + val_w, 236.0 + val_w);
+        let new_w = new_badge_room(p, setting_id);
+        let slot_w = (room - measure_label_w(p, title) - 18.0 - new_w)
+            .clamp(150.0 + val_w, 236.0 + val_w)
+            + new_w;
         let slot = draw_settings_row(
             &p.st.surface,
             row,
@@ -922,6 +984,7 @@ fn group_slider_row_ex(
             1.0,
             p.rtl,
         );
+        let slot = draw_new_badge(p, slot, new_w);
         let mid = (row.top + row.bottom) * 0.5;
         let track = |left: f32, right: f32| D2D_RECT_F {
             left,
@@ -1252,7 +1315,8 @@ fn group_choice_row(
         return;
     }
     let room = p.cx1 - p.cx0 - p.tokens.metrics.card_padding * 2.0;
-    let free = room - measure_label_w(p, title) - 18.0;
+    let new_w = setting_id.map_or(0.0, |id| new_badge_room(p, id));
+    let free = room - measure_label_w(p, title) - 18.0 - new_w;
     let widths: Vec<f32> = items
         .iter()
         .map(|(label, _, _)| measure_label_w(p, label) + 22.0)
@@ -1263,17 +1327,18 @@ fn group_choice_row(
     let seg_w = [equal, fitted].into_iter().find(|w| *w <= limit);
     let mid = (row.top + row.bottom) * 0.5;
     let draw_row = |p: &PageCtx, slot_w: f32| {
-        draw_settings_row(
+        let slot = draw_settings_row(
             &p.st.surface,
             row,
             title,
             None,
-            slot_w,
+            slot_w + new_w,
             ControlState::normal(),
             p.tokens,
             1.0,
             p.rtl,
-        )
+        );
+        draw_new_badge(p, slot, new_w)
     };
     if let Some(seg_w) = seg_w.filter(|_| items.len() <= MAX_SEGMENTS) {
         grp.draw_row_highlight(p, row, false, jumped, false);
@@ -1569,6 +1634,7 @@ pub fn render_tab_content(
         SettingsTab::Appearance => render_appearance(&mut p, controls, sliders, &mut y),
         SettingsTab::Wallpaper => render_wallpaper(&mut p, controls, sliders, &mut y),
         SettingsTab::Animations => render_animations(&mut p, controls, sliders, &mut y),
+        SettingsTab::Music => render_music(&mut p, controls, sliders, &mut y),
         SettingsTab::Performance => render_performance(&mut p, controls, sliders, &mut y),
         SettingsTab::Battery => render_battery(&mut p, controls, sliders, &mut y),
         SettingsTab::PowerTools => render_powertools(&mut p, controls, &mut y),
@@ -1856,6 +1922,211 @@ pub(crate) fn toggle_system_setting(transparency: bool) {
 
 // ── 2. Dock ──────────────────────────────────────────────────────────────────────────────────
 
+/// Everything that reacts to music, wherever it is drawn.
+fn render_music(
+    p: &mut PageCtx,
+    controls: &mut Vec<HitControl>,
+    sliders: &mut Vec<SliderTrack>,
+    y: &mut f32,
+) {
+    let cfg = &p.st.config;
+    let bat = &p.st.battery;
+    let th = toggle_row_h(p.tokens);
+    let seg_h = labeled_seg_row_h(p.tokens);
+
+    section_heading(p, y, p.lang.t("mod.audio_equalizer"));
+    let places = [
+        (
+            "media.player_viz",
+            cfg.media.visualizer_in_player,
+            ControlAction::TogglePlayerVisualizer,
+        ),
+        (
+            "media.viz_topbar",
+            cfg.media.visualizer_in_topbar,
+            ControlAction::ToggleTopbarVisualizer,
+        ),
+        (
+            "media.viz_island",
+            cfg.media.visualizer_in_island,
+            ControlAction::ToggleIslandVisualizer,
+        ),
+        (
+            "media.viz_widget",
+            cfg.media.visualizer_in_widget,
+            ControlAction::ToggleWidgetVisualizer,
+        ),
+        (
+            "media.viz_banner",
+            cfg.media.visualizer_in_banner,
+            ControlAction::ToggleBannerVisualizer,
+        ),
+    ];
+    let mut g = InsetGroup::begin(p, *y, th * places.len() as f32 + seg_h);
+    for (id, on, action) in places {
+        let title = p.lang.t(id);
+        group_toggle_row(&mut g, p, y, id, title, "", on, action, controls);
+    }
+    group_segmented_row(
+        &mut g,
+        p,
+        y,
+        Some("app.viz_palette"),
+        Some(p.lang.t("app.viz_palette_title")),
+        &[
+            (
+                p.lang.t("app.viz_palette_album"),
+                cfg.media.visualizer_palette == VisualizerPalette::AlbumArt,
+                ControlAction::SetVisualizerPalette(VisualizerPalette::AlbumArt),
+            ),
+            (
+                p.lang.t("app.viz_palette_accent"),
+                cfg.media.visualizer_palette == VisualizerPalette::Accent,
+                ControlAction::SetVisualizerPalette(VisualizerPalette::Accent),
+            ),
+            (
+                p.lang.t("app.viz_palette_duo"),
+                cfg.media.visualizer_palette == VisualizerPalette::CustomDuo,
+                ControlAction::SetVisualizerPalette(VisualizerPalette::CustomDuo),
+            ),
+        ],
+        controls,
+    );
+    g.end(p, y);
+
+    section_heading(p, y, p.lang.t("dock.visualizer_beat_border"));
+    let glows = [
+        (
+            "dock.visualizer_beat_border",
+            "media.beat_glow_dock",
+            cfg.dock.visualizer_beat_border,
+            ControlAction::ToggleDockBeatBorder,
+        ),
+        (
+            "media.visualizer_beat_border",
+            "media.visualizer_beat_border",
+            cfg.media.visualizer_beat_border,
+            ControlAction::ToggleVisualizerBeatBorder,
+        ),
+        (
+            "media.beat_glow_island",
+            "media.beat_glow_island",
+            cfg.media.beat_border_in_island,
+            ControlAction::ToggleIslandBeatGlow,
+        ),
+        (
+            "media.beat_glow_widget",
+            "media.beat_glow_widget",
+            cfg.media.beat_border_in_widget,
+            ControlAction::ToggleWidgetBeatGlow,
+        ),
+    ];
+    let glow_on = glows.iter().any(|glow| glow.2)
+        || p.st.highlighted_setting == Some("media.beat_rim_intensity");
+    let strength_h = if glow_on { seg_h } else { 0.0 };
+    let mut g = InsetGroup::begin(p, *y, th * glows.len() as f32 + strength_h);
+    for (id, title, on, action) in glows {
+        let title = p.lang.t(title);
+        let desc = p.lang.t("media.visualizer_beat_border_desc");
+        group_toggle_row(&mut g, p, y, id, title, desc, on, action, controls);
+    }
+    if glow_on {
+        group_segmented_row(
+            &mut g,
+            p,
+            y,
+            Some("media.beat_rim_intensity"),
+            Some(p.lang.t("media.beat_rim_intensity")),
+            &[
+                (
+                    p.lang.t("media.beat_rim_subtle"),
+                    cfg.media.beat_rim_intensity == BeatRimIntensity::Subtle,
+                    ControlAction::SetBeatRimIntensity(BeatRimIntensity::Subtle),
+                ),
+                (
+                    p.lang.t("media.beat_rim_medium"),
+                    cfg.media.beat_rim_intensity == BeatRimIntensity::Medium,
+                    ControlAction::SetBeatRimIntensity(BeatRimIntensity::Medium),
+                ),
+                (
+                    p.lang.t("media.beat_rim_strong"),
+                    cfg.media.beat_rim_intensity == BeatRimIntensity::Strong,
+                    ControlAction::SetBeatRimIntensity(BeatRimIntensity::Strong),
+                ),
+            ],
+            controls,
+        );
+    }
+    g.end(p, y);
+
+    section_heading(p, y, p.lang.t("lyrics.title"));
+    let lyrics_on = cfg.media.lyrics_enabled;
+    let height = toggle_row_h(p.tokens)
+        + if lyrics_on {
+            toggle_row_h(p.tokens) + slider_row_h(p.tokens)
+        } else {
+            0.0
+        };
+    let mut lg = InsetGroup::begin(p, *y, height);
+    group_toggle_row_badge(
+        &mut lg,
+        p,
+        y,
+        "media.lyrics",
+        p.lang.t("media.lyrics"),
+        p.lang.t("media.lyrics_desc"),
+        lyrics_on,
+        p.lang.t("common.beta"),
+        StatusTone::Warning,
+        ControlAction::ToggleLyrics,
+        controls,
+    );
+    if lyrics_on {
+        group_toggle_row(
+            &mut lg,
+            p,
+            y,
+            "media.lyrics_words",
+            p.lang.t("media.lyrics_words"),
+            "",
+            cfg.media.lyrics_words,
+            ControlAction::ToggleLyricsWords,
+            controls,
+        );
+        group_slider_row(
+            &mut lg,
+            p,
+            y,
+            "media.lyrics_offset",
+            p.lang.t("media.lyrics_offset"),
+            "",
+            SliderKind::LyricsOffset,
+            cfg,
+            bat,
+            sliders,
+        );
+    } else {
+        p.note_setting_y("media.lyrics_words", *y);
+        p.note_setting_y("media.lyrics_offset", *y);
+    }
+    lg.end(p, y);
+
+    section_heading(p, y, p.lang.t("sound.title"));
+    let mut g = InsetGroup::begin(p, *y, th);
+    group_toggle_row(
+        &mut g,
+        p,
+        y,
+        "notif.ear_pause",
+        p.lang.t("notif.ear_pause"),
+        p.lang.t("notif.ear_pause_desc"),
+        cfg.notifications.pause_on_ear_removal,
+        ControlAction::ToggleEarPause,
+        controls,
+    );
+    g.end(p, y);
+}
+
 /// The interface language; its list opens under the row.
 fn render_language(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f32) {
     let lang_row_h = toggle_row_h(p.tokens);
@@ -1952,6 +2223,19 @@ fn render_language(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f32)
         }
         *y += 4.0;
     }
+    let mut assist_grp = InsetGroup::begin(p, *y, lang_row_h);
+    group_toggle_row(
+        &mut assist_grp,
+        p,
+        y,
+        "general.layout_assist",
+        p.lang.t("set.layout_assist"),
+        p.lang.t("set.layout_assist_desc"),
+        p.st.config.general.layout_switch_assist,
+        ControlAction::ToggleLayoutSwitchAssist,
+        controls,
+    );
+    assist_grp.end(p, y);
 }
 
 // ── 3. Previews ──────────────────────────────────────────────────────────────────────────────
@@ -2409,170 +2693,6 @@ fn render_appearance(
         sliders,
     );
     g3.end(p, y);
-
-    section_heading(p, y, p.lang.t("app.sec_music"));
-    let glows = [
-        (
-            "media.visualizer_beat_border",
-            cfg.media.visualizer_beat_border,
-            ControlAction::ToggleVisualizerBeatBorder,
-        ),
-        (
-            "media.beat_glow_island",
-            cfg.media.beat_border_in_island,
-            ControlAction::ToggleIslandBeatGlow,
-        ),
-        (
-            "media.beat_glow_widget",
-            cfg.media.beat_border_in_widget,
-            ControlAction::ToggleWidgetBeatGlow,
-        ),
-    ];
-    let glow_on = glows.iter().any(|glow| glow.1)
-        || p.st.highlighted_setting == Some("media.beat_rim_intensity");
-    let music_segs = if glow_on { 2.0 } else { 1.0 };
-    let places = [
-        (
-            "media.player_viz",
-            cfg.media.visualizer_in_player,
-            ControlAction::TogglePlayerVisualizer,
-        ),
-        (
-            "media.viz_topbar",
-            cfg.media.visualizer_in_topbar,
-            ControlAction::ToggleTopbarVisualizer,
-        ),
-        (
-            "media.viz_island",
-            cfg.media.visualizer_in_island,
-            ControlAction::ToggleIslandVisualizer,
-        ),
-        (
-            "media.viz_widget",
-            cfg.media.visualizer_in_widget,
-            ControlAction::ToggleWidgetVisualizer,
-        ),
-        (
-            "media.viz_banner",
-            cfg.media.visualizer_in_banner,
-            ControlAction::ToggleBannerVisualizer,
-        ),
-    ];
-    let music_rows = (glows.len() + places.len()) as f32;
-    let music_h = th * music_rows + labeled_seg_row_h(p.tokens) * music_segs;
-    let mut g4 = InsetGroup::begin(p, *y, music_h);
-    for (id, on, action) in glows {
-        let title = p.lang.t(id);
-        let desc = p.lang.t("media.visualizer_beat_border_desc");
-        group_toggle_row(&mut g4, p, y, id, title, desc, on, action, controls);
-    }
-    if glow_on {
-        group_segmented_row(
-            &mut g4,
-            p,
-            y,
-            Some("media.beat_rim_intensity"),
-            Some(p.lang.t("media.beat_rim_intensity")),
-            &[
-                (
-                    p.lang.t("media.beat_rim_subtle"),
-                    cfg.media.beat_rim_intensity == BeatRimIntensity::Subtle,
-                    ControlAction::SetBeatRimIntensity(BeatRimIntensity::Subtle),
-                ),
-                (
-                    p.lang.t("media.beat_rim_medium"),
-                    cfg.media.beat_rim_intensity == BeatRimIntensity::Medium,
-                    ControlAction::SetBeatRimIntensity(BeatRimIntensity::Medium),
-                ),
-                (
-                    p.lang.t("media.beat_rim_strong"),
-                    cfg.media.beat_rim_intensity == BeatRimIntensity::Strong,
-                    ControlAction::SetBeatRimIntensity(BeatRimIntensity::Strong),
-                ),
-            ],
-            controls,
-        );
-    }
-    group_segmented_row(
-        &mut g4,
-        p,
-        y,
-        Some("app.viz_palette"),
-        Some(p.lang.t("app.viz_palette_title")),
-        &[
-            (
-                p.lang.t("app.viz_palette_album"),
-                cfg.media.visualizer_palette == VisualizerPalette::AlbumArt,
-                ControlAction::SetVisualizerPalette(VisualizerPalette::AlbumArt),
-            ),
-            (
-                p.lang.t("app.viz_palette_accent"),
-                cfg.media.visualizer_palette == VisualizerPalette::Accent,
-                ControlAction::SetVisualizerPalette(VisualizerPalette::Accent),
-            ),
-            (
-                p.lang.t("app.viz_palette_duo"),
-                cfg.media.visualizer_palette == VisualizerPalette::CustomDuo,
-                ControlAction::SetVisualizerPalette(VisualizerPalette::CustomDuo),
-            ),
-        ],
-        controls,
-    );
-    for (id, on, action) in places {
-        let title = p.lang.t(id);
-        group_toggle_row(&mut g4, p, y, id, title, "", on, action, controls);
-    }
-    g4.end(p, y);
-
-    section_heading(p, y, p.lang.t("lyrics.title"));
-    let lyrics_on = cfg.media.lyrics_enabled;
-    let height = toggle_row_h(p.tokens)
-        + if lyrics_on {
-            toggle_row_h(p.tokens) + slider_row_h(p.tokens)
-        } else {
-            0.0
-        };
-    let mut lg = InsetGroup::begin(p, *y, height);
-    group_toggle_row(
-        &mut lg,
-        p,
-        y,
-        "media.lyrics",
-        p.lang.t("media.lyrics"),
-        p.lang.t("media.lyrics_desc"),
-        lyrics_on,
-        ControlAction::ToggleLyrics,
-        controls,
-    );
-    if lyrics_on {
-        group_toggle_row(
-            &mut lg,
-            p,
-            y,
-            "media.lyrics_words",
-            p.lang.t("media.lyrics_words"),
-            "",
-            cfg.media.lyrics_words,
-            ControlAction::ToggleLyricsWords,
-            controls,
-        );
-        group_slider_row(
-            &mut lg,
-            p,
-            y,
-            "media.lyrics_offset",
-            p.lang.t("media.lyrics_offset"),
-            "",
-            SliderKind::LyricsOffset,
-            cfg,
-            bat,
-            sliders,
-        );
-    } else {
-        p.note_setting_y("media.lyrics_words", *y);
-        p.note_setting_y("media.lyrics_offset", *y);
-    }
-    lg.end(p, y);
 
     let adv_open = p.st.advanced_geometry_open;
     let adv_h = if adv_open {
@@ -5376,7 +5496,7 @@ fn render_whats_new_card(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mu
                 );
             }
             let pad = 14.0;
-            let show_beta = item.id == "glass_island";
+            let show_beta = item.id == "lyrics";
             let beta_txt = p.lang.t("common.beta");
             let beta_w = if show_beta {
                 measure_badge_w(p, beta_txt)
@@ -6586,36 +6706,6 @@ fn draw_appearance_live_preview(p: &PageCtx, stage: D2D_RECT_F) {
             p.glass.window_glass(SurfaceRole::FloatingPopover),
         );
         draw_specular_rim(&p.st.surface, panel, r, p.glass, 1.0);
-        let media = &cfg.media;
-        if media.visualizer_beat_border
-            || media.beat_border_in_island
-            || media.beat_border_in_widget
-        {
-            let pulse = if p.st.beat_preview_remaining_s > 0.0 && p.tokens.motion.enabled {
-                let s = (p.st.beat_preview_phase.sin() * 0.5 + 0.5).powf(2.2);
-                0.25 + 0.75 * s
-            } else {
-                0.55
-            };
-            let (from, to) = glass_gfx::resolve_visualizer_duo_colors(
-                cfg.media.visualizer_palette,
-                None,
-                None,
-                p.glass.accent,
-                cfg.media.visualizer_duo,
-            );
-            glass_gfx::draw_beat_reactive_rim_duo_intensity(
-                &p.st.surface,
-                panel,
-                r,
-                from,
-                to,
-                pulse,
-                true,
-                p.glass,
-                cfg.media.beat_rim_intensity.multiplier(),
-            );
-        }
         let row = |top: f32| D2D_RECT_F {
             left: panel.left + 14.0,
             top,
@@ -7297,6 +7387,16 @@ fn draw_notifications_live_preview(p: &PageCtx, stage: D2D_RECT_F) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_new_badge_belongs_to_a_setting() {
+        for id in super::NEW_SETTINGS {
+            assert!(
+                crate::search::SEARCH_INDEX.iter().any(|e| e.id == *id),
+                "{id} is not a setting"
+            );
+        }
+    }
+
     #[test]
     fn the_sidebar_widens_with_larger_text_only() {
         assert_eq!(side_w(0.85), 240.0);

@@ -11,7 +11,10 @@ use glass_core::meta::{build_bug_report_url, APP_NAME, APP_VERSION, GITHUB_FEATU
 use glass_core::paths::{self, PathInitOptions};
 use glass_core::updater::{should_prompt_startup_update, UpdateCheckResult};
 use glass_core::WinKeyTarget;
-use glass_core::{low_battery_due, probe_cadence, ProbeCadence, ProbeContext, PODS_SCAN_WINDOW};
+use glass_core::{
+    bt_battery_key, hid_battery_key, low_battery_due, probe_cadence, record_battery, ProbeCadence,
+    ProbeContext, PODS_SCAN_WINDOW,
+};
 use glass_core::{
     AppConfig, ConfigChangeSet, EventThrottle, GlassIslandMode, LogLevel, PerformanceProfile,
     PinnedApp, PowerToolsConfig, ThemeConfig, UiLang,
@@ -72,32 +75,33 @@ use glass_win_shell::{
     apply_staged_update_cli_with_options, check_for_updates_startup_sync, clean_uninstall,
     cleanup_recovery_state_for_current_process, connected_pods_product_ids, detect_os_lang,
     diagnose_autostart_status, dongle_mice, emergency_restore_shell, enforce_taskbar_hidden,
-    enforce_taskbar_hidden_for_hwnd, force_restore_taskbar, get_battery_info,
-    get_battery_status_full, get_connected_wifi_ssid, get_system_high_contrast_colors,
-    get_system_specs, get_windows_build_number, handle_end_session_window_msg,
-    is_any_foreground_fullscreen, is_applying_managed_work_area, is_autostart_enabled,
-    is_energy_saver_effective, is_focus_dnd_active, is_foreground_fullscreen,
+    enforce_taskbar_hidden_for_hwnd, force_restore_taskbar, fresh_pods_battery, gamepads,
+    get_battery_info, get_battery_status_full, get_cached_bt_devices, get_connected_wifi_ssid,
+    get_system_high_contrast_colors, get_system_specs, get_windows_build_number,
+    handle_end_session_window_msg, is_any_foreground_fullscreen, is_applying_managed_work_area,
+    is_autostart_enabled, is_energy_saver_effective, is_focus_dnd_active, is_foreground_fullscreen,
     is_high_contrast_enabled, is_monitor_fullscreen, is_monitor_in_fullscreen_game,
-    is_os_reduced_motion_enabled, is_real_explorer_taskbar_hwnd, is_taskbar_hidden,
-    is_windows_dark_theme_enabled, is_windows_transparency_enabled, launch_staged_updater,
-    list_bluetooth_devices, open_notification_target, open_url_in_browser,
-    open_windows_notification_center, parse_acdc_power_source_broadcast,
+    is_os_reduced_motion_enabled, is_proximity_model, is_real_explorer_taskbar_hwnd,
+    is_taskbar_hidden, is_windows_dark_theme_enabled, is_windows_transparency_enabled,
+    launch_staged_updater, list_bluetooth_devices, on_worn_change, open_notification_target,
+    open_url_in_browser, open_windows_notification_center, parse_acdc_power_source_broadcast,
     parse_display_state_broadcast, parse_energy_saver_broadcast,
     parse_monitor_brightness_broadcast, parse_wts_session_change, pick_export_zip_path,
-    pick_import_backup_path, press_volume_key, prewarm_installed_apps_async,
-    recover_stale_sessions, refresh_cached_pods, refresh_dongle_mice,
+    pick_import_backup_path, pods_worn, press_volume_key, prewarm_installed_apps_async,
+    recover_stale_sessions, refresh_cached_pods, refresh_dongle_mice, refresh_gamepads,
     restore_all_hidden_tray_windows, restore_all_monitor_work_areas, reveal_file_in_explorer,
-    run_watchdog_loop, set_autostart, set_mic_monitor_suspended, set_process_eco_qos,
-    set_tray_maint_interval_ms, set_tray_reader_suspended, should_emit_wifi_connect_notice,
-    should_enable_eco_qos, should_suppress_local_brightness, shutdown_audio_thread_locals,
-    signal_clean_exit_event, spawn_relaunch, spawn_watchdog_for_current_process, stop_pods_watch,
+    run_watchdog_loop, set_autostart, set_mic_monitor_suspended, set_pods_wanted,
+    set_process_eco_qos, set_tray_maint_interval_ms, set_tray_reader_suspended,
+    should_emit_wifi_connect_notice, should_enable_eco_qos, should_suppress_local_brightness,
+    shutdown_audio_thread_locals, shutdown_ear_pause, signal_clean_exit_event, spawn_relaunch,
+    spawn_watchdog_for_current_process, stop_ear_pause, stop_pods_watch,
     sync_managed_monitor_work_areas, take_latest_hardware_volume, wait_for_explorer_shell_ready,
-    watch_pods, AutostartStatus, BtConnectionState, BtDeviceInfo, BtDeviceType, DisplayPowerState,
-    DongleMouse, FileTransferMonitor, HardwareAudioMonitor, NativeTransferInfo, NativeTransferKind,
-    NetworkStatusNotifyGuard, NotificationBridgeService, NotificationCategory, OcclusionMode,
-    PerMonitorOcclusionEngine, PowerSettingNotifyGuard, PowerSourceState, SessionLockEvent,
-    SessionNotifyGuard, SystemToggleWatcher, ToggleChange, VolumeKey, WindowsOcclusionProbe,
-    MIN_SUPPORTED_WINDOWS_BUILD,
+    watch_pods, without_listed, AutostartStatus, BtConnectionState, BtDeviceInfo, BtDeviceType,
+    DisplayPowerState, DongleMouse, FileTransferMonitor, Gamepad, HardwareAudioMonitor,
+    NativeTransferInfo, NativeTransferKind, NetworkStatusNotifyGuard, NotificationBridgeService,
+    NotificationCategory, OcclusionMode, PerMonitorOcclusionEngine, PowerSettingNotifyGuard,
+    PowerSourceState, SessionLockEvent, SessionNotifyGuard, SystemToggleWatcher, ToggleChange,
+    VolumeKey, WindowsOcclusionProbe, MIN_SUPPORTED_WINDOWS_BUILD,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -223,6 +227,8 @@ const _: () = {
         WM_APP_WIN_KEY_MENU,
         WM_APP_ISLAND_EVENT,
         WM_APP_LAYOUT_OBSTACLES,
+        WM_APP_ALT_TAB_OPEN,
+        glass_gfx::WM_APP_GFX_DEVICE_LOST,
     ];
     let mut i = 0;
     while i < msgs.len() {
@@ -2528,7 +2534,11 @@ unsafe extern "system" fn session_wnd_proc(
         }
         WM_TIMER if wparam.0 == TIMER_PODS_STOP_ID => {
             let _ = KillTimer(hwnd, TIMER_PODS_STOP_ID);
-            stop_pods_watch();
+            record_pods_history();
+            // Ear detection keeps listening between the battery windows.
+            if !EAR_WATCH.load(Ordering::Acquire) {
+                stop_pods_watch();
+            }
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == TIMER_BT_PROBE_ID => {
@@ -2654,6 +2664,69 @@ fn is_abort_panic(message: &str) -> bool {
         || message.contains("panic in a destructor during cleanup")
 }
 
+/// Set while the scan stays on for ear detection.
+static EAR_WATCH: AtomicBool = AtomicBool::new(false);
+
+/// Stores the charge of the earphones heard in the latest scan window.
+fn record_pods_history() {
+    for d in get_cached_bt_devices().unwrap_or_default() {
+        if d.state != BtConnectionState::Connected {
+            continue;
+        }
+        let Some(pods) = d.apple_pid.and_then(fresh_pods_battery) else {
+            continue;
+        };
+        if let Some(pct) = pods.headline_pct() {
+            let charging = [pods.single, pods.left, pods.right]
+                .into_iter()
+                .flatten()
+                .any(|p| p.charging);
+            record_battery(&bt_battery_key(d.address), pct, charging);
+        }
+    }
+}
+
+/// Stores what Windows just enumerated. Earphones read over the air are stored per scan instead.
+fn record_bt_history(devices: &[BtDeviceInfo]) {
+    for d in devices {
+        // Never mix sources: what Windows says about AirPods is not what they say themselves.
+        if d.state != BtConnectionState::Connected || d.apple_pid.is_some_and(is_proximity_model) {
+            continue;
+        }
+        if let Some(pct) = d.battery_pct {
+            record_battery(&bt_battery_key(d.address), pct, false);
+        }
+    }
+}
+
+/// Gamepads that Bluetooth does not already list with a percentage.
+fn unlisted_gamepads(devices: &[BtDeviceInfo]) -> Vec<Gamepad> {
+    let listed: Vec<u8> = devices
+        .iter()
+        .filter(|d| {
+            d.state == BtConnectionState::Connected && d.device_type == BtDeviceType::Gamepad
+        })
+        .filter_map(|d| d.battery_pct)
+        .collect();
+    without_listed(gamepads(), &listed)
+}
+
+/// XInput gives a level, not a number: it goes into the name, and no percentage is shown.
+fn gamepad_card(pad: &Gamepad, lang: UiLang) -> IslandBluetoothCard {
+    IslandBluetoothCard {
+        name: format!(
+            "{} · {}",
+            lang.t("bt.gamepad"),
+            lang.t(pad.level.label_key())
+        ),
+        battery_pct: None,
+        connected: true,
+        is_audio: false,
+        pods: None,
+        glyph: glass_core::DeviceGlyph::Gamepad,
+    }
+}
+
 /// Listens for earphone broadcasts; readings wake the main loop.
 fn watch_earphones(product_ids: &[u16]) {
     let on_change: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| {
@@ -2717,12 +2790,12 @@ fn mouse_card(mouse: &DongleMouse) -> IslandBluetoothCard {
     }
 }
 
-/// Bluetooth devices first, then mice on their own receivers.
-fn publish_device_cards(devices: &[BtDeviceInfo]) {
+/// Bluetooth devices first, then mice on their own receivers, then XInput gamepads.
+fn publish_device_cards(devices: &[BtDeviceInfo], lang: UiLang) {
     let mut cards: Vec<IslandBluetoothCard> = devices
         .iter()
         .map(|d| IslandBluetoothCard {
-            name: d.name.clone(),
+            name: d.display_name(),
             battery_pct: d.battery_pct,
             connected: d.state == BtConnectionState::Connected,
             pods: d.pods,
@@ -2734,6 +2807,11 @@ fn publish_device_cards(devices: &[BtDeviceInfo]) {
         })
         .collect();
     cards.extend(dongle_mice().iter().map(mouse_card));
+    cards.extend(
+        unlisted_gamepads(devices)
+            .iter()
+            .map(|p| gamepad_card(p, lang)),
+    );
     set_glass_island_bt_devices_snapshot(cards);
 }
 
@@ -3516,11 +3594,27 @@ fn main() {
         let mut pods_ids: Vec<u16> = Vec::new();
         // What the battery timers were last armed for.
         let mut armed: Option<(Option<ProbeCadence>, bool, bool)> = None;
+        // Earphones the ear detection scan listens to, and how many buds were in ears.
+        let mut ear_ids: Vec<u16> = Vec::new();
+        let mut last_worn: Option<u8> = None;
+        // Gamepad alerts that wait for the Bluetooth list to know the pad.
+        let mut pads_wait = false;
+        let mut names_shown = glass_core::device_names_generation();
 
         loop {
             if let Ok(mut g) = PENDING_BT_DEVICES.try_lock() {
                 if let Some(devs) = g.take() {
+                    record_bt_history(&devs);
                     push_cmd(ShellCommand::BluetoothDevicesReady(devs));
+                }
+            }
+            if names_shown != glass_core::device_names_generation() {
+                names_shown = glass_core::device_names_generation();
+                if let Some(devs) = get_cached_bt_devices() {
+                    publish_device_cards(&devs, detect_os_lang(&config.general.language));
+                }
+                if let Some(ref w) = widgets {
+                    w.refresh_batteries();
                 }
             }
             let cadence = probe_cadence(ProbeContext {
@@ -3551,10 +3645,42 @@ fn main() {
                     push_cmd(ShellCommand::ScanPods);
                 }
             }
+            // Ear detection needs the scan all the time, not in battery windows. A game, a lock
+            // and a dark screen still keep the radio off.
+            let ear_want = config.notifications.pause_on_ear_removal
+                && !pods_ids.is_empty()
+                && cadence.is_some();
+            EAR_WATCH.store(ear_want, Ordering::Release);
+            if ear_want {
+                if ear_ids != pods_ids {
+                    ear_ids = pods_ids.clone();
+                    watch_earphones(&pods_ids);
+                }
+            } else if !ear_ids.is_empty() {
+                ear_ids.clear();
+                last_worn = None;
+                stop_ear_pause();
+                stop_pods_watch();
+            }
             if DONGLE_MICE_DIRTY.swap(false, Ordering::AcqRel) {
                 push_cmd(ShellCommand::DongleMiceReady);
             }
             if PODS_BATTERY_DIRTY.swap(false, Ordering::AcqRel) {
+                if ear_want {
+                    let worn = pods_ids.iter().find_map(|&id| Some((id, pods_worn(id)?)));
+                    if let Some((id, now)) = worn {
+                        if let Some(before) = last_worn.filter(|&b| b != now) {
+                            let name = get_cached_bt_devices()
+                                .unwrap_or_default()
+                                .into_iter()
+                                .find(|d| d.apple_pid == Some(id))
+                                .map(|d| d.name)
+                                .unwrap_or_default();
+                            on_worn_change(before, now, &name);
+                        }
+                        last_worn = Some(now);
+                    }
+                }
                 if let Some(devs) = refresh_cached_pods() {
                     push_cmd(ShellCommand::BluetoothDevicesReady(devs));
                 }
@@ -4400,7 +4526,9 @@ fn main() {
                                 dwell_ms: 3_000,
                                 theme: &eff_theme,
                                 rtl: lang.is_rtl(),
-                                suppressed: false,
+                                suppressed: is_monitor_in_fullscreen_game(
+                                    glass_gfx::monitor_from_cursor().rect,
+                                ),
                             });
                         }
                     }
@@ -5184,12 +5312,22 @@ fn main() {
                                     // A mouse asleep at startup or plug-in gets a few early retries.
                                     for attempt in 0..DONGLE_RETRIES {
                                         let pass = refresh_dongle_mice();
-                                        DONGLE_PRESENT.store(pass.present, Ordering::Release);
-                                        if pass.present {
+                                        for m in &pass.fresh {
+                                            record_battery(
+                                                &hid_battery_key(m.vendor_id, m.product_id),
+                                                m.pct,
+                                                m.charging,
+                                            );
+                                        }
+                                        // Gamepads share the poll: same cost rules, same pauses.
+                                        let pads_changed = refresh_gamepads();
+                                        let present = pass.present || !gamepads().is_empty();
+                                        DONGLE_PRESENT.store(present, Ordering::Release);
+                                        if present {
                                             // Lets the loop arm the poll timer.
                                             wake_main_loop();
                                         }
-                                        if pass.changed {
+                                        if pass.changed || pads_changed {
                                             DONGLE_MICE_DIRTY.store(true, Ordering::Release);
                                             wake_main_loop();
                                         }
@@ -5209,9 +5347,9 @@ fn main() {
                         }
                     }
                     ShellCommand::DongleMiceReady => {
-                        publish_device_cards(
-                            &prev_bt_devices.values().cloned().collect::<Vec<_>>(),
-                        );
+                        let bt: Vec<BtDeviceInfo> = prev_bt_devices.values().cloned().collect();
+                        let lang = detect_os_lang(&config.general.language);
+                        publish_device_cards(&bt, lang);
                         if let Some(ref w) = widgets {
                             w.refresh_batteries();
                         }
@@ -5257,21 +5395,50 @@ fn main() {
                         }
                         announced_mice
                             .retain(|id| mice.iter().any(|m| (m.vendor_id, m.product_id) == *id));
+                        // A pad just plugged in is not in the Bluetooth list yet: alerts wait.
+                        pads_wait = BT_PROBE_IN_FLIGHT.load(Ordering::Acquire)
+                            || PENDING_BT_DEVICES.lock().is_ok_and(|g| g.is_some());
+                        let pads = if pads_wait {
+                            Vec::new()
+                        } else {
+                            unlisted_gamepads(&bt)
+                        };
+                        for pad in pads {
+                            let went_low = low_battery_due(
+                                &mut low_warned,
+                                (1u64 << 62) | u64::from(pad.slot),
+                                pad.level.ring_pct(),
+                                false,
+                                can_show,
+                            );
+                            if went_low && can_show {
+                                let _ = emit_bluetooth_status(
+                                    gamepad_card(&pad, lang),
+                                    lang.t("bt.low_battery"),
+                                    &effective_theme_for(&config),
+                                    lang.is_rtl(),
+                                    false,
+                                );
+                            }
+                        }
                     }
                     ShellCommand::BluetoothDevicesReady(devs) => {
+                        if std::mem::take(&mut pads_wait) {
+                            push_cmd(ShellCommand::DongleMiceReady);
+                        }
                         let connected_pods = connected_pods_product_ids(&devs);
                         if connected_pods != pods_ids {
                             pods_ids = connected_pods;
                             let paused = armed.is_some_and(|(c, ..)| c.is_none());
                             if pods_ids.is_empty() || paused {
-                                // Also forgets readings of devices that left.
-                                watch_earphones(&pods_ids);
+                                // The ear detection block above resets itself on the next turn.
+                                set_pods_wanted(&pods_ids);
                                 stop_pods_watch();
                             } else {
                                 push_cmd(ShellCommand::ScanPods);
                             }
                         }
-                        publish_device_cards(&devs);
+                        publish_device_cards(&devs, detect_os_lang(&config.general.language));
                         let suppressed = is_focus_dnd_active()
                             || is_monitor_in_fullscreen_game(glass_gfx::monitor_from_cursor().rect);
                         if bt_seeded && config.notifications.enabled && !suppressed {
@@ -5344,8 +5511,9 @@ fn main() {
                                             t
                                         }
                                     };
-                                    let resolved_name = if !d.name.trim().is_empty() {
-                                        d.name.trim().to_string()
+                                    let shown = d.display_name();
+                                    let resolved_name = if !shown.trim().is_empty() {
+                                        shown.trim().to_string()
                                     } else if let Some(old_name) = prev_bt_devices
                                         .get(&d.address)
                                         .map(|o| o.name.trim())
@@ -5382,8 +5550,9 @@ fn main() {
                                             | BtDeviceType::Headphones
                                             | BtDeviceType::Speaker
                                     );
-                                    let resolved_name = if !old.name.trim().is_empty() {
-                                        old.name.trim().to_string()
+                                    let shown = old.display_name();
+                                    let resolved_name = if !shown.trim().is_empty() {
+                                        shown.trim().to_string()
                                     } else {
                                         "Bluetooth".to_string()
                                     };
@@ -5772,6 +5941,8 @@ fn main() {
     drop(standalone_island);
     drop(topbar);
     drop(dock);
+    // Its thread posts to the session window and uses WinRT: both must still be there.
+    drop(toggle_watcher);
     drop(session_window);
     restore_all_hidden_tray_windows();
     glass_win_shell::restore_all_display_gamma_ramps();
@@ -5783,6 +5954,7 @@ fn main() {
     unsafe {
         shutdown_ui_caches_and_gfx();
         stop_pods_watch();
+        shutdown_ear_pause();
         shutdown_audio_thread_locals();
         OleUninitialize();
     }

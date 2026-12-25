@@ -54,7 +54,9 @@ impl Focus {
     }
 
     fn remaining(&self, now: Instant) -> Duration {
-        let spent = self.since.map_or(Duration::ZERO, |at| now - at);
+        let spent = self
+            .since
+            .map_or(Duration::ZERO, |at| now.saturating_duration_since(at));
         self.left.saturating_sub(spent)
     }
 
@@ -99,11 +101,13 @@ impl Focus {
 struct State {
     focus: Option<Focus>,
     thread_alive: bool,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
     focus: None,
     thread_alive: false,
+    thread: None,
 });
 static WAKE: Condvar = Condvar::new();
 /// A text key the app has not shown yet, and how to wake its loop.
@@ -142,8 +146,8 @@ pub(crate) fn stop_focus_timer() -> bool {
     let Some(focus) = state.focus.take() else {
         return false;
     };
-    resume_music(&focus);
     drop(state);
+    resume_music(&focus);
     WAKE.notify_all();
     refresh_glass_island_timer();
     true
@@ -159,9 +163,28 @@ pub fn toggle_focus_timer() -> bool {
     if !state.thread_alive {
         match std::thread::Builder::new()
             .name("glass-focus-timer".into())
-            .spawn(run)
-        {
-            Ok(_) => state.thread_alive = true,
+            .spawn(|| {
+                // A panic must not leave a round that no thread counts down.
+                if std::panic::catch_unwind(run).is_err() {
+                    let mut state = lock(&STATE);
+                    state.thread_alive = false;
+                    let focus = state.focus.take();
+                    drop(state);
+                    if let Some(focus) = focus {
+                        resume_music(&focus);
+                    }
+                    refresh_glass_island_timer();
+                    glass_core::logging::log_msg(
+                        glass_core::config::LogLevel::Error,
+                        "focus",
+                        "timer thread panicked",
+                    );
+                }
+            }) {
+            Ok(thread) => {
+                state.thread_alive = true;
+                state.thread = Some(thread);
+            }
             Err(e) => {
                 state.focus = None;
                 glass_core::logging::log_msg(
@@ -196,6 +219,18 @@ pub(crate) fn focus_command(cmd: IslandTimerCommand) -> bool {
     true
 }
 
+/// For shutdown, after `stop_focus_timer`: the thread must not outlive the island it reports to.
+pub(crate) fn join_focus_thread() {
+    let thread = lock(&STATE).thread.take();
+    if thread.is_some_and(|t| t.join().is_err()) {
+        glass_core::logging::log_msg(
+            glass_core::config::LogLevel::Error,
+            "focus",
+            "timer thread did not end cleanly",
+        );
+    }
+}
+
 fn run() {
     let mut state = lock(&STATE);
     loop {
@@ -205,20 +240,30 @@ fn run() {
         };
         // An island that was switched off has nowhere to show or stop the round.
         if !is_glass_island_enabled() {
-            resume_music(focus);
-            state.focus = None;
-            break;
+            let ended = state.focus.take();
+            drop(state);
+            if let Some(focus) = ended {
+                resume_music(&focus);
+            }
+            state = lock(&STATE);
+            continue;
         }
         let step = focus.advance(now);
+        let round = focus.started;
+        let ended = match step {
+            Some(Step::Done) => state.focus.take(),
+            _ => None,
+        };
+        drop(state);
         match step {
-            Some(Step::BreakStarted) => pause_music(focus.started),
+            Some(Step::BreakStarted) => pause_music(round),
             Some(Step::Done) => {
-                resume_music(focus);
-                state.focus = None;
+                if let Some(focus) = &ended {
+                    resume_music(focus);
+                }
             }
             None => {}
         }
-        drop(state);
         if let Some(step) = step {
             post_notice(match step {
                 Step::BreakStarted => "island.focus_over",
@@ -233,8 +278,13 @@ fn run() {
         };
         // Wake at the next whole second of the countdown; a paused round waits for a button.
         let wait = focus.since.map(|_| {
-            let ms = focus.remaining(Instant::now()).as_millis() as u64 % 1000;
-            Duration::from_millis(if ms == 0 { 1000 } else { ms })
+            let left = focus.remaining(Instant::now()).as_millis() as u64;
+            // Nothing left: the phase ended while the lock was away, so do not sleep on it.
+            Duration::from_millis(match (left, left % 1000) {
+                (0, _) => 0,
+                (_, 0) => 1000,
+                (_, ms) => ms,
+            })
         });
         state = match wait {
             Some(wait) => {

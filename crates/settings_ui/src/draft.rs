@@ -5,8 +5,8 @@ use glass_core::WinKeyTarget;
 use glass_core::{
     AppConfig, ConfigChangeSet, DockGlintStyle, DockMonitorMode, GlassIslandMode, LogLevel,
     NotificationBannerPosition, PerformanceProfile, SplitCenter, ThemeMode, TopBarModulesConfig,
-    TopBarMonitorMode, UiDensity, UiLang, UpdateChannel, WallpaperConfig, WallpaperFit,
-    WallpaperMode,
+    TopBarMonitorMode, UiDensity, UiLang, UpdateChannel, VisualizerPalette, WallpaperConfig,
+    WallpaperFit, WallpaperMode,
 };
 use glass_gfx::ApplyBarState;
 use glass_win_shell::{BatteryDetails, PowerMode, WindowsTaskbarSettings};
@@ -1201,85 +1201,103 @@ impl SettingsDraftManager {
             new_c.topbar.glass_island.show_shelf,
         );
         push_bool!(
-            SettingsTab::Appearance,
+            SettingsTab::Music,
             "media.lyrics",
             "media.lyrics",
             old_c.media.lyrics_enabled,
             new_c.media.lyrics_enabled,
         );
         push_bool!(
-            SettingsTab::Appearance,
+            SettingsTab::Music,
             "media.lyrics_words",
             "media.lyrics_words",
             old_c.media.lyrics_words,
             new_c.media.lyrics_words,
         );
         push_slider!(
-            SettingsTab::Appearance,
+            SettingsTab::Music,
             "media.lyrics_offset",
             "media.lyrics_offset",
             SliderKind::LyricsOffset,
             old_c.media.lyrics_offset_ms != new_c.media.lyrics_offset_ms,
         );
         push_bool!(
-            SettingsTab::Appearance,
+            SettingsTab::Music,
             "media.player_viz",
             "media.player_viz",
             old_c.media.visualizer_in_player,
             new_c.media.visualizer_in_player,
         );
         push_bool!(
-            SettingsTab::Appearance,
+            SettingsTab::Music,
             "media.viz_topbar",
             "media.viz_topbar",
             old_c.media.visualizer_in_topbar,
             new_c.media.visualizer_in_topbar,
         );
         push_bool!(
-            SettingsTab::Appearance,
+            SettingsTab::Music,
             "media.viz_island",
             "media.viz_island",
             old_c.media.visualizer_in_island,
             new_c.media.visualizer_in_island,
         );
         push_bool!(
-            SettingsTab::Appearance,
+            SettingsTab::Music,
             "media.viz_widget",
             "media.viz_widget",
             old_c.media.visualizer_in_widget,
             new_c.media.visualizer_in_widget,
         );
         push_bool!(
-            SettingsTab::Appearance,
+            SettingsTab::Music,
             "media.viz_banner",
             "media.viz_banner",
             old_c.media.visualizer_in_banner,
             new_c.media.visualizer_in_banner,
         );
         push_bool!(
-            SettingsTab::Appearance,
+            SettingsTab::Music,
             "media.visualizer_beat_border",
             "media.visualizer_beat_border",
             old_c.media.visualizer_beat_border,
             new_c.media.visualizer_beat_border,
         );
         push_bool!(
-            SettingsTab::Appearance,
+            SettingsTab::Music,
             "media.beat_glow_island",
             "media.beat_glow_island",
             old_c.media.beat_border_in_island,
             new_c.media.beat_border_in_island,
         );
         push_bool!(
-            SettingsTab::Appearance,
+            SettingsTab::Music,
             "media.beat_glow_widget",
             "media.beat_glow_widget",
             old_c.media.beat_border_in_widget,
             new_c.media.beat_border_in_widget,
         );
+        let palette = |p: VisualizerPalette| {
+            lang.t(match p {
+                VisualizerPalette::AlbumArt => "app.viz_palette_album",
+                VisualizerPalette::Accent => "app.viz_palette_accent",
+                VisualizerPalette::CustomDuo => "app.viz_palette_duo",
+            })
+            .to_string()
+        };
+        if old_c.media.visualizer_palette != new_c.media.visualizer_palette {
+            items.push(DraftChangeItem {
+                tab: SettingsTab::Music,
+                setting_id: "app.viz_palette",
+                label_key: "app.viz_palette_title",
+                old_value: palette(old_c.media.visualizer_palette),
+                new_value: palette(new_c.media.visualizer_palette),
+                requires_restart: false,
+            });
+        }
         if old_c.media.beat_rim_intensity != new_c.media.beat_rim_intensity {
             items.push(DraftChangeItem {
-                tab: SettingsTab::Appearance,
+                tab: SettingsTab::Music,
                 setting_id: "media.beat_rim_intensity",
                 label_key: "media.beat_rim_intensity",
                 old_value: format!("{:?}", old_c.media.beat_rim_intensity),
@@ -1288,9 +1306,9 @@ impl SettingsDraftManager {
             });
         }
         push_bool!(
-            SettingsTab::Dock,
+            SettingsTab::Music,
             "dock.visualizer_beat_border",
-            "dock.visualizer_beat_border",
+            "media.beat_glow_dock",
             old_c.dock.visualizer_beat_border,
             new_c.dock.visualizer_beat_border,
         );
@@ -1800,6 +1818,13 @@ impl SettingsDraftManager {
             "notif.battery",
             old_c.notifications.battery_alerts,
             new_c.notifications.battery_alerts,
+        );
+        push_bool!(
+            SettingsTab::Music,
+            "notif.ear_pause",
+            "notif.ear_pause",
+            old_c.notifications.pause_on_ear_removal,
+            new_c.notifications.pause_on_ear_removal,
         );
         push_bool!(
             SettingsTab::NotificationsPrivacy,

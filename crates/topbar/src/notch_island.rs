@@ -4669,6 +4669,15 @@ thread_local! {
     static DASH_STROKE_CACHE: RefCell<Option<(u64, ID2D1StrokeStyle)>> = const { RefCell::new(None) };
 }
 
+/// Drops the cached stroke style, on the UI thread before the graphics shut down.
+pub(crate) fn clear_stroke_cache() {
+    DASH_STROKE_CACHE.with(|cell| {
+        if let Ok(mut g) = cell.try_borrow_mut() {
+            *g = None;
+        }
+    });
+}
+
 unsafe fn get_or_create_dashed_stroke(surface: &GfxSurface) -> Option<ID2D1StrokeStyle> {
     let gen = surface.generation();
     let cached = DASH_STROKE_CACHE.with(|cell| {

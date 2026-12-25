@@ -1,10 +1,13 @@
 pub mod backup;
+pub mod battery_history;
 pub mod cache;
 pub mod calc;
 pub mod coalesce;
 pub mod config;
 pub mod design;
+pub mod device_names;
 pub mod diagnostics;
+pub mod ear_pause;
 pub mod footprint;
 pub mod i18n;
 pub mod i18n_catalog;
@@ -26,6 +29,9 @@ pub mod whats_new;
 pub mod widgets;
 pub mod zip_store;
 
+pub use battery_history::{
+    battery_time_left, bt_battery_key, format_remaining_duration, hid_battery_key, record_battery,
+};
 pub use cache::BoundedLruCache;
 pub use calc::{eval_calc_input, eval_math_expression, format_calc_number};
 pub use coalesce::{should_allow_event, EventThrottle, LatestValueWorker};
@@ -58,6 +64,10 @@ pub use design::{
     TOOLTIP_ALPHA_DARK, TOOLTIP_ALPHA_LIGHT, T_BODY, T_CAPTION, T_DISPLAY, T_PAGE, T_SECONDARY,
     T_TITLE,
 };
+pub use device_names::{
+    device_name_override, device_names_generation, set_device_name, MAX_DEVICE_NAME_CHARS,
+};
+pub use ear_pause::EarPause;
 pub use i18n::{format_temperature, weekday_mon0_from_iso, UiLang};
 pub use meta::{
     build_bug_report_url, has_release_signing_public_key, APP_EXE_NAME, APP_NAME, APP_VERSION,

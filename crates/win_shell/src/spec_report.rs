@@ -144,13 +144,25 @@ fn for_each_cpu_record(
     let base = buf.as_ptr() as *const u8;
     let mut offset = 0usize;
     while offset + 8 <= len as usize {
-        // SAFETY: the API wrote a packed list of records, each `Size` bytes long.
-        let record =
-            unsafe { &*(base.add(offset) as *const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX) };
+        // A record can be shorter than the struct with its union, so it is copied out: a
+        // reference to the whole struct could reach past the end of the buffer.
+        let mut record = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX::default();
+        // SAFETY: the API wrote a packed list of records, each `Size` bytes long; `Size` is
+        // the second field, inside the 8 bytes checked above, and the copy stays inside
+        // both the buffer and the local struct.
+        unsafe {
+            let size = std::ptr::read_unaligned(base.add(offset + 4) as *const u32) as usize;
+            std::ptr::copy_nonoverlapping(
+                base.add(offset),
+                std::ptr::addr_of_mut!(record) as *mut u8,
+                size.min(len as usize - offset)
+                    .min(std::mem::size_of_val(&record)),
+            );
+        }
         if record.Size == 0 {
             break;
         }
-        visit(record);
+        visit(&record);
         offset += record.Size as usize;
     }
 }

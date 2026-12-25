@@ -119,8 +119,8 @@ pub use popover::{
     request_text_focus, run_modal_frame_loop, set_bg_shell_ticks_paused,
     should_tick_background_in_modal, show_glass_popover, show_glass_popover_themed,
     show_glass_popover_themed_rtl, step_bg_shell_frame, take_text_focus, top_modal_stays_open,
-    was_recently_dismissed_outside, ActiveModalGuard, DialogLayers, PopoverAnchor, PopoverEntry,
-    QuietPopup, WM_APP_POPUP_TEXT_FOCUS,
+    was_recently_dismissed_outside, ActiveModalGuard, DialogLayers, HookThread, PopoverAnchor,
+    PopoverEntry, QuietPopup, WM_APP_POPUP_TEXT_FOCUS,
 };
 pub use surface::{
     check_shared_device, is_device_loss_hr, set_d2d_max_texture_memory,

@@ -4,7 +4,7 @@
 //! nothing: the host asks for a fresh read only while the list is on screen.
 
 use std::sync::mpsc::{self, Sender};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 use glass_core::config::LogLevel;
 use glass_core::logging::log_msg;
@@ -16,6 +16,7 @@ use glass_gfx::{
 };
 use glass_win_shell::{
     list_app_audio_sessions, set_app_audio_mute, set_app_audio_volume, AppAudioSession,
+    ComApartmentGuard,
 };
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ELLIPSE};
@@ -42,7 +43,7 @@ const CHROME_H: f32 = 70.0;
 
 /// `None` until the first read.
 static SNAPSHOT: Mutex<Option<Vec<AppAudioSession>>> = Mutex::new(None);
-static JOBS: OnceLock<Sender<Job>> = OnceLock::new();
+static JOBS: Mutex<Option<Sender<Job>>> = Mutex::new(None);
 
 #[derive(Debug, PartialEq)]
 enum Job {
@@ -67,33 +68,49 @@ fn coalesce(jobs: Vec<Job>) -> Vec<Job> {
     out
 }
 
-fn send(job: Job) {
-    let tx = JOBS.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<Job>();
-        let spawned = std::thread::Builder::new()
-            .name("glass-island-mixer".into())
-            .spawn(move || {
-                while let Ok(first) = rx.recv() {
-                    let mut jobs = vec![first];
-                    jobs.extend(rx.try_iter());
-                    for job in coalesce(jobs) {
-                        match job {
-                            Job::Volume(key, v) => set_app_audio_volume(&key, v),
-                            Job::Mute(key, muted) => set_app_audio_mute(&key, muted),
-                            Job::Read => {}
-                        }
+fn start_worker() -> Sender<Job> {
+    let (tx, rx) = mpsc::channel::<Job>();
+    let spawned = std::thread::Builder::new()
+        .name("glass-island-mixer".into())
+        .spawn(move || {
+            // One apartment for the life of the thread, not one per read.
+            let _com = ComApartmentGuard::init_mta();
+            while let Ok(first) = rx.recv() {
+                let mut jobs = vec![first];
+                jobs.extend(rx.try_iter());
+                for job in coalesce(jobs) {
+                    match job {
+                        Job::Volume(key, v) => set_app_audio_volume(&key, v),
+                        Job::Mute(key, muted) => set_app_audio_mute(&key, muted),
+                        Job::Read => {}
                     }
-                    publish(list_app_audio_sessions());
                 }
-            });
-        if let Err(e) = spawned {
-            log_msg(LogLevel::Warn, "island", &format!("mixer thread: {e}"));
-        }
-        tx
-    });
+                publish(list_app_audio_sessions());
+            }
+        });
+    if let Err(e) = spawned {
+        log_msg(LogLevel::Warn, "island", &format!("mixer thread: {e}"));
+    }
+    tx
+}
+
+/// A worker that died (a panic, a failed start) is replaced by the next job.
+fn send(job: Job) {
+    let Ok(mut slot) = JOBS.lock() else {
+        return;
+    };
+    let job = match slot.as_ref() {
+        Some(tx) => match tx.send(job) {
+            Ok(()) => return,
+            Err(mpsc::SendError(job)) => job,
+        },
+        None => job,
+    };
+    let tx = start_worker();
     if tx.send(job).is_err() {
         log_msg(LogLevel::Warn, "island", "mixer thread is gone");
     }
+    *slot = Some(tx);
 }
 
 fn publish(mut fresh: Vec<AppAudioSession>) {
@@ -131,6 +148,11 @@ fn with_sessions<R>(f: impl FnOnce(&[AppAudioSession]) -> R) -> R {
         .as_ref()
         .and_then(|g| g.as_deref())
         .unwrap_or_default())
+}
+
+/// A copy for drawing, so the worker is not held up for a whole frame.
+fn sessions_copy() -> Vec<AppAudioSession> {
+    with_sessions(<[_]>::to_vec)
 }
 
 fn update_session(key: &str, f: impl FnOnce(&mut AppAudioSession)) {
@@ -318,7 +340,9 @@ impl Mixer {
         );
 
         let loaded = SNAPSHOT.lock().map(|g| g.is_some()).unwrap_or(false);
-        with_sessions(|sessions| {
+        let sessions = sessions_copy();
+        let sessions = sessions.as_slice();
+        'list: {
             let top = body.top + HEADER_H + HEADER_GAP;
             let view = D2D_RECT_F {
                 left: body.left,
@@ -343,7 +367,7 @@ impl Mixer {
                     view,
                     style.fg_secondary,
                 );
-                return;
+                break 'list;
             }
 
             let max = max_scroll(sessions.len());
@@ -374,6 +398,15 @@ impl Mixer {
                     continue;
                 }
                 fill_round(surface, card, radius, style.card);
+
+                let dragged = self
+                    .drag
+                    .as_ref()
+                    .filter(|d| d.key == s.key)
+                    .map(|d| d.value);
+                let value = dragged.unwrap_or(s.volume);
+                // A read that left before the drag must not flash the mute back.
+                let muted = s.muted && dragged.is_none_or(|v| v <= 0.001);
 
                 let name = if s.is_system_sounds {
                     style.lang.t("sound.system_sounds")
@@ -422,26 +455,9 @@ impl Mixer {
                     TextAlign::Leading,
                     rtl,
                     rect(track_x, y + 5.0, y + 24.0),
-                    if s.muted {
-                        style.fg_secondary
-                    } else {
-                        style.fg
-                    },
+                    if muted { style.fg_secondary } else { style.fg },
                 );
-                let value = self
-                    .drag
-                    .as_ref()
-                    .filter(|d| d.key == s.key)
-                    .map_or(s.volume, |d| d.value);
-                draw_compact_precision_slider(
-                    surface,
-                    track,
-                    value,
-                    s.muted,
-                    style.tokens,
-                    1.0,
-                    rtl,
-                );
+                draw_compact_precision_slider(surface, track, value, muted, style.tokens, 1.0, rtl);
 
                 let button = rect(
                     leading(card, rtl, width - BUTTON - 10.0, BUTTON),
@@ -459,18 +475,14 @@ impl Mixer {
                     1.0,
                 );
                 light.draw_glint(surface, drawn, BUTTON * 0.5, style.tokens, 1.0);
-                let ink = if s.muted {
-                    style.tokens.danger
-                } else {
-                    style.fg
-                };
+                let ink = if muted { style.tokens.danger } else { style.fg };
                 if let Err(e) = draw_vec_speaker(
                     surface,
                     (button.left + button.right) * 0.5,
                     cy,
                     13.0,
                     ink,
-                    s.muted,
+                    muted,
                 ) {
                     log_msg(LogLevel::Debug, "island", &format!("speaker glyph: {e}"));
                 }
@@ -488,7 +500,7 @@ impl Mixer {
             unsafe {
                 surface.d2d_ctx.PopAxisAlignedClip();
             }
-        });
+        }
         hits
     }
 }

@@ -1,7 +1,8 @@
 use crate::window_tools::is_shell_system_class;
+use glass_gfx::HookThread;
 use glass_win_shell::is_hwnd_eligible_for_placement;
 use std::cell::RefCell;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -26,10 +27,11 @@ struct DragSession {
     max_width: i32,
     restored_width: i32,
     last_event: Instant,
+    alt_released: Option<Instant>,
 }
 
 thread_local! {
-    static GRAB_HOOK: RefCell<HHOOK> = RefCell::new(HHOOK::default());
+    static GRAB_HOOK: RefCell<Option<HookThread>> = const { RefCell::new(None) };
     static DRAG: RefCell<Option<DragSession>> = const { RefCell::new(None) };
 }
 
@@ -62,12 +64,24 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
 
             match msg {
                 WM_LBUTTONDOWN => {
+                    // A new press means the release was never seen (it went to an elevated
+                    // window): the old drag is over.
+                    DRAG.with(|d| {
+                        if let Ok(mut g) = d.try_borrow_mut() {
+                            *g = None;
+                        }
+                    });
                     // Only engage when Alt is held (fullscreen check runs below on `root` without Shell32 RPC)
                     if (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0 {
                         let under = WindowFromPoint(info.pt);
                         if !under.0.is_null() {
                             let root = GetAncestor(under, GA_ROOT);
+                            // Our own windows first: asking them for more would wait for the
+                            // UI thread, which may be waiting for this one to end.
+                            let mut owner = 0u32;
+                            GetWindowThreadProcessId(root, Some(&mut owner));
                             if !root.0.is_null()
+                                && owner != std::process::id()
                                 && !is_shell_system_class(root)
                                 && is_hwnd_eligible_for_placement(root, true)
                             {
@@ -106,6 +120,7 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
                                                     max_width: (r.right - r.left).max(1),
                                                     restored_width: restored_w,
                                                     last_event: Instant::now(),
+                                                    alt_released: None,
                                                 });
                                             }
                                         });
@@ -127,7 +142,18 @@ unsafe extern "system" fn mouse_ll_proc(code: i32, wparam: WPARAM, lparam: LPARA
                         // set VK_LBUTTON in GetAsyncKeyState. Rely on WM_LBUTTONUP (or window
                         // closing / stale timeout after releasing Alt) instead of VK_LBUTTON.
                         let alt_down = (GetAsyncKeyState(VK_MENU.0 as i32) as u16 & 0x8000) != 0;
-                        let stale = !alt_down && sess.last_event.elapsed().as_millis() > 1_500;
+                        sess.alt_released = if alt_down {
+                            None
+                        } else {
+                            sess.alt_released.or_else(|| Some(Instant::now()))
+                        };
+                        // shortcut: a drag that goes on without Alt ends after 5 s, so a lost
+                        // button release cannot keep a window on the pointer.
+                        let stale = !alt_down
+                            && (sess.last_event.elapsed().as_millis() > 1_500
+                                || sess
+                                    .alt_released
+                                    .is_some_and(|at| at.elapsed().as_secs() >= 5));
                         let mut cur_pid = 0u32;
                         let cur_tid = GetWindowThreadProcessId(sess.hwnd, Some(&mut cur_pid));
                         let identity_ok = cur_pid == sess.pid && cur_tid == sess.tid;
@@ -200,29 +226,34 @@ pub fn set_grab_move_enabled(enabled: bool) {
         let Ok(mut hook) = cell.try_borrow_mut() else {
             return;
         };
-        if enabled && hook.is_invalid() {
-            unsafe {
-                let hinst: windows::Win32::Foundation::HINSTANCE =
-                    GetModuleHandleW(None).map(Into::into).unwrap_or_default();
-                match SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_ll_proc), hinst, 0) {
-                    Ok(h) => *hook = h,
-                    Err(e) => glass_core::logging::log_msg(
-                        glass_core::LogLevel::Error,
-                        "grab_move",
-                        &format!("Mouse hook was not installed, Grab & Move is off: {e}"),
-                    ),
-                }
+        if enabled && hook.is_none() {
+            // Its own thread: a busy UI thread must not delay every mouse move of the system.
+            // The drag state lives there too and ends with the thread.
+            *hook = HookThread::spawn(
+                "glass-grab-move",
+                Duration::from_secs(2),
+                // SAFETY: the callback uses this thread's state and thread-safe Win32 calls,
+                // and the thread that installs it pumps messages right after.
+                || unsafe {
+                    let hinst: windows::Win32::Foundation::HINSTANCE =
+                        GetModuleHandleW(None).map(Into::into).unwrap_or_default();
+                    SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_ll_proc), hinst, 0)
+                },
+                |installed| {
+                    // SAFETY: installed by this thread and removed once.
+                    if let Err(e) = unsafe { UnhookWindowsHookEx(installed) } {
+                        glass_core::logging::log_msg(
+                            glass_core::LogLevel::Warn,
+                            "grab_move",
+                            &format!("Mouse hook was not removed: {e}"),
+                        );
+                    }
+                },
+            );
+        } else if !enabled {
+            if let Some(thread) = hook.take() {
+                thread.stop();
             }
-        } else if !enabled && !hook.is_invalid() {
-            unsafe {
-                let _ = UnhookWindowsHookEx(*hook);
-            }
-            *hook = HHOOK::default();
-            DRAG.with(|d| {
-                if let Ok(mut g) = d.try_borrow_mut() {
-                    *g = None;
-                }
-            });
         }
     });
 }

@@ -1052,8 +1052,9 @@ impl DockHostState {
             .as_ref()
             .map(|p| p.is_visible())
             .unwrap_or(false);
+        let keep_visible = glass_gfx::start_menu_keep_dock_visible();
         let keep_unclipped = dock_hit_region_may_unclip(
-            glass_gfx::start_menu_keep_dock_visible(),
+            keep_visible,
             expanded,
             any_magnified,
             preview_open,
@@ -1093,10 +1094,14 @@ impl DockHostState {
             canvas_h_dip - cfg.bottom_margin - pill_h_dip + self.model.visible_slide.value
         };
         // Track exact magnified icon top so transparent margins never block clicks behind.
+        // While the Start Menu is open and the cursor is outside the Dock, ignore still-magnified
+        // icons so the region collapses to the pill immediately instead of covering the pager.
         let mut highest_top_dip = pill_top_dip;
-        for it in &self.model.items {
-            if !it.is_separator() && it.layout_size > 1.0 {
-                highest_top_dip = highest_top_dip.min(it.layout_bottom - it.layout_size);
+        if !(keep_visible && self.model.mouse_x.is_none()) {
+            for it in &self.model.items {
+                if !it.is_separator() && it.layout_size > 1.0 {
+                    highest_top_dip = highest_top_dip.min(it.layout_bottom - it.layout_size);
+                }
             }
         }
         let l = (dip_to_px(pill_left_dip - 12.0, self.dpi)).max(0);
@@ -1756,11 +1761,13 @@ impl DockHostState {
             .max(self.model.resting_pill_width());
         let pill_l = (canvas_w - pill_w) * 0.5;
         let pill_h = cfg.icon_size + cfg.padding_y * 2.0 + 4.0;
-        let active_h = if self.tracking_mouse || self.is_expanded {
-            cfg.max_icon_size + cfg.bottom_margin + 24.0
-        } else {
-            pill_h + cfg.bottom_margin + 12.0
-        };
+        let active_h = dock_active_height_dip(
+            pill_h,
+            cfg.max_icon_size,
+            cfg.bottom_margin,
+            self.tracking_mouse || self.is_expanded,
+            glass_gfx::start_menu_keep_dock_visible(),
+        );
         let dist_from_bottom = canvas_h - y_dip;
         if x_dip >= pill_l - 14.0
             && x_dip <= pill_l + pill_w + 14.0
@@ -1797,11 +1804,14 @@ impl DockHostState {
                 .max(self.model.resting_pill_width());
             let pill_w_px = dip_to_px(pill_w_dip, self.dpi);
             let pill_left_px = self.monitor_rect.left + (self.screen_w_px - pill_w_px) / 2;
-            let active_h_dip = if self.tracking_mouse || self.is_expanded {
-                cfg.max_icon_size + cfg.bottom_margin + 24.0
-            } else {
-                cfg.icon_size + cfg.padding_y * 2.0 + cfg.bottom_margin + 16.0
-            };
+            let pill_h_dip = cfg.icon_size + cfg.padding_y * 2.0 + 4.0;
+            let active_h_dip = dock_active_height_dip(
+                pill_h_dip,
+                cfg.max_icon_size,
+                cfg.bottom_margin,
+                self.tracking_mouse || self.is_expanded,
+                glass_gfx::start_menu_keep_dock_visible(),
+            );
             let active_h_px = dip_to_px(active_h_dip, self.dpi);
             let slop_x = dip_to_px(14.0, self.dpi);
             pt.x >= pill_left_px - slop_x
@@ -5609,6 +5619,23 @@ fn apply_window_hit_region(hwnd: HWND, rect: Option<(i32, i32, i32, i32)>) {
     }
 }
 
+/// Active hover band height from the Dock bottom edge, in DIP.
+/// While the Start Menu keeps the Dock visible, hover collapses to the resting pill band so the
+/// Start Menu pager above it stays clickable.
+fn dock_active_height_dip(
+    pill_h_dip: f32,
+    max_icon_size_dip: f32,
+    bottom_margin_dip: f32,
+    tracking_or_expanded: bool,
+    keep_visible: bool,
+) -> f32 {
+    if keep_visible || !tracking_or_expanded {
+        pill_h_dip + bottom_margin_dip + 12.0
+    } else {
+        max_icon_size_dip + bottom_margin_dip + 24.0
+    }
+}
+
 fn should_raise_dock_above_start_menu(keep_visible: bool, visible: bool, active: bool) -> bool {
     keep_visible && visible && active
 }
@@ -5733,6 +5760,31 @@ mod tests {
         assert!(!dock_hit_region_may_unclip(
             false, false, false, false, false, false
         ));
+    }
+
+    #[test]
+    fn dock_active_height_collapses_to_resting_pill_while_start_menu_open() {
+        let pill_h = 54.0;
+        let max_icon = 90.0;
+        let margin = 8.0;
+        let resting = pill_h + margin + 12.0;
+        let expanded = max_icon + margin + 24.0;
+        assert_eq!(
+            dock_active_height_dip(pill_h, max_icon, margin, true, true),
+            resting
+        );
+        assert_eq!(
+            dock_active_height_dip(pill_h, max_icon, margin, false, true),
+            resting
+        );
+        assert_eq!(
+            dock_active_height_dip(pill_h, max_icon, margin, true, false),
+            expanded
+        );
+        assert_eq!(
+            dock_active_height_dip(pill_h, max_icon, margin, false, false),
+            resting
+        );
     }
 
     #[test]

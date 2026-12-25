@@ -258,6 +258,19 @@ fn neutral_gray(alpha: f32) -> D2D1_COLOR_F {
     }
 }
 
+/// A tab app under the pointer lights up, else the keyboard selection does.
+fn pointer_target(
+    hover: Option<Target>,
+    focus_visible: bool,
+    selected: usize,
+    view: View,
+) -> Option<Target> {
+    match hover {
+        Some(t @ Target::TabApp(..)) if view == View::Home => Some(t),
+        _ => (focus_visible && view != View::Search).then_some(Target::Entry(selected)),
+    }
+}
+
 fn click_keeps_search_focus(target: Option<Target>) -> bool {
     matches!(target, Some(Target::SearchField | Target::Clear))
 }
@@ -828,7 +841,7 @@ impl StartState {
     fn hover_look(&self) -> HoverLook {
         let lit = self
             .hover
-            .filter(|t| !matches!(t, Target::Entry(_) | Target::Link(_)));
+            .filter(|t| !matches!(t, Target::Entry(_) | Target::Link(_) | Target::TabApp(..)));
         (self.side_focus.is_none(), lit)
     }
 
@@ -1986,8 +1999,7 @@ impl StartState {
         }
         match self.side_focus {
             Some(i) => Some(Target::Link(i)),
-            None => (self.focus_visible && self.view != View::Search)
-                .then_some(Target::Entry(self.selected)),
+            None => pointer_target(self.hover, self.focus_visible, self.selected, self.view),
         }
     }
 
@@ -2011,6 +2023,14 @@ impl StartState {
         for i in 0..self.entries.len() {
             let r = self.entry_rect(i).map(|r| self.mirror(r));
             self.draw_glow_at(Target::Entry(i), r);
+        }
+        if self.view == View::Home {
+            if let Some(layout) = self.tab_layout() {
+                for tile in &layout.tiles {
+                    let r = Some(self.mirror(shifted(tile.rect, -self.scroll)));
+                    self.draw_glow_at(Target::TabApp(tile.group, tile.app), r);
+                }
+            }
         }
         if in_list {
             unsafe {
@@ -3112,9 +3132,6 @@ impl StartState {
             });
             if dragging_this {
                 continue;
-            }
-            if self.hover == Some(target) {
-                self.wash(self.pressed_rect(target, cell), 1.0);
             }
             let icon_r = rect(cx - 18.0, cell.top + 12.0, 36.0, 36.0);
             self.icon(&entry, self.pressed_rect(target, icon_r));
@@ -5887,6 +5904,20 @@ mod tests {
         assert_eq!(c.r, c.g);
         assert_eq!(c.g, c.b);
         assert_eq!(c.a, 0.5);
+    }
+    #[test]
+    fn pointer_target_lights_hovered_tab_app() {
+        let tab = Some(Target::TabApp(0, 1));
+        assert_eq!(
+            pointer_target(tab, false, 3, View::Home),
+            Some(Target::TabApp(0, 1))
+        );
+        assert_eq!(
+            pointer_target(None, true, 3, View::Home),
+            Some(Target::Entry(3))
+        );
+        assert_eq!(pointer_target(None, false, 3, View::Home), None);
+        assert_eq!(pointer_target(tab, false, 3, View::AllApps), None);
     }
     #[test]
     fn search_focus_stays_only_on_field_or_clear_clicks() {

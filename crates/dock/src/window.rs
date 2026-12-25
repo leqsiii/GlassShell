@@ -1845,7 +1845,11 @@ impl DockHostState {
     fn raise_above_start_menu_if_needed(&mut self) {
         let keep_visible = glass_gfx::start_menu_keep_dock_visible();
         if !keep_visible {
-            self.raised_above_start_menu = false;
+            if self.raised_above_start_menu {
+                self.raised_above_start_menu = false;
+                // Restore the normal hit region (unclipped if still expanded/hovered) on close.
+                self.sync_dock_hit_region(self.is_expanded);
+            }
             return;
         }
         let visible =
@@ -1874,6 +1878,8 @@ impl DockHostState {
         } else if !should {
             self.raised_above_start_menu = false;
         }
+        // Apply the tight hit region now: refresh_windows_inner skips it while expanded/animating.
+        self.sync_dock_hit_region(self.is_expanded);
     }
 
     fn evaluate_auto_hide(&mut self) {

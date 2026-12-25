@@ -4959,7 +4959,13 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 }
                 let x = x_px as f32 * 96.0 / st.dpi;
                 let y = y_px as f32 * 96.0 / st.dpi;
+                let was_tab_zone = st
+                    .pointer
+                    .is_some_and(|(px, py)| st.pointer_in_tab_rows(px, py));
                 st.pointer = Some((x, y));
+                if st.pointer_in_tab_rows(x, y) != was_tab_zone {
+                    st.refresh();
+                }
                 if st.scrollbar_drag.is_some() {
                     st.scrollbar_drag_to(y);
                     st.hover = Some(Target::Scrollbar);

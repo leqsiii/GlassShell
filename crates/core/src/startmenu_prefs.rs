@@ -462,6 +462,26 @@ impl StartMenuPrefs {
         self.validate_and_clamp();
         true
     }
+    /// Removes an app from the group with `group_id` on the active page.
+    pub fn remove_group_app(&mut self, group_id: &str, launch_path: &str) -> bool {
+        let path = sanitize_start_menu_launch_path(launch_path);
+        if path.is_empty() {
+            return false;
+        }
+        let page = self.active_page_mut();
+        let Some(group) = page.groups.iter_mut().find(|g| g.id == group_id) else {
+            return false;
+        };
+        let Some(idx) = group
+            .apps
+            .iter()
+            .position(|a| a.launch_path.eq_ignore_ascii_case(&path))
+        else {
+            return false;
+        };
+        group.apps.remove(idx);
+        true
+    }
     /// Moves an app from the group with `group_id` into the active page's pinned apps.
     pub fn move_group_app_to_pinned(
         &mut self,
@@ -1193,6 +1213,30 @@ mod tests {
         prefs.active_page_mut().pinned.push(app("Dup", "C:\\c.exe"));
         assert!(!prefs.move_group_app_to_pinned(&g, "C:\\c.exe", 0));
         assert_eq!(prefs.active_page().groups[0].apps.len(), 1);
+    }
+    #[test]
+    fn remove_group_app_removes_only_matching_app() {
+        let mut prefs = StartMenuPrefs::default();
+        let g = prefs
+            .add_group(
+                "G",
+                vec![
+                    app("A", "C:\\a.exe"),
+                    app("B", "C:\\b.exe"),
+                    app("C", "C:\\c.exe"),
+                ],
+            )
+            .unwrap();
+        assert!(prefs.remove_group_app(&g, "c:\\B.EXE"));
+        let names: Vec<String> = prefs.active_page().groups[0]
+            .apps
+            .iter()
+            .map(|a| a.name.clone())
+            .collect();
+        assert_eq!(names, vec!["A", "C"]);
+        assert!(!prefs.remove_group_app(&g, "C:\\missing.exe"));
+        assert!(!prefs.remove_group_app("missing", "C:\\a.exe"));
+        assert_eq!(prefs.active_page().groups[0].apps.len(), 2);
     }
     #[test]
     fn move_group_app_to_pinned_rejects_when_pinned_is_full() {

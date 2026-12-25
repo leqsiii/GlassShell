@@ -2285,7 +2285,8 @@ impl StartState {
             && self.view != View::Search
             && !had_toast
             && self.drag.is_none()
-            && self.scrollbar_drag.is_none();
+            && self.scrollbar_drag.is_none()
+            && self.resize_drag.is_none();
         content |= self.glow.is_moving();
         content |= motion.step_spring(&mut self.pill_alpha, dt);
         for spring in &mut self.pill {
@@ -4557,6 +4558,7 @@ impl StartState {
         self.height = panel_h as f32 * 96.0 / drag.dpi;
         self.h_px = panel_h + slide_px;
         self.size_changed = true;
+        self.layers = None;
         self.applied_pose = None;
         if let Err(e) = self
             .surface

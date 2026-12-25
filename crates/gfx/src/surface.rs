@@ -835,6 +835,7 @@ pub struct FrameSnapshot {
     bitmap: ID2D1Bitmap1,
     generation: u64,
     width: u32,
+    surface_height: u32,
     dpi: f32,
 }
 
@@ -2531,15 +2532,17 @@ impl GfxSurface {
                 bitmap,
                 generation: self.generation(),
                 width,
+                surface_height: self.height,
                 dpi: self.dpi,
             })
         }
     }
 
-    /// `true` while `snapshot` still matches this surface (same device, width and DPI).
+    /// `true` while `snapshot` still matches this surface (same device, width, height and DPI).
     pub fn snapshot_is_current(&self, snapshot: &FrameSnapshot) -> bool {
         snapshot.generation == self.generation()
             && snapshot.width == self.width
+            && snapshot.surface_height == self.height
             && snapshot.dpi == self.dpi
     }
 

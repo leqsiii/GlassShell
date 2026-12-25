@@ -247,7 +247,7 @@ fn plan_scroll(max: f32, current: f32, delta: f32) -> Option<f32> {
     Some((current + delta).clamp(0.0, max))
 }
 
-const TAB_GRAY: f32 = 0.5;
+const TAB_GRAY: f32 = 0.36;
 
 fn neutral_gray(alpha: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F {

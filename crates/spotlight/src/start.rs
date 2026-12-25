@@ -3286,12 +3286,7 @@ impl StartState {
         };
         let cx = self.main_w() * 0.5;
         let cy = self.footer_top() - 14.0;
-        let compact = pages > 7;
-        let half = if compact {
-            64.0
-        } else {
-            (pages.saturating_sub(1) as f32) * 7.0
-        };
+        let half = (pages.saturating_sub(1) as f32) * 7.0;
         let prev = rect(cx - half - 30.0, cy - 11.0, 22.0, 22.0);
         let next = rect(cx + half + 8.0, cy - 11.0, 22.0, 22.0);
         for (target, r, hovered) in [
@@ -3318,45 +3313,28 @@ impl StartState {
             }
             self.hits.push((r, target));
         }
-        if compact {
-            let label = format!(
-                "{} {} / {}",
-                self.lang.t("sm.page_label"),
-                current + 1,
-                pages
+        for i in 0..pages {
+            let dx = cx + (i as f32 - (pages - 1) as f32 * 0.5) * 14.0;
+            let hovered = self.hover == Some(Target::PageDot(i)) || drag_hover_page == Some(i);
+            let active = i == current;
+            let radius = if active { 4.5 } else { 3.0 };
+            let color = color_with_alpha(
+                self.tokens.text,
+                if active {
+                    1.0
+                } else if hovered {
+                    0.70
+                } else {
+                    0.36
+                },
             );
-            self.text(
-                &label,
-                glass_core::T_SECONDARY,
-                FontWeight::Medium,
-                TextAlign::Center,
-                rect(cx - 48.0, cy - 9.0, 96.0, 18.0),
-                color_with_alpha(self.tokens.text, 0.88),
+            self.fill(
+                rect(dx - radius, cy - radius, radius * 2.0, radius * 2.0),
+                radius,
+                color,
             );
-        } else {
-            for i in 0..pages {
-                let dx = cx + (i as f32 - (pages - 1) as f32 * 0.5) * 14.0;
-                let hovered = self.hover == Some(Target::PageDot(i)) || drag_hover_page == Some(i);
-                let active = i == current;
-                let radius = if active { 4.5 } else { 3.0 };
-                let color = color_with_alpha(
-                    self.tokens.text,
-                    if active {
-                        1.0
-                    } else if hovered {
-                        0.70
-                    } else {
-                        0.36
-                    },
-                );
-                self.fill(
-                    rect(dx - radius, cy - radius, radius * 2.0, radius * 2.0),
-                    radius,
-                    color,
-                );
-                self.hits
-                    .push((rect(dx - 9.0, cy - 9.0, 18.0, 18.0), Target::PageDot(i)));
-            }
+            self.hits
+                .push((rect(dx - 9.0, cy - 9.0, 18.0, 18.0), Target::PageDot(i)));
         }
     }
 

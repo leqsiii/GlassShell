@@ -5,6 +5,7 @@ use crate::logging::log_msg;
 use crate::meta::APP_VERSION;
 use crate::paths::{self, ResolvedPaths};
 use crate::spaces::SpacesStore;
+use crate::startmenu_prefs::StartMenuPrefs;
 use crate::topbar_modules::TopBarModulesConfig;
 use crate::zip_store::{crc32, read_zip_archive, write_zip_archive};
 use serde::{Deserialize, Serialize};
@@ -66,6 +67,7 @@ pub fn active_backups_dir(cfg: &AppConfig) -> PathBuf {
 
 const MODULES_ENTRY: &str = "topbar_modules.json";
 const SPACES_ENTRY: &str = "spaces.toml";
+const STARTMENU_ENTRY: &str = "startmenu.json";
 
 pub fn create_backup_zip(cfg: &AppConfig, dest: &Path, label: &str) -> Result<(), String> {
     create_backup_zip_for(cfg, dest, label, &paths::current_paths())
@@ -95,6 +97,7 @@ fn create_backup_zip_for(
         Some(raw) => Some(raw),
         None => read_optional(&p.misplaced_spaces_path())?,
     };
+    let startmenu = read_optional(&p.startmenu_path())?;
     let mut entries: Vec<(&str, &[u8])> = vec![
         ("manifest.toml", manifest_toml.as_bytes()),
         ("settings.toml", settings_toml.as_bytes()),
@@ -104,6 +107,9 @@ fn create_backup_zip_for(
     }
     if let Some(raw) = &spaces {
         entries.push((SPACES_ENTRY, raw));
+    }
+    if let Some(raw) = &startmenu {
+        entries.push((STARTMENU_ENTRY, raw));
     }
     write_zip_archive(dest, &entries)
 }
@@ -121,6 +127,7 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
 struct RestoredStores {
     modules: Option<TopBarModulesConfig>,
     spaces: Option<SpacesStore>,
+    startmenu: Option<StartMenuPrefs>,
 }
 
 impl RestoredStores {
@@ -151,6 +158,11 @@ impl RestoredStores {
             if let Some(raw) = text(MODULES_ENTRY)? {
                 out.modules = Some(TopBarModulesConfig::parse_and_migrate(raw)?.0);
             }
+            if let Some(raw) = text(STARTMENU_ENTRY)? {
+                let mut prefs = StartMenuPrefs::parse_and_validate(raw)?;
+                prefs.retain_apps(is_safe_restored_path);
+                out.startmenu = Some(prefs);
+            }
         }
         if matches!(
             category,
@@ -172,6 +184,9 @@ impl RestoredStores {
         }
         if let Some(spaces) = &self.spaces {
             spaces.save_to_path(&p.spaces_path())?;
+        }
+        if let Some(startmenu) = &self.startmenu {
+            startmenu.save_to_path_atomic(&p.startmenu_path(), Some(&p.startmenu_backup_path()))?;
         }
         Ok(())
     }
@@ -365,6 +380,7 @@ pub fn merge_restored_config(
             merged.topbar = imported.topbar.clone();
             merged.media = imported.media.clone();
             merged.control_center = imported.control_center.clone();
+            merged.start_menu = imported.start_menu.clone();
             sanitize_restored_paths(&mut merged);
         }
         BackupCategory::PerformanceAndPowerTools => {
@@ -617,12 +633,18 @@ mod tests {
         let mut spaces = SpacesStore::default();
         spaces.add_space("Work".into(), Vec::new());
         spaces.save_to_path(&from.spaces_path()).unwrap();
+        let mut startmenu = StartMenuPrefs::default();
+        startmenu.seed_pinned_paths(&["C:\\Apps\\a.exe".into()]);
+        startmenu
+            .save_to_path_atomic(&from.startmenu_path(), None)
+            .unwrap();
 
         let zip = root.join("full.zip");
         create_backup_zip_for(&AppConfig::default(), &zip, "test", &from).unwrap();
 
         let appearance = RestoredStores::read(&zip, BackupCategory::Appearance).unwrap();
         assert!(appearance.modules.is_none() && appearance.spaces.is_none());
+        assert!(appearance.startmenu.is_none());
 
         RestoredStores::read(&zip, BackupCategory::All)
             .unwrap()
@@ -632,6 +654,8 @@ mod tests {
         assert_eq!(back.to_json_pretty(), modules.to_json_pretty());
         let raw = fs::read_to_string(to.spaces_path()).unwrap();
         assert_eq!(SpacesStore::parse(&raw).unwrap().spaces[0].name, "Work");
+        let restored = StartMenuPrefs::load_from_path(&to.startmenu_path()).unwrap();
+        assert_eq!(restored, startmenu);
 
         let _ = fs::remove_dir_all(&root);
     }

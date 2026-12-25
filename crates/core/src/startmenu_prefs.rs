@@ -6,8 +6,11 @@
 //!
 //! Schema v1 stores manual pages; each page owns its pinned apps, tab groups and active tab.
 
+use crate::config::AppConfig;
 use crate::json::{parse_json, to_json_string_pretty, JsonValue};
+use crate::logging::log_msg;
 use crate::paths;
+use crate::LogLevel;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
@@ -252,6 +255,17 @@ impl StartMenuPrefs {
         } else {
             false
         }
+    }
+
+    /// Drops every pinned or grouped app whose launch path fails `keep`.
+    pub(crate) fn retain_apps(&mut self, keep: impl Fn(&str) -> bool) {
+        for page in &mut self.pages {
+            page.pinned.retain(|a| keep(&a.launch_path));
+            for group in &mut page.groups {
+                group.apps.retain(|a| keep(&a.launch_path));
+            }
+        }
+        self.validate_and_clamp();
     }
 
     /// Removes the active page and selects the nearest remaining page. Never removes the last page.
@@ -930,7 +944,9 @@ impl StartMenuPrefs {
         Ok(prefs)
     }
 
+    /// Paths are written with portable tokens, so a moved folder or drive keeps them working.
     fn apps_to_json(apps: &[StartMenuGroupApp]) -> JsonValue {
+        let exe_dir = paths::current_paths().exe_dir;
         let arr: Vec<JsonValue> = apps
             .iter()
             .map(|a| {
@@ -938,7 +954,10 @@ impl StartMenuPrefs {
                 app_obj.insert("name".to_string(), JsonValue::String(a.name.clone()));
                 app_obj.insert(
                     "launch_path".to_string(),
-                    JsonValue::String(a.launch_path.clone()),
+                    JsonValue::String(paths::normalize_portable_path(
+                        &a.launch_path,
+                        Some(&exe_dir),
+                    )),
                 );
                 JsonValue::Object(app_obj)
             })
@@ -996,21 +1015,33 @@ impl StartMenuPrefs {
     }
 
     pub fn save_to_path_atomic(&self, path: &Path, backup: Option<&Path>) -> Result<(), String> {
+        if AppConfig::is_uninstalling() {
+            return Ok(());
+        }
         let json = self.to_json_pretty();
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, &json).map_err(|e| e.to_string())?;
         if let Some(bak) = backup {
             if path.exists() {
-                let _ = fs::copy(path, bak);
+                if let Err(e) = fs::copy(path, bak) {
+                    log_msg(
+                        LogLevel::Warn,
+                        "start",
+                        &format!("Cannot back up layout: {e}"),
+                    );
+                }
             }
         }
-        if path.exists() {
-            let _ = fs::remove_file(path);
-        }
-        fs::rename(&tmp, path).map_err(|e| e.to_string())
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, &json).map_err(|e| e.to_string())?;
+        // `rename` replaces the old file in one step, so it is never missing.
+        fs::rename(&tmp, path)
+            .or_else(|_| {
+                let _ = fs::remove_file(&tmp);
+                fs::write(path, &json)
+            })
+            .map_err(|e| e.to_string())
     }
 
     pub fn save_atomic(&self) -> Result<(), String> {
@@ -1018,23 +1049,33 @@ impl StartMenuPrefs {
         self.save_to_path_atomic(&p.startmenu_path(), Some(&p.startmenu_backup_path()))
     }
 
-    /// Loads saved preferences without creating a file on disk. Corrupt files are copied aside
-    /// (`startmenu.corrupt.json`) and replaced with empty defaults in memory.
+    /// Loads saved preferences without creating a file on disk. A damaged file is copied aside
+    /// (`startmenu.corrupt.json`) and replaced with the backup, else with defaults in memory.
     pub fn load_or_create() -> Self {
         Self::load_or_create_with_pins(&[])
     }
 
-    /// Like [`Self::load_or_create`], seeding the base page from legacy pin paths when no file
-    /// exists yet.
+    /// Like [`Self::load_or_create`], seeding the base page from legacy pin paths when there is
+    /// nothing to load.
     pub fn load_or_create_with_pins(pins: &[String]) -> Self {
         let p = paths::current_paths();
-        let path = p.startmenu_path();
+        Self::load_with_backup(&p.startmenu_path(), &p.startmenu_backup_path(), pins)
+    }
+
+    fn load_with_backup(path: &Path, bak: &Path, pins: &[String]) -> Self {
         if path.exists() {
-            match Self::load_from_path(&path) {
+            match Self::load_from_path(path) {
                 Ok(prefs) => return prefs,
-                Err(_) => {
-                    let corrupt = path.with_extension("corrupt.json");
-                    let _ = fs::copy(&path, &corrupt);
+                Err(e) => {
+                    log_msg(LogLevel::Warn, "start", &format!("Cannot read layout: {e}"));
+                    let _ = fs::copy(path, path.with_extension("corrupt.json"));
+                    if let Ok(prefs) = Self::load_from_path(bak) {
+                        // `None`: the damaged file must not replace the good backup.
+                        if let Err(e) = prefs.save_to_path_atomic(path, None) {
+                            log_msg(LogLevel::Warn, "start", &format!("Cannot repair: {e}"));
+                        }
+                        return prefs;
+                    }
                 }
             }
         }
@@ -1046,6 +1087,7 @@ impl StartMenuPrefs {
 
 fn parse_apps(value: Option<&JsonValue>, cap: usize) -> Vec<StartMenuGroupApp> {
     let mut out = Vec::new();
+    let exe_dir = paths::current_paths().exe_dir;
     if let Some(arr) = value.and_then(|v| v.as_array()) {
         for item in arr.iter().take(cap.saturating_mul(4)) {
             let Some(aobj) = item.as_object() else {
@@ -1059,8 +1101,8 @@ fn parse_apps(value: Option<&JsonValue>, cap: usize) -> Vec<StartMenuGroupApp> {
             let launch_path = aobj
                 .get("launch_path")
                 .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
+                .unwrap_or("");
+            let launch_path = paths::expand_portable_path(launch_path, Some(&exe_dir));
             out.push(StartMenuGroupApp { name, launch_path });
         }
     }
@@ -1070,6 +1112,26 @@ fn parse_apps(value: Option<&JsonValue>, cap: usize) -> Vec<StartMenuGroupApp> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn damaged_file_falls_back_to_backup_and_paths_stay_portable() {
+        let dir = std::env::temp_dir().join(format!("glass_startmenu_bak_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (path, bak) = (dir.join("startmenu.json"), dir.join("startmenu.bak.json"));
+        let app = paths::current_paths().exe_dir.join("tool.exe");
+        let mut prefs = StartMenuPrefs::default();
+        prefs.seed_pinned_paths(&[app.to_string_lossy().into_owned()]);
+        prefs.save_to_path_atomic(&path, Some(&bak)).unwrap();
+        prefs.save_to_path_atomic(&path, Some(&bak)).unwrap();
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .contains("%GLASSSHELL_DIR%"));
+
+        fs::write(&path, "{ broken").unwrap();
+        assert_eq!(StartMenuPrefs::load_with_backup(&path, &bak, &[]), prefs);
+        assert_eq!(StartMenuPrefs::load_from_path(&path).unwrap(), prefs);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     fn app(name: &str, path: &str) -> StartMenuGroupApp {
         StartMenuGroupApp {

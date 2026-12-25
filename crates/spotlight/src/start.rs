@@ -20,10 +20,11 @@ use glass_gfx::{
     color_with_alpha, draw_glass_surface, draw_search_field_editing, draw_specular_rim,
     draw_tile_plate, draw_vec_chevron_left, draw_vec_chevron_right, draw_vec_gear, draw_vec_power,
     draw_vec_search, force_foreground_window, monitor_from_cursor, os_backdrop_tier,
-    search_field_text_rect, show_glass_popover_themed_rtl, ActiveModalGuard, ControlState,
-    DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, GlassSurfaceLevel, HoverFade,
-    IconBitmap, OsBackdropTier, PopoverAnchor, PopoverEntry, RoundedBlurBackdrop, TextAlign,
-    HAIRLINE_DARK, HAIRLINE_LIGHT,
+    search_field_text_rect, show_glass_popover_themed_rtl, show_macos_confirm_dialog,
+    ActiveModalGuard, ConfirmDialogIcon, ConfirmDialogOptions, ControlState, DesignTokens,
+    FontWeight, GfxSurface, GlassBackdropWindow, GlassSurfaceLevel, HoverFade, IconBitmap,
+    OsBackdropTier, PopoverAnchor, PopoverEntry, RoundedBlurBackdrop, TextAlign, HAIRLINE_DARK,
+    HAIRLINE_LIGHT,
 };
 use glass_win_shell::file_search::{
     list_settings_tasks, open_settings_task, parent_folder, FileHit, FolderScan, SearchIndex,
@@ -5225,6 +5226,36 @@ fn tab_app_menu(hwnd: HWND, x_px: i32, y_px: i32, group_idx: usize, app_idx: usi
         st.refresh();
     });
 }
+/// Asks before a delete that takes pinned apps with it. Call with no state borrow held.
+fn confirm_delete(hwnd: HWND, label_key: &'static str, name: &str) -> bool {
+    let Some((lang, theme)) = with_state(|s| {
+        s.render();
+        (s.lang, s.theme.clone())
+    }) else {
+        return false;
+    };
+    let label = lang.t(label_key);
+    let title = if name.is_empty() {
+        label.to_string()
+    } else {
+        format!("{label}: {name}")
+    };
+    IN_POPUP.set(true);
+    let confirmed = show_macos_confirm_dialog(&ConfirmDialogOptions {
+        icon: ConfirmDialogIcon::AppQuit,
+        title: &title,
+        message: lang.t("sm.delete_lost"),
+        confirm_label: label,
+        cancel_label: lang.t("common.cancel"),
+        danger: true,
+        rtl: lang.is_rtl(),
+        theme: &theme,
+    });
+    IN_POPUP.set(false);
+    force_foreground_window(hwnd);
+    confirmed
+}
+
 fn tab_menu(hwnd: HWND, x_px: i32, y_px: i32, group_idx: usize) {
     let Some(lang) = with_state(|st| {
         st.commit_rename();
@@ -5248,6 +5279,17 @@ fn tab_menu(hwnd: HWND, x_px: i32, y_px: i32, group_idx: usize) {
     let Some(chosen) = popup(hwnd, x_px, y_px, entries) else {
         return;
     };
+    if chosen == 2 {
+        // `Some` only when the group holds apps: an empty one goes without a question.
+        let lost = with_state(|st| {
+            let group = st.prefs.active_page().groups.get(group_idx)?;
+            (!group.apps.is_empty()).then(|| group.name.clone())
+        })
+        .flatten();
+        if lost.is_some_and(|name| !confirm_delete(hwnd, "sm.delete_tab", &name)) {
+            return;
+        }
+    }
     with_state(|st| {
         match chosen {
             1 => {
@@ -5298,6 +5340,18 @@ fn home_menu(hwnd: HWND, x_px: i32, y_px: i32) {
     let Some(chosen) = popup(hwnd, x_px, y_px, entries) else {
         return;
     };
+    if chosen == 3 {
+        let lost = with_state(|st| {
+            let page = st.prefs.active_page();
+            let has_apps =
+                !page.pinned.is_empty() || page.groups.iter().any(|g| !g.apps.is_empty());
+            has_apps.then(|| page.name.clone())
+        })
+        .flatten();
+        if lost.is_some_and(|name| !confirm_delete(hwnd, "sm.delete_page", &name)) {
+            return;
+        }
+    }
     with_state(|st| {
         match chosen {
             1 => st.add_tab_group(),

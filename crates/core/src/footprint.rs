@@ -54,6 +54,9 @@ const PURPOSE_KEYS: &[&str] = &[
     "fp.p_updates",
     "fp.p_spaces",
     "fp.p_startmenu",
+    "fp.p_battery_history",
+    "fp.p_device_names",
+    "fp.p_clock_state",
     "fp.p_clip",
     "fp.p_clips",
     "fp.p_wp_pack",
@@ -307,7 +310,7 @@ pub fn collect_system_footprint_full(
         name: "Data/Config/startmenu.json (Start Menu pages & tabs)".to_string(),
         location: startmenu_file.display().to_string(),
         kind: FootprintKind::ConfigFile,
-        purpose: "User-created Start Menu pages, pinned apps and app tab groups".to_string(),
+        purpose: crate::UiLang::En.t("fp.p_startmenu").to_string(),
         required: false,
         optional: true,
         user_enabled: startmenu_file.exists(),
@@ -319,6 +322,47 @@ pub fn collect_system_footprint_full(
             0
         },
         exists: startmenu_file.exists(),
+    });
+
+    for (file, key) in [
+        (
+            crate::battery_history::BATTERY_HISTORY_FILE,
+            "fp.p_battery_history",
+        ),
+        (crate::device_names::DEVICE_NAMES_FILE, "fp.p_device_names"),
+    ] {
+        let path = p.config_dir().join(file);
+        let exists = path.exists();
+        entries.push(FootprintEntry {
+            name: format!("Data/Config/{file}"),
+            location: path.display().to_string(),
+            kind: FootprintKind::ConfigFile,
+            purpose: crate::UiLang::En.t(key).to_string(),
+            required: false,
+            optional: true,
+            user_enabled: exists,
+            removable: true,
+            ownership: OwnershipStatus::ConfirmedOwned,
+            size_bytes: fs::symlink_metadata(&path).map(|m| m.len()).unwrap_or(0),
+            exists,
+        });
+    }
+
+    // Running timers and stopwatches, kept across a restart (`widgets::clock_store`)
+    let clock_file = p.config_dir().join("clock_state.txt");
+    let clock_meta = fs::symlink_metadata(&clock_file).ok();
+    entries.push(FootprintEntry {
+        name: "Data/Config/clock_state.txt".to_string(),
+        location: clock_file.display().to_string(),
+        kind: FootprintKind::ConfigFile,
+        purpose: crate::UiLang::En.t("fp.p_clock_state").to_string(),
+        required: false,
+        optional: true,
+        user_enabled: clock_meta.is_some(),
+        removable: true,
+        ownership: OwnershipStatus::ConfirmedOwned,
+        size_bytes: clock_meta.as_ref().map_or(0, |m| m.len()),
+        exists: clock_meta.is_some(),
     });
 
     // Optional DPAPI-encrypted Clipboard History store & thumbnails (created only when enabled by user)

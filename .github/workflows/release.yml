@@ -131,7 +131,7 @@ jobs:
             ./scripts/sign-manifest.ps1 -Sign -ManifestPath "dist\release-manifest.toml" -SignaturePath "dist\release-manifest.sig" -PrivateKeyBase64 $priv
             ./scripts/sign-manifest.ps1 -Verify -ManifestPath "dist\release-manifest.toml" -SignaturePath "dist\release-manifest.sig"
           } else {
-            Write-Warning "RELEASE_SIGNING_PRIVATE_KEY secret not configured; publishing without release-manifest.sig"
+            throw "RELEASE_SIGNING_PRIVATE_KEY secret not configured; clients reject an unsigned release"
           }
 
       - name: Create or Update GitHub Release

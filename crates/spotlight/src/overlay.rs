@@ -343,6 +343,33 @@ enum SearchResult {
     Web(String),
 }
 
+impl SearchResult {
+    /// The same thing in a list that was built again.
+    fn is_same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::File(a), Self::File(b)) => a.path == b.path,
+            (Self::Window(a), Self::Window(b)) => a.hwnd == b.hwnd,
+            (Self::App(a), Self::App(b)) => a.launch_path == b.launch_path,
+            (Self::SystemCmd(a), Self::SystemCmd(b)) => a == b,
+            (Self::Clipboard(a), Self::Clipboard(b)) => a.id == b.id,
+            (Self::Calc(a), Self::Calc(b)) | (Self::Web(a), Self::Web(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// Where the selected row is after late results came in. A row the new ones pushed out goes back to
+/// its place, so that Enter runs what the user sees selected.
+fn keep_selected(chosen: SearchResult, at: usize, results: &mut Vec<SearchResult>) -> usize {
+    if let Some(i) = results.iter().position(|r| r.is_same(&chosen)) {
+        return i;
+    }
+    let at = at.min(results.len()).min(MAX_RESULTS - 1);
+    results.insert(at, chosen);
+    results.truncate(MAX_RESULTS);
+    at
+}
+
 struct SpotHost {
     hwnd: HWND,
     comp_blur: Option<RoundedBlurBackdrop>,
@@ -828,6 +855,29 @@ impl SpotlightState {
             self.selected = 0;
         }
         self.ensure_visible_icons();
+    }
+
+    /// New text: new results, the best one selected.
+    fn query_changed(&mut self) {
+        self.selected = 0;
+        self.search_files();
+        self.rebuild_results();
+        self.render();
+    }
+
+    /// Results for the same text that came later. The armed command stays armed.
+    fn late_results(&mut self) {
+        let chosen = self.results.get(self.selected).cloned();
+        let (at, armed) = (self.selected, self.armed);
+        self.rebuild_results();
+        // The untouched web fallback gives way to the files it was standing in for.
+        let untouched_web = at == 0 && matches!(chosen, Some(SearchResult::Web(_)));
+        if let Some(chosen) = chosen.filter(|_| !untouched_web) {
+            self.selected = keep_selected(chosen, at, &mut self.results);
+            self.armed = armed;
+            self.ensure_visible_icons();
+        }
+        self.render();
     }
 
     /// Asks for files for the text in the field. The answer comes as `WM_APP_SPOT_FILES_READY`.
@@ -1963,8 +2013,7 @@ unsafe fn spot_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                         // An answer for an older text is dropped.
                         if let Some((_, hits)) = found.filter(|(q, _)| q == st.query.trim()) {
                             st.files = hits;
-                            st.rebuild_results();
-                            st.render();
+                            st.late_results();
                         }
                     }
                 }
@@ -1978,9 +2027,15 @@ unsafe fn spot_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                     if let Some(st) = guard.as_mut() {
                         if rev != st.apps_rev || fresh.len() != st.apps.len() {
                             st.apps_rev = rev;
+                            let first = st.apps.is_empty();
                             st.apps = fresh;
-                            st.rebuild_results();
-                            st.render();
+                            if first {
+                                // Without any apps the list had little to choose from.
+                                st.rebuild_results();
+                                st.render();
+                            } else {
+                                st.late_results();
+                            }
                         }
                     }
                 }
@@ -1995,9 +2050,7 @@ unsafe fn spot_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                         if let Ok(mut guard) = cell.try_borrow_mut() {
                             if let Some(st) = guard.as_mut() {
                                 st.query.push(c);
-                                st.search_files();
-                                st.rebuild_results();
-                                st.render();
+                                st.query_changed();
                             }
                         }
                     });
@@ -2019,9 +2072,7 @@ unsafe fn spot_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                             } else {
                                 st.query.pop();
                             }
-                            st.search_files();
-                            st.rebuild_results();
-                            st.render();
+                            st.query_changed();
                         } else if vk == VK_DOWN.0 && !st.results.is_empty() {
                             st.select((st.selected + 1) % st.results.len());
                             st.render();
@@ -2262,10 +2313,11 @@ pub fn show_spotlight(dark_mode: bool) -> SpotlightOutcome {
         dark_mode,
         ..ThemeConfig::default()
     };
-    show_spotlight_themed(&theme, UiLang::En)
+    show_spotlight_themed(&theme, UiLang::En, false)
 }
 
-pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutcome {
+/// `by_key`: called with the hotkey, which people press many times a day, so it is there at once.
+pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang, by_key: bool) -> SpotlightOutcome {
     if SPOT_OPEN.swap(true, Ordering::SeqCst) {
         return SpotlightOutcome::None;
     }
@@ -2428,7 +2480,7 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
             })
             .collect();
 
-        let anim_on = tokens.motion.enabled;
+        let anim_on = tokens.motion.enabled && !by_key;
         let slide_y0 = if anim_on {
             (-14.0 * dpi / 96.0).round() as i32
         } else {
@@ -2436,6 +2488,9 @@ pub fn show_spotlight_themed(theme: &ThemeConfig, lang: UiLang) -> SpotlightOutc
         };
         let mut open_spring = Spring::new(0.0, tokens.motion.popover_preset(true));
         open_spring.set_target(1.0);
+        if by_key {
+            open_spring.snap(1.0);
+        }
 
         let now_unix = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -2645,6 +2700,37 @@ pub fn destroy_spotlight() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_results_do_not_change_what_enter_runs() {
+        let file = |n: usize| {
+            SearchResult::File(FileHit {
+                name: format!("{n}"),
+                path: format!("C:\\{n}"),
+                is_dir: false,
+            })
+        };
+        let chosen = SearchResult::SystemCmd(SpotSystemCmd::Settings);
+        // Files came in above it.
+        let mut list = vec![
+            file(1),
+            file(2),
+            chosen.clone(),
+            SearchResult::Web("a".into()),
+        ];
+        let at = keep_selected(chosen.clone(), 0, &mut list);
+        assert!(at == 2 && list.len() == 4);
+        // They filled the list and pushed it out.
+        let mut list: Vec<_> = (0..MAX_RESULTS).map(file).collect();
+        for before in [1, MAX_RESULTS + 5] {
+            let at = keep_selected(chosen.clone(), before, &mut list);
+            assert!(list[at].is_same(&chosen));
+            assert_eq!(list.len(), MAX_RESULTS);
+            list.retain(|r| !r.is_same(&chosen));
+        }
+        // The same name in another folder is another file.
+        assert!(!file(1).is_same(&file(2)));
+    }
 
     #[test]
     fn restart_is_not_found_by_the_middle_of_a_word() {

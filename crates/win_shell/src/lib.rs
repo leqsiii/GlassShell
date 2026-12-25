@@ -10,13 +10,16 @@ pub mod com_guard;
 pub mod deferred;
 pub mod dongle_mouse;
 pub mod drag_out;
+pub mod ear_pause;
 pub mod file_search;
 pub mod file_transfers;
+pub mod gamepad;
 pub mod global_menu;
 pub mod haptics;
 pub mod hardware_events;
 pub mod icons;
 pub mod keyboard_layout;
+mod lyrics;
 pub mod media_session;
 pub mod microphone;
 mod net_guard;
@@ -25,6 +28,7 @@ mod notification_listener;
 pub mod ocr;
 pub mod package;
 pub mod providers;
+pub mod recent_docs;
 pub mod requirements;
 pub mod shortcut;
 pub mod spaces_win;
@@ -49,7 +53,10 @@ pub use adaptive_profiles::{
     AppChromeProfile, AppProfileCategory, ChromeSamplingStrategy, APP_CHROME_PROFILES,
     DEFAULT_APP_CHROME_PROFILE,
 };
-pub use airpods::{is_proximity_model, pods_battery, stop_pods_watch, watch_pods};
+pub use airpods::{
+    fresh_pods_battery, is_proximity_model, pods_battery, pods_worn, set_pods_wanted,
+    stop_pods_watch, watch_pods,
+};
 pub use appbar::{
     capture_all_original_monitor_work_areas, compute_expected_monitor_work_area,
     enumerate_monitors, is_applying_managed_work_area, restore_all_monitor_work_areas,
@@ -102,11 +109,13 @@ pub use clipboard::{
 pub use com_guard::{classify_coinit_hr, ensure_process_mta_alive, ComApartmentGuard};
 pub use dongle_mouse::{dongle_mice, refresh_dongle_mice, DongleMouse};
 pub use drag_out::{build_dropfiles_buffer, copy_files_to_clipboard_hdrop, start_native_file_drag};
+pub use ear_pause::{on_worn_change, shutdown_ear_pause, stop_ear_pause};
 pub use file_transfers::{
     classify_partial_download_name, current_native_transfer, format_transfer_bytes,
     format_transfer_speed, parse_explorer_progress_percent, FileTransferMonitor,
     NativeTransferInfo, NativeTransferKind, TransferCallback,
 };
+pub use gamepad::{gamepads, refresh_gamepads, without_listed, Gamepad, PadLevel};
 pub use global_menu::{GlobalMenuItem, GlobalMenuService};
 pub use haptics::{
     crossed_slider_detent, has_haptic_touchpad, is_haptics_enabled, set_haptics_enabled,
@@ -121,12 +130,14 @@ pub use icons::{
     downscale_premul_bgra, extract_icon_for_app, extract_icon_from_hicon, extract_icon_from_hwnd,
     extract_icon_from_path, extract_recycle_bin_icon,
 };
+pub use lyrics::{lyrics_for, LyricsState};
 pub use media_session::{
     classify_live_stream_and_duration, control_media_session, control_media_session_async,
     control_media_session_async_notify, control_media_session_with_result,
     find_media_app_by_exe_stem, find_media_app_by_source, focus_media_source_window,
     format_media_duration, is_dedicated_media_player_stem, is_supported_media_exe_stem,
-    media_memory_limits, poke_active_media_session_monitor, query_all_media_sessions_with_artwork,
+    media_memory_limits, media_source_count, pick_next_media_source,
+    poke_active_media_session_monitor, query_all_media_sessions_with_artwork,
     query_primary_media_with_artwork, seek_media_session, set_media_memory_limits,
     should_fallback_to_global_media_key, validate_thumbnail_dimensions, MediaAppKind,
     MediaAppProfile, MediaControlCmd, MediaRepeatMode, MediaSessionItem, MediaSessionService,
@@ -159,6 +170,9 @@ pub use providers::{
     NotificationProvider, PowerProvider, WifiProvider, Win32AudioProvider, Win32BatteryProvider,
     Win32BluetoothProvider, Win32MediaProvider, Win32MicrophoneProvider, Win32NotificationProvider,
     Win32PowerProvider, Win32WifiProvider,
+};
+pub use recent_docs::{
+    open_recent_document, prepare_recent_documents, recent_documents, RecentDoc,
 };
 pub use shortcut::{
     expand_cmd_env_vars, extract_process_start_exe, has_browser_scoping_args,
@@ -293,19 +307,17 @@ pub use window_capture::{
 };
 pub use windows_tracker::{
     activate_or_toggle_window, attach_desktop_child_1x1, attach_desktop_popup_owner_1x1,
-    check_desktop_and_dock_overlap, check_desktop_and_dock_overlap_on_monitor,
-    classify_desktop_host, close_all_windows, close_window, detach_desktop_popup_owner,
-    discover_desktop_host, enumerate_app_windows, enumerate_app_windows_including_fg,
-    evaluate_monitor_game_silence, evaluate_occlusion_snapshot, evaluate_power_pause,
-    force_toggle_show_desktop, game_store_launcher_family, get_external_foreground_hwnd,
-    get_foreground_app_name, get_foreground_exe_stem, hidden_tray_count, hide_window_to_tray,
-    is_any_foreground_fullscreen, is_any_window_maximized_or_overlapping_dock,
-    is_any_window_maximized_or_overlapping_dock_on_monitor,
+    check_desktop_and_dock_overlap_on_monitor, classify_desktop_host, close_all_windows,
+    close_window, detach_desktop_popup_owner, discover_desktop_host, enumerate_app_windows,
+    enumerate_app_windows_including_fg, evaluate_monitor_game_silence, evaluate_occlusion_snapshot,
+    evaluate_power_pause, force_toggle_show_desktop, game_store_launcher_family,
+    get_external_foreground_hwnd, get_foreground_app_name, get_foreground_exe_stem,
+    hidden_tray_count, hide_window_to_tray, is_any_foreground_fullscreen,
     is_chromeless_work_area_borderless_game, is_exclusive_d3d_fullscreen, is_foreground_fullscreen,
     is_foreground_window_maximized_on, is_game_process_cached, is_game_store_launcher_exe,
     is_game_window_class, is_known_game_exe_path, is_monitor_fullscreen,
-    is_monitor_in_fullscreen_game, is_on_desktop, is_own_window, is_protected_system_process,
-    is_window_minimized, launch_app, list_hidden_tray_windows, monitor_device_name_for_hmonitor,
+    is_monitor_in_fullscreen_game, is_own_window, is_protected_system_process, is_window_minimized,
+    launch_app, list_hidden_tray_windows, monitor_device_name_for_hmonitor,
     notify_window_list_changed, open_paths_with_app, open_settings_window, reclaim_topmost,
     restore_all_hidden_tray_windows, restore_and_focus_window, restore_window_from_tray,
     set_window_list_listener, should_demote_previous_topmost_window,

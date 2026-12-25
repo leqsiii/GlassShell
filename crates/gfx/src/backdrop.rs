@@ -127,6 +127,12 @@ pub fn os_backdrop_tier() -> OsBackdropTier {
     classify_os_backdrop_tier(windows_build_number())
 }
 
+/// Whether a surface asks for [`RoundedBlurBackdrop`] first. Every surface asks here, so two of them
+/// never pick different glass on the same Windows.
+pub fn has_native_blur() -> bool {
+    os_backdrop_tier() == OsBackdropTier::Win11RoundedBlur
+}
+
 /// Returns `true` on Windows 11 (build >= 22000) where `DWMWCP_ROUND` and Mica are supported,
 /// and `false` on Windows 10 where rounded backdrop windows require `SetWindowRgn` clipping.
 pub fn is_windows_11_or_newer() -> bool {

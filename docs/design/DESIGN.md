@@ -155,8 +155,8 @@ Also in `gfx/src/theme.rs`: spacing `4/8/12/16/24`, icons `14/16/20`, row height
 
 ## 8. Unified Modal Sheet Family (`R_POPOVER = 24 DIP`, `ModalSheet` alpha per §2, `45%` dark Scrim)
 Every modal dialog shares ONE chrome, ONE padding grid, max ONE solid Primary CTA (balanced width, never awkward 500px slabs unless narrow mobile-like card!), and clean `Esc` dismissal:
-1. **`Welcome / Smart Setup`** (`Setup Preset...`): GlassShell emblem + device pill (`Laptop | Desktop PC | Handheld | Multi-Monitor`) + live hardware & backend caption (`Windows 11 · RoundedBlurBackdrop · 360 Hz` / `Windows 10 · Clipped Glass`), borderless hairline toggles (hiding missing hardware like Battery/BT!), `BETA` amber badge on Glass Island, calm `Low Resource | Balanced | High Quality` selector, `Use Recommended` + `Get Started`.
-2. **`What's New`**: Header `What's New` + version pill (`v1.1`); clickable rows with left category icon + right `›` chevron (**NO** redundant `NEW` badge on every row, only `BETA` if applicable!); footer `Changelog ↗` + compact `Got It`.
+1. **`Welcome / Smart Setup`** (`Setup Preset...`): GlassShell emblem + device pill (`Laptop | Desktop PC | Handheld | Multi-Monitor`) + live hardware & backend caption (`Windows 11 · RoundedBlurBackdrop · 360 Hz` / `Windows 10 · Clipped Glass`), borderless hairline toggles (hiding missing hardware like Battery/BT!), calm `Low Resource | Balanced | High Quality` selector, `Use Recommended` + `Get Started`.
+2. **`What's New`**: Header `What's New` + version pill (`v1.1.3`); clickable rows with left category icon + right `›` chevron (**NO** redundant `NEW` badge on every row, only `BETA` if applicable!); footer `Changelog ↗` + compact `Got It`.
 3. **`Update Available / Applying`**: Version diff (`v1.1 → v1.2`), concise notes, `3 DIP` download + SHA-256/ECDSA verify bar, auto-backup before restart, `Later` + `Install & Restart`.
 4. **`Restore Backup`**: Displays selected `.zip` metadata + **`Restore Scope` (`All | Appearance | Dock & TopBar | Perf/Tools`)** + `Cancel` + `Restore`.
 5. **`Unsaved Changes`**: `Discard` (left, crimson) · `Cancel` · `Apply & Close`.

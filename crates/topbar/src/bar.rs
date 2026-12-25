@@ -115,6 +115,10 @@ const TIMER_ADAPTIVE_DEBOUNCE2_ID: usize = 44;
 const TIMER_NOTCH_REVERT_ID: usize = 46;
 /// One-shot: a dragged file rests on the *Show Desktop* corner.
 const TIMER_DRAG_DESKTOP_ID: usize = 47;
+/// Repeats only while the Island's volume list is open.
+const TIMER_NOTCH_MIXER_ID: usize = 48;
+/// One shot, at the next lyric line of the notch island.
+const TIMER_NOTCH_LYRIC_ID: usize = 49;
 const MAX_TOPBAR_TRAY_ICON_CACHE: usize = 128;
 /// One-shot settle delays after an OS event. The second outlasts window open and maximize
 /// animations and late first paints (Terminal, Chromium), which raise no further event.
@@ -1357,10 +1361,10 @@ fn draw_topbar_eq_bars(
     let amps = eq_bar_amps(levels, real_capture, eq_phase);
     let envelope = [0.78_f32, 0.92, 1.0, 0.90, 0.76];
     let dot_brush = surface
-        .get_or_create_brush(color_with_alpha(
-            dot_color,
-            (dot_color.a * 0.48).clamp(0.16, 0.56),
-        ))
+        .get_or_create_brush(D2D1_COLOR_F {
+            a: (dot_color.a * 0.48).clamp(0.16, 0.56),
+            ..dot_color
+        })
         .ok();
     unsafe {
         for i in 0..5 {
@@ -1601,6 +1605,7 @@ fn deliver_island_events() {
                     IslandEvent::MediaUpdate { .. }
                         | IslandEvent::TransferUpdated
                         | IslandEvent::ShelfUpdated
+                        | IslandEvent::MixerUpdated
                 );
                 if (everywhere || shows_cards) && st.notch.handle_event(ev.clone(), media.as_ref())
                 {
@@ -2247,6 +2252,15 @@ impl TopBarState {
 
     fn sync_notch_deadline_timer(&self) {
         unsafe {
+            // The timer stops itself in `WM_TIMER` once the volume list is gone.
+            if self.notch.mixer_open() {
+                let _ = SetTimer(
+                    self.bar_hwnd,
+                    TIMER_NOTCH_MIXER_ID,
+                    crate::island_mixer::REFRESH_MS,
+                    None,
+                );
+            }
             if let Some(ms) = self.notch.next_deadline_ms() {
                 let _ = SetTimer(self.bar_hwnd, TIMER_NOTCH_REVERT_ID, ms, None);
             } else {
@@ -2638,7 +2652,10 @@ impl TopBarState {
         self.notch.beat_rim_intensity = self.config.media.beat_rim_intensity.multiplier();
         self.notch.visualizer_palette = self.config.media.visualizer_palette;
         self.notch.visualizer_duo = self.config.media.visualizer_duo;
-        if self.notch.visualizer_enabled != island_viz {
+        let lyrics = self.config.media.lyrics();
+        let lyrics_moved = self.notch.lyrics.enabled != lyrics.enabled;
+        self.notch.lyrics = lyrics;
+        if self.notch.visualizer_enabled != island_viz || lyrics_moved {
             self.notch.visualizer_enabled = island_viz;
             if self.notch.is_open_or_pending() {
                 self.notch.retarget();
@@ -3248,7 +3265,7 @@ impl TopBarState {
         } else {
             tokens.surface_idle
         };
-        let text_c = color_with_alpha(tokens.text, tokens.text.a * ink);
+        let text_c = color_with_alpha(tokens.text, ink);
         let (Ok(fill_b), Ok(text_b)) = (
             self.surface.get_or_create_brush(fill),
             self.surface.get_or_create_brush(text_c),
@@ -4410,7 +4427,7 @@ impl TopBarState {
                             {
                                 blend_rgba([1.0, 1.0, 1.0, 0.16], [0.0, 0.0, 0.0, 0.10], lb)
                             } else {
-                                color_with_alpha(pill_c, pill_c.a * 0.65)
+                                color_with_alpha(pill_c, 0.65)
                             };
                             if let Ok(kb_b) = self.surface.get_or_create_brush(kb_fill) {
                                 ctx.FillRoundedRectangle(
@@ -5074,7 +5091,7 @@ impl TopBarState {
                             {
                                 blend_rgba([1.0, 1.0, 1.0, 0.16], [0.0, 0.0, 0.0, 0.10], lb)
                             } else {
-                                color_with_alpha(pill_c, pill_c.a * 0.65)
+                                color_with_alpha(pill_c, 0.65)
                             };
                             if let Ok(kb_b) = self.surface.get_or_create_brush(kb_fill) {
                                 ctx.FillRoundedRectangle(
@@ -5571,7 +5588,7 @@ impl TopBarState {
                                 {
                                     blend_rgba([1.0, 1.0, 1.0, 0.16], [0.0, 0.0, 0.0, 0.10], lb)
                                 } else {
-                                    color_with_alpha(pill_c, pill_c.a * 0.62)
+                                    color_with_alpha(pill_c, 0.62)
                                 };
                                 if let Ok(lp_b) = self.surface.get_or_create_brush(soft_fill) {
                                     ctx.FillRoundedRectangle(
@@ -6920,6 +6937,18 @@ impl TopBarState {
                 weather_summary.as_deref(),
                 self.telemetry.battery.map(|(p, _, _)| p),
             );
+            if let Some(ms) = self.notch.lyric_wake.take() {
+                unsafe {
+                    // Without the timer the line waits for the next repaint of the bar.
+                    if SetTimer(self.bar_hwnd, TIMER_NOTCH_LYRIC_ID, ms, None) == 0 {
+                        glass_core::logging::log_msg(
+                            glass_core::LogLevel::Warn,
+                            "island",
+                            "lyrics timer was not armed",
+                        );
+                    }
+                }
+            }
             let bar_h_px = dip_to_px(h, self.dpi).max(20);
             let eff_blur = self.effective_blur_enabled();
             let notch_collapsing = !eff_blur || self.notch.current_ext_h_dip() <= 0.5;
@@ -8804,6 +8833,8 @@ struct ClickTarget {
     lang: UiLang,
     media: Option<MediaTrackInfo>,
     visualizer_in_player: bool,
+    lyrics: glass_core::LyricsPrefs,
+    lyrics_in_player: bool,
     visualizer_beat_border: bool,
     beat_rim_intensity: f32,
     visualizer_palette: glass_core::VisualizerPalette,
@@ -8814,6 +8845,23 @@ struct ClickTarget {
     awake_now: bool,
     app_name: String,
     exe_stem: String,
+}
+
+/// The bar itself was double clicked, not the island that hangs from it.
+fn double_click_is_on_the_bar(lparam: LPARAM) -> bool {
+    let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
+    let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+    TOPBAR.with(|c| {
+        c.try_borrow().ok().is_some_and(|g| {
+            g.as_ref().is_some_and(|st| {
+                let x_dip = x_px as f32 * 96.0 / st.dpi;
+                let y_dip = y_px as f32 * 96.0 / st.dpi;
+                y_dip <= st.height_dip
+                    && !(st.notch_mode_active()
+                        && st.notch.point_in_notch(x_dip, y_dip, st.height_dip))
+            })
+        })
+    })
 }
 
 fn handle_topbar_click_safe(x_px: i32) {
@@ -8921,6 +8969,8 @@ fn handle_topbar_click_safe(x_px: i32) {
                 lang: st.lang,
                 media: st.telemetry.media.clone(),
                 visualizer_in_player: st.config.media.visualizer_in_player,
+                lyrics: st.config.media.lyrics(),
+                lyrics_in_player: st.config.media.lyrics_in_player,
                 visualizer_beat_border: st.config.media.visualizer_beat_border,
                 beat_rim_intensity: st.config.media.beat_rim_intensity.multiplier(),
                 visualizer_palette: st.config.media.visualizer_palette,
@@ -8959,6 +9009,8 @@ fn dispatch_topbar_click_target(target: ClickTarget) {
         lang,
         media,
         visualizer_in_player,
+        lyrics,
+        lyrics_in_player,
         visualizer_beat_border,
         beat_rim_intensity,
         visualizer_palette,
@@ -9089,7 +9141,7 @@ fn dispatch_topbar_click_target(target: ClickTarget) {
         }
         HitZoneKind::MediaPopup => {
             hide_media_banner();
-            let _ = show_media_flyout_with_palette(
+            let outcome = show_media_flyout_with_palette(
                 anchor_x_px,
                 anchor_y_px,
                 media,
@@ -9100,10 +9152,24 @@ fn dispatch_topbar_click_target(target: ClickTarget) {
                 beat_rim_intensity,
                 visualizer_palette,
                 visualizer_duo,
+                lyrics,
+                lyrics_in_player,
             );
             TOPBAR.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
+                        if let FlyoutOutcome::LyricsInPlayer(on) = outcome {
+                            st.config.media.lyrics_in_player = on;
+                            if let Err(e) = st.config.save() {
+                                glass_core::logging::log_msg(
+                                    glass_core::LogLevel::Warn,
+                                    "topbar",
+                                    &format!("lyrics page choice was not saved: {e}"),
+                                );
+                            }
+                            let config = st.config.clone();
+                            (st.callback)(TopBarAction::ConfigChanged(config));
+                        }
                         st.refresh_telemetry(true, false);
                     }
                 }
@@ -10778,11 +10844,11 @@ unsafe extern "system" fn topbar_backdrop_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    glass_gfx::theme_fade::stay_under_picture(msg, lparam);
-    if glass_gfx::quits_on_close(msg) {
-        return LRESULT(0);
-    }
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        glass_gfx::theme_fade::stay_under_picture(msg, lparam);
+        if glass_gfx::quits_on_close(msg) {
+            return LRESULT(0);
+        }
         match msg {
             WM_ERASEBKGND => LRESULT(1),
             WM_PAINT => {
@@ -10801,6 +10867,16 @@ unsafe extern "system" fn topbar_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    // Nothing may unwind into Windows, the repaint of the other monitors' bars included.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        topbar_wnd_proc_routed(hwnd, msg, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
+}
+
+/// Picks the bar a message is for. The handler has its own guard, so a panic there still puts
+/// the active bar back.
+unsafe fn topbar_wnd_proc_routed(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     glass_gfx::theme_fade::stay_under_picture(msg, lparam);
     if glass_gfx::quits_on_close(msg) {
         return LRESULT(0);
@@ -10957,6 +11033,12 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                         }
                         let x_dip = x_px as f32 * 96.0 / st.dpi;
                         let y_dip = y_px as f32 * 96.0 / st.dpi;
+                        if st.notch.mixer.dragging() {
+                            if st.notch.mixer.drag_to(x_dip) {
+                                st.mark_animating();
+                            }
+                            return;
+                        }
                         if let Some((ox, oy, _)) = st.notch_drag_origin {
                             if (x_dip - ox).hypot(y_dip - oy) >= 6.0 {
                                 notch_drag_paths = st.notch_drag_origin.take().map(|t| t.2);
@@ -11312,6 +11394,7 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                             st.notch_consumed_down || st.notch.pressed_action.take().is_some();
                         st.notch_consumed_down = false;
                         st.notch_drag_origin = None;
+                        st.notch.mixer.release();
                         if had_drag {
                             st.update_edit_neighbor_shifts();
                         }
@@ -11330,7 +11413,29 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             });
             LRESULT(0)
         }
-        WM_LBUTTONDOWN => {
+        WM_LBUTTONDBLCLK if double_click_is_on_the_bar(lparam) => {
+            let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
+            if let Some((key, ay, _, _)) = hit_topbar_tray_icon(x_px) {
+                hide_tray_tooltip();
+                let (sx, sy) = current_cursor_screen_pos(x_px, ay);
+                TOPBAR.with(|c| {
+                    if let Ok(guard) = c.try_borrow() {
+                        if let Some(st) = guard.as_ref() {
+                            st.tray_mirror.dispatch_mouse_event(
+                                key,
+                                TrayMouseEvent::LeftDoubleClick,
+                                sx,
+                                sy,
+                            );
+                        }
+                    }
+                });
+            }
+            LRESULT(0)
+        }
+        // Anywhere else the second press of a double click is a press like the first: dropped,
+        // its release would reach the bar, which looks only at x.
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
             let y_px = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             let mut need_capture = false;
@@ -11367,6 +11472,9 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                 need_capture = true;
                                 if let Some(act) = st.notch.hit_test(x_dip, y_dip) {
                                     st.notch.pressed_action = Some(act);
+                                    if let crate::notch_island::NotchHitAction::Mixer(hit) = act {
+                                        st.notch.mixer.press(hit, x_dip);
+                                    }
                                     st.notch_drag_origin = st
                                         .notch
                                         .shelf_paths_at(act)
@@ -11681,26 +11789,6 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             }
             LRESULT(0)
         }
-        WM_LBUTTONDBLCLK => {
-            let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
-            if let Some((key, ay, _, _)) = hit_topbar_tray_icon(x_px) {
-                hide_tray_tooltip();
-                let (sx, sy) = current_cursor_screen_pos(x_px, ay);
-                TOPBAR.with(|c| {
-                    if let Ok(guard) = c.try_borrow() {
-                        if let Some(st) = guard.as_ref() {
-                            st.tray_mirror.dispatch_mouse_event(
-                                key,
-                                TrayMouseEvent::LeftDoubleClick,
-                                sx,
-                                sy,
-                            );
-                        }
-                    }
-                });
-            }
-            LRESULT(0)
-        }
         WM_RBUTTONDOWN => {
             let x_px = (lparam.0 & 0xFFFF) as i16 as i32;
             let shift_held = (GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
@@ -11961,6 +12049,7 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                         if st.notch_consumed_down {
                             st.notch_consumed_down = false;
                             st.notch_drag_origin = None;
+                            st.notch.mixer.release();
                             release_cap = true;
                             if st.notch.pressed_action.take().is_some() {
                                 st.render();
@@ -12019,6 +12108,8 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                 st.config.theme.clone(),
                             ));
                         }
+                        // A release under the bar is no click on a module.
+                        canceled_press |= y_px as f32 * 96.0 / st.dpi > st.height_dip;
                         let had_visual_press = st.pressed_zone_bounds.take().is_some()
                             || st.pressed_zone_kind.take().is_some();
                         let origin = st.pressed_origin_bounds.take();
@@ -12440,6 +12531,28 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                         st.refresh_telemetry(true, false);
                         (st.callback)(TopBarAction::WindowsChanged);
                     });
+                }
+            } else if wparam.0 == TIMER_NOTCH_LYRIC_ID {
+                let _ = KillTimer(hwnd, TIMER_NOTCH_LYRIC_ID);
+                TOPBAR.with(|c| {
+                    if let Ok(mut g) = c.try_borrow_mut() {
+                        if let Some(st) = g.as_mut() {
+                            st.render();
+                        }
+                    }
+                });
+            } else if wparam.0 == TIMER_NOTCH_MIXER_ID {
+                let open = TOPBAR.with(|c| {
+                    c.try_borrow()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|st| st.notch.mixer_open()))
+                });
+                match open {
+                    Some(true) => crate::island_mixer::refresh(),
+                    Some(false) => {
+                        let _ = KillTimer(hwnd, TIMER_NOTCH_MIXER_ID);
+                    }
+                    None => {}
                 }
             } else if wparam.0 == TIMER_NOTCH_REVERT_ID {
                 let _ = KillTimer(hwnd, TIMER_NOTCH_REVERT_ID);
@@ -13387,12 +13500,21 @@ fn scroll_notch_notifications(hwnd: HWND, raw_delta: i16) -> bool {
         }
         let x_dip = (pt.x - st.monitor_rect.left) as f32 * 96.0 / st.dpi;
         let y_dip = (pt.y - st.monitor_rect.top - st.last_slide_px) as f32 * 96.0 / st.dpi;
-        if !st.notch.lists_notifications_at(x_dip, y_dip) {
+        if st.notch.turns_page_at(x_dip, y_dip) {
+            if glass_gfx::wheel_notches(hwnd.0 as isize, raw_delta) != 0
+                && glass_gfx::wheel_page_ready()
+            {
+                st.notch.turn_page();
+                st.mark_animating();
+            }
+            return true;
+        }
+        if !st.notch.scrolls_list_at(x_dip, y_dip) {
             return false;
         }
         let notches = glass_gfx::wheel_notches(hwnd.0 as isize, raw_delta);
         let animate = glass_gfx::global_motion().enabled;
-        if notches != 0 && st.notch.inbox.scroll_notches(notches, animate) {
+        if notches != 0 && st.notch.scroll_list(notches, animate) {
             st.mark_animating();
         }
         true

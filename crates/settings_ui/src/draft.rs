@@ -5,8 +5,8 @@ use glass_core::WinKeyTarget;
 use glass_core::{
     AppConfig, ConfigChangeSet, DockGlintStyle, DockMonitorMode, GlassIslandMode, LogLevel,
     NotificationBannerPosition, PerformanceProfile, SplitCenter, ThemeMode, TopBarModulesConfig,
-    TopBarMonitorMode, UiDensity, UiLang, UpdateChannel, WallpaperConfig, WallpaperFit,
-    WallpaperMode,
+    TopBarMonitorMode, UiDensity, UiLang, UpdateChannel, VisualizerPalette, WallpaperConfig,
+    WallpaperFit, WallpaperMode,
 };
 use glass_gfx::ApplyBarState;
 use glass_win_shell::{BatteryDetails, PowerMode, WindowsTaskbarSettings};
@@ -1222,64 +1222,103 @@ impl SettingsDraftManager {
             new_c.topbar.glass_island.show_shelf,
         );
         push_bool!(
-            SettingsTab::Appearance,
+            SettingsTab::Music,
+            "media.lyrics",
+            "media.lyrics",
+            old_c.media.lyrics_enabled,
+            new_c.media.lyrics_enabled,
+        );
+        push_bool!(
+            SettingsTab::Music,
+            "media.lyrics_words",
+            "media.lyrics_words",
+            old_c.media.lyrics_words,
+            new_c.media.lyrics_words,
+        );
+        push_slider!(
+            SettingsTab::Music,
+            "media.lyrics_offset",
+            "media.lyrics_offset",
+            SliderKind::LyricsOffset,
+            old_c.media.lyrics_offset_ms != new_c.media.lyrics_offset_ms,
+        );
+        push_bool!(
+            SettingsTab::Music,
             "media.player_viz",
             "media.player_viz",
             old_c.media.visualizer_in_player,
             new_c.media.visualizer_in_player,
         );
         push_bool!(
-            SettingsTab::Appearance,
+            SettingsTab::Music,
             "media.viz_topbar",
             "media.viz_topbar",
             old_c.media.visualizer_in_topbar,
             new_c.media.visualizer_in_topbar,
         );
         push_bool!(
-            SettingsTab::Appearance,
+            SettingsTab::Music,
             "media.viz_island",
             "media.viz_island",
             old_c.media.visualizer_in_island,
             new_c.media.visualizer_in_island,
         );
         push_bool!(
-            SettingsTab::Appearance,
+            SettingsTab::Music,
             "media.viz_widget",
             "media.viz_widget",
             old_c.media.visualizer_in_widget,
             new_c.media.visualizer_in_widget,
         );
         push_bool!(
-            SettingsTab::Appearance,
+            SettingsTab::Music,
             "media.viz_banner",
             "media.viz_banner",
             old_c.media.visualizer_in_banner,
             new_c.media.visualizer_in_banner,
         );
         push_bool!(
-            SettingsTab::Appearance,
+            SettingsTab::Music,
             "media.visualizer_beat_border",
             "media.visualizer_beat_border",
             old_c.media.visualizer_beat_border,
             new_c.media.visualizer_beat_border,
         );
         push_bool!(
-            SettingsTab::Appearance,
+            SettingsTab::Music,
             "media.beat_glow_island",
             "media.beat_glow_island",
             old_c.media.beat_border_in_island,
             new_c.media.beat_border_in_island,
         );
         push_bool!(
-            SettingsTab::Appearance,
+            SettingsTab::Music,
             "media.beat_glow_widget",
             "media.beat_glow_widget",
             old_c.media.beat_border_in_widget,
             new_c.media.beat_border_in_widget,
         );
+        let palette = |p: VisualizerPalette| {
+            lang.t(match p {
+                VisualizerPalette::AlbumArt => "app.viz_palette_album",
+                VisualizerPalette::Accent => "app.viz_palette_accent",
+                VisualizerPalette::CustomDuo => "app.viz_palette_duo",
+            })
+            .to_string()
+        };
+        if old_c.media.visualizer_palette != new_c.media.visualizer_palette {
+            items.push(DraftChangeItem {
+                tab: SettingsTab::Music,
+                setting_id: "app.viz_palette",
+                label_key: "app.viz_palette_title",
+                old_value: palette(old_c.media.visualizer_palette),
+                new_value: palette(new_c.media.visualizer_palette),
+                requires_restart: false,
+            });
+        }
         if old_c.media.beat_rim_intensity != new_c.media.beat_rim_intensity {
             items.push(DraftChangeItem {
-                tab: SettingsTab::Appearance,
+                tab: SettingsTab::Music,
                 setting_id: "media.beat_rim_intensity",
                 label_key: "media.beat_rim_intensity",
                 old_value: format!("{:?}", old_c.media.beat_rim_intensity),
@@ -1288,9 +1327,9 @@ impl SettingsDraftManager {
             });
         }
         push_bool!(
-            SettingsTab::Dock,
+            SettingsTab::Music,
             "dock.visualizer_beat_border",
-            "dock.visualizer_beat_border",
+            "media.beat_glow_dock",
             old_c.dock.visualizer_beat_border,
             new_c.dock.visualizer_beat_border,
         );
@@ -1802,6 +1841,13 @@ impl SettingsDraftManager {
             new_c.notifications.battery_alerts,
         );
         push_bool!(
+            SettingsTab::Music,
+            "notif.ear_pause",
+            "notif.ear_pause",
+            old_c.notifications.pause_on_ear_removal,
+            new_c.notifications.pause_on_ear_removal,
+        );
+        push_bool!(
             SettingsTab::NotificationsPrivacy,
             "notif.sounds",
             "notif.sounds",
@@ -1983,6 +2029,13 @@ impl SettingsDraftManager {
             }
             true
         }
+    }
+
+    /// Whether "Apply and close" may close the window now. Asked once per apply: an edit made while
+    /// it was running keeps the window open, and a later apply does not close it.
+    pub fn take_close_after_apply(&mut self) -> bool {
+        std::mem::take(&mut self.pending_close_after_apply)
+            && self.apply_state == ApplyBarState::Applied
     }
 
     pub fn discard(&mut self) -> SettingsSnapshot {
@@ -2233,9 +2286,35 @@ mod tests {
             desktop_ctx_changed: false,
             error: None,
         };
+        mgr.pending_close_after_apply = true;
         assert!(mgr.finish_apply(&draft, ok, UiLang::En));
         assert_eq!(mgr.apply_state, ApplyBarState::Applied);
         assert!(!mgr.is_dirty(&draft));
+        assert!(mgr.take_close_after_apply());
+
+        // Apply and close, but one more edit arrives before the answer.
+        let apply =
+            |mgr: &mut SettingsDraftManager, sent: &SettingsSnapshot, now: &SettingsSnapshot| {
+                let payload = mgr.begin_apply(sent).unwrap();
+                let done = ApplyWorkerResult {
+                    applied_snapshot: payload.target.clone(),
+                    diff: payload.diff,
+                    autostart_changed: false,
+                    desktop_ctx_changed: false,
+                    error: None,
+                };
+                assert!(mgr.finish_apply(now, done, UiLang::En));
+            };
+        let mut first = draft.clone();
+        first.config.backup.max_backups = 21;
+        let mut later = first.clone();
+        later.config.backup.max_backups = 22;
+        mgr.pending_close_after_apply = true;
+        apply(&mut mgr, &first, &later);
+        assert!(!mgr.take_close_after_apply(), "the later edit is not lost");
+        assert!(mgr.is_dirty(&later));
+        apply(&mut mgr, &later, &later);
+        assert!(!mgr.take_close_after_apply(), "the old request is over");
     }
 
     #[derive(Default)]

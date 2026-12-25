@@ -179,7 +179,7 @@ impl Inbox {
     }
 }
 
-fn text(
+pub(crate) fn text(
     surface: &GfxSurface,
     value: &str,
     size: f32,
@@ -197,7 +197,7 @@ fn text(
     }
 }
 
-fn fill_round(surface: &GfxSurface, rect: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F) {
+pub(crate) fn fill_round(surface: &GfxSurface, rect: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F) {
     if let Ok(brush) = surface.get_or_create_brush(color) {
         // SAFETY: called between `BeginDraw` and `EndDraw` of this surface.
         unsafe {
@@ -214,7 +214,7 @@ fn fill_round(surface: &GfxSurface, rect: D2D_RECT_F, radius: f32, color: D2D1_C
 }
 
 /// A span `[start, start + width]` measured from the leading edge of `frame`.
-fn leading(frame: D2D_RECT_F, rtl: bool, start: f32, width: f32) -> (f32, f32) {
+pub(crate) fn leading(frame: D2D_RECT_F, rtl: bool, start: f32, width: f32) -> (f32, f32) {
     if rtl {
         (frame.right - start - width, frame.right - start)
     } else {
@@ -222,7 +222,7 @@ fn leading(frame: D2D_RECT_F, rtl: bool, start: f32, width: f32) -> (f32, f32) {
     }
 }
 
-fn rect(x: (f32, f32), top: f32, bottom: f32) -> D2D_RECT_F {
+pub(crate) fn rect(x: (f32, f32), top: f32, bottom: f32) -> D2D_RECT_F {
     D2D_RECT_F {
         left: x.0,
         top,

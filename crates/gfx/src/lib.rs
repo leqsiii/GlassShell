@@ -7,6 +7,7 @@ pub mod confirm_dialog;
 pub mod control_anim;
 pub mod device_loss;
 pub mod icons_vec;
+pub mod lyrics_view;
 pub mod monitor;
 pub mod motion;
 pub mod perf_trace;
@@ -23,8 +24,8 @@ pub use backdrop::{
     apply_acrylic_backdrop, apply_backdrop_ex, apply_rounded_window_region,
     classify_os_backdrop_tier, compute_aa_window_rgn_rect, compute_backdrop_inset_for_os,
     compute_flush_window_aa_rgn_diam, compute_pill_backdrop_inset, defer_window_pos_pair,
-    is_windows_11_or_newer, os_backdrop_tier, paint_transparent_backdrop, windows_build_number,
-    BackdropStyle, GlassBackdropWindow, OsBackdropTier,
+    has_native_blur, is_windows_11_or_newer, os_backdrop_tier, paint_transparent_backdrop,
+    windows_build_number, BackdropStyle, GlassBackdropWindow, OsBackdropTier,
 };
 pub use color_editor::{
     build_sv_bgra, has_eyedropper_fn, hsl_to_rgb, hsv_to_rgb, parse_hex_rgb, push_recent_rgb,
@@ -33,17 +34,17 @@ pub use color_editor::{
     MAX_RECENT_COLORS, SV_BITMAP_H, SV_BITMAP_W,
 };
 pub use components::{
-    compute_beat_rim_alpha, compute_beat_rim_geometry, compute_soundwave_bar_height_alpha,
-    compute_soundwave_layout, dialog_nav_rects, dialog_radius, draw_apply_changes_bar,
-    draw_apply_changes_bar_animated, draw_beat_reactive_rim, draw_beat_reactive_rim_duo,
-    draw_beat_reactive_rim_duo_intensity, draw_button, draw_compact_precision_slider,
-    draw_device_list_item, draw_dialog_frame, draw_dialog_nav, draw_dropdown, draw_empty_state,
-    draw_floating_glass_pill, draw_focus_ring, draw_glass_surface, draw_hold_to_confirm_button,
-    draw_icon_button, draw_inset_group, draw_inset_row_divider, draw_keycap_badge,
-    draw_loading_state, draw_mini_badge, draw_progress_indicator, draw_search_field,
-    draw_search_field_editing, draw_section_header, draw_segmented_control,
-    draw_segmented_control_animated, draw_segmented_control_edges, draw_semantic_badge,
-    draw_settings_card, draw_settings_row, draw_settings_section, draw_slider,
+    compact_slider_thumb_x, compact_slider_value_at, compute_beat_rim_alpha,
+    compute_beat_rim_geometry, compute_soundwave_bar_height_alpha, compute_soundwave_layout,
+    dialog_nav_rects, dialog_radius, draw_apply_changes_bar, draw_apply_changes_bar_animated,
+    draw_beat_reactive_rim, draw_beat_reactive_rim_duo, draw_beat_reactive_rim_duo_intensity,
+    draw_button, draw_compact_precision_slider, draw_device_list_item, draw_dialog_frame,
+    draw_dialog_nav, draw_dropdown, draw_empty_state, draw_floating_glass_pill, draw_focus_ring,
+    draw_glass_surface, draw_hold_to_confirm_button, draw_icon_button, draw_inset_group,
+    draw_inset_row_divider, draw_keycap_badge, draw_loading_state, draw_mini_badge, draw_page_dots,
+    draw_progress_indicator, draw_search_field, draw_search_field_editing, draw_section_header,
+    draw_segmented_control, draw_segmented_control_animated, draw_segmented_control_edges,
+    draw_semantic_badge, draw_settings_card, draw_settings_row, draw_settings_section, draw_slider,
     draw_status_indicator, draw_synchronized_soundwave, draw_tile_plate, draw_toast_pill,
     draw_toggle, draw_tooltip_bubble, draw_traffic_lights, fitted_segment_edges,
     measure_apply_bar_rects, resolve_visualizer_duo_colors, search_field_text_rect,
@@ -83,6 +84,7 @@ pub use icons_vec::{
     draw_vec_top_bar, draw_vec_transfer_arrow, draw_vec_wand, draw_vec_widgets_grid, draw_vec_wifi,
     draw_vec_wifi_strength, draw_vec_windows, icon_stroke,
 };
+pub use lyrics_view::{draw_lyrics, lyric_wake_ms, lyrics_frame_at, LyricsStyle, LYRIC_ROW_H};
 pub use monitor::{
     clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, fit_dpi, fit_dpi_change,
     hide_before_teardown, monitor_from_cursor, monitor_from_point, monitor_from_window,
@@ -90,14 +92,14 @@ pub use monitor::{
 };
 pub use motion::{
     bezier_enter, bezier_glide, dock_hide_spring, ease_in_out_cubic, ease_out_cubic,
-    ease_out_quint, global_motion, hover_duration_ms, morph_spring, popover_spring,
+    ease_out_quint, global_motion, hover_duration_ms, morph_spring, paced_spring, popover_spring,
     pulse_velocity_for_peak, set_global_motion, snap_dip_to_physical_px, snappy_spring,
     space_spring, AnchorSlideAxis, CardLifecycleState, CardMotion, CubicBezier, FrameClock,
     HoldToConfirm, MotionTokens, SwipeVelocityTracker, CARD_ENTER_SCALE, CARD_ENTER_SLIDE_DIP,
     CARD_PRESS_SCALE, CARD_PULSE_PEAK_DELTA, FRAME_CLOCK_MAX_DT_SECS, FRAME_CLOCK_MIN_DT_SECS,
     FRAME_CLOCK_WATCHDOG_SECS, HOLD_TO_CONFIRM_DEFAULT_MS, HOLD_TO_CONFIRM_RELEASE_MS, HOVER_IN_MS,
-    HOVER_OUT_MS, LIFT_SCALE, POPOVER_ENTER_SLIDE_DIP, RECEDE_SCALE, REDUCED_MOTION_FADE_MS,
-    WALLPAPER_FOLLOW_MS, WINDOW_ENTER_SCALE,
+    HOVER_OUT_MS, LIFT_SCALE, LYRIC_SWAP_MS, POPOVER_ENTER_SLIDE_DIP, RECEDE_SCALE,
+    REDUCED_MOTION_FADE_MS, WALLPAPER_FOLLOW_MS, WINDOW_ENTER_SCALE,
 };
 pub use perf_trace::{
     compute_frame_stats, perf_trace_enabled, perf_trace_flush_now, perf_trace_record_frame,
@@ -113,13 +115,13 @@ pub use popover::{
     force_foreground_window, ignore_input_while_closing, is_bg_shell_animating,
     is_bg_shell_ticks_paused, is_key_down, is_quiet_popup, is_user_input, persistent_modal_open,
     popup_keys_are_forwarded, present_popup, pump_messages_coalescing_mouse, quiet_popup_char,
-    quits_on_close, register_bg_shell_tick, register_shell_close, request_text_focus,
-    run_modal_frame_loop, set_bg_shell_ticks_paused, set_start_menu_keep_dock_hwnd,
-    set_start_menu_keep_dock_visible, should_tick_background_in_modal, show_glass_popover,
-    show_glass_popover_themed, show_glass_popover_themed_rtl, start_menu_keep_dock_visible,
-    step_bg_shell_frame, take_text_focus, top_modal_stays_open, was_recently_dismissed_outside,
-    ActiveModalGuard, DialogLayers, PopoverAnchor, PopoverEntry, QuietPopup,
-    WM_APP_POPUP_TEXT_FOCUS,
+    quits_on_close, register_bg_shell_tick, register_shell_close, replace_open_submenu,
+    request_text_focus, run_modal_frame_loop, set_bg_shell_ticks_paused,
+    set_start_menu_keep_dock_hwnd, set_start_menu_keep_dock_visible,
+    should_tick_background_in_modal, show_glass_popover, show_glass_popover_themed,
+    show_glass_popover_themed_rtl, start_menu_keep_dock_visible, step_bg_shell_frame,
+    take_text_focus, top_modal_stays_open, was_recently_dismissed_outside, ActiveModalGuard,
+    DialogLayers, HookThread, PopoverAnchor, PopoverEntry, QuietPopup, WM_APP_POPUP_TEXT_FOCUS,
 };
 pub use surface::{
     check_shared_device, is_device_loss_hr, set_d2d_max_texture_memory,

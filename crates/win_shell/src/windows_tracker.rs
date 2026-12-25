@@ -1004,53 +1004,23 @@ pub fn is_foreground_fullscreen() -> bool {
     }
 }
 
-unsafe fn is_window_maximized_or_overlapping_dock_on_monitor(
-    hwnd: HWND,
+/// What one app window does to the desktop of the Dock's monitor: `(hides it, covers the Dock)`.
+/// Tiny helper windows and windows parked off the screen do neither.
+fn window_covers_desktop(
+    frame: RECT,
+    zoomed: bool,
+    monitor: RECT,
     dock_top_px: i32,
-    target_monitor_rect: Option<RECT>,
-) -> bool {
-    if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
-        return false;
+) -> (bool, bool) {
+    if zoomed {
+        return (true, true);
     }
-    let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
-    let mut mi = MONITORINFO {
-        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    if !GetMonitorInfoW(monitor, &mut mi).as_bool() {
-        return false;
-    }
-    let matches_target = if let Some(target) = target_monitor_rect {
-        mi.rcMonitor.left == target.left
-            && mi.rcMonitor.top == target.top
-            && mi.rcMonitor.right == target.right
-            && mi.rcMonitor.bottom == target.bottom
-    } else {
-        (mi.dwFlags & MONITORINFOF_PRIMARY) != 0
-    };
-    if !matches_target {
-        return false;
-    }
-    if IsZoomed(hwnd).as_bool() {
-        return true;
-    }
-    let mut rect = RECT::default();
-    let got_rect = DwmGetWindowAttribute(
-        hwnd,
-        DWMWA_EXTENDED_FRAME_BOUNDS,
-        &mut rect as *mut _ as *mut _,
-        std::mem::size_of::<RECT>() as u32,
-    )
-    .is_ok()
-        || GetWindowRect(hwnd, &mut rect).is_ok();
-    if got_rect {
-        let win_w = rect.right - rect.left;
-        let win_h = rect.bottom - rect.top;
-        if win_w > 120 && win_h > 80 && rect.bottom > dock_top_px {
-            return true;
-        }
-    }
-    false
+    let on_screen = frame.left < monitor.right
+        && frame.right > monitor.left
+        && frame.top < monitor.bottom
+        && frame.bottom > monitor.top;
+    let open = on_screen && frame.right - frame.left > 120 && frame.bottom - frame.top > 80;
+    (open, open && frame.bottom > dock_top_px)
 }
 
 /// Returns `true` if the active foreground application window is maximized (`IsZoomed`) on the
@@ -1081,44 +1051,11 @@ pub fn is_foreground_window_maximized_on(target_rect: RECT) -> bool {
     }
 }
 
-/// Returns `true` if any visible non-minimized application window on the primary monitor
-/// is maximized (`IsZoomed`) or overlaps the bottom dock zone (`dock_top_px`).
-pub fn is_any_window_maximized_or_overlapping_dock(
-    live_windows: &[WindowInfo],
-    dock_top_px: i32,
-) -> bool {
-    is_any_window_maximized_or_overlapping_dock_on_monitor(live_windows, dock_top_px, None)
-}
-
-/// Returns `true` if any visible non-minimized application window on `monitor_rect`
-/// (or primary monitor when `None`) is maximized or overlaps `dock_top_px`.
-pub fn is_any_window_maximized_or_overlapping_dock_on_monitor(
-    live_windows: &[WindowInfo],
-    dock_top_px: i32,
-    monitor_rect: Option<RECT>,
-) -> bool {
-    unsafe {
-        for w in live_windows {
-            if w.is_minimized || w.hwnd == 0 {
-                continue;
-            }
-            if is_window_maximized_or_overlapping_dock_on_monitor(
-                HWND(w.hwnd as *mut _),
-                dock_top_px,
-                monitor_rect,
-            ) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 struct BoundsCheckCtx {
     my_pid: u32,
     dock_top_px: i32,
-    target_monitor_rect: Option<RECT>,
-    any_non_minimized: bool,
+    monitor_rect: RECT,
+    any_open: bool,
     has_overlap: bool,
 }
 
@@ -1135,57 +1072,74 @@ unsafe fn bounds_check_enum_proc_inner(hwnd: HWND, lparam: LPARAM) -> BOOL {
     }
     let ctx = &mut *(lparam.0 as *mut BoundsCheckCtx);
     if !is_trackable_app_window_base(hwnd, ctx.my_pid) {
+        // Windows come from top to bottom: Win+D lifts the desktop above those it cannot minimize.
+        // Explorer keeps other visible `WorkerW`s above normal windows: only the one that
+        // hosts the icons is the desktop.
+        let desktop = IsWindowVisible(hwnd).as_bool()
+            && matches!(get_class_name(hwnd).as_str(), "Progman" | "WorkerW")
+            && !is_window_cloaked(hwnd)
+            && FindWindowExW(
+                hwnd,
+                HWND::default(),
+                w!("SHELLDLL_DefView"),
+                PCWSTR::null(),
+            )
+            .is_ok_and(|view| !view.is_invalid());
+        return BOOL(i32::from(!desktop));
+    }
+    if IsIconic(hwnd).as_bool() {
         return BOOL(1);
     }
-    if !IsIconic(hwnd).as_bool() {
-        ctx.any_non_minimized = true;
-        if !ctx.has_overlap
-            && is_window_maximized_or_overlapping_dock_on_monitor(
-                hwnd,
-                ctx.dock_top_px,
-                ctx.target_monitor_rect,
-            )
-        {
-            ctx.has_overlap = true;
-        }
-        if ctx.any_non_minimized && ctx.has_overlap {
-            return BOOL(0);
-        }
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
+    if !GetMonitorInfoW(monitor, &mut mi).as_bool() || mi.rcMonitor != ctx.monitor_rect {
+        return BOOL(1);
     }
-    BOOL(1)
+    let mut frame = RECT::default();
+    let got_frame = DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_EXTENDED_FRAME_BOUNDS,
+        &mut frame as *mut _ as *mut _,
+        std::mem::size_of::<RECT>() as u32,
+    )
+    .is_ok()
+        || GetWindowRect(hwnd, &mut frame).is_ok();
+    let zoomed = IsZoomed(hwnd).as_bool();
+    if got_frame || zoomed {
+        let (open, covers) =
+            window_covers_desktop(frame, zoomed, ctx.monitor_rect, ctx.dock_top_px);
+        ctx.any_open |= open;
+        ctx.has_overlap |= covers;
+    }
+    BOOL(i32::from(!ctx.has_overlap))
 }
 
-/// Zero-allocation check returning `(on_desktop, has_maximized_or_overlapping_dock)`
-/// without calling `OpenProcess`, `QueryFullProcessImageNameW`, or `GetWindowTextW`.
-pub fn check_desktop_and_dock_overlap(dock_top_px: i32) -> (bool, bool) {
-    check_desktop_and_dock_overlap_on_monitor(dock_top_px, None)
-}
-
-/// Monitor-aware zero-allocation check returning `(on_desktop, has_maximized_or_overlapping_dock)`.
+/// `(desktop is free, a window is maximized or covers the Dock)` for the Dock's monitor.
+///
+/// Focus does not count: a click on the wallpaper focuses the desktop while windows stay open.
 pub fn check_desktop_and_dock_overlap_on_monitor(
     dock_top_px: i32,
-    target_monitor_rect: Option<RECT>,
+    monitor_rect: RECT,
 ) -> (bool, bool) {
+    let mut ctx = BoundsCheckCtx {
+        my_pid: std::process::id(),
+        dock_top_px,
+        monitor_rect,
+        any_open: false,
+        has_overlap: false,
+    };
+    // SAFETY: the callback runs inside this call only and `ctx` outlives it. The call reports an
+    // error when the callback stops early, which is not a failure.
     unsafe {
-        let mut ctx = BoundsCheckCtx {
-            my_pid: std::process::id(),
-            dock_top_px,
-            target_monitor_rect,
-            any_non_minimized: false,
-            has_overlap: false,
-        };
         let _ = EnumWindows(
             Some(bounds_check_enum_proc),
             LPARAM(&mut ctx as *mut BoundsCheckCtx as isize),
         );
-        let on_desktop = if !ctx.any_non_minimized {
-            true
-        } else {
-            let fg = GetForegroundWindow();
-            !fg.0.is_null() && matches!(get_class_name(fg).as_str(), "Progman" | "WorkerW")
-        };
-        (on_desktop, ctx.has_overlap)
     }
+    (!ctx.any_open, ctx.has_overlap)
 }
 
 pub fn is_window_minimized(hwnd_val: isize) -> bool {
@@ -1657,23 +1611,6 @@ pub fn get_foreground_app_name() -> String {
             g.0 = resolved.clone();
         }
         resolved
-    }
-}
-
-/// Returns `true` when the user is viewing the Windows Desktop
-/// (either Desktop is focused, e.g. Win+D / clicked wallpaper, or all open app windows are minimized).
-pub fn is_on_desktop(live_windows: &[WindowInfo]) -> bool {
-    if live_windows.iter().all(|w| w.is_minimized) {
-        return true;
-    }
-    unsafe {
-        let fg = GetForegroundWindow();
-        if fg.0.is_null() {
-            // Transient null foreground while switching windows should not falsely claim desktop
-            return false;
-        }
-        let cls = get_class_name(fg);
-        matches!(cls.as_str(), "Progman" | "WorkerW")
     }
 }
 
@@ -3748,33 +3685,26 @@ mod tests {
     }
 
     #[test]
-    fn desktop_detection_true_when_all_windows_minimized() {
-        let wins = vec![
-            WindowInfo {
-                hwnd: 101,
-                title: "Chrome".into(),
-                exe_path: String::new(),
-                exe_name: "chrome".into(),
-                is_minimized: true,
-                is_active: false,
-                aumid: String::new(),
-                relaunch_command: String::new(),
-                relaunch_display_name: String::new(),
-            },
-            WindowInfo {
-                hwnd: 102,
-                title: "Steam".into(),
-                exe_path: String::new(),
-                exe_name: "steam".into(),
-                is_minimized: true,
-                is_active: false,
-                aumid: String::new(),
-                relaunch_command: String::new(),
-                relaunch_display_name: String::new(),
-            },
-        ];
-        assert!(is_on_desktop(&[]));
-        assert!(is_on_desktop(&wins));
+    fn only_real_windows_on_the_monitor_hide_its_desktop() {
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let monitor = rect(0, 0, 2560, 1440);
+        let check = |frame, zoomed| window_covers_desktop(frame, zoomed, monitor, 1350);
+        // A restored window above the Dock hides the desktop and leaves the Dock free.
+        assert_eq!(check(rect(800, 300, 2000, 1100), false), (true, false));
+        assert_eq!(check(rect(800, 300, 2000, 1400), false), (true, true));
+        assert_eq!(check(rect(0, 28, 2560, 1440), true), (true, true));
+        // Helper windows and windows parked off the screen.
+        assert_eq!(check(rect(0, 1400, 100, 1440), false), (false, false));
+        assert_eq!(
+            check(rect(-9000, -9000, -8000, -8000), false),
+            (false, false)
+        );
+        assert_eq!(check(rect(100, 2000, 900, 2600), false), (false, false));
     }
 
     #[test]

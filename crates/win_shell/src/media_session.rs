@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::implement;
 use windows::Foundation::{EventRegistrationToken, TypedEventHandler};
 use windows::Media::Control::{
@@ -45,6 +45,9 @@ pub enum MediaRepeatMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaControlCmd {
     TogglePlayPause,
+    /// `Play` and `Pause` are for commands nobody has clicked: only the named player gets them.
+    Play,
+    Pause,
     Next,
     Previous,
     ToggleShuffle,
@@ -62,6 +65,8 @@ pub struct MediaTrackInfo {
     pub is_playing: bool,
     pub source_app: String,
     pub position_secs: u32,
+    /// The position in milliseconds and the moment it was true, so it can be carried forward.
+    pub position_sample: Option<(u32, Instant)>,
     pub duration_secs: u32,
     pub is_live: bool,
     pub playback_rate_x100: u16,
@@ -84,6 +89,7 @@ impl Default for MediaTrackInfo {
             is_playing: false,
             source_app: String::new(),
             position_secs: 0,
+            position_sample: None,
             duration_secs: 0,
             is_live: false,
             playback_rate_x100: 100,
@@ -99,6 +105,25 @@ impl Default for MediaTrackInfo {
     }
 }
 
+impl MediaTrackInfo {
+    /// Where the track is now, carried forward from the last sample.
+    pub fn position_ms_now(&self) -> u32 {
+        let (mut ms, at) = self.position_sample.map_or(
+            (self.position_secs.saturating_mul(1000), None),
+            |(ms, at)| (ms, Some(at)),
+        );
+        if let Some(at) = at.filter(|_| self.is_playing) {
+            let elapsed = at.elapsed().as_millis() as u64;
+            let played = elapsed * u64::from(self.playback_rate_x100.clamp(25, 400)) / 100;
+            ms = ms.saturating_add(u32::try_from(played).unwrap_or(u32::MAX));
+        }
+        if self.duration_secs > 0 {
+            ms = ms.min(self.duration_secs.saturating_mul(1000));
+        }
+        ms
+    }
+}
+
 /// Formats a media timestamp as `M:SS` (or `H:MM:SS` for tracks >= 1 hour).
 pub fn format_media_duration(secs: u32) -> String {
     let h = secs / 3600;
@@ -111,7 +136,7 @@ pub fn format_media_duration(secs: u32) -> String {
     }
 }
 
-/// Pure classifier returning `(position_secs, duration_secs, is_live)` from SMTC timeline ticks
+/// Pure classifier returning `(position_ms, duration_secs, is_live)` from SMTC timeline ticks
 /// (100ns units). Treats zero/inverted/sentinel durations (`>= 24h * 7`) and non-seekable live windows
 /// as live streams instead of showing broken `0:00 / 0:00`.
 #[allow(clippy::too_many_arguments)]
@@ -141,7 +166,7 @@ pub fn classify_live_stream_and_duration(
     }
     adj_pos = adj_pos.min(raw_span);
     (
-        (adj_pos / 10_000_000).clamp(0, u32::MAX as i64) as u32,
+        (adj_pos / 10_000).clamp(0, u32::MAX as i64) as u32,
         (raw_span / 10_000_000).clamp(0, u32::MAX as i64) as u32,
         false,
     )
@@ -149,9 +174,17 @@ pub fn classify_live_stream_and_duration(
 
 /// Returns `true` only when no explicit SMTC session matched (WASAPI-only fallback), preventing
 /// a rejected transport command (e.g. disabled Next on a live stream) from hijacking another app.
+/// `Play` and `Pause` never use the key: Windows gives it to whichever player is current.
+/// Nor does any command once the chosen player is gone while another one is listed.
 #[inline]
-pub const fn should_fallback_to_global_media_key(smtc_session_matched: bool) -> bool {
+pub const fn should_fallback_to_global_media_key(
+    cmd: MediaControlCmd,
+    smtc_session_matched: bool,
+    another_player_listed: bool,
+) -> bool {
     !smtc_session_matched
+        && !another_player_listed
+        && !matches!(cmd, MediaControlCmd::Play | MediaControlCmd::Pause)
 }
 
 /// Rejects zero-area or decompression-bomb thumbnail headers before allocating WIC scaler buffers.
@@ -1335,7 +1368,7 @@ fn extract_session_info(
         return None;
     }
 
-    let (position_secs, duration_secs, is_live) = session
+    let (position_ms, duration_secs, is_live) = session
         .GetTimelineProperties()
         .ok()
         .map(|tl| {
@@ -1367,6 +1400,7 @@ fn extract_session_info(
             )
         })
         .unwrap_or((0, 0, is_playing));
+    let sampled_at = Instant::now();
     let seek_enabled = seek_enabled_raw && !is_live && duration_secs > 0;
 
     let thumbnail = if include_thumbnail {
@@ -1386,7 +1420,8 @@ fn extract_session_info(
             album: album.trim().to_string(),
             is_playing,
             source_app,
-            position_secs,
+            position_secs: position_ms / 1000,
+            position_sample: Some((position_ms, sampled_at)),
             duration_secs,
             is_live,
             playback_rate_x100,
@@ -1463,6 +1498,115 @@ fn query_wasapi_media_fallback(existing_sources: &[String]) -> Vec<MediaSessionI
     out
 }
 
+/// The player the user switched to in the Island.
+struct MediaPick {
+    source: String,
+    /// Who was playing at the last read.
+    playing: Vec<String>,
+}
+
+static MEDIA_PICK: Mutex<Option<MediaPick>> = Mutex::new(None);
+/// Every SMTC player of the last read, with its playing state.
+static MEDIA_SOURCES: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+
+fn has_source(list: &[String], source: &str) -> bool {
+    list.iter().any(|s| s.eq_ignore_ascii_case(source))
+}
+
+/// The pick holds while its player plays. A paused one gives way once another player starts.
+fn pick_survives(source: &str, before: &[String], now: &[String]) -> bool {
+    has_source(now, source) || now.iter().all(|s| has_source(before, s))
+}
+
+/// The picked player ranks above every other one.
+fn picked_rank(rank: u8, source: &str, picked: Option<&str>) -> u8 {
+    match picked {
+        Some(p) if p.eq_ignore_ascii_case(source) => 0,
+        _ => rank + 1,
+    }
+}
+
+fn picked_media_source() -> Option<String> {
+    MEDIA_PICK
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|p| p.source.clone()))
+}
+
+/// Stores the list for the switcher and returns the picked player while its pick holds.
+fn remember_media_sources(sessions: &[MediaTrackInfo]) -> Option<MediaTrackInfo> {
+    let playing: Vec<String> = sessions
+        .iter()
+        .filter(|s| s.is_playing)
+        .map(|s| s.source_app.clone())
+        .collect();
+    if let Ok(mut seen) = MEDIA_SOURCES.lock() {
+        seen.clear();
+        for s in sessions {
+            if !seen
+                .iter()
+                .any(|(id, _)| id.eq_ignore_ascii_case(&s.source_app))
+            {
+                seen.push((s.source_app.clone(), s.is_playing));
+            }
+        }
+    }
+    let mut pick = MEDIA_PICK.lock().ok()?;
+    let current = pick.as_mut()?;
+    if !pick_survives(&current.source, &current.playing, &playing) {
+        *pick = None;
+        return None;
+    }
+    current.playing = playing;
+    // A closed player keeps its pick and comes back with it.
+    sessions
+        .iter()
+        .find(|s| s.source_app.eq_ignore_ascii_case(&current.source))
+        .cloned()
+}
+
+/// The players in the order the switcher goes through them.
+fn media_source_ids() -> Vec<String> {
+    MEDIA_SOURCES
+        .lock()
+        .map(|s| s.iter().map(|(id, _)| id.clone()).collect())
+        .unwrap_or_default()
+}
+
+/// How many players the Island can switch between.
+pub fn media_source_count() -> usize {
+    MEDIA_SOURCES.lock().map(|s| s.len()).unwrap_or(0)
+}
+
+/// Makes the player after `current` the one every surface shows and controls.
+///
+/// shortcut: players without system media controls are not in the cycle; add the Core Audio
+/// fallback list here if someone misses one.
+pub fn pick_next_media_source(current: &str) {
+    let Ok(seen) = MEDIA_SOURCES.lock() else {
+        return;
+    };
+    if seen.len() < 2 {
+        return;
+    }
+    let next = seen
+        .iter()
+        .position(|(id, _)| id.eq_ignore_ascii_case(current))
+        .map_or(0, |i| (i + 1) % seen.len());
+    if let Ok(mut pick) = MEDIA_PICK.lock() {
+        *pick = Some(MediaPick {
+            source: seen[next].0.clone(),
+            playing: seen
+                .iter()
+                .filter(|(_, playing)| *playing)
+                .map(|(id, _)| id.clone())
+                .collect(),
+        });
+    }
+    drop(seen);
+    poke_active_media_session_monitor();
+}
+
 fn query_smtc_current(
     manager: &GlobalSystemMediaTransportControlsSessionManager,
 ) -> Option<MediaTrackInfo> {
@@ -1476,12 +1620,14 @@ fn query_smtc_current(
     let mut best: Option<(u8, MediaTrackInfo)> = None;
     let mut smtc_sources: Vec<String> = Vec::new();
     let mut cur_queried = false;
+    let mut all: Vec<MediaTrackInfo> = Vec::new();
     if let Ok(sessions) = manager.GetSessions() {
         let count = sessions.Size().unwrap_or(0).min(24);
         for i in 0..count {
             if let Ok(sess) = sessions.GetAt(i) {
                 if let Some(item) = extract_session_info(&sess, false) {
                     smtc_sources.push(item.info.source_app.clone());
+                    all.push(item.info.clone());
                     let is_cur = !cur_source.is_empty()
                         && item.info.source_app.eq_ignore_ascii_case(&cur_source);
                     if is_cur {
@@ -1499,12 +1645,16 @@ fn query_smtc_current(
         if let Some(cs) = cur_sess {
             if let Some(item) = extract_session_info(&cs, false) {
                 smtc_sources.push(item.info.source_app.clone());
+                all.push(item.info.clone());
                 let rank = rank_media_session_priority(item.info.is_playing, true);
                 if best.as_ref().map(|(r, _)| rank < *r).unwrap_or(true) {
                     best = Some((rank, item.info));
                 }
             }
         }
+    }
+    if let Some(picked) = remember_media_sources(&all) {
+        return Some(picked);
     }
     // If no SMTC session is actively playing, check WASAPI active audio fallback (e.g. Spotify with SMTC off)
     let has_playing_smtc = best.as_ref().map(|(_, i)| i.is_playing).unwrap_or(false);
@@ -1601,9 +1751,53 @@ pub fn query_all_media_sessions_with_artwork() -> Vec<MediaSessionItem> {
     .unwrap_or_default()
 }
 
+/// One answer for everybody who asks at the same time.
+struct SharedQuery<T> {
+    waiting: AtomicUsize,
+    /// The last answer and when its query began. Kept only while somebody waits for it.
+    last: Mutex<Option<(Instant, T)>>,
+}
+
+impl<T: Clone> SharedQuery<T> {
+    const fn new() -> Self {
+        Self {
+            waiting: AtomicUsize::new(0),
+            last: Mutex::new(None),
+        }
+    }
+
+    /// Never returns an answer older than the call itself.
+    fn get(&self, query: impl FnOnce() -> T) -> T {
+        let asked = Instant::now();
+        // Relaxed: the counter publishes nothing, the answer is guarded by the lock.
+        self.waiting.fetch_add(1, Ordering::Relaxed);
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        let ready = last
+            .as_ref()
+            .filter(|(began, _)| *began >= asked)
+            .map(|(_, answer)| answer.clone());
+        let answer = ready.unwrap_or_else(|| {
+            let began = Instant::now();
+            let answer = query();
+            *last = Some((began, answer.clone()));
+            answer
+        });
+        if self.waiting.fetch_sub(1, Ordering::Relaxed) == 1 {
+            *last = None;
+        }
+        answer
+    }
+}
+
 /// Fast query returning only the primary/active SMTC session with decoded artwork thumbnail
-/// (used by Sound Flyout, Media Banner & Widgets for instant load).
+/// (used by Sound Flyout, Media Banner & Widgets for instant load). A new track makes the Islands,
+/// the banner and the widgets ask together, so they share the query. Call it on a worker thread.
 pub fn query_primary_media_with_artwork() -> Option<MediaSessionItem> {
+    static SHARED: SharedQuery<Option<MediaSessionItem>> = SharedQuery::new();
+    SHARED.get(query_primary_media_now)
+}
+
+fn query_primary_media_now() -> Option<MediaSessionItem> {
     run_media_mta(|| {
         let mut best: Option<(
             u8,
@@ -1621,6 +1815,7 @@ pub fn query_primary_media_with_artwork() -> Option<MediaSessionItem> {
                 .and_then(|s| s.SourceAppUserModelId().ok())
                 .map(|s| s.to_string())
                 .unwrap_or_default();
+            let picked = picked_media_source();
 
             if let Ok(sessions) = mgr.GetSessions() {
                 let count = sessions.Size().unwrap_or(0).min(24);
@@ -1630,7 +1825,11 @@ pub fn query_primary_media_with_artwork() -> Option<MediaSessionItem> {
                             smtc_sources.push(item.info.source_app.clone());
                             let is_cur = !cur_source.is_empty()
                                 && item.info.source_app.eq_ignore_ascii_case(&cur_source);
-                            let rank = rank_media_session_priority(item.info.is_playing, is_cur);
+                            let rank = picked_rank(
+                                rank_media_session_priority(item.info.is_playing, is_cur),
+                                &item.info.source_app,
+                                picked.as_deref(),
+                            );
                             if best.as_ref().map(|(r, _, _)| rank < *r).unwrap_or(true) {
                                 best = Some((rank, sess, item.info));
                             }
@@ -1641,15 +1840,22 @@ pub fn query_primary_media_with_artwork() -> Option<MediaSessionItem> {
             if let Some(cs) = cur_sess {
                 if let Some(item) = extract_session_info(&cs, false) {
                     smtc_sources.push(item.info.source_app.clone());
-                    let rank = rank_media_session_priority(item.info.is_playing, true);
+                    let rank = picked_rank(
+                        rank_media_session_priority(item.info.is_playing, true),
+                        &item.info.source_app,
+                        picked.as_deref(),
+                    );
                     if best.as_ref().map(|(r, _, _)| rank < *r).unwrap_or(true) {
                         best = Some((rank, cs, item.info));
                     }
                 }
             }
         }
-        let has_playing_smtc = best.as_ref().map(|(r, _, _)| *r <= 1).unwrap_or(false);
-        if !has_playing_smtc {
+        // Rank 0 is the picked player, which the Core Audio fallback must not replace.
+        let keep_smtc = best
+            .as_ref()
+            .is_some_and(|(r, _, info)| *r == 0 || info.is_playing);
+        if !keep_smtc {
             if let Some(fb) = query_wasapi_media_fallback(&smtc_sources)
                 .into_iter()
                 .next()
@@ -1695,51 +1901,59 @@ pub fn poke_active_media_session_monitor() {
     }
 }
 
+/// The session of the named player, a playing one first. `None` when that player is gone: its
+/// command must not reach another one.
+fn pick_session(sessions: &[(String, bool)], target: &str) -> Option<usize> {
+    let mut paused = None;
+    for (i, (id, playing)) in sessions.iter().enumerate() {
+        if media_source_matches(id, target) {
+            if *playing {
+                return Some(i);
+            }
+            paused = paused.or(Some(i));
+        }
+    }
+    paused
+}
+
+/// Where a command goes. The current session of Windows only when no player is named.
+fn command_session(
+    mgr: &GlobalSystemMediaTransportControlsSessionManager,
+    target: &str,
+) -> Option<GlobalSystemMediaTransportControlsSession> {
+    let current = mgr.GetCurrentSession().ok();
+    if target.is_empty() {
+        return current;
+    }
+    let mut sessions = Vec::new();
+    if let Ok(list) = mgr.GetSessions() {
+        let count = list.Size().unwrap_or(0).min(24);
+        sessions.extend((0..count).filter_map(|i| list.GetAt(i).ok()));
+    }
+    // The list does not always have the current one.
+    sessions.extend(current);
+    let known: Vec<(String, bool)> = sessions
+        .iter()
+        .map(|sess| {
+            let id = sess
+                .SourceAppUserModelId()
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            let playing = sess.GetPlaybackInfo().and_then(|p| p.PlaybackStatus())
+                == Ok(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
+            (id, playing)
+        })
+        .collect();
+    pick_session(&known, target).map(|i| sessions.swap_remove(i))
+}
+
 fn execute_seek_with_manager(
     mgr: &GlobalSystemMediaTransportControlsSessionManager,
     target: &str,
     position_secs: u32,
 ) -> bool {
     let ticks_100ns = (position_secs as i64) * 10_000_000;
-    let mut chosen = None;
-    if !target.is_empty() {
-        if let Ok(sessions) = mgr.GetSessions() {
-            let count = sessions.Size().unwrap_or(0).min(24);
-            let mut fallback_match = None;
-            for i in 0..count {
-                if let Ok(sess) = sessions.GetAt(i) {
-                    let sid = sess
-                        .SourceAppUserModelId()
-                        .ok()
-                        .map(|s| s.to_string())
-                        .unwrap_or_default();
-                    if media_source_matches(&sid, target) {
-                        let playing = sess
-                            .GetPlaybackInfo()
-                            .ok()
-                            .and_then(|p| p.PlaybackStatus().ok())
-                            == Some(
-                                GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing,
-                            );
-                        if playing {
-                            chosen = Some(sess);
-                            break;
-                        }
-                        if fallback_match.is_none() {
-                            fallback_match = Some(sess);
-                        }
-                    }
-                }
-            }
-            if chosen.is_none() {
-                chosen = fallback_match;
-            }
-        }
-    }
-    if chosen.is_none() {
-        chosen = mgr.GetCurrentSession().ok();
-    }
-    if let Some(sess) = chosen {
+    if let Some(sess) = command_session(mgr, target) {
         if let Ok(op) = sess.TryChangePlaybackPositionAsync(ticks_100ns) {
             return op.get().unwrap_or(false);
         }
@@ -1814,51 +2028,35 @@ pub fn control_media_session_with_result(source_app: &str, cmd: MediaControlCmd)
     let handled = run_media_mta(move || {
         let mut ok = false;
         let mut smtc_matched = false;
+        let mut other_listed = false;
         if let Some(mgr) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
             .ok()
             .and_then(|op| op.get().ok())
         {
-            let mut chosen = None;
-            if !target.is_empty() {
-                if let Ok(sessions) = mgr.GetSessions() {
-                    let count = sessions.Size().unwrap_or(0).min(24);
-                    let mut fallback_match = None;
-                    for i in 0..count {
-                        if let Ok(sess) = sessions.GetAt(i) {
-                            let sid = sess
-                                .SourceAppUserModelId()
-                                .ok()
-                                .map(|s| s.to_string())
-                                .unwrap_or_default();
-                            if media_source_matches(&sid, &target) {
-                                let playing = sess
-                                    .GetPlaybackInfo()
-                                    .ok()
-                                    .and_then(|p| p.PlaybackStatus().ok())
-                                    == Some(GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing);
-                                if playing {
-                                    chosen = Some(sess);
-                                    break;
-                                }
-                                if fallback_match.is_none() {
-                                    fallback_match = Some(sess);
-                                }
-                            }
-                        }
-                    }
-                    if chosen.is_none() {
-                        chosen = fallback_match;
-                    }
-                }
-            }
-            if chosen.is_none() {
-                chosen = mgr.GetCurrentSession().ok();
-            }
-            if let Some(sess) = chosen {
+            let found = command_session(&mgr, &target);
+            other_listed = found.is_none()
+                && !target.is_empty()
+                // The current session is not always among the listed ones.
+                && (mgr
+                    .GetSessions()
+                    .and_then(|s| s.Size())
+                    .is_ok_and(|n| n > 0)
+                    || mgr.GetCurrentSession().is_ok());
+            if let Some(sess) = found {
                 smtc_matched = true;
                 ok = match cmd {
                     MediaControlCmd::TogglePlayPause => sess
                         .TryTogglePlayPauseAsync()
+                        .ok()
+                        .and_then(|op| op.get().ok())
+                        .unwrap_or(false),
+                    MediaControlCmd::Play => sess
+                        .TryPlayAsync()
+                        .ok()
+                        .and_then(|op| op.get().ok())
+                        .unwrap_or(false),
+                    MediaControlCmd::Pause => sess
+                        .TryPauseAsync()
                         .ok()
                         .and_then(|op| op.get().ok())
                         .unwrap_or(false),
@@ -1921,11 +2119,11 @@ pub fn control_media_session_with_result(source_app: &str, cmd: MediaControlCmd)
                 };
             }
         }
-        (ok, smtc_matched)
+        (ok, smtc_matched, other_listed)
     })
-    .unwrap_or((false, false));
+    .unwrap_or((false, false, false));
 
-    if !handled.0 && should_fallback_to_global_media_key(handled.1) {
+    if !handled.0 && should_fallback_to_global_media_key(cmd, handled.1, handled.2) {
         match cmd {
             MediaControlCmd::TogglePlayPause => {
                 media_play_pause();
@@ -1939,7 +2137,9 @@ pub fn control_media_session_with_result(source_app: &str, cmd: MediaControlCmd)
                 media_prev();
                 return true;
             }
-            MediaControlCmd::ToggleShuffle
+            MediaControlCmd::Play
+            | MediaControlCmd::Pause
+            | MediaControlCmd::ToggleShuffle
             | MediaControlCmd::CycleRepeat
             | MediaControlCmd::SetShuffle(_)
             | MediaControlCmd::SetRepeat(_) => {}
@@ -2093,6 +2293,25 @@ pub fn focus_media_source_window(source_app: &str, track_title: &str) -> bool {
     false
 }
 
+/// A position this far from where the last sample said it would be is a seek, not clock drift.
+const SEEK_JUMP_MS: i64 = 1_500;
+
+/// `true` when the player moved to another place in the track, which nothing else reports.
+pub fn position_jumped(prev: &Option<MediaTrackInfo>, next: &Option<MediaTrackInfo>) -> bool {
+    let (Some(a), Some(b)) = (prev, next) else {
+        return false;
+    };
+    let (Some((a_ms, a_at)), Some((b_ms, b_at))) = (a.position_sample, b.position_sample) else {
+        return false;
+    };
+    let mut expected = i64::from(a_ms);
+    if a.is_playing {
+        let elapsed = b_at.saturating_duration_since(a_at).as_millis() as i64;
+        expected += elapsed * i64::from(a.playback_rate_x100) / 100;
+    }
+    (i64::from(b_ms) - expected).abs() > SEEK_JUMP_MS
+}
+
 /// Returns `true` when track metadata or playback state changed (ignoring live `position_secs` ticks
 /// so TopBar does not redraw every second while a track is playing).
 pub fn track_metadata_changed(
@@ -2161,6 +2380,16 @@ impl IAudioSessionNotification_Impl for AudioSessionWakeNotifier_Impl {
     }
 }
 
+/// `true` when Windows reports every change by itself. Otherwise the monitor looks again every few
+/// seconds: a seek in the player, for example, comes only with the timeline event.
+fn events_cover_everything(
+    manager_events: bool,
+    sessions_listed: bool,
+    sessions: impl IntoIterator<Item = [bool; 3]>,
+) -> bool {
+    manager_events && sessions_listed && sessions.into_iter().all(|events| events == [true; 3])
+}
+
 struct TrackedSessionSub {
     _source_id: String,
     session: GlobalSystemMediaTransportControlsSession,
@@ -2170,6 +2399,14 @@ struct TrackedSessionSub {
 }
 
 impl TrackedSessionSub {
+    fn events(&self) -> [bool; 3] {
+        [
+            self.props_token.is_some(),
+            self.playback_token.is_some(),
+            self.timeline_token.is_some(),
+        ]
+    }
+
     fn unsubscribe(self) {
         if let Some(tok) = self.props_token {
             let _ = self.session.RemoveMediaPropertiesChanged(tok);
@@ -2327,6 +2564,8 @@ impl MediaSessionService {
 
                         let mut tracked: Vec<TrackedSessionSub> = Vec::new();
                         let mut last: Option<MediaTrackInfo> = None;
+                        let mut last_sources: Vec<String> = Vec::new();
+                        let mut sessions_listed = false;
 
                         loop {
                             let need_resub = {
@@ -2350,9 +2589,13 @@ impl MediaSessionService {
                                     old.unsubscribe();
                                 }
                                 let mut seen_ids: Vec<String> = Vec::new();
-                                if let Ok(sessions) = mgr.GetSessions() {
-                                    let count = sessions.Size().unwrap_or(0).min(24);
-                                    for i in 0..count {
+                                // No players is a normal answer, an error is not.
+                                let listed = mgr
+                                    .GetSessions()
+                                    .and_then(|sessions| Ok((sessions.Size()?, sessions)));
+                                sessions_listed = listed.is_ok();
+                                if let Ok((size, sessions)) = listed {
+                                    for i in 0..size.min(24) {
                                         if let Ok(s) = sessions.GetAt(i) {
                                             let sid = s
                                                 .SourceAppUserModelId()
@@ -2382,34 +2625,44 @@ impl MediaSessionService {
 
                             let next = query_smtc_current(&mgr);
 
-                            if track_metadata_changed(&last, &next) {
-                                let track_changed = match (&last, &next) {
-                                    (Some(a), Some(b)) => {
-                                        a.title != b.title || a.artist != b.artist
-                                    }
-                                    (None, Some(_)) => true,
-                                    _ => false,
-                                };
+                            // The newest position is always kept; the UI is woken only for
+                            // what it cannot work out by itself.
+                            // The Island shows a switch only while there is another player.
+                            let sources = media_source_ids();
+                            let wake_ui = position_jumped(&last, &next)
+                                || track_metadata_changed(&last, &next)
+                                || sources != last_sources;
+                            last_sources = sources;
+                            let track_changed = match (&last, &next) {
+                                (Some(a), Some(b)) => a.title != b.title || a.artist != b.artist,
+                                (None, Some(_)) => true,
+                                _ => false,
+                            };
+                            // `last` is what the UI was told: small drift then adds up to a
+                            // jump instead of being forgotten every turn.
+                            if wake_ui || last.as_ref().is_some_and(|l| l.position_sample.is_none())
+                            {
                                 last = next.clone();
-                                if let Ok(mut guard) = cur_bg.lock() {
-                                    *guard = next;
-                                }
-                                if notify_hwnd != 0 {
-                                    unsafe {
-                                        let _ = PostMessageW(
-                                            HWND(notify_hwnd as *mut _),
-                                            notify_msg,
-                                            WPARAM(if track_changed { 1 } else { 0 }),
-                                            LPARAM(0),
-                                        );
-                                    }
+                            }
+                            if let Ok(mut guard) = cur_bg.lock() {
+                                *guard = next;
+                            }
+                            if wake_ui && notify_hwnd != 0 {
+                                unsafe {
+                                    let _ = PostMessageW(
+                                        HWND(notify_hwnd as *mut _),
+                                        notify_msg,
+                                        WPARAM(if track_changed { 1 } else { 0 }),
+                                        LPARAM(0),
+                                    );
                                 }
                             }
 
-                            let session_events_ok = tracked
-                                .iter()
-                                .all(|s| s.props_token.is_some() && s.playback_token.is_some());
-                            let fully_event_driven = mgr_events_ok && session_events_ok;
+                            let fully_event_driven = events_cover_everything(
+                                mgr_events_ok,
+                                sessions_listed,
+                                tracked.iter().map(TrackedSessionSub::events),
+                            );
 
                             let Ok(guard) = wake_bg.0.lock() else {
                                 break;
@@ -2423,11 +2676,15 @@ impl MediaSessionService {
                             if fully_event_driven {
                                 drop(wake_bg.1.wait_while(guard, |st| !st.stopped && !st.dirty));
                             } else {
-                                drop(wake_bg.1.wait_timeout_while(
+                                let waited = wake_bg.1.wait_timeout_while(
                                     guard,
                                     Duration::from_millis(3000),
                                     |st| !st.stopped && !st.dirty,
-                                ));
+                                );
+                                // Nothing came: try to subscribe once more.
+                                if let Ok((mut st, timeout)) = waited {
+                                    st.sessions_dirty |= timeout.timed_out();
+                                }
                             }
                         }
 
@@ -2493,6 +2750,50 @@ impl Drop for MediaSessionService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_missing_event_keeps_the_fallback_check() {
+        let all = [true; 3];
+        assert!(events_cover_everything(true, true, [all, all]));
+        assert!(
+            events_cover_everything(true, true, []),
+            "no players, no polling"
+        );
+        assert!(!events_cover_everything(false, true, [all]));
+        assert!(!events_cover_everything(true, false, []), "list not read");
+        for missing in 0..3 {
+            let mut one = all;
+            one[missing] = false;
+            assert!(!events_cover_everything(true, true, [all, one]));
+        }
+    }
+
+    #[test]
+    fn players_that_ask_together_share_one_query() {
+        use std::sync::Barrier;
+        let shared = SharedQuery::new();
+        let runs = AtomicUsize::new(0);
+        let together = Barrier::new(4);
+        thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    together.wait();
+                    shared.get(|| {
+                        thread::sleep(Duration::from_millis(100));
+                        runs.fetch_add(1, Ordering::Relaxed)
+                    })
+                });
+            }
+        });
+        // The first query, and one more for those who asked after it began.
+        assert!(runs.load(Ordering::Relaxed) <= 2);
+        assert!(
+            shared.last.lock().unwrap().is_none(),
+            "no picture stays in memory"
+        );
+        // A later call gets a new answer.
+        assert_eq!(shared.get(|| 77), 77);
+    }
 
     #[test]
     fn formats_track_display_line_with_truncation() {
@@ -2623,6 +2924,29 @@ mod tests {
     }
 
     #[test]
+    fn a_command_never_moves_to_another_player() {
+        let list = |items: &[(&str, bool)]| -> Vec<(String, bool)> {
+            items.iter().map(|(id, p)| (id.to_string(), *p)).collect()
+        };
+        // Spotify was closed while the browser plays.
+        assert_eq!(
+            pick_session(&list(&[("MSEdge", true)]), "Spotify.exe"),
+            None
+        );
+        for cmd in [MediaControlCmd::Play, MediaControlCmd::Pause] {
+            assert!(!should_fallback_to_global_media_key(cmd, false, false));
+        }
+        let both = list(&[("MSEdge", true), ("Spotify.exe", false)]);
+        assert_eq!(pick_session(&both, "Spotify.exe"), Some(1));
+        let twice = list(&[("Spotify.exe", false), ("Spotify.exe", true)]);
+        assert_eq!(
+            pick_session(&twice, "Spotify.exe"),
+            Some(1),
+            "playing first"
+        );
+    }
+
+    #[test]
     fn media_source_matches_store_and_desktop_spotify_and_edge() {
         assert!(media_source_matches(
             "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify",
@@ -2709,6 +3033,25 @@ mod tests {
     }
 
     #[test]
+    fn only_a_seek_counts_as_a_position_jump() {
+        let t0 = Instant::now();
+        let at = |ms: u32, secs: u64, is_playing: bool| {
+            Some(MediaTrackInfo {
+                position_sample: Some((ms, t0 + Duration::from_secs(secs))),
+                is_playing,
+                ..Default::default()
+            })
+        };
+        assert!(!position_jumped(&at(10_000, 0, true), &at(14_100, 4, true)));
+        assert!(position_jumped(&at(10_000, 0, true), &at(60_000, 4, true)));
+        assert!(position_jumped(&at(60_000, 0, true), &at(5_000, 1, true)));
+        assert!(!position_jumped(
+            &at(10_000, 0, false),
+            &at(10_000, 30, false)
+        ));
+    }
+
+    #[test]
     fn media_live_duration_capabilities_and_aumid_hardening() {
         assert_eq!(format_media_duration(0), "0:00");
         assert_eq!(format_media_duration(65), "1:05");
@@ -2734,11 +3077,13 @@ mod tests {
                 10 * 10_000_000,
                 150
             ),
-            (25, 120, false)
+            (25_000, 120, false)
         );
 
-        assert!(!should_fallback_to_global_media_key(true));
-        assert!(should_fallback_to_global_media_key(false));
+        let toggle = MediaControlCmd::TogglePlayPause;
+        assert!(!should_fallback_to_global_media_key(toggle, true, false));
+        assert!(should_fallback_to_global_media_key(toggle, false, false));
+        assert!(!should_fallback_to_global_media_key(toggle, false, true));
         assert!(validate_thumbnail_dimensions(128, 128));
         assert!(!validate_thumbnail_dimensions(1, 1));
         assert!(!validate_thumbnail_dimensions(8192, 8192));
@@ -2762,5 +3107,22 @@ mod tests {
         assert!(
             rank_media_session_priority(true, false) < rank_media_session_priority(false, true)
         );
+    }
+
+    #[test]
+    fn the_picked_player_wins_until_another_one_starts_while_it_is_paused() {
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Paused pick, the music that was on keeps playing: the pick holds.
+        assert!(pick_survives("spotify", &ids(&["edge"]), &ids(&["edge"])));
+        // Something new starts while the pick is paused: follow it.
+        assert!(!pick_survives("spotify", &ids(&[]), &ids(&["edge"])));
+        // The pick itself plays: nothing takes over.
+        assert!(pick_survives(
+            "Spotify",
+            &ids(&[]),
+            &ids(&["spotify", "edge"])
+        ));
+        assert_eq!(picked_rank(3, "Spotify", Some("spotify")), 0);
+        assert!(picked_rank(0, "edge", Some("spotify")) > 0);
     }
 }

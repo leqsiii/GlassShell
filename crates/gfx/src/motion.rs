@@ -24,6 +24,8 @@ pub const REDUCED_MOTION_FADE_MS: f32 = 105.0;
 /// The whole screen dissolving from one theme into the other. Long enough to run together with
 /// the wallpaper, which Windows fades for about 950 ms.
 pub const THEME_FADE_MS: f32 = 600.0;
+/// One line of song lyrics making way for the next.
+pub const LYRIC_SWAP_MS: f32 = 260.0;
 /// How long the glass follows a wallpaper change. Windows fades for about 950 ms.
 pub const WALLPAPER_FOLLOW_MS: f32 = 1_300.0;
 /// Lower bound on per-frame `dt` passed into analytical springs (seconds).
@@ -283,6 +285,16 @@ impl MotionTokens {
         }
     }
 
+    /// A spring of a surface's own, such as the fade of the Island's content, at the speed the user
+    /// chose. It keeps its character and stays in step with the presets.
+    pub fn paced(&self, base: SpringConfig) -> SpringConfig {
+        if self.enabled {
+            scale_spring(base, self.intensity)
+        } else {
+            base
+        }
+    }
+
     /// Canonical v2.2 `SPRING_DOCK_HIDE` (`0.20s / ζ 0.90` reveal, `0.18s / ζ 0.96` dismiss),
     /// scaled by `slide_speed * self.intensity`.
     pub fn dock_hide_preset(&self, open: bool, slide_speed: f32) -> SpringConfig {
@@ -344,6 +356,11 @@ impl MotionTokens {
             scale_spring(base, self.intensity)
         }
     }
+}
+
+/// [`MotionTokens::paced`] with the global `MotionTokens`.
+pub fn paced_spring(base: SpringConfig) -> SpringConfig {
+    global_motion().paced(base)
 }
 
 /// Free-function builder for canonical v2.2 `SPRING_SNAPPY` honoring global `MotionTokens`.
@@ -1574,6 +1591,39 @@ mod tests {
         let fast = MotionTokens::from_config(&fast_cfg, false);
         assert!(fast.normal_ms < slow.normal_ms);
         assert!(fast.open_spring.stiffness > slow.open_spring.stiffness);
+    }
+
+    /// Seconds until a spring has made 90% of the way from 0 to 1.
+    fn time_to_90(config: SpringConfig) -> f32 {
+        let mut s = Spring::new(0.0, config);
+        s.set_target(1.0);
+        let mut t = 0.0;
+        while s.value < 0.9 && t < 10.0 {
+            s.step(0.002);
+            t += 0.002;
+        }
+        t
+    }
+
+    #[test]
+    fn island_content_and_shape_keep_their_order_at_every_speed() {
+        let ratio = |speed: f32, content: SpringConfig| {
+            let mut cfg = AnimationConfig::default();
+            cfg.intensity = speed;
+            let m = MotionTokens::from_config(&cfg, false);
+            time_to_90(m.paced(content)) / time_to_90(m.morph_preset(true))
+        };
+        for content in [
+            SpringConfig::NOTCH_CONTENT_ENTER,
+            SpringConfig::ISLAND_CONTENT_ENTER,
+            SpringConfig::MACOS_FADE,
+        ] {
+            let normal = ratio(1.0, content);
+            for speed in [0.25, 0.5, 1.5] {
+                let r = ratio(speed, content);
+                assert!((r - normal).abs() < 0.06, "{speed}: {r} and {normal}");
+            }
+        }
     }
 
     #[test]

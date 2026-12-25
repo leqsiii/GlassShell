@@ -256,7 +256,7 @@ pub fn dongle_mice() -> Vec<DongleMouse> {
 }
 
 /// Outcome of one pass over the receivers.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MouseRefresh {
     /// What the UI would show has changed.
     pub changed: bool,
@@ -264,6 +264,8 @@ pub struct MouseRefresh {
     pub silent: bool,
     /// A supported receiver is plugged in, so polling has a point.
     pub present: bool,
+    /// Mice that answered in this pass, not remembered values.
+    pub fresh: Vec<DongleMouse>,
 }
 
 /// Reads every plugged-in receiver.
@@ -272,6 +274,7 @@ pub struct MouseRefresh {
 pub fn refresh_dongle_mice() -> MouseRefresh {
     let previous = dongle_mice();
     let mut mice: Vec<DongleMouse> = Vec::new();
+    let mut fresh = Vec::new();
     let mut silent = false;
     let mut present = false;
     for col in hid_interface_paths()
@@ -281,7 +284,9 @@ pub fn refresh_dongle_mice() -> MouseRefresh {
         let known =
             |m: &DongleMouse| (m.vendor_id, m.product_id) == (col.vendor_id, col.product_id);
         present = true;
-        let reading = read_mouse(&col).or_else(|| previous.iter().find(|m| known(m)).cloned());
+        let answer = read_mouse(&col);
+        fresh.extend(answer.clone());
+        let reading = answer.or_else(|| previous.iter().find(|m| known(m)).cloned());
         match reading {
             Some(mouse) if !mice.iter().any(known) => mice.push(mouse),
             Some(_) => {}
@@ -296,6 +301,7 @@ pub fn refresh_dongle_mice() -> MouseRefresh {
         changed,
         silent,
         present,
+        fresh,
     }
 }
 

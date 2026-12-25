@@ -417,6 +417,9 @@ pub struct WidgetInstance {
     pub timer_preset_secs: u32,
     #[serde(default)]
     pub calendar_sunday_first: bool,
+    /// The "now playing" card stands on its second page, the lyrics.
+    #[serde(default)]
+    pub media_lyrics: bool,
     #[serde(default = "default_true_flag")]
     pub calendar_highlight_weekends: bool,
     #[serde(default)]
@@ -573,6 +576,56 @@ impl WidgetInstance {
         self.set_note_book(notes, next);
     }
 
+    /// Every page as (stack card, is the lyrics page). Lyrics are a second page of Music, also
+    /// inside a Smart Stack; the smallest size has no room for them.
+    fn page_list(&self, lyrics: bool) -> Vec<(usize, bool)> {
+        let kinds = if self.kind == WidgetKind::Stack {
+            self.stack_items.as_slice()
+        } else {
+            std::slice::from_ref(&self.kind)
+        };
+        let lyrics = lyrics && self.size != WidgetSize::Mini;
+        kinds
+            .iter()
+            .enumerate()
+            .flat_map(|(i, kind)| {
+                let second = (lyrics && *kind == WidgetKind::Media).then_some((i, true));
+                std::iter::once((i, false)).chain(second)
+            })
+            .collect()
+    }
+
+    /// The shown page and the number of pages, for the dots on the edge.
+    pub fn page(&self, lyrics: bool) -> (usize, usize) {
+        let pages = self.page_list(lyrics);
+        let card = if self.kind == WidgetKind::Stack {
+            self.stack_index % self.stack_items.len().max(1)
+        } else {
+            0
+        };
+        let shown = pages
+            .iter()
+            .position(|p| *p == (card, self.media_lyrics))
+            .or_else(|| pages.iter().position(|p| p.0 == card))
+            .unwrap_or(0);
+        (shown, pages.len().max(1))
+    }
+
+    /// Turns to the next or the previous page. `false` when there is only one.
+    pub fn turn_page(&mut self, forward: bool, lyrics: bool) -> bool {
+        let (shown, len) = self.page(lyrics);
+        if len < 2 {
+            return false;
+        }
+        let next = (shown + if forward { 1 } else { len - 1 }) % len;
+        let (card, words) = self.page_list(lyrics)[next];
+        if self.kind == WidgetKind::Stack {
+            self.stack_index = card;
+        }
+        self.media_lyrics = words;
+        true
+    }
+
     /// Returns the effective active widget kind (resolving Smart Stack's current child).
     pub fn active_stack_kind(&self) -> WidgetKind {
         if self.kind != WidgetKind::Stack {
@@ -604,6 +657,7 @@ impl WidgetInstance {
             clock_24h_override: None,
             timer_preset_secs: default_timer_preset_secs(),
             calendar_sunday_first: false,
+            media_lyrics: false,
             calendar_highlight_weekends: true,
             note_title: String::new(),
             note_text: String::new(),
@@ -1119,6 +1173,29 @@ impl WidgetsConfig {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lyrics_are_a_second_page_of_music_also_inside_a_stack() {
+        use super::*;
+        let mut one = WidgetInstance::new(1, WidgetKind::Media, WidgetSize::Small, 0.0, 0.0);
+        assert_eq!(one.page(true), (0, 2));
+        assert!(one.turn_page(true, true) && one.media_lyrics);
+        assert!(one.turn_page(true, true) && !one.media_lyrics);
+        assert!(!one.turn_page(true, false), "lyrics off: one page");
+        one.size = WidgetSize::Mini;
+        assert_eq!(one.page(true), (0, 1));
+
+        let mut stack = WidgetInstance::new(2, WidgetKind::Stack, WidgetSize::Large, 0.0, 0.0);
+        stack.stack_items = vec![WidgetKind::Clock, WidgetKind::Media];
+        stack.stack_index = 0;
+        assert_eq!(stack.page(true), (0, 3));
+        // Backwards from the first card lands on the lyrics, the last page.
+        assert!(stack.turn_page(false, true));
+        assert_eq!((stack.stack_index, stack.media_lyrics), (1, true));
+        assert_eq!(stack.page(true), (2, 3));
+        assert!(stack.turn_page(true, true));
+        assert_eq!((stack.stack_index, stack.media_lyrics), (0, false));
+    }
+
     use super::*;
 
     #[test]

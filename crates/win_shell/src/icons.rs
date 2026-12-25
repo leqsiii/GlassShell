@@ -124,6 +124,12 @@ fn is_local_drive_letter(drive: u8) -> bool {
     )
 }
 
+/// A rooted path on a drive of this PC, so touching it cannot wait for a server.
+pub(crate) fn is_on_local_drive(path: &str) -> bool {
+    !is_blocked_icon_path_lexical(path)
+        && extract_drive_letter(path.trim()).is_some_and(is_local_drive_letter)
+}
+
 fn is_cloud_reparse_tag(tag: u32) -> bool {
     (tag & !IO_REPARSE_TAG_CLOUD_MASK) == IO_REPARSE_TAG_CLOUD
 }

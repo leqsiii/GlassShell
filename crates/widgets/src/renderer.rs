@@ -266,6 +266,8 @@ pub struct WidgetRenderContext<'a> {
     /// Cards the user cleared, and the one opened to its full text.
     pub notif_hidden: &'a [String],
     pub notif_open: Option<u8>,
+    /// The shared lyrics settings.
+    pub lyrics: glass_core::LyricsPrefs,
     pub media_viz_enabled: bool,
     pub media_beat_border: bool,
     pub media_beat_intensity: f32,
@@ -361,7 +363,9 @@ pub(crate) fn render_media_frame(
     if let Some((area, n_bars)) = layers.bars {
         draw_media_bars(surface, rc, area, n_bars, a);
     }
-    frame.finish_immediate(surface)?;
+    // Not `finish_immediate`: it drops the frame while the GPU is busy with an open Island, and
+    // only one in four of these reached the screen.
+    frame.finish_always_shown(surface)?;
     Ok(layers)
 }
 
@@ -595,7 +599,10 @@ fn draw_widget_card(surface: &GfxSurface, rc: &WidgetRenderContext<'_>) {
             WidgetKind::Notes => draw_notes_widget(surface, rc, &fonts, a, radius),
             WidgetKind::Photos => draw_photos_widget(surface, rc, &fonts, a, radius),
             WidgetKind::Notifications => draw_notifications_widget(surface, rc, &fonts, a),
-            WidgetKind::Media => draw_media_widget(surface, rc, &fonts, a),
+            WidgetKind::Media => {
+                draw_media_widget(surface, rc, &fonts, a);
+                draw_page_dots(surface, rc, a);
+            }
             WidgetKind::Stack => draw_stack_widget(surface, rc, &fonts, a, radius),
             WidgetKind::Calculator => draw_calculator_widget(surface, rc, &fonts, a),
             WidgetKind::PinnedWindow => draw_pinned_window_widget(surface, rc, &fonts, a, radius),
@@ -2655,11 +2662,13 @@ pub(crate) fn draw_media_glow(surface: &GfxSurface, rc: &WidgetRenderContext<'_>
     let (w, h) = (rc.width, rc.height);
     let accent = media_accent(rc);
     let is_playing = media_is_playing(rc);
-    let pulse = if is_playing && rc.media_viz_enabled {
+    // The rim has its own switch: it beats with the visualizer off too.
+    let beat = if is_playing {
         rc.media_viz_pulse.clamp(0.0, 1.0)
     } else {
         0.0
     };
+    let pulse = if rc.media_viz_enabled { beat } else { 0.0 };
 
     // Subtle cover-tinted ambient wash modulated via `SetOpacity` (zero brush cache churn on pulse!)
     if let Ok(gb) = surface.get_or_create_vertical_gradient(
@@ -2701,7 +2710,7 @@ pub(crate) fn draw_media_glow(surface: &GfxSurface, rc: &WidgetRenderContext<'_>
             rad,
             duo_start,
             duo_end,
-            pulse,
+            beat,
             rc.media_beat_border && is_playing,
             t,
             rc.media_beat_intensity,
@@ -2762,13 +2771,6 @@ unsafe fn draw_stack_widget(
     a: f32,
     radius: f32,
 ) {
-    let items = &rc.instance.stack_items;
-    let len = items.len();
-    let idx = if len == 0 {
-        0
-    } else {
-        rc.instance.stack_index % len
-    };
     let active_kind = rc.instance.active_stack_kind();
     match active_kind {
         WidgetKind::Clock => draw_clock_widget(surface, rc, fonts, a),
@@ -2784,35 +2786,14 @@ unsafe fn draw_stack_widget(
         WidgetKind::PinnedWindow => draw_pinned_window_widget(surface, rc, fonts, a, radius),
     }
 
-    // Minimal macOS right-edge vertical pagination indicator dots (`• · ·`) centered well clear of `⏭`
-    if len > 1 {
-        let t = rc.tokens;
-        let dot_x = rc.width - 10.5;
-        let spacing = 8.5;
-        let total_h = (len - 1) as f32 * spacing;
-        let start_y = rc.height * 0.5 - total_h * 0.5;
-        for i in 0..len {
-            let is_cur = i == idx;
-            let col = if is_cur {
-                color_with_alpha(t.text, 0.96 * a)
-            } else {
-                color_with_alpha(t.text_secondary, (if rc.hovered { 0.58 } else { 0.34 }) * a)
-            };
-            if let Ok(db) = surface.get_or_create_brush(col) {
-                surface.d2d_ctx.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: D2D_POINT_2F {
-                            x: dot_x,
-                            y: start_y + i as f32 * spacing,
-                        },
-                        radiusX: if is_cur { 2.8 } else { 1.9 },
-                        radiusY: if is_cur { 2.8 } else { 1.9 },
-                    },
-                    &db,
-                );
-            }
-        }
-    }
+    draw_page_dots(surface, rc, a);
+}
+
+/// The dots on the right edge, one for every page: stack cards and the lyrics of Music.
+unsafe fn draw_page_dots(surface: &GfxSurface, rc: &WidgetRenderContext<'_>, a: f32) {
+    let (shown, count) = rc.instance.page(rc.lyrics.enabled);
+    let (x, y) = (rc.width - 10.5, rc.height * 0.5);
+    glass_gfx::draw_page_dots(surface, x, y, shown, count, rc.hovered, rc.tokens, a);
 }
 
 // =========================================================================

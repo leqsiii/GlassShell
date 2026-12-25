@@ -28,7 +28,7 @@ use glass_core::logging::log_msg;
 use glass_core::{LogLevel, NotificationBannerPosition, SemanticBadgeTone, Spring, ThemeConfig};
 use glass_gfx::{
     color_with_alpha, dpi_from_wm_dpichanged, draw_specular_rim, draw_vec_keyboard,
-    floating_card_palette, is_windows_11_or_newer, monitor_from_cursor, monitor_from_window,
+    floating_card_palette, has_native_blur, monitor_from_cursor, monitor_from_window,
     semantic_icon_badge_colors, DesignTokens, FontWeight, FrameClock, GfxSurface,
     GlassBackdropWindow, RoundedBlurBackdrop, TextAlign, REDUCED_MOTION_FADE_MS,
 };
@@ -940,7 +940,7 @@ impl LayoutIndicatorHost {
                 return false;
             };
             self.pill_hwnd = hwnd;
-            if is_windows_11_or_newer() {
+            if has_native_blur() {
                 self.comp_blur =
                     RoundedBlurBackdrop::new(hwnd, self.tokens.effects.blur_sigma).ok();
             }

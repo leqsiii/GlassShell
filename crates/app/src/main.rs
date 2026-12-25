@@ -11,7 +11,10 @@ use glass_core::meta::{build_bug_report_url, APP_NAME, APP_VERSION, GITHUB_FEATU
 use glass_core::paths::{self, PathInitOptions};
 use glass_core::updater::{should_prompt_startup_update, UpdateCheckResult};
 use glass_core::WinKeyTarget;
-use glass_core::{low_battery_due, probe_cadence, ProbeCadence, ProbeContext, PODS_SCAN_WINDOW};
+use glass_core::{
+    bt_battery_key, hid_battery_key, low_battery_due, probe_cadence, record_battery, ProbeCadence,
+    ProbeContext, PODS_SCAN_WINDOW,
+};
 use glass_core::{
     AppConfig, ConfigChangeSet, EventThrottle, GlassIslandMode, LogLevel, PerformanceProfile,
     PinnedApp, PowerToolsConfig, ThemeConfig, UiLang,
@@ -40,12 +43,13 @@ use glass_powertools::{
     set_notification_routing_config, set_overlay_wake_hwnd, set_win_key_fullscreen_suppressed,
     set_win_key_menu_enabled, set_win_key_session_locked, set_win_p_enabled, show_alt_tab_switcher,
     show_notification_banner_ex, show_spaces_grid_editor, show_update_offer_toast_themed,
-    shutdown_input_hooks, spaces_snap_on_drag_end, spaces_snap_on_drag_start, step_overlays_frame,
-    sync_spaces_snap_config, update_notification_banner_style, BannerPayload, IslandBluetoothCard,
-    IslandPowerCard, IslandTransferSnapshot, LayoutIndicatorConfig, PowerToolsManager,
-    SemanticBadgeTone, SpacesEditorOutcome, StatusEventKind, StatusNoticePayload,
-    WM_APP_ALT_TAB_OPEN, WM_APP_ISLAND_EVENT, WM_APP_LAYOUT_OBSTACLES, WM_APP_POWERTOOL_HOTKEY,
-    WM_APP_QUICK_LOOK_READY, WM_APP_QUICK_LOOK_SPACE, WM_APP_WIN_KEY_MENU, WM_APP_WIN_P,
+    show_update_toast_themed, shutdown_input_hooks, spaces_snap_on_drag_end,
+    spaces_snap_on_drag_start, step_overlays_frame, sync_spaces_snap_config,
+    update_notification_banner_style, BannerPayload, IslandBluetoothCard, IslandPowerCard,
+    IslandTransferSnapshot, LayoutIndicatorConfig, PowerToolsManager, SemanticBadgeTone,
+    SpacesEditorOutcome, StatusEventKind, StatusNoticePayload, WM_APP_ALT_TAB_OPEN,
+    WM_APP_ISLAND_EVENT, WM_APP_LAYOUT_OBSTACLES, WM_APP_POWERTOOL_HOTKEY, WM_APP_QUICK_LOOK_READY,
+    WM_APP_QUICK_LOOK_SPACE, WM_APP_WIN_KEY_MENU, WM_APP_WIN_P,
 };
 use glass_settings_ui::{
     set_auto_start_update_download, set_cached_update_check, set_test_notification_handler,
@@ -71,32 +75,33 @@ use glass_win_shell::{
     apply_staged_update_cli_with_options, check_for_updates_startup_sync, clean_uninstall,
     cleanup_recovery_state_for_current_process, connected_pods_product_ids, detect_os_lang,
     diagnose_autostart_status, dongle_mice, emergency_restore_shell, enforce_taskbar_hidden,
-    enforce_taskbar_hidden_for_hwnd, force_restore_taskbar, get_battery_info,
-    get_battery_status_full, get_connected_wifi_ssid, get_system_high_contrast_colors,
-    get_system_specs, get_windows_build_number, handle_end_session_window_msg,
-    is_any_foreground_fullscreen, is_applying_managed_work_area, is_autostart_enabled,
-    is_energy_saver_effective, is_focus_dnd_active, is_foreground_fullscreen,
+    enforce_taskbar_hidden_for_hwnd, force_restore_taskbar, fresh_pods_battery, gamepads,
+    get_battery_info, get_battery_status_full, get_cached_bt_devices, get_connected_wifi_ssid,
+    get_system_high_contrast_colors, get_system_specs, get_windows_build_number,
+    handle_end_session_window_msg, is_any_foreground_fullscreen, is_applying_managed_work_area,
+    is_autostart_enabled, is_energy_saver_effective, is_focus_dnd_active, is_foreground_fullscreen,
     is_high_contrast_enabled, is_monitor_fullscreen, is_monitor_in_fullscreen_game,
-    is_os_reduced_motion_enabled, is_real_explorer_taskbar_hwnd, is_taskbar_hidden,
-    is_windows_dark_theme_enabled, is_windows_transparency_enabled, launch_staged_updater,
-    list_bluetooth_devices, open_notification_target, open_url_in_browser,
-    open_windows_notification_center, parse_acdc_power_source_broadcast,
+    is_os_reduced_motion_enabled, is_proximity_model, is_real_explorer_taskbar_hwnd,
+    is_taskbar_hidden, is_windows_dark_theme_enabled, is_windows_transparency_enabled,
+    launch_staged_updater, list_bluetooth_devices, on_worn_change, open_notification_target,
+    open_url_in_browser, open_windows_notification_center, parse_acdc_power_source_broadcast,
     parse_display_state_broadcast, parse_energy_saver_broadcast,
     parse_monitor_brightness_broadcast, parse_wts_session_change, pick_export_zip_path,
-    pick_import_backup_path, press_volume_key, prewarm_installed_apps_async,
-    recover_stale_sessions, refresh_cached_pods, refresh_dongle_mice,
+    pick_import_backup_path, pods_worn, press_volume_key, prewarm_installed_apps_async,
+    recover_stale_sessions, refresh_cached_pods, refresh_dongle_mice, refresh_gamepads,
     restore_all_hidden_tray_windows, restore_all_monitor_work_areas, reveal_file_in_explorer,
-    run_watchdog_loop, set_autostart, set_mic_monitor_suspended, set_process_eco_qos,
-    set_tray_maint_interval_ms, set_tray_reader_suspended, should_emit_wifi_connect_notice,
-    should_enable_eco_qos, should_suppress_local_brightness, shutdown_audio_thread_locals,
-    signal_clean_exit_event, spawn_relaunch, spawn_watchdog_for_current_process, stop_pods_watch,
+    run_watchdog_loop, set_autostart, set_mic_monitor_suspended, set_pods_wanted,
+    set_process_eco_qos, set_tray_maint_interval_ms, set_tray_reader_suspended,
+    should_emit_wifi_connect_notice, should_enable_eco_qos, should_suppress_local_brightness,
+    shutdown_audio_thread_locals, shutdown_ear_pause, signal_clean_exit_event, spawn_relaunch,
+    spawn_watchdog_for_current_process, stop_ear_pause, stop_pods_watch,
     sync_managed_monitor_work_areas, take_latest_hardware_volume, wait_for_explorer_shell_ready,
-    watch_pods, AutostartStatus, BtConnectionState, BtDeviceInfo, BtDeviceType, DisplayPowerState,
-    DongleMouse, FileTransferMonitor, HardwareAudioMonitor, NativeTransferInfo, NativeTransferKind,
-    NetworkStatusNotifyGuard, NotificationBridgeService, NotificationCategory, OcclusionMode,
-    PerMonitorOcclusionEngine, PowerSettingNotifyGuard, PowerSourceState, SessionLockEvent,
-    SessionNotifyGuard, SystemToggleWatcher, ToggleChange, VolumeKey, WindowsOcclusionProbe,
-    MIN_SUPPORTED_WINDOWS_BUILD,
+    watch_pods, without_listed, AutostartStatus, BtConnectionState, BtDeviceInfo, BtDeviceType,
+    DisplayPowerState, DongleMouse, FileTransferMonitor, Gamepad, HardwareAudioMonitor,
+    NativeTransferInfo, NativeTransferKind, NetworkStatusNotifyGuard, NotificationBridgeService,
+    NotificationCategory, OcclusionMode, PerMonitorOcclusionEngine, PowerSettingNotifyGuard,
+    PowerSourceState, SessionLockEvent, SessionNotifyGuard, SystemToggleWatcher, ToggleChange,
+    VolumeKey, WindowsOcclusionProbe, MIN_SUPPORTED_WINDOWS_BUILD,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -136,8 +141,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_CLOSE, WM_CONTEXTMENU, WM_ENDSESSION, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEWHEEL, WM_NULL, WM_POINTERDOWN, WM_POWERBROADCAST,
     WM_QUERYENDSESSION, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SYSCOLORCHANGE,
-    WM_SYSKEYDOWN, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_POPUP,
+    WM_SYSKEYDOWN, WM_TIMECHANGE, WM_TIMER, WM_WTSSESSION_CHANGE, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
 
 const HOTKEY_SPOTLIGHT_ID: i32 = 9001;
@@ -222,6 +227,8 @@ const _: () = {
         WM_APP_WIN_KEY_MENU,
         WM_APP_ISLAND_EVENT,
         WM_APP_LAYOUT_OBSTACLES,
+        WM_APP_ALT_TAB_OPEN,
+        glass_gfx::WM_APP_GFX_DEVICE_LOST,
     ];
     let mut i = 0;
     while i < msgs.len() {
@@ -250,7 +257,10 @@ enum ShellCommand {
     OpenProjectionMenu,
     DismissBridgedNotification(u32),
     OpenLaunchpad,
-    OpenSpotlight,
+    /// `by_key`: with the hotkey, so it appears at once.
+    OpenSpotlight {
+        by_key: bool,
+    },
     OpenAltTab {
         reverse: bool,
         sticky: bool,
@@ -276,6 +286,7 @@ enum ShellCommand {
     ExportDiagnostics,
     ReportBug,
     RequestFeature,
+    RetrySaveConfig,
     ToggleTheme,
     NextWallpaper,
     ToggleWallpaperBlur,
@@ -292,6 +303,7 @@ enum ShellCommand {
     ApplyConfig(AppConfig),
     ApplyWidgetsDelta(glass_core::WidgetsConfig, Option<glass_core::WeatherConfig>),
     SyncSystemSettings,
+    ClockChanged,
     DisplayChanged,
     GraphicsDeviceLost,
     DwmColorizationChanged,
@@ -339,7 +351,7 @@ fn command_opens_ui(cmd: &ShellCommand) -> bool {
     matches!(
         cmd,
         ShellCommand::OpenLaunchpad
-            | ShellCommand::OpenSpotlight
+            | ShellCommand::OpenSpotlight { .. }
             | ShellCommand::OpenAltTab { .. }
             | ShellCommand::OpenWidgetGallery
             | ShellCommand::ToggleSystemLogoMenu
@@ -404,6 +416,30 @@ fn show_switch_notice(config: &AppConfig, kind: StatusEventKind, name: &'static 
             suppressed,
         },
         Some(tone),
+    );
+}
+
+/// Tells once that the settings could not be written, with a button that tries again. During a game
+/// or Do Not Disturb the message waits.
+fn show_save_failure_if_any(config: &AppConfig) {
+    if !AppConfig::save_failure_notice_due()
+        || !config.notifications.enabled
+        || is_focus_dnd_active()
+        || is_monitor_in_fullscreen_game(glass_gfx::monitor_from_cursor().rect)
+        || !AppConfig::take_save_failure_notice()
+    {
+        return;
+    }
+    let lang = detect_os_lang(&config.general.language);
+    show_update_toast_themed(
+        lang.t("set.save_failed"),
+        lang.t("common.retry"),
+        &effective_theme_for(config),
+        lang.is_rtl(),
+        Box::new(|| {
+            push_cmd(ShellCommand::RetrySaveConfig);
+            wake_main_loop();
+        }),
     );
 }
 
@@ -651,13 +687,18 @@ fn now_millis() -> u64 {
 fn push_cmd(cmd: ShellCommand) {
     // Settings can sit behind other windows: a second request brings it back instead of queueing
     // another copy for later.
-    if matches!(
-        cmd,
-        ShellCommand::OpenSettings | ShellCommand::OpenSettingsTab(_)
-    ) && IN_SETTINGS_MODAL.load(Ordering::Acquire)
-        && glass_settings_ui::focus_open_settings()
-    {
-        return;
+    if IN_SETTINGS_MODAL.load(Ordering::Acquire) {
+        let shown = match cmd {
+            ShellCommand::OpenSettingsTab(tab) => {
+                glass_settings_ui::show_tab_in_open_settings(tab)
+                    || glass_settings_ui::focus_open_settings()
+            }
+            ShellCommand::OpenSettings => glass_settings_ui::focus_open_settings(),
+            _ => false,
+        };
+        if shown {
+            return;
+        }
     }
     CMD_QUEUE.with(|q| {
         if let Ok(mut guard) = q.try_borrow_mut() {
@@ -1290,7 +1331,7 @@ fn open_spotlight_over_settings() {
             push_cmd(ShellCommand::OpenSettingsTab(tab));
         }
     };
-    match show_spotlight_themed(&theme, lang) {
+    match show_spotlight_themed(&theme, lang, true) {
         SpotlightOutcome::None => {}
         SpotlightOutcome::OpenSettings => {
             glass_settings_ui::focus_open_settings();
@@ -1310,7 +1351,7 @@ fn open_spotlight_over_settings() {
         SpotlightOutcome::ToggleTheme => {
             if let Some(cfg) = glass_settings_ui::open_settings_config() {
                 let dark = !cfg.theme.dark_mode;
-                glass_settings_ui::change_open_settings_config(|c| {
+                glass_settings_ui::change_open_settings_config(move |c| {
                     c.apply_explicit_dark_mode(dark)
                 });
             }
@@ -1323,7 +1364,9 @@ fn open_spotlight_over_settings() {
         SpotlightOutcome::ToggleWallpaperBlur => {
             if let Some(cfg) = glass_settings_ui::open_settings_config() {
                 let blur = toggled_wallpaper_blur(&cfg);
-                glass_settings_ui::change_open_settings_config(|c| c.wallpaper.blur_pct = blur);
+                glass_settings_ui::change_open_settings_config(move |c| {
+                    c.wallpaper.blur_pct = blur
+                });
                 if let Some(cfg) = glass_settings_ui::open_settings_config() {
                     reapply_wallpaper_effects(&cfg, session_hwnd_from_guard());
                 }
@@ -1485,7 +1528,9 @@ fn create_standalone_island(cfg: &AppConfig) -> Option<StandaloneIslandControlle
         cfg.clone(),
         Box::new(|act| match act {
             StandaloneIslandAction::OpenSettings => push_cmd(ShellCommand::OpenSettings),
-            StandaloneIslandAction::OpenSpotlight => push_cmd(ShellCommand::OpenSpotlight),
+            StandaloneIslandAction::OpenSpotlight => {
+                push_cmd(ShellCommand::OpenSpotlight { by_key: false })
+            }
             StandaloneIslandAction::OpenControlCenter => push_cmd(ShellCommand::OpenControlCenter),
             StandaloneIslandAction::OpenWidgets => push_cmd(ShellCommand::OpenWidgetGallery),
             StandaloneIslandAction::OpenSystemMenu => push_cmd(ShellCommand::ToggleSystemLogoMenu),
@@ -2237,6 +2282,11 @@ unsafe extern "system" fn session_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_TIMECHANGE => {
+            push_cmd(ShellCommand::ClockChanged);
+            wake_main_loop();
+            LRESULT(0)
+        }
         WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
             if !is_applying_managed_work_area() {
                 let picture = windows::Win32::UI::WindowsAndMessaging::SPI_SETDESKWALLPAPER;
@@ -2313,7 +2363,7 @@ unsafe extern "system" fn session_wnd_proc(
                 } else if IN_SETTINGS_MODAL.load(Ordering::Acquire) {
                     open_spotlight_over_settings();
                 } else {
-                    push_cmd(ShellCommand::OpenSpotlight);
+                    push_cmd(ShellCommand::OpenSpotlight { by_key: true });
                     wake_main_loop();
                 }
             } else if IN_SETTINGS_MODAL.load(Ordering::Acquire) {
@@ -2484,7 +2534,11 @@ unsafe extern "system" fn session_wnd_proc(
         }
         WM_TIMER if wparam.0 == TIMER_PODS_STOP_ID => {
             let _ = KillTimer(hwnd, TIMER_PODS_STOP_ID);
-            stop_pods_watch();
+            record_pods_history();
+            // Ear detection keeps listening between the battery windows.
+            if !EAR_WATCH.load(Ordering::Acquire) {
+                stop_pods_watch();
+            }
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == TIMER_BT_PROBE_ID => {
@@ -2610,6 +2664,69 @@ fn is_abort_panic(message: &str) -> bool {
         || message.contains("panic in a destructor during cleanup")
 }
 
+/// Set while the scan stays on for ear detection.
+static EAR_WATCH: AtomicBool = AtomicBool::new(false);
+
+/// Stores the charge of the earphones heard in the latest scan window.
+fn record_pods_history() {
+    for d in get_cached_bt_devices().unwrap_or_default() {
+        if d.state != BtConnectionState::Connected {
+            continue;
+        }
+        let Some(pods) = d.apple_pid.and_then(fresh_pods_battery) else {
+            continue;
+        };
+        if let Some(pct) = pods.headline_pct() {
+            let charging = [pods.single, pods.left, pods.right]
+                .into_iter()
+                .flatten()
+                .any(|p| p.charging);
+            record_battery(&bt_battery_key(d.address), pct, charging);
+        }
+    }
+}
+
+/// Stores what Windows just enumerated. Earphones read over the air are stored per scan instead.
+fn record_bt_history(devices: &[BtDeviceInfo]) {
+    for d in devices {
+        // Never mix sources: what Windows says about AirPods is not what they say themselves.
+        if d.state != BtConnectionState::Connected || d.apple_pid.is_some_and(is_proximity_model) {
+            continue;
+        }
+        if let Some(pct) = d.battery_pct {
+            record_battery(&bt_battery_key(d.address), pct, false);
+        }
+    }
+}
+
+/// Gamepads that Bluetooth does not already list with a percentage.
+fn unlisted_gamepads(devices: &[BtDeviceInfo]) -> Vec<Gamepad> {
+    let listed: Vec<u8> = devices
+        .iter()
+        .filter(|d| {
+            d.state == BtConnectionState::Connected && d.device_type == BtDeviceType::Gamepad
+        })
+        .filter_map(|d| d.battery_pct)
+        .collect();
+    without_listed(gamepads(), &listed)
+}
+
+/// XInput gives a level, not a number: it goes into the name, and no percentage is shown.
+fn gamepad_card(pad: &Gamepad, lang: UiLang) -> IslandBluetoothCard {
+    IslandBluetoothCard {
+        name: format!(
+            "{} · {}",
+            lang.t("bt.gamepad"),
+            lang.t(pad.level.label_key())
+        ),
+        battery_pct: None,
+        connected: true,
+        is_audio: false,
+        pods: None,
+        glyph: glass_core::DeviceGlyph::Gamepad,
+    }
+}
+
 /// Listens for earphone broadcasts; readings wake the main loop.
 fn watch_earphones(product_ids: &[u16]) {
     let on_change: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(|| {
@@ -2673,12 +2790,12 @@ fn mouse_card(mouse: &DongleMouse) -> IslandBluetoothCard {
     }
 }
 
-/// Bluetooth devices first, then mice on their own receivers.
-fn publish_device_cards(devices: &[BtDeviceInfo]) {
+/// Bluetooth devices first, then mice on their own receivers, then XInput gamepads.
+fn publish_device_cards(devices: &[BtDeviceInfo], lang: UiLang) {
     let mut cards: Vec<IslandBluetoothCard> = devices
         .iter()
         .map(|d| IslandBluetoothCard {
-            name: d.name.clone(),
+            name: d.display_name(),
             battery_pct: d.battery_pct,
             connected: d.state == BtConnectionState::Connected,
             pods: d.pods,
@@ -2690,6 +2807,11 @@ fn publish_device_cards(devices: &[BtDeviceInfo]) {
         })
         .collect();
     cards.extend(dongle_mice().iter().map(mouse_card));
+    cards.extend(
+        unlisted_gamepads(devices)
+            .iter()
+            .map(|p| gamepad_card(p, lang)),
+    );
     set_glass_island_bt_devices_snapshot(cards);
 }
 
@@ -3005,7 +3127,7 @@ fn main() {
                 }
             }
             DockAction::OpenLaunchpad => push_cmd(ShellCommand::OpenLaunchpad),
-            DockAction::OpenSpotlight => push_cmd(ShellCommand::OpenSpotlight),
+            DockAction::OpenSpotlight => push_cmd(ShellCommand::OpenSpotlight { by_key: false }),
             DockAction::OpenSettings => push_cmd(ShellCommand::OpenSettings),
             DockAction::OpenDockSettings => {
                 push_cmd(ShellCommand::OpenSettingsTab(SettingsTab::Dock))
@@ -3019,8 +3141,9 @@ fn main() {
                 if glass_settings_ui::open_settings_config()
                     .is_some_and(|open| open.dock.pinned_apps != cfg.dock.pinned_apps)
                 {
-                    glass_settings_ui::change_open_settings_config(|c| {
-                        c.dock.pinned_apps = cfg.dock.pinned_apps.clone();
+                    let pins = cfg.dock.pinned_apps.clone();
+                    glass_settings_ui::change_open_settings_config(move |c| {
+                        c.dock.pinned_apps = pins.clone();
                     });
                 }
                 push_cmd(ShellCommand::ApplyConfig(cfg));
@@ -3084,7 +3207,7 @@ fn main() {
             TopBarAction::OpenNotificationsSettings => push_cmd(ShellCommand::OpenSettingsTab(
                 SettingsTab::NotificationsPrivacy,
             )),
-            TopBarAction::OpenSpotlight => push_cmd(ShellCommand::OpenSpotlight),
+            TopBarAction::OpenSpotlight => push_cmd(ShellCommand::OpenSpotlight { by_key: false }),
             TopBarAction::OpenWidgetGallery => push_cmd(ShellCommand::OpenWidgetGallery),
             TopBarAction::ToggleTheme => push_cmd(ShellCommand::ToggleTheme),
             TopBarAction::ExportBackup => push_cmd(ShellCommand::ExportBackup),
@@ -3121,6 +3244,7 @@ fn main() {
                         finished: t.finished,
                         display_secs: t.display_secs,
                         total_secs: t.total_secs,
+                        focus: None,
                     }
                 }));
             }
@@ -3128,6 +3252,7 @@ fn main() {
     )
     .map_err(|e| log_create_error("Widgets", &e))
     .ok();
+    glass_powertools::set_focus_waker(wake_main_loop);
     glass_powertools::set_glass_island_timer_command_callback(Box::new(|cmd| {
         let toggle_pause = matches!(cmd, glass_powertools::IslandTimerCommand::TogglePause);
         glass_widgets::control_active_widget_timer(toggle_pause);
@@ -3469,11 +3594,27 @@ fn main() {
         let mut pods_ids: Vec<u16> = Vec::new();
         // What the battery timers were last armed for.
         let mut armed: Option<(Option<ProbeCadence>, bool, bool)> = None;
+        // Earphones the ear detection scan listens to, and how many buds were in ears.
+        let mut ear_ids: Vec<u16> = Vec::new();
+        let mut last_worn: Option<u8> = None;
+        // Gamepad alerts that wait for the Bluetooth list to know the pad.
+        let mut pads_wait = false;
+        let mut names_shown = glass_core::device_names_generation();
 
         loop {
             if let Ok(mut g) = PENDING_BT_DEVICES.try_lock() {
                 if let Some(devs) = g.take() {
+                    record_bt_history(&devs);
                     push_cmd(ShellCommand::BluetoothDevicesReady(devs));
+                }
+            }
+            if names_shown != glass_core::device_names_generation() {
+                names_shown = glass_core::device_names_generation();
+                if let Some(devs) = get_cached_bt_devices() {
+                    publish_device_cards(&devs, detect_os_lang(&config.general.language));
+                }
+                if let Some(ref w) = widgets {
+                    w.refresh_batteries();
                 }
             }
             let cadence = probe_cadence(ProbeContext {
@@ -3504,10 +3645,42 @@ fn main() {
                     push_cmd(ShellCommand::ScanPods);
                 }
             }
+            // Ear detection needs the scan all the time, not in battery windows. A game, a lock
+            // and a dark screen still keep the radio off.
+            let ear_want = config.notifications.pause_on_ear_removal
+                && !pods_ids.is_empty()
+                && cadence.is_some();
+            EAR_WATCH.store(ear_want, Ordering::Release);
+            if ear_want {
+                if ear_ids != pods_ids {
+                    ear_ids = pods_ids.clone();
+                    watch_earphones(&pods_ids);
+                }
+            } else if !ear_ids.is_empty() {
+                ear_ids.clear();
+                last_worn = None;
+                stop_ear_pause();
+                stop_pods_watch();
+            }
             if DONGLE_MICE_DIRTY.swap(false, Ordering::AcqRel) {
                 push_cmd(ShellCommand::DongleMiceReady);
             }
             if PODS_BATTERY_DIRTY.swap(false, Ordering::AcqRel) {
+                if ear_want {
+                    let worn = pods_ids.iter().find_map(|&id| Some((id, pods_worn(id)?)));
+                    if let Some((id, now)) = worn {
+                        if let Some(before) = last_worn.filter(|&b| b != now) {
+                            let name = get_cached_bt_devices()
+                                .unwrap_or_default()
+                                .into_iter()
+                                .find(|d| d.apple_pid == Some(id))
+                                .map(|d| d.name)
+                                .unwrap_or_default();
+                            on_worn_change(before, now, &name);
+                        }
+                        last_worn = Some(now);
+                    }
+                }
                 if let Some(devs) = refresh_cached_pods() {
                     push_cmd(ShellCommand::BluetoothDevicesReady(devs));
                 }
@@ -3516,6 +3689,9 @@ fn main() {
                 if let Some(ssid) = g.take() {
                     push_cmd(ShellCommand::WifiStatusReady(ssid));
                 }
+            }
+            if !session_locked && !display_off {
+                show_save_failure_if_any(&config);
             }
             if let Ok(mut g) = STARTUP_UPDATE_TOAST.try_lock() {
                 if let Some(rel) = g.take() {
@@ -3576,6 +3752,10 @@ fn main() {
                 }
             }
 
+            if let Some(key) = glass_powertools::take_focus_notice() {
+                let lang = detect_os_lang(&config.general.language);
+                push_cmd(ShellCommand::ShowTimerToast(lang.t(key).to_string()));
+            }
             while let Some(cmd) = CMD_QUEUE.with(|q| q.borrow_mut().pop_front()) {
                 if command_opens_ui(&cmd) {
                     boost_for_user_ui(
@@ -3904,11 +4084,11 @@ fn main() {
                             }
                         }
                     }
-                    ShellCommand::OpenSpotlight => {
+                    ShellCommand::OpenSpotlight { by_key } => {
                         if config.general.spotlight_enabled {
                             let lang = detect_os_lang(&config.general.language);
                             let eff_theme = effective_theme_for(&config);
-                            match show_spotlight_themed(&eff_theme, lang) {
+                            match show_spotlight_themed(&eff_theme, lang, by_key) {
                                 SpotlightOutcome::OpenSettings => {
                                     push_cmd(ShellCommand::OpenSettings)
                                 }
@@ -4357,7 +4537,9 @@ fn main() {
                                 dwell_ms: 3_000,
                                 theme: &eff_theme,
                                 rtl: lang.is_rtl(),
-                                suppressed: false,
+                                suppressed: is_monitor_in_fullscreen_game(
+                                    glass_gfx::monitor_from_cursor().rect,
+                                ),
                             });
                         }
                     }
@@ -4614,6 +4796,10 @@ fn main() {
                         export_diagnostics_interactive(&config, dock.hwnd);
                     }
                     ShellCommand::ReportBug => open_bug_report(),
+                    ShellCommand::RetrySaveConfig => {
+                        // `save` logs a failure and brings the message back.
+                        let _ = AppConfig::retry_unsaved();
+                    }
                     ShellCommand::RequestFeature => {
                         open_url_in_browser(GITHUB_FEATURE_REQUEST_URL);
                     }
@@ -4869,6 +5055,8 @@ fn main() {
                         );
                     }
                     ShellCommand::SyncSystemSettings => {
+                        // A new time zone is announced as a changed setting.
+                        push_cmd(ShellCommand::ClockChanged);
                         sync_managed_monitor_work_areas();
                         let os_reduced_motion = is_os_reduced_motion_enabled();
                         glass_gfx::set_global_motion(&config.animations, os_reduced_motion);
@@ -4937,6 +5125,11 @@ fn main() {
                             if let Some(ref tb) = topbar {
                                 tb.refresh_adaptive_color();
                             }
+                        }
+                    }
+                    ShellCommand::ClockChanged => {
+                        if let Some(ref w) = widgets {
+                            w.clock_changed();
                         }
                     }
                     ShellCommand::GraphicsDeviceLost => {
@@ -5130,12 +5323,22 @@ fn main() {
                                     // A mouse asleep at startup or plug-in gets a few early retries.
                                     for attempt in 0..DONGLE_RETRIES {
                                         let pass = refresh_dongle_mice();
-                                        DONGLE_PRESENT.store(pass.present, Ordering::Release);
-                                        if pass.present {
+                                        for m in &pass.fresh {
+                                            record_battery(
+                                                &hid_battery_key(m.vendor_id, m.product_id),
+                                                m.pct,
+                                                m.charging,
+                                            );
+                                        }
+                                        // Gamepads share the poll: same cost rules, same pauses.
+                                        let pads_changed = refresh_gamepads();
+                                        let present = pass.present || !gamepads().is_empty();
+                                        DONGLE_PRESENT.store(present, Ordering::Release);
+                                        if present {
                                             // Lets the loop arm the poll timer.
                                             wake_main_loop();
                                         }
-                                        if pass.changed {
+                                        if pass.changed || pads_changed {
                                             DONGLE_MICE_DIRTY.store(true, Ordering::Release);
                                             wake_main_loop();
                                         }
@@ -5155,9 +5358,9 @@ fn main() {
                         }
                     }
                     ShellCommand::DongleMiceReady => {
-                        publish_device_cards(
-                            &prev_bt_devices.values().cloned().collect::<Vec<_>>(),
-                        );
+                        let bt: Vec<BtDeviceInfo> = prev_bt_devices.values().cloned().collect();
+                        let lang = detect_os_lang(&config.general.language);
+                        publish_device_cards(&bt, lang);
                         if let Some(ref w) = widgets {
                             w.refresh_batteries();
                         }
@@ -5203,21 +5406,50 @@ fn main() {
                         }
                         announced_mice
                             .retain(|id| mice.iter().any(|m| (m.vendor_id, m.product_id) == *id));
+                        // A pad just plugged in is not in the Bluetooth list yet: alerts wait.
+                        pads_wait = BT_PROBE_IN_FLIGHT.load(Ordering::Acquire)
+                            || PENDING_BT_DEVICES.lock().is_ok_and(|g| g.is_some());
+                        let pads = if pads_wait {
+                            Vec::new()
+                        } else {
+                            unlisted_gamepads(&bt)
+                        };
+                        for pad in pads {
+                            let went_low = low_battery_due(
+                                &mut low_warned,
+                                (1u64 << 62) | u64::from(pad.slot),
+                                pad.level.ring_pct(),
+                                false,
+                                can_show,
+                            );
+                            if went_low && can_show {
+                                let _ = emit_bluetooth_status(
+                                    gamepad_card(&pad, lang),
+                                    lang.t("bt.low_battery"),
+                                    &effective_theme_for(&config),
+                                    lang.is_rtl(),
+                                    false,
+                                );
+                            }
+                        }
                     }
                     ShellCommand::BluetoothDevicesReady(devs) => {
+                        if std::mem::take(&mut pads_wait) {
+                            push_cmd(ShellCommand::DongleMiceReady);
+                        }
                         let connected_pods = connected_pods_product_ids(&devs);
                         if connected_pods != pods_ids {
                             pods_ids = connected_pods;
                             let paused = armed.is_some_and(|(c, ..)| c.is_none());
                             if pods_ids.is_empty() || paused {
-                                // Also forgets readings of devices that left.
-                                watch_earphones(&pods_ids);
+                                // The ear detection block above resets itself on the next turn.
+                                set_pods_wanted(&pods_ids);
                                 stop_pods_watch();
                             } else {
                                 push_cmd(ShellCommand::ScanPods);
                             }
                         }
-                        publish_device_cards(&devs);
+                        publish_device_cards(&devs, detect_os_lang(&config.general.language));
                         let suppressed = is_focus_dnd_active()
                             || is_monitor_in_fullscreen_game(glass_gfx::monitor_from_cursor().rect);
                         if bt_seeded && config.notifications.enabled && !suppressed {
@@ -5290,8 +5522,9 @@ fn main() {
                                             t
                                         }
                                     };
-                                    let resolved_name = if !d.name.trim().is_empty() {
-                                        d.name.trim().to_string()
+                                    let shown = d.display_name();
+                                    let resolved_name = if !shown.trim().is_empty() {
+                                        shown.trim().to_string()
                                     } else if let Some(old_name) = prev_bt_devices
                                         .get(&d.address)
                                         .map(|o| o.name.trim())
@@ -5328,8 +5561,9 @@ fn main() {
                                             | BtDeviceType::Headphones
                                             | BtDeviceType::Speaker
                                     );
-                                    let resolved_name = if !old.name.trim().is_empty() {
-                                        old.name.trim().to_string()
+                                    let shown = old.display_name();
+                                    let resolved_name = if !shown.trim().is_empty() {
+                                        shown.trim().to_string()
                                     } else {
                                         "Bluetooth".to_string()
                                     };
@@ -5699,6 +5933,8 @@ fn main() {
         }
     }
 
+    // The last chance for changes that could not be written; `save` logs a failure.
+    let _ = AppConfig::retry_unsaved();
     glass_gfx::perf_trace_flush_now();
     glass_gfx::clear_bg_shell_tick();
 
@@ -5716,6 +5952,8 @@ fn main() {
     drop(standalone_island);
     drop(topbar);
     drop(dock);
+    // Its thread posts to the session window and uses WinRT: both must still be there.
+    drop(toggle_watcher);
     drop(session_window);
     restore_all_hidden_tray_windows();
     glass_win_shell::restore_all_display_gamma_ramps();
@@ -5727,6 +5965,7 @@ fn main() {
     unsafe {
         shutdown_ui_caches_and_gfx();
         stop_pods_watch();
+        shutdown_ear_pause();
         shutdown_audio_thread_locals();
         OleUninitialize();
     }
@@ -5802,7 +6041,9 @@ mod tests {
 
     #[test]
     fn user_ui_requests_leave_eco_qos_background_work_does_not() {
-        assert!(command_opens_ui(&ShellCommand::OpenSpotlight));
+        assert!(command_opens_ui(&ShellCommand::OpenSpotlight {
+            by_key: true
+        }));
         assert!(command_opens_ui(&ShellCommand::OpenAltTab {
             reverse: false,
             sticky: false

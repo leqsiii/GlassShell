@@ -1,6 +1,7 @@
 pub mod alt_tab;
 pub mod color_picker;
 pub mod display_ddc;
+mod focus_timer;
 pub mod glass_island;
 pub mod grab_move;
 mod input_hooks;
@@ -28,28 +29,32 @@ pub use display_ddc::{
     set_display_brightness_for_monitor, set_power_display_ddc_enabled, BrightnessState,
     DisplayBrightnessInfo,
 };
+pub use focus_timer::{
+    focus_timer_active, set_focus_waker, take_focus_notice, toggle_focus_timer, FocusPhase,
+};
 pub use glass_core::SemanticBadgeTone;
 pub use glass_island::{
     apply_glass_island_config, current_glass_island_config, destroy_glass_island,
     dispatch_glass_island_timer_command, drain_glass_island_events,
     fire_glass_island_notification_click, get_glass_island_bt_devices_snapshot,
     get_glass_island_timer_snapshot, get_glass_island_transfer_snapshot, glass_island_clock_24h,
-    glass_island_dock_clearance, glass_island_flash_layout, glass_island_notify_bluetooth,
-    glass_island_notify_level, glass_island_notify_power, glass_island_set_fullscreen_hidden,
-    glass_island_shelf_add_paths, glass_island_shelf_clear, glass_island_shelf_items,
-    glass_island_shelf_remove, glass_island_show_notification, glass_island_show_toast,
-    glass_island_top_clearance, glass_island_update_media, glass_island_update_media_info,
-    is_glass_island_animating, is_glass_island_enabled, latest_glass_island_media,
-    register_glass_island_standalone_hwnd, register_glass_island_topbar_hwnd,
-    retracted_island_transform, sanitize_layout_tag, set_glass_island_bt_devices_snapshot,
-    set_glass_island_config_snapshot, set_glass_island_dock_clearance,
-    set_glass_island_notification_callback, set_glass_island_standalone_active,
-    set_glass_island_timer_command_callback, set_glass_island_timer_snapshot,
-    set_glass_island_top_clearance, set_glass_island_transfer_snapshot, set_glass_island_wake_hwnd,
-    step_glass_island_frame, IslandBluetoothCard, IslandEvent, IslandLevelCard, IslandNote,
-    IslandNoteQueue, IslandPowerCard, IslandPriority, IslandPriorityQueue, IslandShelfItem,
-    IslandTimerCommand, IslandTimerSnapshot, IslandTransferSnapshot, TopEdgeDwellState,
-    ISLAND_SHELF_MAX_ITEMS, TOP_EDGE_DWELL_MS, TOP_EDGE_ZONE_DIP, WM_APP_ISLAND_EVENT,
+    glass_island_dock_clearance, glass_island_flash_layout, glass_island_mixer_updated,
+    glass_island_notify_bluetooth, glass_island_notify_level, glass_island_notify_power,
+    glass_island_set_fullscreen_hidden, glass_island_shelf_add_paths, glass_island_shelf_clear,
+    glass_island_shelf_items, glass_island_shelf_remove, glass_island_show_notification,
+    glass_island_show_toast, glass_island_top_clearance, glass_island_update_media,
+    glass_island_update_media_info, is_glass_island_animating, is_glass_island_enabled,
+    latest_glass_island_media, register_glass_island_standalone_hwnd,
+    register_glass_island_topbar_hwnd, retracted_island_transform, sanitize_layout_tag,
+    set_glass_island_bt_devices_snapshot, set_glass_island_config_snapshot,
+    set_glass_island_dock_clearance, set_glass_island_notification_callback,
+    set_glass_island_standalone_active, set_glass_island_timer_command_callback,
+    set_glass_island_timer_snapshot, set_glass_island_top_clearance,
+    set_glass_island_transfer_snapshot, set_glass_island_wake_hwnd, step_glass_island_frame,
+    IslandBluetoothCard, IslandEvent, IslandLevelCard, IslandNote, IslandNoteQueue,
+    IslandPowerCard, IslandPriority, IslandPriorityQueue, IslandShelfItem, IslandTimerCommand,
+    IslandTimerSnapshot, IslandTransferSnapshot, TopEdgeDwellState, ISLAND_SHELF_MAX_ITEMS,
+    TOP_EDGE_DWELL_MS, TOP_EDGE_ZONE_DIP, WM_APP_ISLAND_EVENT,
 };
 pub use grab_move::set_grab_move_enabled;
 pub use input_hooks::{reinstall_input_hooks, shutdown_input_hooks};

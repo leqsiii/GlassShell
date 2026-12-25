@@ -587,13 +587,41 @@ pub(super) fn draw_charge_bar(p: &PageCtx, r: D2D_RECT_F, bat: &BatteryDetails) 
 /// The Island where it will sit, with the kinds of content that are switched on.
 pub(super) fn draw_island_live_preview(p: &PageCtx, stage: D2D_RECT_F) {
     let cfg = &p.st.config.topbar;
-    let isl = &cfg.glass_island;
-    let notch = isl.mode == GlassIslandMode::TopBarNotch;
-    let bar = notch.then(|| preview_menu_bar(p, stage));
-    if !cfg.glass_island_enabled {
+    let mut bar_top = stage.top;
+    if cfg.glass_island.mode == GlassIslandMode::TopBarNotch {
+        draw_bar_with_island(p, stage);
+        if cfg.glass_island_enabled {
+            return;
+        }
+        // Below the bar, which keeps the modules it shows without the Island.
+        bar_top += 58.0;
+    }
+    let pill = island_pill_rect(p, stage, bar_top);
+    if cfg.glass_island_enabled {
+        draw_island_pill(p, pill);
         return;
     }
-    let s = &p.st.surface;
+    // Switched off: an empty faint pill that says so.
+    let round = (pill.bottom - pill.top) * 0.5;
+    fill_round(p, pill, round, color_with_alpha(BLACK, 0.45));
+    let lang = glass_win_shell::detect_os_lang(&p.st.config.general.language);
+    let cy = (pill.top + pill.bottom) * 0.5;
+    preview_text(
+        p,
+        lang.t("common.off"),
+        p.tokens.typography.secondary,
+        FontWeight::SemiBold,
+        TextAlign::Center,
+        D2D_RECT_F {
+            top: cy - 12.0,
+            bottom: cy + 12.0,
+            ..stage
+        },
+        WHITE,
+    );
+}
+
+fn island_chips(isl: &glass_core::config::GlassIslandConfig) -> Vec<TopBarChip> {
     let mut chips: Vec<TopBarChip> = Vec::new();
     if isl.show_media {
         chips.push(TopBarChip::Media);
@@ -619,28 +647,58 @@ pub(super) fn draw_island_live_preview(p: &PageCtx, stage: D2D_RECT_F) {
     if isl.show_camera_mic {
         chips.push(TopBarChip::Privacy);
     }
-    let k = if notch {
+    chips
+}
+
+/// How much larger or smaller than on the bar the Island is.
+fn island_scale(isl: &glass_core::config::GlassIslandConfig) -> f32 {
+    if isl.mode == GlassIslandMode::TopBarNotch {
         1.0
     } else {
         isl.standalone_scale.clamp(0.7, 1.3)
-    };
-    let (h, step) = (30.0 * k, 26.0 * k);
-    let w = (chips.len() as f32 * step + 22.0 * k).max(84.0 * k);
+    }
+}
+
+/// From one kind of content to the next. The bar in the picture is short, so there they stand closer.
+fn island_step(isl: &glass_core::config::GlassIslandConfig) -> f32 {
+    if isl.mode == GlassIslandMode::TopBarNotch {
+        18.0
+    } else {
+        26.0 * island_scale(isl)
+    }
+}
+
+pub(super) fn island_pill_rect(p: &PageCtx, stage: D2D_RECT_F, bar_top: f32) -> D2D_RECT_F {
+    let isl = &p.st.config.topbar.glass_island;
+    let k = island_scale(isl);
+    let h = 30.0 * k;
+    let w = (island_chips(isl).len() as f32 * island_step(isl) + 22.0 * k).max(84.0 * k);
     let cx = (stage.left + stage.right) * 0.5;
     let offset = (isl.standalone_offset_y * 0.5).clamp(0.0, 34.0);
     let top = match isl.mode {
-        GlassIslandMode::TopBarNotch => bar.map_or(stage.top, |b| b.top),
+        GlassIslandMode::TopBarNotch => bar_top,
         GlassIslandMode::StandaloneTop => stage.top + 10.0 + offset,
         GlassIslandMode::StandaloneBottom => stage.bottom - 10.0 - offset - h,
     };
-    let pill = D2D_RECT_F {
+    D2D_RECT_F {
         left: cx - w * 0.5,
         top,
         right: cx + w * 0.5,
         bottom: top + h,
-    };
+    }
+}
+
+pub(super) fn draw_island_pill(p: &PageCtx, pill: D2D_RECT_F) {
+    let isl = &p.st.config.topbar.glass_island;
+    let s = &p.st.surface;
+    let chips = island_chips(isl);
+    let k = island_scale(isl);
+    let step = island_step(isl);
+    let h = pill.bottom - pill.top;
+    let cx = (pill.left + pill.right) * 0.5;
     preview_shadow(p, pill, h * 0.5);
     fill_round(p, pill, h * 0.5, BLACK);
+
     let y = (pill.top + pill.bottom) * 0.5;
     let x0 = cx - (chips.len() as f32 - 1.0) * step * 0.5;
     let sz = 13.0 * k;

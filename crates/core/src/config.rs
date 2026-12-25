@@ -10,6 +10,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 static UNINSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
+/// What the last failed save has left undone.
+struct SaveState {
+    unsaved: Option<Box<AppConfig>>,
+    /// The user has not been told yet. Set by the first failure only, not by every next one.
+    notice: bool,
+}
+
+static SAVE_STATE: std::sync::Mutex<SaveState> = std::sync::Mutex::new(SaveState {
+    unsaved: None,
+    notice: false,
+});
+
+fn save_state() -> std::sync::MutexGuard<'static, SaveState> {
+    SAVE_STATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub const CONFIG_SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -359,6 +375,10 @@ pub struct NotificationConfig {
     pub sounds_enabled: bool,
     #[serde(default = "default_true")]
     pub battery_alerts: bool,
+    /// Pause the players when an AirPods or Beats bud comes out. Off by default: it keeps the
+    /// Bluetooth scan running while such earphones are connected.
+    #[serde(default)]
+    pub pause_on_ear_removal: bool,
     #[serde(default = "default_true")]
     pub media_toast: bool,
     /// Opt-in Windows Notification Bridge (portable: reads the Windows notification database).
@@ -390,6 +410,7 @@ impl Default for NotificationConfig {
             update_notifications: true,
             sounds_enabled: false,
             battery_alerts: true,
+            pause_on_ear_removal: false,
             media_toast: true,
             windows_bridge_enabled: false,
             show_windows_banners: true,
@@ -935,6 +956,29 @@ impl Default for BatteryConfig {
     }
 }
 
+/// Largest shift of the lyrics against the music, either way.
+pub const LYRICS_OFFSET_MAX_MS: i32 = 3_000;
+
+/// What every surface that shows lyrics follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LyricsPrefs {
+    pub enabled: bool,
+    pub words: bool,
+    pub offset_ms: i32,
+}
+
+impl MediaConfig {
+    pub fn lyrics(&self) -> LyricsPrefs {
+        LyricsPrefs {
+            enabled: self.lyrics_enabled,
+            words: self.lyrics_words,
+            offset_ms: self
+                .lyrics_offset_ms
+                .clamp(-LYRICS_OFFSET_MAX_MS, LYRICS_OFFSET_MAX_MS),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaConfig {
     #[serde(default = "default_true")]
@@ -951,6 +995,19 @@ pub struct MediaConfig {
     pub visualizer_in_island: bool,
     #[serde(default = "default_true")]
     pub visualizer_in_widget: bool,
+    /// The page of the opened player: the lyrics. Remembered between openings.
+    #[serde(default)]
+    pub lyrics_in_player: bool,
+    /// Synced lyrics in the Glass Island, the player and the music widget. Off by default: the
+    /// title and the artist of the song are sent to lrclib.net.
+    #[serde(default)]
+    pub lyrics_enabled: bool,
+    /// Fill the line word by word, when the song has word times.
+    #[serde(default = "default_true")]
+    pub lyrics_words: bool,
+    /// Shifts the lyrics against the music: plus shows them earlier.
+    #[serde(default)]
+    pub lyrics_offset_ms: i32,
     /// The wave in the "now playing" banner.
     #[serde(default)]
     pub visualizer_in_banner: bool,
@@ -978,6 +1035,10 @@ impl Default for MediaConfig {
             visualizer_in_topbar: false,
             visualizer_in_island: true,
             visualizer_in_widget: true,
+            lyrics_in_player: false,
+            lyrics_enabled: false,
+            lyrics_words: true,
+            lyrics_offset_ms: 0,
             visualizer_in_banner: false,
             visualizer_beat_border: true,
             beat_border_in_island: true,
@@ -2894,12 +2955,64 @@ impl AppConfig {
         if UNINSTALL_IN_PROGRESS.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let result = self.save_to(&Self::config_path(), &Self::backup_path());
+        // Held during the write, so an older copy never counts as the newest one.
+        let mut state = save_state();
+        let result = self.save_and_note(&Self::config_path(), &Self::backup_path(), &mut state);
         // Most callers cannot do anything about a failed save, so it is logged here for all of them.
         if let Err(ref e) = result {
             Self::log_save_error(Err(e.clone()));
         }
         result
+    }
+
+    /// [`Self::save`] for changes that take effect only when they are saved, such as the draft of
+    /// Settings: a failed write is the caller's to report and is never repeated behind its back.
+    pub fn save_transaction(&self) -> Result<(), String> {
+        if UNINSTALL_IN_PROGRESS.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let mut state = save_state();
+        self.save_draft(&Self::config_path(), &Self::backup_path(), &mut state)
+    }
+
+    fn save_draft(&self, path: &Path, bak: &Path, state: &mut SaveState) -> Result<(), String> {
+        let result = self.save_to(path, bak);
+        if let Err(e) = &result {
+            Self::log_save_error(Err(e.clone()));
+        } else {
+            // It holds everything the shell had, so an older copy must not come back over it.
+            state.unsaved = None;
+            state.notice = false;
+        }
+        result
+    }
+
+    fn save_and_note(&self, path: &Path, bak: &Path, state: &mut SaveState) -> Result<(), String> {
+        let result = self.save_to(path, bak);
+        if result.is_ok() {
+            state.unsaved = None;
+            state.notice = false;
+        } else {
+            state.notice |= state.unsaved.is_none();
+            state.unsaved = Some(Box::new(self.clone()));
+        }
+        result
+    }
+
+    /// Cheap enough for every pass of the main loop; never waits for a save on another thread.
+    pub fn save_failure_notice_due() -> bool {
+        SAVE_STATE.try_lock().is_ok_and(|state| state.notice)
+    }
+
+    /// `true` once after saving began to fail: the user has to know the changes may be lost.
+    pub fn take_save_failure_notice() -> bool {
+        std::mem::take(&mut save_state().notice)
+    }
+
+    /// Writes the settings the last failed save has left. Does nothing when all is saved.
+    pub fn retry_unsaved() -> Result<(), String> {
+        let unsaved = save_state().unsaved.take();
+        unsaved.map_or(Ok(()), |cfg| cfg.save())
     }
 
     fn save_to(&self, path: &Path, bak: &Path) -> Result<(), String> {
@@ -2923,7 +3036,14 @@ impl AppConfig {
         let main_is_valid =
             fs::read_to_string(path).is_ok_and(|text| Self::parse_and_migrate(&text, None).is_ok());
         if main_is_valid {
-            let _ = fs::copy(path, bak);
+            // The settings themselves can still be saved.
+            if let Err(e) = fs::copy(path, bak) {
+                crate::logging::log_msg(
+                    LogLevel::Warn,
+                    "config",
+                    &format!("backup copy failed: {e}"),
+                );
+            }
         }
         let exe_dir = paths::current_paths().exe_dir;
         let portable_cfg = self.normalize_paths_for_export(Some(&exe_dir));
@@ -3947,6 +4067,72 @@ show_track_toast = true
         assert_eq!(fs::read_to_string(&bak).unwrap(), cfg_with_icon(62.0));
         let restored = AppConfig::load_from_path(&path).expect("restored from backup");
         assert_eq!(restored.dock.icon_size, 62.0);
+    }
+
+    #[test]
+    fn a_failed_save_is_told_once_and_kept_for_a_retry() {
+        let (path, bak) = scratch_config("save_fails");
+        let mut state = SaveState {
+            unsaved: None,
+            notice: false,
+        };
+        let mut cfg = AppConfig::default();
+        // A folder in place of the file cannot be written over.
+        fs::create_dir(&path).unwrap();
+        assert!(cfg.save_and_note(&path, &bak, &mut state).is_err());
+        assert!(std::mem::take(&mut state.notice));
+        cfg.dock.icon_size = 62.0;
+        assert!(cfg.save_and_note(&path, &bak, &mut state).is_err());
+        assert!(!state.notice, "no message for every next failure");
+
+        fs::remove_dir(&path).unwrap();
+        // The newest settings are the ones that wait.
+        let left = state.unsaved.take().unwrap();
+        left.save_and_note(&path, &bak, &mut state).unwrap();
+        assert!(state.unsaved.is_none());
+        let (again, _) = AppConfig::load_or_create_at(&path, &bak);
+        assert_eq!(again.dock.icon_size, 62.0);
+    }
+
+    #[test]
+    fn a_draft_that_was_not_saved_does_not_come_back_with_the_retry() {
+        let (path, bak) = scratch_config("draft_fails");
+        let mut state = SaveState {
+            unsaved: None,
+            notice: false,
+        };
+        let with_icon = |size| {
+            let mut cfg = AppConfig::default();
+            cfg.dock.icon_size = size;
+            cfg
+        };
+        fs::create_dir(&path).unwrap();
+        assert!(with_icon(62.0).save_draft(&path, &bak, &mut state).is_err());
+        assert!(state.unsaved.is_none() && !state.notice);
+        // A change that already works in the shell still waits, whatever the draft does.
+        assert!(with_icon(50.0)
+            .save_and_note(&path, &bak, &mut state)
+            .is_err());
+        assert!(with_icon(62.0).save_draft(&path, &bak, &mut state).is_err());
+        assert_eq!(state.unsaved.as_ref().unwrap().dock.icon_size, 50.0);
+
+        fs::remove_dir(&path).unwrap();
+        with_icon(70.0).save_draft(&path, &bak, &mut state).unwrap();
+        assert!(state.unsaved.is_none(), "the newer file is not overwritten");
+    }
+
+    #[test]
+    fn a_failed_backup_copy_does_not_stop_the_save() {
+        let (path, bak) = scratch_config("backup_fails");
+        fs::write(&path, cfg_with_icon(50.0)).unwrap();
+        fs::create_dir(&bak).unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.dock.icon_size = 62.0;
+        cfg.save_to(&path, &bak).unwrap();
+        assert_eq!(
+            AppConfig::load_from_path(&path).unwrap().dock.icon_size,
+            62.0
+        );
     }
 
     #[test]

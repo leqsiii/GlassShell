@@ -9,6 +9,24 @@ use crate::zip_store::write_zip_archive;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// What the user wrote or where they are says nothing about a fault.
+fn strip_personal_content(cfg: &mut AppConfig) {
+    cfg.topbar.weather = crate::config::WeatherConfig {
+        enabled: cfg.topbar.weather.enabled,
+        use_fahrenheit: cfg.topbar.weather.use_fahrenheit,
+        ..Default::default()
+    };
+    for widget in &mut cfg.widgets.items {
+        widget.note_title.clear();
+        widget.note_text.clear();
+        widget.note_others.clear();
+        widget.city_override.clear();
+        widget.weather_lat_override = None;
+        widget.weather_lon_override = None;
+        widget.pinned_title_hint.clear();
+    }
+}
+
 pub fn export_diagnostics_zip(
     cfg: &AppConfig,
     system_specs_summary: &str,
@@ -32,7 +50,8 @@ pub fn export_diagnostics_zip(
     );
 
     let exe_dir = p.exe_dir.clone();
-    let sanitized_cfg = cfg.normalize_paths_for_export(Some(&exe_dir));
+    let mut sanitized_cfg = cfg.normalize_paths_for_export(Some(&exe_dir));
+    strip_personal_content(&mut sanitized_cfg);
     let mut cfg_toml = toml::to_string_pretty(&sanitized_cfg).unwrap_or_default();
     cfg_toml = redact_sensitive_text(&cfg_toml);
 

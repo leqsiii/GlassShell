@@ -6,9 +6,9 @@ use glass_core::{
 use glass_gfx::{
     clamp_popup_rect_in_work_area, color_with_alpha, contrasting_text_on, dpi_from_wm_dpichanged,
     draw_liquid_glass_card, draw_traffic_lights, draw_vec_search, force_foreground_window,
-    is_windows_11_or_newer, monitor_from_cursor, monitor_from_point, ActiveModalGuard,
-    DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, PopupAlignX, PopupAlignY,
-    RoundedBlurBackdrop, TextAlign, TrafficLightKind,
+    has_native_blur, monitor_from_cursor, monitor_from_point, ActiveModalGuard, DesignTokens,
+    FontWeight, GfxSurface, GlassBackdropWindow, PopupAlignX, PopupAlignY, RoundedBlurBackdrop,
+    TextAlign, TrafficLightKind,
 };
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -849,7 +849,7 @@ impl GalleryState {
                                 let by = r.top + (r.bottom - r.top) * fy;
                                 if let Ok(bb) = self
                                     .surface
-                                    .get_or_create_brush(color_with_alpha(col, col.a * 0.45))
+                                    .get_or_create_brush(color_with_alpha(col, 0.45))
                                 {
                                     ctx.FillEllipse(
                                         &windows::Win32::Graphics::Direct2D::D2D1_ELLIPSE {
@@ -1552,7 +1552,7 @@ pub fn show_widget_gallery_ex(
 
         let tokens = DesignTokens::from_theme(theme);
         let backdrop = if tokens.effects.blur_enabled {
-            if is_windows_11_or_newer() {
+            if has_native_blur() {
                 match RoundedBlurBackdrop::new(hwnd, tokens.effects.blur_sigma) {
                     Ok(bd) => GalBackdrop::Win11(bd),
                     Err(_) => GlassBackdropWindow::new_with_blur(tokens.dark, true)

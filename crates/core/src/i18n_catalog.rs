@@ -1044,7 +1044,7 @@ const CATALOG: &[Entry] = &[
     (
         "topbar.live_preview",
         [
-            "Live TopBar Preview", "Попередній перегляд TopBar", "Предпросмотр TopBar", "معاينة TopBar الحية",
+            "Live TopBar Preview", "Попередній перегляд TopBar", "Предпросмотр верхней панели", "معاينة TopBar الحية",
             "Преглед на TopBar на живо", "TopBar 实时预览", "TopBar 即時預覽", "Živý náhled TopBar",
             "Live TopBar-voorbeeld", "Aperçu TopBar en direct", "Live-TopBar-Vorschau", "Ζωντανή προεπισκόπηση TopBar",
             "Élő TopBar előnézet", "Anteprima live TopBar", "TopBarライブプレビュー", "TopBar 실시간 미리보기",
@@ -1068,7 +1068,7 @@ const CATALOG: &[Entry] = &[
     (
         "topbar.edit_modules",
         [
-            "Edit TopBar Modules…", "Редагувати модулі TopBar…", "Редактировать модули TopBar…", "تعديل وحدات TopBar…",
+            "Edit TopBar Modules…", "Редагувати модулі TopBar…", "Редактировать модули верхней панели…", "تعديل وحدات TopBar…",
             "Редактирай модули на TopBar…", "编辑 TopBar 模块…", "編輯 TopBar 模組…", "Upravit moduly TopBar…",
             "TopBar-modules bewerken…", "Modifier les modules TopBar…", "TopBar-Module bearbeiten…", "Επεξεργασία ενοτήτων TopBar…",
             "TopBar modulok szerkesztése…", "Modifica moduli TopBar…", "TopBarモジュールを編集…", "TopBar 모듈 편집…",

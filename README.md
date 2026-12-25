@@ -72,7 +72,7 @@ Pinned apps, recent files, all apps, your folders and power in one glass panel, 
   </tr>
   <tr>
     <td valign="top"><b>Control Center.</b> Wi-Fi, Bluetooth, Night Light, brightness of every display, and sound with a mixer for each app.</td>
-    <td valign="top"><b>Glass Island (Beta).</b> Music, timers, notifications, a file shelf and your devices in one small place.</td>
+    <td valign="top"><b>Glass Island.</b> Music with synced lyrics (beta), app volume, a focus timer, notifications, a file shelf and your devices in one small place.</td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/weather.webp" alt="Weather panel"></td>
@@ -119,13 +119,13 @@ Icons grow under the pointer, and a running app shows its real windows. Pin apps
   <img src="docs/screenshots/themes.webp" width="100%" alt="The Appearance page of Settings in the dark and the light theme">
 </p>
 
-17 pages of settings with a live preview on top. Choose the theme, the accent, the glass, the blur and the corner size, or let GlassShell follow Windows or a schedule. 18 wallpapers are included.
+18 pages of settings, with a live preview where it helps. Choose the theme, the accent, the glass, the blur and the corner size, or let GlassShell follow Windows or a schedule. 18 wallpapers are included.
 
 ### 11 desktop widgets
 
 **Clock** · **Calendar** · **Weather** · **Battery** · **Notes** · **Photos** · **Notifications** · **Media** · **Calculator** · **Smart Stack** · **Pinned Window**
 
-Drag them anywhere and they snap to a grid. Battery also shows AirPods, Beats and some 2.4 GHz mice. Timers keep the right time in the background and survive a restart.
+Drag them anywhere and they snap to a grid. Battery also shows AirPods, Beats, Xbox gamepads and some 2.4 GHz mice, with the time left once it has seen enough of the discharge. Timers keep the right time in the background and survive a restart.
 
 <details>
 <summary><b>The full list of features</b></summary>
@@ -141,10 +141,12 @@ Drag them anywhere and they snap to a grid. Battery also shows AirPods, Beats an
 - 5-bar and 28-bar visualizers that stop using the CPU on silence or pause, with a switch for each place.
 - Hold a dragged file on the right corner to minimize all windows and drop it on the desktop.
 - Own projection menu for `Win + P`.
+- Your own names for Bluetooth devices, and a pause when an AirPods or Beats bud comes out.
 
 **Dock and several monitors**
 - Correct app recognition, sharp Store app icons and no duplicate icons.
 - Media controls in window previews.
+- The menu of an app opens its recent files.
 - A Top Bar on every screen with its own layout, or one bar split over two screens.
 - The Dock can follow the pointer from screen to screen.
 - The part of the bottom edge that shows a hidden Dock can be a short strip in the center or the whole edge.
@@ -162,6 +164,7 @@ Drag them anywhere and they snap to a grid. Battery also shows AirPods, Beats an
 - Clipboard History is encrypted with DPAPI, skips password managers and can pause for 5 minutes.
 
 **Settings and data**
+- One *Music* page for the visualizer, the glow to the beat and the lyrics.
 - Search with `Ctrl + F`, a reset button for each section, and a color editor with a contrast check.
 - Performance profiles: Low Resource, Balanced and High Quality.
 - High contrast and reduced transparency are supported.
@@ -179,7 +182,7 @@ English, Українська, Русский, العربية, Deutsch, Françai
 
 **Portable:**
 
-1. Download `GlassShell-v1.1.2-Windows-x64-Portable.zip` from [Releases](https://github.com/leqsiii/GlassShell/releases).
+1. Download the file that ends in `Windows-x64-Portable.zip` from the [latest release](https://github.com/leqsiii/GlassShell/releases/latest).
 2. Extract it into any folder you can write to, for example `D:\Apps\GlassShell\` or a USB stick.
 3. Run `glass_shell.exe`.
 

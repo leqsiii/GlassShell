@@ -70,7 +70,7 @@ pub fn draw_battery_gauge(
     fg: D2D1_COLOR_F,
     text_scale: f32,
 ) {
-    let track = color_with_alpha(fg, 0.14 * fg.a);
+    let track = color_with_alpha(fg, 0.14);
     let col = if part.pct <= LOW_BATTERY_PCT && !part.charging {
         tokens.danger
     } else {

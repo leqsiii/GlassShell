@@ -1,5 +1,5 @@
 use crate::backdrop::{
-    compute_backdrop_inset_for_os, defer_window_pos_pair, is_windows_11_or_newer,
+    compute_backdrop_inset_for_os, defer_window_pos_pair, has_native_blur, is_windows_11_or_newer,
     GlassBackdropWindow,
 };
 use crate::composition_blur::RoundedBlurBackdrop;
@@ -589,7 +589,8 @@ fn thread_capture_for_window(hwnd: HWND) -> HWND {
 /// How long the UI thread waits for the hook thread to start.
 const MOUSE_HOOK_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
-struct HookThread {
+/// A low-level hook on a thread of its own, so a busy UI thread never delays input.
+pub struct HookThread {
     tid: u32,
     join: std::thread::JoinHandle<()>,
 }
@@ -597,7 +598,8 @@ struct HookThread {
 impl HookThread {
     /// Runs `install` on its own thread and pumps messages there until `stop`, then runs `remove`.
     /// `None` when the hook was not installed or the thread did not answer within `timeout`.
-    fn spawn(
+    pub fn spawn(
+        name: &'static str,
         timeout: std::time::Duration,
         install: impl FnOnce() -> windows::core::Result<HHOOK> + Send + 'static,
         remove: impl FnOnce(HHOOK) + Send + 'static,
@@ -606,7 +608,7 @@ impl HookThread {
         // comes too late gets an error and removes its hook, so nobody has to wait for it.
         let (tx, rx) = std::sync::mpsc::sync_channel::<Option<u32>>(0);
         let join = std::thread::Builder::new()
-            .name("glass-mouse-hook".into())
+            .name(name.into())
             .spawn(move || {
                 let mut msg = MSG::default();
                 // SAFETY: `msg` is a valid buffer. The call creates the message queue of this
@@ -620,7 +622,7 @@ impl HookThread {
                         log_msg(
                             LogLevel::Warn,
                             "popover",
-                            &format!("WH_MOUSE_LL hook install failed: {e}"),
+                            &format!("{name}: install failed: {e}"),
                         );
                         // Nobody listens any more after a timeout, which was logged there.
                         let _ = tx.send(None);
@@ -644,7 +646,7 @@ impl HookThread {
                 log_msg(
                     LogLevel::Warn,
                     "popover",
-                    &format!("glass-mouse-hook thread spawn failed: {e}"),
+                    &format!("{name}: thread spawn failed: {e}"),
                 );
             })
             .ok()?;
@@ -654,14 +656,14 @@ impl HookThread {
                 log_msg(
                     LogLevel::Warn,
                     "popover",
-                    &format!("glass-mouse-hook did not become ready: {e}"),
+                    &format!("{name}: not ready: {e}"),
                 );
                 None
             }
         }
     }
 
-    fn stop(self) {
+    pub fn stop(self) {
         // SAFETY: `join` is still held, so the thread id has not been reused; the thread created
         // its message queue before it reported the id.
         if let Err(e) = unsafe { PostThreadMessageW(self.tid, WM_QUIT, WPARAM(0), LPARAM(0)) } {
@@ -669,12 +671,12 @@ impl HookThread {
             log_msg(
                 LogLevel::Warn,
                 "popover",
-                &format!("glass-mouse-hook WM_QUIT failed: {e}"),
+                &format!("WM_QUIT to a hook thread failed: {e}"),
             );
             return;
         }
         if self.join.join().is_err() {
-            log_msg(LogLevel::Error, "popover", "glass-mouse-hook panicked");
+            log_msg(LogLevel::Error, "popover", "A hook thread panicked");
         }
     }
 }
@@ -698,6 +700,7 @@ impl TransientMouseHook {
         let mut state = MOUSE_HOOK.lock().unwrap_or_else(|e| e.into_inner());
         if state.refs == 0 {
             state.thread = Some(HookThread::spawn(
+                "glass-mouse-hook",
                 MOUSE_HOOK_READY_TIMEOUT,
                 // SAFETY: the callback uses only atomics and thread-safe Win32 calls, and the
                 // thread that installs it pumps messages right after.
@@ -792,7 +795,7 @@ pub fn is_quiet_popup(hwnd: HWND) -> bool {
 /// one menu to the next blinks. The popup is shown without activation instead, and the keys it
 /// needs are forwarded to it until this guard is dropped.
 pub struct QuietPopup {
-    keys: HHOOK,
+    keys: Option<HookThread>,
     foreground: HWINEVENTHOOK,
     prev_popup: isize,
     prev_owner: isize,
@@ -816,18 +819,24 @@ impl QuietPopup {
             }
             let process = OpenProcess(PROCESS_QUERY_INFORMATION, false, pid).ok()?;
             let _ = CloseHandle(process);
-            let keys = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(quiet_popup_key_proc), None, 0)
-            {
-                Ok(hook) => hook,
-                Err(e) => {
-                    log_msg(
-                        LogLevel::Warn,
-                        "popover",
-                        &format!("Keyboard hook failed, the menu takes focus instead: {e}"),
-                    );
-                    return None;
-                }
-            };
+            // A failure is logged by the thread; the menu takes focus then.
+            let keys = HookThread::spawn(
+                "glass-menu-keys",
+                MOUSE_HOOK_READY_TIMEOUT,
+                // SAFETY: the callback uses only atomics and thread-safe Win32 calls, and the
+                // thread that installs it pumps messages right after.
+                || SetWindowsHookExW(WH_KEYBOARD_LL, Some(quiet_popup_key_proc), None, 0),
+                |hook| {
+                    // SAFETY: `hook` was installed by this thread and is removed once.
+                    if let Err(e) = UnhookWindowsHookEx(hook) {
+                        log_msg(
+                            LogLevel::Warn,
+                            "popover",
+                            &format!("Keyboard hook was not removed: {e}"),
+                        );
+                    }
+                },
+            )?;
             let foreground = SetWinEventHook(
                 EVENT_SYSTEM_FOREGROUND,
                 EVENT_SYSTEM_FOREGROUND,
@@ -845,7 +854,7 @@ impl QuietPopup {
                 );
             }
             Some(Self {
-                keys,
+                keys: Some(keys),
                 foreground,
                 prev_popup: QUIET_POPUP_HWND.swap(popup.0 as isize, Ordering::SeqCst),
                 prev_owner: QUIET_OWNER_HWND.swap(owner.0 as isize, Ordering::SeqCst),
@@ -858,9 +867,11 @@ impl Drop for QuietPopup {
     fn drop(&mut self) {
         QUIET_POPUP_HWND.store(self.prev_popup, Ordering::SeqCst);
         QUIET_OWNER_HWND.store(self.prev_owner, Ordering::SeqCst);
-        // SAFETY: both hooks were installed by this guard on this thread.
+        if let Some(keys) = self.keys.take() {
+            keys.stop();
+        }
+        // SAFETY: the event hook was installed by this guard on this thread.
         unsafe {
-            let _ = UnhookWindowsHookEx(self.keys);
             if !self.foreground.0.is_null() {
                 let _ = UnhookWinEvent(self.foreground);
             }
@@ -2295,9 +2306,7 @@ impl PopoverState {
                 let _ = DestroyWindow(sub_hwnd);
                 return;
             }
-            let (mut comp_blur, backdrop) = if tokens.effects.blur_enabled
-                && is_windows_11_or_newer()
-            {
+            let (mut comp_blur, backdrop) = if tokens.effects.blur_enabled && has_native_blur() {
                 match RoundedBlurBackdrop::new(sub_hwnd, SurfaceRole::FloatingPopover.blur_dip()) {
                     Ok(cb) => (Some(cb), None),
                     Err(_) => (
@@ -2358,10 +2367,10 @@ impl PopoverState {
                     let pad_px = (2.0 * dpi / 96.0).round() as i32;
                     bd.sync_rounded(
                         sub_hwnd,
-                        x_px + pad_px + ix,
-                        y_px + pad_px + iy,
-                        (w_px - (pad_px + ix) * 2).max(2),
-                        (h_px - (pad_px + iy) * 2).max(2),
+                        x_px + pad_px,
+                        y_px + pad_px,
+                        (w_px - pad_px * 2).max(2),
+                        (h_px - pad_px * 2).max(2),
                         rad_px,
                     );
                     defer_window_pos_pair(
@@ -3020,6 +3029,39 @@ pub fn show_glass_popover_themed(
 }
 
 /// RTL-aware variant of [`show_glass_popover_themed`].
+/// Puts new rows into the submenu of the open menu that holds the row `id`, and redraws it if it is
+/// on screen. `false` when no such menu is open.
+pub fn replace_open_submenu(id: usize, rows: Vec<PopoverEntry>) -> bool {
+    POPOVER.with(|cell| {
+        let Ok(mut guard) = cell.try_borrow_mut() else {
+            return false;
+        };
+        let Some(st) = guard.as_mut().filter(|st| !st.closing && !st.closed) else {
+            return false;
+        };
+        let found = st
+            .entries
+            .iter_mut()
+            .enumerate()
+            .find_map(|(i, e)| match e {
+                PopoverEntry::Submenu { items, .. } if items.iter().any(|r| r.id() == Some(id)) => {
+                    Some((i, items))
+                }
+                _ => None,
+            });
+        let Some((row, items)) = found else {
+            return false;
+        };
+        *items = rows;
+        if st.submenu.as_ref().is_some_and(|sub| sub.parent_idx == row) {
+            let focus = st.submenu_has_focus;
+            st.close_submenu();
+            st.sync_submenu_for_row(row, focus);
+        }
+        true
+    })
+}
+
 pub fn show_glass_popover_themed_rtl(
     anchor_x_px: i32,
     anchor_y_px: i32,
@@ -3123,7 +3165,7 @@ pub fn show_glass_popover_themed_rtl(
 
         // Prefer Win11 single-HWND `RoundedBlurBackdrop` (exact geometric corner clip, zero
         // protruding square/8-DIP corners); fall back to `GlassBackdropWindow` on Win10.
-        let (comp_blur, backdrop) = if tokens.effects.blur_enabled && is_windows_11_or_newer() {
+        let (comp_blur, backdrop) = if tokens.effects.blur_enabled && has_native_blur() {
             match RoundedBlurBackdrop::new(temp_hwnd, SurfaceRole::FloatingPopover.blur_dip()) {
                 Ok(cb) => (Some(cb), None),
                 Err(_) => (
@@ -3632,6 +3674,7 @@ mod tests {
     fn hook_thread_stops_and_removes_its_hook() {
         let (removed_tx, removed) = std::sync::mpsc::channel();
         let thread = HookThread::spawn(
+            "glass-test-hook",
             TEST_WAIT,
             || Ok(HHOOK::default()),
             move |_| removed_tx.send(()).unwrap(),
@@ -3648,6 +3691,7 @@ mod tests {
         let (go_tx, go) = std::sync::mpsc::channel::<()>();
         let (removed_tx, removed) = std::sync::mpsc::channel();
         let thread = HookThread::spawn(
+            "glass-test-hook",
             std::time::Duration::from_millis(10),
             move || {
                 // Installed only after the caller has given up.
@@ -3664,6 +3708,7 @@ mod tests {
     #[test]
     fn failed_hook_install_is_reported() {
         let thread = HookThread::spawn(
+            "glass-test-hook",
             TEST_WAIT,
             || {
                 Err(windows::core::Error::from(

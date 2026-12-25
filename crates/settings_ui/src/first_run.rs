@@ -5,15 +5,15 @@
 //! automatically when absent on a desktop PC). Releases `GfxSurface` & trims GPU memory on exit.
 
 use glass_core::{
-    DevicePresetInput, FirstRunPresetSelection, PerformanceProfile, SemanticBadgeTone, SurfaceRole,
-    ThemeConfig, UiLang,
+    DevicePresetInput, FirstRunPresetSelection, PerformanceProfile, SurfaceRole, ThemeConfig,
+    UiLang,
 };
 use glass_gfx::{
     clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, draw_button, draw_dialog_frame,
-    draw_focus_ring, draw_inset_row_divider, draw_segmented_control_animated, draw_semantic_badge,
-    draw_toggle, is_device_loss_hr, monitor_from_cursor, os_backdrop_tier, ActiveModalGuard,
-    ButtonVariant, ControlAnims, ControlState, DesignTokens, FontWeight, GfxSurface,
-    GlassBackdropWindow, OsBackdropTier, PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign,
+    draw_focus_ring, draw_inset_row_divider, draw_segmented_control_animated, draw_toggle,
+    is_device_loss_hr, monitor_from_cursor, os_backdrop_tier, ActiveModalGuard, ButtonVariant,
+    ControlAnims, ControlState, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow,
+    OsBackdropTier, PopupAlignX, PopupAlignY, RoundedBlurBackdrop, TextAlign,
 };
 use std::cell::RefCell;
 use windows::core::w;
@@ -208,18 +208,16 @@ fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
         }
 
         // Borderless hairline toggles (zero nested box!), hiding absent hardware rows
-        let mut rows: Vec<(&str, bool, HitId, bool)> = vec![
+        let mut rows: Vec<(&str, bool, HitId)> = vec![
             (
                 st.lang.t("dock_cfg.enable"),
                 st.sel.dock_enabled,
                 HitId::ToggleDock,
-                false,
             ),
             (
                 st.lang.t("tb_cfg.enable"),
                 st.sel.topbar_enabled,
                 HitId::ToggleTopBar,
-                false,
             ),
         ];
         if st.input.has_battery {
@@ -227,7 +225,6 @@ fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
                 st.lang.t("setup.mod_battery"),
                 st.sel.show_battery,
                 HitId::ToggleBattery,
-                false,
             ));
         }
         if st.input.has_wifi || st.input.has_ethernet {
@@ -235,7 +232,6 @@ fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
                 st.lang.t("setup.mod_wifi"),
                 st.sel.show_wifi,
                 HitId::ToggleWifi,
-                false,
             ));
         }
         if st.input.has_bluetooth {
@@ -243,26 +239,22 @@ fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
                 st.lang.t("setup.mod_bluetooth"),
                 st.sel.show_bluetooth,
                 HitId::ToggleBluetooth,
-                false,
             ));
         }
         rows.push((
             st.lang.t("setup.mod_keyboard"),
             st.sel.show_keyboard_layout,
             HitId::ToggleKeyboard,
-            false,
         ));
         rows.push((
             st.lang.t("island.enable"),
             st.sel.glass_island_enabled,
             HitId::ToggleGlassIsland,
-            true,
         ));
         rows.push((
             st.lang.t("common.autostart"),
             st.sel.autostart,
             HitId::ToggleAutostart,
-            false,
         ));
 
         let group_top = 92.0;
@@ -276,7 +268,7 @@ fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
             bottom: group_top + row_h * rows.len() as f32,
         };
 
-        for (i, (label, on, hit, is_beta)) in rows.iter().enumerate() {
+        for (i, (label, on, hit)) in rows.iter().enumerate() {
             let ry = group_top + i as f32 * row_h;
             let row_rect = D2D_RECT_F {
                 left: group_r.left,
@@ -312,7 +304,7 @@ fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
                     );
                 }
             }
-            let txt_pad_right = if *is_beta { 108.0 } else { 62.0 };
+            let txt_pad_right = 62.0;
             let txt_r = if rtl {
                 D2D_RECT_F {
                     left: group_r.left + txt_pad_right,
@@ -346,24 +338,6 @@ fn draw_first_run_frame(st: &mut FirstRunState) -> windows::core::Result<()> {
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
                     DWRITE_MEASURING_MODE_NATURAL,
                 );
-            }
-            if *is_beta {
-                let beta_r = if rtl {
-                    D2D_RECT_F {
-                        left: group_r.left + 58.0,
-                        top: ry + (row_h - 16.0) * 0.5,
-                        right: group_r.left + 98.0,
-                        bottom: ry + (row_h + 16.0) * 0.5,
-                    }
-                } else {
-                    D2D_RECT_F {
-                        left: group_r.right - 98.0,
-                        top: ry + (row_h - 16.0) * 0.5,
-                        right: group_r.right - 58.0,
-                        bottom: ry + (row_h + 16.0) * 0.5,
-                    }
-                };
-                draw_semantic_badge(surface, beta_r, "BETA", SemanticBadgeTone::Amber, t);
             }
             let tog_r = if rtl {
                 D2D_RECT_F {

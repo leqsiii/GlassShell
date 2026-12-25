@@ -3626,7 +3626,20 @@ fn is_owned_data_entry(dir: &str, name: &str, is_dir: bool) -> bool {
         "Config" => {
             n.starts_with("config.") && (n.ends_with(".toml") || n.ends_with(".toml.tmp"))
                 || n.starts_with("topbar_modules.")
-                || matches!(n.as_str(), "update_history.toml" | "spaces.toml")
+                || matches!(
+                    n.as_str(),
+                    "update_history.toml"
+                        | "spaces.toml"
+                        | "manifest.toml"
+                        | "manifest.tmp"
+                        | "manifest.toml.tmp"
+                        | "battery_history.toml"
+                        | "battery_history.tmp"
+                        | "device_names.toml"
+                        | "device_names.tmp"
+                        | "clock_state.txt"
+                        | "clock_state.tmp"
+                )
         }
         "Backups" => {
             glass_core::backup::parse_glass_backup_ts(name).is_some()

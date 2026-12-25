@@ -457,6 +457,7 @@ struct LaunchpadState {
     page: usize,
     hovered: Option<usize>,
     /// Tile chosen with the arrow keys; it shares the hover highlight and is what Enter opens.
+    /// The icon chosen with the arrows. Apart from `hovered`: it is lit at once and does not grow.
     key_slot: Option<usize>,
     pressed_slot: Option<usize>,
     pressed_on_dots: bool,
@@ -580,7 +581,7 @@ impl LaunchpadState {
         match key_step(self.key_slot, dx, dy, len) {
             KeyStep::Slot(slot) => {
                 self.key_slot = Some(slot);
-                self.hovered = Some(slot);
+                self.hovered = None;
                 self.content_dirty = true;
                 self.mark_animating();
             }
@@ -592,7 +593,7 @@ impl LaunchpadState {
                 self.set_page(self.page - 1);
                 let last = self.page_slice().len().saturating_sub(1);
                 self.key_slot = Some(last);
-                self.hovered = Some(last);
+                self.hovered = None;
             }
             _ => {}
         }
@@ -1133,14 +1134,16 @@ impl LaunchpadState {
                 still = true;
             }
         }
+        let by_key = self.key_slot.is_some();
         let shown = self
-            .hovered
+            .key_slot
+            .or(self.hovered)
             .filter(|_| !self.closing && !(self.drag_active && self.drag_moved));
         match shown {
             Some(slot) => {
                 let origin = self.slot_origin(slot);
                 // A plate that was not on screen appears in place instead of flying in.
-                let jump = self.plate_alpha.value < 0.05 || !motion.enabled;
+                let jump = by_key || self.plate_alpha.value < 0.05 || !motion.enabled;
                 for (spring, to) in self.plate.iter_mut().zip(origin) {
                     if jump {
                         spring.snap(to);
@@ -1149,6 +1152,9 @@ impl LaunchpadState {
                     }
                 }
                 self.plate_alpha.set_target(1.0);
+                if by_key {
+                    self.plate_alpha.snap(1.0);
+                }
             }
             None => self.plate_alpha.set_target(0.0),
         }

@@ -451,23 +451,27 @@ fn correct_work_areas(retry: bool) {
 /// broadcast of Windows holds the UI thread until every window has answered, for half a second.
 fn announce_work_area() {
     unsafe extern "system" fn tell(hwnd: HWND, _: LPARAM) -> BOOL {
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        let mut class = [0u16; 64];
-        let len = GetClassNameW(hwnd, &mut class).max(0) as usize;
-        if pid != std::process::id() && !is_taskbar_class(&String::from_utf16_lossy(&class[..len]))
-        {
-            // A window may be gone by now or belong to an elevated program: not an error.
-            let _ = SendNotifyMessageW(
-                hwnd,
-                WM_SETTINGCHANGE,
-                WPARAM(SPI_SETWORKAREA.0 as usize),
-                LPARAM(0),
-            );
-        }
+        // A panic skips this window only, and never unwinds into Windows.
+        let _ = std::panic::catch_unwind(|| {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            let mut class = [0u16; 64];
+            let len = GetClassNameW(hwnd, &mut class).max(0) as usize;
+            if pid != std::process::id()
+                && !crate::taskbar::is_explorer_taskbar_class_name(&class[..len])
+            {
+                // A window may be gone by now or belong to an elevated program: not an error.
+                let _ = SendNotifyMessageW(
+                    hwnd,
+                    WM_SETTINGCHANGE,
+                    WPARAM(SPI_SETWORKAREA.0 as usize),
+                    LPARAM(0),
+                );
+            }
+        });
         BOOL(1)
     }
-    // SAFETY: the callback uses only the handle it gets and its own stack, and cannot panic.
+    // SAFETY: the callback uses only the handle it gets and its own stack, and cannot unwind.
     if let Err(e) = unsafe { EnumWindows(Some(tell), LPARAM(0)) } {
         log_msg(
             LogLevel::Warn,
@@ -475,10 +479,6 @@ fn announce_work_area() {
             &format!("New work area was not announced: {e}"),
         );
     }
-}
-
-fn is_taskbar_class(class: &str) -> bool {
-    matches!(class, "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
 }
 
 fn capture_monitor_work_area_for_rect(target_rect: RECT) {

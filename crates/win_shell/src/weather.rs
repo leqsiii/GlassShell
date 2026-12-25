@@ -148,9 +148,26 @@ fn is_valid_coords(lat: f64, lon: f64) -> bool {
         && (-180.0..=180.0).contains(&lon)
 }
 
-/// Strictly HTTPS GET against Open-Meteo allowlisted hosts only (`api.open-meteo.com`, `geocoding-api.open-meteo.com`).
-fn winhttp_get_open_meteo(host: &str, path_and_query: &str) -> Result<String, String> {
-    if host != "api.open-meteo.com" && host != "geocoding-api.open-meteo.com" {
+/// Strictly HTTPS GET against the allowlisted hosts only: Open-Meteo and, for lyrics, lrclib.net.
+pub(crate) fn winhttp_get_allowlisted(host: &str, path_and_query: &str) -> Result<String, String> {
+    winhttp_get_capped(host, path_and_query, 256 * 1024)
+}
+
+/// The error of [`winhttp_get_capped`] for an answer other than 200.
+pub(crate) fn http_status_error(status: u32) -> String {
+    format!("Server returned HTTP {status}")
+}
+
+/// [`winhttp_get_allowlisted`] with its own limit on the size of the answer.
+pub(crate) fn winhttp_get_capped(
+    host: &str,
+    path_and_query: &str,
+    max_bytes: usize,
+) -> Result<String, String> {
+    if !matches!(
+        host,
+        "api.open-meteo.com" | "geocoding-api.open-meteo.com" | "lrclib.net"
+    ) {
         return Err("Host not allowlisted".into());
     }
     // Block DNS/hosts overrides pointing allowlisted domains at private, loopback, link-local, or CGNAT IPs.
@@ -215,7 +232,7 @@ fn winhttp_get_open_meteo(host: &str, path_and_query: &str) -> Result<String, St
         WinHttpSendRequest(req, None, None, 0, 0, 0)
             .map_err(|_| "Network request failed".to_string())?;
         WinHttpReceiveResponse(req, std::ptr::null_mut())
-            .map_err(|_| "No response from weather service".to_string())?;
+            .map_err(|_| "No response from the server".to_string())?;
 
         let mut status: u32 = 0;
         let mut status_sz = std::mem::size_of::<u32>() as u32;
@@ -229,10 +246,10 @@ fn winhttp_get_open_meteo(host: &str, path_and_query: &str) -> Result<String, St
         )
         .map_err(|_| "Failed to query HTTP status".to_string())?;
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
-            return Err(format!("Blocked unexpected weather redirect HTTP {status}"));
+            return Err(format!("Blocked unexpected redirect HTTP {status}"));
         }
         if status != 200 {
-            return Err(format!("Weather service returned HTTP {status}"));
+            return Err(http_status_error(status));
         }
 
         let mut body: Vec<u8> = Vec::with_capacity(4096);
@@ -240,28 +257,28 @@ fn winhttp_get_open_meteo(host: &str, path_and_query: &str) -> Result<String, St
         loop {
             let mut avail: u32 = 0;
             WinHttpQueryDataAvailable(req, &mut avail)
-                .map_err(|_| "Failed reading weather response size".to_string())?;
+                .map_err(|_| "Failed reading response size".to_string())?;
             if avail == 0 {
                 break;
             }
             let to_read = (avail as usize).min(chunk.len());
             let mut read: u32 = 0;
             WinHttpReadData(req, chunk.as_mut_ptr() as *mut _, to_read as u32, &mut read)
-                .map_err(|_| "Failed reading weather response body".to_string())?;
+                .map_err(|_| "Failed reading response body".to_string())?;
             if read == 0 {
                 break;
             }
-            let remaining = (256 * 1024usize).saturating_sub(body.len());
+            let remaining = max_bytes.saturating_sub(body.len());
             if remaining == 0 {
-                return Err("Weather response exceeded size limit".to_string());
+                return Err("Response exceeded size limit".to_string());
             }
             let take = (read as usize).min(remaining);
             body.extend_from_slice(&chunk[..take]);
             if (read as usize) > remaining {
-                return Err("Weather response exceeded size limit".to_string());
+                return Err("Response exceeded size limit".to_string());
             }
         }
-        String::from_utf8(body).map_err(|_| "Invalid UTF-8 weather payload".to_string())
+        String::from_utf8(body).map_err(|_| "Invalid UTF-8 payload".to_string())
     }
 }
 
@@ -383,7 +400,7 @@ pub fn search_weather_locations(query: &str, lang: UiLang) -> Result<Vec<Weather
         .to_ascii_lowercase();
     let enc = url_encode_query(&capped);
     let path = format!("/v1/search?name={enc}&count=6&language={lang_code}&format=json");
-    let raw = winhttp_get_open_meteo("geocoding-api.open-meteo.com", &path)?;
+    let raw = winhttp_get_allowlisted("geocoding-api.open-meteo.com", &path)?;
     parse_geocoding_json(&raw)
 }
 
@@ -418,7 +435,7 @@ pub fn fetch_weather_forecast(
     let path = format!(
         "/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,weather_code,wind_speed_10m&daily=weather_code,temperature_2m_max,temperature_2m_min&temperature_unit={unit}&timezone=auto&forecast_days=5"
     );
-    let raw = winhttp_get_open_meteo("api.open-meteo.com", &path)?;
+    let raw = winhttp_get_allowlisted("api.open-meteo.com", &path)?;
     parse_forecast_json(&raw, use_fahrenheit)
 }
 

@@ -2,7 +2,7 @@ use glass_core::widgets::{WidgetNote, MAX_NOTES};
 use glass_core::{Spring, ThemeConfig, UiLang};
 use glass_gfx::{
     clamp_popup_rect_in_work_area, color_with_alpha, dpi_from_wm_dpichanged,
-    force_foreground_window, is_windows_11_or_newer, monitor_from_cursor, monitor_from_point,
+    force_foreground_window, has_native_blur, monitor_from_cursor, monitor_from_point,
     ActiveModalGuard, DesignTokens, FontWeight, GfxSurface, GlassBackdropWindow, PopupAlignX,
     PopupAlignY, RoundedBlurBackdrop, TextAlign,
 };
@@ -1216,7 +1216,7 @@ pub fn show_note_editor(
 
         let tokens = DesignTokens::from_theme(theme);
         let backdrop = if tokens.effects.blur_enabled {
-            if is_windows_11_or_newer() {
+            if has_native_blur() {
                 match RoundedBlurBackdrop::new(hwnd, tokens.effects.blur_sigma) {
                     Ok(bd) => NoteBackdrop::Win11(bd),
                     Err(_) => GlassBackdropWindow::new_with_blur(tokens.dark, true)

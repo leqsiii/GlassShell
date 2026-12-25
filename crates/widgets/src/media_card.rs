@@ -4,14 +4,16 @@ use crate::renderer::{
     draw_media_bars, draw_media_glow, draw_text_str, get_or_create_rounded_rect_geom, media_accent,
     CardLayer, WidgetFonts, WidgetRenderContext,
 };
-use crate::state::{media_card_layout, MediaCardLayout, WidgetHitAction};
+use crate::state::{media_card_layout, media_lyrics_page, MediaCardLayout, WidgetHitAction};
 use glass_core::WidgetSize;
 use glass_gfx::{
-    color_with_alpha, draw_specular_rim, draw_vec_media_next, draw_vec_media_pause,
+    color_with_alpha, draw_lyrics, draw_specular_rim, draw_vec_media_next, draw_vec_media_pause,
     draw_vec_media_play, draw_vec_media_prev, draw_vec_music_note, draw_vec_repeat,
-    draw_vec_shuffle, FontWeight, GfxSurface, TextAlign,
+    draw_vec_shuffle, FontWeight, GfxSurface, LyricsStyle, TextAlign,
 };
-use glass_win_shell::{format_media_duration, MediaRepeatMode};
+use glass_win_shell::{
+    format_media_duration, lyrics_for, LyricsState, MediaRepeatMode, MediaTrackInfo,
+};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
@@ -56,9 +58,12 @@ pub(crate) unsafe fn draw_media_widget(
     }
     let ink = color_with_alpha(t.text, a);
     let soft = color_with_alpha(t.text_secondary, a);
-
     if matches!(rc.layer, CardLayer::All) {
         draw_media_glow(surface, rc, a);
+    }
+    if let Some(m) = track.filter(|_| rc.instance.media_lyrics) {
+        draw_lyrics_page(surface, rc, fonts, m, a);
+        return;
     }
     draw_cover(surface, rc, &l, a);
 
@@ -264,6 +269,90 @@ unsafe fn draw_progress(
     time(&format_media_duration(pos), TextAlign::Leading);
     let left = format!("−{}", format_media_duration(m.duration_secs - pos));
     time(&left, TextAlign::Trailing);
+}
+
+/// The second page of Music: cover, titles and the words.
+///
+/// # Safety
+/// Inside the caller's frame, like every other part of the card.
+unsafe fn draw_lyrics_page(
+    surface: &GfxSurface,
+    rc: &WidgetRenderContext<'_>,
+    fonts: &WidgetFonts,
+    m: &MediaTrackInfo,
+    a: f32,
+) {
+    let t = rc.tokens;
+    let w = rc.width;
+    let mut page = media_lyrics_page(w, rc.height);
+    if rc.lang.is_rtl() {
+        for r in [&mut page.art, &mut page.title, &mut page.artist] {
+            (r.left, r.right) = (w - r.right, w - r.left);
+        }
+    }
+    let size = page.art.right - page.art.left;
+    let header = MediaCardLayout {
+        art: page.art,
+        art_radius: size * 0.2,
+        ..media_card_layout(rc.instance.size, w, rc.height)
+    };
+    draw_cover(surface, rc, &header, a);
+    let title = if m.title.trim().is_empty() {
+        m.pretty_source_app()
+    } else {
+        m.title.clone()
+    };
+    let ink = color_with_alpha(t.text, a);
+    draw_text_str(surface, &title, &fonts.body, page.title, ink);
+    let soft = color_with_alpha(t.text_secondary, a);
+    draw_text_str(surface, &m.artist, &fonts.body, page.artist, soft);
+    draw_lyrics_panel(surface, rc, fonts, m, page.panel, a);
+}
+
+/// # Safety
+/// Inside the caller's frame, like every other part of the card.
+unsafe fn draw_lyrics_panel(
+    surface: &GfxSurface,
+    rc: &WidgetRenderContext<'_>,
+    fonts: &WidgetFonts,
+    m: &MediaTrackInfo,
+    panel: D2D_RECT_F,
+    a: f32,
+) {
+    let t = rc.tokens;
+    let soft = color_with_alpha(t.text_secondary, a);
+    let state = lyrics_for(&m.source_app, &m.artist, &m.title, m.duration_secs);
+    if let LyricsState::Found(lines) = &state {
+        // The manager arms the timer for the next change itself.
+        draw_lyrics(
+            surface,
+            panel,
+            lines,
+            (rc.media_position_secs.max(0.0) * 1000.0) as u32,
+            LyricsStyle {
+                current: color_with_alpha(t.text, a),
+                dim: soft,
+                text_scale: t.text_scale,
+                motion: t.motion.enabled,
+                prefs: rc.lyrics,
+            },
+        );
+    }
+    let Some(message) = state.message_key() else {
+        return;
+    };
+    let middle = (panel.top + panel.bottom) * 0.5;
+    draw_text_str(
+        surface,
+        rc.lang.t(message),
+        &fonts.body_center,
+        D2D_RECT_F {
+            top: middle - 10.0,
+            bottom: middle + 10.0,
+            ..panel
+        },
+        soft,
+    );
 }
 
 unsafe fn draw_cover(

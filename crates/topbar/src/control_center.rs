@@ -350,6 +350,8 @@ struct CachedCcFonts {
 
 /// Releases cached Control Center snapshots on shutdown.
 pub fn clear_control_center_caches() {
+    // Direct2D objects must go before COM does.
+    crate::notch_island::clear_stroke_cache();
     if let Ok(mut g) = CC_CACHED_SNAP.lock() {
         *g = None;
     }
@@ -431,9 +433,10 @@ fn bt_tile_label(devices: Vec<BtDeviceInfo>) -> Option<String> {
         .into_iter()
         .filter(|d| d.state == BtConnectionState::Connected);
     let first = connected.next()?;
+    let name = first.display_name();
     let mut label = match first.battery_pct {
-        Some(pct) => format!("{} · {pct}%", first.name),
-        None => first.name,
+        Some(pct) => format!("{name} · {pct}%"),
+        None => name,
     };
     let others = connected.count();
     if others > 0 {
@@ -1478,7 +1481,7 @@ unsafe fn draw_hairline_h(
     } else {
         HAIRLINE_LIGHT
     };
-    if let Ok(b) = surface.get_or_create_brush(color_with_alpha(base, base.a * alpha)) {
+    if let Ok(b) = surface.get_or_create_brush(color_with_alpha(base, alpha)) {
         let py = y.round() + 0.5;
         surface.d2d_ctx.DrawLine(
             D2D_POINT_2F { x: x0, y: py },
@@ -3045,16 +3048,12 @@ impl ControlCenterState {
             } else {
                 0.0
             };
-            let mut top_c = color_with_alpha(
-                t.surface_elevated,
-                t.surface_elevated.a.max(subview_floor) * a,
-            );
-            let mut bot_c =
-                color_with_alpha(t.surface_glass, t.surface_glass.a.max(subview_floor) * a);
-            if self.view != CcView::Main {
-                top_c.a = top_c.a.max(subview_floor * a);
-                bot_c.a = bot_c.a.max(subview_floor * a);
-            }
+            // A page inside the panel is read, so it is never clearer than the floor.
+            let panel = |c: D2D1_COLOR_F| D2D1_COLOR_F {
+                a: c.a.max(subview_floor) * a,
+                ..c
+            };
+            let (top_c, bot_c) = (panel(t.surface_elevated), panel(t.surface_glass));
             let card_c = color_with_alpha(t.card, a);
             let tile_idle_c = color_with_alpha(t.surface_idle, a);
             let tile_hover_c =
@@ -3289,9 +3288,9 @@ impl ControlCenterState {
                 }
             };
             let split_div_inactive = if t.dark {
-                color_with_alpha(SPLIT_DARK, SPLIT_DARK.a * a)
+                color_with_alpha(SPLIT_DARK, a)
             } else {
-                color_with_alpha(SPLIT_LIGHT, SPLIT_LIGHT.a * a)
+                color_with_alpha(SPLIT_LIGHT, a)
             };
             let circle_btn_fill = t.frosted(
                 if t.dark {

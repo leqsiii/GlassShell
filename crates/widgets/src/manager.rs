@@ -14,7 +14,7 @@ use crate::renderer::{
 use crate::settings_modal::{show_widget_settings_modal_live, WidgetSettingsFollowUp};
 use crate::state::{
     collect_notification_items, collect_sibling_images, decode_image_bounded, edit_remove_rect,
-    edit_resize_rect, format_timer_hms, hit_test_widget_ex, media_card_layout,
+    edit_resize_rect, format_timer_hms, hit_test_widget_ex, media_card_layout, page_side_zones,
     pin_center_pick_rect, query_battery_snapshot, rect_contains, shift_year_month,
     CalcRuntimeState, CalendarGrid, ClockRuntimeState, WidgetHitAction, CALC_KEYS,
 };
@@ -24,21 +24,21 @@ use glass_core::{
     WeatherConfig, WidgetCapacityStatus, WidgetInstance, WidgetKind, WidgetSize, WidgetsConfig,
 };
 use glass_gfx::{
-    dpi_from_wm_dpichanged, is_windows_11_or_newer, monitor_from_point,
-    show_glass_popover_themed_rtl, DesignTokens, GfxSurface, GlassBackdropWindow, IconBitmap,
-    MonitorBounds, PopoverAnchor, PopoverEntry, RoundedBlurBackdrop,
+    dpi_from_wm_dpichanged, has_native_blur, monitor_from_point, show_glass_popover_themed_rtl,
+    DesignTokens, GfxSurface, GlassBackdropWindow, IconBitmap, MonitorBounds, PopoverAnchor,
+    PopoverEntry, RoundedBlurBackdrop,
 };
 use glass_win_shell::{
     attach_desktop_popup_owner_1x1, audio_viz_frame, audio_viz_hibernate_if_unused,
     audio_viz_is_quiet, audio_viz_set_client, control_media_session_async, copy_text_to_clipboard,
     detach_desktop_popup_owner, detect_os_lang, discover_desktop_host, enumerate_app_windows,
     enumerate_monitors, fetch_weather_forecast, focus_media_source_window, get_cached_weather,
-    is_energy_saver_effective, monitor_device_name_for_hmonitor, open_battery_settings,
+    is_energy_saver_effective, lyrics_for, monitor_device_name_for_hmonitor, open_battery_settings,
     open_windows_notification_center, parse_energy_saver_broadcast, pick_image_path,
     query_primary_media_with_artwork, request_clear_all_bridged_notifications,
     request_dismiss_bridged_notification, restore_and_focus_window, sample_viz_bars,
     seek_media_session, should_strip_external_hide, store_cached_weather, BatteryDetails,
-    DesktopHostInfo, LocalDateTime, MediaControlCmd, MediaSessionItem, MediaTrackInfo,
+    DesktopHostInfo, LocalDateTime, LyricsState, MediaControlCmd, MediaSessionItem, MediaTrackInfo,
     PowerSettingNotifyGuard, WeatherSnapshot, VIZ_CLIENT_WIDGET,
 };
 use std::cell::RefCell;
@@ -80,6 +80,10 @@ const TIMER_MEDIA_VIZ_ID: usize = 706;
 const TIMER_MEDIA_REFRESH_ID: usize = 707;
 /// Moves the progress bar of a playing track once a second.
 const TIMER_MEDIA_TICK_ID: usize = 708;
+/// One shot, at the next lyric line or word of a media card.
+const TIMER_MEDIA_LYRIC_ID: usize = 709;
+/// One shot, at the next local midnight, while a calendar is on screen.
+const TIMER_DAY_ID: usize = 710;
 const MEDIA_VIZ_REST_BAR: f32 = 0.14;
 
 // Context menu command IDs
@@ -236,7 +240,7 @@ impl LiveWidget {
         let need_rebuild_sigma = matches!(self.backdrop, WidgetBackdrop::Win11(_))
             && (self.backdrop_sigma - blur_sigma).abs() > 0.25;
         if matches!(self.backdrop, WidgetBackdrop::None) || need_rebuild_sigma {
-            self.backdrop = if is_windows_11_or_newer() {
+            self.backdrop = if has_native_blur() {
                 match RoundedBlurBackdrop::new(self.hwnd, blur_sigma) {
                     Ok(rb) => WidgetBackdrop::Win11(rb),
                     Err(_) => GlassBackdropWindow::new_with_blur(dark, true)
@@ -498,8 +502,7 @@ struct WidgetsHost {
     media_viz_client_on: bool,
     media_viz_timer_on: bool,
     media_tick_on: bool,
-    /// When `cached_media` was read: its position moves on from there.
-    media_read_at: Instant,
+    lyric_timer_on: bool,
     media_viz_bars: [f32; 24],
     media_viz_phase: f32,
     media_viz_pulse: f32,
@@ -513,6 +516,7 @@ struct WidgetsHost {
     fast_timer_ms: u32,
     clock_sec_timer_active: bool,
     slow_timer_active: bool,
+    day_timer_on: bool,
     last_emitted_timer_snapshot: Option<WidgetTimerSnapshot>,
     glide_last_tick: Instant,
     callback: Box<dyn FnMut(WidgetsAction)>,
@@ -776,6 +780,7 @@ fn hit_test_live_widget(
     x: f32,
     y: f32,
     hovered: bool,
+    lyrics: bool,
 ) -> Option<WidgetHitAction> {
     if is_edit_toolbar_open() {
         // While editing, the content rests: grab anywhere to move, "−" to remove, corner to resize.
@@ -795,7 +800,17 @@ fn hit_test_live_widget(
     {
         return Some(WidgetHitAction::PinPickWindow);
     }
-    hit_test_widget_ex(inst, lw.w_dip, lw.h_dip, x, y, hovered)
+    hit_test_widget_ex(inst, lw.w_dip, lw.h_dip, x, y, hovered).or_else(|| {
+        // A music card outside a stack turns its pages by the same strips. After the card's own
+        // controls, so a strip never takes a click from them.
+        if !hovered || inst.page(lyrics).1 < 2 {
+            return None;
+        }
+        page_side_zones(lw.w_dip, lw.h_dip)
+            .into_iter()
+            .find(|(_, r)| rect_contains(*r, x, y))
+            .map(|(action, _)| action)
+    })
 }
 
 impl WidgetsHost {
@@ -1173,6 +1188,13 @@ impl WidgetsHost {
                         .map(needs_slow_timer_for_widget)
                         .unwrap_or(false)
             });
+        let needs_day = base_visible
+            && self.live.values().any(|lw| {
+                self.is_widget_visible_on(lw.hmonitor, &lw.monitor_device, lw.topmost)
+                    && self
+                        .widget_instance(lw.id)
+                        .is_some_and(|w| w.active_stack_kind() == WidgetKind::Calendar)
+            });
 
         unsafe {
             if desired_fast_ms > 0 && self.fast_timer_ms != desired_fast_ms {
@@ -1198,6 +1220,39 @@ impl WidgetsHost {
                 let _ = KillTimer(self.coord_hwnd, TIMER_SLOW_TICK_ID);
                 self.slow_timer_active = false;
             }
+            if needs_day && !self.day_timer_on {
+                let wait = ms_to_next_day(&LocalDateTime::now());
+                self.day_timer_on = SetTimer(self.coord_hwnd, TIMER_DAY_ID, wait, None) != 0;
+                if !self.day_timer_on {
+                    glass_core::logging::log_msg(
+                        glass_core::LogLevel::Warn,
+                        "widgets",
+                        "The calendar has no midnight timer",
+                    );
+                }
+            } else if !needs_day && self.day_timer_on {
+                let _ = KillTimer(self.coord_hwnd, TIMER_DAY_ID);
+                self.day_timer_on = false;
+            }
+        }
+    }
+
+    /// Takes the time once for all widgets and repaints those that show what has changed. Every
+    /// timer goes through here, so none of them can hide a new minute or day from the others.
+    fn advance_clock(&mut self) {
+        let next = LocalDateTime::now();
+        let prev = std::mem::replace(&mut self.now, next);
+        let stale: Vec<isize> = self
+            .live
+            .iter()
+            .filter(|(_, lw)| {
+                self.widget_instance(lw.id)
+                    .is_some_and(|w| shows_time_change(w, &prev, &self.now))
+            })
+            .map(|(&raw, _)| raw)
+            .collect();
+        for raw in stale {
+            self.render_widget_by_hwnd(raw);
         }
     }
 
@@ -1428,15 +1483,107 @@ impl WidgetsHost {
         if let Some(frac) = seek {
             return frac * duration;
         }
-        let mut pos = m.position_secs as f32;
-        if m.is_playing {
-            let rate = f32::from(m.playback_rate_x100) / 100.0;
-            pos += self.media_read_at.elapsed().as_secs_f32() * rate;
-        }
-        pos.min(duration)
+        (m.position_ms_now() as f32 / 1000.0).min(duration)
     }
 
-    /// The one-second timer of the progress bar runs only while a visible card shows a playing track.
+    /// With lyrics off no card stays on a page that is gone.
+    fn leave_lyrics_pages(&mut self) {
+        if !self.config.media.lyrics_enabled {
+            for item in &mut self.config.widgets.items {
+                item.media_lyrics = false;
+            }
+        }
+    }
+
+    fn shows_lyrics(&self, inst: &WidgetInstance) -> bool {
+        self.config.media.lyrics_enabled
+            && inst.media_lyrics
+            && inst.active_stack_kind() == WidgetKind::Media
+    }
+
+    /// The Music cards on the screen, or only those that show the words (`true`) or the cover with
+    /// the progress bar (`false`).
+    fn visible_media_cards(&self, lyrics: Option<bool>) -> Vec<isize> {
+        self.live
+            .iter()
+            .filter(|(_, lw)| {
+                self.widget_instance(lw.id).is_some_and(|inst| {
+                    inst.active_stack_kind() == WidgetKind::Media
+                        && lyrics.is_none_or(|page| page == self.shows_lyrics(inst))
+                }) && self.is_widget_visible_on(lw.hmonitor, &lw.monitor_device, lw.topmost)
+            })
+            .map(|(&raw, _)| raw)
+            .collect()
+    }
+
+    /// The words or the time have moved: only the cards that show them are painted anew.
+    fn refresh_media_cards(&mut self, lyrics: bool) {
+        for raw in self.visible_media_cards(Some(lyrics)) {
+            if let Some(lw) = self.live.get_mut(&raw) {
+                lw.media_layers = None;
+            }
+            self.render_widget(raw, true);
+        }
+    }
+
+    fn stop_lyric_timer(&mut self) {
+        if std::mem::take(&mut self.lyric_timer_on) {
+            // SAFETY: the coordinator window belongs to this thread.
+            if let Err(e) = unsafe { KillTimer(self.coord_hwnd, TIMER_MEDIA_LYRIC_ID) } {
+                glass_core::logging::log_msg(
+                    glass_core::LogLevel::Warn,
+                    "widgets",
+                    &format!("Lyrics timer did not stop: {e}"),
+                );
+            }
+        }
+    }
+
+    /// Wakes the cards with words at their next change. Nothing is armed while the music stands or
+    /// no card shows the words. After a seek or a new setting call [`Self::stop_lyric_timer`] first.
+    fn arm_lyric_timer(&mut self) {
+        // Visualizer frames come faster than lines do: arming again would push the wake away.
+        if self.lyric_timer_on
+            || self.power_paused
+            || !self.is_visible()
+            || self.visible_media_cards(Some(true)).is_empty()
+        {
+            return;
+        }
+        let Some(m) = self.cached_media.as_ref() else {
+            return;
+        };
+        let wait = match lyrics_for(&m.source_app, &m.artist, &m.title, m.duration_secs) {
+            LyricsState::Found(lines) if m.is_playing => glass_gfx::lyrics_frame_at(
+                &lines,
+                (self.media_position(None).max(0.0) * 1000.0) as u32,
+                self.tokens.motion.enabled,
+                self.config.media.lyrics(),
+            )
+            .next_change_ms
+            // Desktop cards redraw whole, so words fill at 30 frames a second at most.
+            .map(|ms| glass_gfx::lyric_wake_ms(ms, m.playback_rate_x100, 33)),
+            state => state.look_again_ms(),
+        };
+        let Some(wait) = wait else {
+            return;
+        };
+        // SAFETY: the coordinator window belongs to this thread.
+        unsafe {
+            if SetTimer(self.coord_hwnd, TIMER_MEDIA_LYRIC_ID, wait, None) == 0 {
+                glass_core::logging::log_msg(
+                    glass_core::LogLevel::Warn,
+                    "widgets",
+                    "Lyrics timer did not start",
+                );
+                return;
+            }
+        }
+        self.lyric_timer_on = true;
+    }
+
+    /// The one-second timer of the progress bar runs only while a visible card shows the bar of a
+    /// playing track. The page with the words has no bar and its own timer.
     fn sync_media_tick(&mut self) {
         let want = self.config.widgets.enabled
             && !self.power_paused
@@ -1444,11 +1591,7 @@ impl WidgetsHost {
                 .cached_media
                 .as_ref()
                 .is_some_and(|m| m.is_playing && m.duration_secs > 0 && !m.is_live)
-            && self.live.values().any(|lw| {
-                self.widget_instance(lw.id)
-                    .is_some_and(|inst| inst.active_stack_kind() == WidgetKind::Media)
-                    && self.is_widget_visible_on(lw.hmonitor, &lw.monitor_device, lw.topmost)
-            });
+            && !self.visible_media_cards(Some(false)).is_empty();
         if want == self.media_tick_on {
             return;
         }
@@ -1533,7 +1676,8 @@ impl WidgetsHost {
         seek_media_session(&m.source_app, secs);
         // Show the new place at once; the session report follows.
         m.position_secs = secs;
-        self.media_read_at = Instant::now();
+        m.position_sample = Some((secs.saturating_mul(1000), Instant::now()));
+        self.stop_lyric_timer();
         self.drop_media_layers();
         self.repaint_visible_active_media_widgets();
         self.schedule_media_refresh();
@@ -1618,17 +1762,7 @@ impl WidgetsHost {
     }
 
     fn repaint_visible_active_media_widgets(&mut self) {
-        let targets: Vec<isize> = self
-            .live
-            .iter()
-            .filter(|(_, lw)| {
-                self.widget_instance(lw.id)
-                    .is_some_and(|w| w.active_stack_kind() == WidgetKind::Media)
-                    && self.is_widget_visible_on(lw.hmonitor, &lw.monitor_device, lw.topmost)
-            })
-            .map(|(&raw, _)| raw)
-            .collect();
-        for raw in targets {
+        for raw in self.visible_media_cards(None) {
             self.render_widget(raw, true);
         }
     }
@@ -1664,8 +1798,7 @@ impl WidgetsHost {
         let mut art_changed = false;
 
         self.cached_media = track;
-        self.media_read_at = Instant::now();
-        self.drop_media_layers();
+        self.stop_lyric_timer();
         if from_art_fetch {
             if key_changed || thumbnail.is_some() != self.cached_media_art_bgra.is_some() {
                 self.cached_media_art_key = next_key.clone();
@@ -1715,10 +1848,14 @@ impl WidgetsHost {
                 }
             }
         }
+        if track_changed || art_changed {
+            self.drop_media_layers();
+        }
         self.sync_media_viz();
         if (track_changed || art_changed) && !self.power_paused && self.is_visible() {
             self.repaint_media_consumers();
         }
+        self.arm_lyric_timer();
     }
 
     fn refresh_media_viz_tick(&mut self) {
@@ -1751,7 +1888,23 @@ impl WidgetsHost {
         }
     }
 
+    /// A click on a side strip: the next card of a stack, or the lyrics of Music.
+    fn turn_widget_page(&mut self, hwnd_raw: isize, widget_id: u64, forward: bool) {
+        let lyrics = self.config.media.lyrics_enabled;
+        let kind = self.widget_instance_mut(widget_id).and_then(|inst| {
+            inst.turn_page(forward, lyrics)
+                .then(|| inst.active_stack_kind())
+        });
+        if let Some(kind) = kind {
+            self.emit_config_changed(false);
+            self.on_stack_cycled(hwnd_raw, kind);
+        }
+    }
+
     fn on_stack_cycled(&mut self, hwnd_raw: isize, new_kind: WidgetKind) {
+        // The kept picture of a music card belongs to the page that is left.
+        self.drop_media_layers();
+        self.stop_lyric_timer();
         self.sync_timers();
         self.sync_media_viz();
         if new_kind == WidgetKind::Weather {
@@ -1760,6 +1913,7 @@ impl WidgetsHost {
             self.trigger_media_fetch();
         }
         self.render_widget_by_hwnd(hwnd_raw);
+        self.arm_lyric_timer();
     }
 
     fn reconcile_windows(&mut self) {
@@ -1928,12 +2082,16 @@ impl WidgetsHost {
         }
 
         if visible && !self.power_paused {
+            self.now = LocalDateTime::now();
             self.render_all();
             self.trigger_weather_fetch(false);
             self.trigger_media_fetch();
         }
         self.sync_timers();
         self.sync_media_viz();
+        // The shift, the word light or the cards themselves may be new.
+        self.stop_lyric_timer();
+        self.arm_lyric_timer();
         if self.live.is_empty() {
             clear_widget_font_cache();
             glass_gfx::trim_gpu_memory();
@@ -2052,7 +2210,7 @@ impl WidgetsHost {
             }
 
             let backdrop = if self.tokens.effects.blur_enabled {
-                if is_windows_11_or_newer() {
+                if has_native_blur() {
                     match RoundedBlurBackdrop::new(hwnd, self.tokens.effects.blur_sigma) {
                         Ok(mut rb) => {
                             rb.set_dark(self.tokens.dark);
@@ -2249,6 +2407,7 @@ impl WidgetsHost {
             }
         }
 
+        let reuses_layers = viz_frame && self.wants_media_viz();
         let media_viz_enabled = self.config.media.visualizer_in_widget
             && self.config.animations.enabled
             && !self.tokens.motion.reduced_motion
@@ -2304,6 +2463,7 @@ impl WidgetsHost {
                 media_seeking: lw.seek_drag.is_some(),
                 notif_hidden: &lw.notif_hidden,
                 notif_open: lw.notif_open,
+                lyrics: self.config.media.lyrics(),
                 media_viz_enabled,
                 media_beat_border,
                 media_beat_intensity,
@@ -2322,7 +2482,8 @@ impl WidgetsHost {
                 calc_state: &lw.calc_state,
                 pin_status: lw.pin_status,
             };
-            if viz_frame && !rc.editing {
+            // Kept pictures pay off only while the visualizer reuses them.
+            if reuses_layers && !rc.editing {
                 render_media_frame(&lw.surface, &rc, kept_layers).map(Some)
             } else {
                 render_widget(&lw.surface, &rc).map(|()| None)
@@ -2337,6 +2498,9 @@ impl WidgetsHost {
             }
             Err(e) => Some(e.code().0),
         };
+        if self.shows_lyrics(&inst) {
+            self.arm_lyric_timer();
+        }
         if let Some(hr) = err_hr {
             let cached_art = self.cached_media_art_bgra.clone();
             let locked = self.is_locked();
@@ -2383,6 +2547,7 @@ impl WidgetsHost {
                         media_seeking: lw.seek_drag.is_some(),
                         notif_hidden: &lw.notif_hidden,
                         notif_open: lw.notif_open,
+                        lyrics: self.config.media.lyrics(),
                         media_viz_enabled,
                         media_beat_border,
                         media_beat_intensity,
@@ -2643,40 +2808,11 @@ impl WidgetsHost {
                 DeferredModal::None
             }
             WidgetHitAction::StackPrev => {
-                let mut new_kind = None;
-                if let Some(inst) = self.widget_instance_mut(widget_id) {
-                    if !inst.stack_items.is_empty() {
-                        let len = inst.stack_items.len();
-                        inst.stack_index = (inst.stack_index + len - 1) % len;
-                        new_kind = Some(inst.active_stack_kind());
-                    }
-                }
-                self.emit_config_changed(false);
-                if let Some(k) = new_kind {
-                    self.on_stack_cycled(hwnd_raw, k);
-                } else {
-                    self.sync_timers();
-                    self.sync_media_viz();
-                    self.render_widget_by_hwnd(hwnd_raw);
-                }
+                self.turn_widget_page(hwnd_raw, widget_id, false);
                 DeferredModal::None
             }
             WidgetHitAction::StackNext => {
-                let mut new_kind = None;
-                if let Some(inst) = self.widget_instance_mut(widget_id) {
-                    if !inst.stack_items.is_empty() {
-                        inst.stack_index = (inst.stack_index + 1) % inst.stack_items.len();
-                        new_kind = Some(inst.active_stack_kind());
-                    }
-                }
-                self.emit_config_changed(false);
-                if let Some(k) = new_kind {
-                    self.on_stack_cycled(hwnd_raw, k);
-                } else {
-                    self.sync_timers();
-                    self.sync_media_viz();
-                    self.render_widget_by_hwnd(hwnd_raw);
-                }
+                self.turn_widget_page(hwnd_raw, widget_id, true);
                 DeferredModal::None
             }
             WidgetHitAction::CalcKey(idx) => {
@@ -2798,6 +2934,10 @@ impl WidgetsHost {
             if self.slow_timer_active {
                 let _ = KillTimer(self.coord_hwnd, TIMER_SLOW_TICK_ID);
                 self.slow_timer_active = false;
+            }
+            if self.day_timer_on {
+                let _ = KillTimer(self.coord_hwnd, TIMER_DAY_ID);
+                self.day_timer_on = false;
             }
             if self.media_viz_timer_on {
                 let _ = KillTimer(self.coord_hwnd, TIMER_MEDIA_VIZ_ID);
@@ -3509,9 +3649,13 @@ unsafe fn coord_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                             }
                             return;
                         }
+                        if id == TIMER_MEDIA_LYRIC_ID {
+                            host.stop_lyric_timer();
+                            host.refresh_media_cards(true);
+                            return;
+                        }
                         if id == TIMER_MEDIA_TICK_ID {
-                            host.drop_media_layers();
-                            host.repaint_visible_active_media_widgets();
+                            host.refresh_media_cards(false);
                             return;
                         }
                         if id == TIMER_STACK_SAVE_ID {
@@ -3586,43 +3730,14 @@ unsafe fn coord_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                             return;
                         }
                         if id == TIMER_CLOCK_SEC_ID {
-                            let next_now = LocalDateTime::now();
-                            let sec_changed = next_now.second != host.now.second
-                                || next_now.minute != host.now.minute
-                                || next_now.hour != host.now.hour;
-                            host.now = next_now;
-                            if sec_changed {
-                                let clock_hwnds: Vec<isize> = host
-                                    .live
-                                    .iter()
-                                    .filter(|(_, lw)| {
-                                        host.config
-                                            .widgets
-                                            .items
-                                            .iter()
-                                            .find(|w| w.id == lw.id)
-                                            .map(|w| {
-                                                w.active_stack_kind() == WidgetKind::Clock
-                                                    && w.clock_mode == ClockWidgetMode::Clock
-                                                    && w.clock_show_seconds
-                                            })
-                                            .unwrap_or(false)
-                                    })
-                                    .map(|(&raw, _)| raw)
-                                    .collect();
-                                for raw in clock_hwnds {
-                                    host.render_widget_by_hwnd(raw);
-                                }
-                            }
+                            host.advance_clock();
+                        } else if id == TIMER_DAY_ID {
+                            let _ = KillTimer(hwnd, TIMER_DAY_ID);
+                            host.day_timer_on = false;
+                            host.advance_clock();
+                            host.sync_timers();
                         } else if id == TIMER_SLOW_TICK_ID {
-                            let next_now = LocalDateTime::now();
-                            let day_changed = next_now.day != host.now.day
-                                || next_now.month != host.now.month
-                                || next_now.year != host.now.year;
-                            let time_changed = next_now.minute != host.now.minute
-                                || next_now.hour != host.now.hour
-                                || day_changed;
-                            host.now = next_now;
+                            host.advance_clock();
 
                             let has_battery_consumer = host.config.widgets.items.iter().any(|w| {
                                 let eff = w.active_stack_kind();
@@ -3679,7 +3794,7 @@ unsafe fn coord_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                                 }
                             }
 
-                            if time_changed || day_changed || bat_changed {
+                            if bat_changed {
                                 for (&raw, lw) in &host.live {
                                     if to_redraw.contains(&raw) {
                                         continue;
@@ -3691,15 +3806,8 @@ unsafe fn coord_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                                         .iter()
                                         .find(|w| w.id == lw.id)
                                         .map(|w| match w.active_stack_kind() {
-                                            WidgetKind::Clock => {
-                                                time_changed
-                                                    && w.clock_mode == ClockWidgetMode::Clock
-                                            }
-                                            WidgetKind::Calendar => day_changed,
-                                            WidgetKind::Battery => bat_changed,
-                                            WidgetKind::Notifications => {
-                                                bat_changed && w.notif_show_battery
-                                            }
+                                            WidgetKind::Battery => true,
+                                            WidgetKind::Notifications => w.notif_show_battery,
                                             _ => false,
                                         })
                                         .unwrap_or(false);
@@ -3778,10 +3886,10 @@ unsafe extern "system" fn widget_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if glass_gfx::quits_on_close(msg) {
-        return LRESULT(0);
-    }
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        if glass_gfx::quits_on_close(msg) {
+            return LRESULT(0);
+        }
         widget_wnd_proc_inner(hwnd, msg, wparam, lparam)
     }))
     .unwrap_or_else(|_| DefWindowProcW(hwnd, msg, wparam, lparam))
@@ -4141,7 +4249,14 @@ unsafe fn widget_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                             {
                                 let x = x_px as f32 * 96.0 / lw.dpi;
                                 let y = y_px as f32 * 96.0 / lw.dpi;
-                                let next = hit_test_live_widget(&inst, lw, x, y, lw.hovered);
+                                let next = hit_test_live_widget(
+                                    &inst,
+                                    lw,
+                                    x,
+                                    y,
+                                    lw.hovered,
+                                    host.config.media.lyrics_enabled,
+                                );
                                 if next != lw.hovered_action {
                                     lw.hovered_action = next;
                                     need_render = true;
@@ -4245,9 +4360,16 @@ unsafe fn widget_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                                 .cloned();
                             let x = x_px as f32 * 96.0 / lw.dpi;
                             let y = y_px as f32 * 96.0 / lw.dpi;
-                            let act = inst
-                                .as_ref()
-                                .and_then(|i| hit_test_live_widget(i, lw, x, y, lw.hovered));
+                            let act = inst.as_ref().and_then(|i| {
+                                hit_test_live_widget(
+                                    i,
+                                    lw,
+                                    x,
+                                    y,
+                                    lw.hovered,
+                                    host.config.media.lyrics_enabled,
+                                )
+                            });
                             // The cover still drags the widget; a click on it is told apart on
                             // release. A bar that cannot seek is part of the card too.
                             let seek = (act == Some(WidgetHitAction::MediaSeek))
@@ -4348,7 +4470,16 @@ unsafe fn widget_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                         .items
                         .iter()
                         .find(|w| w.id == widget_id)
-                        .and_then(|i| hit_test_live_widget(i, lw, x, y, true))
+                        .and_then(|i| {
+                            hit_test_live_widget(
+                                i,
+                                lw,
+                                x,
+                                y,
+                                true,
+                                host.config.media.lyrics_enabled,
+                            )
+                        })
                         .filter(|a| {
                             matches!(
                                 a,
@@ -4408,7 +4539,16 @@ unsafe fn widget_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                             .items
                             .iter()
                             .find(|w| w.id == widget_id)
-                            .and_then(|i| hit_test_live_widget(i, lw, x, y, true));
+                            .and_then(|i| {
+                                hit_test_live_widget(
+                                    i,
+                                    lw,
+                                    x,
+                                    y,
+                                    true,
+                                    host.config.media.lyrics_enabled,
+                                )
+                            });
                         if hit_now == Some(pressed) {
                             result = host.handle_widget_action(raw, pressed);
                         }
@@ -4468,15 +4608,10 @@ unsafe fn widget_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                     if let Some(host) = g.as_mut() {
                         let wid = host.live.get(&raw).map(|lw| lw.id);
                         if let Some(wid) = wid {
+                            let lyrics = host.config.media.lyrics_enabled;
                             let mut new_kind = None;
                             if let Some(inst) = host.widget_instance_mut(wid) {
-                                if inst.kind == WidgetKind::Stack && inst.stack_items.len() > 1 {
-                                    let len = inst.stack_items.len();
-                                    inst.stack_index = if delta < 0 {
-                                        (inst.stack_index + 1) % len
-                                    } else {
-                                        (inst.stack_index + len - 1) % len
-                                    };
+                                if inst.turn_page(delta < 0, lyrics) {
                                     new_kind = Some(inst.active_stack_kind());
                                 }
                             }
@@ -4627,7 +4762,7 @@ impl WidgetsController {
             let flipped_tokens = build_flipped_tokens(&config, energy_saver_active);
             let lang = resolve_lang(&config);
             let desktop_host = discover_desktop_host();
-            let host = WidgetsHost {
+            let mut host = WidgetsHost {
                 coord_hwnd,
                 _power_notify: power_notify,
                 desktop_host,
@@ -4653,7 +4788,7 @@ impl WidgetsController {
                 media_viz_client_on: false,
                 media_viz_timer_on: false,
                 media_tick_on: false,
-                media_read_at: Instant::now(),
+                lyric_timer_on: false,
                 media_viz_bars: [MEDIA_VIZ_REST_BAR; 24],
                 media_viz_phase: 0.0,
                 media_viz_pulse: 0.0,
@@ -4666,10 +4801,12 @@ impl WidgetsController {
                 fast_timer_ms: 0,
                 clock_sec_timer_active: false,
                 slow_timer_active: false,
+                day_timer_on: false,
                 last_emitted_timer_snapshot: None,
                 glide_last_tick: Instant::now(),
                 callback,
             };
+            host.leave_lyrics_pages();
             WIDGETS_ALIVE.store(true, Ordering::SeqCst);
             WIDGETS_HOST.with(|c| {
                 if let Ok(mut g) = c.try_borrow_mut() {
@@ -4742,6 +4879,7 @@ impl WidgetsController {
                         host.power_paused = paused;
                         host.sync_timers();
                         host.sync_media_viz();
+                        host.stop_lyric_timer();
                         if !paused && host.is_visible() {
                             host.now = LocalDateTime::now();
                             host.render_all();
@@ -4792,6 +4930,22 @@ impl WidgetsController {
 
     pub fn open_gallery(&self) {
         open_widget_gallery_modal();
+    }
+
+    /// The user or Windows moved the clock, or changed the time zone.
+    pub fn clock_changed(&self) {
+        WIDGETS_HOST.with(|c| {
+            if let Ok(mut g) = c.try_borrow_mut() {
+                if let Some(host) = g.as_mut() {
+                    host.advance_clock();
+                    if std::mem::take(&mut host.day_timer_on) {
+                        // SAFETY: a timer of our own window.
+                        let _ = unsafe { KillTimer(host.coord_hwnd, TIMER_DAY_ID) };
+                    }
+                    host.sync_timers();
+                }
+            }
+        });
     }
 
     /// Repaints Battery widgets after a wireless device or its charge changed.
@@ -4892,6 +5046,7 @@ pub fn apply_widgets_config_global(config: AppConfig) {
                 host.wallpaper = glass_win_shell::wallpaper::desktop_background_thumbnail();
                 host.lang = resolve_lang(&config);
                 host.config = config;
+                host.leave_lyrics_pages();
                 host.reconcile_windows();
                 host.sync_media_viz();
                 if weather_changed {
@@ -4967,6 +5122,27 @@ pub fn shutdown_widgets_caches() {
     }
     if let Ok(mut pm) = PENDING_WIDGET_MEDIA.lock() {
         *pm = None;
+    }
+}
+
+/// Time to the next local midnight. At most half a day: a change to or from summer time falls into
+/// the first half and is counted by the second.
+fn ms_to_next_day(now: &LocalDateTime) -> u32 {
+    let passed = u32::from(now.hour) * 3600 + u32::from(now.minute) * 60 + u32::from(now.second);
+    86_400u32.saturating_sub(passed).clamp(1, 43_200) * 1000
+}
+
+/// Whether `inst` looks different at `to` than it did at `from`.
+fn shows_time_change(inst: &WidgetInstance, from: &LocalDateTime, to: &LocalDateTime) -> bool {
+    let day = (from.year, from.month, from.day) != (to.year, to.month, to.day);
+    let minute = day || (from.hour, from.minute) != (to.hour, to.minute);
+    match inst.active_stack_kind() {
+        WidgetKind::Clock => {
+            inst.clock_mode == ClockWidgetMode::Clock
+                && (minute || (inst.clock_show_seconds && from.second != to.second))
+        }
+        WidgetKind::Calendar => day,
+        _ => false,
     }
 }
 
@@ -5125,6 +5301,44 @@ fn repaint_all_widgets() {
 mod tests {
     use super::*;
     use glass_core::WidgetSize;
+
+    #[test]
+    fn a_new_day_reaches_the_calendar_and_seconds_only_their_clock() {
+        let at = |month, day, hour, minute, second| LocalDateTime {
+            year: 2026,
+            month,
+            month_short: "",
+            day,
+            weekday_idx: 0,
+            weekday_short: "",
+            hour,
+            minute,
+            second,
+        };
+        let widget = |kind| WidgetInstance::new(1, kind, WidgetSize::Small, 0.0, 0.0);
+        let calendar = widget(WidgetKind::Calendar);
+        let mut clock = widget(WidgetKind::Clock);
+        clock.clock_show_seconds = false;
+        let mut seconds = clock.clone();
+        seconds.clock_show_seconds = true;
+        let shown = |a: &LocalDateTime, b: &LocalDateTime| {
+            [&calendar, &clock, &seconds].map(|w| shows_time_change(w, a, b))
+        };
+        let last = at(1, 31, 23, 59, 59);
+        assert_eq!(shown(&last, &at(2, 1, 0, 0, 0)), [true, true, true]);
+        assert_eq!(
+            shown(&at(1, 31, 9, 5, 1), &at(1, 31, 9, 5, 2)),
+            [false, false, true]
+        );
+        assert_eq!(
+            shown(&at(1, 31, 9, 5, 1), &at(1, 31, 9, 6, 1)),
+            [false, true, true]
+        );
+
+        assert_eq!(ms_to_next_day(&last), 1000);
+        assert_eq!(ms_to_next_day(&at(1, 31, 13, 0, 0)), 11 * 3_600_000);
+        assert_eq!(ms_to_next_day(&at(1, 31, 0, 0, 0)), 12 * 3_600_000);
+    }
 
     #[test]
     fn static_widgets_disarm_slow_15s_timer() {

@@ -1,6 +1,6 @@
 # Privacy Policy
 
-Last updated: 2026-12-23
+Last updated: 2026-12-25
 
 This policy is for GlassShell, a desktop app for Windows made by one developer (leqsiii).
 
@@ -13,17 +13,18 @@ GlassShell replaces parts of the Windows desktop, so it needs to see some of the
 | What | Why |
 |---|---|
 | Open windows, their titles and pictures | Dock, window previews and window switcher |
-| Installed apps, recent items and names of files | Start menu and search |
+| Installed apps, recent items and names of files | Start menu, search and the menus of Dock apps |
 | Your account name and picture | Start menu |
 | Notifications of other apps, when notifications are on | Notification list, banners and the Glass Island |
 | The song that plays now, and the sound level | Media controls and visualizer |
 | Battery, network, Bluetooth and hardware state | Top Bar, Control Center and widgets |
-| Bluetooth signals of earphones nearby | Battery level of AirPods and Beats |
+| Bluetooth signals of earphones nearby | Battery level of AirPods and Beats; pause when an earbud comes out, if you turn it on |
+| Charge of wireless devices over the last 7 days | Time left |
 | Clipboard, only if you turn on Clipboard History | Clipboard History |
 
 ## What GlassShell saves
 
-Settings, notes, timers, wallpapers you add and a log file are saved in the data folder of the app. Settings shows this folder and can open it.
+Settings, notes, timers, wallpapers you add, the charge history of wireless devices, your names for Bluetooth devices and a log file are saved in the data folder of the app. Settings shows this folder and can open it.
 
 - Clipboard History is **off** by default. When it is on, it is encrypted for your Windows account. It skips content that password managers mark as private.
 - The log hides user names and tokens.
@@ -35,6 +36,7 @@ Nothing from this folder is sent anywhere. A diagnostics file is created only wh
 | Service | When | What it gets |
 |---|---|---|
 | [Open-Meteo](https://open-meteo.com/en/terms) | Only after you choose a city for the weather | The city name you search for, the coordinates of that city, your IP address |
+| [LRCLIB](https://lrclib.net) | Only if you turn on song lyrics in Settings (off by default), for a music player | The title, the artist and the length of the song, your IP address |
 | [GitHub](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement) | Portable version only: when it checks for updates or downloads one. You can turn the check off | Your IP address and the usual data of a web request |
 
 The Microsoft Store version reads the notifications of other apps only if you turn this on in GlassShell and Windows allows it. You can change the permission in Windows Settings at any time.

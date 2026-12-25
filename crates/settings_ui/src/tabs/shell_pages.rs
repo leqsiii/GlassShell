@@ -326,7 +326,7 @@ pub(super) fn render_dock(
         render_windows_taskbar_section(p, controls, y);
     }
 
-    section_heading(p, y, t("set.sec_sizing"));
+    section_heading(p, y, t("tab.appearance"));
     let sizes = [
         (
             "dock.icon_size",
@@ -349,10 +349,35 @@ pub(super) fn render_dock(
             SliderKind::DockIconSpacing,
         ),
     ];
-    let mut g = InsetGroup::begin(p, *y, th * sizes.len() as f32);
+    let mut g = InsetGroup::begin(p, *y, th * (sizes.len() as f32 + 1.0));
     for (id, title, kind) in sizes {
         group_slider_row(&mut g, p, y, id, lang.t(title), "", kind, cfg, bat, sliders);
     }
+    group_segmented_row(
+        &mut g,
+        p,
+        y,
+        Some("dock.glint"),
+        Some(t("dock.glint_title")),
+        &[
+            (
+                t("common.off"),
+                dock.cursor_glint == DockGlintStyle::Off,
+                ControlAction::SetDockGlint(DockGlintStyle::Off),
+            ),
+            (
+                t("dock.glint_halo"),
+                dock.cursor_glint == DockGlintStyle::Halo,
+                ControlAction::SetDockGlint(DockGlintStyle::Halo),
+            ),
+            (
+                t("dock.glint_fade"),
+                dock.cursor_glint == DockGlintStyle::Fade,
+                ControlAction::SetDockGlint(DockGlintStyle::Fade),
+            ),
+        ],
+        controls,
+    );
     g.end(p, y);
 
     section_heading(p, y, t("settings.dock_visibility"));
@@ -486,44 +511,12 @@ pub(super) fn render_dock(
             dock.show_minimized_windows,
             ControlAction::ToggleCalendarAndMin,
         ),
-        (
-            "dock.visualizer_beat_border",
-            "dock.visualizer_beat_border",
-            "dock.visualizer_beat_border_desc",
-            dock.visualizer_beat_border,
-            ControlAction::ToggleDockBeatBorder,
-        ),
     ];
-    let mut g = InsetGroup::begin(p, *y, th * (rows.len() as f32 + 1.0));
+    let mut g = InsetGroup::begin(p, *y, th * rows.len() as f32);
     for (id, title, desc, on, action) in rows {
         let desc = if desc.is_empty() { "" } else { lang.t(desc) };
         group_toggle_row(&mut g, p, y, id, lang.t(title), desc, on, action, controls);
     }
-    group_segmented_row(
-        &mut g,
-        p,
-        y,
-        Some("dock.glint"),
-        Some(t("dock.glint_title")),
-        &[
-            (
-                t("common.off"),
-                dock.cursor_glint == DockGlintStyle::Off,
-                ControlAction::SetDockGlint(DockGlintStyle::Off),
-            ),
-            (
-                t("dock.glint_halo"),
-                dock.cursor_glint == DockGlintStyle::Halo,
-                ControlAction::SetDockGlint(DockGlintStyle::Halo),
-            ),
-            (
-                t("dock.glint_fade"),
-                dock.cursor_glint == DockGlintStyle::Fade,
-                ControlAction::SetDockGlint(DockGlintStyle::Fade),
-            ),
-        ],
-        controls,
-    );
     g.end(p, y);
 
     if dock.enabled {
@@ -807,6 +800,21 @@ pub(super) fn render_topbar(
         bat,
         sliders,
     );
+    if light_can_show {
+        group_toggle_row(
+            &mut g,
+            p,
+            y,
+            "topbar.cursor_light",
+            t("tb_cfg.cursor_light"),
+            t("tb_cfg.cursor_light_desc"),
+            tb.cursor_light,
+            ControlAction::ToggleCursorLight,
+            controls,
+        );
+    } else {
+        p.note_setting_y("topbar.cursor_light", *y);
+    }
     group_toggle_row(
         &mut g,
         p,
@@ -840,21 +848,6 @@ pub(super) fn render_topbar(
         ControlAction::ToggleDesktopStrip,
         controls,
     );
-    if light_can_show {
-        group_toggle_row(
-            &mut g,
-            p,
-            y,
-            "topbar.cursor_light",
-            t("tb_cfg.cursor_light"),
-            t("tb_cfg.cursor_light_desc"),
-            tb.cursor_light,
-            ControlAction::ToggleCursorLight,
-            controls,
-        );
-    } else {
-        p.note_setting_y("topbar.cursor_light", *y);
-    }
     g.end(p, y);
 
     section_heading(p, y, t("set.sec_clock_weather"));
@@ -1161,7 +1154,7 @@ pub(super) fn render_island(
     let on = cfg.topbar.glass_island_enabled;
 
     let mut g = InsetGroup::begin(p, *y, th);
-    group_toggle_row_badge(
+    group_toggle_row(
         &mut g,
         p,
         y,
@@ -1169,8 +1162,6 @@ pub(super) fn render_island(
         t("island.enable"),
         "",
         on,
-        t("common.beta"),
-        StatusTone::Warning,
         ControlAction::ToggleGlassIsland,
         controls,
     );

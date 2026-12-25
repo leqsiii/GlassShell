@@ -1962,8 +1962,6 @@ impl StartState {
     fn step_frame(&mut self) {
         if self.resize_drag.is_some() {
             self.handle_resize_move(self.hwnd);
-            self.animating = true;
-            return;
         }
         let now = Instant::now();
         let dt = glass_gfx::FrameClock::clamp_dt((now - self.last_frame).as_secs_f32());
@@ -4129,7 +4127,6 @@ impl StartState {
             self.scroll_spring.set_target(max_scroll);
         }
         self.apply_pose_deferred();
-        self.render();
     }
 
     fn finish_resize(&mut self) {

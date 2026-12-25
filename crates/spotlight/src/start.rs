@@ -186,6 +186,38 @@ fn edge_cursor(edge: ResizeEdge) -> PCWSTR {
     }
 }
 
+fn block_drag_top(y: f32, scroll: f32, grab_offset: f32, rows: usize) -> f32 {
+    let min_top = BODY_Y + 12.0;
+    let max_top = BODY_Y + rows as f32 * CELL_H + 12.0;
+    (y + scroll - grab_offset).clamp(min_top, max_top)
+}
+
+fn block_slot_for_top(top: f32, rows: usize) -> usize {
+    ((top - BODY_Y - 12.0) / CELL_H)
+        .round()
+        .clamp(0.0, rows as f32) as usize
+}
+
+fn pointer_in_tab_row_zone(
+    x: f32,
+    y: f32,
+    scroll: f32,
+    strip_top: f32,
+    body_top: f32,
+    full_w: f32,
+) -> bool {
+    let content_y = y + scroll;
+    let near_handle = x >= PAD + full_w - TAB_HANDLE_W - 10.0
+        && x <= PAD + full_w + 10.0
+        && content_y >= strip_top - 8.0
+        && content_y <= strip_top + 32.0;
+    near_handle
+        || (x >= PAD
+            && x <= PAD + full_w + 10.0
+            && content_y >= strip_top - 8.0
+            && content_y <= body_top + 6.0)
+}
+
 fn tab_pill_width(measured_text: f32, max_w: f32) -> f32 {
     let max_w = max_w.max(TAB_MIN_W);
     (measured_text + TAB_TEXT_PAD).max(TAB_MIN_W).min(max_w)
@@ -812,12 +844,14 @@ impl StartState {
             return false;
         };
         let full_w = self.main_w() - PAD * 2.0;
-        let strip_top = self.widget_strip_top();
-        let content_y = y + self.scroll;
-        x >= PAD
-            && x <= PAD + full_w
-            && content_y >= strip_top - 4.0
-            && content_y <= layout.body.top
+        pointer_in_tab_row_zone(
+            x,
+            y,
+            self.scroll,
+            self.widget_strip_top(),
+            layout.body.top,
+            full_w,
+        )
     }
 
     fn show_tab_block_handle(&self) -> bool {
@@ -836,10 +870,21 @@ impl StartState {
         let Some(DragState::TabBlock(b)) = &self.drag else {
             return self.effective_widget_slot();
         };
-        let target_top = y + self.scroll - b.grab_offset;
-        ((target_top - BODY_Y - 12.0) / CELL_H)
-            .round()
-            .clamp(0.0, rows as f32) as usize
+        let top = block_drag_top(y, self.scroll, b.grab_offset, rows);
+        block_slot_for_top(top, rows)
+    }
+
+    fn block_drag_offset(&self) -> f32 {
+        let Some(DragState::TabBlock(b)) = &self.drag else {
+            return 0.0;
+        };
+        if !b.active {
+            return 0.0;
+        }
+        let rows = self.pinned_row_count();
+        let top = block_drag_top(b.y, self.scroll, b.grab_offset, rows);
+        let slot_top = BODY_Y + b.slot.min(rows) as f32 * CELL_H + 12.0;
+        top - slot_top
     }
 
     fn pinned_row_top(&self, row: usize) -> f32 {
@@ -2628,15 +2673,17 @@ impl StartState {
         } else {
             (layout.tabs.clone(), layout.add)
         };
+        let block_dragging = matches!(&self.drag, Some(DragState::TabBlock(b)) if b.active);
+        let block_dy = self.block_drag_offset();
         let body_color = neutral_gray(0.50);
         let mut active_tab: Option<(D2D_RECT_F, usize)> = None;
         for tab in &visual_tabs {
             let Some(group) = page.groups.get(tab.index) else {
                 continue;
             };
-            let content = self.mirror(tab.rect);
+            let content = self.mirror(shifted(tab.rect, block_dy));
             let key = format!("tab:{}", group.id);
-            let animated = self.reorder_rect(key, content);
+            let animated = self.reorder_rect_tracking(key, content, block_dragging);
             let r = shifted(animated, -scroll);
             if active == Some(tab.index) {
                 active_tab = Some((r, tab.index));
@@ -2697,7 +2744,10 @@ impl StartState {
             self.hits.push((r, Target::Tab(tab.index)));
         }
         if let Some(add) = visual_add {
-            let r = self.mirror(shifted(add, -scroll));
+            let add_target = self.mirror(shifted(add, block_dy));
+            let add_anim =
+                self.reorder_rect_tracking("tabadd".to_string(), add_target, block_dragging);
+            let r = shifted(add_anim, -scroll);
             let hovered = self.hover == Some(Target::TabAdd);
             self.fill(r, 7.0, neutral_gray(if hovered { 0.44 } else { 0.32 }));
             self.stroke_round(r, 7.0, self.tokens.border, 1.0);
@@ -2715,8 +2765,11 @@ impl StartState {
             );
             self.hits.push((r, Target::TabAdd));
         }
+        let handle_target = self.mirror(shifted(self.tab_handle_rect(), block_dy));
+        let handle_anim =
+            self.reorder_rect_tracking("tabhandle".to_string(), handle_target, block_dragging);
+        let r = shifted(handle_anim, -scroll);
         if self.show_tab_block_handle() {
-            let r = shifted(self.mirror(self.tab_handle_rect()), -scroll);
             let hot = self.hover == Some(Target::TabBlockGrip)
                 || matches!(self.drag, Some(DragState::TabBlock(_)));
             self.fill(r, 7.0, neutral_gray(if hot { 0.44 } else { 0.32 }));
@@ -2737,7 +2790,9 @@ impl StartState {
             }
             self.hits.push((r, Target::TabBlockGrip));
         }
-        let body_animated = self.reorder_rect("tabbody".to_string(), self.mirror(layout.body));
+        let body_target = self.mirror(shifted(layout.body, block_dy));
+        let body_animated =
+            self.reorder_rect_tracking("tabbody".to_string(), body_target, block_dragging);
         let body = shifted(body_animated, -scroll);
         let active_drop = active_tab
             .as_ref()
@@ -2844,10 +2899,19 @@ impl StartState {
                 continue;
             };
             let entry = self.entry_for_path(&app.launch_path, &app.name);
-            let content = self.mirror(tile.rect);
+            let content = self.mirror(shifted(tile.rect, block_dy));
             let key = format!("t:{}:{}", group.id, app.launch_path);
             let cols = self.grid_cols();
-            let animated = self.reorder_rect_delayed(key, content, row_stagger_delay(slot / cols));
+            let animated = if block_dragging {
+                self.reorder_rect_tracking(key, content, true)
+            } else {
+                let delay = if matches!(app_drag, Some((AppSource::Tab(..), _, _))) {
+                    row_stagger_delay(slot / cols)
+                } else {
+                    0.0
+                };
+                self.reorder_rect_delayed(key, content, delay)
+            };
             let cell = shifted(animated, -scroll);
             let cx = (cell.left + cell.right) * 0.5;
             let target = Target::TabApp(tile.group, app_index);
@@ -3080,7 +3144,12 @@ impl StartState {
                     let content = self.mirror(shifted(r, self.scroll));
                     let key = format!("p:{path}");
                     let row = slot / self.grid_cols();
-                    let animated = self.reorder_rect_delayed(key, content, row_stagger_delay(row));
+                    let delay = if matches!(app_drag.as_ref(), Some((AppSource::Pinned, _, _))) {
+                        row_stagger_delay(row)
+                    } else {
+                        0.0
+                    };
+                    let animated = self.reorder_rect_delayed(key, content, delay);
                     let shown = shifted(animated, -self.scroll);
                     let dragging_this = app_drag.as_ref().is_some_and(|(source, _, drag_path)| {
                         matches!(source, AppSource::Pinned) && drag_path.eq_ignore_ascii_case(path)
@@ -3660,6 +3729,25 @@ impl StartState {
         self.reorder_rect_delayed(key, target, 0.0)
     }
 
+    fn reorder_rect_tracking(
+        &mut self,
+        key: String,
+        target: D2D_RECT_F,
+        track: bool,
+    ) -> D2D_RECT_F {
+        let animated = self.reorder_rect(key.clone(), target);
+        if !track {
+            return animated;
+        }
+        if let Some(pos) = self.reorder_springs.get_mut(&key) {
+            pos.x.snap(target.left);
+            pos.y.snap(target.top);
+            pos.target_x = target.left;
+            pos.target_y = target.top;
+            pos.delay = 0.0;
+        }
+        target
+    }
     fn reorder_rect_delayed(&mut self, key: String, target: D2D_RECT_F, delay: f32) -> D2D_RECT_F {
         let motion = self.tokens.motion;
         let config = motion.snappy_preset(true);
@@ -5325,6 +5413,48 @@ mod tests {
         assert_eq!(resize_edge_at(720.0, 680.0, 3.0, 3.0, true), None);
     }
 
+    #[test]
+    fn block_drag_top_clamps_and_rounds_to_row_slot() {
+        let rows = 3usize;
+        let grab = 20.0;
+        assert_eq!(block_drag_top(0.0, 0.0, grab, rows), BODY_Y + 12.0);
+        assert_eq!(
+            block_drag_top(5000.0, 0.0, grab, rows),
+            BODY_Y + 3.0 * CELL_H + 12.0
+        );
+        let y = BODY_Y + CELL_H + 12.0 + grab + 30.0;
+        assert!(
+            (block_drag_top(y, 0.0, grab, rows) - (BODY_Y + CELL_H + 12.0 + 30.0)).abs() < 0.01
+        );
+        assert_eq!(block_slot_for_top(BODY_Y + 12.0, rows), 0);
+        assert_eq!(block_slot_for_top(BODY_Y + 3.0 * CELL_H + 12.0, rows), 3);
+        assert_eq!(
+            block_slot_for_top(BODY_Y + CELL_H + 12.0 + 0.6 * CELL_H, rows),
+            2
+        );
+        assert_eq!(block_drag_top(0.0, 0.0, grab, 0), BODY_Y + 12.0);
+    }
+    #[test]
+    fn tab_row_zone_covers_right_handle_area() {
+        let (strip, body, full_w) = (300.0, 334.0, 480.0);
+        assert!(pointer_in_tab_row_zone(
+            60.0, 305.0, 0.0, strip, body, full_w
+        ));
+        assert!(pointer_in_tab_row_zone(
+            PAD + full_w - 12.0,
+            295.0,
+            0.0,
+            strip,
+            body,
+            full_w
+        ));
+        assert!(!pointer_in_tab_row_zone(
+            60.0, 250.0, 0.0, strip, body, full_w
+        ));
+        assert!(!pointer_in_tab_row_zone(
+            60.0, 360.0, 0.0, strip, body, full_w
+        ));
+    }
     #[test]
     fn tab_pill_width_fits_text_with_floor_and_clamp() {
         assert_eq!(tab_pill_width(0.0, 400.0), TAB_MIN_W);

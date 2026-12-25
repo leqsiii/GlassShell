@@ -262,6 +262,10 @@ fn click_keeps_search_focus(target: Option<Target>) -> bool {
     matches!(target, Some(Target::SearchField | Target::Clear))
 }
 
+fn point_in_home_body(x: f32, y: f32, main_w: f32, content_bottom: f32) -> bool {
+    x >= 0.0 && x <= main_w && content_bottom > BODY_Y && y >= BODY_Y && y <= content_bottom
+}
+
 fn pinned_drop_slot_at_tops(
     x: f32,
     y: f32,
@@ -931,18 +935,7 @@ impl StartState {
         }
         let x = x_px as f32 * 96.0 / self.dpi;
         let y = y_px as f32 * 96.0 / self.dpi;
-        if y < BODY_Y || y > self.content_bottom() {
-            return false;
-        }
-        let full_w = self.main_w() - PAD * 2.0;
-        if x < PAD || x > PAD + full_w {
-            return false;
-        }
-        let content_y = y + self.scroll;
-        (0..self.pinned_row_count()).any(|row| {
-            let top = self.pinned_row_top(row);
-            content_y >= top && content_y <= top + CELL_H
-        })
+        point_in_home_body(x, y, self.main_w(), self.content_bottom())
     }
 
     fn entry_for_path(&self, path: &str, fallback_name: &str) -> Entry {
@@ -3956,6 +3949,9 @@ impl StartState {
     }
 
     fn activate_tab_app(&mut self, group: usize, app: usize) {
+        self.run_tab_app_action(group, app, Action::Open);
+    }
+    fn run_tab_app_action(&mut self, group: usize, app: usize, action: Action) {
         let Some(app) = self
             .prefs
             .active_page()
@@ -3967,8 +3963,23 @@ impl StartState {
             return;
         };
         let entry = self.entry_for_path(&app.launch_path, &app.name);
-        self.pending = Some(Pending::Run(entry, Action::Open));
+        self.pending = Some(Pending::Run(entry, action));
         self.request_close();
+    }
+    fn remove_tab_app(&mut self, group: usize, app: usize) {
+        let Some((group_id, launch_path)) =
+            self.prefs.active_page().groups.get(group).and_then(|g| {
+                g.apps
+                    .get(app)
+                    .map(|a| (g.id.clone(), a.launch_path.clone()))
+            })
+        else {
+            return;
+        };
+        if self.prefs.remove_group_app(&group_id, &launch_path) {
+            self.prefs_changed = true;
+            self.rebuild();
+        }
     }
 
     fn finish_drag_drop(&mut self, drag: DragState, x: f32, y: f32) {
@@ -4791,6 +4802,49 @@ fn context_menu(hwnd: HWND, index: usize, x_px: i32, y_px: i32) {
     });
 }
 
+fn tab_app_menu(hwnd: HWND, x_px: i32, y_px: i32, group_idx: usize, app_idx: usize) {
+    let Some(lang) = with_state(|st| {
+        st.commit_rename();
+        st.lang
+    }) else {
+        return;
+    };
+    let entries = vec![
+        PopoverEntry::Item {
+            id: 1,
+            label: lang.t("common.open_verb").to_string(),
+            danger: false,
+        },
+        PopoverEntry::Item {
+            id: 2,
+            label: lang.t("lp.run_admin").to_string(),
+            danger: false,
+        },
+        PopoverEntry::Item {
+            id: 3,
+            label: lang.t("lp.open_location").to_string(),
+            danger: false,
+        },
+        PopoverEntry::Item {
+            id: 4,
+            label: lang.t("start.unpin").to_string(),
+            danger: false,
+        },
+    ];
+    let Some(chosen) = popup(hwnd, x_px, y_px, entries) else {
+        return;
+    };
+    with_state(|st| {
+        match chosen {
+            1 => st.run_tab_app_action(group_idx, app_idx, Action::Open),
+            2 => st.run_tab_app_action(group_idx, app_idx, Action::Admin),
+            3 => st.run_tab_app_action(group_idx, app_idx, Action::Location),
+            4 => st.remove_tab_app(group_idx, app_idx),
+            _ => {}
+        }
+        st.refresh();
+    });
+}
 fn tab_menu(hwnd: HWND, x_px: i32, y_px: i32, group_idx: usize) {
     let Some(lang) = with_state(|st| {
         st.commit_rename();
@@ -5436,6 +5490,7 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 Some(Target::Link(i)) => link_menu(hwnd, i, x_px, y_px),
                 Some(Target::Power) => power_menu(hwnd, x_px, y_px),
                 Some(Target::Tab(i)) => tab_menu(hwnd, x_px, y_px, i),
+                Some(Target::TabApp(g, ai)) => tab_app_menu(hwnd, x_px, y_px, g, ai),
                 None if is_home && over_pinned => home_menu(hwnd, x_px, y_px),
                 _ => {}
             }
@@ -5470,6 +5525,18 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
 mod tests {
     use super::*;
 
+    #[test]
+    fn home_body_region_covers_empty_space_and_excludes_chrome() {
+        let (main_w, bottom) = (600.0, 650.0);
+        assert!(point_in_home_body(300.0, 600.0, main_w, bottom));
+        assert!(point_in_home_body(0.0, BODY_Y, main_w, bottom));
+        assert!(point_in_home_body(main_w, bottom, main_w, bottom));
+        assert!(!point_in_home_body(-1.0, 300.0, main_w, bottom));
+        assert!(!point_in_home_body(main_w + 1.0, 300.0, main_w, bottom));
+        assert!(!point_in_home_body(300.0, BODY_Y - 1.0, main_w, bottom));
+        assert!(!point_in_home_body(300.0, bottom + 1.0, main_w, bottom));
+        assert!(!point_in_home_body(300.0, BODY_Y, main_w, BODY_Y - 1.0));
+    }
     #[test]
     fn pinned_drop_slot_maps_rows_and_clamps_to_end() {
         let (full_w, cols) = (400.0, 4);

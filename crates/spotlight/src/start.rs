@@ -262,6 +262,26 @@ fn click_keeps_search_focus(target: Option<Target>) -> bool {
     matches!(target, Some(Target::SearchField | Target::Clear))
 }
 
+fn pinned_drop_slot_at_tops(
+    x: f32,
+    y: f32,
+    scroll: f32,
+    full_w: f32,
+    cols: usize,
+    pinned_count: usize,
+    tops: &[f32],
+) -> Option<usize> {
+    if cols == 0 || tops.is_empty() || x < PAD || x > PAD + full_w {
+        return None;
+    }
+    let row = tops.iter().position(|&top| {
+        let visual = top - scroll;
+        y >= visual && y <= visual + CELL_H
+    })?;
+    let cell_w = full_w / cols as f32;
+    let col = (((x - PAD) / cell_w).floor().max(0.0) as usize).min(cols - 1);
+    Some((row * cols + col).min(pinned_count))
+}
 fn reorder_preview_order(len: usize, from: usize, to: usize) -> Vec<usize> {
     let mut order: Vec<usize> = (0..len).collect();
     if from < len && to < len && from != to {
@@ -382,6 +402,12 @@ enum AppSource {
     Tab(usize, usize),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DropSlot {
+    Pinned(usize),
+    Group(usize),
+}
+
 #[derive(Debug, Clone)]
 struct DragApp {
     launch_path: String,
@@ -392,7 +418,7 @@ struct DragApp {
     x: f32,
     y: f32,
     active: bool,
-    drop_slot: Option<usize>,
+    drop_slot: Option<DropSlot>,
 }
 
 struct ReorderPos {
@@ -1085,12 +1111,43 @@ impl StartState {
         self.rebuild();
     }
 
-    fn pinned_row_count(&self) -> usize {
+    fn pinned_count(&self) -> usize {
         self.entries
             .iter()
-            .filter(|(s, _)| *s == Section::Pinned)
+            .take_while(|(s, _)| *s == Section::Pinned)
             .count()
-            .div_ceil(self.grid_cols())
+    }
+
+    fn pinned_row_count(&self) -> usize {
+        self.pinned_count().div_ceil(self.grid_cols())
+    }
+
+    fn pinned_drop_slot_at(&self, x: f32, y: f32) -> Option<usize> {
+        if self.view != View::Home {
+            return None;
+        }
+        let rows = self.pinned_row_count();
+        let tops: Vec<f32> = (0..rows).map(|row| self.pinned_row_top(row)).collect();
+        pinned_drop_slot_at_tops(
+            x,
+            y,
+            self.scroll,
+            self.main_w() - PAD * 2.0,
+            self.grid_cols(),
+            self.pinned_count(),
+            &tops,
+        )
+    }
+
+    fn pinned_cell_rect(&self, slot: usize, full_w: f32) -> D2D_RECT_F {
+        let cols = self.grid_cols();
+        let cw = full_w / cols as f32;
+        rect(
+            PAD + (slot % cols) as f32 * cw,
+            self.pinned_row_top(slot / cols) - self.scroll,
+            cw,
+            CELL_H,
+        )
     }
 
     fn tab_layout(&self) -> Option<TabLayout> {
@@ -2877,7 +2934,7 @@ impl StartState {
             .map(|group| {
                 let len = group.apps.len();
                 match app_drag.as_ref() {
-                    Some((AppSource::Tab(src_group, from), Some(to), _))
+                    Some((AppSource::Tab(src_group, from), Some(DropSlot::Group(to)), _))
                         if Some(*src_group) == tile_group && active == tile_group =>
                     {
                         reorder_preview_order(len, *from, *to)
@@ -3106,7 +3163,7 @@ impl StartState {
             _ => None,
         };
         let pinned_order = match app_drag.as_ref() {
-            Some((AppSource::Pinned, Some(to), path)) => {
+            Some((AppSource::Pinned, Some(DropSlot::Pinned(to)), path)) => {
                 let from = self.entries[..pinned_total].iter().position(
                     |(_, e)| matches!(e, Entry::App(a) if a.launch_path.eq_ignore_ascii_case(path)),
                 );
@@ -3194,6 +3251,19 @@ impl StartState {
         for (r, _) in &mut self.hits[first_hit..] {
             r.top = r.top.max(BODY_Y);
             r.bottom = r.bottom.min(bottom);
+        }
+        if let Some((AppSource::Tab(..), Some(DropSlot::Pinned(idx)), _)) = app_drag.as_ref() {
+            let cell = self.pinned_cell_rect(*idx, full_w);
+            if cell.bottom > BODY_Y && cell.top < bottom {
+                let r = self.mirror(rect(
+                    cell.left + 4.0,
+                    cell.top + 4.0,
+                    (cell.right - cell.left - 8.0).max(1.0),
+                    (cell.bottom - cell.top - 8.0).max(1.0),
+                ));
+                self.fill(r, 10.0, color_with_alpha(self.tokens.accent, 0.14));
+                self.stroke_round(r, 10.0, color_with_alpha(self.tokens.accent, 0.85), 1.5);
+            }
         }
         self.draw_pager();
     }
@@ -3784,30 +3854,29 @@ impl StartState {
         }
     }
 
-    fn reorder_slot_at(&self, source: AppSource, x: f32, y: f32) -> Option<usize> {
+    fn reorder_slot_at(&self, source: AppSource, x: f32, y: f32) -> Option<DropSlot> {
         match source {
             AppSource::Pinned => {
                 if self.view != View::Home {
                     return None;
                 }
-                let count = self
-                    .entries
-                    .iter()
-                    .take_while(|(s, _)| *s == Section::Pinned)
-                    .count();
-                (0..count).find(|&slot| {
+                (0..self.pinned_count()).find_map(|slot| {
                     self.entry_rect(slot)
                         .is_some_and(|r| contains(&self.mirror(r), x, y))
+                        .then_some(DropSlot::Pinned(slot))
                 })
             }
             AppSource::Tab(group, _) => {
+                if let Some(idx) = self.pinned_drop_slot_at(x, y) {
+                    return Some(DropSlot::Pinned(idx));
+                }
                 if self.active_group_index() != Some(group) {
                     return None;
                 }
                 let layout = self.tab_layout()?;
                 layout.tiles.iter().find_map(|tile| {
                     let visual = shifted(self.mirror(tile.rect), -self.scroll);
-                    contains(&visual, x, y).then_some(tile.app)
+                    contains(&visual, x, y).then_some(DropSlot::Group(tile.app))
                 })
             }
         }
@@ -3914,9 +3983,11 @@ impl StartState {
             DragState::App(d) if d.active => {
                 let page = self.prefs.active_page().clone();
                 if let Some(to) = d.drop_slot {
-                    let changed = match d.source {
-                        AppSource::Pinned => self.prefs.reorder_pinned(&d.launch_path, to),
-                        AppSource::Tab(group, _) => {
+                    let changed = match (d.source, to) {
+                        (AppSource::Pinned, DropSlot::Pinned(to)) => {
+                            self.prefs.reorder_pinned(&d.launch_path, to)
+                        }
+                        (AppSource::Tab(group, _), DropSlot::Group(to)) => {
                             if self.active_group_index() != Some(group) {
                                 false
                             } else {
@@ -3925,6 +3996,13 @@ impl StartState {
                                 })
                             }
                         }
+                        (AppSource::Tab(group, _), DropSlot::Pinned(to)) => {
+                            page.groups.get(group).is_some_and(|g| {
+                                self.prefs
+                                    .move_group_app_to_pinned(&g.id, &d.launch_path, to)
+                            })
+                        }
+                        (AppSource::Pinned, DropSlot::Group(_)) => false,
                     };
                     if changed {
                         self.prefs_changed = true;
@@ -5392,6 +5470,47 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
 mod tests {
     use super::*;
 
+    #[test]
+    fn pinned_drop_slot_maps_rows_and_clamps_to_end() {
+        let (full_w, cols) = (400.0, 4);
+        let tops = [100.0, 250.0];
+        assert_eq!(
+            pinned_drop_slot_at_tops(PAD + 1.0, 110.0, 0.0, full_w, cols, 6, &tops),
+            Some(0)
+        );
+        assert_eq!(
+            pinned_drop_slot_at_tops(PAD + full_w - 1.0, 110.0, 0.0, full_w, cols, 6, &tops),
+            Some(3)
+        );
+        assert_eq!(
+            pinned_drop_slot_at_tops(PAD + 10.0, 260.0, 0.0, full_w, cols, 6, &tops),
+            Some(4)
+        );
+        assert_eq!(
+            pinned_drop_slot_at_tops(PAD + full_w - 1.0, 260.0, 0.0, full_w, cols, 6, &tops),
+            Some(6)
+        );
+        assert_eq!(
+            pinned_drop_slot_at_tops(PAD, 200.0, 0.0, full_w, cols, 6, &tops),
+            None
+        );
+        assert_eq!(
+            pinned_drop_slot_at_tops(PAD - 1.0, 110.0, 0.0, full_w, cols, 6, &tops),
+            None
+        );
+        assert_eq!(
+            pinned_drop_slot_at_tops(PAD + 1.0, 240.0, 20.0, full_w, cols, 6, &tops),
+            Some(4)
+        );
+        assert_eq!(
+            pinned_drop_slot_at_tops(PAD + 1.0, 110.0, 0.0, full_w, 0, 6, &tops),
+            None
+        );
+        assert_eq!(
+            pinned_drop_slot_at_tops(PAD + 1.0, 110.0, 0.0, full_w, cols, 0, &[]),
+            None
+        );
+    }
     #[test]
     fn resize_edges_match_corners_and_honor_lock() {
         assert_eq!(

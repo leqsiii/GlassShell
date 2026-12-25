@@ -4744,6 +4744,9 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                             host.tracking_mouse = false;
                             host.sync_watchdog_timer();
                             host.model.set_mouse_position(None);
+                            // Collapse the hit region in this same message so a fast click on the
+                            // Start Menu pager is not swallowed by the expanded overlay.
+                            host.sync_dock_hit_region(false);
                             host.cancel_pending_preview();
                             if let Some(ref p) = host.preview {
                                 p.set_hovered_icon_rect(None);
@@ -4772,6 +4775,9 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
                         host.model.pressed_index = None;
                         host.sync_watchdog_timer();
                         host.model.set_mouse_position(None);
+                        // Collapse the hit region now so a fast click on the Start Menu pager is
+                        // not swallowed by a stale expanded overlay.
+                        host.sync_dock_hit_region(false);
                         host.cancel_pending_preview();
                         if let Some(ref p) = host.preview {
                             p.set_hovered_icon_rect(None);
@@ -5837,8 +5843,10 @@ fn should_raise_dock_above_start_menu(keep_visible: bool, visible: bool, active:
     keep_visible && visible && active
 }
 
-/// While the Start Menu keeps the Dock visible, the overlay must stay clipped to the real pill so
-/// it does not swallow clicks/wheel aimed at the Start Menu footer above it.
+/// While the Start Menu keeps the Dock visible, the overlay stays clipped to the resting pill
+/// except while the cursor is inside the Dock (so magnified icons and their tooltips draw without
+/// being cut by `SetWindowRgn`). Any other time it stays clipped so it does not swallow
+/// clicks/wheel aimed at the Start Menu footer above it.
 fn dock_hit_region_may_unclip(
     keep_visible: bool,
     expanded: bool,
@@ -5847,7 +5855,10 @@ fn dock_hit_region_may_unclip(
     mouse_inside: bool,
     drop_hover: bool,
 ) -> bool {
-    !keep_visible && (expanded || any_magnified || preview_open || mouse_inside || drop_hover)
+    if keep_visible {
+        return mouse_inside;
+    }
+    expanded || any_magnified || preview_open || mouse_inside || drop_hover
 }
 
 /// Re-evaluates Dock auto-hide when the Start Menu asks to keep the Dock visible or releases it.
@@ -5955,9 +5966,22 @@ mod tests {
 
     #[test]
     fn dock_hit_region_stays_clipped_while_start_menu_is_open() {
-        assert!(!dock_hit_region_may_unclip(
+        // Cursor inside the Dock: unclip so magnified icons and their tooltips are not cut.
+        assert!(dock_hit_region_may_unclip(
+            true, false, false, false, true, false
+        ));
+        assert!(dock_hit_region_may_unclip(
             true, true, true, true, true, true
         ));
+        // Cursor outside the Dock: always clipped to the pill even if icons/bounce/preview/drop
+        // flags are still set, so the Start Menu pager and footer stay clickable.
+        assert!(!dock_hit_region_may_unclip(
+            true, true, true, true, false, true
+        ));
+        assert!(!dock_hit_region_may_unclip(
+            true, false, false, false, false, false
+        ));
+        // Without the Start Menu open, behavior is unchanged.
         assert!(dock_hit_region_may_unclip(
             false, true, false, false, false, false
         ));

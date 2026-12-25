@@ -125,6 +125,7 @@ pub(super) fn render_displays(p: &mut PageCtx, controls: &mut Vec<HitControl>, y
     let count = monitors.len();
     let tb = p.st.config.topbar.clone();
     let dock = p.st.config.dock.clone();
+    let sm = p.st.config.start_menu.clone();
     let th = toggle_row_h(p.tokens);
     p.note_setting_y("general.displays", *y);
     if count < 2 {
@@ -132,6 +133,7 @@ pub(super) fn render_displays(p: &mut PageCtx, controls: &mut Vec<HitControl>, y
         for id in [
             "topbar.monitor",
             "dock.monitor",
+            "start_menu.monitor",
             "general.dock_follow",
             "island.screen",
         ] {
@@ -146,7 +148,7 @@ pub(super) fn render_displays(p: &mut PageCtx, controls: &mut Vec<HitControl>, y
     }
     let split = tb.monitor_mode == TopBarMonitorMode::Split;
     let rows =
-        2.0 + if split { 3.0 } else { 0.0 } + if tb.glass_island_enabled { 1.0 } else { 0.0 };
+        3.0 + if split { 3.0 } else { 0.0 } + if tb.glass_island_enabled { 1.0 } else { 0.0 };
     let screen = |i: usize| format!("{} {}", lang.t("monitor.display_n"), i + 1);
     let screens = || (0..count.min(8)).map(screen).collect::<Vec<_>>();
 
@@ -246,6 +248,36 @@ pub(super) fn render_displays(p: &mut PageCtx, controls: &mut Vec<HitControl>, y
         p,
         y,
         Some("dock.monitor"),
+        title,
+        &items,
+        controls,
+    );
+
+    let mut items: Vec<(&str, bool, ControlAction)> = [
+        ("monitor.primary", DockMonitorMode::Primary),
+        ("island.screen_cursor", DockMonitorMode::Follow),
+    ]
+    .into_iter()
+    .map(|(key, mode)| {
+        let action = ControlAction::SetStartMenuMonitor(mode, 0);
+        (lang.t(key), sm.monitor_mode == mode, action)
+    })
+    .collect();
+    items.extend(names.iter().enumerate().map(|(i, name)| {
+        let mode = DockMonitorMode::Specific;
+        let on = sm.monitor_mode == mode && sm.monitor_index == i;
+        (
+            name.as_str(),
+            on,
+            ControlAction::SetStartMenuMonitor(mode, i),
+        )
+    }));
+    let title = SettingsTab::StartMenu.label(lang);
+    group_choice_row(
+        &mut grp,
+        p,
+        y,
+        Some("start_menu.monitor"),
         title,
         &items,
         controls,

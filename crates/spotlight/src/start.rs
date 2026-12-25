@@ -2706,13 +2706,11 @@ impl StartState {
         }
         if self.view == View::Home {
             let _fade = self.surface.push_opacity_layer(arrived, main);
+            self.draw_view_toggle_button();
             self.draw_pager();
         }
         unsafe {
             self.surface.d2d_ctx.SetTransform(&Matrix3x2::identity());
-        }
-        if self.view == View::Home {
-            self.draw_view_toggle_button();
         }
         self.draw_side();
         self.draw_toast();

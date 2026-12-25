@@ -2711,6 +2711,9 @@ impl StartState {
         unsafe {
             self.surface.d2d_ctx.SetTransform(&Matrix3x2::identity());
         }
+        if self.view == View::Home {
+            self.draw_view_toggle_button();
+        }
         self.draw_side();
         self.draw_toast();
         self.draw_drag_overlay();
@@ -3305,6 +3308,14 @@ impl StartState {
         }
     }
 
+    fn draw_view_toggle_button(&mut self) {
+        self.button(
+            rect(self.main_w() - PAD - 132.0, HEADER_Y - 2.0, 132.0, 28.0),
+            self.lang.t("start.all_apps"),
+            Target::ViewToggle,
+        );
+    }
+
     fn draw_home(&mut self) {
         let full_w = self.main_w() - PAD * 2.0;
         let header_w = full_w - 140.0;
@@ -3357,11 +3368,6 @@ impl StartState {
             self.mirror(rect(PAD, HEADER_Y, header_w, HEADER_H)),
             Target::PageTitle,
         ));
-        self.button(
-            rect(self.main_w() - PAD - 132.0, HEADER_Y - 2.0, 132.0, 28.0),
-            self.lang.t("start.all_apps"),
-            Target::ViewToggle,
-        );
         if self.apps.is_empty() && self.entries.is_empty() {
             self.note(
                 self.lang.t("common.loading"),

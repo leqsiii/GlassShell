@@ -1051,11 +1051,14 @@ impl DockHostState {
             .as_ref()
             .map(|p| p.is_visible())
             .unwrap_or(false);
-        let keep_unclipped = expanded
-            || any_magnified
-            || preview_open
-            || self.model.mouse_x.is_some()
-            || self.model.drop_hover_x.is_some();
+        let keep_unclipped = dock_hit_region_may_unclip(
+            glass_gfx::start_menu_keep_dock_visible(),
+            expanded,
+            any_magnified,
+            preview_open,
+            self.model.mouse_x.is_some(),
+            self.model.drop_hover_x.is_some(),
+        );
 
         if keep_unclipped {
             if self.last_hit_rgn_px.is_some() {
@@ -5580,6 +5583,19 @@ fn should_raise_dock_above_start_menu(keep_visible: bool, visible: bool, active:
     keep_visible && visible && active
 }
 
+/// While the Start Menu keeps the Dock visible, the overlay must stay clipped to the real pill so
+/// it does not swallow clicks/wheel aimed at the Start Menu footer above it.
+fn dock_hit_region_may_unclip(
+    keep_visible: bool,
+    expanded: bool,
+    any_magnified: bool,
+    preview_open: bool,
+    mouse_inside: bool,
+    drop_hover: bool,
+) -> bool {
+    !keep_visible && (expanded || any_magnified || preview_open || mouse_inside || drop_hover)
+}
+
 /// Re-evaluates Dock auto-hide when the Start Menu asks to keep the Dock visible or releases it.
 pub fn sync_start_menu_dock_override() {
     HOST.with(|c| {
@@ -5662,6 +5678,31 @@ mod tests {
         assert!(!should_raise_dock_above_start_menu(false, true, true));
         assert!(!should_raise_dock_above_start_menu(true, false, true));
         assert!(!should_raise_dock_above_start_menu(true, true, false));
+    }
+
+    #[test]
+    fn dock_hit_region_stays_clipped_while_start_menu_is_open() {
+        assert!(!dock_hit_region_may_unclip(
+            true, true, true, true, true, true
+        ));
+        assert!(dock_hit_region_may_unclip(
+            false, true, false, false, false, false
+        ));
+        assert!(dock_hit_region_may_unclip(
+            false, false, true, false, false, false
+        ));
+        assert!(dock_hit_region_may_unclip(
+            false, false, false, true, false, false
+        ));
+        assert!(dock_hit_region_may_unclip(
+            false, false, false, false, true, false
+        ));
+        assert!(dock_hit_region_may_unclip(
+            false, false, false, false, false, true
+        ));
+        assert!(!dock_hit_region_may_unclip(
+            false, false, false, false, false, false
+        ));
     }
 
     #[test]

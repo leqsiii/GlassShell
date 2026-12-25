@@ -2,7 +2,7 @@
 
 All notable changes to GlassShell are documented in this file.
 
-## [1.1.3] - Unreleased
+## [1.1.3] - 2026-12-25
 
 ### Added
 - **Recent documents in the Dock:** the menu of an app lists up to five of its recent files, the same ones Windows keeps for the taskbar. GlassShell saves no list of its own.
@@ -23,6 +23,7 @@ All notable changes to GlassShell are documented in this file.
 - Settings: "New" marks what came after 1.1, not Spaces. Glass Island is no longer a beta.
 
 ### Fixed
+- Windows 10: a possible fix for copies of the icons showing behind the Dock while it magnifies ([#6](https://github.com/leqsiii/GlassShell/issues/6)). Not yet confirmed on an affected PC.
 - The time of the track no longer falls behind when the Island or the player is opened, or after a seek in the player app.
 - The update check no longer runs into the GitHub request limit: the stable channel reads the manifest of the latest release and asks the API only when there is a new version.
 - The visualizer of the Media widget no longer stutters while Glass Island is open: it showed about 15 frames a second instead of 60.

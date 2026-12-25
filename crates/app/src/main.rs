@@ -4290,11 +4290,17 @@ fn main() {
                                 .cloned()
                                 .chain(config.dock.pinned_apps.iter().map(|p| p.path.clone()))
                                 .collect();
+                            let keep_dock = config.start_menu.always_show_dock;
+                            if keep_dock {
+                                glass_gfx::set_start_menu_keep_dock_visible(true);
+                                glass_dock::window::sync_start_menu_dock_override();
+                            }
                             let res = show_start(
                                 &eff_theme,
                                 lang,
                                 &config.general.start_pinned_apps,
                                 fallback_pins,
+                                &config.start_menu,
                                 glass_topbar::show_power_menu,
                                 // Only the screen with the Dock has to leave room for it.
                                 if glass_dock::window::dock_monitor_rect(&config.dock)
@@ -4309,13 +4315,18 @@ fn main() {
                                     0.0
                                 },
                             );
-                            if let Some(pins) = res.updated_pins {
-                                config.general.start_pinned_apps = pins;
+                            if keep_dock {
+                                glass_gfx::set_start_menu_keep_dock_visible(false);
+                                glass_dock::window::sync_start_menu_dock_override();
+                            }
+                            if let Some((width, height)) = res.updated_size {
+                                config.start_menu.width = width;
+                                config.start_menu.height = height;
                                 if let Err(e) = config.save() {
                                     log_msg(
                                         LogLevel::Error,
                                         "start",
-                                        &format!("Cannot save Start pins: {e}"),
+                                        &format!("Cannot save Start Menu size: {e}"),
                                     );
                                 }
                                 sync_config_copies(&config, &dock, &topbar, &widgets);

@@ -546,6 +546,42 @@ pub struct AppConfig {
     pub widgets: WidgetsConfig,
     #[serde(default)]
     pub wallpaper: WallpaperConfig,
+    #[serde(default)]
+    pub start_menu: StartMenuConfig,
+}
+
+pub const START_MENU_MIN_WIDTH: f32 = 600.0;
+pub const START_MENU_MAX_WIDTH: f32 = 1400.0;
+pub const START_MENU_MIN_HEIGHT: f32 = 500.0;
+pub const START_MENU_MAX_HEIGHT: f32 = 1000.0;
+
+/// Geometry and size locking for GlassShell's Start Menu.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StartMenuConfig {
+    #[serde(default = "default_start_menu_width")]
+    pub width: f32,
+    #[serde(default = "default_start_menu_height")]
+    pub height: f32,
+    #[serde(default)]
+    pub size_locked: bool,
+    /// Show the Recent files section on the Start Menu home view.
+    #[serde(default = "default_true")]
+    pub show_recent: bool,
+    /// Keep the Dock visible while the Start Menu is open.
+    #[serde(default)]
+    pub always_show_dock: bool,
+}
+
+impl Default for StartMenuConfig {
+    fn default() -> Self {
+        Self {
+            width: default_start_menu_width(),
+            height: default_start_menu_height(),
+            size_locked: false,
+            show_recent: true,
+            always_show_dock: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -2056,6 +2092,12 @@ fn default_topbar_height() -> f32 {
 fn default_glass_opacity() -> f32 {
     0.56
 }
+fn default_start_menu_width() -> f32 {
+    720.0
+}
+fn default_start_menu_height() -> f32 {
+    680.0
+}
 fn default_border_opacity() -> f32 {
     0.26
 }
@@ -2260,6 +2302,7 @@ impl Default for AppConfig {
             control_center: ControlCenterConfig::default(),
             widgets: WidgetsConfig::default(),
             wallpaper: WallpaperConfig::default(),
+            start_menu: StartMenuConfig::default(),
         }
     }
 }
@@ -2283,6 +2326,7 @@ pub struct ConfigChangeSet {
     pub control_center: bool,
     pub widgets: bool,
     pub wallpaper: bool,
+    pub start_menu: bool,
     pub restart_required: bool,
 }
 
@@ -2305,6 +2349,7 @@ impl ConfigChangeSet {
             || self.control_center
             || self.widgets
             || self.wallpaper
+            || self.start_menu
     }
 
     pub fn affects_dock(&self) -> bool {
@@ -2419,6 +2464,7 @@ impl AppConfig {
             control_center: self.control_center != other.control_center,
             widgets: self.widgets != other.widgets,
             wallpaper: self.wallpaper != other.wallpaper,
+            start_menu: self.start_menu != other.start_menu,
             restart_required: self.performance.hardware_acceleration
                 != other.performance.hardware_acceleration,
         }
@@ -2445,6 +2491,18 @@ impl AppConfig {
     }
 
     pub fn validate_and_clamp(&mut self) {
+        self.start_menu.width = clamp_finite_f32(
+            self.start_menu.width,
+            START_MENU_MIN_WIDTH,
+            START_MENU_MAX_WIDTH,
+            default_start_menu_width(),
+        );
+        self.start_menu.height = clamp_finite_f32(
+            self.start_menu.height,
+            START_MENU_MIN_HEIGHT,
+            START_MENU_MAX_HEIGHT,
+            default_start_menu_height(),
+        );
         self.dock.icon_size =
             clamp_finite_f32(self.dock.icon_size, 28.0, 96.0, default_icon_size());
         self.dock.max_icon_size = clamp_finite_f32(
@@ -3081,6 +3139,35 @@ mod tests {
         assert_eq!(loaded.performance.profile, PerformanceProfile::LowResource);
         assert!(loaded.animations.reduced_motion);
         assert_eq!(loaded.schema_version, CONFIG_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn start_menu_defaults_backcompat_and_clamp() {
+        let def = StartMenuConfig::default();
+        assert_eq!(def.width, 720.0);
+        assert_eq!(def.height, 680.0);
+        assert!(!def.size_locked);
+        assert!(def.show_recent);
+        assert!(!def.always_show_dock);
+        let parsed: AppConfig = toml::from_str("schema_version = 3\n").unwrap();
+        assert_eq!(parsed.start_menu, def);
+        let legacy_tone: AppConfig =
+            toml::from_str("[start_menu]\ntabs_tone = \"light\"\n").unwrap();
+        assert_eq!(legacy_tone.start_menu, def);
+        let hidden_recent: AppConfig =
+            toml::from_str("[start_menu]\nshow_recent = false\nalways_show_dock = true\n").unwrap();
+        assert!(!hidden_recent.start_menu.show_recent);
+        assert!(hidden_recent.start_menu.always_show_dock);
+        let encoded = toml::to_string(&hidden_recent).unwrap();
+        let decoded: AppConfig = toml::from_str(&encoded).unwrap();
+        assert_eq!(decoded.start_menu, hidden_recent.start_menu);
+        let mut clamped: AppConfig =
+            toml::from_str("[start_menu]\nwidth = -50.0\nheight = 9999.0\nsize_locked = true\n")
+                .unwrap();
+        clamped.validate_and_clamp();
+        assert_eq!(clamped.start_menu.width, 600.0);
+        assert_eq!(clamped.start_menu.height, START_MENU_MAX_HEIGHT);
+        assert!(clamped.start_menu.size_locked);
     }
 
     #[test]

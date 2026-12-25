@@ -30,6 +30,7 @@ use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 pub enum SettingsTab {
     General,
     Dock,
+    StartMenu,
     Previews,
     TopBar,
     Island,
@@ -71,6 +72,7 @@ impl SidebarGroup {
             ],
             Self::Shell => &[
                 SettingsTab::Dock,
+                SettingsTab::StartMenu,
                 SettingsTab::Previews,
                 SettingsTab::TopBar,
                 SettingsTab::Island,
@@ -100,6 +102,7 @@ impl SettingsTab {
         Self::Animations,
         Self::Music,
         Self::Dock,
+        Self::StartMenu,
         Self::Previews,
         Self::TopBar,
         Self::Island,
@@ -118,6 +121,7 @@ impl SettingsTab {
         match self {
             Self::General => lang.t("tab.general"),
             Self::Dock => lang.t("tab.dock"),
+            Self::StartMenu => lang.t("tab.start_menu"),
             Self::Previews => lang.t("tab.previews"),
             Self::TopBar => lang.t("tab.topbar"),
             Self::Island => lang.t("island.sec_title"),
@@ -141,6 +145,7 @@ impl SettingsTab {
         match self {
             Self::General => lang.t("tab.general_desc"),
             Self::Dock => lang.t("tab.dock_desc"),
+            Self::StartMenu => lang.t("tab.start_menu_desc"),
             Self::Previews => lang.t("tab.previews_desc"),
             Self::TopBar => lang.t("tab.topbar_desc"),
             Self::Island => lang.t("island.sec_title"),
@@ -314,6 +319,11 @@ pub fn reset_section_to_defaults(
             cfg.dock.monitor_index = old.monitor_index;
             // The glow to the beat is on the Music page.
             cfg.dock.visualizer_beat_border = old.visualizer_beat_border;
+        }
+        SettingsTab::StartMenu => {
+            cfg.start_menu.show_recent = def.start_menu.show_recent;
+            cfg.start_menu.size_locked = def.start_menu.size_locked;
+            cfg.start_menu.always_show_dock = def.start_menu.always_show_dock;
         }
         SettingsTab::Previews => {
             cfg.dock.show_window_previews = def.dock.show_window_previews;
@@ -749,6 +759,9 @@ pub enum ControlAction {
     ToggleAlwaysOnDesktop,
     ToggleAutoHideFs,
     ToggleDockReserveWorkArea,
+    ToggleStartMenuSizeLock,
+    ToggleStartMenuRecent,
+    ToggleStartMenuDock,
     ToggleStartBtn,
     ToggleLaunchpadBtn,
     ToggleCalendarAndMin,

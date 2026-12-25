@@ -53,6 +53,7 @@ const PURPOSE_KEYS: &[&str] = &[
     "fp.p_profiles",
     "fp.p_updates",
     "fp.p_spaces",
+    "fp.p_startmenu",
     "fp.p_battery_history",
     "fp.p_device_names",
     "fp.p_clock_state",
@@ -301,6 +302,26 @@ pub fn collect_system_footprint_full(
             0
         },
         exists: spaces_file.exists(),
+    });
+
+    // Optional Start Menu pages & tab groups file (created only when the user edits the Start Menu)
+    let startmenu_file = p.startmenu_path();
+    entries.push(FootprintEntry {
+        name: "Data/Config/startmenu.json (Start Menu pages & tabs)".to_string(),
+        location: startmenu_file.display().to_string(),
+        kind: FootprintKind::ConfigFile,
+        purpose: crate::UiLang::En.t("fp.p_startmenu").to_string(),
+        required: false,
+        optional: true,
+        user_enabled: startmenu_file.exists(),
+        removable: true,
+        ownership: OwnershipStatus::ConfirmedOwned,
+        size_bytes: if startmenu_file.exists() {
+            dir_size_bytes(&startmenu_file)
+        } else {
+            0
+        },
+        exists: startmenu_file.exists(),
     });
 
     for (file, key) in [

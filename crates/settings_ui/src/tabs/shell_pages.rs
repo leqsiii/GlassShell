@@ -524,6 +524,48 @@ pub(super) fn render_dock(
     }
 }
 
+pub(super) fn render_start_menu(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f32) {
+    let sm = &p.st.config.start_menu;
+    let lang = p.lang;
+    let th = toggle_row_h(p.tokens);
+    section_heading(p, y, lang.t("tab.start_menu"));
+    let mut g = InsetGroup::begin(p, *y, th * 3.0);
+    group_toggle_row(
+        &mut g,
+        p,
+        y,
+        "start_menu.show_recent",
+        lang.t("set.start_menu_show_recent_title"),
+        lang.t("set.start_menu_show_recent_desc"),
+        sm.show_recent,
+        ControlAction::ToggleStartMenuRecent,
+        controls,
+    );
+    group_toggle_row(
+        &mut g,
+        p,
+        y,
+        "start_menu.always_show_dock",
+        lang.t("set.start_menu_dock_open_title"),
+        lang.t("set.start_menu_dock_open_desc"),
+        sm.always_show_dock,
+        ControlAction::ToggleStartMenuDock,
+        controls,
+    );
+    group_toggle_row(
+        &mut g,
+        p,
+        y,
+        "start_menu.size_locked",
+        lang.t("set.start_menu_size_lock_title"),
+        lang.t("set.start_menu_size_lock_desc"),
+        sm.size_locked,
+        ControlAction::ToggleStartMenuSizeLock,
+        controls,
+    );
+    g.end(p, y);
+}
+
 /// The Windows taskbar. While the Dock hides it, its own settings have nothing to change.
 fn render_windows_taskbar_section(p: &mut PageCtx, controls: &mut Vec<HitControl>, y: &mut f32) {
     let wt = p.st.win_taskbar;

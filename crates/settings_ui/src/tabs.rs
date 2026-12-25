@@ -55,7 +55,7 @@ use minis::{
     corner_tile, draw_hue_swatch, draw_island_live_preview, group_tiles_row, theme_tile,
     tiles_row_h,
 };
-use shell_pages::{render_displays, render_dock, render_island, render_topbar};
+use shell_pages::{render_displays, render_dock, render_island, render_start_menu, render_topbar};
 use system_pages::{
     render_battery, render_general, render_notifications, render_performance, render_powertools,
     render_privacy,
@@ -1626,6 +1626,7 @@ pub fn render_tab_content(
     match st.tab {
         SettingsTab::General => render_general(&mut p, controls, &mut y),
         SettingsTab::Dock => render_dock(&mut p, controls, sliders, &mut y),
+        SettingsTab::StartMenu => render_start_menu(&mut p, controls, &mut y),
         SettingsTab::Previews => render_previews(&mut p, controls, sliders, &mut y),
         SettingsTab::TopBar => render_topbar(&mut p, controls, sliders, module_row_rects, &mut y),
         SettingsTab::Island => render_island(&mut p, controls, sliders, &mut y),

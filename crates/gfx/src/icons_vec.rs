@@ -3554,6 +3554,35 @@ pub fn draw_vec_windows(
     Ok(())
 }
 
+/// Start Menu: a rounded frame with a 2x2 app grid.
+pub fn draw_vec_start_menu(
+    surface: &GfxSurface,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    color: D2D1_COLOR_F,
+) -> Result<()> {
+    let (cx, cy, size) = fit(surface, cx, cy, size, [1.00, 0.00, 0.00]);
+    // SAFETY: called inside the surface's active draw session.
+    unsafe {
+        let brush = surface.get_or_create_brush(color)?;
+        for (dx, dy) in [(-0.17, -0.17), (0.17, -0.17), (-0.17, 0.17), (0.17, 0.17)] {
+            block(
+                surface,
+                &round_at(
+                    cx + dx * size,
+                    cy + dy * size,
+                    size * 0.12,
+                    size * 0.12,
+                    size * 0.035,
+                ),
+                &brush,
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Tools: a wand with two sparks.
 pub fn draw_vec_wand(
     surface: &GfxSurface,

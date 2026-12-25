@@ -26,10 +26,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_SHIFT, VK_XBUTTON1, VK_XBUTTON2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
-    IsWindow, PostMessageW, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, WM_APP, WM_KEYDOWN, WM_KEYUP,
-    WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect,
+    GetWindowThreadProcessId, IsWindow, IsZoomed, PostMessageW, GWL_STYLE, HHOOK, KBDLLHOOKSTRUCT,
+    LLKHF_INJECTED, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
+
+use glass_win_shell::windows_tracker::is_plain_maximized_window;
 
 use crate::input_hooks::{self, HookProc, Slot};
 
@@ -253,7 +255,16 @@ unsafe fn is_foreground_fullscreen_fast(fg: HWND) -> bool {
         return false;
     }
     let mr = mi.rcMonitor;
-    rc.left <= mr.left && rc.top <= mr.top && rc.right >= mr.right && rc.bottom >= mr.bottom
+    rc.left <= mr.left
+        && rc.top <= mr.top
+        && rc.right >= mr.right
+        && rc.bottom >= mr.bottom
+        && !is_plain_maximized_window(
+            GetWindowLongW(fg, GWL_STYLE) as u32,
+            IsZoomed(fg).as_bool(),
+            rc,
+            mr,
+        )
 }
 
 /// Returns `true` when the foreground window belongs to a different process that is elevated

@@ -715,6 +715,7 @@ struct DockHostState {
     menu_open: bool,
     dock_slid_hidden: bool,
     dock_window_visible: bool,
+    raised_above_start_menu: bool,
     backdrop_shown: bool,
     backdrop_recreate_pending: bool,
     backdrop_recreate_force: bool,
@@ -1079,8 +1080,9 @@ impl DockHostState {
             self.overlay_h_px = new_h_px;
             if self.last_hit_rgn_px.is_some() {
                 self.last_hit_rgn_px = None;
-                unsafe {
-                    let _ = SetWindowRgn(self.dock_hwnd, HRGN::default(), false);
+                apply_window_hit_region(self.dock_hwnd, None);
+                if self.composition_blur.is_some() {
+                    apply_window_hit_region(self.backdrop_hwnd, None);
                 }
             }
 
@@ -1160,7 +1162,7 @@ impl DockHostState {
         self.sync_dock_hit_region(expanded);
     }
 
-    /// Updates ONLY the Win32 hit-test/clip region of `dock_hwnd` (zero swapchain resize, zero move):
+    /// Updates ONLY the Win32 hit-test/clip region of `dock_hwnd` and the full-overlay backdrop:
     /// - Expanded (hover/drag/animating): `None` -> full overlay active for magnified icons & tooltips
     /// - Resting idle: tight rectangle around the resting pill so clicks above the Dock pass through to apps!
     fn sync_dock_hit_region(&mut self, expanded: bool) {
@@ -1175,26 +1177,43 @@ impl DockHostState {
             .as_ref()
             .map(|p| p.is_visible())
             .unwrap_or(false);
-        let keep_unclipped = expanded
-            || any_magnified
-            || preview_open
-            || self.model.mouse_x.is_some()
-            || self.model.drop_hover_x.is_some();
+        let keep_visible = glass_gfx::start_menu_keep_dock_visible();
+        let keep_unclipped = dock_hit_region_may_unclip(
+            keep_visible,
+            expanded,
+            any_magnified,
+            preview_open,
+            self.model.mouse_x.is_some(),
+            self.model.drop_hover_x.is_some(),
+        );
 
+        // Only the Win11 DComp backdrop spans the whole overlay; the Win10 fallback backdrop is
+        // pill-sized and owns its own rounded region.
+        let full_overlay_backdrop = self.composition_blur.is_some();
         if keep_unclipped {
             if self.last_hit_rgn_px.is_some() {
                 self.last_hit_rgn_px = None;
-                unsafe {
-                    let _ = SetWindowRgn(self.dock_hwnd, HRGN::default(), false);
+                apply_window_hit_region(self.dock_hwnd, None);
+                if full_overlay_backdrop {
+                    apply_window_hit_region(self.backdrop_hwnd, None);
                 }
             }
             return;
         }
-        let (left, top, right, bottom) = self.model.resting_region(
+        let canvas_h_dip = px_to_dip(self.overlay_h_px, self.dpi);
+        let (left, mut top, right, bottom) = self.model.resting_region(
             px_to_dip(self.overlay_w_px, self.dpi),
-            px_to_dip(self.overlay_h_px, self.dpi),
+            canvas_h_dip,
             self.last_pill_rect_dip.2,
         );
+        // While the Start Menu is open and the cursor is outside the Dock, ignore still-magnified
+        // or bouncing icons so the region collapses to the pill immediately instead of covering
+        // the pager above it.
+        if keep_visible && self.model.mouse_x.is_none() {
+            let fit = self.model.fit();
+            let pill_h = fit.icon_size + fit.padding_y * 2.0 + 4.0;
+            top = canvas_h_dip - fit.bottom_margin - pill_h - 8.0;
+        }
         let l = dip_to_px(left, self.dpi).max(0);
         let r = dip_to_px(right, self.dpi).min(self.overlay_w_px);
         let t = dip_to_px(top, self.dpi).max(0);
@@ -1203,11 +1222,9 @@ impl DockHostState {
         let next = Some((l, t, r, b));
         if next != self.last_hit_rgn_px {
             self.last_hit_rgn_px = next;
-            unsafe {
-                let rgn = CreateRectRgn(l, t, r, b);
-                if !rgn.0.is_null() && SetWindowRgn(self.dock_hwnd, rgn, false) == 0 {
-                    let _ = windows::Win32::Graphics::Gdi::DeleteObject(rgn);
-                }
+            apply_window_hit_region(self.dock_hwnd, next);
+            if full_overlay_backdrop {
+                apply_window_hit_region(self.backdrop_hwnd, next);
             }
         }
     }
@@ -1487,6 +1504,10 @@ impl DockHostState {
                 );
                 let old_cb = self.composition_blur.replace(new_cb);
                 let old_hwnd = std::mem::replace(&mut self.backdrop_hwnd, new_hwnd);
+                // Keep the recreated full-overlay backdrop clipped to the active hit region.
+                if let Some(rect) = self.last_hit_rgn_px {
+                    apply_window_hit_region(new_hwnd, Some(rect));
+                }
                 drop(old_cb);
                 if !old_hwnd.0.is_null() {
                     let _ = DestroyWindow(old_hwnd);
@@ -1845,11 +1866,13 @@ impl DockHostState {
             .max(self.model.resting_pill_width());
         let pill_l = (canvas_w - pill_w) * 0.5;
         let pill_h = cfg.icon_size + cfg.padding_y * 2.0 + 4.0;
-        let active_h = if self.tracking_mouse || self.is_expanded {
-            cfg.max_icon_size + cfg.bottom_margin + 24.0
-        } else {
-            pill_h + cfg.bottom_margin + 12.0
-        };
+        let active_h = dock_active_height_dip(
+            pill_h,
+            cfg.max_icon_size,
+            cfg.bottom_margin,
+            self.tracking_mouse || self.is_expanded,
+            glass_gfx::start_menu_keep_dock_visible(),
+        );
         let dist_from_bottom = canvas_h - y_dip;
         if x_dip >= pill_l - 14.0
             && x_dip <= pill_l + pill_w + 14.0
@@ -1886,11 +1909,14 @@ impl DockHostState {
                 .max(self.model.resting_pill_width());
             let pill_w_px = dip_to_px(pill_w_dip, self.dpi);
             let pill_left_px = self.monitor_rect.left + (self.screen_w_px - pill_w_px) / 2;
-            let active_h_dip = if self.tracking_mouse || self.is_expanded {
-                cfg.max_icon_size + cfg.bottom_margin + 24.0
-            } else {
-                cfg.icon_size + cfg.padding_y * 2.0 + cfg.bottom_margin + 16.0
-            };
+            let pill_h_dip = cfg.icon_size + cfg.padding_y * 2.0 + 4.0;
+            let active_h_dip = dock_active_height_dip(
+                pill_h_dip,
+                cfg.max_icon_size,
+                cfg.bottom_margin,
+                self.tracking_mouse || self.is_expanded,
+                glass_gfx::start_menu_keep_dock_visible(),
+            );
             let active_h_px = dip_to_px(active_h_dip, self.dpi);
             let slop_x = dip_to_px(14.0, self.dpi);
             pt.x >= pill_left_px - slop_x
@@ -1938,6 +1964,46 @@ impl DockHostState {
     /// - Fullscreen game / F11 / video -> everything hidden (including bottom edge trigger)
     /// - Free desktop (Win+D / no open window on this monitor) -> ALWAYS visible (when enabled)
     /// - Maximized or overlapping window (or auto_hide=true) -> smoothly slides off-screen, reappears on bottom edge hover or Desktop drag-drop
+    fn raise_above_start_menu_if_needed(&mut self) {
+        let keep_visible = glass_gfx::start_menu_keep_dock_visible();
+        if !keep_visible {
+            if self.raised_above_start_menu {
+                self.raised_above_start_menu = false;
+                // Restore the normal hit region (unclipped if still expanded/hovered) on close.
+                self.sync_dock_hit_region(self.is_expanded);
+            }
+            return;
+        }
+        let visible =
+            self.dock_window_visible && !self.dock_slid_hidden && !self.model.is_fullscreen_hidden;
+        let active = self.is_expanded
+            || self.drag_active
+            || self.reorder_dragging
+            || self.edge_revealed
+            || self.menu_open;
+        let should = should_raise_dock_above_start_menu(keep_visible, visible, active);
+        if should && !self.raised_above_start_menu {
+            // SAFETY: topmost z-order change on the Dock window, no activation or geometry change.
+            unsafe {
+                let _ = SetWindowPos(
+                    self.dock_hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOREDRAW,
+                );
+            }
+            self.ensure_backdrop_below_dock();
+            self.raised_above_start_menu = true;
+        } else if !should {
+            self.raised_above_start_menu = false;
+        }
+        // Apply the tight hit region now: refresh_windows_inner skips it while expanded/animating.
+        self.sync_dock_hit_region(self.is_expanded);
+    }
+
     fn evaluate_auto_hide(&mut self) {
         if self.model.is_fullscreen_hidden || !self.model.config.dock.enabled {
             self.arm_edge_trigger(false);
@@ -1973,7 +2039,8 @@ impl DockHostState {
             || self.edge_revealed
             || self.drag_active
             || self.menu_open
-            || preview_hover;
+            || preview_hover
+            || glass_gfx::start_menu_keep_dock_visible();
         let should_be_visible = dock_should_show(
             cfg,
             self.on_desktop,
@@ -5418,6 +5485,7 @@ impl DockController {
                 menu_open: false,
                 dock_slid_hidden: false,
                 dock_window_visible: false,
+                raised_above_start_menu: false,
                 backdrop_shown: false,
                 backdrop_recreate_pending: false,
                 backdrop_recreate_force: false,
@@ -5705,6 +5773,75 @@ fn plan_dock_enabled_transition(
     }
 }
 
+/// Applies a rectangle (window-local px) as a window hit region, or clears it with `None`.
+/// On success Windows owns the HRGN; delete it only if `SetWindowRgn` fails.
+fn apply_window_hit_region(hwnd: HWND, rect: Option<(i32, i32, i32, i32)>) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    unsafe {
+        let rgn = match rect {
+            Some((l, t, r, b)) => CreateRectRgn(l, t, r, b),
+            None => HRGN::default(),
+        };
+        if SetWindowRgn(hwnd, rgn, false) == 0 && !rgn.0.is_null() {
+            let _ = windows::Win32::Graphics::Gdi::DeleteObject(rgn);
+        }
+    }
+}
+
+/// Active hover band height from the Dock bottom edge, in DIP.
+/// While the Start Menu keeps the Dock visible, hover collapses to the resting pill band so the
+/// Start Menu pager above it stays clickable.
+fn dock_active_height_dip(
+    pill_h_dip: f32,
+    max_icon_size_dip: f32,
+    bottom_margin_dip: f32,
+    tracking_or_expanded: bool,
+    keep_visible: bool,
+) -> f32 {
+    if keep_visible || !tracking_or_expanded {
+        pill_h_dip + bottom_margin_dip + 12.0
+    } else {
+        max_icon_size_dip + bottom_margin_dip + 24.0
+    }
+}
+
+fn should_raise_dock_above_start_menu(keep_visible: bool, visible: bool, active: bool) -> bool {
+    keep_visible && visible && active
+}
+
+/// While the Start Menu keeps the Dock visible, the overlay must stay clipped to the real pill so
+/// it does not swallow clicks/wheel aimed at the Start Menu footer above it.
+fn dock_hit_region_may_unclip(
+    keep_visible: bool,
+    expanded: bool,
+    any_magnified: bool,
+    preview_open: bool,
+    mouse_inside: bool,
+    drop_hover: bool,
+) -> bool {
+    !keep_visible && (expanded || any_magnified || preview_open || mouse_inside || drop_hover)
+}
+
+/// Re-evaluates Dock auto-hide when the Start Menu asks to keep the Dock visible or releases it.
+pub fn sync_start_menu_dock_override() {
+    HOST.with(|c| {
+        if let Ok(mut guard) = c.try_borrow_mut() {
+            if let Some(host) = guard.as_mut() {
+                let keep_visible = glass_gfx::start_menu_keep_dock_visible();
+                if keep_visible {
+                    glass_gfx::set_start_menu_keep_dock_hwnd(host.dock_hwnd.0 as isize);
+                } else {
+                    host.raised_above_start_menu = false;
+                    glass_gfx::set_start_menu_keep_dock_hwnd(0);
+                }
+                host.evaluate_auto_hide();
+                host.mark_animating();
+            }
+        }
+    });
+}
 /// [`DockController::apply_config`] for code that runs while a popup holds the main loop.
 pub fn apply_dock_config_global(cfg: AppConfig) {
     HOST.with(|c| {
@@ -5751,6 +5888,7 @@ pub fn step_dock_frame_global() -> bool {
             .ok()
             .and_then(|mut guard| {
                 let host = guard.as_mut()?;
+                host.raise_above_start_menu_if_needed();
                 host.render_step();
                 Some(host.animating || host.needs_render)
             })
@@ -5761,6 +5899,64 @@ pub fn step_dock_frame_global() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dock_raises_above_start_menu_only_while_keep_visible_and_active() {
+        assert!(should_raise_dock_above_start_menu(true, true, true));
+        assert!(!should_raise_dock_above_start_menu(false, true, true));
+        assert!(!should_raise_dock_above_start_menu(true, false, true));
+        assert!(!should_raise_dock_above_start_menu(true, true, false));
+    }
+
+    #[test]
+    fn dock_hit_region_stays_clipped_while_start_menu_is_open() {
+        assert!(!dock_hit_region_may_unclip(
+            true, true, true, true, true, true
+        ));
+        assert!(dock_hit_region_may_unclip(
+            false, true, false, false, false, false
+        ));
+        assert!(dock_hit_region_may_unclip(
+            false, false, true, false, false, false
+        ));
+        assert!(dock_hit_region_may_unclip(
+            false, false, false, true, false, false
+        ));
+        assert!(dock_hit_region_may_unclip(
+            false, false, false, false, true, false
+        ));
+        assert!(dock_hit_region_may_unclip(
+            false, false, false, false, false, true
+        ));
+        assert!(!dock_hit_region_may_unclip(
+            false, false, false, false, false, false
+        ));
+    }
+
+    #[test]
+    fn dock_active_height_collapses_to_resting_pill_while_start_menu_open() {
+        let pill_h = 54.0;
+        let max_icon = 90.0;
+        let margin = 8.0;
+        let resting = pill_h + margin + 12.0;
+        let expanded = max_icon + margin + 24.0;
+        assert_eq!(
+            dock_active_height_dip(pill_h, max_icon, margin, true, true),
+            resting
+        );
+        assert_eq!(
+            dock_active_height_dip(pill_h, max_icon, margin, false, true),
+            resting
+        );
+        assert_eq!(
+            dock_active_height_dip(pill_h, max_icon, margin, true, false),
+            expanded
+        );
+        assert_eq!(
+            dock_active_height_dip(pill_h, max_icon, margin, false, false),
+            resting
+        );
+    }
 
     #[test]
     fn own_window_menu_has_nothing_that_acts_on_the_shell() {

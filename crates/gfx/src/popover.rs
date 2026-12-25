@@ -59,6 +59,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 static ACTIVE_MODAL_HWND: AtomicIsize = AtomicIsize::new(0);
+static START_MENU_KEEP_DOCK_HWND: AtomicIsize = AtomicIsize::new(0);
+
+pub fn set_start_menu_keep_dock_hwnd(hwnd: isize) {
+    START_MENU_KEEP_DOCK_HWND.store(hwnd, Ordering::SeqCst);
+}
 static TRANSIENT_HOOK_HWND: AtomicIsize = AtomicIsize::new(0);
 static TRANSIENT_HOOK_EXTRA_HWND: AtomicIsize = AtomicIsize::new(0);
 /// Number of open persistent utility windows (Settings, About, ...) on the modal stack.
@@ -69,6 +74,14 @@ static ACTIVE_MODAL_STAYS: AtomicBool = AtomicBool::new(false);
 static QUIET_POPUP_HWND: AtomicIsize = AtomicIsize::new(0);
 static QUIET_OWNER_HWND: AtomicIsize = AtomicIsize::new(0);
 static LAST_OUTSIDE_DISMISS_MS: AtomicU64 = AtomicU64::new(0);
+/// The Start Menu is open and asked to keep the Dock visible regardless of auto-hide.
+static START_MENU_KEEP_DOCK_VISIBLE: AtomicBool = AtomicBool::new(false);
+pub fn set_start_menu_keep_dock_visible(active: bool) {
+    START_MENU_KEEP_DOCK_VISIBLE.store(active, Ordering::Release);
+}
+pub fn start_menu_keep_dock_visible() -> bool {
+    START_MENU_KEEP_DOCK_VISIBLE.load(Ordering::Acquire)
+}
 static BG_SHELL_TICK_PAUSED: AtomicBool = AtomicBool::new(false);
 
 /// Thread-local callback pair `(is_animating, step_once_returns_still_anim)` registered by
@@ -524,6 +537,21 @@ unsafe extern "system" fn outside_click_mouse_proc(
                                     && info.pt.x <= erect.right
                                     && info.pt.y >= erect.top
                                     && info.pt.y <= erect.bottom;
+                            }
+                        }
+                        if !inside {
+                            let dock_raw = START_MENU_KEEP_DOCK_HWND.load(Ordering::SeqCst);
+                            if dock_raw != 0 {
+                                let dock = HWND(dock_raw as *mut _);
+                                if IsWindow(dock).as_bool() {
+                                    let mut drect = RECT::default();
+                                    if GetWindowRect(dock, &mut drect).is_ok() {
+                                        inside = info.pt.x >= drect.left
+                                            && info.pt.x <= drect.right
+                                            && info.pt.y >= drect.top
+                                            && info.pt.y <= drect.bottom;
+                                    }
+                                }
                             }
                         }
                         if !inside {

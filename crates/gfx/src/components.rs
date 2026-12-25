@@ -2161,10 +2161,56 @@ pub fn draw_tile_plate(
 
 /// Draws a search input with magnifying glass icon, query/placeholder, optional caret, and optional clear button (`SearchField`).
 /// Returns the clear (`×`) button rect when `show_clear` is true and query is non-empty.
+pub fn search_field_text_rect(rect: D2D_RECT_F, rtl: bool, has_clear: bool) -> D2D_RECT_F {
+    if rtl {
+        D2D_RECT_F {
+            left: rect.left + if has_clear { 28.0 } else { 10.0 },
+            top: rect.top,
+            right: rect.right - 30.0,
+            bottom: rect.bottom,
+        }
+    } else {
+        D2D_RECT_F {
+            left: rect.left + 30.0,
+            top: rect.top,
+            right: rect.right - if has_clear { 28.0 } else { 10.0 },
+            bottom: rect.bottom,
+        }
+    }
+}
+
 pub fn draw_search_field(
     surface: &GfxSurface,
     rect: D2D_RECT_F,
     query: &str,
+    placeholder: &str,
+    focused: bool,
+    show_clear: bool,
+    state: ControlState,
+    tokens: &DesignTokens,
+    alpha: f32,
+    rtl: bool,
+) -> Option<D2D_RECT_F> {
+    draw_search_field_editing(
+        surface,
+        rect,
+        query,
+        query.chars().count(),
+        placeholder,
+        focused,
+        show_clear,
+        state,
+        tokens,
+        alpha,
+        rtl,
+    )
+}
+
+pub fn draw_search_field_editing(
+    surface: &GfxSurface,
+    rect: D2D_RECT_F,
+    query: &str,
+    caret_char: usize,
     placeholder: &str,
     focused: bool,
     show_clear: bool,
@@ -2236,21 +2282,7 @@ pub fn draw_search_field(
         None
     };
 
-    let text_rect = if rtl {
-        D2D_RECT_F {
-            left: rect.left + if has_clear { 28.0 } else { 10.0 },
-            top: rect.top,
-            right: rect.right - 30.0,
-            bottom: rect.bottom,
-        }
-    } else {
-        D2D_RECT_F {
-            left: rect.left + 30.0,
-            top: rect.top,
-            right: rect.right - if has_clear { 28.0 } else { 10.0 },
-            bottom: rect.bottom,
-        }
-    };
+    let text_rect = search_field_text_rect(rect, rtl, has_clear);
 
     if query.is_empty() {
         draw_single_line(
@@ -2274,35 +2306,39 @@ pub fn draw_search_field(
             text_rect,
             color_with_alpha(tokens.text, a),
         );
-        if focused {
-            if let Ok(font) = surface.create_font_ex(
-                tokens.typography.body,
-                FontWeight::Regular,
-                TextAlign::Leading,
-                rtl,
-            ) {
-                let w = surface.measure_text_width(query, &font);
-                let caret_x = if rtl {
-                    (text_rect.right - w - 1.5).max(text_rect.left + 1.0)
-                } else {
-                    (text_rect.left + w + 1.5).min(text_rect.right - 1.0)
-                };
-                if let Ok(cb) = surface.get_or_create_brush(color_with_alpha(tokens.accent, a)) {
-                    unsafe {
-                        surface.d2d_ctx.DrawLine(
-                            D2D_POINT_2F {
-                                x: caret_x,
-                                y: cy - 7.5,
-                            },
-                            D2D_POINT_2F {
-                                x: caret_x,
-                                y: cy + 7.5,
-                            },
-                            &cb,
-                            1.5,
-                            None,
-                        );
-                    }
+    }
+    if focused {
+        if let Ok(font) = surface.create_font_ex(
+            tokens.typography.body,
+            FontWeight::Regular,
+            TextAlign::Leading,
+            rtl,
+        ) {
+            let prefix: String = query
+                .chars()
+                .take(caret_char.min(query.chars().count()))
+                .collect();
+            let w = surface.measure_text_width(&prefix, &font);
+            let caret_x = if rtl {
+                (text_rect.right - w - 1.5).max(text_rect.left + 1.0)
+            } else {
+                (text_rect.left + w + 1.5).min(text_rect.right - 1.0)
+            };
+            if let Ok(cb) = surface.get_or_create_brush(color_with_alpha(tokens.accent, a)) {
+                unsafe {
+                    surface.d2d_ctx.DrawLine(
+                        D2D_POINT_2F {
+                            x: caret_x,
+                            y: cy - 7.5,
+                        },
+                        D2D_POINT_2F {
+                            x: caret_x,
+                            y: cy + 7.5,
+                        },
+                        &cb,
+                        1.5,
+                        None,
+                    );
                 }
             }
         }

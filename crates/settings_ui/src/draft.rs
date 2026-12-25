@@ -913,6 +913,27 @@ impl SettingsDraftManager {
             old_c.dock.show_search_button,
             new_c.dock.show_search_button,
         );
+        push_bool!(
+            SettingsTab::StartMenu,
+            "start_menu.show_recent",
+            "set.start_menu_show_recent_title",
+            old_c.start_menu.show_recent,
+            new_c.start_menu.show_recent,
+        );
+        push_bool!(
+            SettingsTab::StartMenu,
+            "start_menu.always_show_dock",
+            "set.start_menu_dock_open_title",
+            old_c.start_menu.always_show_dock,
+            new_c.start_menu.always_show_dock,
+        );
+        push_bool!(
+            SettingsTab::StartMenu,
+            "start_menu.size_locked",
+            "set.start_menu_size_lock_title",
+            old_c.start_menu.size_locked,
+            new_c.start_menu.size_locked,
+        );
         if old_c.dock.monitor_mode != new_c.dock.monitor_mode
             || old_c.dock.monitor_index != new_c.dock.monitor_index
         {

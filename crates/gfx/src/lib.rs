@@ -42,16 +42,16 @@ pub use components::{
     draw_dialog_nav, draw_dropdown, draw_empty_state, draw_floating_glass_pill, draw_focus_ring,
     draw_glass_surface, draw_hold_to_confirm_button, draw_icon_button, draw_inset_group,
     draw_inset_row_divider, draw_keycap_badge, draw_loading_state, draw_mini_badge, draw_page_dots,
-    draw_progress_indicator, draw_search_field, draw_section_header, draw_segmented_control,
-    draw_segmented_control_animated, draw_segmented_control_edges, draw_semantic_badge,
-    draw_settings_card, draw_settings_row, draw_settings_section, draw_slider,
+    draw_progress_indicator, draw_search_field, draw_search_field_editing, draw_section_header,
+    draw_segmented_control, draw_segmented_control_animated, draw_segmented_control_edges,
+    draw_semantic_badge, draw_settings_card, draw_settings_row, draw_settings_section, draw_slider,
     draw_status_indicator, draw_synchronized_soundwave, draw_tile_plate, draw_toast_pill,
     draw_toggle, draw_tooltip_bubble, draw_traffic_lights, fitted_segment_edges,
-    measure_apply_bar_rects, resolve_visualizer_duo_colors, text_pair_rects, toggle_knob_color,
-    whole_line_rect, ApplyBarLabels, ApplyBarRects, ApplyBarState, BeatRimGeometry, ButtonVariant,
-    ControlState, GlassSurfaceLevel, SoundwaveLayout, StatusTone, TrafficLightKind,
-    DIALOG_HEADER_H, DIALOG_NAV_W, DIALOG_PAD, TOGGLE_KNOB_WHITE, VIZ_FALLBACK_END,
-    VIZ_FALLBACK_START,
+    measure_apply_bar_rects, resolve_visualizer_duo_colors, search_field_text_rect,
+    text_pair_rects, toggle_knob_color, whole_line_rect, ApplyBarLabels, ApplyBarRects,
+    ApplyBarState, BeatRimGeometry, ButtonVariant, ControlState, GlassSurfaceLevel,
+    SoundwaveLayout, StatusTone, TrafficLightKind, DIALOG_HEADER_H, DIALOG_NAV_W, DIALOG_PAD,
+    TOGGLE_KNOB_WHITE, VIZ_FALLBACK_END, VIZ_FALLBACK_START,
 };
 pub use components::{draw_hover_glint, draw_hover_glint_at, ControlLight};
 pub use composition_blur::{shutdown_composition_blur, CompositionCardLayer, RoundedBlurBackdrop};
@@ -80,8 +80,8 @@ pub use icons_vec::{
     draw_vec_pods_case, draw_vec_power, draw_vec_progress_ring, draw_vec_projection_mode,
     draw_vec_pulse, draw_vec_refresh, draw_vec_repeat, draw_vec_reset_ccw, draw_vec_restart_arrow,
     draw_vec_search, draw_vec_shelf_tray, draw_vec_shuffle, draw_vec_sign_out, draw_vec_speaker,
-    draw_vec_spinner_ring, draw_vec_sun, draw_vec_theme, draw_vec_timer, draw_vec_top_bar,
-    draw_vec_transfer_arrow, draw_vec_wand, draw_vec_widgets_grid, draw_vec_wifi,
+    draw_vec_spinner_ring, draw_vec_start_menu, draw_vec_sun, draw_vec_theme, draw_vec_timer,
+    draw_vec_top_bar, draw_vec_transfer_arrow, draw_vec_wand, draw_vec_widgets_grid, draw_vec_wifi,
     draw_vec_wifi_strength, draw_vec_windows, icon_stroke,
 };
 pub use lyrics_view::{draw_lyrics, lyric_wake_ms, lyrics_frame_at, LyricsStyle, LYRIC_ROW_H};
@@ -117,10 +117,11 @@ pub use popover::{
     popup_keys_are_forwarded, present_popup, pump_messages_coalescing_mouse, quiet_popup_char,
     quits_on_close, register_bg_shell_tick, register_shell_close, replace_open_submenu,
     request_text_focus, run_modal_frame_loop, set_bg_shell_ticks_paused,
+    set_start_menu_keep_dock_hwnd, set_start_menu_keep_dock_visible,
     should_tick_background_in_modal, show_glass_popover, show_glass_popover_themed,
-    show_glass_popover_themed_rtl, step_bg_shell_frame, take_text_focus, top_modal_stays_open,
-    was_recently_dismissed_outside, ActiveModalGuard, DialogLayers, HookThread, PopoverAnchor,
-    PopoverEntry, QuietPopup, WM_APP_POPUP_TEXT_FOCUS,
+    show_glass_popover_themed_rtl, start_menu_keep_dock_visible, step_bg_shell_frame,
+    take_text_focus, top_modal_stays_open, was_recently_dismissed_outside, ActiveModalGuard,
+    DialogLayers, HookThread, PopoverAnchor, PopoverEntry, QuietPopup, WM_APP_POPUP_TEXT_FOCUS,
 };
 pub use surface::{
     check_shared_device, is_device_loss_hr, set_d2d_max_texture_memory,

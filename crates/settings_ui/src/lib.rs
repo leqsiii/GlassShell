@@ -372,6 +372,7 @@ fn draw_sidebar_tab_tile(surface: &GfxSurface, tab: SettingsTab, cx: f32, cy: f3
         SettingsTab::General | SettingsTab::PowerTools => c::GRAY,
         SettingsTab::Appearance
         | SettingsTab::Dock
+        | SettingsTab::StartMenu
         | SettingsTab::Displays
         | SettingsTab::FootprintCleanup => c::BLUE,
         SettingsTab::Wallpaper | SettingsTab::TopBar | SettingsTab::BackupRestore => c::TEAL,
@@ -424,6 +425,9 @@ fn draw_sidebar_tab_icon(
         }
         SettingsTab::Dock => {
             let _ = draw_vec_dock_glyph(surface, cx, cy, size, color);
+        }
+        SettingsTab::StartMenu => {
+            let _ = glass_gfx::draw_vec_start_menu(surface, cx, cy, size, color);
         }
         SettingsTab::Previews => {
             let _ = glass_gfx::draw_vec_windows(surface, cx, cy, size, color);
@@ -2959,6 +2963,18 @@ impl SettingsState {
             }
             ControlAction::ToggleDockReserveWorkArea => {
                 self.config.dock.reserve_work_area = !self.config.dock.reserve_work_area;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleStartMenuSizeLock => {
+                self.config.start_menu.size_locked = !self.config.start_menu.size_locked;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleStartMenuRecent => {
+                self.config.start_menu.show_recent = !self.config.start_menu.show_recent;
+                self.on_draft_mutated();
+            }
+            ControlAction::ToggleStartMenuDock => {
+                self.config.start_menu.always_show_dock = !self.config.start_menu.always_show_dock;
                 self.on_draft_mutated();
             }
             ControlAction::ToggleStartBtn => {

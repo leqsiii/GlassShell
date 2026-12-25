@@ -57,9 +57,11 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, VK_APPS, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN,
-    VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
+    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_APPS,
+    VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN,
+    VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetForegroundWindow, IsWindow,
@@ -123,6 +125,7 @@ const RESIZE_SLOP: f32 = 2.0;
 const DRAG_THRESHOLD: f32 = 4.0;
 const PAGER_HOVER_SWITCH_MS: u128 = 450;
 const TOAST_MS: u128 = 2200;
+const SCROLLBAR_SHOW_MS: u64 = 2500;
 
 pub const START_MENU_DEFAULT_WIDTH: f32 = WIDTH;
 pub const START_MENU_DEFAULT_HEIGHT: f32 = HEIGHT;
@@ -322,6 +325,21 @@ fn page_slide_from(direction: i32, rtl: bool) -> (f32, f32) {
     let d = direction.signum() as f32;
     let sign = if rtl { -1.0 } else { 1.0 };
     (d * sign * CARD_ENTER_SLIDE_DIP * 2.0, 0.0)
+}
+
+fn scrollbar_recent(activity: Option<Instant>, now: Instant) -> bool {
+    activity
+        .is_some_and(|t| now.saturating_duration_since(t).as_millis() < SCROLLBAR_SHOW_MS as u128)
+}
+
+fn scrollbar_should_show(
+    all_apps: bool,
+    has_scroll: bool,
+    dragging: bool,
+    hovering: bool,
+    recent: bool,
+) -> bool {
+    all_apps && has_scroll && (dragging || hovering || recent)
 }
 
 fn char_boundary(text: &str, char_idx: usize) -> usize {
@@ -791,6 +809,9 @@ struct StartState {
     press: Spring,
     scroll_spring: Spring,
     scrollbar_drag: Option<f32>,
+    scrollbar_alpha: Spring,
+    scrollbar_last_activity: Option<Instant>,
+    tracking_mouse: bool,
     show_recent: bool,
     rename_page: Option<RenameState>,
     last_title_click: Option<Instant>,
@@ -1714,19 +1735,26 @@ impl StartState {
         self.scroll_spring.set_target(target);
         self.scroll_spring.snap(target);
         self.scroll = self.scroll_spring.value;
+        self.layers = None;
+        self.scrollbar_last_activity = Some(Instant::now());
         self.request_icons();
     }
 
     fn draw_scrollbar(&mut self) {
+        let alpha = self.scrollbar_alpha.value.clamp(0.0, 1.0);
+        if alpha <= 0.01 {
+            return;
+        }
         let Some((r, _, _)) = self.all_apps_scrollbar() else {
             return;
         };
         let active = self.scrollbar_drag.is_some() || self.hover == Some(Target::Scrollbar);
-        let color = if active {
+        let mut color = if active {
             self.tokens.muted
         } else {
             self.tokens.border
         };
+        color.a *= alpha;
         self.fill(r, SCROLLBAR_W * 0.5, color);
     }
 
@@ -1749,6 +1777,9 @@ impl StartState {
             }
             return;
         };
+        if self.view == View::AllApps && target != self.scroll_spring.target {
+            self.scrollbar_last_activity = Some(Instant::now());
+        }
         self.scroll_spring.set_target(target);
         if !self.tokens.motion.enabled {
             self.scroll_spring.snap(self.scroll_spring.target);
@@ -1981,6 +2012,8 @@ impl StartState {
         self.glow = HoverFade::default();
         self.scroll = 0.0;
         self.scroll_spring.snap(0.0);
+        self.scrollbar_last_activity = None;
+        self.scrollbar_alpha.snap(0.0);
     }
 
     fn link_rect(&self, i: usize) -> D2D_RECT_F {
@@ -2222,9 +2255,30 @@ impl StartState {
                 }
             }
         }
+        let recent = scrollbar_recent(self.scrollbar_last_activity, now);
+        let sb_wanted = scrollbar_should_show(
+            self.view == View::AllApps,
+            self.all_apps_scroll_max() > 0.0,
+            self.scrollbar_drag.is_some(),
+            self.hover == Some(Target::Scrollbar),
+            recent,
+        );
+        if self.view == View::AllApps && recent {
+            content = true;
+        }
+        let sb_target = if sb_wanted { 1.0 } else { 0.0 };
+        if motion.enabled {
+            self.scrollbar_alpha.set_target(sb_target);
+            content |= motion.step_spring(&mut self.scrollbar_alpha, dt);
+        } else {
+            self.scrollbar_alpha.snap(sb_target);
+        }
         // In the results a passing pointer also marks rows, so they are always painted whole.
-        let only_highlight =
-            !content && self.view != View::Search && !had_toast && self.drag.is_none();
+        let only_highlight = !content
+            && self.view != View::Search
+            && !had_toast
+            && self.drag.is_none()
+            && self.scrollbar_drag.is_none();
         content |= self.glow.is_moving();
         content |= motion.step_spring(&mut self.pill_alpha, dt);
         for spring in &mut self.pill {
@@ -5019,6 +5073,9 @@ fn create_state(
             press: Spring::new(1.0, snappy),
             scroll_spring: Spring::new(0.0, snappy),
             scrollbar_drag: None,
+            scrollbar_alpha: Spring::new(0.0, snappy),
+            scrollbar_last_activity: None,
+            tracking_mouse: false,
             rename_page: None,
             last_title_click: None,
             rename_group: None,
@@ -5519,6 +5576,16 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         WM_MOUSEMOVE => {
             let (x_px, y_px) = point_of(lparam);
             with_state(|st| {
+                if !st.tracking_mouse {
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    let _ = unsafe { TrackMouseEvent(&mut tme) };
+                    st.tracking_mouse = true;
+                }
                 if st.resize_drag.is_some() {
                     st.kick();
                     return;
@@ -5535,7 +5602,7 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 if st.scrollbar_drag.is_some() {
                     st.scrollbar_drag_to(y);
                     st.hover = Some(Target::Scrollbar);
-                    st.kick();
+                    st.refresh();
                     return;
                 }
                 if st.drag.is_some() {
@@ -5645,6 +5712,7 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                     }
                     st.hover = Some(Target::Scrollbar);
                     st.kick();
+                    st.refresh();
                     return;
                 }
                 st.pressed = target;
@@ -5876,6 +5944,16 @@ unsafe fn start_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 }
             });
         }
+        WM_MOUSELEAVE => {
+            with_state(|st| {
+                st.tracking_mouse = false;
+                st.pointer = None;
+                if st.hover == Some(Target::Scrollbar) {
+                    st.hover = None;
+                }
+                st.refresh();
+            });
+        }
         // The panel is transient: reopening at the new scale is cheaper than relaying out.
         WM_DPICHANGED => {
             with_state(|st| st.request_close());
@@ -5931,6 +6009,30 @@ mod tests {
         assert!(rtl_back > 0.0);
         assert_eq!(page_slide_from(0, false), (0.0, 0.0));
         assert_eq!(page_slide_from(0, true), (0.0, 0.0));
+    }
+
+    #[test]
+    fn scrollbar_shows_only_in_all_apps_with_scroll_and_activity() {
+        assert!(scrollbar_should_show(true, true, true, false, false));
+        assert!(scrollbar_should_show(true, true, false, true, false));
+        assert!(scrollbar_should_show(true, true, false, false, true));
+        assert!(!scrollbar_should_show(true, true, false, false, false));
+        assert!(!scrollbar_should_show(false, true, true, true, true));
+        assert!(!scrollbar_should_show(true, false, true, true, true));
+    }
+
+    #[test]
+    fn scrollbar_recent_expires_after_show_window() {
+        let now = Instant::now();
+        assert!(!scrollbar_recent(None, now));
+        assert!(scrollbar_recent(
+            Some(now - std::time::Duration::from_millis(SCROLLBAR_SHOW_MS - 1)),
+            now
+        ));
+        assert!(!scrollbar_recent(
+            Some(now - std::time::Duration::from_millis(SCROLLBAR_SHOW_MS)),
+            now
+        ));
     }
 
     #[test]

@@ -955,8 +955,9 @@ impl DockHostState {
             self.overlay_h_px = new_h_px;
             if self.last_hit_rgn_px.is_some() {
                 self.last_hit_rgn_px = None;
-                unsafe {
-                    let _ = SetWindowRgn(self.dock_hwnd, HRGN::default(), false);
+                apply_window_hit_region(self.dock_hwnd, None);
+                if self.composition_blur.is_some() {
+                    apply_window_hit_region(self.backdrop_hwnd, None);
                 }
             }
 
@@ -1036,7 +1037,7 @@ impl DockHostState {
         self.sync_dock_hit_region(expanded);
     }
 
-    /// Updates ONLY the Win32 hit-test/clip region of `dock_hwnd` (zero swapchain resize, zero move):
+    /// Updates ONLY the Win32 hit-test/clip region of `dock_hwnd` and the full-overlay backdrop:
     /// - Expanded (hover/drag/animating): `None` -> full overlay active for magnified icons & tooltips
     /// - Resting idle: tight rectangle around the resting pill so clicks above the Dock pass through to apps!
     fn sync_dock_hit_region(&mut self, expanded: bool) {
@@ -1060,11 +1061,15 @@ impl DockHostState {
             self.model.drop_hover_x.is_some(),
         );
 
+        // Only the Win11 DComp backdrop spans the whole overlay; the Win10 fallback backdrop is
+        // pill-sized and owns its own rounded region.
+        let full_overlay_backdrop = self.composition_blur.is_some();
         if keep_unclipped {
             if self.last_hit_rgn_px.is_some() {
                 self.last_hit_rgn_px = None;
-                unsafe {
-                    let _ = SetWindowRgn(self.dock_hwnd, HRGN::default(), false);
+                apply_window_hit_region(self.dock_hwnd, None);
+                if full_overlay_backdrop {
+                    apply_window_hit_region(self.backdrop_hwnd, None);
                 }
             }
             return;
@@ -1107,11 +1112,9 @@ impl DockHostState {
         let next = Some((l, t, r, b));
         if next != self.last_hit_rgn_px {
             self.last_hit_rgn_px = next;
-            unsafe {
-                let rgn = CreateRectRgn(l, t, r, b);
-                if !rgn.0.is_null() && SetWindowRgn(self.dock_hwnd, rgn, false) == 0 {
-                    let _ = windows::Win32::Graphics::Gdi::DeleteObject(rgn);
-                }
+            apply_window_hit_region(self.dock_hwnd, next);
+            if full_overlay_backdrop {
+                apply_window_hit_region(self.backdrop_hwnd, next);
             }
         }
     }
@@ -1391,6 +1394,10 @@ impl DockHostState {
                 );
                 let old_cb = self.composition_blur.replace(new_cb);
                 let old_hwnd = std::mem::replace(&mut self.backdrop_hwnd, new_hwnd);
+                // Keep the recreated full-overlay backdrop clipped to the active hit region.
+                if let Some(rect) = self.last_hit_rgn_px {
+                    apply_window_hit_region(new_hwnd, Some(rect));
+                }
                 drop(old_cb);
                 if !old_hwnd.0.is_null() {
                     let _ = DestroyWindow(old_hwnd);
@@ -5582,6 +5589,23 @@ fn plan_dock_enabled_transition(
         })
     } else {
         None
+    }
+}
+
+/// Applies a rectangle (window-local px) as a window hit region, or clears it with `None`.
+/// On success Windows owns the HRGN; delete it only if `SetWindowRgn` fails.
+fn apply_window_hit_region(hwnd: HWND, rect: Option<(i32, i32, i32, i32)>) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    unsafe {
+        let rgn = match rect {
+            Some((l, t, r, b)) => CreateRectRgn(l, t, r, b),
+            None => HRGN::default(),
+        };
+        if SetWindowRgn(hwnd, rgn, false) == 0 && !rgn.0.is_null() {
+            let _ = windows::Win32::Graphics::Gdi::DeleteObject(rgn);
+        }
     }
 }
 

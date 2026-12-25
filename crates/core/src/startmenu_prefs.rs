@@ -462,6 +462,42 @@ impl StartMenuPrefs {
         self.validate_and_clamp();
         true
     }
+    /// Moves an app from the group with `group_id` into the active page's pinned apps.
+    pub fn move_group_app_to_pinned(
+        &mut self,
+        group_id: &str,
+        launch_path: &str,
+        target_index: usize,
+    ) -> bool {
+        let path = sanitize_start_menu_launch_path(launch_path);
+        if path.is_empty() {
+            return false;
+        }
+        let page = self.active_page_mut();
+        let Some(group_idx) = page.groups.iter().position(|g| g.id == group_id) else {
+            return false;
+        };
+        let Some(app_idx) = page.groups[group_idx]
+            .apps
+            .iter()
+            .position(|a| a.launch_path.eq_ignore_ascii_case(&path))
+        else {
+            return false;
+        };
+        if page.pinned.len() >= MAX_START_MENU_PINNED
+            || page
+                .pinned
+                .iter()
+                .any(|a| a.launch_path.eq_ignore_ascii_case(&path))
+        {
+            return false;
+        }
+        let app = page.groups[group_idx].apps.remove(app_idx);
+        let target = target_index.min(page.pinned.len());
+        page.pinned.insert(target, app);
+        self.validate_and_clamp();
+        true
+    }
 
     /// Moves an app from one group's app list to another group's app list (active page).
     pub fn move_group_app_to_group(
@@ -1121,6 +1157,53 @@ mod tests {
         assert_eq!(prefs.active_page().groups[1].apps.len(), 1);
         assert!(!prefs.move_group_app_to_group(&g2, "C:\\Windows\\notepad.exe", &g2));
         assert!(!prefs.move_group_app_to_group("missing", "C:\\Windows\\notepad.exe", &g1));
+    }
+    #[test]
+    fn move_group_app_to_pinned_inserts_at_index_and_validates() {
+        let mut prefs = StartMenuPrefs::default();
+        let g = prefs
+            .add_group(
+                "G",
+                vec![
+                    app("A", "C:\\a.exe"),
+                    app("B", "C:\\b.exe"),
+                    app("C", "C:\\c.exe"),
+                ],
+            )
+            .unwrap();
+        prefs
+            .active_page_mut()
+            .pinned
+            .push(app("Pinned", "C:\\p.exe"));
+        assert!(prefs.move_group_app_to_pinned(&g, "C:\\b.exe", 0));
+        let paths = |prefs: &StartMenuPrefs| -> Vec<String> {
+            prefs
+                .active_page()
+                .pinned
+                .iter()
+                .map(|a| a.launch_path.clone())
+                .collect()
+        };
+        assert_eq!(paths(&prefs), vec!["C:\\b.exe", "C:\\p.exe"]);
+        assert_eq!(prefs.active_page().groups[0].apps.len(), 2);
+        assert!(prefs.move_group_app_to_pinned(&g, "C:\\a.exe", 99));
+        assert_eq!(paths(&prefs), vec!["C:\\b.exe", "C:\\p.exe", "C:\\a.exe"]);
+        assert!(!prefs.move_group_app_to_pinned(&g, "C:\\missing.exe", 0));
+        assert!(!prefs.move_group_app_to_pinned("missing", "C:\\c.exe", 0));
+        prefs.active_page_mut().pinned.push(app("Dup", "C:\\c.exe"));
+        assert!(!prefs.move_group_app_to_pinned(&g, "C:\\c.exe", 0));
+        assert_eq!(prefs.active_page().groups[0].apps.len(), 1);
+    }
+    #[test]
+    fn move_group_app_to_pinned_rejects_when_pinned_is_full() {
+        let mut prefs = StartMenuPrefs::default();
+        let g = prefs.add_group("G", vec![app("A", "C:\\a.exe")]).unwrap();
+        prefs.active_page_mut().pinned = (0..MAX_START_MENU_PINNED)
+            .map(|i| app(&format!("P{i}"), &format!("C:\\p{i}.exe")))
+            .collect();
+        assert!(!prefs.move_group_app_to_pinned(&g, "C:\\a.exe", 0));
+        assert_eq!(prefs.active_page().groups[0].apps.len(), 1);
+        assert_eq!(prefs.active_page().pinned.len(), MAX_START_MENU_PINNED);
     }
 
     #[test]

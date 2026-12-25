@@ -31,6 +31,8 @@ pub struct StartMenuPage {
     pub active_group: String,
     pub groups: Vec<StartMenuGroup>,
     pub pinned: Vec<StartMenuGroupApp>,
+    /// Rows of pinned apps above the tab block; `None` keeps it after all pinned rows.
+    pub tabs_row: Option<usize>,
 }
 
 impl StartMenuPage {
@@ -41,6 +43,7 @@ impl StartMenuPage {
             active_group: String::new(),
             groups: Vec::new(),
             pinned: Vec::new(),
+            tabs_row: None,
         }
     }
 
@@ -91,6 +94,8 @@ impl StartMenuPage {
         }
 
         self.pinned = clean_apps(std::mem::take(&mut self.pinned), MAX_START_MENU_PINNED);
+        let max_rows = self.pinned.len();
+        self.tabs_row = self.tabs_row.map(|row| row.min(max_rows));
     }
 }
 
@@ -345,6 +350,17 @@ impl StartMenuPrefs {
         true
     }
 
+    /// Sets how many pinned rows sit above the tab block on the active page.
+    pub fn set_tabs_row(&mut self, row: Option<usize>) -> bool {
+        let max_rows = self.active_page().pinned.len();
+        let next = row.map(|r| r.min(max_rows));
+        let page = self.active_page_mut();
+        if page.tabs_row == next {
+            return false;
+        }
+        page.tabs_row = next;
+        true
+    }
     /// Moves the group with `id` within the active page so it ends at `target_index`.
     pub fn reorder_group(&mut self, id: &str, target_index: usize) -> bool {
         let groups = &mut self.active_page_mut().groups;
@@ -669,12 +685,17 @@ impl StartMenuPrefs {
                     .to_string();
                 let groups = parse_groups(page_obj.get("groups"));
                 let pinned = parse_apps(page_obj.get("pinned"), MAX_START_MENU_PINNED);
+                let tabs_row = page_obj
+                    .get("tabs_row")
+                    .and_then(|v| v.as_u64())
+                    .map(|v| v as usize);
                 prefs.pages.push(StartMenuPage {
                     id,
                     name,
                     active_group,
                     groups,
                     pinned,
+                    tabs_row,
                 });
             }
         }
@@ -724,6 +745,9 @@ impl StartMenuPrefs {
                     .collect();
                 page_obj.insert("groups".to_string(), JsonValue::Array(groups_arr));
                 page_obj.insert("pinned".to_string(), Self::apps_to_json(&page.pinned));
+                if let Some(row) = page.tabs_row {
+                    page_obj.insert("tabs_row".to_string(), JsonValue::Number(row as f64));
+                }
                 JsonValue::Object(page_obj)
             })
             .collect();
@@ -936,6 +960,34 @@ mod tests {
         assert!(!prefs.clear_groups());
     }
 
+    #[test]
+    fn tabs_row_defaults_none_roundtrips_and_clamps() {
+        let mut prefs = StartMenuPrefs::default();
+        assert_eq!(prefs.active_page().tabs_row, None);
+        let page = prefs.active_page_mut();
+        page.pinned = vec![
+            app("A", "C:\\a.exe"),
+            app("B", "C:\\b.exe"),
+            app("C", "C:\\c.exe"),
+        ];
+        assert!(prefs.set_tabs_row(Some(2)));
+        let round = StartMenuPrefs::parse_and_validate(&prefs.to_json_pretty()).unwrap();
+        assert_eq!(round.active_page().tabs_row, Some(2));
+        assert!(prefs.set_tabs_row(Some(99)));
+        assert_eq!(prefs.active_page().tabs_row, Some(3));
+        assert!(prefs.set_tabs_row(None));
+        assert_eq!(prefs.active_page().tabs_row, None);
+        let huge = prefs
+            .to_json_pretty()
+            .replace("\"pinned\": [", "\"tabs_row\": 999, \"pinned\": [");
+        assert_eq!(
+            StartMenuPrefs::parse_and_validate(&huge)
+                .unwrap()
+                .active_page()
+                .tabs_row,
+            Some(3)
+        );
+    }
     #[test]
     fn reorder_group_moves_to_target_and_ignores_invalid() {
         let mut prefs = StartMenuPrefs::default();

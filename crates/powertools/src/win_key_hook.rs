@@ -27,8 +27,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
-    IsWindow, PostMessageW, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, WM_APP, WM_KEYDOWN, WM_KEYUP,
-    WM_SYSKEYDOWN, WM_SYSKEYUP,
+    IsWindow, IsZoomed, PostMessageW, HHOOK, KBDLLHOOKSTRUCT, LLKHF_INJECTED, WM_APP, WM_KEYDOWN,
+    WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 use crate::input_hooks::{self, HookProc, Slot};
@@ -253,7 +253,21 @@ unsafe fn is_foreground_fullscreen_fast(fg: HWND) -> bool {
         return false;
     }
     let mr = mi.rcMonitor;
-    rc.left <= mr.left && rc.top <= mr.top && rc.right >= mr.right && rc.bottom >= mr.bottom
+    rect_is_fullscreen_not_maximized(
+        IsZoomed(fg).as_bool(),
+        (rc.left, rc.top, rc.right, rc.bottom),
+        (mr.left, mr.top, mr.right, mr.bottom),
+    )
+}
+
+/// Pure fullscreen check: `true` only for a borderless window covering the monitor that is not
+/// normally maximized (`GetWindowRect` includes invisible resize borders when maximized).
+fn rect_is_fullscreen_not_maximized(
+    zoomed: bool,
+    win: (i32, i32, i32, i32),
+    mon: (i32, i32, i32, i32),
+) -> bool {
+    !zoomed && win.0 <= mon.0 && win.1 <= mon.1 && win.2 >= mon.2 && win.3 >= mon.3
 }
 
 /// Returns `true` when the foreground window belongs to a different process that is elevated
@@ -654,6 +668,27 @@ mod tests {
             eval_win_key_event(&mut st, inj_win_up),
             WinKeyAction::PassThrough
         );
+    }
+
+    #[test]
+    fn fullscreen_check_ignores_plain_maximized_window() {
+        let mon = (0, 0, 1920, 1080);
+        // Maximized windows report invisible resize borders, covering the full monitor.
+        assert!(!rect_is_fullscreen_not_maximized(
+            true,
+            (-8, -8, 1928, 1088),
+            mon
+        ));
+        assert!(rect_is_fullscreen_not_maximized(
+            false,
+            (0, 0, 1920, 1080),
+            mon
+        ));
+        assert!(!rect_is_fullscreen_not_maximized(
+            false,
+            (0, 0, 1280, 1080),
+            mon
+        ));
     }
 
     #[test]

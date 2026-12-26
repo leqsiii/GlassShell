@@ -2835,6 +2835,34 @@ mod tests {
     }
 
     #[test]
+    fn icon_column_extended_to_monitor_bottom_keeps_bottom_edge_inside_corridor() {
+        let preview = (400, 760, 800, 960);
+        // Glyph-only rect stops above the bottom edge; column rect reaches monitor bottom 1080.
+        let glyph_only = (560, 1000, 620, 1060);
+        let icon_column = (560, 1000, 620, 1080);
+        assert_eq!(icon_column.3, 1080);
+        assert!(is_cursor_inside_dock_preview_corridor(
+            (590, 1079),
+            preview,
+            Some(icon_column),
+            96.0
+        ));
+        assert!(is_cursor_inside_dock_preview_corridor(
+            (590, 1080),
+            preview,
+            Some(icon_column),
+            96.0
+        ));
+        // Regression: the old glyph-only bottom fell outside the corridor and looped hides.
+        assert!(!is_cursor_inside_dock_preview_corridor(
+            (590, 1079),
+            preview,
+            Some(glyph_only),
+            96.0
+        ));
+    }
+
+    #[test]
     fn watchdog_dismisses_after_delay_ignores_synthetic_moves_and_handles_immediate_triggers() {
         let mut wd = PreviewHideWatchdog::new(200, 101);
         // Synthetic stationary WM_MOUSEMOVE duplicate is ignored

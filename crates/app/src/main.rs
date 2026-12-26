@@ -57,7 +57,7 @@ use glass_settings_ui::{
 };
 use glass_spotlight::{
     close_spotlight_if_open, close_start_if_open, is_spotlight_open, show_spotlight_themed,
-    show_start, SpotlightOutcome, StartOutcome,
+    show_start, start_menu_monitor_rect, SpotlightOutcome, StartOutcome,
 };
 use glass_topbar::{
     apply_standalone_island_config_global, is_logo_menu_open,
@@ -4304,7 +4304,7 @@ fn main() {
                                 glass_topbar::show_power_menu,
                                 // Only the screen with the Dock has to leave room for it.
                                 if glass_dock::window::dock_monitor_rect(&config.dock)
-                                    == glass_gfx::monitor_from_cursor().rect
+                                    == start_menu_monitor_rect(&config.start_menu)
                                 {
                                     glass_dock::window::compute_dock_bottom_clearance_dip(
                                         &config.dock,

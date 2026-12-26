@@ -8,5 +8,6 @@ pub use overlay::{
     show_spotlight, show_spotlight_themed, SpotlightOutcome,
 };
 pub use start::{
-    close_start_if_open, is_start_open, show_start, PowerMenuFn, StartOutcome, StartResult,
+    close_start_if_open, is_start_open, show_start, start_menu_monitor_rect, PowerMenuFn,
+    StartOutcome, StartResult,
 };

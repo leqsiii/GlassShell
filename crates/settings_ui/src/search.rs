@@ -307,6 +307,14 @@ pub const SEARCH_INDEX: &[SearchEntry] = &[
         keywords: "start menu lock size resize width height inicio bloquear tamano pestañas",
     },
     SearchEntry {
+        id: "start_menu.monitor",
+        tab: SettingsTab::Displays,
+        title_key: "set.start_menu_monitor_title",
+        fallback_title: None,
+        desc_key: "set.start_menu_monitor_desc",
+        keywords: "start menu monitor display screen multi-monitor inicio monitor pantalla",
+    },
+    SearchEntry {
         id: "dock.monitor",
         tab: SettingsTab::Displays,
         title_key: "dock_cfg.monitor",

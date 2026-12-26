@@ -728,6 +728,7 @@ pub enum ControlAction {
     // Monitor targets
     SetDockMonitor(DockMonitorMode, usize),
     SetTopBarMonitor(TopBarMonitorMode, usize),
+    SetStartMenuMonitor(DockMonitorMode, usize),
     ToggleSpotlight,
     ToggleLaunchpad,
     /// `None` leaves the key to Windows.

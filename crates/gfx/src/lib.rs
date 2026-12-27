@@ -88,7 +88,7 @@ pub use lyrics_view::{draw_lyrics, lyric_wake_ms, lyrics_frame_at, LyricsStyle, 
 pub use monitor::{
     clamp_popup_rect_in_work_area, dpi_from_wm_dpichanged, fit_dpi, fit_dpi_change,
     hide_before_teardown, monitor_from_cursor, monitor_from_point, monitor_from_window,
-    refit_dialog, MonitorBounds, PopupAlignX, PopupAlignY,
+    refit_dialog, MonitorBounds, PopupAlignX, PopupAlignY, PopupBoundsGuard,
 };
 pub use motion::{
     bezier_enter, bezier_glide, dock_hide_spring, ease_in_out_cubic, ease_out_cubic,

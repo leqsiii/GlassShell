@@ -40,7 +40,7 @@ use glass_gfx::{
     paint_transparent_backdrop, show_glass_popover_themed_rtl, show_macos_confirm_dialog,
     was_recently_dismissed_outside, BackdropStyle, ConfirmDialogIcon, ConfirmDialogOptions,
     DesignTokens, FontWeight, GfxSurface, IconBitmap, OsBackdropTier, PopoverAnchor, PopoverEntry,
-    RoundedBlurBackdrop, TextAlign,
+    PopupBoundsGuard, RoundedBlurBackdrop, TextAlign,
 };
 use glass_powertools::{
     emit_level_status, emit_power_status, emit_system_status, get_ddc_brightness, is_awake_enabled,
@@ -1029,6 +1029,15 @@ impl TopBarState {
     fn bar_left_px(&self) -> i32 {
         self.monitor_rect.left
             + ((self.monitor_rect.right - self.monitor_rect.left - self.screen_w_px).max(0) / 2)
+    }
+
+    fn popup_x_bounds_px(&self) -> Option<(i32, i32)> {
+        if self.config.topbar.usable_width_enabled {
+            let left = self.bar_left_px();
+            Some((left, left + self.screen_w_px))
+        } else {
+            None
+        }
     }
 
     /// Lights the corner up and starts or stops the wait before the windows are minimized.
@@ -8885,6 +8894,7 @@ struct ClickTarget {
     anchor_x_px: i32,
     anchor_y_px: i32,
     right_px: i32,
+    popup_x_bounds: Option<(i32, i32)>,
     theme: ThemeConfig,
     lang: UiLang,
     media: Option<MediaTrackInfo>,
@@ -9021,6 +9031,7 @@ fn handle_topbar_click_safe(x_px: i32) {
                 anchor_x_px,
                 anchor_y_px,
                 right_px,
+                popup_x_bounds: st.popup_x_bounds_px(),
                 theme: st.effective_theme(),
                 lang: st.lang,
                 media: st.telemetry.media.clone(),
@@ -9061,6 +9072,7 @@ fn dispatch_topbar_click_target(target: ClickTarget) {
         anchor_x_px,
         anchor_y_px,
         right_px,
+        popup_x_bounds,
         theme,
         lang,
         media,
@@ -9078,6 +9090,7 @@ fn dispatch_topbar_click_target(target: ClickTarget) {
         app_name,
         exe_stem,
     } = target;
+    let _popup_bounds_guard = PopupBoundsGuard::new(popup_x_bounds);
     let _active_guard = ActiveZoneGuard {
         clear_rect: opens_popup,
         popover_id,
@@ -9859,6 +9872,12 @@ fn run_context_menu(
     theme: &ThemeConfig,
     entries: Vec<PopoverEntry>,
 ) -> Option<usize> {
+    let popup_bounds = TOPBAR.with(|c| {
+        c.try_borrow()
+            .ok()
+            .and_then(|g| g.as_ref().and_then(|st| st.popup_x_bounds_px()))
+    });
+    let _popup_bounds_guard = PopupBoundsGuard::new(popup_bounds);
     let _guard = ActiveZoneGuard {
         clear_rect: false,
         popover_id: Some(PopoverId::ContextMenu),
@@ -9883,6 +9902,12 @@ fn run_context_menu(
 }
 
 fn handle_topbar_rclick_safe(x_px: i32) {
+    let popup_bounds = TOPBAR.with(|c| {
+        c.try_borrow()
+            .ok()
+            .and_then(|g| g.as_ref().and_then(|st| st.popup_x_bounds_px()))
+    });
+    let _popup_bounds_guard = PopupBoundsGuard::new(popup_bounds);
     hide_tray_tooltip();
     let screen_x_px = TOPBAR.with(|c| {
         c.try_borrow()
@@ -11684,6 +11709,12 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 }
             });
             if let Some((act, ax, ay, ar, lang, theme, wcfg, cc_cfg)) = pending_notch_act {
+                let popup_bounds = TOPBAR.with(|c| {
+                    c.try_borrow()
+                        .ok()
+                        .and_then(|g| g.as_ref().and_then(|st| st.popup_x_bounds_px()))
+                });
+                let _popup_bounds_guard = PopupBoundsGuard::new(popup_bounds);
                 match act {
                     NotchActionResult::ToggleMicMute => {
                         let _ = toggle_master_mic_mute_returning();
@@ -12453,6 +12484,12 @@ unsafe fn topbar_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             glass_powertools::glass_island_update_media_info(media_for_bus, track_changed);
             match action {
                 MediaBannerAction::Show(track, top_y_px, theme) => {
+                    let popup_bounds = TOPBAR.with(|c| {
+                        c.try_borrow()
+                            .ok()
+                            .and_then(|g| g.as_ref().and_then(|st| st.popup_x_bounds_px()))
+                    });
+                    let _popup_bounds_guard = PopupBoundsGuard::new(popup_bounds);
                     show_media_banner_themed(track, top_y_px, &theme);
                 }
                 MediaBannerAction::Sync(track) => {

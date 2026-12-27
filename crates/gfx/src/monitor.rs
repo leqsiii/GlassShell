@@ -4,6 +4,7 @@
 //! primary-only `GetSystemMetrics(SM_CXSCREEN/SM_CYSCREEN)` or `SPI_GETWORKAREA`,
 //! supporting negative virtual-screen coordinates and mixed-DPI monitors cleanly.
 
+use std::cell::Cell;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HMONITOR, MONITORINFO,
@@ -235,6 +236,25 @@ pub enum PopupAlignY {
     /// Positioned at a vertical fraction `0.0..=1.0` of `work_rect` height (e.g. Spotlight at 0.22).
     UpperFraction(f32),
 }
+thread_local! {
+    static POPUP_X_BOUNDS: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
+}
+/// Scopes a horizontal popup X bound (screen px) for the current thread.
+/// Restores the previous bound on drop so nested popups behave predictably.
+pub struct PopupBoundsGuard {
+    prev: Option<(i32, i32)>,
+}
+impl PopupBoundsGuard {
+    pub fn new(bounds: Option<(i32, i32)>) -> Self {
+        let prev = POPUP_X_BOUNDS.with(|c| c.replace(bounds));
+        Self { prev }
+    }
+}
+impl Drop for PopupBoundsGuard {
+    fn drop(&mut self) {
+        POPUP_X_BOUNDS.with(|c| c.set(self.prev));
+    }
+}
 
 /// Clamps a popup/flyout/dialog rectangle strictly within `work_rect` on BOTH X and Y axes,
 /// supporting negative monitor coordinates and high-DPI / small-resolution screens (e.g. 768p @ 150-200% DPI).
@@ -250,6 +270,15 @@ pub fn clamp_popup_rect_in_work_area(
     align_x: PopupAlignX,
     align_y: PopupAlignY,
 ) -> (i32, i32, i32, i32) {
+    let mut work_rect = work_rect;
+    if let Some((left, right)) = POPUP_X_BOUNDS.with(|c| c.get()) {
+        let bounded_left = left.max(work_rect.left);
+        let bounded_right = right.min(work_rect.right);
+        if bounded_right > bounded_left {
+            work_rect.left = bounded_left;
+            work_rect.right = bounded_right;
+        }
+    }
     let margin = margin_px.max(0);
     let work_w = (work_rect.right - work_rect.left).max(1);
     let work_h = (work_rect.bottom - work_rect.top).max(1);
@@ -405,6 +434,53 @@ mod tests {
         assert!(x2 + w2 <= work_768p.right - margin_200);
         assert!(y2 >= work_768p.top + margin_200);
         assert!(y2 + h2 <= work_768p.bottom - margin_200);
+    }
+
+    #[test]
+    fn popup_bounds_guard_clamps_x_only_and_restores_previous_bounds() {
+        let surround_work = RECT {
+            left: 0,
+            top: 0,
+            right: 5760,
+            bottom: 1080,
+        };
+        {
+            let _guard = PopupBoundsGuard::new(Some((1920, 3840)));
+            let (x_left, y_left, w, h) = clamp_popup_rect_in_work_area(
+                1920,
+                40,
+                400,
+                300,
+                surround_work,
+                8,
+                PopupAlignX::CenterOnAnchor,
+                PopupAlignY::BelowAnchor,
+            );
+            assert_eq!((x_left, y_left, w, h), (1928, 40, 400, 300));
+
+            let (x_right, _, _, _) = clamp_popup_rect_in_work_area(
+                3840,
+                40,
+                400,
+                300,
+                surround_work,
+                8,
+                PopupAlignX::CenterOnAnchor,
+                PopupAlignY::BelowAnchor,
+            );
+            assert_eq!(x_right + 400, 3832);
+        }
+        let (x_unbounded, _, _, _) = clamp_popup_rect_in_work_area(
+            1920,
+            40,
+            400,
+            300,
+            surround_work,
+            8,
+            PopupAlignX::CenterOnAnchor,
+            PopupAlignY::BelowAnchor,
+        );
+        assert_eq!(x_unbounded, 1720);
     }
 }
 

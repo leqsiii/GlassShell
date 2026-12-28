@@ -245,7 +245,7 @@ Shortcuts of the other tools are in **Settings → PowerTools**.
 | `glass_shell.exe --data-dir <path>` | Uses another data folder |
 | `glass_shell.exe --export <backup.zip\|config.toml>` | Saves your settings |
 | `glass_shell.exe --import <backup.zip\|config.toml>` | Loads saved settings |
-| `glass_shell.exe --diagnostics <diagnostics.zip>` | Saves a report without private data |
+| `glass_shell.exe --diagnostics <diagnostics.zip>` | Saves a report without your paths, app lists, places and launch arguments |
 | `glass_shell.exe --uninstall` / `--uninstall-self` | Brings the Windows taskbar back and removes the data |
 
 </details>

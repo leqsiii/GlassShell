@@ -8,7 +8,7 @@ Paths without a prefix start from `crates/<crate>/src/`.
 
 | Crate (package) | LOC | Purpose | Main modules | Depends on `glass_*` |
 |---|---|---|---|---|
-| `core` (`glass_core`) | 32k | Pure Rust: config, paths, i18n, material tokens, springs, backup, update logic | `config`, `paths`, `design`, `spring`, `footprint`, `i18n*`, `widgets`, `spaces`, `updater`, `logging` | none |
+| `core` (`glass_core`) | 32k | Pure Rust: config, paths, i18n, material tokens, springs, backup, update logic | `config`, `paths`, `design`, `spring`, `footprint`, `i18n*`, `widgets`, `spaces`, `updater`, `logging`, `atomic_file` | none |
 | `gfx` (`glass_gfx`) | 26k | D2D/DWrite/DComp, glass, components, theme, motion | `surface`, `composition_blur`, `backdrop`, `theme`, `motion`, `components`, `popover`, `icons_vec`, `weather_icon`, `backdrop_luma`, `monitor` | core |
 | `win_shell` (`glass_win_shell`) | 50k | All system calls: taskbar, AppBar, watchdog, tray, windows, media, audio, notifications, updater | `taskbar`, `appbar`, `watchdog`, `windows_tracker`, `tray_reader`, `system_ops`, `system_info`, `notification_bridge` | core |
 | `powertools` | 20k | Alt+Tab, Quick Look, banners, toasts, snap, ruler, color picker, DDC | `lib` (`PowerToolsManager`), `notif_banner`, `toast`, `glass_island` | core, gfx, win_shell |
@@ -33,7 +33,7 @@ Versions: `windows 0.58`, `windows-core 0.58`, edition 2021. Release: `lto = "th
 
 ## 2. Lifecycle and threads
 
-### Startup (`app/src/main.rs`)
+### Startup (`app/src/main.rs`; helpers in `cli.rs`, `session.rs`, `config_apply.rs`, `appearance.rs`, `win_events.rs`, `devices.rs`)
 1. `main`. `--watchdog <pid>` goes to `run_watchdog_loop` before everything else ().
 2. `handle_cli_args` / `init_portable_paths_from_args`.
 3. DPI Per-Monitor v2.
@@ -112,26 +112,27 @@ Results return to the UI thread through `PostMessageW(WM_APP_*)`.
 
 | Surface | File | Entry point |
 |---|---|---|
-| TopBar (+ notch blur) | `topbar/bar.rs` + `bar/{render,frame,edit_mode,menus,clicks,window_proc}.rs` | `TopBarController`; logo menu |
-| Glass Island in TopBar | `topbar/notch_island.rs`, `island_drop.rs` | `NotchIsland` (drawn inside the bar) |
-| Standalone Island | `topbar/standalone_island.rs` | `StandaloneIslandController`; created in `app/main.rs` |
-| Lists inside both Islands (notifications, app volume) | `topbar/{island_notifications,island_mixer}.rs` | `Inbox`, `Mixer` |
+| TopBar (+ notch blur) | `topbar/bar.rs` + `bar/{render,frame,edit_mode,menus,clicks,create,controller,window_proc}.rs` | `TopBarController`; logo menu |
+| Glass Island in TopBar | `topbar/notch_island.rs` + `notch_island/*.rs` (views, `events`, `input`, `inline`, `header`, `parts`, `palette`), `island_drop.rs` | `NotchIsland` (drawn inside the bar) |
+| Standalone Island | `topbar/standalone_island.rs` + `standalone_island/*.rs` (views, `events`, `input`, `placement`, `wndproc`) | `StandaloneIslandController`; created in `app/main.rs` |
+| Shared by both Islands: tabs (devices, shelf), player buttons, quick actions; lists (notifications, app volume) | `topbar/{island_tabs,island_common}.rs`; `topbar/{island_notifications,island_mixer}.rs` | `draw_*_tab`, `IslandPaint`; `Inbox`, `Mixer` |
 | Focus round of the Island; song lyrics of the Island, the player and the music widget | `powertools/src/focus_timer.rs`; `win_shell/src/lyrics.rs`, `core/src/lyrics.rs`, `gfx/src/lyrics_view.rs` | `toggle_focus_timer`; `lyrics_for`, `draw_lyrics` |
 | Charge of devices: time left, names, gamepads | `core/src/{battery_history,device_names}.rs`, `win_shell/src/{bluetooth,airpods,dongle_mouse,gamepad}.rs` | `record_battery`, `battery_time_left`, `set_device_name`, `refresh_gamepads` |
-| Control Center | `topbar/control_center.rs` | `show_control_center*` |
+| Control Center | `topbar/control_center.rs`, `control_center/*.rs` (one file per part; `input.rs`, `layout.rs`, `ops.rs`, `window.rs`) | `show_control_center*` |
 | Flyouts (sound, wifi, bt, mic, media, tray, layout, projection…) | `topbar/flyouts.rs` + one file per panel in `flyouts/`, `layout`, `open`, `refresh`, `window_proc` | `FlyoutKind`, `show_*_flyout` |
 | Weather / power menu / tooltip / media banner | `topbar/{weather_flyout,power_menu,tray_tooltip,media_banner}.rs` | / / / |
 | TopBar popup manager | `topbar/popover_manager.rs` | `PopoverManager` |
 | Popover / context menus | `gfx/popover.rs` | `show_glass_popover*`; confirm: `gfx/confirm_dialog.rs`; color editor: `gfx/color_editor.rs` |
-| Dock / previews | `dock/{window,preview}.rs` | `DockController` |
+| Dock / previews | `dock/{window,preview}.rs` + `window/*.rs` (`placement`, `backdrop`, `preview`, `refresh`, `input`, `menu`) | `DockController` |
 | Theme switch, wallpaper change | `gfx/theme_fade.rs`, `gfx/wallpaper_follow.rs` | `apply_shell_config_diff`, `DesktopPictureChanged` in `app/main.rs` |
-| Notification banners | `powertools/notif_banner.rs` | `show_notification_banner*`, `show_status_banner` |
+| Notification banners | `powertools/notif_banner.rs` + `notif_banner/{cards,layout,queue,host}.rs` | `show_notification_banner*`, `show_status_banner` |
 | Toasts / HUD | `powertools/toast.rs` | `show_hud_toast*`, `StatusEventKind` (routing) |
-| Widgets (11: Clock, Calendar, Weather, Battery, Notes, Photos, Notifications, Media, Stack, Calculator, PinnedWindow) | `widgets/{manager,renderer,state}.rs` | `WidgetsController` `manager.rs`; gallery `gallery.rs`; settings `settings_modal.rs` |
+| Widgets (11: Clock, Calendar, Weather, Battery, Notes, Photos, Notifications, Media, Stack, Calculator, PinnedWindow) | `widgets/{manager,renderer,state}.rs`, `manager/{media,weather,lifecycle,modal,wndproc}.rs` | `WidgetsController` `manager.rs`; gallery `gallery.rs`; settings `settings_modal.rs` |
 | Launchpad | `launchpad/lib.rs` | `show_launchpad*` |
 | Spotlight | `spotlight/overlay.rs` | `show_spotlight*` |
+| Start Menu | `spotlight/start.rs` + `start/{view,tabs,input,paint,menus,wndproc}.rs` | `show_start` |
 | PowerTools (alt_tab, quick_look, color_picker, screen_ruler, spaces_snap/editor, grab_move, win_key_hook, layout_indicator, window_tools; all low-level keyboard hooks use the `glass-input-hooks` thread, `input_hooks.rs`) | `powertools/` | `PowerToolsManager` `lib.rs` |
-| Settings Center | `settings_ui/{lib,tabs,draft,sheets}.rs`, `settings_ui/tabs/` | `show_settings_window*` `lib.rs` |
+| Settings Center | `settings_ui/{lib,render,actions,apply,wallpaper,tabs,draft,sheets}.rs`, `settings_ui/tabs/` | `show_settings_window*` `lib.rs` |
 | First run / About / What's New | `settings_ui/{first_run,about,whats_new_modal}.rs` | |
 
 **Settings tabs** (`SettingsTab`, `settings_ui/model.rs`), 18 in the order of the sidebar: General, Appearance, Wallpaper, Animations, Music; Dock, Previews, TopBar, Island, Spaces, PowerTools; Displays, NotificationsPrivacy ("Notifications"), Battery, Performance; BackupRestore, FootprintCleanup ("Privacy & Data"), UpdatesAbout. Pages: `tabs/shell_pages.rs` (Displays, Dock, TopBar, Island), `tabs/system_pages.rs` (General, Performance, Battery, PowerTools, Notifications, Privacy), the rest in `tabs.rs`. Small pictures: `tabs/minis.rs`. `NEW_SETTINGS` in `tabs.rs` lists the rows with the "New" badge. Changes go through Draft → Review → Apply/Discard (`draft.rs`).
@@ -180,7 +181,7 @@ The current number per crate is in `crates/core/tests/design_literals.rs`. It ma
 `WindowLayer` and `classify_device` are not used outside `core`.
 
 ### Monoliths
-`topbar/notch_island.rs` 7k, `control_center.rs` 7k, `standalone_island.rs` 6k, `app/main.rs` 6k, `settings_ui/lib.rs` 5k, `bar.rs` 4k, `win_shell/system_ops.rs` 7k. Read them only by ranges.
+`topbar/notch_island.rs` 7k, `standalone_island.rs` 6k, `app/main.rs` 4k, `settings_ui/lib.rs` 5k, `bar.rs` 4k. Read them only by ranges.
 
 ### Deferred until after 1.1.3
 From an audit; only the last item was checked again against the code.

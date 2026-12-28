@@ -7,7 +7,20 @@ All notable changes to GlassShell are documented in this file.
 ### Changed
 - Translated texts are found through a hash index instead of a scan of the whole catalog on every lookup.
 - With the Top Bar turned off, the tray reader no longer wakes up on a timer.
-- Internal: the largest Top Bar, flyout and Settings files are split by panel and page; unused settings actions, config fields and 165 unused texts are gone.
+- Internal: the largest Top Bar, Glass Island, flyout, Control Center, Dock, Start Menu, widget, banner, Settings, system call and app files are split by topic; both Islands share their device and shelf tabs; unused settings actions, config fields and 165 unused texts are gone.
+
+### Fixed
+- **Restore:** if one file cannot be written, all of them go back to what they were. A restore of one category no longer changes the others, and does not start without a safety copy. A failed restore now says so and offers to try again, and the chosen backup is never cleaned up as an old one.
+- **Restore in Settings** keeps your unsaved changes in the other sections and waits while changes are being applied.
+- **Backup list:** only backups made by GlassShell are listed and can be deleted, after a question that shows the full path.
+- **Saving:** settings, Start Menu, Top Bar layout, spaces and clipboard files are written to a new file first, so a failed write leaves the old one whole.
+- **Diagnostics report** no longer holds launch arguments, app lists, launch history, wallpaper and backup paths, the city or its coordinates. Errors in a settings file are logged with their place, without the text of the file.
+- **Updates:** the program file is checked against the signed manifest after unpacking, right before the start and right before it replaces the old one. If the settings backup before an update fails, the update stops. Leftovers of an earlier update cannot get into a new one.
+- **After a crash,** the taskbar is restored from the newest usable copy of its state. If that state cannot be saved at all, the taskbar is not hidden. If Explorer does not answer, the saved state is kept for the next start.
+- **Settings of a newer GlassShell** are not opened and saved by an older one, which dropped what it did not know.
+- **Two backups in one second** no longer replace each other.
+- `--diagnostics` and `--check-portable` return an error code when they fail.
+- **Releases** are built from the exact commit of the tag, with locked dependencies and pinned actions. The signing key is never printed.
 
 ## [1.1.4] - 2026-12-25
 

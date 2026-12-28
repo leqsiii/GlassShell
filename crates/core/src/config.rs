@@ -3,8 +3,7 @@ use crate::paths::{self, expand_portable_path, normalize_portable_path};
 use crate::widgets::WidgetsConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs::{self};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -2799,6 +2798,13 @@ impl AppConfig {
             },
             Err(e) => (e.kind() == std::io::ErrorKind::NotFound, e.to_string()),
         };
+        if is_newer_config(path) {
+            // Both files stay as they are for the newer version. `save_to` refuses to write too.
+            crate::logging::log_msg(LogLevel::Error, "config", &error);
+            let mut cfg = Self::load_from_path(bak).unwrap_or_default();
+            cfg.validate_and_clamp();
+            return (cfg, false);
+        }
         if !missing {
             crate::logging::log_msg(
                 LogLevel::Error,
@@ -2847,11 +2853,15 @@ impl AppConfig {
         contents: &str,
         source_path: Option<&Path>,
     ) -> Result<(Self, Option<MigrationReport>), String> {
-        let raw_val: toml::Value = toml::from_str(contents).map_err(|e| e.to_string())?;
-        let raw_version = raw_val
-            .get("schema_version")
-            .and_then(|v| v.as_integer())
-            .unwrap_or(1) as u32;
+        let raw_val: toml::Value =
+            toml::from_str(contents).map_err(|e| toml_error(contents, &e))?;
+        let raw_version = schema_version_of(&raw_val);
+        if raw_version > i64::from(CONFIG_SCHEMA_VERSION) {
+            return Err(format!(
+                "The settings are from a newer GlassShell (format {raw_version}, this one knows {CONFIG_SCHEMA_VERSION})"
+            ));
+        }
+        let raw_version = raw_version as u32;
 
         let mut deprecated_keys = Vec::new();
         if let Some(dock) = raw_val.get("dock").and_then(|v| v.as_table()) {
@@ -2866,7 +2876,8 @@ impl AppConfig {
             }
         }
 
-        let mut cfg = toml::from_str::<AppConfig>(contents).map_err(|e| e.to_string())?;
+        let mut cfg =
+            toml::from_str::<AppConfig>(contents).map_err(|e| toml_error(contents, &e))?;
         let exe_dir = paths::current_paths().exe_dir;
         cfg.expand_paths_after_load(Some(&exe_dir));
 
@@ -3016,6 +3027,9 @@ impl AppConfig {
         // Settings saves from its own thread; both writers share the temp and backup files.
         static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _saving = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if is_newer_config(path) {
+            return Err("config.toml is from a newer GlassShell and is not overwritten".into());
+        }
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
@@ -3042,35 +3056,15 @@ impl AppConfig {
                 );
             }
         }
-        let exe_dir = paths::current_paths().exe_dir;
-        let portable_cfg = self.normalize_paths_for_export(Some(&exe_dir));
-        portable_cfg.export_to_path(path)
+        self.export_to_path(path)
     }
 
     /// Exports portable settings snapshot to any user-chosen path (for reinstall/update/migration).
     pub fn export_to_path(&self, dest: &Path) -> Result<(), String> {
-        if let Some(parent) = dest.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-        }
         let exe_dir = paths::current_paths().exe_dir;
         let normalized = self.normalize_paths_for_export(Some(&exe_dir));
         let text = toml::to_string_pretty(&normalized).map_err(|e| e.to_string())?;
-        let tmp = dest.with_extension("toml.tmp");
-        {
-            let mut file = File::create(&tmp).map_err(|e| e.to_string())?;
-            file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-            file.sync_all().map_err(|e| e.to_string())?;
-        }
-        fs::rename(&tmp, dest)
-            .or_else(|_| {
-                let _ = fs::remove_file(&tmp);
-                let mut file = File::create(dest)?;
-                file.write_all(text.as_bytes())?;
-                file.sync_all()
-            })
-            .map_err(|e| e.to_string())
+        crate::atomic_file::replace_file(dest, text.as_bytes()).map_err(|e| e.to_string())
     }
 
     /// Imports settings from an exported backup file, validates schema, and saves as active config.
@@ -3079,6 +3073,30 @@ impl AppConfig {
         cfg.save()?;
         Ok(cfg)
     }
+}
+
+fn schema_version_of(raw: &toml::Value) -> i64 {
+    raw.get("schema_version")
+        .and_then(|v| v.as_integer())
+        .unwrap_or(1)
+}
+
+/// A newer version wrote this file: saving it here would drop the settings unknown to this one.
+fn is_newer_config(path: &Path) -> bool {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| toml::from_str(&text).ok())
+        .is_some_and(|raw| schema_version_of(&raw) > i64::from(CONFIG_SCHEMA_VERSION))
+}
+
+/// Where a TOML file is wrong. The text of the parser quotes the file, and errors go to the log.
+pub(crate) fn toml_error(text: &str, error: &toml::de::Error) -> String {
+    let Some(before) = error.span().and_then(|at| text.get(..at.start)) else {
+        return "Invalid TOML or a value of the wrong type".into();
+    };
+    let line = before.matches('\n').count() + 1;
+    let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
+    format!("Invalid TOML or a value of the wrong type at line {line}, column {column}")
 }
 
 /// Config files that failed to load and have no `.corrupt` copy yet.
@@ -3333,12 +3351,10 @@ clock_centered = true
         let dir = std::env::temp_dir().join("glass_shell_atomic_export_test");
         let _ = fs::create_dir_all(&dir);
         let dest = dir.join("config.toml");
-        let tmp = dest.with_extension("toml.tmp");
         let _ = fs::remove_file(&dest);
-        let _ = fs::remove_file(&tmp);
 
         cfg.export_to_path(&dest).expect("atomic export failed");
-        assert!(!tmp.exists(), "temporary .toml.tmp must not remain");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no temporary file");
         let loaded = AppConfig::load_from_path(&dest).expect("reload failed");
         assert!((loaded.dock.icon_size - 58.0).abs() < 0.01);
         assert!((loaded.theme.text_scale - 1.1).abs() < 0.01);
@@ -4060,6 +4076,38 @@ show_track_toast = true
         let copy = path.with_extension("corrupt.toml");
         assert_eq!(fs::read_to_string(copy).unwrap(), "[dock\nicon_size = ");
         assert!(!bak.exists());
+    }
+
+    #[test]
+    fn a_config_of_a_newer_version_is_never_changed() {
+        let (path, bak) = scratch_config("newer");
+        let newer = "schema_version = 900\nfuture_setting = 7\n";
+        fs::write(&path, newer).unwrap();
+        fs::write(&bak, cfg_with_icon(62.0)).unwrap();
+        let (cfg, first_run) = AppConfig::load_or_create_at(&path, &bak);
+        assert!(!first_run);
+        assert_eq!(cfg.dock.icon_size, 62.0, "the backup is only read");
+        assert!(cfg.save_to(&path, &bak).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), newer);
+        assert_eq!(fs::read_to_string(&bak).unwrap(), cfg_with_icon(62.0));
+        assert!(AppConfig::load_from_path(&path)
+            .unwrap_err()
+            .contains("900"));
+    }
+
+    #[test]
+    fn a_parse_error_names_the_place_and_not_the_content() {
+        for (text, place) in [
+            (
+                "schema_version = 3\n[general]\nautostart = \"MARK\"\n",
+                "line 3, column 13",
+            ),
+            ("[general]\nlanguage = \"MARK\n", "line 2"),
+        ] {
+            let error = AppConfig::parse_and_migrate(text, None).unwrap_err();
+            assert!(error.contains(place), "{error}");
+            assert!(!error.contains("MARK"), "{error}");
+        }
     }
 
     #[test]

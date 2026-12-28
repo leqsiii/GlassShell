@@ -19,7 +19,7 @@ if ($CargoToml -match 'version\s*=\s*"([^"]+)"') {
 $BuildSw = [System.Diagnostics.Stopwatch]::StartNew()
 if (-not $SkipBuild -and [string]::IsNullOrWhiteSpace($TargetExe)) {
     Write-Host "Building GlassShell v$Version (release)..."
-    cargo build --release
+    cargo build --locked --release
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build --release failed with exit code $LASTEXITCODE"
     }

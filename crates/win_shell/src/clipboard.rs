@@ -790,16 +790,17 @@ impl ClipboardHistoryStore {
         let Ok(enc) = protected else {
             return false;
         };
-        let tmp = self.data_file.with_extension("dat.tmp");
-        if fs::write(&tmp, &enc).is_err() {
-            return false;
+        match glass_core::atomic_file::replace_file(&self.data_file, &enc) {
+            Ok(()) => true,
+            Err(e) => {
+                log_msg(
+                    LogLevel::Warn,
+                    "clipboard",
+                    &format!("History was not saved: {e}"),
+                );
+                false
+            }
         }
-        if fs::rename(&tmp, &self.data_file).is_err() {
-            let ok = fs::write(&self.data_file, &enc).is_ok();
-            let _ = fs::remove_file(&tmp);
-            return ok;
-        }
-        true
     }
 
     pub fn load_from_disk(&mut self) -> bool {

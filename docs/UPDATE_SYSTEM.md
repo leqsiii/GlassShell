@@ -19,10 +19,10 @@
   - Dynamically resolves Windows system binaries via `GetSystemDirectoryW` / `GetWindowsDirectoryW` (never hardcodes `C:\Windows\System32`).
   - 3-tier extraction: `tar.exe` -> PowerShell `Expand-Archive` -> internal pure-Rust `zip_store` reader.
 - **Portable Self-Update & Rollback**:
-  1. Creates an automatic ZIP backup in `Data/Backups/` if enabled.
-  2. Extracts the verified package into `Updates/staging/`.
-  3. Spawns the staged `glass_shell.exe --apply-update <pid> <target_dir> <staged_dir> <rollback_dir> <version>`.
-  4. Waits for the running process to exit, backs up current `glass_shell.exe` to `Updates/rollback/`, replaces binaries while preserving `Data/` and `portable.mode`, verifies the swapped `.exe` SHA-256, and restarts.
+  1. Creates an automatic ZIP backup in `Data/Backups/` if enabled. Without it the update stops.
+  2. Empties `Updates/staging/`, extracts the verified package there and checks `glass_shell.exe` against the hash in the manifest. A folder that cannot be emptied stops the update.
+  3. Spawns the staged `glass_shell.exe --apply-update <pid> <target_dir> <staged_dir> <rollback_dir> <version> --exe-sha256 <hash>`. The file is checked again and held against changes until it has started.
+  4. Waits for the running process to exit, backs up current `glass_shell.exe` to `Updates/rollback/`, replaces binaries while preserving `Data/` and `portable.mode`, checks the copied `.exe` against the same hash right before it replaces the old one, and restarts.
   5. If replacing or verifying fails, automatically restores `Updates/rollback/glass_shell.exe` and logs `RolledBack` in `Data/Config/update_history.toml`.
 
 ## Configuring Release Signing Keypair

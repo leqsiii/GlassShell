@@ -112,13 +112,13 @@ Example to copy: `visualizer_in_player` (switch), `CacheLimitMb` (slider), `SetP
 **Steps**
 1. `crates/core/src/config.rs`: the field with `#[serde(default)]`, so an old file still loads. Limits of a number go to `validate_and_clamp`.
 2. `crates/settings_ui/src/model.rs`: a variant of `ControlAction`. For a slider a variant of `SliderKind` with its `range`, `read`, `write` (this one rounds) and `format_value`.
-3. `crates/settings_ui/src/lib.rs`: handle the action. Change `self.config`, then call `on_draft_mutated`. A slider needs nothing here.
+3. `crates/settings_ui/src/actions.rs`: handle the action. Change `self.config`, then call `on_draft_mutated`. A slider needs nothing here.
 4. The row, on its page: `crates/settings_ui/src/tabs.rs`, `tabs/{appearance,wallpaper,backup,updates,spaces}_page.rs`, `crates/settings_ui/src/tabs/shell_pages.rs` (Displays, Dock, TopBar, Island) or `crates/settings_ui/src/tabs/system_pages.rs` (General, Performance, Battery, PowerTools, Notifications, Footprint). Between `InsetGroup::begin` and `end`; the height given to `begin` is the sum of its rows, so change it too.
 5. `crates/settings_ui/src/draft.rs`: `push_bool!`, `push_slider!` or an item, so Review shows the change.
 6. `crates/settings_ui/src/search.rs`: a `SearchEntry` with the same id as the row. Search uses it to scroll to the row.
 7. `reset_section_to_defaults` in `crates/settings_ui/src/model.rs`: reset it with the page that shows it, and only there.
 8. Texts: recipe O. If the title says it all, add the id to `title_is_enough` in `crates/settings_ui/src/tabs.rs`; the description then only feeds the search. A row that is new in this release goes to `NEW_SETTINGS` there; the list is cleared when the next feature release brings its own.
-9. Make it work: `apply_shell_config_diff` in `crates/app/src/main.rs`. `ConfigChangeSet` compares whole groups (`general`, `dock`, `topbar`, `media` and so on), so a new field in an old group arrives by itself. Only a new group needs a new flag there.
+9. Make it work: `apply_shell_config_diff` in `crates/app/src/config_apply.rs`. `ConfigChangeSet` compares whole groups (`general`, `dock`, `topbar`, `media` and so on), so a new field in an old group arrives by itself. Only a new group needs a new flag there.
 
 ```rust
 section_heading(p, y, t("set.sec_hardware"));
@@ -188,9 +188,9 @@ Example to copy: `AudioEqualizer`.
 ### F. A Control Center tile
 Example to copy: `energy_saver`.
 1. `DEFAULT_CONTROL_CENTER_TILES` in `crates/core/src/config.rs`: the id. The user can hide and move it from that moment.
-2. `crates/topbar/src/control_center.rs`: `CcHitTarget`, `tile_def_from_id` (the second value is the arrow that opens details), `tile_display_name`, the glyph and state in drawing, and the click.
+2. `crates/topbar/src/control_center.rs`: `CcHitTarget`; `control_center/layout.rs`: `tile_def_from_id` (the second value is the arrow that opens details), `tile_display_name`, the glyph and state in drawing, and the click.
 3. If the PC may lack it: a flag in `CcHardwareFlags` and a line in `visible_tile_ids_for_hw`.
-4. Switching happens on a worker (`crates/win_shell/src/system_ops.rs`). The tile answers at once and returns if Windows refuses.
+4. Switching happens on a worker (`crates/win_shell/src/system_ops.rs` and `system_ops/*.rs`). The tile answers at once and returns if Windows refuses.
 
 **Look:** glyph, name, state in one or two words. The on and off states come from the shared tile drawing, do not color a tile yourself. A tile is for something switched often; a rare option belongs in Settings.
 
@@ -245,7 +245,7 @@ Only when `RegisterHotKey` cannot do it: a single key, a tap, or a combination t
 2. The decision is a pure function with tests, like `eval_win_key_event`: key and state in, "pass" or "take" out.
 3. The hook procedure does almost nothing, because every key of the PC waits for it: only atomics and `try_lock`, inside `catch_unwind`. It ignores keys sent by programs, ends with `CallNextHookEx` unless it takes the key, and posts a `WM_APP_*` message.
 4. If you take the key down, take the key up too. Never leave a modifier pressed.
-5. `crates/app/src/main.rs`: the message in the list that must be unique and, if it opens something, in the list of user input; a handler that calls `push_cmd`; switching at start and in `apply_shell_config_diff`.
+5. `crates/app/src/main.rs`: the message in the list that must be unique and, if it opens something, in the list of user input; a handler in `session_wnd_proc` (`crates/app/src/session.rs`) that calls `push_cmd`; switching at start and in `apply_shell_config_diff`.
 6. Off means the slot is empty. With no slot in use there is no hook and no thread work.
 7. It must let the key through in a fullscreen game and on a locked screen. After sleep `reinstall_input_hooks` puts the hooks back.
 8. A setting to turn it off is required (recipe A).

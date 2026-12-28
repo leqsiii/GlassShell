@@ -12,11 +12,24 @@ param(
 $ErrorActionPreference = "Stop"
 
 if ($GenerateKeyPair) {
+    # The console ends up in logs and in the history of the terminal: the key goes only to a file.
+    if ([string]::IsNullOrWhiteSpace($PrivateKeyOut)) {
+        throw "Pass -PrivateKeyOut with a file outside the repository: the private key is never printed"
+    }
+    $PrivateKeyOut = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PrivateKeyOut)
+    $repoRoot = (Split-Path -Parent $PSScriptRoot).TrimEnd('\') + '\'
+    if ($PrivateKeyOut.StartsWith($repoRoot, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "The private key must be saved outside the repository: $PrivateKeyOut"
+    }
+    if (Test-Path -LiteralPath $PrivateKeyOut) {
+        throw "File already exists, an old key is not overwritten: $PrivateKeyOut"
+    }
     $params = New-Object System.Security.Cryptography.CngKeyCreationParameters
     $params.ExportPolicy = [System.Security.Cryptography.CngExportPolicies]::AllowPlaintextExport
     $key = [System.Security.Cryptography.CngKey]::Create(
         [System.Security.Cryptography.CngAlgorithm]::ECDsaP256,
-        $null,
+        # Plain $null becomes an empty name, and the key would stay in the key store of Windows.
+        [NullString]::Value,
         $params
     )
     try {
@@ -29,18 +42,20 @@ if ($GenerateKeyPair) {
         Write-Host "1. Embed this public key in crates/core/src/meta.rs (RELEASE_SIGNING_PUBLIC_KEY_B64):"
         Write-Host $pubB64
         Write-Host ""
-        if (-not [string]::IsNullOrWhiteSpace($PrivateKeyOut)) {
-            $dir = Split-Path -Parent $PrivateKeyOut
-            if ($dir -and -not (Test-Path $dir)) {
-                New-Item -ItemType Directory -Force -Path $dir | Out-Null
-            }
-            Set-Content -Path $PrivateKeyOut -Value $privB64 -Encoding ASCII -NoNewline
-            Write-Host "2. Private key saved OUTSIDE repo to: $PrivateKeyOut"
-            Write-Host "   Upload its contents to GitHub Actions Secret: RELEASE_SIGNING_PRIVATE_KEY_B64"
-        } else {
-            Write-Host "2. Private key Base64 (store ONLY in GitHub Actions Secret RELEASE_SIGNING_PRIVATE_KEY_B64):"
-            Write-Host $privB64
+        $dir = Split-Path -Parent $PrivateKeyOut
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) {
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
         }
+        # Only this user may read it. The rights are set before the key is written.
+        New-Item -ItemType File -Path $PrivateKeyOut | Out-Null
+        $acl = New-Object Security.AccessControl.FileSecurity
+        $acl.SetAccessRuleProtection($true, $false)
+        $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
+            [Security.Principal.WindowsIdentity]::GetCurrent().User, "FullControl", "Allow")))
+        Set-Acl -LiteralPath $PrivateKeyOut -AclObject $acl -ErrorAction Stop
+        Set-Content -LiteralPath $PrivateKeyOut -Value $privB64 -Encoding ASCII -NoNewline
+        Write-Host "2. Private key saved outside the repository to: $PrivateKeyOut"
+        Write-Host "   Upload its contents to GitHub Actions Secret: RELEASE_SIGNING_PRIVATE_KEY_B64"
     } finally {
         $key.Dispose()
     }

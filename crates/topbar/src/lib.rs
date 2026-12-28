@@ -7,6 +7,7 @@ mod island_common;
 pub mod island_drop;
 mod island_mixer;
 mod island_notifications;
+mod island_tabs;
 pub mod media_banner;
 pub mod notch_island;
 pub mod popover_manager;

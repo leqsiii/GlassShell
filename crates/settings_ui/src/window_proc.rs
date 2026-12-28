@@ -26,149 +26,51 @@ pub(super) fn execute_deferred_action(def: DeferredAction, owner_hwnd: HWND) {
                 });
             }
         }
-        DeferredAction::ImportBackupFile(cfg) => {
+        DeferredAction::ImportBackupFile => {
             if let Some(src) =
                 pick_import_backup_path(owner_hwnd, &dialog_title("backup.import_zip"))
             {
-                let snap = SET_ST.with(|c| {
-                    c.try_borrow().ok().and_then(|g| {
-                        let s = g.as_ref()?;
-                        Some((
-                            s.config.theme.clone(),
-                            detect_os_lang(&s.config.general.language),
-                            s.restore_category,
-                        ))
-                    })
-                });
-                let Some((theme, lang, default_scope)) = snap else {
-                    return;
-                };
-                let (ver, size_b) = inspect_backup(&src, Some(&cfg))
-                    .map(|p| {
-                        (
-                            p.manifest.app_version,
-                            std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0),
-                        )
-                    })
-                    .unwrap_or_else(|_| {
-                        (
-                            "?".into(),
-                            std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0),
-                        )
-                    });
-                let fname = src
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_string();
-                let Some(chosen_scope) = sheets::show_restore_backup_sheet(
-                    &theme,
-                    lang,
-                    &fname,
-                    &ver,
-                    size_b,
-                    default_scope,
-                ) else {
-                    return;
-                };
-                let res = restore_backup(&cfg, &src, chosen_scope);
-                let mut live: Option<(AppConfig, ConfigChangeSet)> = None;
-                SET_ST.with(|c| {
-                    if let Ok(mut guard) = c.try_borrow_mut() {
-                        if let Some(st) = guard.as_mut() {
-                            st.restore_category = chosen_scope;
-                            let lang = detect_os_lang(&st.config.general.language);
-                            match res {
-                                Ok((merged, prev)) => {
-                                    st.config = merged;
-                                    st.reload_external_stores();
-                                    st.refresh_backups();
-                                    live = Some(st.sync_committed_from_current());
-                                    st.status_msg = format!(
-                                        "{} ({} v{})",
-                                        lang.t("set.backup_restored"),
-                                        fname,
-                                        prev.manifest.app_version
-                                    );
-                                }
-                                Err(e) => st.status_msg = e.to_string(),
-                            }
-                            st.render();
-                        }
-                    }
-                });
-                if let Some((applied_cfg, diff)) = live {
-                    notify_apply_cb(&applied_cfg, &diff);
-                }
+                restore_from(&src);
             }
         }
-        DeferredAction::RestoreLocalBackupModal(src) => {
+        DeferredAction::RestoreLocalBackupModal(src) => restore_from(&src),
+        DeferredAction::DeleteLocalBackup(path) => {
             let snap = SET_ST.with(|c| {
                 c.try_borrow().ok().and_then(|g| {
                     let s = g.as_ref()?;
                     Some((
-                        s.config.clone(),
                         s.config.theme.clone(),
                         detect_os_lang(&s.config.general.language),
-                        s.restore_category,
                     ))
                 })
             });
-            let Some((cfg, theme, lang, default_scope)) = snap else {
+            let Some((theme, lang)) = snap else {
                 return;
             };
-            let (ver, size_b) = inspect_backup(&src, Some(&cfg))
-                .map(|p| {
-                    (
-                        p.manifest.app_version,
-                        std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0),
-                    )
-                })
-                .unwrap_or_else(|_| {
-                    (
-                        "?".into(),
-                        std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0),
-                    )
-                });
-            let fname = src
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string();
-            let Some(chosen_scope) = sheets::show_restore_backup_sheet(
-                &theme,
-                lang,
-                &fname,
-                &ver,
-                size_b,
-                default_scope,
-            ) else {
+            if !glass_gfx::show_macos_confirm_dialog(&glass_gfx::ConfirmDialogOptions {
+                title: lang.t("common.delete"),
+                message: &path.display().to_string(),
+                confirm_label: lang.t("common.delete"),
+                cancel_label: lang.t("common.cancel"),
+                danger: true,
+                icon: glass_gfx::ConfirmDialogIcon::AppQuit,
+                rtl: lang.is_rtl(),
+                theme: &theme,
+            }) {
                 return;
-            };
-            let res = restore_backup(&cfg, &src, chosen_scope);
-            let mut live: Option<(AppConfig, ConfigChangeSet)> = None;
+            }
             SET_ST.with(|c| {
                 if let Ok(mut guard) = c.try_borrow_mut() {
                     if let Some(st) = guard.as_mut() {
-                        st.restore_category = chosen_scope;
-                        let lang = detect_os_lang(&st.config.general.language);
-                        match res {
-                            Ok((merged, _)) => {
-                                st.config = merged;
-                                st.reload_external_stores();
-                                st.refresh_backups();
-                                live = Some(st.sync_committed_from_current());
-                                st.status_msg = lang.t("set.backup_restored").into();
-                            }
-                            Err(e) => st.status_msg = e.to_string(),
-                        }
+                        st.status_msg = match delete_local_backup(&st.config, &path) {
+                            Ok(()) => lang.t("set.backup_deleted").into(),
+                            Err(e) => e,
+                        };
+                        st.refresh_backups();
                         st.render();
                     }
                 }
             });
-            if let Some((applied_cfg, diff)) = live {
-                notify_apply_cb(&applied_cfg, &diff);
-            }
         }
         DeferredAction::OpenColorEditor => {
             let snap = SET_ST.with(|c| {
@@ -2148,5 +2050,86 @@ pub(super) unsafe fn settings_wnd_proc_inner(
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// Asks what to restore from `src` and restores it over the saved settings, not over the draft.
+fn restore_from(src: &std::path::Path) {
+    let snap = SET_ST.with(|c| {
+        c.try_borrow().ok().and_then(|g| {
+            let s = g.as_ref()?;
+            Some((
+                s.config.theme.clone(),
+                detect_os_lang(&s.config.general.language),
+                s.restore_category,
+            ))
+        })
+    });
+    let Some((theme, lang, default_scope)) = snap else {
+        return;
+    };
+    let ver = inspect_backup(src, None).map_or_else(|_| "?".into(), |p| p.manifest.app_version);
+    let size_b = std::fs::metadata(src).map(|m| m.len()).unwrap_or(0);
+    let fname = src
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
+    let Some(scope) =
+        sheets::show_restore_backup_sheet(&theme, lang, &fname, &ver, size_b, default_scope)
+    else {
+        return;
+    };
+    let mut live: Option<(AppConfig, ConfigChangeSet)> = None;
+    let mut failed = None;
+    SET_ST.with(|c| {
+        if let Ok(mut guard) = c.try_borrow_mut() {
+            if let Some(st) = guard.as_mut() {
+                // The apply thread writes the same files.
+                if st.draft_mgr.apply_state == ApplyBarState::Applying {
+                    st.status_msg = lang.t("set.applying_changes").into();
+                    st.render();
+                    return;
+                }
+                st.restore_category = scope;
+                match restore_backup(&st.draft_mgr.committed.config, src, scope) {
+                    Ok((saved, prev)) => {
+                        live = Some(st.adopt_restored(saved, scope));
+                        st.refresh_backups();
+                        let lang = detect_os_lang(&st.config.general.language);
+                        st.status_msg = format!(
+                            "{} ({fname} v{})",
+                            lang.t("set.backup_restored"),
+                            prev.manifest.app_version
+                        );
+                    }
+                    Err(e) => {
+                        // The safety copy is there by now.
+                        st.refresh_backups();
+                        failed = Some(e);
+                    }
+                }
+                st.render();
+            }
+        }
+    });
+    if let Some((applied_cfg, diff)) = live {
+        notify_apply_cb(&applied_cfg, &diff);
+    }
+    // The status line shows unsaved edits instead of a message, so the error gets a dialog.
+    if let Some(e) = failed {
+        glass_core::logging::log_msg(LogLevel::Error, "settings", &format!("Restore failed: {e}"));
+        if glass_gfx::show_macos_confirm_dialog(&glass_gfx::ConfirmDialogOptions {
+            title: lang.t("set.save_failed"),
+            message: &e,
+            confirm_label: lang.t("common.retry"),
+            cancel_label: lang.t("common.cancel"),
+            danger: false,
+            icon: glass_gfx::ConfirmDialogIcon::AppRestart,
+            rtl: lang.is_rtl(),
+            theme: &theme,
+        }) {
+            restore_from(src);
+        }
     }
 }

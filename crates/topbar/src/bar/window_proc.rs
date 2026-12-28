@@ -623,10 +623,8 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                 NotchActionResult,
                 i32,
                 i32,
-                i32,
                 UiLang,
                 ThemeConfig,
-                glass_core::WeatherConfig,
                 glass_core::ControlCenterConfig,
             )> = None;
             TOPBAR.with(|c| {
@@ -670,8 +668,6 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                                         other => {
                                             st.sync_notch_deadline_timer();
                                             st.mark_animating();
-                                            let ax = st.monitor_rect.left
-                                                + dip_to_px(st.width_dip * 0.5, st.dpi);
                                             let ay = st.monitor_rect.top
                                                 + dip_to_px(
                                                     st.height_dip + TOPBAR_POPOVER_GAP_DIP,
@@ -681,12 +677,10 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                                                 st.monitor_rect.right - dip_to_px(12.0, st.dpi);
                                             pending_notch_act = Some((
                                                 other,
-                                                ax,
                                                 ay,
                                                 ar,
                                                 st.lang,
                                                 st.effective_theme(),
-                                                st.config.topbar.weather.clone(),
                                                 st.config.control_center.clone(),
                                             ));
                                         }
@@ -800,7 +794,7 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                     }
                 }
             });
-            if let Some((act, ax, ay, ar, lang, theme, wcfg, cc_cfg)) = pending_notch_act {
+            if let Some((act, ay, ar, lang, theme, cc_cfg)) = pending_notch_act {
                 match act {
                     NotchActionResult::ToggleMicMute => {
                         let _ = toggle_master_mic_mute_returning();
@@ -867,33 +861,6 @@ pub(super) unsafe fn topbar_wnd_proc_inner(
                 }
                 let _ = dismiss_active_modal();
                 match act {
-                    NotchActionResult::OpenCalendar => {
-                        if show_calendar_flyout(ax, ay, lang, &theme)
-                            == FlyoutOutcome::OpenNotificationSettings
-                        {
-                            TOPBAR.with(|c| {
-                                if let Ok(mut g) = c.try_borrow_mut() {
-                                    if let Some(st) = g.as_mut() {
-                                        (st.callback)(TopBarAction::OpenNotificationsSettings);
-                                    }
-                                }
-                            });
-                        }
-                    }
-                    NotchActionResult::OpenWeather => {
-                        if let Some(updated) = show_weather_flyout(ax, ay, &wcfg, lang, &theme) {
-                            TOPBAR.with(|c| {
-                                if let Ok(mut g) = c.try_borrow_mut() {
-                                    if let Some(st) = g.as_mut() {
-                                        st.config.topbar.weather = updated;
-                                        let _ = st.config.save();
-                                        let cfg = st.config.clone();
-                                        (st.callback)(TopBarAction::ConfigChanged(cfg));
-                                    }
-                                }
-                            });
-                        }
-                    }
                     NotchActionResult::OpenControlCenter => {
                         let _ =
                             show_control_center_with_config(ar, ay, 0, lang, &theme, &cc_cfg, None);

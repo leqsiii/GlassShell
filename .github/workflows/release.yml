@@ -12,29 +12,41 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  release:
-    name: Build, Sign & Publish Portable Windows x64 Release
+  build:
+    name: Build & Sign Portable Windows x64 Release
     runs-on: windows-latest
     timeout-minutes: 30
     env:
       HAS_SIGN_CERT: ${{ secrets.WINDOWS_SIGN_CERT_PFX != '' }}
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Resolve version & validate Cargo.toml consistency
         id: meta
+        # Text from outside reaches the script only as a variable, never as a part of its code.
+        env:
+          REQUESTED_TAG: ${{ inputs.tag || github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
         shell: pwsh
         run: |
-          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
+          $tag = $env:REQUESTED_TAG
           if ($tag -notmatch '^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
             throw "Invalid release tag format ($tag); expected SemVer like v1.0.0"
+          }
+          $tagSha = gh api "repos/$env:GITHUB_REPOSITORY/commits/tags/$tag" --jq .sha
+          if ($LASTEXITCODE -ne 0 -or $tagSha -ne $env:GITHUB_SHA) {
+            throw "Tag $tag is not at the commit of this run ($env:GITHUB_SHA). Run the workflow from the tag."
           }
           $tagVer = $tag.TrimStart("v")
           $cargoToml = Get-Content Cargo.toml -Raw
@@ -52,18 +64,18 @@ jobs:
           "prerelease=$isPre" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: x86_64-pc-windows-msvc
 
       - name: Cache Cargo registry & build
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Run full workspace test suite
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
       - name: Build release binary
-        run: cargo build --release --target x86_64-pc-windows-msvc
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc
 
       - name: Optional Authenticode signing (only if certificate secret exists)
         if: env.HAS_SIGN_CERT == 'true'
@@ -134,12 +146,39 @@ jobs:
             throw "RELEASE_SIGNING_PRIVATE_KEY secret not configured; clients reject an unsigned release"
           }
 
+      - name: Hand the package over to the publishing job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release
+          path: |
+            dist/GlassShell-v*-Windows-x64-Portable.zip
+            dist/SHA256SUMS.txt
+            dist/release-manifest.toml
+            dist/release-manifest.sig
+          if-no-files-found: error
+          retention-days: 1
+
+  # The only job that may write to the repository. It runs no code of the repository.
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Get the package
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release
+          path: dist
+
       - name: Create or Update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
-          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
-          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          RELEASE_TAG: ${{ needs.build.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+          IS_PRERELEASE: ${{ needs.build.outputs.prerelease }}
         shell: pwsh
         run: |
           $tag = $env:RELEASE_TAG
@@ -150,15 +189,19 @@ jobs:
           $assets = @(
             "dist/GlassShell-v$version-Windows-x64-Portable.zip",
             "dist/SHA256SUMS.txt",
-            "dist/release-manifest.toml"
+            "dist/release-manifest.toml",
+            "dist/release-manifest.sig"
           )
           foreach ($asset in $assets) {
             if (-not (Test-Path -LiteralPath $asset)) {
               throw "Required release artifact missing: $asset"
             }
           }
-          if (Test-Path -LiteralPath "dist/release-manifest.sig") {
-            $assets += "dist/release-manifest.sig"
+
+          # The tag must still be the commit that was built.
+          $tagSha = gh api "repos/$env:GITHUB_REPOSITORY/commits/tags/$tag" --jq .sha
+          if ($LASTEXITCODE -ne 0 -or $tagSha -ne $env:GITHUB_SHA) {
+            throw "Tag $tag is not at the built commit $env:GITHUB_SHA"
           }
 
           $prevEap = $ErrorActionPreference
@@ -168,7 +211,14 @@ jobs:
           $ErrorActionPreference = $prevEap
 
           if ($releaseExists) {
-            Write-Host "Release $tag already exists; updating metadata and replacing assets..."
+            $published = @(gh release view $tag --repo $env:GITHUB_REPOSITORY --json assets --jq '.assets[].name')
+            if ($LASTEXITCODE -ne 0) {
+              throw "gh release view failed with exit code $LASTEXITCODE"
+            }
+            if ($published -contains "release-manifest.sig") {
+              throw "Release $tag already has a signed package; publish a new version instead of replacing it"
+            }
+            Write-Host "Release $tag already exists; updating metadata and adding assets..."
             $preFlag = if ($isPre) { "--prerelease=true" } else { "--prerelease=false" }
             gh release edit $tag --repo $env:GITHUB_REPOSITORY --title $title $preFlag
             if ($LASTEXITCODE -ne 0) {
@@ -188,7 +238,7 @@ jobs:
             $createArgs = @(
               "release", "create", $tag,
               "--repo", $env:GITHUB_REPOSITORY,
-              "--target", $env:GITHUB_SHA,
+              "--verify-tag",
               "--title", $title,
               "--generate-notes"
             )

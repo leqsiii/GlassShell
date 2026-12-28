@@ -8,7 +8,6 @@ use crate::paths;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const MAX_SPACES: usize = 24;
@@ -447,7 +446,8 @@ impl SpacesStore {
 
     /// Parses a backed-up `spaces.toml`; unlike `load`, a broken file is an error.
     pub(crate) fn parse(raw: &str) -> Result<Self, String> {
-        let mut store = toml::from_str::<Self>(raw).map_err(|e| e.to_string())?;
+        let mut store =
+            toml::from_str::<Self>(raw).map_err(|e| crate::config::toml_error(raw, &e))?;
         store.sanitize();
         Ok(store)
     }
@@ -464,18 +464,7 @@ impl SpacesStore {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let body = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
-        let tmp = path.with_extension("tmp");
-        {
-            let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
-            f.write_all(body.as_bytes()).map_err(|e| e.to_string())?;
-            let _ = f.sync_all();
-        }
-        if fs::rename(&tmp, path).is_err() {
-            // Windows AV/indexer can briefly hold the destination; fall back to direct overwrite.
-            fs::write(path, body.as_bytes()).map_err(|e| e.to_string())?;
-            let _ = fs::remove_file(&tmp);
-        }
-        Ok(())
+        crate::atomic_file::replace_file(path, body.as_bytes()).map_err(|e| e.to_string())
     }
 
     /// Adds a new Space layout, returning `None` if the `MAX_SPACES` (24) limit is reached.

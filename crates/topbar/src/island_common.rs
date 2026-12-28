@@ -13,6 +13,23 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 
+/// Colours, tokens and text direction of one frame, shared by the views of an Island.
+#[derive(Clone, Copy)]
+pub(crate) struct IslandPaint<'a> {
+    pub(crate) surface: &'a GfxSurface,
+    pub(crate) tokens: &'a DesignTokens,
+    pub(crate) lang: glass_core::UiLang,
+    pub(crate) rtl: bool,
+    pub(crate) ts: f32,
+    pub(crate) accent: D2D1_COLOR_F,
+    pub(crate) fg_primary: D2D1_COLOR_F,
+    pub(crate) fg_secondary: D2D1_COLOR_F,
+    pub(crate) glass_idle: D2D1_COLOR_F,
+    pub(crate) glass_hover: D2D1_COLOR_F,
+    pub(crate) viz_start: D2D1_COLOR_F,
+    pub(crate) viz_end: D2D1_COLOR_F,
+}
+
 /// Clips drawing to a rounded mask until it is dropped.
 pub(crate) struct LayerMaskGuard<'a> {
     ctx: &'a ID2D1DeviceContext,

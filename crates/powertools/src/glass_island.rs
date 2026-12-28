@@ -678,21 +678,6 @@ pub fn glass_island_shelf_remove(path: &str) -> bool {
     removed
 }
 
-/// Clears all staged files from the Glass Island shelf.
-pub fn glass_island_shelf_clear() {
-    let had_items = shelf_cell()
-        .lock()
-        .map(|mut g| {
-            let any = !g.is_empty();
-            g.clear();
-            any
-        })
-        .unwrap_or(false);
-    if had_items {
-        push_event(IslandEvent::ShelfUpdated);
-    }
-}
-
 /// Posts a transient Bluetooth device connection/battery card (gated by `show_devices`).
 pub fn glass_island_notify_bluetooth(card: IslandBluetoothCard) {
     if !should_emit_device_card(&current_glass_island_config()) {

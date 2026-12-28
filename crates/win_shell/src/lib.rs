@@ -279,7 +279,7 @@ pub use updater_win::{
     apply_staged_update_cli_with_options, check_for_updates_startup_sync, check_for_updates_sync,
     extract_zip_to_dir, launch_staged_updater, sha256_bytes, sha256_file, sha256_raw,
     spawn_relaunch, stage_portable_update, verify_ecdsa_p256_signature,
-    verify_release_manifest_signature, StagedUpdate,
+    verify_release_manifest_signature, StagedUpdate, UPDATE_HASH_ARG,
 };
 pub use wallpaper::{
     analyze_wallpaper_pixels, apply_wallpaper_fx_in_place, apply_wallpaper_picture,

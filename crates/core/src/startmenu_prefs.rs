@@ -1033,15 +1033,7 @@ impl StartMenuPrefs {
                 }
             }
         }
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, &json).map_err(|e| e.to_string())?;
-        // `rename` replaces the old file in one step, so it is never missing.
-        fs::rename(&tmp, path)
-            .or_else(|_| {
-                let _ = fs::remove_file(&tmp);
-                fs::write(path, &json)
-            })
-            .map_err(|e| e.to_string())
+        crate::atomic_file::replace_file(path, json.as_bytes()).map_err(|e| e.to_string())
     }
 
     pub fn save_atomic(&self) -> Result<(), String> {

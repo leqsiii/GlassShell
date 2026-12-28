@@ -1,7 +1,6 @@
 //! Portable ZIP backup, inspection, category-selective restore, and retention management.
 
-use crate::config::{AppConfig, LogLevel, CONFIG_SCHEMA_VERSION};
-use crate::logging::log_msg;
+use crate::config::{AppConfig, CONFIG_SCHEMA_VERSION};
 use crate::meta::APP_VERSION;
 use crate::paths::{self, ResolvedPaths};
 use crate::spaces::SpacesStore;
@@ -175,6 +174,40 @@ impl RestoredStores {
         Ok(out)
     }
 
+    /// Saves the files, then runs `commit`. If any step fails, every file gets its old content back.
+    fn save_with(
+        &self,
+        p: &ResolvedPaths,
+        commit: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let targets = [
+            (self.modules.is_some(), p.topbar_modules_path()),
+            (self.spaces.is_some(), p.spaces_path()),
+            (self.startmenu.is_some(), p.startmenu_path()),
+        ];
+        let mut before = Vec::new();
+        for (_, path) in targets.into_iter().filter(|(replaced, _)| *replaced) {
+            before.push((read_optional(&path)?, path));
+        }
+        let Err(mut error) = self.save(p).and_then(|()| commit()) else {
+            return Ok(());
+        };
+        for (old, path) in before.iter().rev() {
+            // A file that was not reached yet needs nothing, even when it is locked.
+            if read_optional(path).is_ok_and(|now| now == *old) {
+                continue;
+            }
+            let undone = match old {
+                Some(raw) => crate::atomic_file::replace_file(path, raw),
+                None => fs::remove_file(path),
+            };
+            if let Err(e) = undone {
+                error.push_str(&format!("; not undone: {} ({e})", path.display()));
+            }
+        }
+        Err(error)
+    }
+
     fn save(&self, p: &ResolvedPaths) -> Result<(), String> {
         if let Some(modules) = &self.modules {
             modules.save_to_path_atomic(
@@ -249,7 +282,8 @@ pub fn inspect_backup(
 
     let manifest_str =
         std::str::from_utf8(manifest_bytes).map_err(|_| "Invalid UTF-8 in manifest.toml")?;
-    let manifest: BackupManifest = toml::from_str(manifest_str).map_err(|e| e.to_string())?;
+    let manifest: BackupManifest =
+        toml::from_str(manifest_str).map_err(|e| crate::config::toml_error(manifest_str, &e))?;
 
     if crc32(settings_bytes) != manifest.settings_crc32 {
         return Err("Backup settings CRC-32 integrity check failed".to_string());
@@ -364,37 +398,34 @@ pub fn merge_restored_config(
     category: BackupCategory,
 ) -> AppConfig {
     let mut merged = current.clone();
+    // Only what comes in is checked. The rest of the settings is not touched.
+    let mut imported = imported.clone();
+    sanitize_restored_paths(&mut imported);
     match category {
-        BackupCategory::All => {
-            merged = imported.clone();
-            sanitize_restored_paths(&mut merged);
-        }
+        BackupCategory::All => merged = imported,
         BackupCategory::Appearance => {
-            merged.theme = imported.theme.clone();
-            merged.animations = imported.animations.clone();
-            merged.wallpaper = imported.wallpaper.clone();
-            sanitize_restored_paths(&mut merged);
+            merged.theme = imported.theme;
+            merged.animations = imported.animations;
+            merged.wallpaper = imported.wallpaper;
         }
         BackupCategory::DockAndTopBar => {
-            merged.dock = imported.dock.clone();
-            merged.topbar = imported.topbar.clone();
-            merged.media = imported.media.clone();
-            merged.control_center = imported.control_center.clone();
-            merged.start_menu = imported.start_menu.clone();
-            sanitize_restored_paths(&mut merged);
+            merged.dock = imported.dock;
+            merged.topbar = imported.topbar;
+            merged.media = imported.media;
+            merged.control_center = imported.control_center;
+            merged.start_menu = imported.start_menu;
         }
         BackupCategory::PerformanceAndPowerTools => {
-            merged.performance = imported.performance.clone();
-            merged.powertools = imported.powertools.clone();
-            merged.battery = imported.battery.clone();
+            merged.performance = imported.performance;
+            merged.powertools = imported.powertools;
+            merged.battery = imported.battery;
         }
         BackupCategory::GeneralAndSystem => {
-            merged.general = imported.general.clone();
-            merged.notifications = imported.notifications.clone();
-            merged.privacy = imported.privacy.clone();
-            merged.updates = imported.updates.clone();
-            merged.backup = imported.backup.clone();
-            sanitize_restored_paths(&mut merged);
+            merged.general = imported.general;
+            merged.notifications = imported.notifications;
+            merged.privacy = imported.privacy;
+            merged.updates = imported.updates;
+            merged.backup = imported.backup;
         }
     }
     // Never blindly apply custom_backup_dir from an imported external backup.
@@ -411,25 +442,40 @@ pub fn restore_backup(
     let preview = inspect_backup(src, Some(current))?;
     // Parse everything first, so a damaged archive changes nothing.
     let stores = RestoredStores::read(src, category)?;
-    // Always preserve current configuration as an automatic safety backup before restoring
-    if let Err(e) = create_auto_backup(current, "pre-restore") {
-        log_msg(
-            LogLevel::Warn,
-            "backup",
-            &format!("Safety backup before restore failed: {e}"),
-        );
-    }
-
     let merged = merge_restored_config(current, &preview.config, category);
-    merged.save()?;
-    stores.save(&paths::current_paths())?;
+    with_safety_backup(current, src, || {
+        // The settings go last: a failed write of them is not repeated later, and nothing follows it.
+        stores.save_with(&paths::current_paths(), || merged.save_transaction())
+    })?;
     Ok((merged, preview))
 }
 
+/// Runs `change` only with a copy to go back to. Old backups are removed after a success, and never
+/// `src`: a failed restore has to be repeatable.
+fn with_safety_backup(
+    cfg: &AppConfig,
+    src: &Path,
+    change: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let safety = write_new_backup(cfg, "pre-restore", now_unix_secs())
+        .map_err(|e| format!("Safety backup before restore failed: {e}"))?;
+    change()?;
+    if let Some(dir) = safety.parent() {
+        prune_backups_except(dir, cfg.backup.max_backups, Some(src));
+    }
+    Ok(())
+}
+
 pub fn create_auto_backup(cfg: &AppConfig, label: &str) -> Result<PathBuf, String> {
+    let dest = write_new_backup(cfg, label, now_unix_secs())?;
+    prune_old_backups(&active_backups_dir(cfg), cfg.backup.max_backups);
+    Ok(dest)
+}
+
+/// Writes a backup under a name that no other file has.
+fn write_new_backup(cfg: &AppConfig, label: &str, ts: u64) -> Result<PathBuf, String> {
     let dir = active_backups_dir(cfg);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let ts = now_unix_secs();
     let safe_label: String = label
         .chars()
         .map(|c| {
@@ -445,11 +491,44 @@ pub fn create_auto_backup(cfg: &AppConfig, label: &str) -> Result<PathBuf, Strin
     } else {
         safe_label
     };
-    let file_name = format!("GlassShell-v{APP_VERSION}-{safe_label}-{ts}.zip");
-    let dest = dir.join(file_name);
-    create_backup_zip(cfg, &dest, label)?;
-    prune_old_backups(&dir, cfg.backup.max_backups);
+    let mut count = 1;
+    let dest = loop {
+        let suffix = if count == 1 {
+            String::new()
+        } else {
+            format!("-{count}")
+        };
+        let dest = dir.join(format!(
+            "GlassShell-v{APP_VERSION}-{safe_label}{suffix}-{ts}.zip"
+        ));
+        // An empty file takes the name first: another copy may be written in the same second.
+        match fs::File::create_new(&dest) {
+            Ok(_) => break dest,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => count += 1,
+            Err(e) => return Err(format!("{}: {e}", dest.display())),
+        }
+    };
+    if let Err(e) = create_backup_zip(cfg, &dest, label) {
+        let _ = fs::remove_file(&dest);
+        return Err(e);
+    }
     Ok(dest)
+}
+
+/// Name of a backup archive that GlassShell wrote itself. The folder may hold files of others.
+fn own_backup_name(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_str()?;
+    parse_glass_backup_ts(name)?;
+    let is_file = fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
+    is_file.then(|| name.to_owned())
+}
+
+/// Deletes one archive of the list. Anything else is refused.
+pub fn delete_local_backup(cfg: &AppConfig, path: &Path) -> Result<(), String> {
+    if path.parent() != Some(active_backups_dir(cfg).as_path()) || own_backup_name(path).is_none() {
+        return Err(format!("Not a GlassShell backup: {}", path.display()));
+    }
+    fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 pub fn list_local_backups(cfg: &AppConfig) -> Vec<LocalBackupEntry> {
@@ -460,23 +539,10 @@ pub fn list_local_backups(cfg: &AppConfig) -> Vec<LocalBackupEntry> {
     let mut items = Vec::new();
     for entry in rd.flatten() {
         let p = entry.path();
-        if !p.is_file() {
+        let Some(file_name) = own_backup_name(&p) else {
             continue;
-        }
-        let ext = p
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if ext != "zip" && ext != "toml" {
-            continue;
-        }
+        };
         let size_bytes = entry.metadata().map(|m| m.len()).unwrap_or(0);
-        let file_name = p
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("backup")
-            .to_string();
         match inspect_backup(&p, None) {
             Ok(prev) => items.push(LocalBackupEntry {
                 path: p,
@@ -536,10 +602,15 @@ pub fn parse_glass_backup_ts(name: &str) -> Option<u64> {
 }
 
 pub fn prune_old_backups(dir: &Path, max_keep: usize) {
+    prune_backups_except(dir, max_keep, None);
+}
+
+fn prune_backups_except(dir: &Path, max_keep: usize, keep: Option<&Path>) {
+    let keep = keep.and_then(|p| p.canonicalize().ok());
     let Ok(rd) = fs::read_dir(dir) else {
         return;
     };
-    let mut files: Vec<((u64, u64), PathBuf)> = rd
+    let mut files: Vec<(u64, SystemTime, PathBuf)> = rd
         .flatten()
         .filter_map(|e| {
             let ft = e.file_type().ok()?;
@@ -551,16 +622,15 @@ pub fn prune_old_backups(dir: &Path, max_keep: usize) {
             let name_ts = parse_glass_backup_ts(name)?;
             let mtime = fs::symlink_metadata(&p)
                 .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            Some(((name_ts, mtime), p))
+                .unwrap_or(UNIX_EPOCH);
+            Some((name_ts, mtime, p))
         })
         .collect();
-    files.sort_by_key(|item| std::cmp::Reverse(item.0));
-    for (_, p) in files.into_iter().skip(max_keep.max(1)) {
-        let _ = fs::remove_file(p);
+    files.sort_by(|a, b| b.cmp(a));
+    for (_, _, p) in files.into_iter().skip(max_keep.max(1)) {
+        if keep.is_none() || p.canonicalize().ok() != keep {
+            let _ = fs::remove_file(p);
+        }
     }
 }
 
@@ -815,5 +885,168 @@ mod tests {
             parse_glass_backup_ts("GlassShell-v1.0.1-auto-1700000000.zip"),
             Some(1700000000)
         );
+    }
+
+    #[test]
+    fn a_failed_restore_keeps_the_chosen_backup_over_the_limit() {
+        let root = std::env::temp_dir().join(format!("glass_restore_keep_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let count = || fs::read_dir(&root).unwrap().count();
+        let mut cfg = AppConfig::default();
+        cfg.backup.custom_backup_dir = root.display().to_string();
+        for (limit, label) in [(1, "manual"), (3, "pre-restore")] {
+            cfg.backup.max_backups = limit;
+            let src = write_new_backup(&cfg, label, 1_700_000_000).unwrap();
+            for i in 1..limit as u64 {
+                write_new_backup(&cfg, "manual", 1_700_000_000 + i).unwrap();
+            }
+            let before = fs::read(&src).unwrap();
+            for tries in 1..=2 {
+                assert!(with_safety_backup(&cfg, &src, || Err("locked".into())).is_err());
+                assert_eq!(fs::read(&src).unwrap(), before);
+                assert_eq!(count(), limit + tries, "each try has its own safety copy");
+            }
+            with_safety_backup(&cfg, &src, || Ok(())).unwrap();
+            assert!(src.exists());
+            assert_eq!(count(), limit + 1, "the limit works again");
+            fs::remove_dir_all(&root).unwrap();
+        }
+    }
+
+    #[test]
+    fn backups_of_one_second_do_not_replace_each_other() {
+        let root = std::env::temp_dir().join(format!("glass_backup_same_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let made: Vec<_> = std::thread::scope(|s| {
+            let jobs = ["en", "uk", "de", "fr"].map(|language| {
+                let mut cfg = AppConfig::default();
+                cfg.backup.custom_backup_dir = root.display().to_string();
+                cfg.general.language = language.into();
+                s.spawn(move || (write_new_backup(&cfg, "same", 1_700_000_000), language))
+            });
+            jobs.into_iter().map(|j| j.join().unwrap()).collect()
+        });
+        for (path, language) in made {
+            let path = path.unwrap();
+            assert!(own_backup_name(&path).is_some(), "{}", path.display());
+            let found = inspect_backup(&path, None).unwrap().config;
+            assert_eq!(found.general.language, language);
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_failed_restore_gives_every_file_its_old_content_back() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = std::env::temp_dir().join(format!("glass_restore_undo_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let p = ResolvedPaths {
+            data_dir: root.clone(),
+            ..paths::current_paths()
+        };
+        let targets = [p.topbar_modules_path(), p.spaces_path(), p.startmenu_path()];
+        TopBarModulesConfig::default_minimal()
+            .save_to_path_atomic(&targets[0], None)
+            .unwrap();
+        StartMenuPrefs::default()
+            .save_to_path_atomic(&targets[2], None)
+            .unwrap();
+        // Spaces do not exist yet: undoing means removing them.
+        let read_all = || targets.each_ref().map(|t| read_optional(t).unwrap());
+        let before = read_all();
+
+        let mut stores = RestoredStores::default();
+        let mut modules = TopBarModulesConfig::default_minimal();
+        modules.move_module(0, 3);
+        stores.modules = Some(modules);
+        let mut spaces = SpacesStore::default();
+        spaces.add_space("Work".into(), Vec::new());
+        stores.spaces = Some(spaces);
+        let mut startmenu = StartMenuPrefs::default();
+        startmenu.seed_pinned_paths(&["C:\\Apps\\a.exe".into()]);
+        stores.startmenu = Some(startmenu);
+
+        assert!(stores.save_with(&p, || Err("settings".into())).is_err());
+        assert_eq!(read_all(), before);
+
+        for locked in [&targets[0], &targets[2]] {
+            let held = fs::File::options()
+                .read(true)
+                .share_mode(0x1 | 0x2)
+                .open(locked)
+                .unwrap();
+            let result = stores.save_with(&p, || panic!("the settings must stay as they are"));
+            assert!(!result.unwrap_err().contains("not undone"));
+            drop(held);
+            assert_eq!(read_all(), before);
+        }
+
+        stores.save_with(&p, || Ok(())).unwrap();
+        assert!(read_all().iter().zip(&before).all(|(now, old)| now != old));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn restoring_one_category_leaves_the_others_alone() {
+        let mut current = AppConfig::default();
+        current.general.language = "en".into();
+        current.general.launchpad_pinned_apps = vec![r"\\server\tools\own.exe".into()];
+        let mut imported = AppConfig::default();
+        imported.general.language = "uk".into();
+        imported.dock.icon_size = 66.0;
+        imported.performance.hardware_acceleration = !current.performance.hardware_acceleration;
+        imported
+            .theme
+            .set_mode(crate::config::ThemeMode::Light, false);
+        let text = |v: &AppConfig| toml::Value::try_from(v).unwrap();
+        let (cur, imp) = (text(&current), text(&imported));
+        for (category, sections) in [
+            (
+                BackupCategory::Appearance,
+                &["theme", "animations", "wallpaper"][..],
+            ),
+            (
+                BackupCategory::DockAndTopBar,
+                &["dock", "topbar", "media", "control_center", "start_menu"],
+            ),
+            (
+                BackupCategory::PerformanceAndPowerTools,
+                &["performance", "powertools", "battery"],
+            ),
+        ] {
+            let merged = text(&merge_restored_config(&current, &imported, category));
+            for (key, value) in merged.as_table().unwrap() {
+                let from = if sections.contains(&key.as_str()) {
+                    &imp
+                } else {
+                    &cur
+                };
+                assert_eq!(Some(value), from.get(key), "{category:?}: {key}");
+            }
+        }
+    }
+
+    #[test]
+    fn foreign_files_are_neither_listed_nor_deleted() {
+        let dir = std::env::temp_dir().join(format!("glass_backup_list_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut cfg = AppConfig::default();
+        cfg.backup.custom_backup_dir = dir.to_string_lossy().into_owned();
+        let own = dir.join("GlassShell-v1.0.0-auto-100.zip");
+        let foreign = [dir.join("unrelated.zip"), dir.join("unrelated.toml")];
+        for f in foreign.iter().chain([&own]) {
+            fs::write(f, b"data").unwrap();
+        }
+        let listed = list_local_backups(&cfg);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].path, own);
+        for f in &foreign {
+            assert!(delete_local_backup(&cfg, f).is_err());
+            assert!(f.exists());
+        }
+        delete_local_backup(&cfg, &own).unwrap();
+        assert!(!own.exists());
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

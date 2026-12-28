@@ -1,3 +1,4 @@
+pub mod atomic_file;
 pub mod backup;
 pub mod battery_history;
 pub mod cache;

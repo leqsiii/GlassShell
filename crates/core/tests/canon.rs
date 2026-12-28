@@ -21,11 +21,17 @@ const LAYERS: &[(&str, &[&str])] = &[
     ("topbar", &["core", "gfx", "win_shell", "powertools"]),
 ];
 
+/// In a `src` folder of the workspace. The path above it does not count: a clone may live in `src`.
+fn is_shipped(file: &std::path::Path) -> bool {
+    file.strip_prefix(repo())
+        .is_ok_and(|inside| inside.components().any(|c| c.as_os_str() == "src"))
+}
+
 /// Every `<open>"text"` in the shipped code of all crates.
 fn literals_after(open: &str) -> BTreeSet<String> {
     let mut found = BTreeSet::new();
     for file in rust_files(&repo().join("crates")) {
-        if !file.components().any(|c| c.as_os_str() == "src") {
+        if !is_shipped(&file) {
             continue;
         }
         let src = read(&file);
@@ -385,7 +391,7 @@ fn a_theme_picked_in_a_popup_covers_the_screen_first() {
 #[test]
 fn a_window_never_blinks_when_it_changes_its_size() {
     for file in rust_files(&repo().join("crates")) {
-        if file.components().any(|c| c.as_os_str() == "src") {
+        if is_shipped(&file) {
             let src = read(&file);
             assert!(
                 !without_tests(&src).contains(".ResizeBuffers("),

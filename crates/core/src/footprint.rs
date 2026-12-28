@@ -6,7 +6,6 @@ use crate::meta::{APP_EXE_NAME, APP_NAME, APP_VERSION, PORTABLE_MARKER_FILE};
 use crate::paths;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -555,16 +554,7 @@ pub fn save_manifest(manifest: &InstallationManifest) -> Result<PathBuf, String>
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let text = toml::to_string_pretty(manifest).map_err(|e| e.to_string())?;
-    let tmp = dest.with_extension("tmp");
-    {
-        let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-        let _ = f.sync_all();
-    }
-    if fs::rename(&tmp, &dest).is_err() {
-        fs::write(&dest, text.as_bytes()).map_err(|e| e.to_string())?;
-        let _ = fs::remove_file(&tmp);
-    }
+    crate::atomic_file::replace_file(&dest, text.as_bytes()).map_err(|e| e.to_string())?;
     Ok(dest)
 }
 

@@ -57,7 +57,7 @@ Versions: `windows 0.58`, `windows-core 0.58`, edition 2021. Release: `lto = "th
 | Long-lived `win_shell` listeners | `tray-host`, `smtc-monitor`, `media-mta`, `winrt-mta`, `audio-events`, `mic-monitor`, `cam-monitor`, `file-transfers`, `notif-bridge`, `clipboard-listener`, `audio-viz`, `spatial-audio`, `haptics` |
 | Icons / index | `dock-icons`, `lp-icons`, `spot-icons`, `alttab-icons`, `island-icons`, `exe-meta`, `apps-scan`, `apps-prewarm`, `recent` (Jump List of one Dock menu) |
 | Operation workers | `cc-ops-worker`, `brightness-worker`, `wp-bg/thumbs/hero/apply/import`, `quicklook-load/ocr`, `bt-probe`, `wifi-probe`, `spaces-restore/snap` |
-| Unnamed `std::thread::spawn` | weather (`topbar/weather_flyout.rs`, `widgets/manager.rs`), async flyout updates (`topbar/flyouts.rs`), update check (`app/main.rs`), settings actions |
+| Unnamed `std::thread::spawn` | weather (`topbar/weather_flyout.rs`, `widgets/manager.rs`), settings actions |
 | `glass-input-hooks` | all low-level keyboard hooks (`powertools/src/input_hooks.rs`), while at least one is needed |
 | `glass-ear-pause` | pauses and resumes the players (`win_shell/src/ear_pause.rs`); started by the first change of a bud, only with the option on |
 | `glass-mouse-hook` | `WH_MOUSE_LL` outside-click hook for transient modals (`gfx/popover.rs`), while at least one modal is open |
@@ -68,7 +68,7 @@ Versions: `windows 0.58`, `windows-core 0.58`, edition 2021. Release: `lto = "th
 Results return to the UI thread through `PostMessageW(WM_APP_*)`.
 
 ### IPC and messages
-- `WM_APP_*` constants are declared at the top of the receiving module: `dock/window.rs`, `topbar/bar.rs`, `topbar/flyouts.rs`, `settings_ui/lib.rs`, `powertools/*`, `app/main.rs` (+245, +246, +260, +261). Crate ranges overlap, which is fine only for different HWNDs; check new messages to the session window for collisions.
+- `WM_APP_*` constants are declared at the top of the receiving module: `dock/window.rs`, `topbar/bar.rs`, `topbar/flyouts.rs`, `settings_ui/lib.rs` (handled in `window_proc.rs` of each), `powertools/*`, `app/main.rs` (+245, +246, +260, +261). Crate ranges overlap, which is fine only for different HWNDs; check new messages to the session window for collisions.
 - `session_wnd_proc` receives: end session, lock/unlock, theme/display/DWM color changes, power, devices, `WM_HOTKEY`, powertool hotkeys, timers 9002-9007.
 
 ### Timers
@@ -112,14 +112,14 @@ Results return to the UI thread through `PostMessageW(WM_APP_*)`.
 
 | Surface | File | Entry point |
 |---|---|---|
-| TopBar (+ notch blur) | `topbar/bar.rs` | `TopBarController`; logo menu |
+| TopBar (+ notch blur) | `topbar/bar.rs` + `bar/{render,frame,edit_mode,menus,clicks,window_proc}.rs` | `TopBarController`; logo menu |
 | Glass Island in TopBar | `topbar/notch_island.rs`, `island_drop.rs` | `NotchIsland` (drawn inside the bar) |
 | Standalone Island | `topbar/standalone_island.rs` | `StandaloneIslandController`; created in `app/main.rs` |
 | Lists inside both Islands (notifications, app volume) | `topbar/{island_notifications,island_mixer}.rs` | `Inbox`, `Mixer` |
 | Focus round of the Island; song lyrics of the Island, the player and the music widget | `powertools/src/focus_timer.rs`; `win_shell/src/lyrics.rs`, `core/src/lyrics.rs`, `gfx/src/lyrics_view.rs` | `toggle_focus_timer`; `lyrics_for`, `draw_lyrics` |
 | Charge of devices: time left, names, gamepads | `core/src/{battery_history,device_names}.rs`, `win_shell/src/{bluetooth,airpods,dongle_mouse,gamepad}.rs` | `record_battery`, `battery_time_left`, `set_device_name`, `refresh_gamepads` |
 | Control Center | `topbar/control_center.rs` | `show_control_center*` |
-| Flyouts (sound, wifi, bt, mic, media, tray, layout, projection…) | `topbar/flyouts.rs` | `FlyoutKind`, `show_*_flyout` |
+| Flyouts (sound, wifi, bt, mic, media, tray, layout, projection…) | `topbar/flyouts.rs` + one file per panel in `flyouts/`, `layout`, `open`, `refresh`, `window_proc` | `FlyoutKind`, `show_*_flyout` |
 | Weather / power menu / tooltip / media banner | `topbar/{weather_flyout,power_menu,tray_tooltip,media_banner}.rs` | / / / |
 | TopBar popup manager | `topbar/popover_manager.rs` | `PopoverManager` |
 | Popover / context menus | `gfx/popover.rs` | `show_glass_popover*`; confirm: `gfx/confirm_dialog.rs`; color editor: `gfx/color_editor.rs` |
@@ -180,7 +180,7 @@ The current number per crate is in `crates/core/tests/design_literals.rs`. It ma
 `WindowLayer` and `classify_device` are not used outside `core`.
 
 ### Monoliths
-`topbar/flyouts.rs` 15k, `bar.rs` 14k, `settings_ui/tabs.rs` 7k, `lib.rs` 7k, `control_center.rs` 7k, `win_shell/system_ops.rs` 7k. Read them only by ranges.
+`topbar/notch_island.rs` 7k, `control_center.rs` 7k, `standalone_island.rs` 6k, `app/main.rs` 6k, `settings_ui/lib.rs` 5k, `bar.rs` 4k, `win_shell/system_ops.rs` 7k. Read them only by ranges.
 
 ### Deferred until after 1.1.3
 From an audit; only the last item was checked again against the code.
@@ -189,7 +189,6 @@ From an audit; only the last item was checked again against the code.
 - `notch_island.rs` and `standalone_island.rs` share about a quarter of their lines and already differ by accident.
 - Two OLE `IDropTarget` implementations, three WIC decoders, two copies of the WCAG math.
 - Unused: some `ControlAction` variants, `tray_icon_px`, `release_hidden_surfaces`, `telemetry_enabled`, legacy `TopBarConfig.show_*` flags.
-- `Coalesced` (`topbar/flyouts.rs`) starts an unnamed thread; a failed start panics and leaves its queue busy.
 - `without_tests` (`crates/core/tests/support`) does not cut `pub(crate) mod tests`.
 
 ### Git

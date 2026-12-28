@@ -1,4 +1,4 @@
-use crate::drop_target::{extract_paths_from_hdrop, DockDropTarget, DropCallbacks};
+use crate::drop_target::{DockDropTarget, DropCallbacks};
 use crate::model::{DockItemKind, DockModel};
 use crate::preview::DwmPreviewPopup;
 use crate::renderer::DockRenderer;
@@ -4837,7 +4837,7 @@ unsafe fn dock_wnd_proc_inner(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPAR
         }
         WM_DROPFILES => {
             let hdrop = HDROP(wparam.0 as *mut _);
-            let paths = extract_paths_from_hdrop(hdrop);
+            let paths = glass_win_shell::file_drop::extract_paths_from_hdrop(hdrop);
             DragFinish(hdrop);
             if !paths.is_empty() {
                 let mut pt = POINT::default();

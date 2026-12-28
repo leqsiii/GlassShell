@@ -11,6 +11,7 @@ pub mod deferred;
 pub mod dongle_mouse;
 pub mod drag_out;
 pub mod ear_pause;
+pub mod file_drop;
 pub mod file_search;
 pub mod file_transfers;
 pub mod gamepad;
@@ -43,6 +44,7 @@ pub mod user_profile;
 pub mod wallpaper;
 pub mod watchdog;
 pub mod weather;
+pub mod wic_decode;
 pub mod window_capture;
 pub mod window_control;
 pub mod windows_tracker;
@@ -270,8 +272,8 @@ pub use taskbar::{
     WindowsTaskbarSettings,
 };
 pub use tray_reader::{
-    set_tray_maint_interval_ms, set_tray_reader_suspended, SystemTrayMirror, TrayAppIcon,
-    TrayIconKey, TrayMouseEvent,
+    set_tray_maint_interval_ms, set_tray_reader_bar_enabled, set_tray_reader_suspended,
+    SystemTrayMirror, TrayAppIcon, TrayIconKey, TrayMouseEvent,
 };
 pub use updater_win::{
     apply_staged_update_cli_with_options, check_for_updates_startup_sync, check_for_updates_sync,

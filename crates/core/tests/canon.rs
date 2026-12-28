@@ -306,9 +306,17 @@ fn the_design_code_matches_the_source() {
 }
 
 /// The shipped code of one source file.
+/// The code of a file and of the modules in the folder with its name.
 fn code_of(file: &str) -> String {
-    let src = read(&repo().join("crates").join(file));
-    without_tests(&src).to_owned()
+    let path = repo().join("crates").join(file);
+    let mut code = without_tests(&read(&path)).to_owned();
+    let modules = path.with_extension("");
+    if modules.is_dir() {
+        for module in rust_files(&modules) {
+            code.push_str(without_tests(&read(&module)));
+        }
+    }
+    code
 }
 
 /// A panel of the bar that takes the foreground makes the active app blink and the bar say

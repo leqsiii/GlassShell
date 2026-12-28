@@ -217,11 +217,9 @@ pub struct MemoryBudget {
     pub launchpad_raw_icon_max_bytes: usize,
     pub spotlight_icon_max_entries: usize,
     pub icon_extract_px: u32,
-    pub tray_icon_px: u32,
     pub media_artwork_max_px: u32,
     pub media_max_cached_sessions: usize,
     pub cache_ttl_secs: u64,
-    pub release_hidden_surfaces: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -274,11 +272,9 @@ impl PerformanceConfig {
             launchpad_raw_icon_max_bytes: lp_bytes_cap.min(total_limit_bytes / 4),
             spotlight_icon_max_entries: spotlight_entries,
             icon_extract_px: icon_px,
-            tray_icon_px: 32,
             media_artwork_max_px: art_px,
             media_max_cached_sessions: media_sessions,
             cache_ttl_secs: ttl_secs,
-            release_hidden_surfaces: true,
         }
     }
 }
@@ -1771,15 +1767,9 @@ pub struct TopBarConfig {
     #[serde(default = "default_true")]
     pub show_system_tray: bool,
     #[serde(default = "default_true")]
-    pub show_display_icon: bool,
-    #[serde(default = "default_true")]
     pub show_bluetooth: bool,
     #[serde(default = "default_true")]
-    pub show_microphone: bool,
-    #[serde(default = "default_true")]
     pub show_battery: bool,
-    #[serde(default = "default_true")]
-    pub show_volume: bool,
     #[serde(default = "default_true")]
     pub show_keyboard_layout: bool,
     #[serde(default = "default_true")]
@@ -2237,11 +2227,8 @@ impl Default for TopBarConfig {
             adaptive_preserve_bright_dark: true,
             show_global_menu: true,
             show_system_tray: true,
-            show_display_icon: true,
             show_bluetooth: true,
-            show_microphone: true,
             show_battery: true,
-            show_volume: true,
             show_keyboard_layout: true,
             show_search_button: true,
             show_control_center: true,
@@ -3275,7 +3262,6 @@ clock_centered = true
         assert!(low.icon_extract_px < bal.icon_extract_px);
         assert!(bal.icon_extract_px < hi.icon_extract_px);
         assert!(low.media_artwork_max_px < bal.media_artwork_max_px);
-        assert!(low.release_hidden_surfaces);
 
         let tight = PerformanceConfig {
             profile: PerformanceProfile::HighQuality,

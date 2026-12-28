@@ -3426,11 +3426,7 @@ fn main() {
     // Background update check ~3s after launch, then daily (short timeouts, silent on
     // error/up-to-date). The settings are re-read each round, so the switches apply live.
     // The Store updates its own package.
-    let self_updates = !glass_win_shell::package::is_packaged();
-    std::thread::spawn(move || {
-        if !self_updates {
-            return;
-        }
+    let update_loop = move || {
         let mut offered: Option<String> = None;
         let mut delays = vec![3u64, 20, 60].into_iter();
         loop {
@@ -3462,7 +3458,15 @@ fn main() {
                 wake_main_loop();
             }
         }
-    });
+    };
+    if !glass_win_shell::package::is_packaged() {
+        if let Err(e) = std::thread::Builder::new()
+            .name("glass-update-check".into())
+            .spawn(update_loop)
+        {
+            log_msg(LogLevel::Error, "updates", &format!("no check thread: {e}"));
+        }
+    }
 
     let mut restart_requested = false;
     let mut pending_staged_update: Option<glass_win_shell::StagedUpdate> = None;

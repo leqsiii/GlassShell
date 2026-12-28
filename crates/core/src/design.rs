@@ -398,17 +398,6 @@ pub fn modal_scrim_rgba(is_dark: bool) -> [f32; 4] {
     }
 }
 
-/// 6-tier window z-order & focus taxonomy (`MOTION.md` §1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum WindowLayer {
-    L1Desktop = 1,
-    L2ShellChrome = 2,
-    L3Popover = 3,
-    L4CommandOverlay = 4,
-    L5UtilityWindow = 5,
-    L6ClickThroughHud = 6,
-}
-
 /// Semantic micro-badge tone ladder (`DESIGN.md` §4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SemanticBadgeTone {
@@ -422,40 +411,6 @@ pub enum SemanticBadgeTone {
     Neutral,
     /// Crimson destructive action or error state.
     Destructive,
-}
-
-/// Adaptive hardware/form-factor classification (`ARCHITECTURE.md` §2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DeviceClass {
-    DesktopPc,
-    Laptop,
-    Handheld,
-    LowEnd,
-}
-
-/// Pure device classifier used to pick hardware-appropriate defaults and visible controls.
-pub fn classify_device(
-    has_battery: bool,
-    screen_diag_inches: Option<f32>,
-    has_touch_digitizer: bool,
-    total_ram_mb: u64,
-    logical_cores: usize,
-    is_software_warp: bool,
-) -> DeviceClass {
-    let low_ram = total_ram_mb > 0 && total_ram_mb < 8_192;
-    let low_cpu = logical_cores > 0 && logical_cores <= 4;
-    if is_software_warp || low_ram || low_cpu {
-        DeviceClass::LowEnd
-    } else if has_battery
-        && has_touch_digitizer
-        && screen_diag_inches.is_some_and(|d| d.is_finite() && d > 0.0 && d <= 9.0)
-    {
-        DeviceClass::Handheld
-    } else if has_battery {
-        DeviceClass::Laptop
-    } else {
-        DeviceClass::DesktopPc
-    }
 }
 
 #[inline]
@@ -866,39 +821,6 @@ mod tests {
         assert_eq!(
             AccentPalette::from_seed([0x61, 0x6B, 0x7D], true).ink,
             white
-        );
-    }
-
-    #[test]
-    fn classify_device_handles_desktop_laptop_handheld_and_low_end() {
-        assert_eq!(
-            classify_device(false, Some(27.0), false, 32_768, 16, false),
-            DeviceClass::DesktopPc
-        );
-        assert_eq!(
-            classify_device(true, Some(15.6), false, 16_384, 12, false),
-            DeviceClass::Laptop
-        );
-        assert_eq!(
-            classify_device(true, Some(7.0), true, 16_384, 8, false),
-            DeviceClass::Handheld
-        );
-        // Handheld without touch stays Laptop.
-        assert_eq!(
-            classify_device(true, Some(8.5), false, 16_384, 8, false),
-            DeviceClass::Laptop
-        );
-        assert_eq!(
-            classify_device(true, Some(14.0), false, 4_096, 8, false),
-            DeviceClass::LowEnd
-        );
-        assert_eq!(
-            classify_device(false, Some(24.0), false, 16_384, 4, false),
-            DeviceClass::LowEnd
-        );
-        assert_eq!(
-            classify_device(false, Some(24.0), false, 32_768, 16, true),
-            DeviceClass::LowEnd
         );
     }
 }

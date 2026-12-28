@@ -5,15 +5,7 @@ use glass_win_shell::{
 };
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use windows::core::HSTRING;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
-use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
-    WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
-    WICDecodeMetadataCacheOnDemand,
-};
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, STGM_READ};
-use windows::Win32::UI::Shell::SHCreateStreamOnFileW;
 
 /// Interactive click actions inside desktop widgets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1070,61 +1062,9 @@ pub fn decode_image_bounded(path: &Path, max_dim: u32) -> Option<(u32, u32, Vec<
     if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_IMAGE_FILE_BYTES {
         return None;
     }
-    let _com = glass_win_shell::ComApartmentGuard::ensure_any().ok()?;
-    let max_d = max_dim.clamp(64, 768);
-    let path_h = HSTRING::from(path.as_os_str());
-    // SAFETY: COM apartment is initialized on this thread via `_com`; all WIC interfaces are
-    // owned RAII smart pointers and dimensions are validated before scaling/copying pixels.
-    unsafe {
-        let factory: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-        let stream = SHCreateStreamOnFileW(&path_h, STGM_READ.0).ok()?;
-        let decoder = factory
-            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
-            .ok()?;
-        let frame = decoder.GetFrame(0).ok()?;
-        let mut src_w = 0u32;
-        let mut src_h = 0u32;
-        frame.GetSize(&mut src_w, &mut src_h).ok()?;
-        if src_w == 0
-            || src_h == 0
-            || src_w.max(src_h) > MAX_IMAGE_DIM
-            || (src_w as u64).saturating_mul(src_h as u64) > MAX_IMAGE_PIXELS
-        {
-            return None;
-        }
-        let (dst_w, dst_h) = if src_w.max(src_h) > max_d {
-            let scale = max_d as f32 / src_w.max(src_h) as f32;
-            (
-                (src_w as f32 * scale).round().max(1.0) as u32,
-                (src_h as f32 * scale).round().max(1.0) as u32,
-            )
-        } else {
-            (src_w, src_h)
-        };
-        let scaler = factory.CreateBitmapScaler().ok()?;
-        scaler
-            .Initialize(&frame, dst_w, dst_h, WICBitmapInterpolationModeFant)
-            .ok()?;
-        let converter = factory.CreateFormatConverter().ok()?;
-        converter
-            .Initialize(
-                &scaler,
-                &GUID_WICPixelFormat32bppPBGRA,
-                WICBitmapDitherTypeNone,
-                None,
-                0.0,
-                WICBitmapPaletteTypeCustom,
-            )
-            .ok()?;
-        let stride = dst_w.checked_mul(4)?;
-        let total_bytes = (stride as usize).checked_mul(dst_h as usize)?;
-        let mut buf = vec![0u8; total_bytes];
-        converter
-            .CopyPixels(std::ptr::null(), stride, &mut buf)
-            .ok()?;
-        Some((dst_w, dst_h, buf))
-    }
+    glass_win_shell::wic_decode::decode_file_fit(path, max_dim.clamp(64, 768), |w, h| {
+        w.max(h) <= MAX_IMAGE_DIM && w as u64 * h as u64 <= MAX_IMAGE_PIXELS
+    })
 }
 
 /// Returns the unified top-right hover Settings Gear button rect for any desktop widget.

@@ -1,83 +1,11 @@
+use glass_win_shell::file_drop::{data_object_has_hdrop, extract_paths_from_data_object};
 use windows::core::{implement, Result};
 use windows::Win32::Foundation::{E_FAIL, POINTL};
-use windows::Win32::System::Com::{IDataObject, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
-use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+use windows::Win32::System::Com::IDataObject;
 use windows::Win32::System::Ole::{
-    IDropTarget, IDropTarget_Impl, ReleaseStgMedium, CF_HDROP, DROPEFFECT, DROPEFFECT_COPY,
-    DROPEFFECT_NONE,
+    IDropTarget, IDropTarget_Impl, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE,
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
-use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
-
-/// Extracts all file/folder/shortcut paths from a Win32 `HDROP` handle.
-pub fn extract_paths_from_hdrop(hdrop: HDROP) -> Vec<String> {
-    let mut paths = Vec::new();
-    if hdrop.0.is_null() {
-        return paths;
-    }
-    unsafe {
-        let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, None);
-        for i in 0..count {
-            let len = DragQueryFileW(hdrop, i, None);
-            if len == 0 {
-                continue;
-            }
-            let mut buf = vec![0u16; (len + 1) as usize];
-            let copied = DragQueryFileW(hdrop, i, Some(&mut buf));
-            if copied > 0 {
-                paths.push(String::from_utf16_lossy(&buf[..copied as usize]));
-            }
-        }
-    }
-    paths
-}
-
-fn data_object_has_hdrop(data: &IDataObject) -> bool {
-    let fmt = FORMATETC {
-        cfFormat: CF_HDROP.0,
-        ptd: std::ptr::null_mut(),
-        dwAspect: DVASPECT_CONTENT.0,
-        lindex: -1,
-        tymed: TYMED_HGLOBAL.0 as u32,
-    };
-    unsafe { data.QueryGetData(&fmt).is_ok() }
-}
-
-fn extract_paths_from_data_object(data: &IDataObject) -> Vec<String> {
-    let fmt = FORMATETC {
-        cfFormat: CF_HDROP.0,
-        ptd: std::ptr::null_mut(),
-        dwAspect: DVASPECT_CONTENT.0,
-        lindex: -1,
-        tymed: TYMED_HGLOBAL.0 as u32,
-    };
-    unsafe {
-        let Ok(mut medium) = data.GetData(&fmt) else {
-            return Vec::new();
-        };
-        let paths = if medium.tymed == TYMED_HGLOBAL.0 as u32 {
-            // SAFETY: `medium.tymed == TYMED_HGLOBAL` guarantees the `hGlobal` union arm is active.
-            let hglobal = medium.u.hGlobal;
-            if !hglobal.0.is_null() {
-                let ptr = GlobalLock(hglobal);
-                if !ptr.is_null() {
-                    // HDROP is literally the locked/HGLOBAL DROPFILES handle
-                    let res = extract_paths_from_hdrop(HDROP(hglobal.0));
-                    let _ = GlobalUnlock(hglobal);
-                    res
-                } else {
-                    Vec::new()
-                }
-            } else {
-                Vec::new()
-            }
-        } else {
-            Vec::new()
-        };
-        ReleaseStgMedium(&mut medium);
-        paths
-    }
-}
 
 pub trait DropCallbacks: 'static {
     fn on_drag_enter(&self, screen_x: i32, screen_y: i32);

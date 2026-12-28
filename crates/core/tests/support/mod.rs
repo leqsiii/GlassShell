@@ -31,6 +31,11 @@ pub fn rust_files(dir: &Path) -> Vec<PathBuf> {
 /// The part of a source file above its `#[cfg(test)] mod`.
 pub fn without_tests(src: &str) -> &str {
     src.match_indices("#[cfg(test)]")
-        .find(|(at, open)| src[at + open.len()..].trim_start().starts_with("mod "))
+        .find(|(at, open)| {
+            let item = src[at + open.len()..].trim_start();
+            ["mod ", "pub(crate) mod ", "pub mod "]
+                .iter()
+                .any(|p| item.starts_with(p))
+        })
         .map_or(src, |(at, _)| &src[..at])
 }

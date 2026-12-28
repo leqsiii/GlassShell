@@ -102,28 +102,12 @@ impl SpringConfig {
         epsilon: 0.15,
     };
 
-    /// Snappy critically-damped exit for popups and Island states (zeta = 1.00).
-    pub const MACOS_DISMISS: Self = Self {
-        stiffness: 580.0,
-        damping: 48.2,
-        mass: 1.0,
-        epsilon: 0.002,
-    };
-
     /// Subtle organic iOS Dynamic Island spring morph for standalone pill <-> peek <-> expanded.
     pub const IOS_ISLAND_MORPH: Self = Self {
         stiffness: 410.0,
         damping: 33.5,
         mass: 1.0,
         epsilon: 0.12,
-    };
-
-    /// Tactile button/tile/icon press spring (`1.0 -> 0.96 -> 1.0`, zeta ≈ 0.90).
-    pub const MACOS_PRESS: Self = Self {
-        stiffness: 650.0,
-        damping: 46.0,
-        mass: 1.0,
-        epsilon: 0.002,
     };
 
     /// Constructs a `SpringConfig` from Apple-style `(response_s, damping_ratio)` parameters:

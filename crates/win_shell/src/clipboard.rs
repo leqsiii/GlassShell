@@ -22,15 +22,9 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
     GlobalFree, LocalFree, HANDLE, HGLOBAL, HLOCAL, HWND, LPARAM, LRESULT, WPARAM,
 };
-use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
-    WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
-    WICDecodeMetadataCacheOnLoad,
-};
 use windows::Win32::Security::Cryptography::{
     CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
 };
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData,
     GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
@@ -40,7 +34,6 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
-use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, IsWindow,
     PostMessageW, PostQuitMessage, RegisterClassExW, TranslateMessage, HMENU, HWND_MESSAGE, MSG,
@@ -1442,46 +1435,9 @@ pub(crate) fn decode_wic_thumbnail_bgra(raw: &[u8], max_dim: u32) -> Option<(u32
     if raw.is_empty() || max_dim == 0 || raw.len() > MAX_CLIP_IMAGE_BYTES {
         return None;
     }
-    // SAFETY: Caller initializes COM apartment (`ComApartmentGuard`) on background worker thread;
-    // `raw` stays valid for the synchronous `SHCreateMemStream` + `CreateDecoderFromStream` decode.
-    unsafe {
-        let mem_stream = SHCreateMemStream(Some(raw))?;
-        let factory: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-        let decoder = factory
-            .CreateDecoderFromStream(&mem_stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
-            .ok()?;
-        let frame = decoder.GetFrame(0).ok()?;
-        let mut src_w = 0u32;
-        let mut src_h = 0u32;
-        frame.GetSize(&mut src_w, &mut src_h).ok()?;
-        validate_image_dimensions(src_w, src_h)?;
-        let scale = (max_dim as f32 / src_w.max(src_h) as f32).min(1.0);
-        let dst_w = ((src_w as f32 * scale).round() as u32).clamp(1, max_dim);
-        let dst_h = ((src_h as f32 * scale).round() as u32).clamp(1, max_dim);
-        let scaler = factory.CreateBitmapScaler().ok()?;
-        scaler
-            .Initialize(&frame, dst_w, dst_h, WICBitmapInterpolationModeFant)
-            .ok()?;
-        let converter = factory.CreateFormatConverter().ok()?;
-        converter
-            .Initialize(
-                &scaler,
-                &GUID_WICPixelFormat32bppPBGRA,
-                WICBitmapDitherTypeNone,
-                None,
-                0.0,
-                WICBitmapPaletteTypeCustom,
-            )
-            .ok()?;
-        let stride = dst_w.checked_mul(4)?;
-        let out_len = (stride as usize).checked_mul(dst_h as usize)?;
-        let mut pixels = vec![0u8; out_len];
-        converter
-            .CopyPixels(std::ptr::null(), stride, &mut pixels)
-            .ok()?;
-        Some((dst_w, dst_h, pixels))
-    }
+    crate::wic_decode::decode_bytes_fit(raw, max_dim, 1, |w, h| {
+        validate_image_dimensions(w, h).is_some()
+    })
 }
 
 /// DPAPI-decrypts a stored clipboard image (`Data/clips/<image_id>.bin`) off the UI thread and

@@ -2,7 +2,7 @@
 
 ---
 
-## 1. 6-Tier Window Layer Taxonomy (`WindowLayer`)
+## 1. 6-Tier Window Layer Taxonomy
 - **L1 · Desktop**: All 11 Desktop Widgets (below normal Windows apps; edit grid only in `Desktop Edit Mode`).
 - **L2 · ShellChrome**: Borderless Chameleon `Top Bar`, `Dock`, `Glass Island` (`Dormant / Idle / Compact`).
 - **L3 · TransientPopovers (Max 1 Open)**: `Control Center` (+ Variant 1 subpages), `Wi-Fi/Ethernet`, `Bluetooth`, `Battery`, `Sound`, `Weather`, `Calendar + Notifications`, `Media Popover`, `Glass Island Expanded`, `System Menu`, `Dock Live Previews`, `Color Editor`.
@@ -48,7 +48,7 @@ Exact closed-form damped harmonic oscillator: identical physical feel at **`60 H
 ### DirectComposition VSync & Zero-Idle Contract
 - Drive active ticks **strictly** via DComp compositor clock / VSync (`DCompositionWaitForCompositorClock`, `DwmFlush` fallback: `gfx/src/surface.rs`; if DWM is unavailable, sleep one refresh interval instead of spinning). Frame `dt` is clamped to `0.0002..=0.05 s`.
 - Audio visualizers alone draw at most 60 frames per second; any other motion brings back the full refresh rate (`wait_for_visualizer_frame` in `app/src/main.rs`). The Dock rim pulse follows the same limit (`dock_needs_every_frame_global`).
-- With the notch closed, a visualizer frame repaints only the bars over a snapshot of the Top Bar (`render_eq_only` in `topbar/src/bar.rs`).
+- With the notch closed, a visualizer frame repaints only the bars over a snapshot of the Top Bar (`render_eq_only` in `topbar/src/bar/frame.rs`).
 - A media widget repaints only the glow, the beat rim and the bars over two kept pictures (`render_media_frame` in `widgets/src/renderer.rs`). Any other repaint of the widget drops them.
 - GPU-only `IDCompositionVisual` `Translate/Scale/Opacity/Clip` transforms during morphs (avoid per-frame SwapChain reallocations so `360 Hz` stays locked!).
 - **Stop ticker completely** when `|x - target| < 0.001 && |v| < 0.001` → strict `0% idle CPU`.

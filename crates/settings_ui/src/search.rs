@@ -1634,9 +1634,15 @@ mod tests {
     fn every_search_entry_id_matches_real_control_in_tabs_and_valid_i18n_keys() {
         let tabs_src = concat!(
             include_str!("tabs.rs"),
+            include_str!("tabs/appearance_page.rs"),
+            include_str!("tabs/backup_page.rs"),
             include_str!("tabs/minis.rs"),
+            include_str!("tabs/previews.rs"),
             include_str!("tabs/shell_pages.rs"),
+            include_str!("tabs/spaces_page.rs"),
             include_str!("tabs/system_pages.rs"),
+            include_str!("tabs/updates_page.rs"),
+            include_str!("tabs/wallpaper_page.rs"),
         );
         let search_src = include_str!("search.rs");
         let broken_key = concat!("wifi.", "open_network");

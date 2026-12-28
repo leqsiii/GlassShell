@@ -113,7 +113,7 @@ Example to copy: `visualizer_in_player` (switch), `CacheLimitMb` (slider), `SetP
 1. `crates/core/src/config.rs`: the field with `#[serde(default)]`, so an old file still loads. Limits of a number go to `validate_and_clamp`.
 2. `crates/settings_ui/src/model.rs`: a variant of `ControlAction`. For a slider a variant of `SliderKind` with its `range`, `read`, `write` (this one rounds) and `format_value`.
 3. `crates/settings_ui/src/lib.rs`: handle the action. Change `self.config`, then call `on_draft_mutated`. A slider needs nothing here.
-4. The row, on its page: `crates/settings_ui/src/tabs.rs`, `crates/settings_ui/src/tabs/shell_pages.rs` (Displays, Dock, TopBar, Island) or `crates/settings_ui/src/tabs/system_pages.rs` (General, Performance, Battery, PowerTools, Notifications, Footprint). Between `InsetGroup::begin` and `end`; the height given to `begin` is the sum of its rows, so change it too.
+4. The row, on its page: `crates/settings_ui/src/tabs.rs`, `tabs/{appearance,wallpaper,backup,updates,spaces}_page.rs`, `crates/settings_ui/src/tabs/shell_pages.rs` (Displays, Dock, TopBar, Island) or `crates/settings_ui/src/tabs/system_pages.rs` (General, Performance, Battery, PowerTools, Notifications, Footprint). Between `InsetGroup::begin` and `end`; the height given to `begin` is the sum of its rows, so change it too.
 5. `crates/settings_ui/src/draft.rs`: `push_bool!`, `push_slider!` or an item, so Review shows the change.
 6. `crates/settings_ui/src/search.rs`: a `SearchEntry` with the same id as the row. Search uses it to scroll to the row.
 7. `reset_section_to_defaults` in `crates/settings_ui/src/model.rs`: reset it with the page that shows it, and only there.
@@ -179,7 +179,7 @@ Example to copy: Calculator for the wiring, `crates/widgets/src/battery_card.rs`
 ### E. A Top Bar module
 Example to copy: `AudioEqualizer`.
 1. `crates/core/src/topbar_modules.rs`: `TopBarModuleId` with `ALL`, `as_str`, `from_str`, `is_left_zone`, `default_mode`, `i18n_key`. The default is `Contextual` (shown when it has something to say) or `Hidden`. `Show` only for something everybody needs all the time.
-2. `crates/topbar/src/bar.rs`: search for `TopBarModuleId::AudioEqualizer` and add the new one in each place: glyph, width, drawing in its zone, hit zone. The width used for layout and the drawn width must be equal.
+2. `crates/topbar/src/bar.rs` and `crates/topbar/src/bar/`: search for `TopBarModuleId::AudioEqualizer` and add the new one in each place: glyph, width, drawing in its zone, hit zone. The width used for layout and the drawn width must be equal.
 3. A click: a variant of `HitZoneKind`, which opens a panel (recipe G).
 4. Settings: `draw_module_glyph` in `crates/settings_ui/src/tabs.rs`. The list of modules picks it up from `ALL`.
 

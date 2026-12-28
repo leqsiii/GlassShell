@@ -4,6 +4,8 @@
 //! En, Uk, Ru, Ar, Bg, ZhCn, ZhTw, Cs, Nl, Fr, De, El, Hu, It, Ja, Ko, Pl, PtBr, Pt, Sk, Es, Sv, Th, Tr, Vi.
 
 use crate::i18n::UiLang;
+use std::collections::HashMap;
+use std::sync::OnceLock;
 
 pub fn translate(lang: UiLang, key: &str) -> Option<&'static str> {
     let idx = match lang {
@@ -34,43 +36,31 @@ pub fn translate(lang: UiLang, key: &str) -> Option<&'static str> {
         UiLang::Vi => 24,
     };
 
-    for &(k, vals) in CATALOG {
-        if k == key {
-            return Some(vals[idx]);
-        }
-    }
-    for &(k, vals) in crate::i18n_catalog_extra::EXTRA_CATALOG {
-        if k == key {
-            return Some(vals[idx]);
-        }
-    }
-    for &(k, vals) in crate::i18n_catalog_startmenu::STARTMENU_CATALOG {
-        if k == key {
-            return Some(vals[idx]);
-        }
-    }
-    None
+    index().get(key).map(|vals| vals[idx])
+}
+
+fn catalogs() -> impl Iterator<Item = &'static Entry> {
+    CATALOG
+        .iter()
+        .chain(crate::i18n_catalog_extra::EXTRA_CATALOG)
+        .chain(crate::i18n_catalog_startmenu::STARTMENU_CATALOG)
+}
+
+/// The UI looks strings up on every frame, so the keys are hashed once.
+fn index() -> &'static HashMap<&'static str, &'static [&'static str; 25]> {
+    static INDEX: OnceLock<HashMap<&'static str, &'static [&'static str; 25]>> = OnceLock::new();
+    INDEX.get_or_init(|| catalogs().map(|(k, vals)| (*k, vals)).collect())
 }
 
 pub fn catalog_keys() -> Vec<&'static str> {
-    let mut keys: Vec<&'static str> = CATALOG.iter().map(|&(k, _)| k).collect();
-    keys.extend(
-        crate::i18n_catalog_extra::EXTRA_CATALOG
-            .iter()
-            .map(|&(k, _)| k),
-    );
-    keys.extend(
-        crate::i18n_catalog_startmenu::STARTMENU_CATALOG
-            .iter()
-            .map(|&(k, _)| k),
-    );
-    keys
+    catalogs().map(|&(k, _)| k).collect()
 }
 
 type Entry = (&'static str, [&'static str; 25]);
 
 // Order per entry:
 // [En, Uk, Ru, Ar, Bg, ZhCn, ZhTw, Cs, Nl, Fr, De, El, Hu, It, Ja, Ko, Pl, PtBr, Pt, Sk, Es, Sv, Th, Tr, Vi]
+#[rustfmt::skip]
 const CATALOG: &[Entry] = &[
     (
         "settings.title",
@@ -119,36 +109,6 @@ const CATALOG: &[Entry] = &[
             "Nenhuma definição correspondente encontrada.", "Nenašli sa žiadne zodpovedajúce nastavenia.",
             "No se encontraron ajustes coincidentes.", "Inga matchande inställningar hittades.",
             "ไม่พบการตั้งค่าที่ตรงกัน", "Eşleşen ayar bulunamadı.", "Không tìm thấy cài đặt phù hợp.",
-        ],
-    ),
-    (
-        "settings.footer_default",
-        [
-            "Changes save automatically · Scroll with mouse wheel · Esc to close",
-            "Зміни зберігаються автоматично · Коліщатко — прокрутка · Esc — закрити",
-            "Изменения сохраняются автоматически · Колёсико — прокрутка · Esc — закрыть",
-            "تُحفظ التغييرات تلقائياً · Esc للإغلاق",
-            "Промените се запазват автоматично · Esc за затваряне",
-            "更改会自动保存 · 滚轮滚动 · 按 Esc 关闭",
-            "變更會自動儲存 · 滾輪捲動 · 按 Esc 關閉",
-            "Změny se ukládají automaticky · Esc pro zavření",
-            "Wijzigingen worden automatisch opgeslagen · Esc om te sluiten",
-            "Modifications enregistrées automatiquement · Échap pour fermer",
-            "Änderungen werden automatisch gespeichert · Esc zum Schließen",
-            "Οι αλλαγές αποθηκεύονται αυτόματα · Esc για κλείσιμο",
-            "A módosítások automatikusan mentődnek · Esc a bezáráshoz",
-            "Modifiche salvate automaticamente · Esc per chiudere",
-            "変更は自動保存されます · Escで閉じる",
-            "변경 사항이 자동으로 저장됩니다 · Esc로 닫기",
-            "Zmiany zapisują się automatycznie · Esc zamyka okno",
-            "Alterações salvas automaticamente · Esc para fechar",
-            "Alterações guardadas automaticamente · Esc para fechar",
-            "Zmeny sa ukladajú automaticky · Esc na zatvorenie",
-            "Los cambios se guardan automáticamente · Esc para cerrar",
-            "Ändringar sparas automatiskt · Esc för att stänga",
-            "บันทึกอัตโนมัติ · กด Esc เพื่อปิด",
-            "Değişiklikler otomatik kaydedilir · Kapatmak için Esc",
-            "Thay đổi tự động lưu · Nhấn Esc để đóng",
         ],
     ),
     (
@@ -460,18 +420,6 @@ const CATALOG: &[Entry] = &[
         ],
     ),
     (
-        "cc.title",
-        [
-            "Control Center", "Пункт керування", "Пункт управления", "مركز التحكم",
-            "Контролен център", "控制中心", "控制中心", "Ovládací centrum",
-            "Bedieningspaneel", "Centre de contrôle", "Kontrollzentrum", "Κέντρο ελέγχου",
-            "Vezérlőközpont", "Centro di controllo", "コントロールセンター", "제어 센터",
-            "Centrum sterowania", "Central de Controle", "Central de Controlo",
-            "Ovládacie centrum", "Centro de control", "Kontrollcenter",
-            "ศูนย์ควบคุม", "Denetim Merkezi", "Trung tâm điều khiển",
-        ],
-    ),
-    (
         "cc.display",
         [
             "Display", "Екран", "Экран", "الشاشة",
@@ -481,18 +429,6 @@ const CATALOG: &[Entry] = &[
             "Ekran", "Tela", "Ecrã",
             "Displej", "Pantalla", "Skärm",
             "จอแสดงผล", "Ekran", "Màn hình",
-        ],
-    ),
-    (
-        "cc.brightness",
-        [
-            "Brightness", "Яскравість", "Яркость", "السطوع",
-            "Яркост", "亮度", "亮度", "Jas",
-            "Helderheid", "Luminosité", "Helligkeit", "Φωτεινότητα",
-            "Fényerő", "Luminosità", "明るさ", "밝기",
-            "Jasność", "Brilho", "Brilho",
-            "Jas", "Brillo", "Ljusstyrka",
-            "ความสว่าง", "Parlaklık", "Độ sáng",
         ],
     ),
     (
@@ -529,30 +465,6 @@ const CATALOG: &[Entry] = &[
             "HDR", "HDR", "HDR",
             "HDR", "HDR", "HDR",
             "HDR", "HDR", "HDR",
-        ],
-    ),
-    (
-        "cc.hdr_unavailable",
-        [
-            "HDR N/A", "HDR недоступний", "HDR недоступен", "HDR غير مدعوم",
-            "HDR недостъпен", "不支持 HDR", "不支援 HDR", "HDR nedostupné",
-            "HDR n.v.t.", "HDR indispo", "HDR nicht verf.", "HDR μη διαθ.",
-            "HDR nem elérhető", "HDR non supportato", "HDR非対応", "HDR 미지원",
-            "HDR niedostępny", "HDR indisponível", "HDR indisponível",
-            "HDR nedostupné", "HDR no disponible", "HDR stöds ej",
-            "ไม่รองรับ HDR", "HDR yok", "Không hỗ trợ HDR",
-        ],
-    ),
-    (
-        "cc.focus",
-        [
-            "Focus", "Зосередження", "Фокусировка", "التركيز",
-            "Фокус", "专注", "專注", "Soukromí",
-            "Focus", "Concentration", "Fokus", "Εστίαση",
-            "Fókusz", "Full immersion", "集中モード", "집중",
-            "Skupienie", "Foco", "Foco",
-            "Sústredenie", "Concentración", "Fokus",
-            "โฟกัส", "Odak", "Tập trung",
         ],
     ),
     (
@@ -613,18 +525,6 @@ const CATALOG: &[Entry] = &[
             "Tryb jasny", "Modo Claro", "Modo Claro",
             "Svetlý režim", "Modo claro", "Ljust läge",
             "โหมดสว่าง", "Açık Mod", "Chế độ sáng",
-        ],
-    ),
-    (
-        "cc.managed_by_windows",
-        [
-            "Managed by Windows", "Керується Windows", "Управляется Windows", "يدار بواسطة Windows",
-            "Управлява се от Windows", "由 Windows 管理", "由 Windows 管理", "Spravováno Windows",
-            "Beheerd door Windows", "Géré par Windows", "Von Windows verwaltet", "Διαχείριση από Windows",
-            "A Windows kezeli", "Gestito da Windows", "Windowsで管理", "Windows에서 관리",
-            "Zarządzane przez Windows", "Gerido pelo Windows", "Gerido pelo Windows",
-            "Spravované Windows", "Gestionado por Windows", "Hanteras av Windows",
-            "จัดการโดย Windows", "Windows yönetir", "Do Windows quản lý",
         ],
     ),
     (
@@ -709,18 +609,6 @@ const CATALOG: &[Entry] = &[
             "Dźwięk", "Som", "Som",
             "Zvuk", "Sonido", "Ljud",
             "เสียง", "Ses", "Âm thanh",
-        ],
-    ),
-    (
-        "sound.master",
-        [
-            "Master Volume", "Загальна гучність", "Общая громкость", "الصوت الرئيسي",
-            "Обща сила", "主音量", "主音量", "Hlavní hlasitost",
-            "Hoofdvolume", "Volume principal", "Gesamtlautstärke", "Κύρια ένταση",
-            "Fő hangerő", "Volume principale", "主音量", "마스터 볼륨",
-            "Głośność główna", "Volume Principal", "Volume Principal",
-            "Hlavná hlasitosť", "Volumen principal", "Huvudvolym",
-            "ระดับเสียงหลัก", "Ana Ses", "Âm lượng chính",
         ],
     ),
     (
@@ -892,30 +780,6 @@ const CATALOG: &[Entry] = &[
         ],
     ),
     (
-        "media.shuffle",
-        [
-            "Shuffle", "Випадково", "Перемешать", "عشوائي",
-            "Разбъркано", "随机播放", "隨機播放", "Náhodně",
-            "Shuffle", "Aléatoire", "Zufall", "Τυχαία",
-            "Keverés", "Casuale", "シャッフル", "셔플",
-            "Losowo", "Aleatório", "Aleatório",
-            "Náhodne", "Aleatorio", "Blanda",
-            "สุ่ม", "Karıştır", "Trộn bài",
-        ],
-    ),
-    (
-        "media.repeat",
-        [
-            "Repeat", "Повтор", "Повтор", "تكرار",
-            "Повторение", "循环播放", "重複播放", "Opakovat",
-            "Herhalen", "Répéter", "Wiederholen", "Επανάληψη",
-            "Ismétlés", "Ripeti", "リピート", "반복",
-            "Powtarzaj", "Repetir", "Repetir",
-            "Opakovať", "Repetir", "Upprepa",
-            "เล่นซ้ำ", "Yinele", "Lặp lại",
-        ],
-    ),
-    (
         "media.no_sessions",
         [
             "No active media", "Немає активного медіа", "Нет активного медиа", "لا توجد وسائط نشطة",
@@ -964,18 +828,6 @@ const CATALOG: &[Entry] = &[
         ],
     ),
     (
-        "common.unavailable",
-        [
-            "Unavailable", "Недоступно", "Недоступно", "غير متاح",
-            "Недостъпно", "不可用", "無法使用", "Nedostupné",
-            "Niet beschikbaar", "Indisponible", "Nicht verfügbar", "Μη διαθέσιμο",
-            "Nem elérhető", "Non disponibile", "利用不可", "사용 불가",
-            "Niedostępne", "Indisponível", "Indisponível",
-            "Nedostupné", "No disponible", "Ej tillgänglig",
-            "ไม่พร้อมใช้งาน", "Kullanılamıyor", "Không khả dụng",
-        ],
-    ),
-    (
         "common.settings",
         [
             "Settings", "Налаштування", "Настройки", "الإعدادات",
@@ -988,18 +840,6 @@ const CATALOG: &[Entry] = &[
         ],
     ),
     (
-        "common.open_settings",
-        [
-            "Open Settings", "Відкрити налаштування", "Открыть настройки", "فتح الإعدادات",
-            "Отвори настройки", "打开设置", "開啟設定", "Otevřít nastavení",
-            "Instellingen openen", "Ouvrir paramètres", "Einstellungen öffnen", "Άνοιγμα ρυθμίσεων",
-            "Beállítások megnyitása", "Apri impostazioni", "設定を開く", "설정 열기",
-            "Otwórz ustawienia", "Abrir Configurações", "Abrir Definições",
-            "Otvoriť nastavenia", "Abrir ajustes", "Öppna inställningar",
-            "เปิดการตั้งค่า", "Ayarları Aç", "Mở Cài đặt",
-        ],
-    ),
-    (
         "topbar.modules_title",
         [
             "Bar Items", "Елементи панелі", "Элементы панели", "عناصر الشريط",
@@ -1009,48 +849,6 @@ const CATALOG: &[Entry] = &[
             "Elementy paska", "Itens da barra", "Itens da barra", "Položky lišty",
             "Elementos de la barra", "Objekt i fältet", "รายการบนแถบ", "Çubuk Öğeleri",
             "Mục trên thanh",
-        ],
-    ),
-    (
-        "topbar.modules_desc",
-        [
-            "Drag modules or use arrows to reorder and choose Show / Contextual / Hidden",
-            "Перетягуйте модулі або використовуйте стрілки для порядку й вибору Показ / Контекстно / Сховано",
-            "Перетаскивайте модули или используйте стрелки для порядка и режима Показ / Контекстно / Скрыто",
-            "اسحب الوحدات أو استخدم الأسهم لإعادة الترتيب واختيار الوضع",
-            "Плъзнете модули или използвайте стрелки за подредба и режим",
-            "拖动模块或使用箭头排序，并选择 显示 / 情景显示 / 隐藏",
-            "拖曳模組或使用箭頭排序，並選擇 顯示 / 情境顯示 / 隱藏",
-            "Přetáhněte moduly nebo použijte šipky pro změnu pořadí a režimu",
-            "Sleep modules of gebruik pijlen om te ordenen en modus te kiezen",
-            "Glissez les modules ou utilisez les flèches pour réorganiser et choisir le mode",
-            "Module ziehen oder Pfeile nutzen zum Sortieren und Modus wählen",
-            "Σύρετε ενότητες ή χρησιμοποιήστε βέλη για ταξινόμηση και λειτουργία",
-            "Húzza a modulokat vagy használja a nyilakat a sorrendhez és módhoz",
-            "Trascina i moduli o usa le frecce per riordinare e scegliere la modalità",
-            "ドラッグまたは矢印で並び替え、表示/状況別/非表示を選択",
-            "모듈을 드래그하거나 화살표로 순서를 바꾸고 표시 모드를 선택하세요",
-            "Przeciągaj moduły lub użyj strzałek, aby zmienić kolejność i tryb",
-            "Arraste módulos ou use setas para reordenar e escolher o modo",
-            "Arraste módulos ou use setas para reordenar e escolher o modo",
-            "Presuňte moduly alebo použite šípky na zmenu poradia a režimu",
-            "Arrastra módulos o usa flechas para reordenar y elegir el modo",
-            "Dra moduler eller använd pilar för att ordna om och välja läge",
-            "ลากโมดูลหรือใช้ลูกศรเพื่อจัดเรียงและเลือกโหมดการแสดงผล",
-            "Modülleri sürükleyin veya oklarla sıralayıp görünüm modunu seçin",
-            "Kéo mô-đun hoặc dùng phím mũi tên để sắp xếp và chọn chế độ",
-        ],
-    ),
-    (
-        "topbar.live_preview",
-        [
-            "Live TopBar Preview", "Попередній перегляд TopBar", "Предпросмотр верхней панели", "معاينة TopBar الحية",
-            "Преглед на TopBar на живо", "TopBar 实时预览", "TopBar 即時預覽", "Živý náhled TopBar",
-            "Live TopBar-voorbeeld", "Aperçu TopBar en direct", "Live-TopBar-Vorschau", "Ζωντανή προεπισκόπηση TopBar",
-            "Élő TopBar előnézet", "Anteprima live TopBar", "TopBarライブプレビュー", "TopBar 실시간 미리보기",
-            "Podgląd na żywo TopBar", "Pré-visualização do TopBar", "Pré-visualização da TopBar",
-            "Živý náhľad TopBar", "Vista previa en vivo de TopBar", "Förhandsgranskning av TopBar",
-            "ตัวอย่าง TopBar แบบสด", "Canlı TopBar Önizleme", "Xem trước TopBar trực tiếp",
         ],
     ),
     (
@@ -1111,36 +909,6 @@ const CATALOG: &[Entry] = &[
             "Ukryte", "Oculto", "Oculto",
             "Skryté", "Oculto", "Dold",
             "ซ่อน", "Gizli", "Ẩn",
-        ],
-    ),
-    (
-        "topbar.drag_hint",
-        [
-            "Tip: Alt + Up/Down reorders selected module · Space cycles mode",
-            "Підказка: Alt + Вгору/Вниз змінює порядок · Пробіл перемикає режим",
-            "Подсказка: Alt + Вверх/Вниз меняет порядок · Пробел переключает режим",
-            "تلميح: Alt + للأعلى/للأسفل يعيد الترتيب · المسافة تغير الوضع",
-            "Съвет: Alt + Нагоре/Надолу премества · Интервал сменя режима",
-            "提示：Alt + 上/下调整顺序 · 空格键切换显示模式",
-            "提示：Alt + 上/下調整順序 · 空白鍵切換顯示模式",
-            "Tip: Alt + Nahoru/Dolů změní pořadí · Mezerník přepíná režim",
-            "Tip: Alt + Omhoog/Omlaag verplaatst · Spatie wisselt modus",
-            "Astuce : Alt + Haut/Bas réordonne · Espace change le mode",
-            "Tipp: Alt + Hoch/Runter sortiert um · Leertaste wechselt Modus",
-            "Συμβουλή: Alt + Πάνω/Κάτω αλλάζει σειρά · Space αλλάζει λειτουργία",
-            "Tipp: Alt + Fel/Le átrendezi · Szóköz váltja a módot",
-            "Suggerimento: Alt + Su/Giù riordina · Spazio cambia modalità",
-            "ヒント: Alt + 上下で並び替え · Spaceで表示モード切替",
-            "팁: Alt + 위/아래로 순서 변경 · Space로 모드 전환",
-            "Wskazówka: Alt + Góra/Dół zmienia kolejność · Spacja zmienia tryb",
-            "Dica: Alt + Cima/Baixo reordena · Espaço alterna o modo",
-            "Dica: Alt + Cima/Baixo reordena · Espaço alterna o modo",
-            "Tip: Alt + Hore/Dole mení poradie · Medzerník prepína režim",
-            "Consejo: Alt + Arriba/Abajo reordena · Espacio cambia modo",
-            "Tips: Alt + Upp/Ner flyttar · Mellanslag växlar läge",
-            "เคล็ดลับ: Alt + ขึ้น/ลง เพื่อจัดลำดับ · Space เพื่อสลับโหมด",
-            "İpucu: Alt + Yukarı/Aşağı sıralar · Boşluk modu değiştirir",
-            "Mẹo: Alt + Lên/Xuống đổi thứ tự · Phím cách đổi chế độ",
         ],
     ),
     (
@@ -1624,18 +1392,6 @@ const CATALOG: &[Entry] = &[
         ],
     ),
     (
-        "wifi.open_network",
-        [
-            "Open", "Відкрита", "Открытая", "مفتوحة",
-            "Отворена", "开放", "開放", "Otevřená",
-            "Open", "Ouvert", "Offen", "Ανοιχτό",
-            "Nyílt", "Aperta", "オープン", "개방형",
-            "Otwarta", "Aberta", "Aberta",
-            "Otvorená", "Abierta", "Öppet",
-            "เปิด", "Açık", "Mở",
-        ],
-    ),
-    (
         "wifi.show_password",
         [
             "Show", "Показати", "Показать", "إظهار",
@@ -1729,30 +1485,6 @@ const CATALOG: &[Entry] = &[
             "Brak sparowanych urządzeń", "Nenhum dispositivo emparelhado", "Sem dispositivos emparelhados",
             "Žiadne spárované zariadenia", "Sin dispositivos vinculados", "Inga parkopplade enheter",
             "ไม่มีอุปกรณ์ที่จับคู่ไว้", "Eşleştirilmiş cihaz yok", "Không có thiết bị ghép nối",
-        ],
-    ),
-    (
-        "bt.refresh",
-        [
-            "Scan for devices", "Пошук пристроїв", "Поиск устройств", "بحث عن الأجهزة",
-            "Търси устройства", "扫描设备", "掃描裝置", "Hledat zařízení",
-            "Zoeken naar apparaten", "Rechercher des appareils", "Geräte suchen", "Αναζήτηση συσκευών",
-            "Eszközök keresése", "Cerca dispositivi", "デバイスをスキャン", "장치 검색",
-            "Skanuj urządzenia", "Procurar dispositivos", "Procurar dispositivos",
-            "Vyhľadať zariadenia", "Buscar dispositivos", "Sök efter enheter",
-            "สแกนหาอุปกรณ์", "Cihaz ara", "Quét thiết bị",
-        ],
-    ),
-    (
-        "bt.battery",
-        [
-            "Battery", "Батарея", "Заряд", "البطارية",
-            "Батерия", "电量", "電量", "Baterie",
-            "Batterij", "Batterie", "Akku", "Μπαταρία",
-            "Akkumulátor", "Batteria", "バッテリー", "배터리",
-            "Bateria", "Bateria", "Bateria",
-            "Batéria", "Batería", "Batteri",
-            "แบตเตอรี่", "Pil", "Pin",
         ],
     ),
     (
@@ -1930,18 +1662,6 @@ const CATALOG: &[Entry] = &[
         ],
     ),
     (
-        "logo.reload_ui",
-        [
-            "Reload Interface", "Перезавантажити інтерфейс", "Перезагрузить интерфейс", "إعادة تحميل الواجهة",
-            "Презареди интерфейса", "重新加载界面", "重新載入介面", "Znovu načíst rozhraní",
-            "Interface herladen", "Recharger l'interface", "Oberfläche neu laden", "Επαναφόρτωση διεπαφής",
-            "Felület újratöltése", "Ricarica interfaccia", "UIを再読み込み", "인터페이스 다시 로드",
-            "Przeładuj interfejs", "Recarregar Interface", "Recarregar Interface",
-            "Znova načítať rozhranie", "Recargar interfaz", "Ladda om gränssnitt",
-            "โหลดอินเทอร์เฟซใหม่", "Arayüzü Yeniden Yükle", "Tải lại giao diện",
-        ],
-    ),
-    (
         "logo.run",
         [
             "Run…", "Виконати…", "Выполнить…", "تشغيل…",
@@ -1975,78 +1695,6 @@ const CATALOG: &[Entry] = &[
             "Brak ostatnich elementów", "Nenhum item recente", "Sem itens recentes",
             "Žiadne nedávne položky", "Sin elementos recientes", "Inga senaste objekt",
             "ไม่มีรายการล่าสุด", "Son öğe yok", "Không có mục gần đây",
-        ],
-    ),
-    (
-        "logo.hibernate",
-        [
-            "Hibernate…", "Гібернація…", "Гибернация…", "إسبات…",
-            "Хибернация…", "休眠…", "休眠…", "Hibernace…",
-            "Sluimerstand…", "Mise en veille prolongée…", "Ruhezustand…", "Αδρανοποίηση…",
-            "Hibernálás…", "Ibernazione…", "休止状態…", "최대 절전 모드…",
-            "Hibernuj…", "Hibernar…", "Hibernar…",
-            "Hibernovať…", "Hibernar…", "Viloläge…",
-            "ไฮเบอร์เนต…", "Hazırda Beklet…", "Ngủ đông…",
-        ],
-    ),
-    (
-        "logo.sign_out",
-        [
-            "Sign Out…", "Вийти з облікового запису…", "Выйти из учётной записи…", "تسجيل الخروج…",
-            "Излизане…", "注销…", "登出…", "Odhlásit se…",
-            "Afmelden…", "Se déconnecter…", "Abmelden…", "Αποσύνδεση…",
-            "Kijelentkezés…", "Disconnetti…", "サインアウト…", "로그아웃…",
-            "Wyloguj…", "Sair…", "Terminar sessão…",
-            "Odhlásiť sa…", "Cerrar sesión…", "Logga ut…",
-            "ออกจากระบบ…", "Oturumu Kapat…", "Đăng xuất…",
-        ],
-    ),
-    (
-        "logo.confirm_restart",
-        [
-            "Restart Windows now? Unsaved work may be lost.", "Перезавантажити Windows зараз? Незбережені дані можуть бути втрачені.", "Перезагрузить Windows сейчас? Несохранённые данные могут быть потеряны.", "إعادة تشغيل Windows الآن؟ قد تفقد العمل غير المحفوظ.",
-            "Рестартиране на Windows сега?", "确定立即重启 Windows 吗？未保存的工作可能会丢失。", "確定立即重新啟動 Windows 嗎？未儲存的工作可能會遺失。", "Restartovat systém Windows nyní?",
-            "Windows nu opnieuw opstarten?", "Redémarrer Windows maintenant ?", "Windows jetzt neu starten?", "Επανεκκίνηση των Windows τώρα;",
-            "Újraindítja a Windows rendszert most?", "Riavviare Windows ora?", "今すぐ Windows を再起動しますか？", "지금 Windows를 다시 시작하시겠습니까?",
-            "Uruchomić ponownie system Windows teraz?", "Reiniciar o Windows agora?", "Reiniciar o Windows agora?",
-            "Reštartovať Windows teraz?", "¿Reiniciar Windows ahora?", "Starta om Windows nu?",
-            "รีสตาร์ท Windows ตอนนี้หรือไม่?", "Windows şimdi yeniden başlatılsın mı?", "Khởi động lại Windows ngay bây giờ?",
-        ],
-    ),
-    (
-        "logo.confirm_shutdown",
-        [
-            "Shut down Windows now? Unsaved work may be lost.", "Вимкнути комп'ютер зараз? Незбережені дані можуть бути втрачені.", "Выключить компьютер сейчас? Несохранённые данные могут быть потеряны.", "إيقاف تشغيل Windows الآن؟ قد تفقد العمل غير المحفوظ.",
-            "Изключване на компютъра сега?", "确定立即关闭 Windows 吗？未保存的工作可能会丢失。", "確定立即關閉 Windows 嗎？未儲存的工作可能會遺失。", "Vypnout systém Windows nyní?",
-            "Windows nu afsluiten?", "Arrêter Windows maintenant ?", "Windows jetzt herunterfahren?", "Τερματισμός των Windows τώρα;",
-            "Leállítja a Windows rendszert most?", "Arrestare Windows ora?", "今すぐ Windows をシャットダウンしますか？", "지금 Windows를 종료하시겠습니까?",
-            "Zamknąć system Windows teraz?", "Desligar o Windows agora?", "Desligar o Windows agora?",
-            "Vypnúť Windows teraz?", "¿Apagar Windows ahora?", "Stäng av Windows nu?",
-            "ปิดเครื่องตอนนี้หรือไม่?", "Windows şimdi kapatılsın mı?", "Tắt máy tính ngay bây giờ?",
-        ],
-    ),
-    (
-        "logo.confirm_signout",
-        [
-            "Sign out of Windows? Open apps will close.", "Вийти з облікового запису Windows? Відкриті програми закриються.", "Выйти из учётной записи Windows? Открытые программы закроются.", "تسجيل الخروج من Windows؟ سيتم إغلاق التطبيقات المفتوحة.",
-            "Излизане от Windows? Отворените приложения ще се затворят.", "注销 Windows 吗？打开的应用将会关闭。", "登出 Windows 嗎？開啟的應用程式將會關閉。", "Odhlásit se z Windows? Otevřené aplikace se zavřou.",
-            "Afmelden bij Windows? Open apps worden gesloten.", "Se déconnecter de Windows ?", "Von Windows abmelden? Geöffnete Apps werden geschlossen.", "Αποσύνδεση από τα Windows;",
-            "Kijelentkezik a Windowsból?", "Disconnettersi da Windows?", "Windows からサインアウトしますか？", "Windows에서 로그아웃하시겠습니까?",
-            "Wylogować się z systemu Windows?", "Sair do Windows?", "Terminar sessão do Windows?",
-            "Odhlásiť sa z Windows?", "¿Cerrar sesión en Windows?", "Logga ut från Windows?",
-            "ออกจากระบบ Windows หรือไม่?", "Windows oturumu kapatılsın mı?", "Đăng xuất khỏi Windows?",
-        ],
-    ),
-    (
-        "logo.confirm_hibernate",
-        [
-            "Hibernate this PC now?", "Перевести ПК у режим гібернації зараз?", "Перевести ПК в режим гибернации сейчас?", "إدخال هذا الكمبيوتر في وضع الإسبات الآن؟",
-            "Хибернация на компютъра сега?", "立即使此电脑进入休眠状态吗？", "立即使此電腦進入休眠狀態嗎？", "Přepnout PC do režimu hibernace?",
-            "Deze pc nu in sluimerstand zetten?", "Mettre ce PC en veille prolongée ?", "Diesen PC jetzt in den Ruhezustand versetzen?", "Αδρανοποίηση υπολογιστή τώρα;",
-            "Hibernálja a számítógépet most?", "Ibernare questo PC ora?", "今すぐ PC を休止状態にしますか？", "지금 PC를 최대 절전 모드로 전환하시겠습니까?",
-            "Zahibernować ten komputer teraz?", "Hibernar este PC agora?", "Hibernar este PC agora?",
-            "Hibernovať tento PC teraz?", "¿Hibernar este equipo ahora?", "Försätta datorn i viloläge nu?",
-            "ไฮเบอร์เนตพีซีเครื่องนี้ตอนนี้หรือไม่?", "Bu bilgisayar şimdi hazırda bekletilsin mi?", "Cho máy tính này ngủ đông ngay?",
         ],
     ),
 ];
@@ -2084,14 +1732,6 @@ mod tests {
         assert_eq!(
             translate(UiLang::Ja, "perf.gpu_title"),
             Some("GPU アクセラレーション")
-        );
-        assert_eq!(
-            translate(UiLang::ZhCn, "tb.enable_adaptive"),
-            Some("开启自适应顶部栏颜色")
-        );
-        assert_eq!(
-            translate(UiLang::ZhTw, "tb.enable_adaptive"),
-            Some("啟用自適應頂部欄顏色")
         );
         assert_eq!(
             translate(UiLang::Ar, "dock.task_manager"),

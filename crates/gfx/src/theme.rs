@@ -126,26 +126,14 @@ pub fn color_with_alpha(c: D2D1_COLOR_F, alpha_scale: f32) -> D2D1_COLOR_F {
     }
 }
 
-fn srgb_to_linear(c: f32) -> f32 {
-    let c = c.clamp(0.0, 1.0);
-    if c <= 0.04045 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
-    }
-}
-
 /// Computes WCAG 2.1 relative luminance in `[0.0, 1.0]`.
 pub fn relative_luminance(c: D2D1_COLOR_F) -> f32 {
-    0.2126 * srgb_to_linear(c.r) + 0.7152 * srgb_to_linear(c.g) + 0.0722 * srgb_to_linear(c.b)
+    glass_core::wcag_relative_luminance([c.r, c.g, c.b, c.a])
 }
 
 /// Computes WCAG 2.1 contrast ratio in `[1.0, 21.0]`.
 pub fn contrast_ratio(a: D2D1_COLOR_F, b: D2D1_COLOR_F) -> f32 {
-    let la = relative_luminance(a);
-    let lb = relative_luminance(b);
-    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
-    (hi + 0.05) / (lo + 0.05)
+    glass_core::wcag_contrast_ratio([a.r, a.g, a.b, a.a], [b.r, b.g, b.b, b.a])
 }
 
 /// Selects high-contrast ink (`#0C0E12`) or white (`#FFFFFF`) foreground text for an arbitrary solid surface color.

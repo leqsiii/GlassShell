@@ -22,6 +22,7 @@
 //!   `set_glass_island_standalone_active(false)`, `report_banner_obstacle`, and uninstalls any
 //!   active `WH_MOUSE_LL` outside-click hook.
 
+use crate::island_common::{draw_compact_transport, draw_text_solid, fmt_mmss, LayerMaskGuard};
 use crate::island_drop::{IslandDropCallbacks, IslandDropTarget};
 use crate::island_mixer::{self, Mixer, MixerHit, MixerStyle};
 use crate::island_notifications::{self, Inbox, InboxHit, InboxStyle};
@@ -81,7 +82,6 @@ use glass_win_shell::{
 };
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -90,11 +90,9 @@ use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1DeviceContext, ID2D1RoundedRectangleGeometry, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_ROUNDED_RECT,
+    ID2D1DeviceContext, ID2D1RoundedRectangleGeometry, D2D1_ELLIPSE,
+    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_ROUNDED_RECT,
 };
-use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{RegisterDragDrop, RevokeDragDrop};
@@ -377,48 +375,6 @@ impl Drop for TransformGuard<'_> {
     fn drop(&mut self) {
         unsafe {
             self.0.SetTransform(&Matrix3x2::identity());
-        }
-    }
-}
-
-struct LayerMaskGuard<'a> {
-    ctx: &'a ID2D1DeviceContext,
-    params: D2D1_LAYER_PARAMETERS1,
-    active: bool,
-}
-impl<'a> LayerMaskGuard<'a> {
-    unsafe fn push(
-        ctx: &'a ID2D1DeviceContext,
-        content_bounds: D2D_RECT_F,
-        mask: Option<ID2D1RoundedRectangleGeometry>,
-        opacity: f32,
-    ) -> Self {
-        let mut guard = Self {
-            ctx,
-            params: D2D1_LAYER_PARAMETERS1 {
-                contentBounds: content_bounds,
-                geometricMask: ManuallyDrop::new(mask.map(Into::into)),
-                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                maskTransform: Matrix3x2::identity(),
-                opacity: opacity.clamp(0.0, 1.0),
-                opacityBrush: ManuallyDrop::new(None),
-                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-            },
-            active: true,
-        };
-        guard.ctx.PushLayer(&guard.params, None);
-        guard.active = true;
-        guard
-    }
-}
-impl Drop for LayerMaskGuard<'_> {
-    fn drop(&mut self) {
-        unsafe {
-            if self.active {
-                self.ctx.PopLayer();
-            }
-            ManuallyDrop::drop(&mut self.params.geometricMask);
-            ManuallyDrop::drop(&mut self.params.opacityBrush);
         }
     }
 }
@@ -2452,7 +2408,7 @@ impl StandaloneState {
                 self.config.media.beat_rim_intensity.multiplier(),
             );
 
-            let _layer = LayerMaskGuard::push(ctx, pill, mask_geo, 1.0);
+            let _layer = LayerMaskGuard::push(ctx, pill, mask_geo, Matrix3x2::identity(), 1.0);
             let now = LocalDateTime::now();
             let time_str = format_clock_hm(&now, clock_24h);
             let date_str = format_localized_date(&now, lang);
@@ -2511,7 +2467,7 @@ impl StandaloneState {
                         };
                         let tr_w = if show_tr { 32.0 } else { 0.0 };
                         let title_r = (right_limit - viz_w - tr_w - 6.0).max(x + 24.0);
-                        draw_txt(
+                        draw_text_solid(
                             surface,
                             &m.title,
                             (glass_core::T_SECONDARY * ts).min(13.8),
@@ -2645,7 +2601,7 @@ impl StandaloneState {
                                 .unwrap_or(self.transfer_progress_s.value)
                                 .clamp(0.0, 1.0)
                         };
-                        draw_txt(
+                        draw_text_solid(
                             surface,
                             &tr.label,
                             (glass_core::T_SECONDARY * ts).min(13.5),
@@ -2831,7 +2787,7 @@ impl StandaloneState {
                     );
                 }
                 IslandView::HudToast { message } => {
-                    draw_txt(
+                    draw_text_solid(
                         surface,
                         &message,
                         (glass_core::T_BODY * ts).min(15.0),
@@ -2859,7 +2815,7 @@ impl StandaloneState {
                         right: pill.right - 16.0,
                         bottom: pill.bottom - 8.0,
                     };
-                    draw_txt(
+                    draw_text_solid(
                         surface,
                         &self.notes.header(&app_name),
                         (glass_core::T_CAPTION * ts).min(13.0),
@@ -2872,7 +2828,7 @@ impl StandaloneState {
                         },
                         fg_secondary,
                     );
-                    draw_txt(
+                    draw_text_solid(
                         surface,
                         &title,
                         (glass_core::T_BODY * ts).min(15.5),
@@ -2887,7 +2843,7 @@ impl StandaloneState {
                         fg_primary,
                     );
                     if !body.is_empty() {
-                        draw_txt(
+                        draw_text_solid(
                             surface,
                             &body,
                             (glass_core::T_SECONDARY * ts).min(13.5),
@@ -2932,7 +2888,7 @@ impl StandaloneState {
                         } else {
                             (art_r.right + 10.0, c.right - 92.0, c.right - 84.0)
                         };
-                        draw_txt(
+                        draw_text_solid(
                             surface,
                             &m.title,
                             (glass_core::T_BODY * ts).min(14.5),
@@ -2947,7 +2903,7 @@ impl StandaloneState {
                             },
                             fg_primary,
                         );
-                        draw_txt(
+                        draw_text_solid(
                             surface,
                             &media_artist_display(m),
                             (glass_core::T_CAPTION * ts).min(13.0),
@@ -2963,25 +2919,26 @@ impl StandaloneState {
                             fg_secondary,
                         );
                         let mid_y = (art_r.top + art_r.bottom) * 0.5;
-                        let lights = [HitAction::Prev, HitAction::PlayPause, HitAction::Next]
-                            .map(|act| self.light(act));
+                        let buttons = [
+                            (HitAction::Prev, m.prev_enabled),
+                            (HitAction::PlayPause, m.play_pause_enabled),
+                            (HitAction::Next, m.next_enabled),
+                        ]
+                        .map(|(act, enabled)| (act, self.light(act), enabled));
                         draw_compact_transport(
                             surface,
                             &mut self.hit_rects,
-                            lights,
+                            buttons,
                             cx0,
                             mid_y,
                             m.is_playing,
-                            m.prev_enabled,
-                            m.play_pause_enabled,
-                            m.next_enabled,
                             fg_primary,
                             glass_hover,
                             &tokens,
                         );
                     } else if let Some(ref t) = timer_live {
                         let lbl = lang.t(t.label_key());
-                        draw_txt(
+                        draw_text_solid(
                             surface,
                             &format!("{lbl} · {}", fmt_mmss(t.display_secs)),
                             (glass_core::T_BODY * ts).min(16.0),
@@ -2992,7 +2949,7 @@ impl StandaloneState {
                             if t.finished { tokens.danger } else { accent },
                         );
                     } else {
-                        draw_txt(
+                        draw_text_solid(
                             surface,
                             &format!("{time_str} · {date_str}"),
                             (glass_core::T_BODY * ts).min(15.0),
@@ -3147,7 +3104,7 @@ impl StandaloneState {
                                     glass_gfx::draw_frost_edge(
                                         surface, badge.rect, 8.5, &tokens, 1.0,
                                     );
-                                    draw_txt(
+                                    draw_text_solid(
                                         surface,
                                         &badge.label,
                                         (glass_core::T_CAPTION * ts).min(12.5),
@@ -3157,7 +3114,7 @@ impl StandaloneState {
                                         badge.rect,
                                         color_with_alpha(fg_primary, 0.85),
                                     );
-                                    draw_txt(
+                                    draw_text_solid(
                                         surface,
                                         &m.title,
                                         (glass_core::T_TITLE * ts).min(17.0),
@@ -3172,7 +3129,7 @@ impl StandaloneState {
                                         },
                                         fg_primary,
                                     );
-                                    draw_txt(
+                                    draw_text_solid(
                                         surface,
                                         &media_artist_display(m),
                                         (glass_core::T_SECONDARY * ts).min(13.5),
@@ -3307,7 +3264,7 @@ impl StandaloneState {
                                     {
                                         self.lyric_wake =
                                             lyrics.as_ref().and_then(LyricsState::look_again_ms);
-                                        draw_txt(
+                                        draw_text_solid(
                                             surface,
                                             lang.t(key),
                                             (glass_core::T_SECONDARY * ts).min(13.5),
@@ -3383,7 +3340,7 @@ impl StandaloneState {
                                                 &db,
                                             );
                                         }
-                                        draw_txt(
+                                        draw_text_solid(
                                             surface,
                                             lang.t("media.live"),
                                             (glass_core::T_CAPTION * ts).min(12.5),
@@ -3801,7 +3758,7 @@ impl StandaloneState {
                                             13.5,
                                             ic_c,
                                         );
-                                        draw_txt(
+                                        draw_text_solid(
                                             surface,
                                             label,
                                             (glass_core::T_CAPTION * ts).min(12.5),
@@ -4005,7 +3962,7 @@ impl StandaloneState {
                                         } else {
                                             (tx_l, tx_r - sz_w, tx_r - sz_w, tx_r)
                                         };
-                                        draw_txt(
+                                        draw_text_solid(
                                             surface,
                                             &item.name,
                                             (glass_core::T_SECONDARY * ts).min(13.5),
@@ -4039,7 +3996,7 @@ impl StandaloneState {
                                             fg_secondary,
                                         );
                                     } else {
-                                        draw_txt(
+                                        draw_text_solid(
                                             surface,
                                             &item.name,
                                             (glass_core::T_SECONDARY * ts).min(13.5),
@@ -4087,7 +4044,7 @@ impl StandaloneState {
                                         &tokens,
                                         1.0,
                                     );
-                                    draw_txt(
+                                    draw_text_solid(
                                         surface,
                                         copy_lbl,
                                         (glass_core::T_CAPTION * ts).min(12.5),
@@ -4387,7 +4344,7 @@ impl StandaloneState {
                                         surface, chips, &many, &tokens, fg_primary, ts, rtl,
                                     );
                                 } else {
-                                    draw_txt(
+                                    draw_text_solid(
                                         surface,
                                         &bt_txt,
                                         (glass_core::T_SECONDARY * ts).min(13.5),
@@ -4570,7 +4527,7 @@ impl StandaloneState {
                                     };
                                     draw_row_badge(ix, cy2, None);
                                     let _ = draw_vec_battery_glyph(surface, ix, cy2, 12.5, col);
-                                    draw_txt(
+                                    draw_text_solid(
                                         surface,
                                         lang.t("island.on_battery"),
                                         (glass_core::T_SECONDARY * ts).min(13.5),
@@ -4675,7 +4632,7 @@ impl StandaloneState {
                                 } else {
                                     (r3.left + 34.0, mic_pill_r.left - 8.0)
                                 };
-                                draw_txt(
+                                draw_text_solid(
                                     surface,
                                     &mic_lbl,
                                     (glass_core::T_SECONDARY * ts).min(13.5),
@@ -4725,7 +4682,7 @@ impl StandaloneState {
                                     ctx.DrawRoundedRectangle(&shape, &rb, 1.0, None);
                                 }
                                 mic_light.draw_glint(surface, mic_drawn, 11.0, &tokens, 1.0);
-                                draw_txt(
+                                draw_text_solid(
                                     surface,
                                     pill_lbl,
                                     (glass_core::T_CAPTION * ts).min(12.5),
@@ -4886,7 +4843,8 @@ unsafe fn draw_art_raw(
         None
     };
     if let (Some(ref bmp), Some(geo)) = (art_bitmap, clip_geo) {
-        let _layer = LayerMaskGuard::push(&surface.d2d_ctx, r, Some(geo), 1.0);
+        let _layer =
+            LayerMaskGuard::push(&surface.d2d_ctx, r, Some(geo), Matrix3x2::identity(), 1.0);
         let bw = bmp.width as f32;
         let bh = bmp.height as f32;
         let side = bw.min(bh);
@@ -4925,71 +4883,6 @@ unsafe fn draw_art_raw(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
-unsafe fn draw_compact_transport(
-    surface: &GfxSurface,
-    hit_rects: &mut Vec<(D2D_RECT_F, HitAction)>,
-    lights: [ControlLight; 3],
-    start_x: f32,
-    cy: f32,
-    is_playing: bool,
-    prev_enabled: bool,
-    play_pause_enabled: bool,
-    next_enabled: bool,
-    fg_primary: D2D1_COLOR_F,
-    glass_hover: D2D1_COLOR_F,
-    tokens: &DesignTokens,
-) {
-    let items = [
-        (HitAction::Prev, start_x + 12.0, prev_enabled),
-        (HitAction::PlayPause, start_x + 40.0, play_pause_enabled),
-        (HitAction::Next, start_x + 68.0, next_enabled),
-    ];
-    for ((act, cx, enabled), light) in items.into_iter().zip(lights) {
-        let br = D2D_RECT_F {
-            left: cx - 12.0,
-            top: cy - 12.0,
-            right: cx + 12.0,
-            bottom: cy + 12.0,
-        };
-        if enabled {
-            let idle = color_with_alpha(glass_hover, 0.0);
-            let drawn = light.draw_fill(surface, br, 12.0, idle, glass_hover, tokens, 1.0);
-            light.draw_glint(surface, drawn, 12.0, tokens, 1.0);
-        }
-        let fg = if enabled {
-            fg_primary
-        } else {
-            color_with_alpha(fg_primary, 0.34)
-        };
-        match act {
-            HitAction::Prev => {
-                let _ = draw_vec_media_prev(surface, cx, cy, 10.5, fg);
-            }
-            HitAction::PlayPause => {
-                if is_playing {
-                    let _ = draw_vec_media_pause(surface, cx, cy, 10.5, fg);
-                } else {
-                    let _ = draw_vec_media_play(surface, cx, cy, 10.5, fg);
-                }
-            }
-            HitAction::Next => {
-                let _ = draw_vec_media_next(surface, cx, cy, 10.5, fg);
-            }
-            _ => {}
-        }
-        if enabled {
-            hit_rects.push((br, act));
-        }
-    }
-}
-
-fn fmt_mmss(secs: u32) -> String {
-    let m = secs / 60;
-    let s = secs % 60;
-    format!("{m}:{s:02}")
-}
-
 unsafe fn draw_quick_glyph_standalone(
     surface: &GfxSurface,
     act: HitAction,
@@ -5012,33 +4905,6 @@ unsafe fn draw_quick_glyph_standalone(
             let _ = draw_vec_gear(surface, cx, cy, sz, color);
         }
         _ => {}
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-unsafe fn draw_txt(
-    surface: &GfxSurface,
-    text: &str,
-    size: f32,
-    weight: FontWeight,
-    align: TextAlign,
-    rtl: bool,
-    rect: D2D_RECT_F,
-    color: D2D1_COLOR_F,
-) {
-    if let (Ok(fmt), Ok(b)) = (
-        surface.create_font_ex(size, weight, align, rtl),
-        surface.get_or_create_brush(color),
-    ) {
-        let w: Vec<u16> = text.encode_utf16().collect();
-        surface.d2d_ctx.DrawText(
-            &w,
-            &fmt,
-            &rect,
-            &b,
-            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-            DWRITE_MEASURING_MODE_NATURAL,
-        );
     }
 }
 

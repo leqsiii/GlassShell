@@ -20,18 +20,12 @@ use windows::Media::Control::{
 use windows::Media::MediaPlaybackAutoRepeatMode;
 use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
 use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, WPARAM};
-use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
-    WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
-    WICDecodeMetadataCacheOnLoad,
-};
 use windows::Win32::Media::Audio::{
     eMultimedia, eRender, IAudioSessionControl, IAudioSessionManager2, IAudioSessionNotification,
     IAudioSessionNotification_Impl, IMMDeviceEnumerator, MMDeviceEnumerator,
 };
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL, CLSCTX_INPROC_SERVER};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
-use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::{IsIconic, PostMessageW};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -983,55 +977,14 @@ fn decode_smtc_thumbnail(
     let mut raw_bytes = vec![0u8; loaded];
     reader.ReadBytes(&mut raw_bytes).ok()?;
 
-    unsafe {
-        let mem_stream = SHCreateMemStream(Some(&raw_bytes))?;
-        let factory: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-        let decoder = factory
-            .CreateDecoderFromStream(&mem_stream, std::ptr::null(), WICDecodeMetadataCacheOnLoad)
-            .ok()?;
-        let frame = decoder.GetFrame(0).ok()?;
-
-        let mut src_w = 0u32;
-        let mut src_h = 0u32;
-        frame.GetSize(&mut src_w, &mut src_h).ok()?;
-        if !validate_thumbnail_dimensions(src_w, src_h) {
-            return None;
-        }
-
-        // Preserve aspect ratio while capping max dimension at `max_dim`
-        let scale = (max_dim as f32 / src_w.max(src_h) as f32).min(1.0);
-        let dst_w = ((src_w as f32 * scale).round() as u32).max(16);
-        let dst_h = ((src_h as f32 * scale).round() as u32).max(16);
-
-        let scaler = factory.CreateBitmapScaler().ok()?;
-        scaler
-            .Initialize(&frame, dst_w, dst_h, WICBitmapInterpolationModeFant)
-            .ok()?;
-
-        let converter = factory.CreateFormatConverter().ok()?;
-        converter
-            .Initialize(
-                &scaler,
-                &GUID_WICPixelFormat32bppPBGRA,
-                WICBitmapDitherTypeNone,
-                None,
-                0.0,
-                WICBitmapPaletteTypeCustom,
-            )
-            .ok()?;
-
-        let stride = dst_w * 4;
-        let mut pixels = vec![0u8; (stride * dst_h) as usize];
-        converter
-            .CopyPixels(std::ptr::null(), stride, &mut pixels)
-            .ok()?;
-        let any_opaque = pixels.as_chunks::<4>().0.iter().any(|px| px[3] > 8);
-        if !any_opaque {
-            return None;
-        }
-        Some((dst_w, dst_h, pixels))
-    }
+    let (w, h, pixels) = crate::wic_decode::decode_bytes_fit(
+        &raw_bytes,
+        max_dim,
+        16,
+        validate_thumbnail_dimensions,
+    )?;
+    let any_opaque = pixels.as_chunks::<4>().0.iter().any(|px| px[3] > 8);
+    any_opaque.then_some((w, h, pixels))
 }
 
 fn resolve_media_fallback_window<'a>(

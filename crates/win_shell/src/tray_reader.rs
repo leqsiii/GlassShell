@@ -49,6 +49,8 @@ pub const MAX_TRAY_ICONS: usize = 128;
 
 static TRAY_MAINT_INTERVAL_MS: AtomicU32 = AtomicU32::new(3000);
 static TRAY_READER_SUSPENDED: AtomicBool = AtomicBool::new(false);
+/// The TopBar is the only place that shows the mirrored icons: while it is off, nothing polls.
+static TRAY_BAR_OFF: AtomicBool = AtomicBool::new(false);
 static TRAY_HOST_HWND: AtomicIsize = AtomicIsize::new(0);
 
 /// Keeps the maintenance period sane without cutting the performance profiles' 15–30 s down.
@@ -59,7 +61,7 @@ fn clamp_tray_maint_interval_ms(ms: u32) -> u32 {
 pub fn set_tray_maint_interval_ms(ms: u32) {
     let clamped = clamp_tray_maint_interval_ms(ms);
     let prev = TRAY_MAINT_INTERVAL_MS.swap(clamped, Ordering::Relaxed);
-    if prev != clamped && !TRAY_READER_SUSPENDED.load(Ordering::Acquire) {
+    if prev != clamped && !tray_maint_paused() {
         let raw = TRAY_HOST_HWND.load(Ordering::Acquire);
         if raw != 0 {
             unsafe {
@@ -75,7 +77,20 @@ pub fn set_tray_maint_interval_ms(ms: u32) {
 /// Suspends or resumes background `TIMER_TRAY_MAINT_ID` polling (e.g. during session lock or display-off)
 /// so the tray proxy performs zero periodic timer/Z-order churn while the user is away.
 pub fn set_tray_reader_suspended(paused: bool) {
-    let prev = TRAY_READER_SUSPENDED.swap(paused, Ordering::AcqRel);
+    set_tray_pause_flag(&TRAY_READER_SUSPENDED, paused);
+}
+
+/// Stops the maintenance timer while the TopBar is turned off, and restarts it with the bar.
+pub fn set_tray_reader_bar_enabled(enabled: bool) {
+    set_tray_pause_flag(&TRAY_BAR_OFF, !enabled);
+}
+
+fn tray_maint_paused() -> bool {
+    TRAY_READER_SUSPENDED.load(Ordering::Acquire) || TRAY_BAR_OFF.load(Ordering::Acquire)
+}
+
+fn set_tray_pause_flag(flag: &AtomicBool, paused: bool) {
+    let prev = flag.swap(paused, Ordering::AcqRel);
     if prev != paused {
         let raw = TRAY_HOST_HWND.load(Ordering::Acquire);
         if raw != 0 {
@@ -926,7 +941,7 @@ thread_local! {
 }
 
 unsafe fn sync_tray_maint_timer(hwnd: HWND) {
-    let paused = TRAY_READER_SUSPENDED.load(Ordering::Acquire);
+    let paused = tray_maint_paused();
     let desired = TRAY_MAINT_INTERVAL_MS.load(Ordering::Relaxed);
     let (running, cur_ms) = HOST_MAINT_TIMER_STATE.with(|s| s.get());
     if paused {
@@ -1427,7 +1442,7 @@ unsafe fn tray_host_wnd_proc_inner(
                 broadcast_taskbar_created(wm_tc);
                 crate::taskbar::enforce_taskbar_hidden();
             } else if wparam.0 == TIMER_TRAY_MAINT_ID {
-                if TRAY_READER_SUSPENDED.load(Ordering::Acquire) {
+                if tray_maint_paused() {
                     sync_tray_maint_timer(hwnd);
                     return LRESULT(0);
                 }

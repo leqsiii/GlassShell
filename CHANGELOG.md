@@ -2,6 +2,13 @@
 
 All notable changes to GlassShell are documented in this file.
 
+## [Unreleased]
+
+### Changed
+- Translated texts are found through a hash index instead of a scan of the whole catalog on every lookup.
+- With the Top Bar turned off, the tray reader no longer wakes up on a timer.
+- Internal: the largest Top Bar, flyout and Settings files are split by panel and page; unused settings actions, config fields and 165 unused texts are gone.
+
 ## [1.1.4] - 2026-12-25
 
 ### Added

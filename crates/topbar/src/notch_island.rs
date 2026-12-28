@@ -14,6 +14,7 @@
 //!   masked `PushLayer` pass, schedules a single one-shot Win32 timer for revert deadlines, and
 //!   sleeps WASAPI loopback capture on pause/fullscreen/disable.
 
+use crate::island_common::{draw_compact_transport, draw_text_solid, fmt_mmss, LayerMaskGuard};
 use crate::island_mixer::{self, Mixer, MixerHit, MixerStyle};
 use crate::island_notifications::{self, Inbox, InboxHit, InboxStyle};
 use glass_core::{
@@ -51,7 +52,6 @@ use glass_win_shell::{
 };
 use glass_win_shell::{lyrics_for, LyricsState};
 use std::cell::RefCell;
-use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use windows::Foundation::Numerics::Matrix3x2;
@@ -59,12 +59,10 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_POINT_2F, D2D_RECT_F};
 use windows::Win32::Graphics::Direct2D::{
     ID2D1DeviceContext, ID2D1RoundedRectangleGeometry, ID2D1StrokeStyle,
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_DASH,
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_ROUNDED_RECT,
-    D2D1_STROKE_STYLE_PROPERTIES1, D2D1_STROKE_TRANSFORM_TYPE_NORMAL,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_CAP_STYLE_ROUND, D2D1_DASH_STYLE_DASH, D2D1_ELLIPSE,
+    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES1,
+    D2D1_STROKE_TRANSFORM_TYPE_NORMAL,
 };
-use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 use windows::Win32::Graphics::Gdi::{
     CombineRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject, SetWindowRgn, RGN_OR,
 };
@@ -458,53 +456,6 @@ impl Drop for TransformGuard<'_> {
         // SAFETY: restores identity transform inside active `begin_frame_guard`.
         unsafe {
             self.0.SetTransform(&Matrix3x2::identity());
-        }
-    }
-}
-
-struct LayerMaskGuard<'a> {
-    ctx: &'a ID2D1DeviceContext,
-    params: D2D1_LAYER_PARAMETERS1,
-    active: bool,
-}
-
-impl<'a> LayerMaskGuard<'a> {
-    unsafe fn push(
-        ctx: &'a ID2D1DeviceContext,
-        content_bounds: D2D_RECT_F,
-        mask: Option<ID2D1RoundedRectangleGeometry>,
-        mask_transform: Matrix3x2,
-        opacity: f32,
-    ) -> Self {
-        let mut guard = Self {
-            ctx,
-            params: D2D1_LAYER_PARAMETERS1 {
-                contentBounds: content_bounds,
-                geometricMask: ManuallyDrop::new(mask.map(Into::into)),
-                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                maskTransform: mask_transform,
-                opacity: opacity.clamp(0.0, 1.0),
-                opacityBrush: ManuallyDrop::new(None),
-                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-            },
-            active: true,
-        };
-        guard.ctx.PushLayer(&guard.params, None);
-        guard.active = true;
-        guard
-    }
-}
-
-impl Drop for LayerMaskGuard<'_> {
-    fn drop(&mut self) {
-        // SAFETY: `PopLayer()` always executes before dropping `geometricMask` so the COM
-        // mask pointer remains valid for the entire active layer scope.
-        unsafe {
-            if self.active {
-                self.ctx.PopLayer();
-            }
-            ManuallyDrop::drop(&mut self.params.geometricMask);
-            ManuallyDrop::drop(&mut self.params.opacityBrush);
         }
     }
 }
@@ -2689,14 +2640,19 @@ impl NotchIsland {
                             fg_secondary,
                         );
                         let cy = (art_r.top + art_r.bottom) * 0.5;
-                        self.draw_compact_transport(
+                        let buttons = [
+                            (NotchHitAction::Prev, m.prev_enabled),
+                            (NotchHitAction::PlayPause, m.play_pause_enabled),
+                            (NotchHitAction::Next, m.next_enabled),
+                        ]
+                        .map(|(act, enabled)| (act, self.light(act), enabled));
+                        draw_compact_transport(
                             surface,
+                            &mut self.hit_rects,
+                            buttons,
                             ctrl_start_x,
                             cy,
                             m.is_playing,
-                            m.prev_enabled,
-                            m.play_pause_enabled,
-                            m.next_enabled,
                             fg_primary,
                             glass_hover,
                             &glass_tokens,
@@ -4594,75 +4550,6 @@ impl NotchIsland {
             );
         }
     }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw_compact_transport(
-        &mut self,
-        surface: &GfxSurface,
-        start_x: f32,
-        cy: f32,
-        is_playing: bool,
-        prev_enabled: bool,
-        play_pause_enabled: bool,
-        next_enabled: bool,
-        fg_primary: D2D1_COLOR_F,
-        glass_hover: D2D1_COLOR_F,
-        tokens: &DesignTokens,
-    ) {
-        let items = [
-            (NotchHitAction::Prev, start_x + 12.0, prev_enabled),
-            (
-                NotchHitAction::PlayPause,
-                start_x + 40.0,
-                play_pause_enabled,
-            ),
-            (NotchHitAction::Next, start_x + 68.0, next_enabled),
-        ];
-        for (act, cx, enabled) in items {
-            let br = D2D_RECT_F {
-                left: cx - 12.0,
-                top: cy - 12.0,
-                right: cx + 12.0,
-                bottom: cy + 12.0,
-            };
-            if enabled {
-                let light = self.light(act);
-                let idle = color_with_alpha(glass_hover, 0.0);
-                let drawn = light.draw_fill(surface, br, 12.0, idle, glass_hover, tokens, 1.0);
-                light.draw_glint(surface, drawn, 12.0, tokens, 1.0);
-            }
-            let fg = if enabled {
-                fg_primary
-            } else {
-                color_with_alpha(fg_primary, 0.34)
-            };
-            match act {
-                NotchHitAction::Prev => {
-                    let _ = draw_vec_media_prev(surface, cx, cy, 10.5, fg);
-                }
-                NotchHitAction::PlayPause => {
-                    if is_playing {
-                        let _ = draw_vec_media_pause(surface, cx, cy, 10.5, fg);
-                    } else {
-                        let _ = draw_vec_media_play(surface, cx, cy, 10.5, fg);
-                    }
-                }
-                NotchHitAction::Next => {
-                    let _ = draw_vec_media_next(surface, cx, cy, 10.5, fg);
-                }
-                _ => {}
-            }
-            if enabled {
-                self.hit_rects.push((br, act));
-            }
-        }
-    }
-}
-
-fn fmt_mmss(secs: u32) -> String {
-    let m = secs / 60;
-    let s = secs % 60;
-    format!("{m}:{s:02}")
 }
 
 thread_local! {
@@ -6457,33 +6344,6 @@ pub(crate) unsafe fn draw_inline_level_card(
         },
         if card.muted { icon_col } else { fg_primary },
     );
-}
-
-#[allow(clippy::too_many_arguments)]
-unsafe fn draw_text_solid(
-    surface: &GfxSurface,
-    text: &str,
-    size: f32,
-    weight: FontWeight,
-    align: TextAlign,
-    rtl: bool,
-    rect: D2D_RECT_F,
-    color: D2D1_COLOR_F,
-) {
-    if let (Ok(fmt), Ok(b)) = (
-        surface.create_font_ex(size, weight, align, rtl),
-        surface.get_or_create_brush(color),
-    ) {
-        let w: Vec<u16> = text.encode_utf16().collect();
-        surface.d2d_ctx.DrawText(
-            &w,
-            &fmt,
-            &rect,
-            &b,
-            D2D1_DRAW_TEXT_OPTIONS_CLIP,
-            DWRITE_MEASURING_MODE_NATURAL,
-        );
-    }
 }
 
 #[cfg(test)]

@@ -83,8 +83,8 @@ fn measure(name: &str) -> [usize; 5] {
         }
         let src = read(&file);
         let code = without_tests(&src);
-        found[0] += count_literals(&src, "D2D1_COLOR_F", "r:");
-        found[1] += count_literals(&src, "SpringConfig", "stiffness:");
+        found[0] += count_literals(code, "D2D1_COLOR_F", "r:");
+        found[1] += count_literals(code, "SpringConfig", "stiffness:");
         found[2] += count_numbers(code, "radiusX:");
         found[3] += count_numbers(code, "create_font(") + count_numbers(code, "create_font_ex(");
         found[4] += count_double_alpha(code);

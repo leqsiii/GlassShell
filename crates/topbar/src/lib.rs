@@ -3,6 +3,7 @@ pub mod control_center;
 pub mod edit_tray_logic;
 mod eq_redraw;
 pub mod flyouts;
+mod island_common;
 pub mod island_drop;
 mod island_mixer;
 mod island_notifications;

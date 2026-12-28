@@ -3258,6 +3258,11 @@ impl SettingsState {
                 self.config.topbar.monitor_index = idx;
                 self.on_draft_mutated();
             }
+            ControlAction::SetStartMenuMonitor(mode, idx) => {
+                self.config.start_menu.monitor_mode = mode;
+                self.config.start_menu.monitor_index = idx;
+                self.on_draft_mutated();
+            }
             ControlAction::ToggleKbLayout => {
                 self.config.topbar.show_keyboard_layout = !self.config.topbar.show_keyboard_layout;
                 self.on_draft_mutated();

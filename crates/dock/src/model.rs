@@ -808,6 +808,30 @@ impl DockModel {
             .map(|item| (item.id.clone(), (item.size_spring, item.bounce_spring)))
             .collect();
 
+        // Keep the previous frame's layout anchors so a window event burst during app startup
+        // does not reset magnification/hover/preview geometry to zero for surviving items.
+        let old_layout: HashMap<String, (f32, f32, f32)> = self
+            .items
+            .iter()
+            .map(|item| {
+                (
+                    item.id.clone(),
+                    (item.layout_cx, item.layout_bottom, item.layout_size),
+                )
+            })
+            .collect();
+        let old_run_hwnds: HashMap<String, Vec<isize>> = self
+            .items
+            .iter()
+            .filter_map(|it| {
+                if !matches!(it.kind, DockItemKind::RunningApp { .. }) {
+                    return None;
+                }
+                let key = it.id.strip_prefix("run:")?.to_string();
+                Some((key, it.windows.iter().map(|w| w.hwnd).collect()))
+            })
+            .collect();
+
         let base_size = self.fit().icon_size;
 
         let mut groups: HashMap<String, Vec<WindowInfo>> = HashMap::new();
@@ -821,11 +845,43 @@ impl DockModel {
             groups.entry(key).or_default().push(w.clone());
         }
 
+        // A starting app can change its shell identity key (`hwnd:`/`exe:` -> `aumid:`/`cmd:`).
+        // Reuse the previous RunningApp id when the group still holds one of its hwnds so order,
+        // springs and layout survive the key transition, and never duplicate an old id.
+        let mut key_aliases: HashMap<String, String> = HashMap::new();
+        let mut aliased_old_keys: HashMap<String, bool> = HashMap::new();
+        for old_k in &prev_run_order {
+            if groups.contains_key(old_k) || aliased_old_keys.contains_key(old_k) {
+                continue;
+            }
+            let Some(hwnds) = old_run_hwnds.get(old_k) else {
+                continue;
+            };
+            let matched = live_group_order.iter().find(|k| {
+                !prev_run_order.contains(k)
+                    && !key_aliases.contains_key(*k)
+                    && groups
+                        .get(*k)
+                        .is_some_and(|ws| ws.iter().any(|w| hwnds.contains(&w.hwnd)))
+            });
+            if let Some(k) = matched {
+                key_aliases.insert(k.clone(), old_k.clone());
+                aliased_old_keys.insert(old_k.clone(), true);
+            }
+        }
+
         // Preserve existing order first, append genuinely new apps at the end
         let mut group_order: Vec<String> = Vec::with_capacity(live_group_order.len());
         for old_k in &prev_run_order {
-            if groups.contains_key(old_k) && !group_order.contains(old_k) {
-                group_order.push(old_k.clone());
+            if groups.contains_key(old_k) {
+                if !group_order.contains(old_k) {
+                    group_order.push(old_k.clone());
+                }
+            } else if let Some(k) = live_group_order.iter().find(|k| {
+                !group_order.contains(*k)
+                    && key_aliases.get(*k).map_or(k.as_str(), String::as_str) == old_k
+            }) {
+                group_order.push(k.clone());
             }
         }
         for k in live_group_order {
@@ -1024,7 +1080,11 @@ impl DockModel {
             }
             if let Some(wins) = groups.remove(&key) {
                 if let Some(first) = wins.first() {
-                    let id = format!("run:{}", key);
+                    let id_key = key_aliases
+                        .get(&key)
+                        .cloned()
+                        .unwrap_or_else(|| key.clone());
+                    let id = format!("run:{}", id_key);
                     let (size_spring, bounce_spring) = make_springs(&id);
                     let (label, icon_key, _) = resolve_canonical_window_app(first);
                     unpinned_running.push(DockItem {
@@ -1137,6 +1197,14 @@ impl DockModel {
                     layout_bottom: 0.0,
                     layout_size: base_size,
                 });
+            }
+        }
+
+        for item in &mut new_items {
+            if let Some(&(cx, bottom, size)) = old_layout.get(&item.id) {
+                item.layout_cx = cx;
+                item.layout_bottom = bottom;
+                item.layout_size = size;
             }
         }
 
@@ -3115,6 +3183,169 @@ mod tests {
         assert!(
             content2,
             "hover magnification step must report content_animating=true"
+        );
+    }
+
+    fn test_window(hwnd: isize, title: &str, exe: &str, active: bool) -> WindowInfo {
+        WindowInfo {
+            hwnd,
+            title: title.into(),
+            exe_path: exe.into(),
+            exe_name: "app".into(),
+            is_minimized: false,
+            is_active: active,
+            aumid: String::new(),
+            relaunch_command: String::new(),
+            relaunch_display_name: String::new(),
+        }
+    }
+
+    #[test]
+    fn window_event_burst_preserves_layout_and_springs_of_existing_items() {
+        let mut cfg = AppConfig::default();
+        cfg.dock.show_start_button = false;
+        cfg.dock.show_launchpad_button = false;
+        cfg.dock.show_search_button = false;
+        cfg.dock.show_right_section = false;
+        cfg.dock.pinned_apps = vec![PinnedApp {
+            name: "Alpha".into(),
+            path: r"C:\Apps\alpha.exe".into(),
+            args: String::new(),
+            icon_path: None,
+            aumid: None,
+        }];
+        let mut model = DockModel::new(cfg);
+        let alpha = test_window(1, "Alpha", r"C:\Apps\alpha.exe", false);
+        let beta = test_window(2, "Beta", r"C:\Apps\beta.exe", true);
+        model.sync_windows(&[alpha.clone(), beta.clone()]);
+        model.set_mouse_position(Some(260.0));
+        for _ in 0..12 {
+            model.update_and_layout(0.016, 800.0, 120.0);
+        }
+        let snapshot = |it: &DockItem| {
+            (
+                it.layout_cx,
+                it.layout_bottom,
+                it.layout_size,
+                it.size_spring.value,
+                it.size_spring.target,
+                it.bounce_spring.value,
+            )
+        };
+        let before: Vec<(String, (f32, f32, f32, f32, f32, f32))> = model
+            .items
+            .iter()
+            .map(|it| (it.id.clone(), snapshot(it)))
+            .collect();
+        assert!(before.iter().any(|(_, s)| s.0 > 0.0));
+
+        // Burst of title/focus/window-count events while hovered during startup.
+        let mut beta_changed = test_window(2, "Loading...", r"C:\Apps\beta.exe", false);
+        beta_changed.is_minimized = true;
+        let extra_beta = test_window(3, "Second", r"C:\Apps\beta.exe", true);
+        assert!(model.sync_windows(&[alpha, beta_changed, extra_beta]));
+
+        for (id, prev) in before {
+            let it = model
+                .items
+                .iter()
+                .find(|it| it.id == id)
+                .expect("existing item survives sync");
+            let now = snapshot(it);
+            for (a, b) in [
+                (prev.0, now.0),
+                (prev.1, now.1),
+                (prev.2, now.2),
+                (prev.3, now.3),
+                (prev.4, now.4),
+                (prev.5, now.5),
+            ] {
+                assert!(
+                    (a - b).abs() < 1e-6,
+                    "item {id} reset from {prev:?} to {now:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn running_app_identity_survives_group_key_change_without_reorder_or_duplicate() {
+        let mut cfg = AppConfig::default();
+        cfg.dock.show_start_button = false;
+        cfg.dock.show_launchpad_button = false;
+        cfg.dock.show_search_button = false;
+        cfg.dock.show_right_section = false;
+        cfg.dock.pinned_apps.clear();
+        let mut model = DockModel::new(cfg);
+        let alpha = test_window(1, "Alpha", r"C:\Apps\alpha.exe", true);
+        let beta = test_window(2, "Beta", r"C:\Apps\beta.exe", false);
+        model.sync_windows(&[alpha.clone(), beta.clone()]);
+        model.set_mouse_position(Some(240.0));
+        for _ in 0..8 {
+            model.update_and_layout(0.016, 800.0, 120.0);
+        }
+        let order_before: Vec<String> = model
+            .items
+            .iter()
+            .filter(|it| matches!(it.kind, DockItemKind::RunningApp { .. }))
+            .map(|it| it.id.clone())
+            .collect();
+        assert_eq!(order_before.len(), 2);
+        let alpha_before = model
+            .items
+            .iter()
+            .find(|it| it.id == order_before[0])
+            .unwrap();
+        let layout_before = (
+            alpha_before.layout_cx,
+            alpha_before.layout_bottom,
+            alpha_before.layout_size,
+        );
+        let spring_before = (
+            alpha_before.size_spring.value,
+            alpha_before.size_spring.target,
+            alpha_before.bounce_spring.value,
+        );
+
+        // Same hwnd starts reporting a shell AUMID -> group key changes exe: -> aumid:.
+        let mut alpha_now = alpha;
+        alpha_now.aumid = "Vendor.Alpha!App".into();
+        alpha_now.title = "Alpha Ready".into();
+        model.sync_windows(&[beta, alpha_now]);
+
+        let running: Vec<&DockItem> = model
+            .items
+            .iter()
+            .filter(|it| matches!(it.kind, DockItemKind::RunningApp { .. }))
+            .collect();
+        let order_after: Vec<&str> = running.iter().map(|it| it.id.as_str()).collect();
+        assert_eq!(
+            order_after.len(),
+            2,
+            "key change must not duplicate the app"
+        );
+        assert_eq!(
+            order_after,
+            order_before.iter().map(String::as_str).collect::<Vec<_>>()
+        );
+        let alpha_after = running[0];
+        assert_eq!(alpha_after.windows.len(), 1);
+        assert_eq!(alpha_after.windows[0].hwnd, 1);
+        assert_eq!(
+            (
+                alpha_after.layout_cx,
+                alpha_after.layout_bottom,
+                alpha_after.layout_size
+            ),
+            layout_before
+        );
+        assert_eq!(
+            (
+                alpha_after.size_spring.value,
+                alpha_after.size_spring.target,
+                alpha_after.bounce_spring.value
+            ),
+            spring_before
         );
     }
 }

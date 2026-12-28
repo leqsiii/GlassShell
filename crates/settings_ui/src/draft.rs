@@ -934,6 +934,26 @@ impl SettingsDraftManager {
             old_c.start_menu.size_locked,
             new_c.start_menu.size_locked,
         );
+        if old_c.start_menu.monitor_mode != new_c.start_menu.monitor_mode
+            || old_c.start_menu.monitor_index != new_c.start_menu.monitor_index
+        {
+            items.push(DraftChangeItem {
+                tab: SettingsTab::Displays,
+                setting_id: "start_menu.monitor",
+                label_key: "set.start_menu_monitor_title",
+                old_value: fmt_start_menu_monitor(
+                    old_c.start_menu.monitor_mode,
+                    old_c.start_menu.monitor_index,
+                    lang,
+                ),
+                new_value: fmt_start_menu_monitor(
+                    new_c.start_menu.monitor_mode,
+                    new_c.start_menu.monitor_index,
+                    lang,
+                ),
+                requires_restart: false,
+            });
+        }
         if old_c.dock.monitor_mode != new_c.dock.monitor_mode
             || old_c.dock.monitor_index != new_c.dock.monitor_index
         {
@@ -2110,6 +2130,14 @@ fn fmt_dock_monitor(mode: DockMonitorMode, index: usize, lang: UiLang) -> String
         DockMonitorMode::Primary => lang.t("monitor.primary").to_string(),
         DockMonitorMode::Specific => format!("#{}", index + 1),
         DockMonitorMode::Follow => lang.t("req.dock_follow").to_string(),
+    }
+}
+
+fn fmt_start_menu_monitor(mode: DockMonitorMode, index: usize, lang: UiLang) -> String {
+    match mode {
+        DockMonitorMode::Primary => lang.t("monitor.primary").to_string(),
+        DockMonitorMode::Specific => format!("#{}", index + 1),
+        DockMonitorMode::Follow => lang.t("island.screen_cursor").to_string(),
     }
 }
 

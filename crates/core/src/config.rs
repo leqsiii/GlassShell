@@ -570,6 +570,11 @@ pub struct StartMenuConfig {
     /// Keep the Dock visible while the Start Menu is open.
     #[serde(default)]
     pub always_show_dock: bool,
+    /// Screen where the Start Menu opens; defaults to following the pointer.
+    #[serde(default = "default_start_menu_monitor_mode")]
+    pub monitor_mode: DockMonitorMode,
+    #[serde(default)]
+    pub monitor_index: usize,
 }
 
 impl Default for StartMenuConfig {
@@ -580,6 +585,8 @@ impl Default for StartMenuConfig {
             size_locked: false,
             show_recent: true,
             always_show_dock: false,
+            monitor_mode: DockMonitorMode::Follow,
+            monitor_index: 0,
         }
     }
 }
@@ -2098,6 +2105,9 @@ fn default_start_menu_width() -> f32 {
 fn default_start_menu_height() -> f32 {
     680.0
 }
+fn default_start_menu_monitor_mode() -> DockMonitorMode {
+    DockMonitorMode::Follow
+}
 fn default_border_opacity() -> f32 {
     0.26
 }
@@ -3149,6 +3159,8 @@ mod tests {
         assert!(!def.size_locked);
         assert!(def.show_recent);
         assert!(!def.always_show_dock);
+        assert_eq!(def.monitor_mode, DockMonitorMode::Follow);
+        assert_eq!(def.monitor_index, 0);
         let parsed: AppConfig = toml::from_str("schema_version = 3\n").unwrap();
         assert_eq!(parsed.start_menu, def);
         let legacy_tone: AppConfig =
@@ -3161,6 +3173,14 @@ mod tests {
         let encoded = toml::to_string(&hidden_recent).unwrap();
         let decoded: AppConfig = toml::from_str(&encoded).unwrap();
         assert_eq!(decoded.start_menu, hidden_recent.start_menu);
+        let specific: AppConfig =
+            toml::from_str("[start_menu]\nmonitor_mode = \"Specific\"\nmonitor_index = 2\n")
+                .unwrap();
+        assert_eq!(specific.start_menu.monitor_mode, DockMonitorMode::Specific);
+        assert_eq!(specific.start_menu.monitor_index, 2);
+        let encoded_specific = toml::to_string(&specific).unwrap();
+        let decoded_specific: AppConfig = toml::from_str(&encoded_specific).unwrap();
+        assert_eq!(decoded_specific.start_menu, specific.start_menu);
         let mut clamped: AppConfig =
             toml::from_str("[start_menu]\nwidth = -50.0\nheight = 9999.0\nsize_locked = true\n")
                 .unwrap();
